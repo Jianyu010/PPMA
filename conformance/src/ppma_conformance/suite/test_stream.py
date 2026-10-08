@@ -9,7 +9,7 @@ from ppma_conformance.sse import SseEvent
 from ppma_conformance.suite._helpers import stream_messages
 from ppma_contracts.envelope import Message
 from ppma_contracts.ingest import MessageBatch
-from ppma_contracts.standard import USER_CORRECTION
+from ppma_contracts.standard import PPMA_MEMORY_UPDATED, USER_CORRECTION
 
 
 def _post_correction(client: ConformanceClient, space: str) -> None:
@@ -37,6 +37,37 @@ def test_stream_framing(client: ConformanceClient, space: str) -> None:
         pass
     if not delivered:
         pytest.skip("no messages delivered on /stream within timeout")
+
+
+def test_stream_without_cursor_replays_from_start(client: ConformanceClient, space: str) -> None:
+    _post_correction(client, space)
+
+    delivered: list[tuple[SseEvent, Message]] = []
+    try:
+        with stream_messages(client, space, app="conformance") as events:
+            for sse, message in events:
+                delivered.append((sse, message))
+                if message.type == PPMA_MEMORY_UPDATED:
+                    break
+    except httpx.TimeoutException:
+        pass
+
+    if not delivered:
+        pytest.fail(
+            "ppma.memory_updated not delivered when streaming without Last-Event-ID; "
+            "contract §8 requires the stream to replay from the space's ledger start"
+        )
+
+    ids: list[str] = []
+    for sse, _message in delivered:
+        if sse.id is None:
+            pytest.fail("stream delivered messages without an SSE id; cannot verify replay order")
+        ids.append(sse.id)
+
+    assert ids[0] == min(ids), (
+        "the first delivered message must carry the smallest SSE id "
+        "(the stream did not replay from the ledger start)"
+    )
 
 
 def test_stream_resume(client: ConformanceClient, space: str) -> None:

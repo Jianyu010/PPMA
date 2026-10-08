@@ -1,4 +1,5 @@
-"""Behavioural obligations that require the backend to emit something (docs/contract.md §4, §7)."""
+"""Backend-emission obligations (docs/contract.md §4, §7): `user.correction` propagation is a
+MUST; issuing an explainable command for an arbitrary `user.request` is behavioural."""
 
 import httpx
 import pytest
@@ -35,7 +36,10 @@ def test_user_correction_updates_memory(client: ConformanceClient, space: str) -
     except httpx.TimeoutException:
         pass
     if updated is None:
-        pytest.skip("no ppma.memory_updated delivered within timeout")
+        pytest.fail(
+            "ppma.memory_updated not delivered within timeout; contract §4 requires PPMA to "
+            "accept and propagate a user correction"
+        )
 
     view_name = MemoryUpdatedPayload.model_validate(updated.payload).view
     view_response = client.get_memory_view(space, view_name)

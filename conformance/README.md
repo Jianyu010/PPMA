@@ -25,11 +25,16 @@ which only collects `conformance/tests/` — the self-tests — plus the core `t
 ## MUST vs behavioural checks
 
 - **MUST** checks (`test_auth`, `test_manifest`, `test_messages`, `test_reads`, `test_converse`,
-  `test_stream`): any compliant backend passes; a failure is a contract violation.
-- **Behavioural** checks (`test_behaviour`, the resume and framing cases in `test_stream`): they
-  need the backend to *emit* something (a `ppma.memory_updated` event, a command, two streamed
-  messages). If nothing arrives within the timeout they `pytest.skip` with a reason, because a
-  backend is not obliged to react to arbitrary input.
+  `test_stream` — including `test_stream_without_cursor_replays_from_start` — and
+  `test_user_correction_updates_memory` in `test_behaviour`): any compliant backend passes; a
+  failure is a contract violation. These cover obligations a backend must honour without being
+  prompted: accepting and propagating a `user.correction` (§4), and replaying the stream from the
+  ledger start when no `Last-Event-ID` is given (§8).
+- **Behavioural** checks (`test_commands_are_complete_and_explainable` in `test_behaviour`, and
+  the resume and framing cases in `test_stream`): they need the backend to *react to arbitrary
+  input* (issue a command for a `user.request`, deliver two streamed messages). If nothing arrives
+  within the timeout they `pytest.skip` with a reason, because a backend is not obliged to react to
+  arbitrary input.
 
 ## Layout
 

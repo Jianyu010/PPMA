@@ -184,6 +184,8 @@ errors are translated to it server-side.
   `id: <ledger seq>`, `event: <message kind>`, `data: <Message JSON>`. The stream carries only
   PPMA-originated messages (`source.app == "ppma"`); `?app=` selects those with `target == app`
   or no target. Apps never see other apps' raw events. Resume with `Last-Event-ID`.
+- Without `Last-Event-ID` the stream starts at the beginning of the space's ledger; apps persist
+  the last id they processed and resume from it.
 - `/v0/spaces/{space}/converse` responds `text/event-stream`. Each event is
   `event: <frame type>` (`converse.delta` / `converse.done` / `converse.error`),
   `data: <frame JSON>`. No ids — not resumable in v0. Commands issued during a reply are
