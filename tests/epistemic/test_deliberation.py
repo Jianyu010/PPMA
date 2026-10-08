@@ -412,6 +412,37 @@ def test_accepted_job_result_delivers_a_brief() -> None:
     assert decision.basis == (BasisRef(kind="job", ref="j1"),)
 
 
+def test_completed_job_result_preserves_correlation_id() -> None:
+    async def scenario() -> ActivationDecision:
+        state = State()
+        await _seed_delta(
+            state,
+            "_space",
+            records.job_delta(
+                "j1",
+                title="Explore: Gauss law",
+                status=JobStatus.RUNNING,
+                decision_id="d0",
+                requested_by="explorepal",
+                correlation_id="c-123",
+                progress=0.5,
+            ),
+        )
+        result = _job_result(report="Brief summary\nmore detail")
+        trigger = JobResultTrigger(space="_space", job_id="j1", decision_id="d0", result=result)
+        deliberation = _deliberation(FakeGenerator(), _ids(), state=state)
+        return await deliberation.run(trigger, BACKGROUND)
+
+    decision = asyncio.run(scenario())
+
+    completed = decision.deltas[0]
+    assert completed.value is not None
+    assert completed.value["status"] == "completed"
+    assert completed.value["correlation_id"] == "c-123"
+    assert completed.value["progress"] == 1.0
+    assert completed.value["summary"] == "Brief summary"
+
+
 def test_rejected_job_result_records_a_failure() -> None:
     async def scenario() -> ActivationDecision:
         state = State()

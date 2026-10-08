@@ -133,7 +133,9 @@ class Deliberation:
                 generation = await self._generator.generate(
                     GenerateRequest(messages=(ChatMessage("user", text),), task="ack.request")
                 )
-                args = UiNotifyArgs(title="Request received", body=generation.text).model_dump()
+                args = UiNotifyArgs(title="Request received", body=generation.text).model_dump(
+                    mode="json"
+                )
                 return ActivationDecision(
                     decision_id=decision_id,
                     kind=DecisionKind.ISSUE_COMMAND,
@@ -250,6 +252,8 @@ class Deliberation:
                         status=JobStatus.FAILED,
                         decision_id=start_decision,
                         requested_by=requested_by,
+                        correlation_id=record.value.get("correlation_id"),
+                        progress=record.value.get("progress"),
                         summary="; ".join(reasons),
                     ),
                 ),
@@ -264,7 +268,9 @@ class Deliberation:
                 CommandDraft(
                     target=requested_by,
                     type=standard.UI_DELIVER_BRIEF,
-                    args=UiDeliverBriefArgs(title=title, body_markdown=result.report).model_dump(),
+                    args=UiDeliverBriefArgs(title=title, body_markdown=result.report).model_dump(
+                        mode="json"
+                    ),
                     confidence=0.9,
                     calibrated=False,
                     rationale="Deliver the accepted job report",
@@ -277,6 +283,8 @@ class Deliberation:
                     status=JobStatus.COMPLETED,
                     decision_id=start_decision,
                     requested_by=requested_by,
+                    correlation_id=record.value.get("correlation_id"),
+                    progress=1.0,
                     summary=summary,
                 ),
             ),
