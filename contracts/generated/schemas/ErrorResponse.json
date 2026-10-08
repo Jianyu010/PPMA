@@ -1,0 +1,30 @@
+{
+  "description": "The single error body returned by every endpoint (docs/contract.md §8).",
+  "properties": {
+    "detail": {
+      "description": "Human-readable detail.",
+      "title": "Detail",
+      "type": "string"
+    },
+    "error": {
+      "description": "Machine-readable error code.",
+      "minLength": 1,
+      "title": "Error",
+      "type": "string"
+    },
+    "ids": {
+      "description": "Offending message ids, when relevant.",
+      "items": {
+        "type": "string"
+      },
+      "title": "Ids",
+      "type": "array"
+    }
+  },
+  "required": [
+    "error",
+    "detail"
+  ],
+  "title": "ErrorResponse",
+  "type": "object"
+}

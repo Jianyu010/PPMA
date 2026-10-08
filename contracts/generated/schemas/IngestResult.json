@@ -1,0 +1,23 @@
+{
+  "description": "Result of ``POST /messages`` (docs/contract.md §8).",
+  "properties": {
+    "accepted": {
+      "description": "Ids newly recorded.",
+      "items": {
+        "type": "string"
+      },
+      "title": "Accepted",
+      "type": "array"
+    },
+    "duplicates": {
+      "description": "Ids already seen; still a success (at-least-once delivery).",
+      "items": {
+        "type": "string"
+      },
+      "title": "Duplicates",
+      "type": "array"
+    }
+  },
+  "title": "IngestResult",
+  "type": "object"
+}
