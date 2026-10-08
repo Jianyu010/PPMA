@@ -1,0 +1,105 @@
+"""Thin HTTP client for the conformance suite (docs/contract.md §8).
+
+One method per ``operation_id`` in ``ppma_contracts.http.ROUTES``; URLs are built from the route
+table, never hand-written strings. Every request carries a static bearer token (from
+``PPMA_TOKEN``); construct with ``token=None`` to test the unauthenticated path.
+"""
+
+from contextlib import AbstractContextManager
+from types import TracebackType
+from typing import Any
+
+import httpx
+from pydantic import BaseModel
+
+from ppma_contracts.http import ROUTES_BY_ID
+
+JsonBody = BaseModel | dict[str, Any] | list[Any]
+"""A JSON request body: a contract model, or a raw dict/list for deliberately-invalid payloads."""
+
+
+def _json(body: JsonBody | None) -> Any:
+    """Serialize a contract model to JSON-safe form; pass raw dicts/lists through unchanged."""
+    if isinstance(body, BaseModel):
+        return body.model_dump(mode="json")
+    return body
+
+
+class ConformanceClient:
+    """Black-box client for one backend under test."""
+
+    def __init__(
+        self,
+        base_url: str,
+        token: str | None = None,
+        timeout: float = 10.0,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        headers = {"Authorization": f"Bearer {token}"} if token is not None else {}
+        self._client = httpx.Client(
+            base_url=base_url.rstrip("/"),
+            headers=headers,
+            timeout=timeout,
+            transport=transport,
+        )
+
+    def close(self) -> None:
+        """Close the underlying connection pool."""
+        self._client.close()
+
+    def __enter__(self) -> "ConformanceClient":
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self._client.close()
+
+    def _path(self, operation_id: str, **path_params: str) -> str:
+        return ROUTES_BY_ID[operation_id].path.format(**path_params)
+
+    def put_manifest(self, app: str, body: JsonBody) -> httpx.Response:
+        """``PUT /v0/apps/{app}/manifest`` (register / update an app manifest)."""
+        return self._client.put(self._path("put_manifest", app=app), json=_json(body))
+
+    def post_messages(self, space: str, body: JsonBody) -> httpx.Response:
+        """``POST /v0/spaces/{space}/messages`` (ingest a batch of events)."""
+        return self._client.post(self._path("post_messages", space=space), json=_json(body))
+
+    def stream(
+        self, space: str, app: str, last_event_id: str | None = None
+    ) -> AbstractContextManager[httpx.Response]:
+        """``GET /v0/spaces/{space}/stream?app={app}``, streamed; resume via ``Last-Event-ID``."""
+        headers = {"Last-Event-ID": last_event_id} if last_event_id is not None else {}
+        return self._client.stream(
+            "GET", self._path("stream", space=space), params={"app": app}, headers=headers
+        )
+
+    def converse(self, space: str, body: JsonBody) -> AbstractContextManager[httpx.Response]:
+        """``POST /v0/spaces/{space}/converse``, streamed reply frames."""
+        return self._client.stream("POST", self._path("converse", space=space), json=_json(body))
+
+    def list_memory_views(self, space: str) -> httpx.Response:
+        """``GET /v0/spaces/{space}/memory/views`` (list memory view snapshots)."""
+        return self._client.get(self._path("list_memory_views", space=space))
+
+    def get_memory_view(self, space: str, view: str) -> httpx.Response:
+        """``GET /v0/spaces/{space}/memory/views/{view}`` (read one view)."""
+        return self._client.get(self._path("get_memory_view", space=space, view=view))
+
+    def list_jobs(self, space: str) -> httpx.Response:
+        """``GET /v0/spaces/{space}/jobs`` (list bounded jobs)."""
+        return self._client.get(self._path("list_jobs", space=space))
+
+    def get_job(self, space: str, job_id: str) -> httpx.Response:
+        """``GET /v0/spaces/{space}/jobs/{job_id}`` (read one job's status)."""
+        return self._client.get(self._path("get_job", space=space, job_id=job_id))
+
+    def explain_decision(self, space: str, decision_id: str) -> httpx.Response:
+        """``GET /v0/spaces/{space}/decisions/{decision_id}/explain`` (decision basis)."""
+        return self._client.get(
+            self._path("explain_decision", space=space, decision_id=decision_id)
+        )

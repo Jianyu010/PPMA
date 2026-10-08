@@ -66,7 +66,15 @@ strict = true
 python_version = "3.12"
 plugins = ["pydantic.mypy"]
 mypy_path = ["src", "contracts/src", "conformance/src"]
-files = ["src", "contracts/src", "conformance/src", "contracts/scripts", "tests", "contracts/tests"]
+files = [
+    "src",
+    "contracts/src",
+    "conformance/src",
+    "contracts/scripts",
+    "tests",
+    "contracts/tests",
+    "conformance/tests",
+]
 # Test modules live in package-less directories (pytest `--import-mode=importlib`), so two
 # files can share a basename (tests/gateway/test_ports.py vs tests/persistence/test_ports.py).
 # Resolve module names from the filesystem layout instead of the basename to avoid collisions.
@@ -77,7 +85,7 @@ explicit_package_bases = true
 # The repository root goes on sys.path so test modules can import the ``tests`` package by name
 # (e.g. ``from tests.persistence import kit``) under ``--import-mode=importlib``.
 pythonpath = ["."]
-testpaths = ["tests", "contracts/tests"]
+testpaths = ["tests", "contracts/tests", "conformance/tests"]
 addopts = ["--import-mode=importlib", "-m", "not live", "--strict-markers"]
 markers = ["live: calls a real model provider; needs secrets; excluded by default"]
 
