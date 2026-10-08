@@ -46,4 +46,4 @@ def test_empty_basis_is_allowed() -> None:
 
 def test_missing_decision_id_is_rejected() -> None:
     with pytest.raises(ValidationError):
-        Explanation(rationale="why")
+        Explanation(rationale="why")  # type: ignore[call-arg]  # decision_id is required; prove it

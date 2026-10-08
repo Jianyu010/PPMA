@@ -66,7 +66,11 @@ strict = true
 python_version = "3.12"
 plugins = ["pydantic.mypy"]
 mypy_path = ["src", "contracts/src", "conformance/src"]
-files = ["src", "contracts/src", "conformance/src", "contracts/scripts"]
+files = ["src", "contracts/src", "conformance/src", "contracts/scripts", "tests", "contracts/tests"]
+# Test modules live in package-less directories (pytest `--import-mode=importlib`), so two
+# files can share a basename (tests/gateway/test_ports.py vs tests/persistence/test_ports.py).
+# Resolve module names from the filesystem layout instead of the basename to avoid collisions.
+explicit_package_bases = true
 
 # ---------------------------------------------------------------- pytest
 [tool.pytest.ini_options]
