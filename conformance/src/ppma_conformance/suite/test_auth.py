@@ -12,7 +12,9 @@ from ppma_contracts.ingest import MessageBatch
 
 def _assert_unauthorized(name: str, response: httpx.Response) -> None:
     assert response.status_code == 401, f"{name}: expected 401, got {response.status_code}"
-    error = ErrorResponse.model_validate_json(response.text)
+    # The stream and converse routes use ``client.stream``, so their responses are streaming
+    # and must be read into memory before the body can be validated.
+    error = ErrorResponse.model_validate_json(response.read())
     assert error.error == UNAUTHORIZED
 
 

@@ -4,7 +4,7 @@ MUST; issuing an explainable command for an arbitrary `user.request` is behaviou
 import httpx
 import pytest
 
-from ppma_conformance.builders import make_event
+from ppma_conformance.builders import conformance_manifest, make_event
 from ppma_conformance.client import ConformanceClient
 from ppma_conformance.suite._helpers import stream_messages
 from ppma_contracts.envelope import Kind, Message
@@ -49,6 +49,10 @@ def test_user_correction_updates_memory(client: ConformanceClient, space: str) -
 
 
 def test_commands_are_complete_and_explainable(client: ConformanceClient, space: str) -> None:
+    manifest = conformance_manifest()
+    registered = client.put_manifest(manifest.app, manifest)
+    assert registered.status_code == 200
+
     request = make_event(space, USER_REQUEST, payload={"text": "please do something"})
     response = client.post_messages(space, MessageBatch(messages=[request]))
     assert response.status_code == 202
