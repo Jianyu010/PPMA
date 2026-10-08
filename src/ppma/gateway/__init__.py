@@ -4,5 +4,59 @@
 ``embed``, and ``Harness.run(JobEnvelope) -> JobResult``. Protocols only; implementations live
 in ``ppma.adapters``. Core code depends on these ports, never on a vendor SDK.
 
-Planned modules: ``models`` (model capability ports), ``harness``.
+Modules: ``types`` (shared value types), ``models`` (model capability ports), ``harness``
+(agent-harness port).
 """
+
+from ppma.gateway.harness import (
+    Artifact,
+    Budget,
+    ContextItem,
+    Harness,
+    JobEnvelope,
+    JobOutcome,
+    JobResult,
+)
+from ppma.gateway.models import (
+    ChatMessage,
+    Decider,
+    DecideRequest,
+    Decision,
+    Embedder,
+    Embeddings,
+    Extraction,
+    Extractor,
+    GenerateRequest,
+    Generation,
+    Generator,
+    MediaInput,
+    Perceiver,
+    Perception,
+)
+from ppma.gateway.types import ModelProvenance, Usage
+
+__all__ = [
+    "Artifact",
+    "Budget",
+    "ChatMessage",
+    "ContextItem",
+    "DecideRequest",
+    "Decider",
+    "Decision",
+    "Embedder",
+    "Embeddings",
+    "Extraction",
+    "Extractor",
+    "GenerateRequest",
+    "Generation",
+    "Generator",
+    "Harness",
+    "JobEnvelope",
+    "JobOutcome",
+    "JobResult",
+    "MediaInput",
+    "ModelProvenance",
+    "Perceiver",
+    "Perception",
+    "Usage",
+]

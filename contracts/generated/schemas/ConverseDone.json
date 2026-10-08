@@ -1,0 +1,32 @@
+{
+  "description": "Terminal frame: the reply is complete.",
+  "properties": {
+    "correlation_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Correlation Id"
+    },
+    "decision_id": {
+      "title": "Decision Id",
+      "type": "string"
+    },
+    "type": {
+      "const": "converse.done",
+      "default": "converse.done",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "decision_id"
+  ],
+  "title": "ConverseDone",
+  "type": "object"
+}

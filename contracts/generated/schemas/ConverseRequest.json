@@ -1,0 +1,87 @@
+{
+  "$defs": {
+    "ResourceRef": {
+      "description": "A reference to app-owned content instead of the bytes themselves.",
+      "properties": {
+        "mime_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Media type of the content.",
+          "title": "Mime Type"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Human-readable title.",
+          "title": "Title"
+        },
+        "uri": {
+          "description": "URI of the content, e.g. ``notes://page/123``.",
+          "minLength": 1,
+          "title": "Uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uri"
+      ],
+      "title": "ResourceRef",
+      "type": "object"
+    }
+  },
+  "description": "A user turn in a converse thread (docs/contract.md §8).",
+  "properties": {
+    "app": {
+      "description": "The app hosting the chat.",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "title": "App",
+      "type": "string"
+    },
+    "correlation_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Continue an existing thread.",
+      "title": "Correlation Id"
+    },
+    "resources": {
+      "items": {
+        "$ref": "#/$defs/ResourceRef"
+      },
+      "title": "Resources",
+      "type": "array"
+    },
+    "text": {
+      "description": "The user's message.",
+      "minLength": 1,
+      "title": "Text",
+      "type": "string"
+    }
+  },
+  "required": [
+    "app",
+    "text"
+  ],
+  "title": "ConverseRequest",
+  "type": "object"
+}

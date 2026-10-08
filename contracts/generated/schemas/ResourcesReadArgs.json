@@ -1,0 +1,15 @@
+{
+  "description": "Arguments of the standard ``resources.read`` command (effect none, never asked).",
+  "properties": {
+    "uri": {
+      "minLength": 1,
+      "title": "Uri",
+      "type": "string"
+    }
+  },
+  "required": [
+    "uri"
+  ],
+  "title": "ResourcesReadArgs",
+  "type": "object"
+}
