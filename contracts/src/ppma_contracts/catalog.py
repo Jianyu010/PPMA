@@ -12,7 +12,9 @@ from ppma_contracts.converse import (
     ConverseRequest,
 )
 from ppma_contracts.envelope import Message, ResourceRef, Source
+from ppma_contracts.errors import ErrorResponse
 from ppma_contracts.explain import BasisItem, Explanation
+from ppma_contracts.ingest import IngestResult, MessageBatch
 from ppma_contracts.jobs import JobList, JobView
 from ppma_contracts.manifest import (
     AppManifest,
@@ -81,4 +83,9 @@ SCHEMA_MODELS: tuple[type[BaseModel], ...] = (
     # explain.py — decision explanations (docs/contract.md §7, §8)
     BasisItem,
     Explanation,
+    # ingest.py — batch ingestion body and result (docs/contract.md §8)
+    MessageBatch,
+    IngestResult,
+    # errors.py — the single error shape (docs/contract.md §8)
+    ErrorResponse,
 )

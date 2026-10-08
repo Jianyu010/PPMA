@@ -1,8 +1,1529 @@
 {
+  "components": {
+    "schemas": {
+      "AppManifest": {
+        "description": "An app's events, tools, resources and policy defaults (docs/contract.md §5).",
+        "properties": {
+          "app": {
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "title": "App",
+            "type": "string"
+          },
+          "display_name": {
+            "minLength": 1,
+            "title": "Display Name",
+            "type": "string"
+          },
+          "emits": {
+            "items": {
+              "$ref": "#/components/schemas/EventTypeDecl"
+            },
+            "title": "Emits",
+            "type": "array"
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/components/schemas/ResourceDecl"
+            },
+            "title": "Resources",
+            "type": "array"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/components/schemas/ToolDecl"
+            },
+            "title": "Tools",
+            "type": "array"
+          },
+          "version": {
+            "minLength": 1,
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "app",
+          "version",
+          "display_name"
+        ],
+        "title": "AppManifest",
+        "type": "object"
+      },
+      "BasisItem": {
+        "description": "One piece of evidence behind a decision.",
+        "properties": {
+          "kind": {
+            "minLength": 1,
+            "title": "Kind",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "ref": {
+            "minLength": 1,
+            "title": "Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "ref"
+        ],
+        "title": "BasisItem",
+        "type": "object"
+      },
+      "ConverseDelta": {
+        "description": "A streamed chunk of the reply text.",
+        "properties": {
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "type": {
+            "const": "converse.delta",
+            "default": "converse.delta",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "ConverseDelta",
+        "type": "object"
+      },
+      "ConverseDone": {
+        "description": "Terminal frame: the reply is complete.",
+        "properties": {
+          "correlation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Correlation Id"
+          },
+          "decision_id": {
+            "title": "Decision Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "converse.done",
+            "default": "converse.done",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "decision_id"
+        ],
+        "title": "ConverseDone",
+        "type": "object"
+      },
+      "ConverseError": {
+        "description": "The converse failed.",
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "type": {
+            "const": "converse.error",
+            "default": "converse.error",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "ConverseError",
+        "type": "object"
+      },
+      "ConverseRequest": {
+        "description": "A user turn in a converse thread (docs/contract.md §8).",
+        "properties": {
+          "app": {
+            "description": "The app hosting the chat.",
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "title": "App",
+            "type": "string"
+          },
+          "correlation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Continue an existing thread.",
+            "title": "Correlation Id"
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/components/schemas/ResourceRef"
+            },
+            "title": "Resources",
+            "type": "array"
+          },
+          "text": {
+            "description": "The user's message.",
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "app",
+          "text"
+        ],
+        "title": "ConverseRequest",
+        "type": "object"
+      },
+      "ErrorResponse": {
+        "description": "The single error body returned by every endpoint (docs/contract.md §8).",
+        "properties": {
+          "detail": {
+            "description": "Human-readable detail.",
+            "title": "Detail",
+            "type": "string"
+          },
+          "error": {
+            "description": "Machine-readable error code.",
+            "minLength": 1,
+            "title": "Error",
+            "type": "string"
+          },
+          "ids": {
+            "description": "Offending message ids, when relevant.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "error",
+          "detail"
+        ],
+        "title": "ErrorResponse",
+        "type": "object"
+      },
+      "EventTypeDecl": {
+        "description": "An event type the app may emit.",
+        "properties": {
+          "description": {
+            "minLength": 1,
+            "title": "Description",
+            "type": "string"
+          },
+          "payload_schema": {
+            "additionalProperties": true,
+            "title": "Payload Schema",
+            "type": "object"
+          },
+          "type": {
+            "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "description",
+          "payload_schema"
+        ],
+        "title": "EventTypeDecl",
+        "type": "object"
+      },
+      "Explanation": {
+        "description": "Full basis of a decision, fetched via ``GET /decisions/{decision_id}/explain``.",
+        "properties": {
+          "basis": {
+            "items": {
+              "$ref": "#/components/schemas/BasisItem"
+            },
+            "title": "Basis",
+            "type": "array"
+          },
+          "decision_id": {
+            "minLength": 1,
+            "title": "Decision Id",
+            "type": "string"
+          },
+          "rationale": {
+            "minLength": 1,
+            "title": "Rationale",
+            "type": "string"
+          }
+        },
+        "required": [
+          "decision_id",
+          "rationale"
+        ],
+        "title": "Explanation",
+        "type": "object"
+      },
+      "IngestResult": {
+        "description": "Result of ``POST /messages`` (docs/contract.md §8).",
+        "properties": {
+          "accepted": {
+            "description": "Ids newly recorded.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Accepted",
+            "type": "array"
+          },
+          "duplicates": {
+            "description": "Ids already seen; still a success (at-least-once delivery).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Duplicates",
+            "type": "array"
+          }
+        },
+        "title": "IngestResult",
+        "type": "object"
+      },
+      "JobList": {
+        "description": "A listing of jobs in a space (docs/contract.md §8).",
+        "properties": {
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/JobView"
+            },
+            "title": "Jobs",
+            "type": "array"
+          }
+        },
+        "title": "JobList",
+        "type": "object"
+      },
+      "JobStatus": {
+        "description": "Lifecycle of a bounded job launched by PPMA.",
+        "enum": [
+          "queued",
+          "running",
+          "reviewing",
+          "completed",
+          "failed",
+          "cancelled"
+        ],
+        "title": "JobStatus",
+        "type": "string"
+      },
+      "JobView": {
+        "description": "A job's status as exposed to apps (docs/contract.md §8).",
+        "properties": {
+          "correlation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Groups the job with the chain that caused it.",
+            "title": "Correlation Id"
+          },
+          "created_at": {
+            "description": "When the job was created (UTC).",
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "decision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The decision that started the job.",
+            "title": "Decision Id"
+          },
+          "job_id": {
+            "description": "ULID of the job.",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Progress in [0, 1].",
+            "title": "Progress"
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus",
+            "description": "Current lifecycle status."
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One-line summary, once available.",
+            "title": "Summary"
+          },
+          "title": {
+            "description": "Human-readable job title.",
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "description": "When the job last changed status (UTC).",
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "status",
+          "title",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "JobView",
+        "type": "object"
+      },
+      "Kind": {
+        "description": "Whether a message is a fact or an intent (docs/contract.md §3).",
+        "enum": [
+          "event",
+          "command"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "ManifestReceipt": {
+        "description": "Acknowledgement returned by ``PUT /v0/apps/{app}/manifest`` (docs/contract.md §8).",
+        "properties": {
+          "app": {
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "title": "App",
+            "type": "string"
+          },
+          "registered_at": {
+            "format": "date-time",
+            "title": "Registered At",
+            "type": "string"
+          },
+          "version": {
+            "minLength": 1,
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "app",
+          "version",
+          "registered_at"
+        ],
+        "title": "ManifestReceipt",
+        "type": "object"
+      },
+      "MemoryView": {
+        "description": "A snapshot of a single memory view (docs/contract.md §8).",
+        "properties": {
+          "statements": {
+            "items": {
+              "$ref": "#/components/schemas/Statement"
+            },
+            "title": "Statements",
+            "type": "array"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "version": {
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          },
+          "view": {
+            "minLength": 1,
+            "title": "View",
+            "type": "string"
+          }
+        },
+        "required": [
+          "view",
+          "version"
+        ],
+        "title": "MemoryView",
+        "type": "object"
+      },
+      "MemoryViewList": {
+        "description": "Response of ``GET /memory/views`` (docs/contract.md §8).",
+        "properties": {
+          "views": {
+            "items": {
+              "$ref": "#/components/schemas/MemoryViewSummary"
+            },
+            "title": "Views",
+            "type": "array"
+          }
+        },
+        "title": "MemoryViewList",
+        "type": "object"
+      },
+      "MemoryViewSummary": {
+        "description": "One entry of ``GET /memory/views`` (docs/contract.md §8).",
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "version": {
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          },
+          "view": {
+            "minLength": 1,
+            "title": "View",
+            "type": "string"
+          }
+        },
+        "required": [
+          "view",
+          "version"
+        ],
+        "title": "MemoryViewSummary",
+        "type": "object"
+      },
+      "Message": {
+        "description": "The single envelope for both directions (docs/contract.md §3).",
+        "properties": {
+          "causation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The message that directly caused this one (outcome → its command).",
+            "title": "Causation Id"
+          },
+          "confidence": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Command only, required. Calibrated P(command is correct as issued).",
+            "title": "Confidence"
+          },
+          "correlation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Groups a chain (one converse turn, one job).",
+            "title": "Correlation Id"
+          },
+          "decision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Command only, required. Handle for ``explain``.",
+            "title": "Decision Id"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Command only, optional. After this the app must not execute; it reports ``expired``.",
+            "title": "Expires At"
+          },
+          "id": {
+            "description": "Producer-generated ULID. Idempotency key.",
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/Kind",
+            "description": "Event = fact, past tense, may be ignored. Command = intent, must get an outcome."
+          },
+          "occurred_at": {
+            "description": "When it happened at the source (UTC).",
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "description": "Validated against the schema declared for ``type`` (manifest or standard type).",
+            "title": "Payload",
+            "type": "object"
+          },
+          "rationale": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Command only, required. One human-readable line: why.",
+            "title": "Rationale"
+          },
+          "resources": {
+            "description": "References to app-owned content (``notes://page/123``) instead of bytes.",
+            "items": {
+              "$ref": "#/components/schemas/ResourceRef"
+            },
+            "title": "Resources",
+            "type": "array"
+          },
+          "source": {
+            "$ref": "#/components/schemas/Source",
+            "description": "The app that produced this message."
+          },
+          "space": {
+            "description": "Scope of every message; v0: one space per user.",
+            "minLength": 1,
+            "title": "Space",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "App id. Required for commands. Events without target go to all subscribed apps.",
+            "title": "Target"
+          },
+          "type": {
+            "description": "Dotted, namespaced: ``notes.page_saved``, ``calendar.add_block``, ``command.outcome``.",
+            "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "type",
+          "space",
+          "source",
+          "occurred_at"
+        ],
+        "title": "Message",
+        "type": "object"
+      },
+      "MessageBatch": {
+        "description": "Body of ``POST /v0/spaces/{space}/messages`` (docs/contract.md §8).",
+        "properties": {
+          "messages": {
+            "description": "The messages to ingest.",
+            "items": {
+              "$ref": "#/components/schemas/Message"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Messages",
+            "type": "array"
+          }
+        },
+        "required": [
+          "messages"
+        ],
+        "title": "MessageBatch",
+        "type": "object"
+      },
+      "ResourceDecl": {
+        "description": "A resource the app owns, addressed by ``{app}://`` URI (MCP Resource-template shape).",
+        "properties": {
+          "description": {
+            "minLength": 1,
+            "title": "Description",
+            "type": "string"
+          },
+          "mime_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mime Type"
+          },
+          "name": {
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "uri_template": {
+            "minLength": 1,
+            "title": "Uri Template",
+            "type": "string"
+          }
+        },
+        "required": [
+          "uri_template",
+          "name",
+          "description"
+        ],
+        "title": "ResourceDecl",
+        "type": "object"
+      },
+      "ResourceRef": {
+        "description": "A reference to app-owned content instead of the bytes themselves.",
+        "properties": {
+          "mime_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Media type of the content.",
+            "title": "Mime Type"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Human-readable title.",
+            "title": "Title"
+          },
+          "uri": {
+            "description": "URI of the content, e.g. ``notes://page/123``.",
+            "minLength": 1,
+            "title": "Uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "uri"
+        ],
+        "title": "ResourceRef",
+        "type": "object"
+      },
+      "Source": {
+        "description": "Who produced the message.",
+        "properties": {
+          "app": {
+            "description": "App id; PPMA-originated messages use ``app: \"ppma\"``.",
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "title": "App",
+            "type": "string"
+          },
+          "app_version": {
+            "description": "Version of the producing app.",
+            "minLength": 1,
+            "title": "App Version",
+            "type": "string"
+          },
+          "device": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Device the app runs on.",
+            "title": "Device"
+          }
+        },
+        "required": [
+          "app",
+          "app_version"
+        ],
+        "title": "Source",
+        "type": "object"
+      },
+      "Statement": {
+        "description": "One belief inside a memory view.",
+        "properties": {
+          "confidence": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Confidence",
+            "type": "number"
+          },
+          "editable": {
+            "title": "Editable",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/StatementOrigin"
+          },
+          "text": {
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "text",
+          "confidence",
+          "origin",
+          "editable",
+          "updated_at"
+        ],
+        "title": "Statement",
+        "type": "object"
+      },
+      "StatementOrigin": {
+        "description": "Who asserted a memory statement: the user, or PPMA's inference (docs/contract.md §8).",
+        "enum": [
+          "user",
+          "inferred"
+        ],
+        "title": "StatementOrigin",
+        "type": "string"
+      },
+      "ToolDecl": {
+        "description": "A tool the app implements; its shape mirrors MCP's Tool.\n\nThe MCP bridge derives tool annotations from ``effect`` and ``reversible``:\n``readOnlyHint = (effect == none)``;\n``destructiveHint = (effect == delete) or (effect == update and not reversible)``;\n``openWorldHint = (effect == external)``; ``idempotentHint`` is not derived.",
+        "properties": {
+          "default_threshold": {
+            "default": 0.8,
+            "description": "PPMA extension: seeds the app's execution-policy table for this tool; auto-execute iff confidence >= threshold (docs/contract.md §6).",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Default Threshold",
+            "type": "number"
+          },
+          "description": {
+            "description": "Human-readable one-liner: what the tool does.",
+            "minLength": 1,
+            "title": "Description",
+            "type": "string"
+          },
+          "effect": {
+            "$ref": "#/components/schemas/ToolEffect",
+            "description": "PPMA extension: the tool's side effect. MCP bridge sets readOnlyHint = (effect == none); destructiveHint = (effect == delete) or (effect == update and not reversible); openWorldHint = (effect == external); idempotentHint is not derived."
+          },
+          "input_schema": {
+            "additionalProperties": true,
+            "description": "JSON Schema of the tool's arguments (MCP inputSchema).",
+            "title": "Input Schema",
+            "type": "object"
+          },
+          "name": {
+            "description": "Namespaced tool name; the command type.",
+            "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+            "title": "Name",
+            "type": "string"
+          },
+          "output_schema": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "JSON Schema of the tool's result (MCP outputSchema).",
+            "title": "Output Schema"
+          },
+          "requires_confirmation": {
+            "default": false,
+            "description": "PPMA extension: hard floor — the app always asks, regardless of confidence or threshold (docs/contract.md §6).",
+            "title": "Requires Confirmation",
+            "type": "boolean"
+          },
+          "reversible": {
+            "description": "PPMA extension: whether the effect can be cleanly undone. MCP bridge sets destructiveHint = (effect == delete) or (effect == update and not reversible); idempotentHint is not derived.",
+            "title": "Reversible",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "input_schema",
+          "effect",
+          "reversible"
+        ],
+        "title": "ToolDecl",
+        "type": "object"
+      },
+      "ToolEffect": {
+        "description": "Side effect of a tool; drives MCP annotations and auto-execute behavior (§5, §6).",
+        "enum": [
+          "none",
+          "create",
+          "update",
+          "delete",
+          "external"
+        ],
+        "title": "ToolEffect",
+        "type": "string"
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
   "info": {
+    "description": "The north contract v0 — the API between apps and a PPMA backend (docs/contract.md).",
     "title": "PPMA north contract",
     "version": "0.1.0"
   },
   "openapi": "3.1.0",
-  "paths": {}
+  "paths": {
+    "/v0/apps/{app}/manifest": {
+      "put": {
+        "operationId": "put_manifest",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app",
+            "required": true,
+            "schema": {
+              "title": "App",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppManifest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManifestReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Register / update an app manifest."
+      }
+    },
+    "/v0/spaces/{space}/converse": {
+      "post": {
+        "operationId": "converse",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space",
+            "required": true,
+            "schema": {
+              "title": "Space",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConverseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "discriminator": {
+                    "mapping": {
+                      "converse.delta": "#/components/schemas/ConverseDelta",
+                      "converse.done": "#/components/schemas/ConverseDone",
+                      "converse.error": "#/components/schemas/ConverseError"
+                    },
+                    "propertyName": "type"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ConverseDelta"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ConverseDone"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ConverseError"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Server-sent events of converse frames: ``event: <frame type>`` (``converse.delta`` / ``converse.done`` / ``converse.error``), ``data: <frame JSON>``. No ids: not resumable in v0."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "User ↔ PPMA chat, streamed."
+      }
+    },
+    "/v0/spaces/{space}/decisions/{decision_id}/explain": {
+      "get": {
+        "operationId": "explain_decision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space",
+            "required": true,
+            "schema": {
+              "title": "Space",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "decision_id",
+            "required": true,
+            "schema": {
+              "title": "Decision Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Explanation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Explain a decision's full basis."
+      }
+    },
+    "/v0/spaces/{space}/jobs": {
+      "get": {
+        "operationId": "list_jobs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space",
+            "required": true,
+            "schema": {
+              "title": "Space",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "List bounded jobs."
+      }
+    },
+    "/v0/spaces/{space}/jobs/{job_id}": {
+      "get": {
+        "operationId": "get_job",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space",
+            "required": true,
+            "schema": {
+              "title": "Space",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Read one bounded job's status."
+      }
+    },
+    "/v0/spaces/{space}/memory/views": {
+      "get": {
+        "operationId": "list_memory_views",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space",
+            "required": true,
+            "schema": {
+              "title": "Space",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryViewList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "List memory view snapshots."
+      }
+    },
+    "/v0/spaces/{space}/memory/views/{view}": {
+      "get": {
+        "operationId": "get_memory_view",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space",
+            "required": true,
+            "schema": {
+              "title": "Space",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "view",
+            "required": true,
+            "schema": {
+              "title": "View",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Read one memory view snapshot."
+      }
+    },
+    "/v0/spaces/{space}/messages": {
+      "post": {
+        "operationId": "post_messages",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space",
+            "required": true,
+            "schema": {
+              "title": "Space",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageBatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "App → PPMA events, always as a MessageBatch."
+      }
+    },
+    "/v0/spaces/{space}/stream": {
+      "get": {
+        "operationId": "stream",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space",
+            "required": true,
+            "schema": {
+              "title": "Space",
+              "type": "string"
+            }
+          },
+          {
+            "description": "App id; selects PPMA-originated messages with ``target == app`` or no target.",
+            "in": "query",
+            "name": "app",
+            "required": true,
+            "schema": {
+              "description": "App id; selects PPMA-originated messages with ``target == app`` or no target.",
+              "title": "App",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Resume the stream from this ledger cursor (SSE ``Last-Event-ID``).",
+            "in": "header",
+            "name": "Last-Event-ID",
+            "required": false,
+            "schema": {
+              "description": "Resume the stream from this ledger cursor (SSE ``Last-Event-ID``).",
+              "title": "Last-Event-Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            },
+            "description": "Server-sent events of ``Message`` frames: ``id: <ledger seq>``, ``event: <message kind>``, ``data: <Message JSON>``. Only PPMA-originated messages; resume with ``Last-Event-ID``."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "PPMA → App events + commands over SSE."
+      }
+    }
+  }
 }

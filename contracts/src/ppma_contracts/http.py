@@ -1,15 +1,37 @@
 """HTTP binding of the contract: a declarative route table (docs/contract.md §8).
 
 The export script builds ``openapi.json`` from ``ROUTES``; the core API mounts its handlers onto
-the same table, so the published spec cannot drift from the server (ADR-0003).
+the same table (by ``operation_id``), so the published spec cannot drift from the server
+(ADR-0003). Each route declares its request/response models, stream frame type, error status
+codes and auth requirement; a server can mount handlers mechanically from this data.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal
+from types import MappingProxyType
+from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
+
+from ppma_contracts.converse import CONVERSE_FRAME_ADAPTER, ConverseRequest
+from ppma_contracts.envelope import Message
+from ppma_contracts.explain import Explanation
+from ppma_contracts.ingest import IngestResult, MessageBatch
+from ppma_contracts.jobs import JobList, JobView
+from ppma_contracts.manifest import AppManifest, ManifestReceipt
+from ppma_contracts.memory import MemoryView, MemoryViewList
 
 Method = Literal["GET", "POST", "PUT"]
+
+
+@dataclass(frozen=True)
+class Param:
+    """One query or header parameter of a route. Path params stay implicit in ``path``."""
+
+    name: str
+    location: Literal["query", "header"]
+    required: bool
+    description: str
 
 
 @dataclass(frozen=True)
@@ -23,6 +45,114 @@ class Route:
     request_model: type[BaseModel] | None = None
     response_model: type[BaseModel] | None = None
     status_code: int = 200
+    params: tuple[Param, ...] = ()
+    stream: type[BaseModel] | TypeAdapter[Any] | None = None
+    errors: tuple[int, ...] = ()
+    auth: bool = True
 
 
-ROUTES: tuple[Route, ...] = ()
+ROUTES: tuple[Route, ...] = (
+    Route(
+        method="PUT",
+        path="/v0/apps/{app}/manifest",
+        operation_id="put_manifest",
+        summary="Register / update an app manifest.",
+        request_model=AppManifest,
+        response_model=ManifestReceipt,
+        status_code=200,
+        errors=(401, 422),
+    ),
+    Route(
+        method="POST",
+        path="/v0/spaces/{space}/messages",
+        operation_id="post_messages",
+        summary="App → PPMA events, always as a MessageBatch.",
+        request_model=MessageBatch,
+        response_model=IngestResult,
+        status_code=202,
+        errors=(401, 422),
+    ),
+    Route(
+        method="GET",
+        path="/v0/spaces/{space}/stream",
+        operation_id="stream",
+        summary="PPMA → App events + commands over SSE.",
+        params=(
+            Param(
+                name="app",
+                location="query",
+                required=True,
+                description="App id; selects PPMA-originated messages with ``target == app`` "
+                "or no target.",
+            ),
+            Param(
+                name="Last-Event-ID",
+                location="header",
+                required=False,
+                description="Resume the stream from this ledger cursor (SSE ``Last-Event-ID``).",
+            ),
+        ),
+        stream=Message,
+        errors=(401,),
+    ),
+    Route(
+        method="POST",
+        path="/v0/spaces/{space}/converse",
+        operation_id="converse",
+        summary="User ↔ PPMA chat, streamed.",
+        request_model=ConverseRequest,
+        stream=CONVERSE_FRAME_ADAPTER,
+        status_code=200,
+        errors=(401, 422),
+    ),
+    Route(
+        method="GET",
+        path="/v0/spaces/{space}/memory/views",
+        operation_id="list_memory_views",
+        summary="List memory view snapshots.",
+        response_model=MemoryViewList,
+        status_code=200,
+        errors=(401,),
+    ),
+    Route(
+        method="GET",
+        path="/v0/spaces/{space}/memory/views/{view}",
+        operation_id="get_memory_view",
+        summary="Read one memory view snapshot.",
+        response_model=MemoryView,
+        status_code=200,
+        errors=(401, 404),
+    ),
+    Route(
+        method="GET",
+        path="/v0/spaces/{space}/jobs",
+        operation_id="list_jobs",
+        summary="List bounded jobs.",
+        response_model=JobList,
+        status_code=200,
+        errors=(401,),
+    ),
+    Route(
+        method="GET",
+        path="/v0/spaces/{space}/jobs/{job_id}",
+        operation_id="get_job",
+        summary="Read one bounded job's status.",
+        response_model=JobView,
+        status_code=200,
+        errors=(401, 404),
+    ),
+    Route(
+        method="GET",
+        path="/v0/spaces/{space}/decisions/{decision_id}/explain",
+        operation_id="explain_decision",
+        summary="Explain a decision's full basis.",
+        response_model=Explanation,
+        status_code=200,
+        errors=(401, 404),
+    ),
+)
+
+ROUTES_BY_ID: Mapping[str, Route] = MappingProxyType(
+    {route.operation_id: route for route in ROUTES}
+)
+"""Routes keyed by ``operation_id`` — the handle servers mount handlers onto."""

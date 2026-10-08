@@ -1,0 +1,266 @@
+{
+  "$defs": {
+    "Kind": {
+      "description": "Whether a message is a fact or an intent (docs/contract.md §3).",
+      "enum": [
+        "event",
+        "command"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "Message": {
+      "description": "The single envelope for both directions (docs/contract.md §3).",
+      "properties": {
+        "causation_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The message that directly caused this one (outcome → its command).",
+          "title": "Causation Id"
+        },
+        "confidence": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Command only, required. Calibrated P(command is correct as issued).",
+          "title": "Confidence"
+        },
+        "correlation_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Groups a chain (one converse turn, one job).",
+          "title": "Correlation Id"
+        },
+        "decision_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Command only, required. Handle for ``explain``.",
+          "title": "Decision Id"
+        },
+        "expires_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Command only, optional. After this the app must not execute; it reports ``expired``.",
+          "title": "Expires At"
+        },
+        "id": {
+          "description": "Producer-generated ULID. Idempotency key.",
+          "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/Kind",
+          "description": "Event = fact, past tense, may be ignored. Command = intent, must get an outcome."
+        },
+        "occurred_at": {
+          "description": "When it happened at the source (UTC).",
+          "format": "date-time",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "payload": {
+          "additionalProperties": true,
+          "description": "Validated against the schema declared for ``type`` (manifest or standard type).",
+          "title": "Payload",
+          "type": "object"
+        },
+        "rationale": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Command only, required. One human-readable line: why.",
+          "title": "Rationale"
+        },
+        "resources": {
+          "description": "References to app-owned content (``notes://page/123``) instead of bytes.",
+          "items": {
+            "$ref": "#/$defs/ResourceRef"
+          },
+          "title": "Resources",
+          "type": "array"
+        },
+        "source": {
+          "$ref": "#/$defs/Source",
+          "description": "The app that produced this message."
+        },
+        "space": {
+          "description": "Scope of every message; v0: one space per user.",
+          "minLength": 1,
+          "title": "Space",
+          "type": "string"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "App id. Required for commands. Events without target go to all subscribed apps.",
+          "title": "Target"
+        },
+        "type": {
+          "description": "Dotted, namespaced: ``notes.page_saved``, ``calendar.add_block``, ``command.outcome``.",
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "type",
+        "space",
+        "source",
+        "occurred_at"
+      ],
+      "title": "Message",
+      "type": "object"
+    },
+    "ResourceRef": {
+      "description": "A reference to app-owned content instead of the bytes themselves.",
+      "properties": {
+        "mime_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Media type of the content.",
+          "title": "Mime Type"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Human-readable title.",
+          "title": "Title"
+        },
+        "uri": {
+          "description": "URI of the content, e.g. ``notes://page/123``.",
+          "minLength": 1,
+          "title": "Uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uri"
+      ],
+      "title": "ResourceRef",
+      "type": "object"
+    },
+    "Source": {
+      "description": "Who produced the message.",
+      "properties": {
+        "app": {
+          "description": "App id; PPMA-originated messages use ``app: \"ppma\"``.",
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "title": "App",
+          "type": "string"
+        },
+        "app_version": {
+          "description": "Version of the producing app.",
+          "minLength": 1,
+          "title": "App Version",
+          "type": "string"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Device the app runs on.",
+          "title": "Device"
+        }
+      },
+      "required": [
+        "app",
+        "app_version"
+      ],
+      "title": "Source",
+      "type": "object"
+    }
+  },
+  "description": "Body of ``POST /v0/spaces/{space}/messages`` (docs/contract.md §8).",
+  "properties": {
+    "messages": {
+      "description": "The messages to ingest.",
+      "items": {
+        "$ref": "#/$defs/Message"
+      },
+      "maxItems": 100,
+      "minItems": 1,
+      "title": "Messages",
+      "type": "array"
+    }
+  },
+  "required": [
+    "messages"
+  ],
+  "title": "MessageBatch",
+  "type": "object"
+}
