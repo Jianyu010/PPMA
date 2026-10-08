@@ -140,7 +140,8 @@ Every port has a deterministic `fake` adapter — used by all tests and by
 `ppma serve --profile fake`, which is also the mock backend app repos develop against.
 South ports are internal and unversioned until they need to be published. The ports live in
 three modules: `types` (shared value types), `models` (decide/extract/perceive/generate/embed),
-and `harness` (JobEnvelope → JobResult).
+and `harness` (JobEnvelope → JobResult). The fake adapters live in
+`src/ppma/adapters/models/fake.py` and `src/ppma/adapters/harnesses/fake.py`.
 
 ## 4. Domain knowledge
 
