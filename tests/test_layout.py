@@ -8,6 +8,9 @@ import pytest
 # (and add an ADR if a boundary moves) in the same PR.
 COMPONENTS = [
     "ppma.api",
+    "ppma.api.app",
+    "ppma.api.auth",
+    "ppma.api.sse",
     "ppma.runtime",
     "ppma.epistemic",
     "ppma.epistemic.calibration",
@@ -53,9 +56,17 @@ def test_component_exists_and_states_its_responsibility(name: str) -> None:
     assert module.__doc__.strip(), f"{name} needs a non-empty docstring"
 
 
-def test_serve_is_not_implemented_yet() -> None:
+def test_serve_help_exits_zero() -> None:
     from ppma.cli import main
 
     with pytest.raises(SystemExit) as exit_info:
-        main(["serve"])
+        main(["serve", "--help"])
+    assert exit_info.value.code == 0
+
+
+def test_serve_unknown_profile_exits_two() -> None:
+    from ppma.cli import main
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(["serve", "--profile", "nope"])
     assert exit_info.value.code == 2

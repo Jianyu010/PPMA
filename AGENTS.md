@@ -29,8 +29,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   fake gateway adapters, in-memory storage + port test kit, agents sandbox/worker, Epistemic
   vocabulary (`triggers`, `decisions`, `records`), `Deliberation` (fake rules), `Gate`,
   `FixedCalibrator`, `Committer` + `Views`, the `EpistemicCore` facade, and the Runtime
-  (`Doorbell`, router, lanes, `Delivery`, job runner, converse). Not yet: API route mounting,
-  `bootstrap` profiles — `ppma serve` still exits "not implemented".
+  (`Doorbell`, router, lanes, `Delivery`, job runner, converse).
+- 2026-10-09 — `ppma serve --profile fake` serves contract v0 over HTTP + SSE on fake adapters and
+  in-memory storage: the API mounts `ppma_contracts.http.ROUTES` mechanically (API route mounting)
+  and `bootstrap` has real profiles.
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not
@@ -176,7 +178,7 @@ make check                           # full gate — identical to CI
 make lint | types | arch | test      # individual steps of the gate
 make fmt                             # auto-fix formatting and lint
 make contracts                       # re-export contracts/generated/ (contracts-check verifies)
-uv run ppma serve --profile fake     # Phase 2: local backend on fake adapters (app-dev mock)
+uv run ppma serve --profile fake     # local backend on fake adapters (app-dev mock)
 ```
 
 Secrets: `.env` (gitignored). Never commit keys. `.env.example` lists variables.
