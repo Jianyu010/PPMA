@@ -1,0 +1,291 @@
+"""Deliberation — the single reasoning core (ADR-0009, docs/architecture.md §2, 02).
+
+For the fake profile this is a deterministic rule set (docs/plans/2026-10-09-phase2-fake-backend.md
+decision 5). It reads state only through ``StateReader``, proposes ``Delta``s with ``records``
+builders, and reviews job proposals through the ``Gate`` before returning one typed
+``ActivationDecision``. It never writes state and never calls ``decide``: System-1 triage happens
+earlier, in the Runtime router.
+"""
+
+from collections.abc import Awaitable, Callable
+from typing import cast
+
+import ppma_contracts.standard as standard
+from ppma.epistemic import records
+from ppma.epistemic.decisions import (
+    ActivationDecision,
+    BasisRef,
+    CommandDraft,
+    DecisionKind,
+    Delta,
+    JobRequest,
+)
+from ppma.epistemic.gate import Gate
+from ppma.epistemic.triggers import (
+    EventTrigger,
+    JobResultTrigger,
+    Profile,
+    TimerTrigger,
+    Trigger,
+    UserMessageTrigger,
+)
+from ppma.gateway import ChatMessage, GenerateRequest, Generator
+from ppma.gateway.harness import Budget, JobResult
+from ppma.persistence.read import StateReader
+from ppma_contracts.converse import ConverseRequest
+from ppma_contracts.envelope import Message
+from ppma_contracts.ids import new_ulid
+from ppma_contracts.jobs import JobStatus
+from ppma_contracts.memory import ABOUT_ME, StatementOrigin
+from ppma_contracts.standard import (
+    CommandOutcomePayload,
+    PolicyChangedPayload,
+    UiDeliverBriefArgs,
+    UiNotifyArgs,
+    UserCorrectionPayload,
+    UserRequestPayload,
+)
+
+_EVENT = "event"
+_JOB = "job"
+_TIMER = "timer"
+_CONVERSE = "converse"
+
+
+class Deliberation:
+    """The single reasoning entry point; returns one ``ActivationDecision`` per trigger."""
+
+    def __init__(
+        self,
+        generator: Generator,
+        state: StateReader,
+        gate: Gate,
+        *,
+        ids: Callable[[], str] = new_ulid,
+    ) -> None:
+        self._generator = generator
+        self._state = state
+        self._gate = gate
+        self._ids = ids
+
+    async def run(
+        self,
+        trigger: Trigger,
+        profile: Profile,
+        *,
+        on_delta: Callable[[str], Awaitable[None]] | None = None,
+    ) -> ActivationDecision:
+        decision_id = self._ids()
+        match trigger:
+            case EventTrigger(message=message):
+                return await self._handle_event(message, decision_id)
+            case UserMessageTrigger(turn_id=turn_id, request=request):
+                return await self._handle_converse(request, turn_id, decision_id, profile, on_delta)
+            case TimerTrigger(timer_id=timer_id):
+                return ActivationDecision(
+                    decision_id=decision_id,
+                    kind=DecisionKind.NOOP,
+                    rationale="timer has no rule in v0",
+                    basis=(BasisRef(kind=_TIMER, ref=timer_id),),
+                )
+            case JobResultTrigger(space=space, job_id=job_id, result=result):
+                return await self._handle_job_result(space, job_id, result, decision_id)
+
+    async def _handle_event(self, message: Message, decision_id: str) -> ActivationDecision:
+        basis = (BasisRef(kind=_EVENT, ref=message.id),)
+        match message.type:
+            case standard.USER_CORRECTION:
+                correction = cast(UserCorrectionPayload, standard.parse_payload(message))
+                statement_id = correction.statement_id or self._ids()
+                return ActivationDecision(
+                    decision_id=decision_id,
+                    kind=DecisionKind.UPDATE_STATE,
+                    rationale="User correction accepted (user authority)",
+                    basis=basis,
+                    deltas=(
+                        records.statement_delta(
+                            ABOUT_ME,
+                            statement_id,
+                            text=correction.text,
+                            origin=StatementOrigin.USER,
+                            confidence=1.0,
+                        ),
+                    ),
+                )
+            case standard.USER_REQUEST:
+                request = cast(UserRequestPayload, standard.parse_payload(message))
+                text = request.text
+                if text.lower().startswith("explore:"):
+                    topic = text[len("explore:") :].strip()
+                    return ActivationDecision(
+                        decision_id=decision_id,
+                        kind=DecisionKind.START_JOB,
+                        rationale="Explore request",
+                        basis=basis,
+                        job=JobRequest(
+                            title=f"Explore: {topic[:60]}",
+                            goal=topic,
+                            completion_criteria=("A markdown brief summarizing what was found",),
+                            context=(),
+                            budget=Budget(max_wall_seconds=300),
+                        ),
+                    )
+                generation = await self._generator.generate(
+                    GenerateRequest(messages=(ChatMessage("user", text),), task="ack.request")
+                )
+                args = UiNotifyArgs(title="Request received", body=generation.text).model_dump(
+                    mode="json"
+                )
+                return ActivationDecision(
+                    decision_id=decision_id,
+                    kind=DecisionKind.ISSUE_COMMAND,
+                    rationale="Acknowledge the user's request",
+                    basis=basis,
+                    commands=(
+                        CommandDraft(
+                            target=message.source.app,
+                            type=standard.UI_NOTIFY,
+                            args=args,
+                            confidence=0.95,
+                            calibrated=False,
+                            rationale="Acknowledge the user's request",
+                        ),
+                    ),
+                )
+            case standard.COMMAND_OUTCOME:
+                outcome = cast(CommandOutcomePayload, standard.parse_payload(message))
+                if message.causation_id is None:
+                    return ActivationDecision(
+                        decision_id=decision_id,
+                        kind=DecisionKind.NOOP,
+                        rationale="outcome without causation_id",
+                        basis=basis,
+                    )
+                return ActivationDecision(
+                    decision_id=decision_id,
+                    kind=DecisionKind.UPDATE_STATE,
+                    rationale="Recorded command outcome as calibration label",
+                    basis=basis,
+                    deltas=(
+                        records.label_delta(
+                            message.causation_id,
+                            status=outcome.status.value,
+                            path=outcome.path.value,
+                            outcome_id=message.id,
+                        ),
+                    ),
+                )
+            case standard.POLICY_CHANGED:
+                policy = cast(PolicyChangedPayload, standard.parse_payload(message))
+                return ActivationDecision(
+                    decision_id=decision_id,
+                    kind=DecisionKind.UPDATE_STATE,
+                    rationale="User edited an execution-policy entry",
+                    basis=basis,
+                    deltas=(
+                        Delta(
+                            key=records.policy_key(message.source.app, policy.tool),
+                            value={**policy.model_dump(), "origin": "user"},
+                        ),
+                    ),
+                )
+            case _:
+                return ActivationDecision(
+                    decision_id=decision_id,
+                    kind=DecisionKind.NOOP,
+                    rationale=f"No rule for {message.type} in the fake profile",
+                    basis=basis,
+                )
+
+    async def _handle_converse(
+        self,
+        request: ConverseRequest,
+        turn_id: str,
+        decision_id: str,
+        profile: Profile,
+        on_delta: Callable[[str], Awaitable[None]] | None,
+    ) -> ActivationDecision:
+        generate_request = GenerateRequest(
+            messages=(ChatMessage("user", request.text),), task="converse.reply"
+        )
+        if profile.stream and on_delta is not None:
+            chunks: list[str] = []
+            async for chunk in self._generator.stream(generate_request):
+                chunks.append(chunk)
+                await on_delta(chunk)
+            reply = "".join(chunks)
+        else:
+            reply = (await self._generator.generate(generate_request)).text
+        return ActivationDecision(
+            decision_id=decision_id,
+            kind=DecisionKind.NOOP,
+            rationale="Answered in conversation",
+            basis=(BasisRef(kind=_CONVERSE, ref=turn_id),),
+            reply=reply,
+        )
+
+    async def _handle_job_result(
+        self, space: str, job_id: str, result: JobResult, decision_id: str
+    ) -> ActivationDecision:
+        record = await self._state.get(space, records.job_key(job_id))
+        if record is None:
+            return ActivationDecision(
+                decision_id=decision_id,
+                kind=DecisionKind.NOOP,
+                rationale="unknown job",
+                basis=(BasisRef(kind=_JOB, ref=job_id),),
+            )
+        title = str(record.value["title"])
+        requested_by = str(record.value["requested_by"])
+        start_decision = str(record.value["decision_id"])
+        reasons = self._gate.review_job(result)
+        if reasons:
+            return ActivationDecision(
+                decision_id=decision_id,
+                kind=DecisionKind.UPDATE_STATE,
+                rationale="Rejected job result",
+                basis=(BasisRef(kind=_JOB, ref=job_id),),
+                deltas=(
+                    records.job_delta(
+                        job_id,
+                        title=title,
+                        status=JobStatus.FAILED,
+                        decision_id=start_decision,
+                        requested_by=requested_by,
+                        correlation_id=record.value.get("correlation_id"),
+                        progress=record.value.get("progress"),
+                        summary="; ".join(reasons),
+                    ),
+                ),
+            )
+        summary = result.report.split("\n", 1)[0]
+        return ActivationDecision(
+            decision_id=decision_id,
+            kind=DecisionKind.ISSUE_COMMAND,
+            rationale="Deliver the accepted job report",
+            basis=(BasisRef(kind=_JOB, ref=job_id),),
+            commands=(
+                CommandDraft(
+                    target=requested_by,
+                    type=standard.UI_DELIVER_BRIEF,
+                    args=UiDeliverBriefArgs(title=title, body_markdown=result.report).model_dump(
+                        mode="json"
+                    ),
+                    confidence=0.9,
+                    calibrated=False,
+                    rationale="Deliver the accepted job report",
+                ),
+            ),
+            deltas=(
+                records.job_delta(
+                    job_id,
+                    title=title,
+                    status=JobStatus.COMPLETED,
+                    decision_id=start_decision,
+                    requested_by=requested_by,
+                    correlation_id=record.value.get("correlation_id"),
+                    progress=1.0,
+                    summary=summary,
+                ),
+            ),
+        )

@@ -5,6 +5,6 @@ ADR-0009), decision & output gate, commit & projection, composer, confidence cal
 Returns typed Activation Decisions: NOOP, UPDATE_STATE, ISSUE_COMMAND, START_JOB.
 
 Modules: ``triggers`` (Trigger variants, Profile), ``decisions`` (ActivationDecision and its
-parts), ``records`` (state key layout), ``commit``.
-Planned: ``interpret``, ``context``, ``deliberation``, ``gate``, ``compose``, ``calibration``.
+parts), ``records`` (state key layout), ``calibration``, ``gate``, ``deliberation``, ``commit``.
+Planned: ``interpret``, ``context``, ``compose``.
 """
