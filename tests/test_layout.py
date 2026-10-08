@@ -11,6 +11,8 @@ COMPONENTS = [
     "ppma.runtime",
     "ppma.epistemic",
     "ppma.epistemic.commit",
+    "ppma.epistemic.decisions",
+    "ppma.epistemic.triggers",
     "ppma.agents",
     "ppma.persistence",
     "ppma.persistence.read",

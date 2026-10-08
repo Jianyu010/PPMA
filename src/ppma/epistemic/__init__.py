@@ -4,6 +4,7 @@ Input interpretation, context compiler, ``Deliberation`` (the single reasoning e
 ADR-0009), decision & output gate, commit & projection, composer, confidence calibration.
 Returns typed Activation Decisions: NOOP, UPDATE_STATE, ISSUE_COMMAND, START_JOB.
 
-Planned modules: ``interpret``, ``context``, ``deliberation``, ``gate``, ``commit``,
+Modules: ``triggers`` (Trigger variants, Profile), ``decisions`` (ActivationDecision and its
+parts), ``commit``. Planned: ``interpret``, ``context``, ``deliberation``, ``gate``,
 ``compose``, ``calibration``.
 """

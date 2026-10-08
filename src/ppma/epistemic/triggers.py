@@ -1,0 +1,76 @@
+"""What starts a Deliberation, and the budget it runs under (ADR-0009).
+
+``Deliberation.run(trigger, profile)`` is the single reasoning entry point. A user question and
+a self-posed question are the same call with a different ``Trigger``; latency, routing and
+streaming differ only through the ``Profile`` that the Runtime lane supplies.
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from ppma.gateway.harness import JobResult
+from ppma_contracts.converse import ConverseRequest
+from ppma_contracts.envelope import Message
+
+
+@dataclass(frozen=True, slots=True)
+class EventTrigger:
+    """A message already recorded in the ledger (app event, or a ``command.outcome``)."""
+
+    space: str
+    seq: int
+    message: Message
+
+
+@dataclass(frozen=True, slots=True)
+class UserMessageTrigger:
+    """A converse turn. ``turn_id`` is the ledger message id of the recorded user turn."""
+
+    space: str
+    turn_id: str
+    request: ConverseRequest
+
+
+@dataclass(frozen=True, slots=True)
+class TimerTrigger:
+    """One of PPMA's own timers fired (deadlines, command expiry, scheduled reviews)."""
+
+    space: str
+    timer_id: str
+    fired_at: datetime
+    payload: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class JobResultTrigger:
+    """A bounded job finished; its result is a proposal awaiting review (invariant 4)."""
+
+    space: str
+    job_id: str
+    decision_id: str
+    result: JobResult
+
+
+Trigger = EventTrigger | UserMessageTrigger | TimerTrigger | JobResultTrigger
+
+
+@dataclass(frozen=True, slots=True)
+class Profile:
+    """Execution budget for one Deliberation; each Runtime lane has a default profile.
+
+    ``routing`` maps a port task key (e.g. ``"converse.reply"``) to an adapter name, overriding
+    bootstrap's defaults. ``stream`` asks Deliberation to emit reply text as it is produced.
+    """
+
+    name: str
+    latency_budget_s: float
+    stream: bool = False
+    cost_cap_usd: float | None = None
+    routing: Mapping[str, str] = field(default_factory=dict)
+
+
+INTERACTIVE = Profile(name="interactive", latency_budget_s=10.0, stream=True)
+BACKGROUND = Profile(name="background", latency_budget_s=120.0)
+JOBS = Profile(name="jobs", latency_budget_s=300.0)
