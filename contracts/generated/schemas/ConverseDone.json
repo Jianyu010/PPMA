@@ -19,12 +19,12 @@
     },
     "type": {
       "const": "converse.done",
+      "default": "converse.done",
       "title": "Type",
       "type": "string"
     }
   },
   "required": [
-    "type",
     "decision_id"
   ],
   "title": "ConverseDone",

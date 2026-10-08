@@ -11,8 +11,8 @@ from typing import Annotated
 
 from pydantic import Field
 
-ULID_PATTERN = r"^[0-9A-HJKMNP-TV-Z]{26}$"
-"""Crockford base32 (no I, L, O, U), uppercase, 26 characters."""
+ULID_PATTERN = r"^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+"""Crockford base32 (no I, L, O, U), uppercase, 26 chars; first char 0-7 (48-bit timestamp)."""
 
 Ulid = Annotated[str, Field(pattern=ULID_PATTERN)]
 """A ULID string. Producer-generated; doubles as an idempotency key."""

@@ -7,12 +7,12 @@
     },
     "type": {
       "const": "converse.error",
+      "default": "converse.error",
       "title": "Type",
       "type": "string"
     }
   },
   "required": [
-    "type",
     "detail"
   ],
   "title": "ConverseError",

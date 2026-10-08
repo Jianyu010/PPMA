@@ -7,12 +7,12 @@
     },
     "type": {
       "const": "converse.delta",
+      "default": "converse.delta",
       "title": "Type",
       "type": "string"
     }
   },
   "required": [
-    "type",
     "text"
   ],
   "title": "ConverseDelta",

@@ -24,14 +24,14 @@ class ConverseRequest(ContractModel):
 class ConverseDelta(ContractModel):
     """A streamed chunk of the reply text."""
 
-    type: Literal["converse.delta"]
+    type: Literal["converse.delta"] = "converse.delta"
     text: str
 
 
 class ConverseDone(ContractModel):
     """Terminal frame: the reply is complete."""
 
-    type: Literal["converse.done"]
+    type: Literal["converse.done"] = "converse.done"
     decision_id: str
     correlation_id: str | None = None
 
@@ -39,7 +39,7 @@ class ConverseDone(ContractModel):
 class ConverseError(ContractModel):
     """The converse failed."""
 
-    type: Literal["converse.error"]
+    type: Literal["converse.error"] = "converse.error"
     detail: str
 
 

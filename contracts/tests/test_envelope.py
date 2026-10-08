@@ -112,3 +112,8 @@ def test_command_round_trips_through_json(make_message) -> None:
 def test_kind_values_match_contract() -> None:
     assert Kind.EVENT.value == "event"
     assert Kind.COMMAND.value == "command"
+
+
+def test_message_rejects_id_starting_above_seven(make_message) -> None:
+    with pytest.raises(ValidationError):
+        make_message(id="81J9Q0GRYV4F8E6PXZB6H0X9M0")

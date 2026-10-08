@@ -50,6 +50,18 @@ def test_adapter_rejects_unknown_frame_type() -> None:
         CONVERSE_FRAME_ADAPTER.validate_json('{"type": "converse.other", "x": 1}')
 
 
+def test_frame_type_defaults_when_omitted() -> None:
+    assert ConverseDelta(text="hi").type == "converse.delta"
+    assert ConverseDone(decision_id="d-1").type == "converse.done"
+    assert ConverseError(detail="boom").type == "converse.error"
+
+
+def test_frame_without_type_round_trips_through_adapter() -> None:
+    frame = ConverseDelta(text="hi")
+    reloaded = CONVERSE_FRAME_ADAPTER.validate_json(frame.model_dump_json())
+    assert reloaded == frame
+
+
 def test_frames_round_trip_through_adapter() -> None:
     for frame in (
         ConverseDelta(type="converse.delta", text="hi"),
