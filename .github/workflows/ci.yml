@@ -60,6 +60,10 @@ jobs:
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: make test
 
+      - name: Conformance vs fake backend (make conformance-fake)
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: make conformance-fake
+
       - name: Contract drift (make contracts-check)
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: make contracts-check
