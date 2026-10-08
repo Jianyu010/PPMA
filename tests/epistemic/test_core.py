@@ -1,0 +1,179 @@
+"""Tests for ``ppma.epistemic.core`` — the Epistemic Core facade.
+
+Wires the real Deliberation, Gate, FixedCalibrator and Committer over the in-memory stores, so
+these tests exercise ``ingest``, ``register_manifest`` and the gate-and-calibrate-then-commit path
+of ``handle`` without any model call (fake adapters only).
+"""
+
+import itertools
+from collections.abc import Callable
+from datetime import UTC, datetime
+
+import pytest
+
+from ppma.adapters.models.fake import FakeGenerator
+from ppma.adapters.storage.memory import InMemoryEventLedger, InMemoryStateStore
+from ppma.epistemic import records
+from ppma.epistemic.calibration import FixedCalibrator
+from ppma.epistemic.commit import Committer
+from ppma.epistemic.core import EpistemicCore, Handled
+from ppma.epistemic.decisions import DecisionKind
+from ppma.epistemic.deliberation import Deliberation
+from ppma.epistemic.gate import Gate
+from ppma.epistemic.triggers import BACKGROUND, EventTrigger, UserMessageTrigger
+from ppma.epistemic.views import Views
+from ppma_contracts.converse import ConverseRequest
+from ppma_contracts.envelope import Kind, Message, Source
+from ppma_contracts.ids import new_ulid
+from ppma_contracts.jobs import JobStatus
+from ppma_contracts.manifest import AppManifest, ManifestReceipt
+from ppma_contracts.standard import UI_NOTIFY
+
+_SPACE = "space1"
+_NOW = datetime(2026, 10, 9, 12, 0, 0, tzinfo=UTC)
+
+
+def _ids() -> Callable[[], str]:
+    counter = itertools.count()
+
+    def generate() -> str:
+        return f"01J{next(counter):023d}"
+
+    return generate
+
+
+def _core() -> tuple[EpistemicCore, InMemoryEventLedger, InMemoryStateStore, Views]:
+    ledger = InMemoryEventLedger(clock=lambda: _NOW)
+    state = InMemoryStateStore(clock=lambda: _NOW)
+    committer = Committer(ledger, state, clock=lambda: _NOW, ids=_ids())
+    gate = Gate(state)
+    deliberation = Deliberation(FakeGenerator(), state, gate, ids=_ids())
+    core = EpistemicCore(deliberation, gate, FixedCalibrator(), committer)
+    return core, ledger, state, Views(state)
+
+
+def _event(type_: str, *, app: str = "notes", payload: dict[str, object] | None = None) -> Message:
+    return Message(
+        id=new_ulid(),
+        kind=Kind.EVENT,
+        type=type_,
+        space=_SPACE,
+        source=Source(app=app, app_version="0.1.0"),
+        occurred_at=_NOW,
+        payload=dict(payload or {}),
+    )
+
+
+def _manifest() -> AppManifest:
+    return AppManifest(app="notes", version="1.0.0", display_name="Notes")
+
+
+@pytest.mark.anyio
+async def test_ingest_records_an_inbound_event() -> None:
+    core, ledger, _, _ = _core()
+    message = _event("notes.page_saved")
+
+    result = await core.ingest(message)
+
+    assert result.duplicate is False
+    assert result.entry.seq == 1
+    assert (await ledger.get(_SPACE, message.id)) is not None
+
+
+@pytest.mark.anyio
+async def test_register_manifest_returns_a_receipt() -> None:
+    core, _, _, views = _core()
+
+    receipt = await core.register_manifest(_manifest())
+
+    assert isinstance(receipt, ManifestReceipt)
+    assert receipt.app == "notes"
+    assert receipt.version == "1.0.0"
+    assert receipt.registered_at == _NOW
+    assert await views.manifest("notes") is not None
+
+
+@pytest.mark.anyio
+async def test_handle_ack_request_for_registered_manifest_emits_calibrated_command() -> None:
+    core, _, _, views = _core()
+    await core.register_manifest(_manifest())
+
+    handled = await core.handle(
+        EventTrigger(
+            space=_SPACE,
+            seq=1,
+            message=_event("user.request", payload={"text": "remind me"}),
+        ),
+        BACKGROUND,
+    )
+
+    decision = handled.decision
+    assert decision.kind is DecisionKind.ISSUE_COMMAND
+    assert len(handled.applied.commands) == 1
+    command = handled.applied.commands[0].message
+    assert command.type == UI_NOTIFY
+    assert command.target == "notes"
+    assert command.confidence == 0.5
+    assert command.rationale == decision.commands[0].rationale
+    assert command.decision_id == decision.decision_id
+    assert (await views.explanation(_SPACE, decision.decision_id)) is not None
+
+
+@pytest.mark.anyio
+async def test_handle_without_manifest_drops_the_command_but_stays_explainable() -> None:
+    core, _, _, views = _core()
+
+    handled = await core.handle(
+        EventTrigger(
+            space=_SPACE,
+            seq=1,
+            message=_event("user.request", payload={"text": "remind me"}),
+        ),
+        BACKGROUND,
+    )
+
+    decision = handled.decision
+    assert decision.commands == ()
+    assert decision.kind is DecisionKind.NOOP
+    assert "not issued: no manifest for app 'notes'" in decision.rationale
+    assert handled.applied.commands == ()
+    explanation = await views.explanation(_SPACE, decision.decision_id)
+    assert explanation is not None
+    assert explanation.rationale == decision.rationale
+
+
+@pytest.mark.anyio
+async def test_handle_explore_request_starts_a_job_and_tracks_provenance() -> None:
+    core, _, state, views = _core()
+    message = _event("user.request", payload={"text": "explore: quantum dots"})
+
+    handled: Handled = await core.handle(
+        EventTrigger(space=_SPACE, seq=1, message=message), BACKGROUND
+    )
+
+    assert handled.decision.kind is DecisionKind.START_JOB
+    assert handled.job_id is not None
+    job = await views.job(_SPACE, handled.job_id)
+    assert job is not None
+    assert job.status is JobStatus.QUEUED
+    assert job.decision_id == handled.decision.decision_id
+    record = await state.get(_SPACE, records.job_key(handled.job_id))
+    assert record is not None
+    assert record.value["requested_by"] == "notes"
+    assert record.provenance.trigger == message.id
+
+
+@pytest.mark.anyio
+async def test_handle_converse_turn_maps_turn_id_as_causation() -> None:
+    core, _, _, _ = _core()
+    request = ConverseRequest(app="notes", text="hello", correlation_id="c-1")
+
+    handled = await core.handle(
+        UserMessageTrigger(space=_SPACE, turn_id="t-1", request=request), BACKGROUND
+    )
+
+    events = handled.applied.events
+    turns = [entry for entry in events if entry.message.type == "converse.turn"]
+    assert len(turns) == 1
+    assert turns[0].message.causation_id == "t-1"
+    assert turns[0].message.correlation_id == "c-1"
