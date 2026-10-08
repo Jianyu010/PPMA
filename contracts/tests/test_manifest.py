@@ -136,7 +136,7 @@ def test_duplicate_tool_name_is_rejected(calendar_manifest: AppManifest) -> None
 
 
 def test_all_duplicate_tools_are_listed(calendar_manifest: AppManifest) -> None:
-    def tool(name: str) -> dict[str, str]:
+    def tool(name: str) -> dict[str, object]:
         return {
             "name": name,
             "description": "x",
@@ -218,8 +218,9 @@ def test_unknown_fields_are_ignored(calendar_manifest: AppManifest) -> None:
 
 
 def test_tool_lookup_helper(calendar_manifest: AppManifest) -> None:
-    assert calendar_manifest.tool("calendar.add_block") is not None
-    assert calendar_manifest.tool("calendar.add_block").name == "calendar.add_block"
+    tool = calendar_manifest.tool("calendar.add_block")
+    assert tool is not None
+    assert tool.name == "calendar.add_block"
     assert calendar_manifest.tool("calendar.nope") is None
 
 

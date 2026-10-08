@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from pydantic import BaseModel
@@ -63,10 +64,11 @@ class SampleModel(BaseModel):
 
 
 class FakeExtractor:
-    async def extract(
-        self, content: str, schema: type[SampleModel], *, task: str
-    ) -> Extraction[SampleModel]:
-        return Extraction(schema(title=content, count=1), 0.9, False, _provenance())
+    async def extract[T: BaseModel](
+        self, content: str, schema: type[T], *, task: str
+    ) -> Extraction[T]:
+        value = schema.model_validate({"title": content, "count": 1})
+        return Extraction(value, 0.9, False, _provenance())
 
 
 async def use_extractor(
@@ -165,7 +167,7 @@ async def use_harness(harness: Harness, envelope: JobEnvelope) -> JobResult:
     return await harness.run(envelope)
 
 
-def test_harness_protocol_runs(tmp_path) -> None:
+def test_harness_protocol_runs(tmp_path: Path) -> None:
     envelope = JobEnvelope(
         job_id="j1",
         goal="goal",
