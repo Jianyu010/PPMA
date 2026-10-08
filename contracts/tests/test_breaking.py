@@ -56,28 +56,19 @@ def test_changelog_heading_does_not_prefix_match() -> None:
     assert breaking.changelog_heading(changelog, "0.2") is None
 
 
-def test_changelog_release_error_accepts_dated_section() -> None:
+def test_changelog_section_error_accepts_dated_section() -> None:
     changelog = "# Changelog\n\n## 0.2.0 — 2026-10-09\n- something\n"
-    assert breaking.changelog_release_error(changelog, "0.2.0") is None
+    assert breaking.changelog_section_error(changelog, "0.2.0") is None
 
 
-def test_changelog_release_error_missing_section() -> None:
-    changelog = "# Changelog\n\n## Unreleased\n"
-    assert "no section for 0.2.0" in (breaking.changelog_release_error(changelog, "0.2.0") or "")
-
-
-def test_changelog_release_error_rejects_unreleased() -> None:
+def test_changelog_section_error_accepts_unreleased_section() -> None:
     changelog = "# Changelog\n\n## 0.2.0 — unreleased\n- something\n"
-    message = breaking.changelog_release_error(changelog, "0.2.0")
-    assert message is not None
-    assert "Date it before releasing" in message
+    assert breaking.changelog_section_error(changelog, "0.2.0") is None
 
 
-def test_changelog_release_error_rejects_unreleased_case_insensitive() -> None:
-    changelog = "# Changelog\n\n## 0.2.0 — Unreleased\n- something\n"
-    message = breaking.changelog_release_error(changelog, "0.2.0")
-    assert message is not None
-    assert "unreleased" in message.lower()
+def test_changelog_section_error_missing_section() -> None:
+    changelog = "# Changelog\n\n## Unreleased\n"
+    assert "no section for 0.2.0" in (breaking.changelog_section_error(changelog, "0.2.0") or "")
 
 
 def test_evaluate_accepts_minor_bump_with_changelog() -> None:
@@ -98,10 +89,10 @@ def test_evaluate_rejects_missing_changelog_section() -> None:
     assert "CHANGELOG" in message
 
 
-def test_evaluate_rejects_unreleased_changelog_section() -> None:
+def test_evaluate_accepts_unreleased_changelog_section() -> None:
     ok, message = breaking.evaluate_breaking_change("0.1.0", "0.2.0", "## 0.2.0 — unreleased\n")
-    assert not ok
-    assert "Date it before releasing" in message
+    assert ok
+    assert "0.2.0" in message
 
 
 def test_no_tag_path_skips_check(

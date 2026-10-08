@@ -59,21 +59,16 @@ def changelog_heading(changelog_text: str, version: str) -> str | None:
     return None
 
 
-def changelog_release_error(changelog_text: str, version: str) -> str | None:
-    """Return a message when the changelog has no *dated* section for ``version``, else ``None``.
+def changelog_section_error(changelog_text: str, version: str) -> str | None:
+    """Return a message when the changelog has no ``## <version>`` section, else ``None``.
 
-    A ``## <version>`` heading still marked "unreleased" is rejected: the releaser must date it.
+    An "unreleased" heading is accepted here: the breaking gate only needs the bumped version to
+    have a section. Requiring a date is release verification's job (``verify_release.py``).
     """
-    heading = changelog_heading(changelog_text, version)
-    if heading is None:
+    if changelog_heading(changelog_text, version) is None:
         return (
             f"contracts/CHANGELOG.md has no section for {version}. Add a "
             f"`## {version}` heading to the changelog."
-        )
-    if "unreleased" in heading.lower():
-        return (
-            f"contracts/CHANGELOG.md section for {version} is still marked 'unreleased' "
-            f"(`{heading.strip()}`). Date it before releasing."
         )
     return None
 
@@ -84,7 +79,7 @@ def evaluate_breaking_change(
     """Decide whether a detected breaking change is properly released.
 
     Returns ``(ok, message)``: a breaking change passes only when the version bumps MINOR and the
-    changelog has a dated section for the new version.
+    changelog has a section for the new version.
     """
     if not minor_bumped(tag_version, new_version):
         return (
@@ -93,7 +88,7 @@ def evaluate_breaking_change(
             f"tag {tag_version!r} (0.x rule, AGENTS.md §6). Bump the MINOR version in "
             "contracts/pyproject.toml, or make the change additive so it is non-breaking.",
         )
-    error = changelog_release_error(changelog_text, new_version)
+    error = changelog_section_error(changelog_text, new_version)
     if error is not None:
         return (False, error)
     return (
