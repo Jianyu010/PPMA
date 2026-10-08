@@ -5,11 +5,13 @@ and converse paths end to end, exercising the fake-profile rules (docs/plans/202
 fake-backend.md decision 5) through the production Runtime → Core → commit path.
 """
 
+import asyncio
 from pathlib import Path
 
 import anyio
 import pytest
 
+from ppma.gateway.harness import JobEnvelope, JobResult
 from ppma_contracts.converse import ConverseDelta, ConverseDone, ConverseRequest
 from ppma_contracts.ingest import MessageBatch
 from ppma_contracts.manifest import AppManifest
@@ -17,6 +19,22 @@ from ppma_contracts.standard import PPMA_JOB_UPDATED, PPMA_MEMORY_UPDATED, UI_NO
 from tests.runtime import helpers
 
 _SPACE = "space1"
+
+
+class _SlowHarness:
+    """A harness whose ``run`` never finishes, to hold a job in flight during ``stop``."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+
+    @property
+    def name(self) -> str:
+        return "slow"
+
+    async def run(self, envelope: JobEnvelope) -> JobResult:
+        self.started.set()
+        await asyncio.sleep(3600)
+        raise AssertionError("the slow harness must be cancelled by stop()")
 
 
 def _manifest() -> AppManifest:
@@ -163,6 +181,51 @@ async def test_converse_streams_deltas_that_join_to_the_reply(tmp_path: Path) ->
         assert explanation is not None
     finally:
         await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_converse_without_correlation_id_threads_one_through_the_turn(
+    tmp_path: Path,
+) -> None:
+    built = helpers.build_runtime(tmp_path)
+    await built.runtime.start()
+    try:
+        request = ConverseRequest(app="notes", text="thread me")
+        frames: list[object] = []
+        async for frame in built.runtime.converse(_SPACE, request):
+            frames.append(frame)
+
+        done = frames[-1]
+        assert isinstance(done, ConverseDone)
+        correlation_id = done.correlation_id
+        assert correlation_id is not None
+
+        entries = list(await built.ledger.read(_SPACE, after=0, limit=100))
+        turns = [entry for entry in entries if entry.message.type == "converse.turn"]
+        assert [turn.message.payload["role"] for turn in turns] == ["user", "assistant"]
+        assert all(turn.message.correlation_id == correlation_id for turn in turns)
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_stop_returns_promptly_while_a_job_is_inflight(tmp_path: Path) -> None:
+    slow = _SlowHarness()
+    built = helpers.build_runtime(tmp_path, harness=slow)
+    await built.core.register_manifest(_manifest())
+    await built.runtime.start()
+    try:
+        await built.runtime.doorbell.ingest(
+            _SPACE,
+            MessageBatch(
+                messages=[helpers.event(_SPACE, "user.request", payload={"text": "explore: topic"})]
+            ),
+        )
+        with anyio.fail_after(5.0):
+            await slow.started.wait()
+    finally:
+        with anyio.fail_after(2.0):
+            await built.runtime.stop()
 
 
 @pytest.mark.anyio

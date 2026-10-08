@@ -75,9 +75,14 @@ class Runtime:
             await lane.start()
 
     async def stop(self) -> None:
-        """Stop every lane's worker pool."""
+        """Stop every lane's worker pool, then cancel and await any outstanding job tasks."""
         for lane in self._lanes.values():
             await lane.stop()
+        tasks = list(self._tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _handle(
         self,
@@ -121,7 +126,11 @@ class Runtime:
 
         future = self._lanes[INTERACTIVE.name].submit(
             LaneItem(
-                trigger=UserMessageTrigger(space=space, turn_id=turn.id, request=request),
+                trigger=UserMessageTrigger(
+                    space=space,
+                    turn_id=turn.id,
+                    request=request.model_copy(update={"correlation_id": correlation_id}),
+                ),
                 on_delta=on_delta,
             )
         )

@@ -22,6 +22,7 @@ from ppma.epistemic.core import EpistemicCore
 from ppma.epistemic.deliberation import Deliberation
 from ppma.epistemic.gate import Gate
 from ppma.epistemic.views import Views
+from ppma.gateway.harness import Harness
 from ppma.persistence.read import LedgerEntry, StateRecord
 from ppma.runtime.router import Router
 from ppma.runtime.service import Runtime
@@ -40,7 +41,7 @@ class Built:
     views: Views
 
 
-def build_runtime(root: Path) -> Built:
+def build_runtime(root: Path, *, harness: Harness | None = None) -> Built:
     """Wire the real Core + Runtime over fresh in-memory stores and fake adapters."""
     ledger = InMemoryEventLedger()
     state = InMemoryStateStore()
@@ -49,7 +50,7 @@ def build_runtime(root: Path) -> Built:
     deliberation = Deliberation(FakeGenerator(), state, gate)
     core = EpistemicCore(deliberation, gate, FixedCalibrator(), committer)
     router = Router(FakeDecider())
-    runtime = Runtime(core, router, ledger, FakeHarness(), Sandbox(root))
+    runtime = Runtime(core, router, ledger, harness or FakeHarness(), Sandbox(root))
     return Built(runtime=runtime, core=core, ledger=ledger, state=state, views=Views(state))
 
 
