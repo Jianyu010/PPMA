@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from ppma.epistemic.calibration import Calibrator
-from ppma.epistemic.commit import AppendResult, Applied, Committer
+from ppma.epistemic.commit import Applied, Committer
 from ppma.epistemic.decisions import ActivationDecision, DecisionKind
 from ppma.epistemic.deliberation import Deliberation
 from ppma.epistemic.gate import Gate
@@ -24,10 +24,19 @@ from ppma.epistemic.triggers import (
     Trigger,
     UserMessageTrigger,
 )
+from ppma.persistence.read import LedgerEntry
 from ppma_contracts.envelope import Message
 from ppma_contracts.ids import new_ulid
 from ppma_contracts.jobs import JobStatus
 from ppma_contracts.manifest import AppManifest, ManifestReceipt
+
+
+@dataclass(frozen=True, slots=True)
+class Ingested:
+    """The outcome of ``ingest``: the recorded ledger entry and whether it was a duplicate."""
+
+    entry: LedgerEntry
+    duplicate: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,9 +66,10 @@ class EpistemicCore:
         self._committer = committer
         self._ids = ids
 
-    async def ingest(self, message: Message) -> AppendResult:
+    async def ingest(self, message: Message) -> Ingested:
         """Record an inbound app event through the ledger (dedupe is the ledger's job)."""
-        return await self._committer.record_inbound(message)
+        result = await self._committer.record_inbound(message)
+        return Ingested(entry=result.entry, duplicate=result.duplicate)
 
     async def register_manifest(self, manifest: AppManifest) -> ManifestReceipt:
         """Store an app manifest and return its receipt (docs/contract.md §8)."""

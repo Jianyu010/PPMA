@@ -16,7 +16,7 @@ from ppma.adapters.storage.memory import InMemoryEventLedger, InMemoryStateStore
 from ppma.epistemic import records
 from ppma.epistemic.calibration import FixedCalibrator
 from ppma.epistemic.commit import Committer
-from ppma.epistemic.core import EpistemicCore, Handled
+from ppma.epistemic.core import EpistemicCore, Handled, Ingested
 from ppma.epistemic.decisions import DecisionKind
 from ppma.epistemic.deliberation import Deliberation
 from ppma.epistemic.gate import Gate
@@ -75,9 +75,26 @@ async def test_ingest_records_an_inbound_event() -> None:
 
     result = await core.ingest(message)
 
+    assert isinstance(result, Ingested)
     assert result.duplicate is False
     assert result.entry.seq == 1
+    assert result.entry.message.id == message.id
     assert (await ledger.get(_SPACE, message.id)) is not None
+
+
+@pytest.mark.anyio
+async def test_ingest_reports_a_duplicate_on_repost() -> None:
+    core, _, _, _ = _core()
+    message = _event("notes.page_saved")
+
+    first = await core.ingest(message)
+    second = await core.ingest(message)
+
+    assert isinstance(first, Ingested)
+    assert isinstance(second, Ingested)
+    assert first.duplicate is False
+    assert second.duplicate is True
+    assert second.entry.seq == first.entry.seq
 
 
 @pytest.mark.anyio

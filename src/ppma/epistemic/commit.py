@@ -22,14 +22,7 @@ from typing import Any
 from ppma.epistemic import records
 from ppma.epistemic.decisions import ActivationDecision, CommandDraft, DecisionKind, Delta
 from ppma.persistence.read import CommitProvenance, LedgerEntry, StateRecord
-from ppma.persistence.write import (
-    AppendResult as AppendResult,
-)
-from ppma.persistence.write import (
-    EventLedger,
-    StateChange,
-    StateStore,
-)
+from ppma.persistence.write import AppendResult, EventLedger, StateChange, StateStore
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
 from ppma_contracts.jobs import JobStatus
