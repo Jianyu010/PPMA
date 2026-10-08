@@ -1,0 +1,278 @@
+"""Shared plumbing for API tests: a fake-backed app plus a streaming ASGI test client.
+
+httpx's ``ASGITransport`` buffers a streaming response, so it cannot read ``/stream`` or
+``/converse`` incrementally. This module drives the FastAPI app directly over a minimal ASGI
+``receive``/``send`` pair instead: one ``send`` becomes one yielded chunk, which is what makes the
+SSE walkthrough and the heartbeat tests possible without a real socket.
+"""
+
+import asyncio
+import json
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import anyio
+from pydantic import BaseModel
+
+from ppma.adapters.storage.memory import InMemoryEventLedger, InMemoryStateStore
+from ppma.api.app import create_app
+from ppma.api.auth import DevTokenAuth
+from ppma.epistemic.core import EpistemicCore
+from ppma.epistemic.views import Views
+from ppma.runtime.service import Runtime
+from ppma_conformance.sse import SseEvent, parse_sse
+from ppma_contracts.envelope import Kind, Message, Source
+from ppma_contracts.ids import new_ulid
+from ppma_contracts.manifest import AppManifest
+from tests.runtime import helpers as runtime_helpers
+
+AUTH = {"authorization": "Bearer dev"}
+JSON_HEADERS = {"content-type": "application/json"}
+
+
+@dataclass
+class AppBuilt:
+    """A fake-backed FastAPI app plus handles on its stores for assertions."""
+
+    app: Any
+    runtime: Runtime
+    core: EpistemicCore
+    ledger: InMemoryEventLedger
+    state: InMemoryStateStore
+    views: Views
+
+
+@dataclass
+class Response:
+    """A complete, non-streamed ASGI response."""
+
+    status: int
+    headers: list[tuple[bytes, bytes]]
+    body: bytes
+
+    def header(self, name: str) -> str | None:
+        """Return the (case-insensitive) decoded value of ``name``, or ``None``."""
+        for key, value in self.headers:
+            if key.decode("latin-1").lower() == name.lower():
+                return value.decode("latin-1")
+        return None
+
+    def json(self) -> Any:
+        """Parse the body as JSON."""
+        return json.loads(self.body)
+
+
+def build_app(root: Path, *, heartbeat_interval: float = 0.05) -> AppBuilt:
+    """Wire the real Core + Runtime over in-memory stores and wrap them in the API."""
+    built = runtime_helpers.build_runtime(root)
+    app = create_app(
+        built.runtime,
+        built.views,
+        built.core,
+        auth=DevTokenAuth(),
+        heartbeat_interval=heartbeat_interval,
+    )
+    return AppBuilt(
+        app=app,
+        runtime=built.runtime,
+        core=built.core,
+        ledger=built.ledger,
+        state=built.state,
+        views=built.views,
+    )
+
+
+def manifest(app: str = "notes", *, version: str = "1.0.0") -> AppManifest:
+    """A minimal valid manifest (no tools); enough to ungate standard commands."""
+    return AppManifest(app=app, version=version, display_name=app.title())
+
+
+def event(
+    space: str,
+    type_: str,
+    *,
+    app: str = "notes",
+    payload: Mapping[str, Any] | None = None,
+    causation_id: str | None = None,
+) -> Message:
+    """An inbound app event (``kind="event"``)."""
+    return Message(
+        id=new_ulid(),
+        kind=Kind.EVENT,
+        type=type_,
+        space=space,
+        source=Source(app=app, app_version="0.1.0"),
+        occurred_at=datetime.now(UTC),
+        causation_id=causation_id,
+        payload=dict(payload or {}),
+    )
+
+
+def command(space: str, type_: str, target: str, *, app: str = "notes") -> Message:
+    """An inbound command (``kind="command"``); used only to prove commands are rejected."""
+    return Message(
+        id=new_ulid(),
+        kind=Kind.COMMAND,
+        type=type_,
+        space=space,
+        source=Source(app=app, app_version="0.1.0"),
+        target=target,
+        occurred_at=datetime.now(UTC),
+        payload={},
+        confidence=0.8,
+        rationale="test command",
+        decision_id=new_ulid(),
+    )
+
+
+@asynccontextmanager
+async def running_backend(
+    root: Path, *, heartbeat_interval: float = 0.05
+) -> AsyncIterator[AppBuilt]:
+    """Build a fake-backed app and start/stop its Runtime around the test."""
+    built = build_app(root, heartbeat_interval=heartbeat_interval)
+    await built.runtime.start()
+    try:
+        yield built
+    finally:
+        await built.runtime.stop()
+
+
+def json_body(obj: BaseModel | dict[str, Any] | list[Any]) -> bytes:
+    """Serialize a contract model (or raw JSON-able object) to request-body bytes."""
+    if isinstance(obj, BaseModel):
+        obj = obj.model_dump(mode="json")
+    return json.dumps(obj).encode("utf-8")
+
+
+async def open_stream(
+    app: Any,
+    method: str,
+    path: str,
+    *,
+    headers: Mapping[str, str] | None = None,
+    body: bytes = b"",
+) -> tuple[int, list[tuple[bytes, bytes]], AsyncGenerator[bytes, None]]:
+    """Start one ASGI request and return its status, headers and a streaming body iterator."""
+    header_items = dict(headers or {})
+    base, _, query = path.partition("?")
+    scope: dict[str, Any] = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": base,
+        "raw_path": base.encode("latin-1"),
+        "query_string": query.encode("latin-1"),
+        "headers": [
+            (name.lower().encode("latin-1"), value.encode("latin-1"))
+            for name, value in header_items.items()
+        ],
+        "server": ("testserver", 80),
+        "client": ("testclient", 50000),
+        "root_path": "",
+    }
+
+    queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    request_body = [body]
+
+    async def receive() -> dict[str, Any]:
+        if request_body:
+            return {"type": "http.request", "body": request_body.pop(0), "more_body": False}
+        # Park forever: the app's disconnect listener waits here while we stream.
+        blocker = asyncio.Event()
+        await blocker.wait()
+        raise AssertionError("unreachable: a test never sends http.disconnect")
+
+    async def send(message: dict[str, Any]) -> None:
+        await queue.put(message)
+
+    task = asyncio.create_task(app(scope, receive, send))
+
+    try:
+        async with asyncio.timeout(10):
+            while True:
+                message = await queue.get()
+                if message["type"] == "http.response.start":
+                    status: int = message["status"]
+                    header_list: list[tuple[bytes, bytes]] = list(message.get("headers", []))
+                    break
+    except BaseException:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        raise
+
+    async def body_iter() -> AsyncGenerator[bytes, None]:
+        try:
+            while True:
+                message = await queue.get()
+                if message["type"] != "http.response.body":
+                    continue
+                chunk = message.get("body", b"")
+                more = message.get("more_body", False)
+                if chunk:
+                    yield chunk
+                if not more:
+                    return
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    return status, header_list, body_iter()
+
+
+async def request(
+    app: Any,
+    method: str,
+    path: str,
+    *,
+    headers: Mapping[str, str] | None = None,
+    body: bytes = b"",
+) -> Response:
+    """Run one request to completion and return the full response."""
+    status, header_list, body_iter = await open_stream(
+        app, method, path, headers=headers, body=body
+    )
+    chunks: list[bytes] = []
+    async for chunk in body_iter:
+        chunks.append(chunk)
+    return Response(status=status, headers=header_list, body=b"".join(chunks))
+
+
+async def read_sse(
+    app: Any,
+    method: str,
+    path: str,
+    *,
+    headers: Mapping[str, str] | None = None,
+    body: bytes = b"",
+    timeout: float = 5.0,
+    predicate: Callable[[SseEvent], bool] | None = None,
+    max_events: int | None = None,
+) -> tuple[int, list[tuple[bytes, bytes]], list[SseEvent]]:
+    """Stream one SSE request, collecting events until ``predicate``/``max_events`` or the end.
+
+    Raises ``TimeoutError`` if the stream neither satisfies ``predicate`` nor ends within
+    ``timeout`` — so a bug fails the test instead of hanging.
+    """
+    status, header_list, body_iter = await open_stream(
+        app, method, path, headers=headers, body=body
+    )
+    events: list[SseEvent] = []
+    try:
+        with anyio.fail_after(timeout):
+            async for chunk in body_iter:
+                for sse in parse_sse(chunk.decode("utf-8").splitlines(keepends=True)):
+                    events.append(sse)
+                    if predicate is not None and predicate(sse):
+                        return status, header_list, events
+                    if max_events is not None and len(events) >= max_events:
+                        return status, header_list, events
+    finally:
+        await body_iter.aclose()
+    return status, header_list, events
