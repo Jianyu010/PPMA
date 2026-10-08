@@ -1,0 +1,155 @@
+"""Runtime composition: doorbell, router, lanes, delivery, jobs, converse (docs/architecture.md §2).
+
+Builds the three lanes, wires their shared handler to ``core.handle`` plus lifecycle execution
+(a START_JOB decision launches ``JobRunner.start_job`` as a background task), and exposes the
+doorbell and delivery streams plus converse streaming. The Runtime executes routing and lifecycle
+only — it never decides domain truth and never commits state.
+"""
+
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import UTC, datetime
+
+from ppma.agents.sandbox import Sandbox
+from ppma.epistemic.commit import CONVERSE_TURN
+from ppma.epistemic.core import EpistemicCore, Handled
+from ppma.epistemic.decisions import DecisionKind
+from ppma.epistemic.triggers import (
+    BACKGROUND,
+    INTERACTIVE,
+    JOBS,
+    Profile,
+    Trigger,
+    UserMessageTrigger,
+)
+from ppma.gateway.harness import Harness
+from ppma.persistence.read import EventLedgerReader
+from ppma.runtime.delivery import Delivery
+from ppma.runtime.doorbell import Doorbell
+from ppma.runtime.jobs import JobRunner
+from ppma.runtime.lanes import Lane, LaneItem, Lanes
+from ppma.runtime.router import Router
+from ppma_contracts.converse import (
+    ConverseDelta,
+    ConverseDone,
+    ConverseError,
+    ConverseFrame,
+    ConverseRequest,
+)
+from ppma_contracts.envelope import Kind, Message, Source
+from ppma_contracts.ids import new_ulid
+
+_UNKNOWN_APP_VERSION = "0.0.0"
+
+
+class Runtime:
+    """Wires the doorbell, router, lanes, delivery and job runner into one daemon."""
+
+    def __init__(
+        self,
+        core: EpistemicCore,
+        router: Router,
+        ledger: EventLedgerReader,
+        harness: Harness,
+        sandbox: Sandbox,
+    ) -> None:
+        self._core = core
+        self._router = router
+        self._harness = harness
+        self._sandbox = sandbox
+        self._tasks: set[asyncio.Task[None]] = set()
+
+        lanes: dict[str, Lane] = {
+            INTERACTIVE.name: Lane(INTERACTIVE.name, INTERACTIVE, 4, self._handle),
+            BACKGROUND.name: Lane(BACKGROUND.name, BACKGROUND, 2, self._handle),
+            JOBS.name: Lane(JOBS.name, JOBS, 1, self._handle),
+        }
+        self._lanes: Lanes = lanes
+        self._jobs = JobRunner(core, harness, sandbox, lanes)
+        self.doorbell = Doorbell(core, router, lanes)
+        self.delivery = Delivery(ledger)
+
+    async def start(self) -> None:
+        """Start every lane's worker pool."""
+        for lane in self._lanes.values():
+            await lane.start()
+
+    async def stop(self) -> None:
+        """Stop every lane's worker pool."""
+        for lane in self._lanes.values():
+            await lane.stop()
+
+    async def _handle(
+        self,
+        trigger: Trigger,
+        profile: Profile,
+        on_delta: Callable[[str], Awaitable[None]] | None,
+    ) -> Handled:
+        handled = await self._core.handle(trigger, profile, on_delta=on_delta)
+        if handled.decision.kind is DecisionKind.START_JOB and handled.job_id is not None:
+            task = asyncio.create_task(
+                self._jobs.start_job(trigger.space, handled.decision, handled.job_id)
+            )
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+        return handled
+
+    def converse(self, space: str, request: ConverseRequest) -> AsyncIterator[ConverseFrame]:
+        """Stream a converse turn as ``converse.delta`` frames and a terminal frame."""
+        return self._stream_converse(space, request)
+
+    async def _stream_converse(
+        self, space: str, request: ConverseRequest
+    ) -> AsyncIterator[ConverseFrame]:
+        correlation_id = request.correlation_id or new_ulid()
+        turn = Message(
+            id=new_ulid(),
+            kind=Kind.EVENT,
+            type=CONVERSE_TURN,
+            space=space,
+            source=Source(app=request.app, app_version=_UNKNOWN_APP_VERSION),
+            occurred_at=datetime.now(UTC),
+            correlation_id=correlation_id,
+            payload={"role": "user", "text": request.text},
+        )
+        await self._core.ingest(turn)
+
+        queue: asyncio.Queue[str | None] = asyncio.Queue()
+
+        async def on_delta(chunk: str) -> None:
+            await queue.put(chunk)
+
+        future = self._lanes[INTERACTIVE.name].submit(
+            LaneItem(
+                trigger=UserMessageTrigger(space=space, turn_id=turn.id, request=request),
+                on_delta=on_delta,
+            )
+        )
+
+        result: Handled | None = None
+        error: Exception | None = None
+
+        async def finish() -> None:
+            nonlocal result, error
+            try:
+                result = await future
+            except Exception as exc:
+                error = exc
+            finally:
+                await queue.put(None)
+
+        finisher = asyncio.create_task(finish())
+        try:
+            while True:
+                chunk = await queue.get()
+                if chunk is None:
+                    break
+                yield ConverseDelta(text=chunk)
+        finally:
+            await finisher
+
+        if error is not None:
+            yield ConverseError(detail=f"{type(error).__name__}: {error}")
+            return
+        assert result is not None
+        yield ConverseDone(decision_id=result.decision.decision_id, correlation_id=correlation_id)

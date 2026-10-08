@@ -1,0 +1,79 @@
+"""Tests for ``ppma.runtime.doorbell`` — batch validation, recording and dedupe."""
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from ppma.runtime.doorbell import IngestRejected
+from ppma_contracts.envelope import Kind, Message, Source
+from ppma_contracts.errors import COMMANDS_NOT_ACCEPTED, SPACE_MISMATCH
+from ppma_contracts.ids import new_ulid
+from ppma_contracts.ingest import MessageBatch
+from tests.runtime import helpers
+
+_SPACE = "space1"
+_NOW = datetime(2026, 10, 9, 12, 0, 0, tzinfo=UTC)
+
+
+def _command(space: str) -> Message:
+    return Message(
+        id=new_ulid(),
+        kind=Kind.COMMAND,
+        type="ui.notify",
+        space=space,
+        source=Source(app="ppma", app_version="0.0.0"),
+        target="notes",
+        occurred_at=_NOW,
+        confidence=0.5,
+        rationale="why",
+        decision_id=new_ulid(),
+        payload={"title": "hi", "body": "there"},
+    )
+
+
+@pytest.mark.anyio
+async def test_doorbell_rejects_command_batch_and_records_nothing(tmp_path: Path) -> None:
+    built = helpers.build_runtime(tmp_path)
+    command = _command(_SPACE)
+    batch = MessageBatch(messages=[command])
+
+    with pytest.raises(IngestRejected) as exc:
+        await built.runtime.doorbell.ingest(_SPACE, batch)
+
+    assert exc.value.code == COMMANDS_NOT_ACCEPTED
+    assert exc.value.ids == [command.id]
+    assert list(await built.ledger.read(_SPACE, after=0, limit=100)) == []
+    assert list(await built.state.list(_SPACE, prefix="")) == []
+
+
+@pytest.mark.anyio
+async def test_doorbell_rejects_space_mismatch_and_records_nothing(tmp_path: Path) -> None:
+    built = helpers.build_runtime(tmp_path)
+    message = helpers.event("other-space", "notes.page_saved")
+    batch = MessageBatch(messages=[message])
+
+    with pytest.raises(IngestRejected) as exc:
+        await built.runtime.doorbell.ingest(_SPACE, batch)
+
+    assert exc.value.code == SPACE_MISMATCH
+    assert exc.value.ids == [message.id]
+    assert list(await built.ledger.read(_SPACE, after=0, limit=100)) == []
+    assert list(await built.state.list(_SPACE, prefix="")) == []
+
+
+@pytest.mark.anyio
+async def test_doorbell_reports_duplicates_on_repost(tmp_path: Path) -> None:
+    built = helpers.build_runtime(tmp_path)
+    message = helpers.event(_SPACE, "notes.page_saved")
+    batch = MessageBatch(messages=[message])
+
+    first = await built.runtime.doorbell.ingest(_SPACE, batch)
+    second = await built.runtime.doorbell.ingest(_SPACE, batch)
+
+    assert first.accepted == [message.id]
+    assert first.duplicates == []
+    assert second.accepted == []
+    assert second.duplicates == [message.id]
+    entries = list(await built.ledger.read(_SPACE, after=0, limit=100))
+    assert [entry.message.id for entry in entries] == [message.id]

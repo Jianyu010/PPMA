@@ -1,0 +1,66 @@
+"""Doorbell & ingress: validate a batch, then record and route it (docs/architecture.md §2, 01).
+
+Every inbound message enters here. The whole batch is validated first so a rejected batch records
+nothing (docs/contract.md §8): a ``kind: command`` message or a space disagreement raises
+``IngestRejected``. Accepted messages are recorded through the Core (dedupe on id); non-duplicates
+are then routed and submitted to a lane fire-and-forget, so the doorbell never awaits a decision.
+"""
+
+from ppma.epistemic.core import EpistemicCore
+from ppma.epistemic.triggers import EventTrigger
+from ppma.runtime.lanes import LaneItem, Lanes
+from ppma.runtime.router import Router
+from ppma_contracts.errors import COMMANDS_NOT_ACCEPTED, SPACE_MISMATCH
+from ppma_contracts.ingest import IngestResult, MessageBatch
+
+
+class IngestRejected(Exception):
+    """A batch was rejected as a whole; ``code``/``detail``/``ids`` map to ``ErrorResponse``."""
+
+    def __init__(self, code: str, detail: str, ids: list[str]) -> None:
+        self.code = code
+        self.detail = detail
+        self.ids = ids
+        super().__init__(f"{code}: {detail}")
+
+
+class Doorbell:
+    """Validates, records and routes inbound messages (docs/contract.md §8)."""
+
+    def __init__(self, core: EpistemicCore, router: Router, lanes: Lanes) -> None:
+        self._core = core
+        self._router = router
+        self._lanes = lanes
+
+    async def ingest(self, space: str, batch: MessageBatch) -> IngestResult:
+        command_ids = [message.id for message in batch.messages if message.is_command]
+        if command_ids:
+            raise IngestRejected(
+                COMMANDS_NOT_ACCEPTED,
+                "apps send events only; a batch containing a command is rejected",
+                command_ids,
+            )
+        mismatched = [message.id for message in batch.messages if message.space != space]
+        if mismatched:
+            raise IngestRejected(
+                SPACE_MISMATCH,
+                "message space disagrees with the request path",
+                mismatched,
+            )
+
+        accepted: list[str] = []
+        duplicates: list[str] = []
+        for message in batch.messages:
+            result = await self._core.ingest(message)
+            if result.duplicate:
+                duplicates.append(message.id)
+                continue
+            accepted.append(message.id)
+            lane_name = await self._router.route(message)
+            if lane_name is not None:
+                self._lanes[lane_name].submit(
+                    LaneItem(
+                        trigger=EventTrigger(space=space, seq=result.entry.seq, message=message)
+                    )
+                )
+        return IngestResult(accepted=accepted, duplicates=duplicates)
