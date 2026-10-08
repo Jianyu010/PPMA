@@ -31,7 +31,7 @@ def calendar_manifest() -> AppManifest:
                 name="calendar.add_block",
                 description="Add a block to the calendar.",
                 input_schema={"type": "object"},
-                effect=ToolEffect.create,
+                effect=ToolEffect.CREATE,
                 reversible=True,
                 default_threshold=0.7,
             ),
@@ -39,7 +39,7 @@ def calendar_manifest() -> AppManifest:
                 name="calendar.delete_block",
                 description="Delete a block from the calendar.",
                 input_schema={"type": "object"},
-                effect=ToolEffect.delete,
+                effect=ToolEffect.DELETE,
                 reversible=False,
                 requires_confirmation=True,
             ),
@@ -105,7 +105,19 @@ def test_duplicate_event_type_is_rejected(calendar_manifest: AppManifest) -> Non
     bad = calendar_manifest.model_dump()
     event = {"type": "calendar.event_added", "description": "x", "payload_schema": {}}
     bad["emits"] = [event, event]
-    with pytest.raises(ValidationError, match="duplicate event type"):
+    with pytest.raises(ValidationError, match="duplicate event types"):
+        AppManifest.model_validate(bad)
+
+
+def test_all_duplicate_event_types_are_listed(calendar_manifest: AppManifest) -> None:
+    bad = calendar_manifest.model_dump()
+    bad["emits"] = [
+        {"type": "calendar.event_x", "description": "x", "payload_schema": {}},
+        {"type": "calendar.event_x", "description": "x", "payload_schema": {}},
+        {"type": "calendar.event_y", "description": "x", "payload_schema": {}},
+        {"type": "calendar.event_y", "description": "x", "payload_schema": {}},
+    ]
+    with pytest.raises(ValidationError, match=r"calendar\.event_x.*calendar\.event_y"):
         AppManifest.model_validate(bad)
 
 
@@ -119,7 +131,28 @@ def test_duplicate_tool_name_is_rejected(calendar_manifest: AppManifest) -> None
         "reversible": True,
     }
     bad["tools"] = [tool, tool]
-    with pytest.raises(ValidationError, match="duplicate tool"):
+    with pytest.raises(ValidationError, match="duplicate tools"):
+        AppManifest.model_validate(bad)
+
+
+def test_all_duplicate_tools_are_listed(calendar_manifest: AppManifest) -> None:
+    def tool(name: str) -> dict[str, str]:
+        return {
+            "name": name,
+            "description": "x",
+            "input_schema": {},
+            "effect": "create",
+            "reversible": True,
+        }
+
+    bad = calendar_manifest.model_dump()
+    bad["tools"] = [
+        tool("calendar.tool_x"),
+        tool("calendar.tool_x"),
+        tool("calendar.tool_y"),
+        tool("calendar.tool_y"),
+    ]
+    with pytest.raises(ValidationError, match=r"calendar\.tool_x.*calendar\.tool_y"):
         AppManifest.model_validate(bad)
 
 
@@ -127,7 +160,22 @@ def test_duplicate_resource_uri_is_rejected(calendar_manifest: AppManifest) -> N
     bad = calendar_manifest.model_dump()
     resource = {"uri_template": "calendar://event/{id}", "name": "event", "description": "x"}
     bad["resources"] = [resource, resource]
-    with pytest.raises(ValidationError, match="duplicate resource uri_template"):
+    with pytest.raises(ValidationError, match="duplicate resource uri_templates"):
+        AppManifest.model_validate(bad)
+
+
+def test_all_duplicate_resources_are_listed(calendar_manifest: AppManifest) -> None:
+    def resource(uri: str) -> dict[str, str]:
+        return {"uri_template": uri, "name": "event", "description": "x"}
+
+    bad = calendar_manifest.model_dump()
+    bad["resources"] = [
+        resource("calendar://a/{id}"),
+        resource("calendar://a/{id}"),
+        resource("calendar://b/{id}"),
+        resource("calendar://b/{id}"),
+    ]
+    with pytest.raises(ValidationError, match=r"calendar://a.*calendar://b"):
         AppManifest.model_validate(bad)
 
 
@@ -144,7 +192,7 @@ def test_effect_none_with_confirmation_is_rejected() -> None:
             name="calendar.read",
             description="x",
             input_schema={},
-            effect=ToolEffect.none,
+            effect=ToolEffect.NONE,
             reversible=False,
             requires_confirmation=True,
         )
@@ -155,10 +203,10 @@ def test_effect_none_without_confirmation_is_accepted() -> None:
         name="calendar.read",
         description="x",
         input_schema={},
-        effect=ToolEffect.none,
+        effect=ToolEffect.NONE,
         reversible=False,
     )
-    assert tool.effect == ToolEffect.none
+    assert tool.effect == ToolEffect.NONE
     assert tool.requires_confirmation is False
 
 

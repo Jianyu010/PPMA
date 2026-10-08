@@ -21,7 +21,7 @@ def _statement(id: str = "s1") -> Statement:
         id=id,
         text="I prefer morning study sessions.",
         confidence=0.9,
-        origin=StatementOrigin.user,
+        origin=StatementOrigin.USER,
         editable=True,
         updated_at=AT,
     )

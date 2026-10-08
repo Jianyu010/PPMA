@@ -67,7 +67,7 @@
       "type": "object"
     },
     "ToolDecl": {
-      "description": "A tool the app implements; its shape mirrors MCP's Tool.",
+      "description": "A tool the app implements; its shape mirrors MCP's Tool.\n\nThe MCP bridge derives tool annotations from ``effect`` and ``reversible``:\n``readOnlyHint = (effect == none)``;\n``destructiveHint = (effect == delete) or (effect == update and not reversible)``;\n``openWorldHint = (effect == external)``; ``idempotentHint`` is not derived.",
       "properties": {
         "default_threshold": {
           "default": 0.8,
@@ -85,7 +85,7 @@
         },
         "effect": {
           "$ref": "#/$defs/ToolEffect",
-          "description": "PPMA extension: the tool's side effect. Maps to MCP tool annotations: none => readOnlyHint, delete => destructiveHint, external => openWorldHint."
+          "description": "PPMA extension: the tool's side effect. MCP bridge sets readOnlyHint = (effect == none); destructiveHint = (effect == delete) or (effect == update and not reversible); openWorldHint = (effect == external); idempotentHint is not derived."
         },
         "input_schema": {
           "additionalProperties": true,
@@ -120,7 +120,7 @@
           "type": "boolean"
         },
         "reversible": {
-          "description": "PPMA extension: whether the effect can be cleanly undone. Maps to MCP's idempotentHint/destructiveHint where those exist.",
+          "description": "PPMA extension: whether the effect can be cleanly undone. MCP bridge sets destructiveHint = (effect == delete) or (effect == update and not reversible); idempotentHint is not derived.",
           "title": "Reversible",
           "type": "boolean"
         }

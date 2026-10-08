@@ -9,8 +9,6 @@ are produced by that bridge, not by these models: on the wire we stay snake_case
 with the envelope.
 """
 
-from __future__ import annotations
-
 from enum import StrEnum
 from typing import Any, Self
 
@@ -33,11 +31,11 @@ JsonSchema = dict[str, Any]
 class ToolEffect(StrEnum):
     """Side effect of a tool; drives MCP annotations and auto-execute behavior (§5, §6)."""
 
-    none = "none"
-    create = "create"
-    update = "update"
-    delete = "delete"
-    external = "external"
+    NONE = "none"
+    CREATE = "create"
+    UPDATE = "update"
+    DELETE = "delete"
+    EXTERNAL = "external"
 
 
 class EventTypeDecl(ContractModel):
@@ -49,7 +47,13 @@ class EventTypeDecl(ContractModel):
 
 
 class ToolDecl(ContractModel):
-    """A tool the app implements; its shape mirrors MCP's Tool."""
+    """A tool the app implements; its shape mirrors MCP's Tool.
+
+    The MCP bridge derives tool annotations from ``effect`` and ``reversible``:
+    ``readOnlyHint = (effect == none)``;
+    ``destructiveHint = (effect == delete) or (effect == update and not reversible)``;
+    ``openWorldHint = (effect == external)``; ``idempotentHint`` is not derived.
+    """
 
     name: MessageType = Field(description="Namespaced tool name; the command type.")
     description: NonEmptyStr = Field(description="Human-readable one-liner: what the tool does.")
@@ -61,14 +65,17 @@ class ToolDecl(ContractModel):
     )
     effect: ToolEffect = Field(
         description=(
-            "PPMA extension: the tool's side effect. Maps to MCP tool annotations: "
-            "none => readOnlyHint, delete => destructiveHint, external => openWorldHint."
+            "PPMA extension: the tool's side effect. MCP bridge sets "
+            "readOnlyHint = (effect == none); "
+            "destructiveHint = (effect == delete) or (effect == update and not reversible); "
+            "openWorldHint = (effect == external); idempotentHint is not derived."
         )
     )
     reversible: bool = Field(
         description=(
-            "PPMA extension: whether the effect can be cleanly undone. Maps to MCP's "
-            "idempotentHint/destructiveHint where those exist."
+            "PPMA extension: whether the effect can be cleanly undone. MCP bridge sets "
+            "destructiveHint = (effect == delete) or (effect == update and not reversible); "
+            "idempotentHint is not derived."
         )
     )
     requires_confirmation: bool = Field(
@@ -88,7 +95,7 @@ class ToolDecl(ContractModel):
 
     @model_validator(mode="after")
     def _effect_none_is_never_confirmed(self) -> Self:
-        if self.effect == ToolEffect.none and self.requires_confirmation:
+        if self.effect == ToolEffect.NONE and self.requires_confirmation:
             raise ValueError(
                 "effect 'none' tools (e.g. resources.read) are always auto-executed: "
                 "requires_confirmation must be False (docs/contract.md §6)"
@@ -140,12 +147,15 @@ class AppManifest(ContractModel):
                 raise ValueError(
                     f"resource '{resource.uri_template}' does not use scheme '{self.app}://'"
                 )
-        for dup in _duplicates([event.type for event in self.emits]):
-            raise ValueError(f"duplicate event type '{dup}'")
-        for dup in _duplicates([tool.name for tool in self.tools]):
-            raise ValueError(f"duplicate tool '{dup}'")
-        for dup in _duplicates([resource.uri_template for resource in self.resources]):
-            raise ValueError(f"duplicate resource uri_template '{dup}'")
+        event_dups = _duplicates([event.type for event in self.emits])
+        if event_dups:
+            raise ValueError(f"duplicate event types: {', '.join(event_dups)}")
+        tool_dups = _duplicates([tool.name for tool in self.tools])
+        if tool_dups:
+            raise ValueError(f"duplicate tools: {', '.join(tool_dups)}")
+        resource_dups = _duplicates([resource.uri_template for resource in self.resources])
+        if resource_dups:
+            raise ValueError(f"duplicate resource uri_templates: {', '.join(resource_dups)}")
         return self
 
     def tool(self, name: str) -> ToolDecl | None:
@@ -164,9 +174,9 @@ class ManifestReceipt(ContractModel):
 class PolicyOrigin(StrEnum):
     """Who set a policy entry: the manifest, PPMA learning, or the user (docs/contract.md §6)."""
 
-    default = "default"
-    learned = "learned"
-    user = "user"
+    DEFAULT = "default"
+    LEARNED = "learned"
+    USER = "user"
 
 
 class PolicyEntry(ContractModel):
@@ -176,10 +186,10 @@ class PolicyEntry(ContractModel):
     threshold: Probability
     always_ask: bool = False
     pinned: bool = False
-    origin: PolicyOrigin = PolicyOrigin.default
+    origin: PolicyOrigin = PolicyOrigin.DEFAULT
 
     @classmethod
-    def from_tool(cls, tool: ToolDecl) -> PolicyEntry:
+    def from_tool(cls, tool: ToolDecl) -> Self:
         """Seed a policy entry from a tool's manifest defaults (origin=default)."""
         return cls(tool=tool.name, threshold=tool.default_threshold)
 
@@ -190,7 +200,7 @@ def should_auto_execute(confidence: float, entry: PolicyEntry, tool: ToolDecl) -
     True iff the tool has ``effect: none`` (e.g. ``resources.read``), OR the command's confidence
     meets the tool's threshold and neither ``always_ask`` nor ``requires_confirmation`` apply.
     """
-    if tool.effect == ToolEffect.none:
+    if tool.effect == ToolEffect.NONE:
         return True
     return confidence >= entry.threshold and not entry.always_ask and not tool.requires_confirmation
 
@@ -208,5 +218,5 @@ def apply_learned_threshold(entry: PolicyEntry, threshold: float, always_ask: bo
         threshold=threshold,
         always_ask=always_ask,
         pinned=entry.pinned,
-        origin=PolicyOrigin.learned,
+        origin=PolicyOrigin.LEARNED,
     )
