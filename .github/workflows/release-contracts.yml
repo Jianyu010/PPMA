@@ -43,40 +43,7 @@ jobs:
         run: make check
 
       - name: Verify release (tag version matches package + CHANGELOG section)
-        run: |
-          python3 - <<'PY'
-          import re
-          import sys
-          import tomllib
-
-          tag = "${GITHUB_REF_NAME}"
-          if not tag.startswith("contracts-v"):
-              sys.exit(f"unexpected tag {tag!r}")
-          version = tag[len("contracts-v") :]
-
-          with open("contracts/pyproject.toml", "rb") as fh:
-              package = tomllib.load(fh)["project"]["version"]
-          if version != package:
-              sys.exit(f"tag version {version!r} != contracts/pyproject.toml {package!r}")
-
-          lines = open("contracts/CHANGELOG.md").read().splitlines()
-          start = None
-          for i, line in enumerate(lines):
-              if line == f"## {version}" or line.startswith(f"## {version} "):
-                  start = i
-                  break
-          if start is None:
-              sys.exit(f"contracts/CHANGELOG.md has no section for {version}")
-
-          body = []
-          for line in lines[start + 1 :]:
-              if line.startswith("## "):
-                  break
-              body.append(line)
-          with open("release-notes.md", "w") as fh:
-              fh.write("\n".join(body).strip() + "\n")
-          print(f"releasing {tag} ({package})")
-          PY
+        run: python3 contracts/scripts/verify_release.py
 
       - name: Build wheel + sdist
         run: uv build --package ppma-contracts --out-dir dist
@@ -84,9 +51,10 @@ jobs:
       - name: Publish GitHub Release (wheel + sdist)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
         run: |
-          gh release create "${{ github.ref_name }}" \
-            --title "${{ github.ref_name }}" \
+          gh release create "$TAG" \
+            --title "$TAG" \
             --notes-file release-notes.md \
             dist/*.whl dist/*.tar.gz
 
