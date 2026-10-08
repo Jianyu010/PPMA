@@ -8,6 +8,7 @@ codes and auth requirement; a server can mount handlers mechanically from this d
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, Literal
 
 from pydantic import BaseModel, TypeAdapter
@@ -65,7 +66,7 @@ ROUTES: tuple[Route, ...] = (
         method="POST",
         path="/v0/spaces/{space}/messages",
         operation_id="post_messages",
-        summary="App → PPMA events (single or batch).",
+        summary="App → PPMA events, always as a MessageBatch.",
         request_model=MessageBatch,
         response_model=IngestResult,
         status_code=202,
@@ -151,5 +152,7 @@ ROUTES: tuple[Route, ...] = (
     ),
 )
 
-ROUTES_BY_ID: Mapping[str, Route] = {route.operation_id: route for route in ROUTES}
+ROUTES_BY_ID: Mapping[str, Route] = MappingProxyType(
+    {route.operation_id: route for route in ROUTES}
+)
 """Routes keyed by ``operation_id`` — the handle servers mount handlers onto."""

@@ -1456,7 +1456,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "App → PPMA events (single or batch)."
+        "summary": "App → PPMA events, always as a MessageBatch."
       }
     },
     "/v0/spaces/{space}/stream": {
