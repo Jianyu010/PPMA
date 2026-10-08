@@ -58,7 +58,7 @@ class Doorbell:
             accepted.append(message.id)
             lane_name = await self._router.route(message)
             if lane_name is not None:
-                self._lanes[lane_name].submit(
+                self._lanes[lane_name].submit_detached(
                     LaneItem(
                         trigger=EventTrigger(space=space, seq=result.entry.seq, message=message)
                     )

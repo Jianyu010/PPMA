@@ -44,7 +44,7 @@ class JobRunner:
         )
         result = await run_job(self._harness, envelope)
         await self._core.job_status(space, job_id, JobStatus.REVIEWING)
-        self._jobs.submit(
+        self._jobs.submit_detached(
             LaneItem(
                 trigger=JobResultTrigger(
                     space=space,

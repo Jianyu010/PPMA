@@ -19,6 +19,18 @@ logger = logging.getLogger(__name__)
 Handler = Callable[[Trigger, Profile, Callable[[str], Awaitable[None]] | None], Awaitable[Handled]]
 
 
+def _retrieve_outcome(future: asyncio.Future[Handled]) -> None:
+    """Consume a finished future's outcome so asyncio never logs it as never retrieved.
+
+    Fire-and-forget submits never await their future, so a failed handler would otherwise leave an
+    un-retrieved exception behind and asyncio would emit ``Future exception was never retrieved``.
+    The worker has already logged the failure; this callback only retrieves (never re-raises) it.
+    """
+
+    if not future.cancelled():
+        future.exception()
+
+
 @dataclass(frozen=True, slots=True)
 class LaneItem:
     """One queued unit of work: a trigger plus an optional streamed-reply callback."""
@@ -49,6 +61,11 @@ class Lane:
         self._queue.put_nowait((item, future))
         return future
 
+    def submit_detached(self, item: LaneItem) -> None:
+        """Queue ``item`` fire-and-forget; the worker logs failures, so consume the outcome."""
+        future = self.submit(item)
+        future.add_done_callback(_retrieve_outcome)
+
     async def stop(self) -> None:
         """Cancel the workers and await them (in-flight handlers are cancelled cleanly)."""
         for worker in self._workers:
@@ -64,9 +81,11 @@ class Lane:
                     result = await self._handler(item.trigger, self._profile, item.on_delta)
                 except Exception as exc:
                     logger.exception("lane %s handler failed", self._name)
-                    future.set_exception(exc)
+                    if not future.done():
+                        future.set_exception(exc)
                 else:
-                    future.set_result(result)
+                    if not future.done():
+                        future.set_result(result)
             finally:
                 self._queue.task_done()
 
