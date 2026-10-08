@@ -28,8 +28,9 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - 2026-10-09 — **Phase 2 in progress** (`docs/plans/2026-10-09-phase2-fake-backend.md`). Exists:
   fake gateway adapters, in-memory storage + port test kit, agents sandbox/worker, Epistemic
   vocabulary (`triggers`, `decisions`, `records`), `Deliberation` (fake rules), `Gate`,
-  `FixedCalibrator`. Not yet: commit/views, Core facade, Runtime, API — `ppma serve` still exits
-  "not implemented".
+  `FixedCalibrator`, `Committer` + `Views`, the `EpistemicCore` facade, and the Runtime
+  (`Doorbell`, router, lanes, `Delivery`, job runner, converse). Not yet: API route mounting,
+  `bootstrap` profiles — `ppma serve` still exits "not implemented".
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not

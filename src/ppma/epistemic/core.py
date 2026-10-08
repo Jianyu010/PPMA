@@ -1,0 +1,163 @@
+"""Epistemic Core facade — the single public handle the Runtime holds (docs/architecture.md §2, 02).
+
+``EpistemicCore`` wires the four Core collaborators into one object: ``Deliberation`` (the single
+reasoning entry point, ADR-0009), the ``Gate`` (command/job-proposal validation), a ``Calibrator``
+(emitted confidence, invariant 10) and the ``Committer`` (the sole commit authority, invariant 3).
+``handle`` runs a trigger through Deliberation, re-gates any outgoing commands, calibrates their
+confidence and commits the resulting decision; the Runtime then executes only the lifecycle part.
+The Core never imports or touches Runtime.
+"""
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+
+from ppma.epistemic.calibration import Calibrator
+from ppma.epistemic.commit import Applied, Committer
+from ppma.epistemic.decisions import ActivationDecision, DecisionKind
+from ppma.epistemic.deliberation import Deliberation
+from ppma.epistemic.gate import Gate
+from ppma.epistemic.triggers import (
+    EventTrigger,
+    JobResultTrigger,
+    Profile,
+    TimerTrigger,
+    Trigger,
+    UserMessageTrigger,
+)
+from ppma.persistence.read import LedgerEntry
+from ppma_contracts.envelope import Message
+from ppma_contracts.ids import new_ulid
+from ppma_contracts.jobs import JobStatus
+from ppma_contracts.manifest import AppManifest, ManifestReceipt
+
+
+@dataclass(frozen=True, slots=True)
+class Ingested:
+    """The outcome of ``ingest``: the recorded ledger entry and whether it was a duplicate."""
+
+    entry: LedgerEntry
+    duplicate: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Handled:
+    """The outcome of one ``handle``: the decision, what commit appended, and any job it started."""
+
+    decision: ActivationDecision
+    applied: Applied
+    job_id: str | None = None
+
+
+class EpistemicCore:
+    """The Core's public facade, called by the Runtime (docs/architecture.md §2, 02)."""
+
+    def __init__(
+        self,
+        deliberation: Deliberation,
+        gate: Gate,
+        calibrator: Calibrator,
+        committer: Committer,
+        *,
+        ids: Callable[[], str] = new_ulid,
+    ) -> None:
+        self._deliberation = deliberation
+        self._gate = gate
+        self._calibrator = calibrator
+        self._committer = committer
+        self._ids = ids
+
+    async def ingest(self, message: Message) -> Ingested:
+        """Record an inbound app event through the ledger (dedupe is the ledger's job)."""
+        result = await self._committer.record_inbound(message)
+        return Ingested(entry=result.entry, duplicate=result.duplicate)
+
+    async def register_manifest(self, manifest: AppManifest) -> ManifestReceipt:
+        """Store an app manifest and return its receipt (docs/contract.md §8)."""
+        record = await self._committer.register_manifest(manifest)
+        return ManifestReceipt(
+            app=manifest.app, version=manifest.version, registered_at=record.updated_at
+        )
+
+    async def handle(
+        self,
+        trigger: Trigger,
+        profile: Profile,
+        *,
+        on_delta: Callable[[str], Awaitable[None]] | None = None,
+    ) -> Handled:
+        """Reason about ``trigger``, then gate, calibrate and commit the resulting decision.
+
+        Commands the Gate rejects are dropped and never emitted (invariant 1: PPMA decides). A
+        ``START_JOB`` decision is assigned a fresh ``job_id`` before commit.
+        """
+        decision = await self._deliberation.run(trigger, profile, on_delta=on_delta)
+
+        space, requested_by, causation_id, correlation_id, trigger_ref = self._context(trigger)
+
+        if decision.commands:
+            reasons = await self._gate.check_commands(space, decision.commands)
+            if reasons:
+                kind = DecisionKind.UPDATE_STATE if decision.deltas else DecisionKind.NOOP
+                decision = ActivationDecision(
+                    decision_id=decision.decision_id,
+                    kind=kind,
+                    rationale=f"{decision.rationale} — not issued: {'; '.join(reasons)}",
+                    basis=decision.basis,
+                    deltas=decision.deltas,
+                    reply=decision.reply,
+                )
+
+        confidences = [self._calibrator.calibrate(command) for command in decision.commands]
+        job_id = self._ids() if decision.kind is DecisionKind.START_JOB else None
+
+        applied = await self._committer.apply(
+            space,
+            decision,
+            trigger=trigger_ref,
+            confidences=confidences,
+            job_id=job_id,
+            requested_by=requested_by,
+            causation_id=causation_id,
+            correlation_id=correlation_id,
+        )
+        return Handled(decision=decision, applied=applied, job_id=job_id)
+
+    async def job_status(
+        self,
+        space: str,
+        job_id: str,
+        status: JobStatus,
+        *,
+        progress: float | None = None,
+        summary: str | None = None,
+    ) -> Applied:
+        """Advance a job record to ``status`` and emit ``ppma.job_updated``."""
+        return await self._committer.update_job(
+            space, job_id, status=status, progress=progress, summary=summary
+        )
+
+    @staticmethod
+    def _context(
+        trigger: Trigger,
+    ) -> tuple[str, str | None, str | None, str | None, str]:
+        """The commit provenance derived from ``trigger`` (invariant 9).
+
+        Returns ``(space, requested_by, causation_id, correlation_id, trigger_ref)``.
+        """
+        match trigger:
+            case EventTrigger(space=space, message=message):
+                return (
+                    space,
+                    message.source.app,
+                    message.id,
+                    message.correlation_id,
+                    message.id,
+                )
+            case UserMessageTrigger(space=space, turn_id=turn_id, request=request):
+                return space, request.app, turn_id, request.correlation_id, turn_id
+            case JobResultTrigger(space=space, job_id=job_id):
+                return space, None, None, None, f"job:{job_id}"
+            case TimerTrigger(space=space, timer_id=timer_id):
+                return space, None, None, None, f"timer:{timer_id}"
+            case _:
+                raise TypeError(f"unhandled trigger type: {type(trigger).__name__}")
