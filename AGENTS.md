@@ -128,7 +128,9 @@ The contract is what app repos depend on. Treat every change as a public API cha
 4. `make check`. If the contract job reports a **breaking** change: bump the version in
    `contracts/pyproject.toml` (0.x: minor bump) and add a `contracts/CHANGELOG.md` entry.
 5. Add or update conformance tests in `conformance/`.
-6. Release (human-approved): push tag `contracts-vX.Y.Z`; the release workflow publishes.
+6. Release (human-approved): push tag `contracts-vX.Y.Z`; `release-contracts.yml` verifies the
+   tag version matches `pyproject.toml` (plus a CHANGELOG section), then publishes the wheel +
+   sdist as a GitHub Release and `@ppma/contracts` to GitHub Packages.
 
 Rules: new fields are optional with defaults; never rename or retype a field in place (add new,
 deprecate old); new message types use a namespace (`<app>.*`, or reserved `ppma.*`, `command.*`,
@@ -193,7 +195,7 @@ CI runs `make check` and nothing else (ADR-0010). Reproduce any failure locally 
 | test | pytest fails | fix code or test; never mark a failing test skip without an issue |
 | test_layout | a component module was removed/renamed | restore it, or update `tests/test_layout.py` + `docs/architecture.md` (+ ADR if a boundary moved) |
 | contract drift | generated/ out of date | `make contracts`, commit |
-| contract breaking (Phase 2) | breaking change without version bump | bump version + CHANGELOG (§6), or make it additive |
+| contracts-breaking | a breaking change vs the last `contracts-v*` tag lacks a MINOR bump + CHANGELOG section | bump version + CHANGELOG (§6), or make it additive |
 | conformance (Phase 2) | backend violates the contract | fix the backend, not the conformance test |
 
 ## 12. Git, PRs, decisions

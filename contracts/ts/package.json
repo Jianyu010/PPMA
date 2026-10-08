@@ -1,0 +1,27 @@
+{
+  "name": "@ppma/contracts",
+  "version": "0.1.0",
+  "description": "TypeScript SDK for the PPMA north contract, generated from contracts/generated/openapi.json.",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Jianyu010/PPMA.git"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "files": [
+    "dist"
+  ],
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "generate": "openapi-typescript ../generated/openapi.json -o src/schema.ts",
+    "compile": "tsc",
+    "build": "npm run generate && npm run compile"
+  },
+  "devDependencies": {
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3"
+  }
+}
