@@ -38,7 +38,13 @@ handling, domain-module location, publishing south ports.
 `docs/adr/0001–0010`, text extractions of vision docs in `docs/vision/*.md`, `.gitignore`,
 local git repo.
 
-### Phase 1 — Skeleton, contracts v0, CI (next implementation plan)
+### Phase 1 — Skeleton, contracts v0, CI
+
+Split on 2026-10-09 so collaborators get a stable layout before contents land:
+- **1a — Layout (done, branch `chore/repo-skeleton`):** items 1, 4 (docstrings only), 5, 6, 7, 8,
+  plus the export pipeline of item 3 over an empty catalog, and contract module stubs.
+- **1b — Contents (next):** item 2 (models, routes, tests) and the port Protocols of item 4.
+
 
 1. **Workspace.** uv workspace: root package `ppma` (src layout) + members `contracts/`
    (`ppma-contracts`) and `conformance/` (`ppma-conformance`). `.python-version` = 3.12.

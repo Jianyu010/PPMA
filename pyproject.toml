@@ -1,0 +1,134 @@
+[project]
+name = "ppma"
+version = "0.0.0"
+description = "PPMA — Persistent Proactive Management Agent (core)."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["ppma-contracts"]
+
+[project.scripts]
+ppma = "ppma.cli:main"
+
+# Vendor SDKs are optional extras, imported only under ppma.adapters (AGENTS.md invariant 5).
+[project.optional-dependencies]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ppma"]
+
+# ---------------------------------------------------------------- workspace
+[tool.uv.workspace]
+members = ["contracts", "conformance"]
+
+[tool.uv.sources]
+ppma-contracts = { workspace = true }
+ppma-conformance = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "ppma-conformance",
+    "fastapi>=0.115",   # contracts/scripts/export.py only
+    "import-linter>=2.1",
+    "mypy>=1.13",
+    "pre-commit>=4",
+    "pytest>=8",
+    "ruff>=0.8",
+]
+
+# ---------------------------------------------------------------- ruff
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["docs/vision"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F", "I", "UP", "B", "SIM", "RUF", "PT",
+    "D100", "D104",  # every module and package states its responsibility
+]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["D100", "D104"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["ppma", "ppma_contracts", "ppma_conformance"]
+
+# ---------------------------------------------------------------- mypy
+[tool.mypy]
+strict = true
+python_version = "3.12"
+plugins = ["pydantic.mypy"]
+mypy_path = ["src", "contracts/src", "conformance/src"]
+files = ["src", "contracts/src", "conformance/src", "contracts/scripts"]
+
+# ---------------------------------------------------------------- pytest
+[tool.pytest.ini_options]
+testpaths = ["tests", "contracts/tests"]
+addopts = ["--import-mode=importlib", "-m", "not live", "--strict-markers"]
+markers = ["live: calls a real model provider; needs secrets; excluded by default"]
+
+# ---------------------------------------------------------------- import-linter
+# Mechanical enforcement of AGENTS.md §4 invariants 3-7 and the layer order in docs/architecture.md.
+[tool.importlinter]
+root_packages = ["ppma", "ppma_contracts", "ppma_conformance"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Inv 7: contracts never import ppma or the conformance suite"
+type = "forbidden"
+source_modules = ["ppma_contracts"]
+forbidden_modules = ["ppma", "ppma_conformance"]
+
+[[tool.importlinter.contracts]]
+name = "Conformance is black-box: never imports ppma"
+type = "forbidden"
+source_modules = ["ppma_conformance"]
+forbidden_modules = ["ppma"]
+
+[[tool.importlinter.contracts]]
+name = "Inv 5: vendor SDKs only under ppma.adapters"
+type = "forbidden"
+source_modules = [
+    "ppma_contracts", "ppma.api", "ppma.runtime", "ppma.epistemic",
+    "ppma.agents", "ppma.persistence", "ppma.gateway", "ppma.bootstrap", "ppma.cli",
+]
+forbidden_modules = [
+    "anthropic", "openai", "claude_agent_sdk", "typesafe",
+    "mistralai", "cohere", "litellm", "langchain", "langchain_core", "ollama",
+]
+
+[[tool.importlinter.contracts]]
+name = "Inv 6: core components never import adapters (only bootstrap wires them)"
+type = "forbidden"
+source_modules = [
+    "ppma.api", "ppma.runtime", "ppma.epistemic", "ppma.agents",
+    "ppma.persistence", "ppma.gateway",
+]
+forbidden_modules = ["ppma.adapters"]
+
+[[tool.importlinter.contracts]]
+name = "Inv 4: agents never touch persistence or the Epistemic Core"
+type = "forbidden"
+source_modules = ["ppma.agents"]
+forbidden_modules = ["ppma.persistence", "ppma.epistemic"]
+
+[[tool.importlinter.contracts]]
+name = "Inv 3: only epistemic.commit imports persistence write ports"
+type = "forbidden"
+source_modules = ["ppma.api", "ppma.runtime", "ppma.epistemic", "ppma.agents", "ppma.gateway"]
+forbidden_modules = ["ppma.persistence.write"]
+ignore_imports = ["ppma.epistemic.commit -> ppma.persistence.write"]
+unmatched_ignore_imports_alerting = "none"
+
+[[tool.importlinter.contracts]]
+name = "Layers: api > runtime > (epistemic | agents) > (gateway | persistence)"
+type = "layers"
+layers = [
+    "ppma.api",
+    "ppma.runtime",
+    "ppma.epistemic | ppma.agents",
+    "ppma.gateway | ppma.persistence",
+]

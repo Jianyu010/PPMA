@@ -21,11 +21,15 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
-- 2026-10-08 — Day 0. Design docs, ADRs 0001–0010 and this file exist. Code skeleton, contracts
-  v0 models and CI are being added next (`docs/specs/2026-10-08-day0-foundation-design.md`).
+- 2026-10-09 — **Layout skeleton exists** (Phase 1a): every component package with a docstring
+  stating its responsibility, uv workspace, `make check`, CI workflow, import-linter boundaries.
+  **No behavior yet**: contract modules and ports are docstring-only; `ppma serve` exits
+  "not implemented". Next: Phase 1b — contract v0 models + routes, port Protocols
+  (`docs/specs/2026-10-08-day0-foundation-design.md`).
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
-  create it as specified here, or ask.
-- Remote: `git@github.com:Jianyu010/PPMA.git` (private). Branch protection and CI land in Phase 1–2.
+  create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
+- Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not
+  enforceable on private repos, so "PR + green CI before merge" is a convention for now.
 
 ## 3. Read before working
 
@@ -50,7 +54,8 @@ Do not work around them (no import-linter ignores, no "temporary" bypasses).
 2. **One ingestion path.** All app→PPMA traffic is events on `POST /v0/spaces/{space}/messages`.
 3. **Epistemic Core is the sole commit authority.** Only `ppma.epistemic.commit` imports
    persistence write interfaces.
-4. **Agents propose, never commit.** `ppma.agents` never imports `ppma.persistence`.
+4. **Agents propose, never commit.** `ppma.agents` never imports `ppma.persistence` or
+   `ppma.epistemic`.
 5. **Engine independence.** Vendor SDKs (`anthropic`, `openai`, JEV/TypeSafe SDK,
    `claude_agent_sdk`, …) are imported only under `ppma.adapters`.
 6. **Core never imports adapters.** Only `ppma.bootstrap` wires adapters to ports.
@@ -66,7 +71,10 @@ Do not work around them (no import-linter ignores, no "temporary" bypasses).
 12. **No real model calls in tests or PR CI.** Use `fake` adapters. Real-model tests are marked
     `@pytest.mark.live`.
 
-Invariants 3–7 are enforced by `lint-imports`; 8 by the CI contract job.
+Invariants 3–7 are enforced by `lint-imports` (config: `[tool.importlinter]` in `pyproject.toml`),
+plus the layer order `api > runtime > (epistemic | agents) > (gateway | persistence)`: a layer may
+import layers below it, never above; `|` siblings may not import each other. 8 is enforced by the
+contract step in CI.
 
 ## 5. Repo map
 
@@ -82,20 +90,26 @@ docs/
   vision/            original decks (+ .md text extractions)
 contracts/           dist `ppma-contracts` — Pydantic source of truth, published
   src/ppma_contracts/  envelope, standard types, manifest, http route table, …
+    catalog.py         models exported to JSON Schema
+    http.py            route table → openapi.json
+  scripts/export.py    `make contracts` / `make contracts-check`
   generated/           openapi.json, schemas/*.json — GENERATED, never hand-edit
   CHANGELOG.md
 conformance/         dist `ppma-conformance` — black-box tests against any backend URL
+  src/ppma_conformance/suite/   tests; run with `pytest --pyargs ppma_conformance.suite`
 src/ppma/
   api/               00  FastAPI binding of the contract (thin, no domain logic)
   runtime/           01  doorbell, System-1 router, activation policy, lanes, delivery
   epistemic/         02  interpret, context compiler, Deliberation, gate, commit, calibration
   agents/            03  job envelope, sandbox, result staging
   persistence/       04  PORTS: EventLedger, StateStore, FileStore, Index
+    read.py / write.py   write ports importable only by epistemic.commit
   gateway/           south PORTS: decide, extract, perceive, generate, embed, Harness
   adapters/          models/ harnesses/ storage/ — the only home of vendor SDKs
   bootstrap.py       composition root: config → adapters
-tests/               unit + integration tests for src/ppma (fake adapters only)
-.github/workflows/   ci.yml, release-contracts.yml
+  cli.py             `ppma` command
+tests/               tests for src/ppma (fake adapters only); test_layout.py guards the component list
+.github/             workflows/ci.yml, pull_request_template.md
 ```
 
 Component responsibilities in one line each: `docs/architecture.md` §2.
@@ -150,14 +164,18 @@ deprecate old); new message types use a namespace (`<app>.*`, or reserved `ppma.
 
 ```bash
 uv sync                              # install everything (Python pinned by .python-version)
+uv run pre-commit install            # once per clone: ruff on every commit
 make check                           # full gate — identical to CI
+make lint | types | arch | test      # individual steps of the gate
 make fmt                             # auto-fix formatting and lint
-make test                            # pytest only
-make contracts                       # re-export contracts/generated/
-uv run ppma serve --profile fake     # local backend on fake adapters (also the app-dev mock)
+make contracts                       # re-export contracts/generated/ (contracts-check verifies)
+uv run ppma serve --profile fake     # Phase 2: local backend on fake adapters (app-dev mock)
 ```
 
 Secrets: `.env` (gitignored). Never commit keys. `.env.example` lists variables.
+
+Keep clones out of iCloud-synced folders (macOS Desktop/Documents): iCloud hides `.venv` files,
+which breaks imports ("No module named ppma_contracts"), and leaves `name 2.py` conflict copies.
 
 ## 11. CI — what fails and how to fix it
 
@@ -165,13 +183,14 @@ CI runs `make check` and nothing else (ADR-0010). Reproduce any failure locally 
 
 | Step | Fails when | Fix |
 |---|---|---|
-| lint | ruff finds issues / formatting differs | `make fmt` |
+| lint | ruff finds issues / formatting differs / a module lacks a docstring (D100/D104) | `make fmt`; write the docstring |
 | types | mypy --strict errors | fix types; `# type: ignore[code]` only with a reason comment |
 | arch | import-linter contract broken (§4 inv. 3–7) | move code to the right layer; don't add ignores |
 | test | pytest fails | fix code or test; never mark a failing test skip without an issue |
-| contract | generated/ out of date | `make contracts`, commit |
-| contract | breaking change without version bump | bump version + CHANGELOG (§6), or make it additive |
-| conformance | backend violates the contract | fix the backend, not the conformance test |
+| test_layout | a component module was removed/renamed | restore it, or update `tests/test_layout.py` + `docs/architecture.md` (+ ADR if a boundary moved) |
+| contract drift | generated/ out of date | `make contracts`, commit |
+| contract breaking (Phase 2) | breaking change without version bump | bump version + CHANGELOG (§6), or make it additive |
+| conformance (Phase 2) | backend violates the contract | fix the backend, not the conformance test |
 
 ## 12. Git, PRs, decisions
 
