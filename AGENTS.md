@@ -25,7 +25,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   v0 models and CI are being added next (`docs/specs/2026-10-08-day0-foundation-design.md`).
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask.
-- No GitHub remote yet. Work is local.
+- Remote: `git@github.com:Jianyu010/PPMA.git` (private). Branch protection and CI land in Phase 1–2.
 
 ## 3. Read before working
 
