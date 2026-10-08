@@ -1,11 +1,13 @@
 """Tests for reserved-type payloads and the standard-type registry (docs/contract.md §4)."""
 
 import re
+from collections.abc import Callable
 
 import pytest
 from pydantic import ValidationError
 
 from ppma_contracts.base import MESSAGE_TYPE_PATTERN, RESERVED_NAMESPACES
+from ppma_contracts.envelope import Message
 from ppma_contracts.standard import (
     COMMAND_OUTCOME,
     RESOURCES_READ,
@@ -84,25 +86,29 @@ def test_resources_read_result_requires_exactly_one_of_text_or_url() -> None:
     assert ResourcesReadResult(url="https://example.com/x").url == "https://example.com/x"
 
 
-def test_parse_payload_returns_none_for_unknown_type(make_message) -> None:
+def test_parse_payload_returns_none_for_unknown_type(make_message: Callable[..., Message]) -> None:
     message = make_message(type="notes.page_saved", payload={"whatever": 1})
     assert parse_payload(message) is None
 
 
-def test_parse_payload_returns_typed_model_for_command_outcome(make_message) -> None:
+def test_parse_payload_returns_typed_model_for_command_outcome(
+    make_message: Callable[..., Message],
+) -> None:
     message = make_message(type=COMMAND_OUTCOME, payload={"status": "executed", "path": "auto"})
     parsed = parse_payload(message)
     assert isinstance(parsed, CommandOutcomePayload)
     assert parsed.status is OutcomeStatus.EXECUTED
 
 
-def test_parse_payload_raises_validation_error_for_bad_payload(make_message) -> None:
+def test_parse_payload_raises_validation_error_for_bad_payload(
+    make_message: Callable[..., Message],
+) -> None:
     message = make_message(type=COMMAND_OUTCOME, payload={"status": "bogus", "path": "auto"})
     with pytest.raises(ValidationError):
         parse_payload(message)
 
 
-def test_parse_payload_raises_on_kind_mismatch(make_message) -> None:
+def test_parse_payload_raises_on_kind_mismatch(make_message: Callable[..., Message]) -> None:
     message = make_message(
         kind="command",
         type=COMMAND_OUTCOME,

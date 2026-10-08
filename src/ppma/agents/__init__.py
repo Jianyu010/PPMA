@@ -4,5 +4,6 @@ Job envelope, sandbox orchestration, workers run through the ``Harness`` port, r
 Outputs are proposals until the Epistemic Core reviews them. Never imports ``ppma.persistence``
 or ``ppma.epistemic`` (AGENTS.md invariant 4, enforced by import-linter).
 
-Planned modules: ``envelope``, ``sandbox``, ``worker``, ``staging``.
+Modules: ``sandbox`` (private per-job workspace), ``worker`` (budgeted harness runner),
+``staging`` (sanitize a proposal). Planned: ``envelope``.
 """

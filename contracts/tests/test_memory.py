@@ -57,7 +57,7 @@ def test_invalid_statement_origin_is_rejected() -> None:
             id="s1",
             text="x",
             confidence=0.5,
-            origin="hallucinated",  # type: ignore[arg-type]
+            origin="hallucinated",
             editable=False,
             updated_at=AT,
         )
