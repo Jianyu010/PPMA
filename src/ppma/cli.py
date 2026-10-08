@@ -19,3 +19,7 @@ def main(argv: list[str] | None = None) -> int:
         app = build(args.profile)
         uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

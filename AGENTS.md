@@ -200,6 +200,7 @@ CI runs `make check` and nothing else (ADR-0010). Reproduce any failure locally 
 | contract drift | generated/ out of date | `make contracts`, commit |
 | contracts-breaking | a breaking change vs the last `contracts-v*` tag lacks a MINOR bump + CHANGELOG section | bump version + CHANGELOG (§6), or make it additive |
 | conformance (Phase 2) | backend violates the contract | fix the backend, not the conformance test |
+| conformance-fake | the fake backend fails a conformance test, or the suite never boots in CI | fix the backend (or the test, if it contradicts docs/contract.md); `make conformance-fake` |
 
 ## 12. Git, PRs, decisions
 

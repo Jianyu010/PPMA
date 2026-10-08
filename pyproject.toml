@@ -71,6 +71,7 @@ files = [
     "contracts/src",
     "conformance/src",
     "contracts/scripts",
+    "scripts",
     "tests",
     "contracts/tests",
     "conformance/tests",
