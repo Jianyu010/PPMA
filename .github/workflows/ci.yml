@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 15
     steps:
       # fetch-depth: 0 so `contracts-v*` tags are available to the breaking-change gate.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
