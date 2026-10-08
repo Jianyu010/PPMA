@@ -150,7 +150,7 @@ class FakeHarness:
     async def run(self, envelope: JobEnvelope) -> JobResult:
         return JobResult(
             job_id=envelope.job_id,
-            outcome=JobOutcome.completed,
+            outcome=JobOutcome.COMPLETED,
             report="# done",
             evidence=("e1",),
             artifacts=(),
@@ -179,7 +179,7 @@ def test_harness_protocol_runs(tmp_path) -> None:
     )
     result = asyncio.run(use_harness(FakeHarness(), envelope))
     assert result.job_id == "j1"
-    assert result.outcome is JobOutcome.completed
+    assert result.outcome is JobOutcome.COMPLETED
 
 
 def test_decide_request_rejects_fewer_than_two_options() -> None:

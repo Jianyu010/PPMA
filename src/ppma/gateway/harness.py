@@ -54,11 +54,11 @@ class JobEnvelope:
 class JobOutcome(StrEnum):
     """How a job ended."""
 
-    completed = "completed"
-    failed = "failed"
-    stopped = "stopped"
-    budget_exceeded = "budget_exceeded"
-    timed_out = "timed_out"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    STOPPED = "stopped"
+    BUDGET_EXCEEDED = "budget_exceeded"
+    TIMED_OUT = "timed_out"
 
 
 @dataclass(frozen=True, slots=True)

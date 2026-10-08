@@ -9,13 +9,11 @@ calibrates it before anything reaches an app (docs/contract.md §6).
 
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal, Protocol, TypeVar
+from typing import Literal, Protocol
 
 from pydantic import BaseModel
 
 from ppma.gateway.types import ModelProvenance, Usage
-
-T = TypeVar("T", bound=BaseModel)
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,7 +80,9 @@ class Extractor(Protocol):
     (docs/architecture.md §2, input interpretation).
     """
 
-    async def extract(self, content: str, schema: type[T], *, task: str) -> Extraction[T]: ...
+    async def extract[T: BaseModel](
+        self, content: str, schema: type[T], *, task: str
+    ) -> Extraction[T]: ...
 
 
 @dataclass(frozen=True, slots=True)
