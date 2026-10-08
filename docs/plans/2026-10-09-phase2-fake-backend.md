@@ -56,12 +56,12 @@ Parallel where marked ∥. Each step is one PR.
 
 | # | Step | Depends on | PR |
 |---|---|---|---|
-| 1 ∥ | Fake gateway adapters: `adapters/models/fake.py`, `adapters/harnesses/fake.py` | 1b gateway ports | |
-| 2 ∥ | In-memory storage adapters `adapters/storage/memory.py` + reusable port test kit `tests/persistence/kit.py` | 1b persistence ports | |
+| 1 ∥ | Fake gateway adapters: `adapters/models/fake.py`, `adapters/harnesses/fake.py` | 1b gateway ports | #10 |
+| 2 ∥ | In-memory storage adapters `adapters/storage/memory.py` + reusable port test kit `tests/persistence/kit.py` | 1b persistence ports | #14 |
 | 3 ∥ | Conformance suite v0 (black-box, httpx): manifest, messages, stream resume, commands rejected, dedupe, auth, reads | 1b contract | |
 | 4 ∥ | Contract release path: TS SDK generation, `release-contracts.yml` (tag `contracts-vX.Y.Z`), oasdiff breaking gate vs last tag (skips when no tag), Dependabot | 1b contract | |
-| 5 | Epistemic Core: `Trigger`, `Profile`, `ActivationDecision`, `Committer`, `Calibrator`, `Deliberation` (fake rules), `Core.handle`, view readers | 1, 2 | |
-| 6 | Runtime: `Doorbell`, lanes, delivery filter, command expiry | 5 | |
+| 5 | Epistemic Core: `Trigger`, `Profile`, `ActivationDecision`, `Committer`, `Calibrator`, `Deliberation` (fake rules), `Core.handle`, view readers | 1, 2 | #7, #15 (5a); 5b in progress |
+| 6 | Runtime: `Doorbell`, lanes, delivery filter, command expiry; Agent Module sandbox/worker | 5 | #11 (agents) |
 | 7 | API app (route mounting by `operation_id`, SSE, auth, error mapping), `bootstrap` profiles, `ppma serve --profile fake` | 6 | |
 | 8 | CI: start the fake backend and run the conformance suite in `make check` | 3, 7 | |
 
