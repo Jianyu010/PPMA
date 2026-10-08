@@ -1,0 +1,50 @@
+# CI runs `make check` and nothing else (ADR-0010). One step per target so the failing
+# check is obvious; every step runs even if an earlier one failed, so you see all problems at once.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install (Python from .python-version, packages from uv.lock)
+        id: sync
+        run: uv sync --locked
+
+      - name: Lint (make lint)
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: make lint
+
+      - name: Types (make types)
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: make types
+
+      - name: Architecture boundaries (make arch)
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: make arch
+
+      - name: Tests (make test)
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: make test
+
+      - name: Contract drift (make contracts-check)
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: make contracts-check

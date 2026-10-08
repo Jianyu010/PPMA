@@ -119,7 +119,8 @@ Ports only; implementations in `adapters/storage/`.
 - **FileStore** — PPMA-held copies of ingested content and accepted artifacts.
 - **Index** — full-text/vector/caches. Derived and rebuildable; never a source of truth.
 
-Write interfaces are importable only by `epistemic.commit` (enforced in CI).
+Read ports live in `persistence.read`, write ports in `persistence.write`; the latter is importable
+only by `epistemic.commit` (enforced in CI).
 
 ## 3. South ports — `src/ppma/gateway/`
 
@@ -180,10 +181,11 @@ referee: any backend that passes it can serve the apps.
 | 1 | Apps report facts; PPMA decides. Apps never send commands to PPMA. | contract (`/messages` rejects commands) |
 | 2 | One ingestion path: all app→PPMA traffic is events on `/messages`. | contract, conformance |
 | 3 | Only `epistemic.commit` writes authoritative state. | import-linter |
-| 4 | Agents never touch persistence; they propose via staging. | import-linter |
+| 4 | Agents never touch persistence or the Epistemic Core; they propose via staging. | import-linter |
 | 5 | Vendor SDKs only under `ppma.adapters`. | import-linter |
 | 6 | Core components never import adapters; only `bootstrap` wires them. | import-linter |
 | 7 | `ppma_contracts` depends on nothing in `ppma`. | import-linter |
+| 7a | Layer order: api > runtime > (epistemic \| agents) > (gateway \| persistence). | import-linter |
 | 8 | Contract changes are versioned; breaking ⇒ version bump. | CI contract job |
 | 9 | Provenance is always recorded internally. | review, tests |
 | 10 | Emitted confidence is calibrated. | review, tests |
