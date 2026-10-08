@@ -1,0 +1,94 @@
+{
+  "$defs": {
+    "Statement": {
+      "description": "One belief inside a memory view.",
+      "properties": {
+        "confidence": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "editable": {
+          "title": "Editable",
+          "type": "boolean"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/StatementOrigin"
+        },
+        "text": {
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text",
+        "confidence",
+        "origin",
+        "editable",
+        "updated_at"
+      ],
+      "title": "Statement",
+      "type": "object"
+    },
+    "StatementOrigin": {
+      "description": "Who asserted a memory statement: the user, or PPMA's inference (docs/contract.md §8).",
+      "enum": [
+        "user",
+        "inferred"
+      ],
+      "title": "StatementOrigin",
+      "type": "string"
+    }
+  },
+  "description": "A snapshot of a single memory view (docs/contract.md §8).",
+  "properties": {
+    "statements": {
+      "items": {
+        "$ref": "#/$defs/Statement"
+      },
+      "title": "Statements",
+      "type": "array"
+    },
+    "updated_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Updated At"
+    },
+    "version": {
+      "minimum": 0,
+      "title": "Version",
+      "type": "integer"
+    },
+    "view": {
+      "minLength": 1,
+      "title": "View",
+      "type": "string"
+    }
+  },
+  "required": [
+    "view",
+    "version"
+  ],
+  "title": "MemoryView",
+  "type": "object"
+}

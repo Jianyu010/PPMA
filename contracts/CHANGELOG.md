@@ -12,3 +12,8 @@ fields and message types (tolerant reader), so additive changes are non-breaking
 - `jobs.py` — `JobStatus`, `JobView`, `JobList`.
 - `standard.py` — payload/args/result models and the registry for the §4 reserved types.
 - `converse.py` — `ConverseRequest` and streamed `converse.*` frames.
+- `manifest.py`: `AppManifest`, `EventTypeDecl`, `ToolDecl`, `ResourceDecl`, `ManifestReceipt`;
+  execution policy (`PolicyOrigin`, `PolicyEntry`) and the app-side auto-execute rule
+  (`should_auto_execute`, `apply_learned_threshold`).
+- `memory.py`: `Statement`, `MemoryView`, `MemoryViewSummary`, `MemoryViewList`; view-name helpers.
+- `explain.py`: `BasisItem`, `Explanation`.

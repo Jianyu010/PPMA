@@ -1,4 +1,222 @@
-"""App manifest, MCP-shaped (docs/contract.md §5).
+"""App manifest and execution policy (docs/contract.md §5, §6).
 
-Emitted event types, tools, resources, and execution-policy defaults.
+The manifest declares what an app can do: the events it emits, the tools (commands) it accepts,
+the resources it owns, and the execution-policy defaults that seed its per-tool policy table.
+
+The shapes mirror MCP's Tool / Resource templates so a generic bridge can expose any app as an
+MCP server (ADR-0005). MCP's camelCase names (``inputSchema``, ``uriTemplate``, ``mimeType``)
+are produced by that bridge, not by these models: on the wire we stay snake_case, consistent
+with the envelope.
 """
+
+from enum import StrEnum
+from typing import Any, Self
+
+from pydantic import Field, model_validator
+
+from ppma_contracts.base import (
+    RESERVED_NAMESPACES,
+    AppId,
+    ContractModel,
+    MessageType,
+    NonEmptyStr,
+    Probability,
+    UtcDatetime,
+)
+
+JsonSchema = dict[str, Any]
+"""A JSON Schema document. In v0 it is validated only as a JSON object, not schema-checked."""
+
+
+class ToolEffect(StrEnum):
+    """Side effect of a tool; drives MCP annotations and auto-execute behavior (§5, §6)."""
+
+    NONE = "none"
+    CREATE = "create"
+    UPDATE = "update"
+    DELETE = "delete"
+    EXTERNAL = "external"
+
+
+class EventTypeDecl(ContractModel):
+    """An event type the app may emit."""
+
+    type: MessageType
+    description: NonEmptyStr
+    payload_schema: JsonSchema
+
+
+class ToolDecl(ContractModel):
+    """A tool the app implements; its shape mirrors MCP's Tool.
+
+    The MCP bridge derives tool annotations from ``effect`` and ``reversible``:
+    ``readOnlyHint = (effect == none)``;
+    ``destructiveHint = (effect == delete) or (effect == update and not reversible)``;
+    ``openWorldHint = (effect == external)``; ``idempotentHint`` is not derived.
+    """
+
+    name: MessageType = Field(description="Namespaced tool name; the command type.")
+    description: NonEmptyStr = Field(description="Human-readable one-liner: what the tool does.")
+    input_schema: JsonSchema = Field(
+        description="JSON Schema of the tool's arguments (MCP inputSchema)."
+    )
+    output_schema: JsonSchema | None = Field(
+        default=None, description="JSON Schema of the tool's result (MCP outputSchema)."
+    )
+    effect: ToolEffect = Field(
+        description=(
+            "PPMA extension: the tool's side effect. MCP bridge sets "
+            "readOnlyHint = (effect == none); "
+            "destructiveHint = (effect == delete) or (effect == update and not reversible); "
+            "openWorldHint = (effect == external); idempotentHint is not derived."
+        )
+    )
+    reversible: bool = Field(
+        description=(
+            "PPMA extension: whether the effect can be cleanly undone. MCP bridge sets "
+            "destructiveHint = (effect == delete) or (effect == update and not reversible); "
+            "idempotentHint is not derived."
+        )
+    )
+    requires_confirmation: bool = Field(
+        default=False,
+        description=(
+            "PPMA extension: hard floor — the app always asks, regardless of confidence or "
+            "threshold (docs/contract.md §6)."
+        ),
+    )
+    default_threshold: Probability = Field(
+        default=0.8,
+        description=(
+            "PPMA extension: seeds the app's execution-policy table for this tool; auto-execute "
+            "iff confidence >= threshold (docs/contract.md §6)."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _effect_none_is_never_confirmed(self) -> Self:
+        if self.effect == ToolEffect.NONE and self.requires_confirmation:
+            raise ValueError(
+                "effect 'none' tools (e.g. resources.read) are always auto-executed: "
+                "requires_confirmation must be False (docs/contract.md §6)"
+            )
+        return self
+
+
+class ResourceDecl(ContractModel):
+    """A resource the app owns, addressed by ``{app}://`` URI (MCP Resource-template shape)."""
+
+    uri_template: NonEmptyStr
+    name: NonEmptyStr
+    description: NonEmptyStr
+    mime_type: str | None = None
+
+
+def _duplicates(values: list[str]) -> list[str]:
+    seen: set[str] = set()
+    duplicates: set[str] = set()
+    for value in values:
+        if value in seen:
+            duplicates.add(value)
+        seen.add(value)
+    return sorted(duplicates)
+
+
+class AppManifest(ContractModel):
+    """An app's events, tools, resources and policy defaults (docs/contract.md §5)."""
+
+    app: AppId
+    version: NonEmptyStr
+    display_name: NonEmptyStr
+    emits: list[EventTypeDecl] = Field(default_factory=list)
+    tools: list[ToolDecl] = Field(default_factory=list)
+    resources: list[ResourceDecl] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_manifest(self) -> Self:
+        if self.app in RESERVED_NAMESPACES:
+            raise ValueError(f"app '{self.app}' is a reserved namespace")
+        for event in self.emits:
+            if not event.type.startswith(f"{self.app}."):
+                raise ValueError(f"event type '{event.type}' is outside app namespace '{self.app}'")
+        for tool in self.tools:
+            if not tool.name.startswith(f"{self.app}."):
+                raise ValueError(f"tool '{tool.name}' is outside app namespace '{self.app}'")
+        for resource in self.resources:
+            if not resource.uri_template.startswith(f"{self.app}://"):
+                raise ValueError(
+                    f"resource '{resource.uri_template}' does not use scheme '{self.app}://'"
+                )
+        event_dups = _duplicates([event.type for event in self.emits])
+        if event_dups:
+            raise ValueError(f"duplicate event types: {', '.join(event_dups)}")
+        tool_dups = _duplicates([tool.name for tool in self.tools])
+        if tool_dups:
+            raise ValueError(f"duplicate tools: {', '.join(tool_dups)}")
+        resource_dups = _duplicates([resource.uri_template for resource in self.resources])
+        if resource_dups:
+            raise ValueError(f"duplicate resource uri_templates: {', '.join(resource_dups)}")
+        return self
+
+    def tool(self, name: str) -> ToolDecl | None:
+        """Return the tool named ``name``, or ``None`` if this app does not declare it."""
+        return next((tool for tool in self.tools if tool.name == name), None)
+
+
+class ManifestReceipt(ContractModel):
+    """Acknowledgement returned by ``PUT /v0/apps/{app}/manifest`` (docs/contract.md §8)."""
+
+    app: AppId
+    version: NonEmptyStr
+    registered_at: UtcDatetime
+
+
+class PolicyOrigin(StrEnum):
+    """Who set a policy entry: the manifest, PPMA learning, or the user (docs/contract.md §6)."""
+
+    DEFAULT = "default"
+    LEARNED = "learned"
+    USER = "user"
+
+
+class PolicyEntry(ContractModel):
+    """One row of an app's execution-policy table (docs/contract.md §6)."""
+
+    tool: MessageType
+    threshold: Probability
+    always_ask: bool = False
+    pinned: bool = False
+    origin: PolicyOrigin = PolicyOrigin.DEFAULT
+
+    @classmethod
+    def from_tool(cls, tool: ToolDecl) -> Self:
+        """Seed a policy entry from a tool's manifest defaults (origin=default)."""
+        return cls(tool=tool.name, threshold=tool.default_threshold)
+
+
+def should_auto_execute(confidence: float, entry: PolicyEntry, tool: ToolDecl) -> bool:
+    """The app-side auto-execute rule (docs/contract.md §6).
+
+    True iff the tool has ``effect: none`` (e.g. ``resources.read``), OR the command's confidence
+    meets the tool's threshold and neither ``always_ask`` nor ``requires_confirmation`` apply.
+    """
+    if tool.effect == ToolEffect.NONE:
+        return True
+    return confidence >= entry.threshold and not entry.always_ask and not tool.requires_confirmation
+
+
+def apply_learned_threshold(entry: PolicyEntry, threshold: float, always_ask: bool) -> PolicyEntry:
+    """Return the entry with PPMA's learned values, origin=learned.
+
+    User-pinned entries are returned unchanged (AGENTS.md invariant 11: PPMA never overrides
+    a pinned entry; the app also rejects ``policy.set_threshold`` for pinned entries).
+    """
+    if entry.pinned:
+        return entry
+    return PolicyEntry(
+        tool=entry.tool,
+        threshold=threshold,
+        always_ask=always_ask,
+        pinned=entry.pinned,
+        origin=PolicyOrigin.LEARNED,
+    )

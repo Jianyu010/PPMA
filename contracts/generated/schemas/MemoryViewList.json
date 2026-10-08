@@ -1,0 +1,49 @@
+{
+  "$defs": {
+    "MemoryViewSummary": {
+      "description": "One entry of ``GET /memory/views`` (docs/contract.md §8).",
+      "properties": {
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "version": {
+          "minimum": 0,
+          "title": "Version",
+          "type": "integer"
+        },
+        "view": {
+          "minLength": 1,
+          "title": "View",
+          "type": "string"
+        }
+      },
+      "required": [
+        "view",
+        "version"
+      ],
+      "title": "MemoryViewSummary",
+      "type": "object"
+    }
+  },
+  "description": "Response of ``GET /memory/views`` (docs/contract.md §8).",
+  "properties": {
+    "views": {
+      "items": {
+        "$ref": "#/$defs/MemoryViewSummary"
+      },
+      "title": "Views",
+      "type": "array"
+    }
+  },
+  "title": "MemoryViewList",
+  "type": "object"
+}

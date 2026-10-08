@@ -1,0 +1,63 @@
+{
+  "$defs": {
+    "BasisItem": {
+      "description": "One piece of evidence behind a decision.",
+      "properties": {
+        "kind": {
+          "minLength": 1,
+          "title": "Kind",
+          "type": "string"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        },
+        "ref": {
+          "minLength": 1,
+          "title": "Ref",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "ref"
+      ],
+      "title": "BasisItem",
+      "type": "object"
+    }
+  },
+  "description": "Full basis of a decision, fetched via ``GET /decisions/{decision_id}/explain``.",
+  "properties": {
+    "basis": {
+      "items": {
+        "$ref": "#/$defs/BasisItem"
+      },
+      "title": "Basis",
+      "type": "array"
+    },
+    "decision_id": {
+      "minLength": 1,
+      "title": "Decision Id",
+      "type": "string"
+    },
+    "rationale": {
+      "minLength": 1,
+      "title": "Rationale",
+      "type": "string"
+    }
+  },
+  "required": [
+    "decision_id",
+    "rationale"
+  ],
+  "title": "Explanation",
+  "type": "object"
+}

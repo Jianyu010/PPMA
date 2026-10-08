@@ -113,7 +113,9 @@ AppManifest {
 ```
 
 - `effect`, `reversible`, `requires_confirmation`, `default_threshold` are PPMA extensions.
-  They map onto MCP tool annotations (`destructiveHint`, `readOnlyHint`, …) where those exist.
+  The MCP bridge derives tool annotations from them: `readOnlyHint = (effect == none)`;
+  `destructiveHint = (effect == delete) or (effect == update and not reversible)`;
+  `openWorldHint = (effect == external)`; `idempotentHint` is not derived.
 - **One tool per effect.** `calendar.add_block` and `calendar.delete_block`, not one tool with a
   mode flag — execution thresholds key on the tool name.
 - Resource reads travel over the command channel (`resources.read`), so an app needs no

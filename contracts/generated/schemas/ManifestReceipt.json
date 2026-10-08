@@ -1,0 +1,27 @@
+{
+  "description": "Acknowledgement returned by ``PUT /v0/apps/{app}/manifest`` (docs/contract.md §8).",
+  "properties": {
+    "app": {
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "title": "App",
+      "type": "string"
+    },
+    "registered_at": {
+      "format": "date-time",
+      "title": "Registered At",
+      "type": "string"
+    },
+    "version": {
+      "minLength": 1,
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "app",
+    "version",
+    "registered_at"
+  ],
+  "title": "ManifestReceipt",
+  "type": "object"
+}

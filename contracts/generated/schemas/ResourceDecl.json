@@ -1,0 +1,39 @@
+{
+  "description": "A resource the app owns, addressed by ``{app}://`` URI (MCP Resource-template shape).",
+  "properties": {
+    "description": {
+      "minLength": 1,
+      "title": "Description",
+      "type": "string"
+    },
+    "mime_type": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Mime Type"
+    },
+    "name": {
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "uri_template": {
+      "minLength": 1,
+      "title": "Uri Template",
+      "type": "string"
+    }
+  },
+  "required": [
+    "uri_template",
+    "name",
+    "description"
+  ],
+  "title": "ResourceDecl",
+  "type": "object"
+}

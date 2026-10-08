@@ -1,0 +1,27 @@
+{
+  "description": "An event type the app may emit.",
+  "properties": {
+    "description": {
+      "minLength": 1,
+      "title": "Description",
+      "type": "string"
+    },
+    "payload_schema": {
+      "additionalProperties": true,
+      "title": "Payload Schema",
+      "type": "object"
+    },
+    "type": {
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "type",
+    "description",
+    "payload_schema"
+  ],
+  "title": "EventTypeDecl",
+  "type": "object"
+}

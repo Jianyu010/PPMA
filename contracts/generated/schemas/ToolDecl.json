@@ -1,0 +1,83 @@
+{
+  "$defs": {
+    "ToolEffect": {
+      "description": "Side effect of a tool; drives MCP annotations and auto-execute behavior (§5, §6).",
+      "enum": [
+        "none",
+        "create",
+        "update",
+        "delete",
+        "external"
+      ],
+      "title": "ToolEffect",
+      "type": "string"
+    }
+  },
+  "description": "A tool the app implements; its shape mirrors MCP's Tool.\n\nThe MCP bridge derives tool annotations from ``effect`` and ``reversible``:\n``readOnlyHint = (effect == none)``;\n``destructiveHint = (effect == delete) or (effect == update and not reversible)``;\n``openWorldHint = (effect == external)``; ``idempotentHint`` is not derived.",
+  "properties": {
+    "default_threshold": {
+      "default": 0.8,
+      "description": "PPMA extension: seeds the app's execution-policy table for this tool; auto-execute iff confidence >= threshold (docs/contract.md §6).",
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Default Threshold",
+      "type": "number"
+    },
+    "description": {
+      "description": "Human-readable one-liner: what the tool does.",
+      "minLength": 1,
+      "title": "Description",
+      "type": "string"
+    },
+    "effect": {
+      "$ref": "#/$defs/ToolEffect",
+      "description": "PPMA extension: the tool's side effect. MCP bridge sets readOnlyHint = (effect == none); destructiveHint = (effect == delete) or (effect == update and not reversible); openWorldHint = (effect == external); idempotentHint is not derived."
+    },
+    "input_schema": {
+      "additionalProperties": true,
+      "description": "JSON Schema of the tool's arguments (MCP inputSchema).",
+      "title": "Input Schema",
+      "type": "object"
+    },
+    "name": {
+      "description": "Namespaced tool name; the command type.",
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+      "title": "Name",
+      "type": "string"
+    },
+    "output_schema": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "JSON Schema of the tool's result (MCP outputSchema).",
+      "title": "Output Schema"
+    },
+    "requires_confirmation": {
+      "default": false,
+      "description": "PPMA extension: hard floor — the app always asks, regardless of confidence or threshold (docs/contract.md §6).",
+      "title": "Requires Confirmation",
+      "type": "boolean"
+    },
+    "reversible": {
+      "description": "PPMA extension: whether the effect can be cleanly undone. MCP bridge sets destructiveHint = (effect == delete) or (effect == update and not reversible); idempotentHint is not derived.",
+      "title": "Reversible",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "name",
+    "description",
+    "input_schema",
+    "effect",
+    "reversible"
+  ],
+  "title": "ToolDecl",
+  "type": "object"
+}
