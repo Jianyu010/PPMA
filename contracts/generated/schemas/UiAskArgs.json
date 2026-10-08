@@ -1,0 +1,35 @@
+{
+  "description": "Arguments of the standard ``ui.ask`` command; the answer is the outcome result.",
+  "properties": {
+    "allow_free_text": {
+      "default": true,
+      "title": "Allow Free Text",
+      "type": "boolean"
+    },
+    "options": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Options"
+    },
+    "question": {
+      "minLength": 1,
+      "title": "Question",
+      "type": "string"
+    }
+  },
+  "required": [
+    "question"
+  ],
+  "title": "UiAskArgs",
+  "type": "object"
+}

@@ -1,0 +1,32 @@
+{
+  "description": "A user edited an execution-policy entry in an app.",
+  "properties": {
+    "always_ask": {
+      "title": "Always Ask",
+      "type": "boolean"
+    },
+    "pinned": {
+      "title": "Pinned",
+      "type": "boolean"
+    },
+    "threshold": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Threshold",
+      "type": "number"
+    },
+    "tool": {
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+      "title": "Tool",
+      "type": "string"
+    }
+  },
+  "required": [
+    "tool",
+    "threshold",
+    "always_ask",
+    "pinned"
+  ],
+  "title": "PolicyChangedPayload",
+  "type": "object"
+}

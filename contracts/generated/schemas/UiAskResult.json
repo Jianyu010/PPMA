@@ -1,0 +1,27 @@
+{
+  "description": "Return value of ``ui.ask``, carried back in ``CommandOutcomePayload.result``.",
+  "properties": {
+    "answer": {
+      "title": "Answer",
+      "type": "string"
+    },
+    "option_index": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Option Index"
+    }
+  },
+  "required": [
+    "answer"
+  ],
+  "title": "UiAskResult",
+  "type": "object"
+}

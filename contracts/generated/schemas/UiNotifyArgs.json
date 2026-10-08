@@ -1,0 +1,32 @@
+{
+  "description": "Arguments of the standard ``ui.notify`` command.",
+  "properties": {
+    "body": {
+      "title": "Body",
+      "type": "string"
+    },
+    "link": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Link"
+    },
+    "title": {
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+    }
+  },
+  "required": [
+    "title",
+    "body"
+  ],
+  "title": "UiNotifyArgs",
+  "type": "object"
+}

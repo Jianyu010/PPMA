@@ -1,0 +1,66 @@
+{
+  "$defs": {
+    "ResourceRef": {
+      "description": "A reference to app-owned content instead of the bytes themselves.",
+      "properties": {
+        "mime_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Media type of the content.",
+          "title": "Mime Type"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Human-readable title.",
+          "title": "Title"
+        },
+        "uri": {
+          "description": "URI of the content, e.g. ``notes://page/123``.",
+          "minLength": 1,
+          "title": "Uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uri"
+      ],
+      "title": "ResourceRef",
+      "type": "object"
+    }
+  },
+  "description": "An explicit user ask; PPMA decides what it becomes.",
+  "properties": {
+    "resources": {
+      "items": {
+        "$ref": "#/$defs/ResourceRef"
+      },
+      "title": "Resources",
+      "type": "array"
+    },
+    "text": {
+      "minLength": 1,
+      "title": "Text",
+      "type": "string"
+    }
+  },
+  "required": [
+    "text"
+  ],
+  "title": "UserRequestPayload",
+  "type": "object"
+}

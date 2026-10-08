@@ -1,0 +1,23 @@
+{
+  "description": "A memory view changed; apps should refetch the snapshot.",
+  "properties": {
+    "version": {
+      "description": "Monotonic snapshot version.",
+      "minimum": 0,
+      "title": "Version",
+      "type": "integer"
+    },
+    "view": {
+      "description": "Name of the changed view (``about_me``).",
+      "minLength": 1,
+      "title": "View",
+      "type": "string"
+    }
+  },
+  "required": [
+    "view",
+    "version"
+  ],
+  "title": "MemoryUpdatedPayload",
+  "type": "object"
+}

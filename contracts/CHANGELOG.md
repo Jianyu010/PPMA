@@ -7,3 +7,8 @@ fields and message types (tolerant reader), so additive changes are non-breaking
 
 ## 0.1.0 — unreleased
 - Package skeleton: module layout, HTTP route table type, export pipeline. No models yet.
+- `ids.py` — ULID identifier type and a dependency-free generator.
+- `envelope.py` — `Message`, `Kind`, `Source`, `ResourceRef` with command/event validation.
+- `jobs.py` — `JobStatus`, `JobView`, `JobList`.
+- `standard.py` — payload/args/result models and the registry for the §4 reserved types.
+- `converse.py` — `ConverseRequest` and streamed `converse.*` frames.
