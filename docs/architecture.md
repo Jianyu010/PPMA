@@ -122,6 +122,19 @@ Ports only; implementations in `adapters/storage/`.
 Read ports live in `persistence.read`, write ports in `persistence.write`; the latter is importable
 only by `epistemic.commit` (enforced in CI).
 
+### Code map (as built, 2026-10-09)
+
+| Component | Modules |
+|---|---|
+| 00 API | `api.app` (mounts `ppma_contracts.http.ROUTES` by `operation_id`), `api.sse`, `api.auth` |
+| 01 Runtime | `runtime.doorbell`, `runtime.router` (System-1 triage), `runtime.lanes`, `runtime.delivery`, `runtime.jobs`, `runtime.service` (`Runtime`) |
+| 02 Epistemic Core | `epistemic.core` (`EpistemicCore` facade), `triggers`, `decisions`, `records` (state layout), `deliberation`, `gate`, `calibration`, `commit` (sole writer), `views` (read renderers) |
+| 03 Agent Module | `agents.sandbox`, `agents.worker`, `agents.staging` |
+| 04 Persistence | `persistence.read`, `persistence.write` (Protocols) |
+| South ports | `gateway.types`, `gateway.models`, `gateway.harness` |
+| Adapters | `adapters.models.fake`, `adapters.harnesses.fake`, `adapters.storage.memory` |
+| Composition | `bootstrap.build(profile)`, `cli` (`ppma serve`) |
+
 ## 3. South ports — `src/ppma/gateway/`
 
 PPMA does not depend on any inference engine (ADR-0008). Components call **capability ports**:
