@@ -1,0 +1,197 @@
+{
+  "$defs": {
+    "EventTypeDecl": {
+      "description": "An event type the app may emit.",
+      "properties": {
+        "description": {
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "payload_schema": {
+          "additionalProperties": true,
+          "title": "Payload Schema",
+          "type": "object"
+        },
+        "type": {
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "description",
+        "payload_schema"
+      ],
+      "title": "EventTypeDecl",
+      "type": "object"
+    },
+    "ResourceDecl": {
+      "description": "A resource the app owns, addressed by ``{app}://`` URI (MCP Resource-template shape).",
+      "properties": {
+        "description": {
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "mime_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mime Type"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "uri_template": {
+          "minLength": 1,
+          "title": "Uri Template",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uri_template",
+        "name",
+        "description"
+      ],
+      "title": "ResourceDecl",
+      "type": "object"
+    },
+    "ToolDecl": {
+      "description": "A tool the app implements; its shape mirrors MCP's Tool.",
+      "properties": {
+        "default_threshold": {
+          "default": 0.8,
+          "description": "PPMA extension: seeds the app's execution-policy table for this tool; auto-execute iff confidence >= threshold (docs/contract.md §6).",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Default Threshold",
+          "type": "number"
+        },
+        "description": {
+          "description": "Human-readable one-liner: what the tool does.",
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "effect": {
+          "$ref": "#/$defs/ToolEffect",
+          "description": "PPMA extension: the tool's side effect. Maps to MCP tool annotations: none => readOnlyHint, delete => destructiveHint, external => openWorldHint."
+        },
+        "input_schema": {
+          "additionalProperties": true,
+          "description": "JSON Schema of the tool's arguments (MCP inputSchema).",
+          "title": "Input Schema",
+          "type": "object"
+        },
+        "name": {
+          "description": "Namespaced tool name; the command type.",
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+          "title": "Name",
+          "type": "string"
+        },
+        "output_schema": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "JSON Schema of the tool's result (MCP outputSchema).",
+          "title": "Output Schema"
+        },
+        "requires_confirmation": {
+          "default": false,
+          "description": "PPMA extension: hard floor — the app always asks, regardless of confidence or threshold (docs/contract.md §6).",
+          "title": "Requires Confirmation",
+          "type": "boolean"
+        },
+        "reversible": {
+          "description": "PPMA extension: whether the effect can be cleanly undone. Maps to MCP's idempotentHint/destructiveHint where those exist.",
+          "title": "Reversible",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "input_schema",
+        "effect",
+        "reversible"
+      ],
+      "title": "ToolDecl",
+      "type": "object"
+    },
+    "ToolEffect": {
+      "description": "Side effect of a tool; drives MCP annotations and auto-execute behavior (§5, §6).",
+      "enum": [
+        "none",
+        "create",
+        "update",
+        "delete",
+        "external"
+      ],
+      "title": "ToolEffect",
+      "type": "string"
+    }
+  },
+  "description": "An app's events, tools, resources and policy defaults (docs/contract.md §5).",
+  "properties": {
+    "app": {
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "title": "App",
+      "type": "string"
+    },
+    "display_name": {
+      "minLength": 1,
+      "title": "Display Name",
+      "type": "string"
+    },
+    "emits": {
+      "items": {
+        "$ref": "#/$defs/EventTypeDecl"
+      },
+      "title": "Emits",
+      "type": "array"
+    },
+    "resources": {
+      "items": {
+        "$ref": "#/$defs/ResourceDecl"
+      },
+      "title": "Resources",
+      "type": "array"
+    },
+    "tools": {
+      "items": {
+        "$ref": "#/$defs/ToolDecl"
+      },
+      "title": "Tools",
+      "type": "array"
+    },
+    "version": {
+      "minLength": 1,
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "app",
+    "version",
+    "display_name"
+  ],
+  "title": "AppManifest",
+  "type": "object"
+}

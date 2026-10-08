@@ -7,3 +7,8 @@ fields and message types (tolerant reader), so additive changes are non-breaking
 
 ## 0.1.0 — unreleased
 - Package skeleton: module layout, HTTP route table type, export pipeline. No models yet.
+- `manifest.py`: `AppManifest`, `EventTypeDecl`, `ToolDecl`, `ResourceDecl`, `ManifestReceipt`;
+  execution policy (`PolicyOrigin`, `PolicyEntry`) and the app-side auto-execute rule
+  (`should_auto_execute`, `apply_learned_threshold`).
+- `memory.py`: `Statement`, `MemoryView`, `MemoryViewSummary`, `MemoryViewList`; view-name helpers.
+- `explain.py`: `BasisItem`, `Explanation`.
