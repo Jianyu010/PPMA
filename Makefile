@@ -36,6 +36,7 @@ contracts-breaking: ## Fail if a breaking contract change is not released proper
 	$(RUN) python contracts/scripts/breaking.py
 
 contracts-ts: ## Generate the TS SDK types from openapi.json (not in make check)
+	$(RUN) python contracts/scripts/sync_ts.py
 	npm --prefix contracts/ts ci
 	npm --prefix contracts/ts run build
 
