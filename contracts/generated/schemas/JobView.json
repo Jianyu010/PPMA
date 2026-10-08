@@ -1,0 +1,110 @@
+{
+  "$defs": {
+    "JobStatus": {
+      "description": "Lifecycle of a bounded job launched by PPMA.",
+      "enum": [
+        "queued",
+        "running",
+        "reviewing",
+        "completed",
+        "failed",
+        "cancelled"
+      ],
+      "title": "JobStatus",
+      "type": "string"
+    }
+  },
+  "description": "A job's status as exposed to apps (docs/contract.md §8).",
+  "properties": {
+    "correlation_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Groups the job with the chain that caused it.",
+      "title": "Correlation Id"
+    },
+    "created_at": {
+      "description": "When the job was created (UTC).",
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "decision_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The decision that started the job.",
+      "title": "Decision Id"
+    },
+    "job_id": {
+      "description": "ULID of the job.",
+      "title": "Job Id",
+      "type": "string"
+    },
+    "progress": {
+      "anyOf": [
+        {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Progress in [0, 1].",
+      "title": "Progress"
+    },
+    "status": {
+      "$ref": "#/$defs/JobStatus",
+      "description": "Current lifecycle status."
+    },
+    "summary": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "One-line summary, once available.",
+      "title": "Summary"
+    },
+    "title": {
+      "description": "Human-readable job title.",
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+    },
+    "updated_at": {
+      "description": "When the job last changed status (UTC).",
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "job_id",
+    "status",
+    "title",
+    "created_at",
+    "updated_at"
+  ],
+  "title": "JobView",
+  "type": "object"
+}

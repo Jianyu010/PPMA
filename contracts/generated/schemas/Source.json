@@ -1,0 +1,36 @@
+{
+  "description": "Who produced the message.",
+  "properties": {
+    "app": {
+      "description": "App id; PPMA-originated messages use ``app: \"ppma\"``.",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "title": "App",
+      "type": "string"
+    },
+    "app_version": {
+      "description": "Version of the producing app.",
+      "minLength": 1,
+      "title": "App Version",
+      "type": "string"
+    },
+    "device": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Device the app runs on.",
+      "title": "Device"
+    }
+  },
+  "required": [
+    "app",
+    "app_version"
+  ],
+  "title": "Source",
+  "type": "object"
+}

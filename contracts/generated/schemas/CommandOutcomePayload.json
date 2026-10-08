@@ -1,0 +1,72 @@
+{
+  "$defs": {
+    "OutcomePath": {
+      "description": "Whether a command was executed without asking, or after asking the user.",
+      "enum": [
+        "auto",
+        "asked"
+      ],
+      "title": "OutcomePath",
+      "type": "string"
+    },
+    "OutcomeStatus": {
+      "description": "How a command turned out (docs/contract.md §4).",
+      "enum": [
+        "executed",
+        "rejected",
+        "modified",
+        "expired",
+        "failed"
+      ],
+      "title": "OutcomeStatus",
+      "type": "string"
+    }
+  },
+  "description": "Result of executing a command, sent as a ``command.outcome`` event.",
+  "properties": {
+    "detail": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Why it was rejected/failed/etc.",
+      "title": "Detail"
+    },
+    "modified_args": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The arguments actually executed, when modified.",
+      "title": "Modified Args"
+    },
+    "path": {
+      "$ref": "#/$defs/OutcomePath"
+    },
+    "result": {
+      "default": null,
+      "description": "The tool's return value (MCP-style).",
+      "title": "Result"
+    },
+    "status": {
+      "$ref": "#/$defs/OutcomeStatus"
+    }
+  },
+  "required": [
+    "status",
+    "path"
+  ],
+  "title": "CommandOutcomePayload",
+  "type": "object"
+}

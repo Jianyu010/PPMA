@@ -1,0 +1,47 @@
+{
+  "$defs": {
+    "JobStatus": {
+      "description": "Lifecycle of a bounded job launched by PPMA.",
+      "enum": [
+        "queued",
+        "running",
+        "reviewing",
+        "completed",
+        "failed",
+        "cancelled"
+      ],
+      "title": "JobStatus",
+      "type": "string"
+    }
+  },
+  "description": "A bounded job changed status.",
+  "properties": {
+    "job_id": {
+      "title": "Job Id",
+      "type": "string"
+    },
+    "progress": {
+      "anyOf": [
+        {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Progress"
+    },
+    "status": {
+      "$ref": "#/$defs/JobStatus"
+    }
+  },
+  "required": [
+    "job_id",
+    "status"
+  ],
+  "title": "JobUpdatedPayload",
+  "type": "object"
+}

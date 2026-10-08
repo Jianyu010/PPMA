@@ -1,0 +1,20 @@
+{
+  "description": "The converse failed.",
+  "properties": {
+    "detail": {
+      "title": "Detail",
+      "type": "string"
+    },
+    "type": {
+      "const": "converse.error",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "type",
+    "detail"
+  ],
+  "title": "ConverseError",
+  "type": "object"
+}

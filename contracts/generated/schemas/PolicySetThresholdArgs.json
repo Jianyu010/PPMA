@@ -1,0 +1,27 @@
+{
+  "description": "Arguments of the standard ``policy.set_threshold`` command (PPMA's learned update).",
+  "properties": {
+    "always_ask": {
+      "default": false,
+      "title": "Always Ask",
+      "type": "boolean"
+    },
+    "threshold": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Threshold",
+      "type": "number"
+    },
+    "tool": {
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+      "title": "Tool",
+      "type": "string"
+    }
+  },
+  "required": [
+    "tool",
+    "threshold"
+  ],
+  "title": "PolicySetThresholdArgs",
+  "type": "object"
+}

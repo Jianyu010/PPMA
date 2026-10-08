@@ -1,0 +1,42 @@
+{
+  "description": "A user's authoritative assertion about themselves or a project.",
+  "properties": {
+    "statement_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Statement being corrected.",
+      "title": "Statement Id"
+    },
+    "structured": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Structured form.",
+      "title": "Structured"
+    },
+    "text": {
+      "minLength": 1,
+      "title": "Text",
+      "type": "string"
+    }
+  },
+  "required": [
+    "text"
+  ],
+  "title": "UserCorrectionPayload",
+  "type": "object"
+}
