@@ -74,6 +74,9 @@ explicit_package_bases = true
 
 # ---------------------------------------------------------------- pytest
 [tool.pytest.ini_options]
+# The repository root goes on sys.path so test modules can import the ``tests`` package by name
+# (e.g. ``from tests.persistence import kit``) under ``--import-mode=importlib``.
+pythonpath = ["."]
 testpaths = ["tests", "contracts/tests"]
 addopts = ["--import-mode=importlib", "-m", "not live", "--strict-markers"]
 markers = ["live: calls a real model provider; needs secrets; excluded by default"]
