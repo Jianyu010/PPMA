@@ -138,7 +138,9 @@ PPMA does not depend on any inference engine (ADR-0008). Components call **capab
 Routing (which adapter serves which port for which task) is configuration in `bootstrap`.
 Every port has a deterministic `fake` adapter — used by all tests and by
 `ppma serve --profile fake`, which is also the mock backend app repos develop against.
-South ports are internal and unversioned until they need to be published.
+South ports are internal and unversioned until they need to be published. The ports live in
+three modules: `types` (shared value types), `models` (decide/extract/perceive/generate/embed),
+and `harness` (JobEnvelope → JobResult).
 
 ## 4. Domain knowledge
 
