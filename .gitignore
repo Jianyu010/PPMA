@@ -1,0 +1,31 @@
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.python-cache/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Node (TS SDK generation)
+node_modules/
+
+# Local config / secrets — never commit
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+
+# Local runtime data (fake/dev profiles)
+.ppma/

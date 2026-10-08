@@ -1,0 +1,168 @@
+# PPMA North Contract — v0
+
+The north contract is the API between **apps** (education, research, …) and **a PPMA backend**.
+It is the only thing app repos share with this repo. Any backend that honors it — real PPMA,
+a Route-A agent backend, an Orbit facade — is interchangeable from the app's point of view.
+
+- Source of truth: Pydantic models in `contracts/src/ppma_contracts/` (ADR-0003).
+- Published as: `ppma-contracts` (Python, via git tag) and `@ppma/contracts` (TS, GitHub Packages).
+- Status: **v0, unstable.** Breaking changes allowed with a minor bump (0.3 → 0.4) + CHANGELOG entry.
+- Decisions behind this document: ADR-0004, 0005, 0006, 0007.
+
+The *south* side (PPMA ⇄ model providers / agent harnesses) is internal Python ports, not a
+published contract yet. See `docs/architecture.md` §South ports.
+
+---
+
+## 1. Roles
+
+| | App | PPMA |
+|---|---|---|
+| Is | actuator + sensor | decision core + initiator |
+| Owns | its UI, its data (calendar entries, note pages, …) | the user's living memory and project state |
+| Sends | **events** (observations, outcomes, corrections) | **events** (state changed) and **commands** (act) |
+| Decides | *whether to auto-execute or ask*, by applying execution policy | *what, when and how*, with calibrated confidence |
+| Acts | user-/world-facing actions through its own tools | cognitive actions internally: memory upkeep, bounded jobs |
+
+Principles:
+1. **Apps report facts; PPMA decides.** Apps never send commands to PPMA. A user's explicit
+   request ("explore this idea") is an event (`user.request`); PPMA decides what it becomes.
+2. **One ingestion path.** Everything an app tells PPMA is an event on one endpoint.
+3. **Two-sided MCP.** PPMA → App is MCP-shaped (tools = commands, resources = reads).
+   App → PPMA is a durable event stream, which MCP lacks (ADR-0005).
+
+## 2. Space
+
+A **space** is one living memory. v0: one space per user (`space` = user's space id).
+Every message and every endpoint is scoped to a space. Shared spaces (teacher + class, lab) are open.
+
+## 3. Message envelope
+
+One envelope for both directions. `kind` distinguishes a fact from an intent because the
+receiver's obligations differ (ADR-0004).
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | string (ULID) | Producer-generated. Idempotency key. |
+| `kind` | `"event"` \| `"command"` | Event = fact, past tense, may be ignored. Command = intent, must get an outcome. |
+| `type` | string | Dotted, namespaced: `notes.page_saved`, `calendar.add_block`, `command.outcome`. |
+| `space` | string | |
+| `source` | `{app, app_version, device?}` | PPMA-originated messages use `app: "ppma"`. |
+| `target` | string? | App id. **Required for commands.** Events without target go to all subscribed apps. |
+| `occurred_at` | datetime (UTC) | When it happened at the source. |
+| `causation_id` | string? | The message that directly caused this one (outcome → its command). |
+| `correlation_id` | string? | Groups a chain (one converse turn, one job). |
+| `payload` | object | Validated against the schema declared for `type` (manifest or standard type). |
+| `resources` | `[ResourceRef]` | References to app-owned content (`notes://page/123`) instead of bytes. |
+| `confidence` | float [0,1] | *Command only, required.* Calibrated P(command is correct as issued). §6 |
+| `rationale` | string | *Command only, required.* One human-readable line: why. |
+| `decision_id` | string | *Command only, required.* Handle for `explain`. |
+| `expires_at` | datetime? | *Command only, optional.* After this the app must not execute; it reports `expired`. |
+
+`ResourceRef = {uri, mime_type?, title?}`. Small content may be inlined in `payload`; files are
+referenced, and PPMA reads them on demand (§5).
+
+**Tolerant reader rule:** consumers MUST ignore unknown fields and unknown `type`s.
+This is what makes additive changes non-breaking.
+
+## 4. Standard message types (v0)
+
+App-specific types (`notes.*`, `calendar.*`, …) are declared in that app's manifest.
+These are reserved and defined by the contract:
+
+**App → PPMA (events)**
+
+| type | payload | meaning |
+|---|---|---|
+| `command.outcome` | `{status, path, result?, detail?, modified_args?}` | `status`: `executed` \| `rejected` \| `modified` \| `expired` \| `failed`. `path`: `auto` \| `asked`. `causation_id` = the command id. `result` = the tool's return value (MCP-style). |
+| `user.correction` | `{text, statement_id?, structured?}` | User asserts something about themselves/project. **User authority: PPMA must accept**, then propagate. |
+| `user.request` | `{text, resources?}` | Explicit user ask. PPMA decides what it becomes (answer, command, job). |
+| `policy.changed` | `{tool, threshold, always_ask, pinned}` | User edited an execution-policy entry in the app. |
+
+**PPMA → App (events)**
+
+| type | payload | meaning |
+|---|---|---|
+| `ppma.memory_updated` | `{view, version}` | A memory view changed; refetch the snapshot. |
+| `ppma.job_updated` | `{job_id, status, progress?}` | A bounded job changed status. |
+
+**PPMA → App (commands)** — standard tools every app implements, plus its own manifest tools:
+
+| type | args | notes |
+|---|---|---|
+| `ui.notify` | `{title, body, link?}` | |
+| `ui.ask` | `{question, options?, allow_free_text}` | Answer comes back in `command.outcome.result`. |
+| `ui.deliver_brief` | `{title, body_markdown, resources?}` | Job results, digests. |
+| `resources.read` | `{uri}` | Effect `none`, never asked. `result` = inline text or a short-lived URL. |
+| `policy.set_threshold` | `{tool, threshold, always_ask}` | PPMA's learned update. App rejects it for pinned entries. |
+
+## 5. Manifest (MCP-shaped)
+
+Each app registers what it can do. Field names follow MCP's Tool / Resource template shapes so
+any app can be exposed as an MCP server by a generic bridge (useful for Route-A agent backends).
+
+```
+AppManifest {
+  app, version, display_name,
+  emits:     [ { type, description, payload_schema } ],
+  tools:     [ { name, description, input_schema, output_schema?,
+                 effect: none|create|update|delete|external,
+                 reversible, requires_confirmation, default_threshold } ],
+  resources: [ { uri_template, name, description, mime_type? } ],
+}
+```
+
+- `effect`, `reversible`, `requires_confirmation`, `default_threshold` are PPMA extensions.
+  They map onto MCP tool annotations (`destructiveHint`, `readOnlyHint`, …) where those exist.
+- **One tool per effect.** `calendar.add_block` and `calendar.delete_block`, not one tool with a
+  mode flag — execution thresholds key on the tool name.
+- Resource reads travel over the command channel (`resources.read`), so an app needs no
+  inbound server: one outbound POST + one SSE stream is enough.
+
+## 6. Execution policy (app-side) and confidence
+
+PPMA emits instructions + confidence. **The app decides auto-execute vs ask** (ADR-0006).
+
+- Policy table per (space, app, tool): `threshold ∈ [0,1]`, `always_ask`, `pinned`, `origin: default|learned|user`.
+- Rule: auto-execute iff `confidence ≥ threshold` and not `always_ask` and not the tool's
+  `requires_confirmation`. Otherwise render as a suggestion (with `rationale`) and ask.
+- Tools with `effect: none` (e.g. `resources.read`) are always auto-executed.
+- Always report a `command.outcome`, including `path: auto|asked`. Outcomes are the labels
+  PPMA calibrates confidence and learns thresholds from.
+- Defaults come from the manifest. PPMA updates learned entries with `policy.set_threshold`.
+  **User-pinned entries are never changed by PPMA**; `requires_confirmation` is a hard floor.
+- **Confidence semantics are part of the contract:** a calibrated probability that the command
+  is correct as issued. A backend whose confidence is not calibrated (e.g. raw LLM self-report)
+  must calibrate before emitting. This keeps user thresholds meaningful across backend swaps.
+
+## 7. Provenance
+
+Recorded fully inside PPMA, always. On the wire: `rationale` + `decision_id` on commands; the
+full basis on demand via `explain` (ADR-0007).
+
+## 8. HTTP binding (v0)
+
+| Method | Path | Purpose |
+|---|---|---|
+| `PUT` | `/v0/apps/{app}/manifest` | Register / update an app manifest. |
+| `POST` | `/v0/spaces/{space}/messages` | App → PPMA events (single or batch). `202 {accepted, duplicates}`. Rejects `kind: command`. |
+| `GET` | `/v0/spaces/{space}/stream?app={app}` | PPMA → App events + commands over SSE. SSE id = ledger cursor; resume with `Last-Event-ID`. |
+| `POST` | `/v0/spaces/{space}/converse` | User ↔ PPMA chat. Streams `converse.delta` … `converse.done{decision_id}`. Commands issued during a reply are delivered on `/stream`, never inline. |
+| `GET` | `/v0/spaces/{space}/memory/views` · `/memory/views/{view}` | Snapshot reads. `MemoryView{view, version, statements[{id, text, confidence, origin: user\|inferred, editable, updated_at}]}`. Views: `about_me`, `project:{id}`. |
+| `GET` | `/v0/spaces/{space}/jobs` · `/jobs/{id}` | Bounded job status. |
+| `GET` | `/v0/spaces/{space}/decisions/{decision_id}/explain` | `{decision_id, rationale, basis[{kind, ref, note}]}`. |
+
+Corrections are not an endpoint: they are `user.correction` events on `/messages`.
+
+**Delivery semantics**
+- App → PPMA: at-least-once; PPMA dedupes on `id`.
+- PPMA → App: at-least-once; the app dedupes on `id` and executes each command **at most once**
+  (persist executed command ids).
+- Ordering: per-space, by PPMA ledger sequence.
+
+**Auth (v0):** static per-app bearer token, development only. Real auth is an open question.
+
+## 9. Out of scope for v0 (open questions)
+
+Auth and accounts · offline sync · shared spaces · silence beyond `expired` outcomes and PPMA's
+own timers · Route-A / Orbit binding · publishing the south contract.

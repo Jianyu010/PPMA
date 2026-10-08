@@ -1,0 +1,221 @@
+# AGENTS.md — PPMA
+
+Canonical guide for every agent (Claude Code, Codex, opencode, …) and human working in this repo.
+`CLAUDE.md` is a symlink to this file. Keep this file short and current; put depth in `docs/`.
+
+## 1. What this repo is
+
+**PPMA — Persistent Proactive Management Agent.** An agent that manages open-ended projects
+(a semester, a course, a thesis, a lab) persistently and proactively. It is built memory-first: its
+first-class citizen is a project's *living state* (memory, materials, status), not a goal. Anything
+that happens is an **event**; PPMA propagates it through state and acts proactively by sending
+**commands** to apps. Goal-driven agents are bounded, sandboxed tools PPMA launches; their outputs
+are proposals until PPMA's Epistemic Core accepts them. Memory is the means; management is the job.
+
+Naming: older docs say "Persistent Proactive Memory Architecture" (arch doc, Wavefront deck) or
+"Proactive Project Manager Agent" (v13 deck). Same project; renamed 2026-10-08. Don't flag it.
+
+This repo contains the PPMA core and the **north contract** that apps build against. Apps live in
+separate repos (ADR-0001). PPMA works at the *harness level*: it uses external models (LLMs,
+JEV-class System-1 models, vision models) through swappable adapters and depends on none of them.
+
+## 2. Status (keep updated)
+
+- 2026-10-08 — Day 0. Design docs, ADRs 0001–0010 and this file exist. Code skeleton, contracts
+  v0 models and CI are being added next (`docs/specs/2026-10-08-day0-foundation-design.md`).
+- If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
+  create it as specified here, or ask.
+- No GitHub remote yet. Work is local.
+
+## 3. Read before working
+
+| Task | Read |
+|---|---|
+| Anything | this file, `docs/architecture.md` §2 and §7 |
+| Contract / API | `docs/contract.md`, ADR-0003…0007 |
+| Core components | `docs/architecture.md`, ADR-0008, 0009 |
+| Models, harnesses, storage | `docs/architecture.md` §3, ADR-0008 |
+| CI, tooling | ADR-0010, §10–11 below |
+| Product intent ("why") | `docs/vision/wavefront.md`, `docs/vision/concept-v13.md` |
+
+`docs/vision/*.html|.pptx` are bundled originals agents cannot read; use their `.md` extractions.
+Where vision docs and `docs/architecture.md` + ADRs disagree, the latter win.
+
+## 4. Invariants — never violate
+
+If a task seems to require breaking one, **stop and ask**, or propose a superseding ADR.
+Do not work around them (no import-linter ignores, no "temporary" bypasses).
+
+1. **Apps report facts; PPMA decides.** Apps never send commands to PPMA.
+2. **One ingestion path.** All app→PPMA traffic is events on `POST /v0/spaces/{space}/messages`.
+3. **Epistemic Core is the sole commit authority.** Only `ppma.epistemic.commit` imports
+   persistence write interfaces.
+4. **Agents propose, never commit.** `ppma.agents` never imports `ppma.persistence`.
+5. **Engine independence.** Vendor SDKs (`anthropic`, `openai`, JEV/TypeSafe SDK,
+   `claude_agent_sdk`, …) are imported only under `ppma.adapters`.
+6. **Core never imports adapters.** Only `ppma.bootstrap` wires adapters to ports.
+7. **Contracts are independent.** `ppma_contracts` imports nothing from `ppma`; its only runtime
+   dependency is Pydantic.
+8. **The contract is public API.** Breaking changes need a version bump + CHANGELOG entry.
+   Consumers ignore unknown fields/types (tolerant reader), so additive changes are non-breaking.
+9. **Provenance is always recorded** internally for every belief, decision and command.
+10. **Emitted confidence is calibrated** — P(command correct as issued). Never pass raw LLM
+    self-reported confidence to apps.
+11. **User-pinned settings are never overridden** by learning (`policy.set_threshold` must not
+    touch pinned entries).
+12. **No real model calls in tests or PR CI.** Use `fake` adapters. Real-model tests are marked
+    `@pytest.mark.live`.
+
+Invariants 3–7 are enforced by `lint-imports`; 8 by the CI contract job.
+
+## 5. Repo map
+
+```
+AGENTS.md            this file (CLAUDE.md → symlink)
+Makefile             make check = exactly what CI runs
+pyproject.toml       uv workspace root; ruff, mypy, pytest, import-linter config
+docs/
+  architecture.md    maintained architecture (English)
+  contract.md        north contract v0
+  adr/               decision records — index in adr/README.md
+  specs/  plans/     design specs and implementation plans
+  vision/            original decks (+ .md text extractions)
+contracts/           dist `ppma-contracts` — Pydantic source of truth, published
+  src/ppma_contracts/  envelope, standard types, manifest, http route table, …
+  generated/           openapi.json, schemas/*.json — GENERATED, never hand-edit
+  CHANGELOG.md
+conformance/         dist `ppma-conformance` — black-box tests against any backend URL
+src/ppma/
+  api/               00  FastAPI binding of the contract (thin, no domain logic)
+  runtime/           01  doorbell, System-1 router, activation policy, lanes, delivery
+  epistemic/         02  interpret, context compiler, Deliberation, gate, commit, calibration
+  agents/            03  job envelope, sandbox, result staging
+  persistence/       04  PORTS: EventLedger, StateStore, FileStore, Index
+  gateway/           south PORTS: decide, extract, perceive, generate, embed, Harness
+  adapters/          models/ harnesses/ storage/ — the only home of vendor SDKs
+  bootstrap.py       composition root: config → adapters
+tests/               unit + integration tests for src/ppma (fake adapters only)
+.github/workflows/   ci.yml, release-contracts.yml
+```
+
+Component responsibilities in one line each: `docs/architecture.md` §2.
+
+## 6. Working on the north contract
+
+The contract is what app repos depend on. Treat every change as a public API change.
+
+1. Edit models in `contracts/src/ppma_contracts/` (routes: `ppma_contracts/http.py`).
+2. `make contracts` — re-export `contracts/generated/`. Commit the generated files.
+3. Update `docs/contract.md` in the same PR.
+4. `make check`. If the contract job reports a **breaking** change: bump the version in
+   `contracts/pyproject.toml` (0.x: minor bump) and add a `contracts/CHANGELOG.md` entry.
+5. Add or update conformance tests in `conformance/`.
+6. Release (human-approved): push tag `contracts-vX.Y.Z`; the release workflow publishes.
+
+Rules: new fields are optional with defaults; never rename or retype a field in place (add new,
+deprecate old); new message types use a namespace (`<app>.*`, or reserved `ppma.*`, `command.*`,
+`user.*`, `policy.*`, `ui.*`, `resources.*`); one tool per effect (`add_block` / `delete_block`).
+
+## 7. Working on core
+
+- **Ports are `typing.Protocol`s** in `gateway/` and `persistence/`. Core code depends on ports only.
+- **Pydantic models at every boundary**; plain dataclasses or functions inside.
+- **Async for I/O.** No blocking calls in request or lane paths.
+- **No global state.** Dependencies are passed in; `bootstrap` builds the object graph.
+- **Datetimes are timezone-aware UTC.** IDs are ULIDs.
+- **Deliberation is the single reasoning entry point** (`epistemic.Deliberation.run(trigger, profile)`).
+  Never add a second reasoning path; add a `Trigger` variant or a Runtime lane/profile (ADR-0009).
+- **Every state change goes through `epistemic.commit`** with provenance attached.
+- Keep modules focused (rough guide: < 300 lines). Large files mean split responsibilities.
+
+## 8. Adding an adapter (model, harness, storage)
+
+1. Implement the port's Protocol in `src/ppma/adapters/<models|harnesses|storage>/<name>.py`.
+2. Import the vendor SDK there only. Add the SDK as an **optional extra** in `pyproject.toml`
+   (e.g. `ppma[anthropic]`), never a core dependency.
+3. Register it in `bootstrap.py` config. Secrets come from env vars (document them in `.env.example`).
+4. Unit-test it against recorded/fake responses. Real calls only in `@pytest.mark.live` tests.
+5. Models whose confidence is not calibrated must say so (`calibrated=False`); the Epistemic
+   Core's calibration layer handles it.
+
+## 9. Tests
+
+- `tests/` mirrors `src/ppma/`. Contract model tests live in `contracts/tests/`.
+- Default tests use `fake` adapters: deterministic, offline, free.
+- `@pytest.mark.live` — real providers, needs secrets, excluded by default.
+- Conformance tests (`conformance/`) only use HTTP against a base URL; they must not import `ppma`.
+- A bug fix starts with a failing test.
+
+## 10. Dev workflow
+
+```bash
+uv sync                              # install everything (Python pinned by .python-version)
+make check                           # full gate — identical to CI
+make fmt                             # auto-fix formatting and lint
+make test                            # pytest only
+make contracts                       # re-export contracts/generated/
+uv run ppma serve --profile fake     # local backend on fake adapters (also the app-dev mock)
+```
+
+Secrets: `.env` (gitignored). Never commit keys. `.env.example` lists variables.
+
+## 11. CI — what fails and how to fix it
+
+CI runs `make check` and nothing else (ADR-0010). Reproduce any failure locally with the same target.
+
+| Step | Fails when | Fix |
+|---|---|---|
+| lint | ruff finds issues / formatting differs | `make fmt` |
+| types | mypy --strict errors | fix types; `# type: ignore[code]` only with a reason comment |
+| arch | import-linter contract broken (§4 inv. 3–7) | move code to the right layer; don't add ignores |
+| test | pytest fails | fix code or test; never mark a failing test skip without an issue |
+| contract | generated/ out of date | `make contracts`, commit |
+| contract | breaking change without version bump | bump version + CHANGELOG (§6), or make it additive |
+| conformance | backend violates the contract | fix the backend, not the conformance test |
+
+## 12. Git, PRs, decisions
+
+- Branch from `main`: `<type>/<short-desc>` (e.g. `feat/contracts-envelope`).
+- Conventional Commits: `feat|fix|docs|refactor|test|ci|chore(<scope>): summary`.
+  Scopes: `contracts`, `api`, `runtime`, `epistemic`, `agents`, `persistence`, `gateway`, `adapters`, `ci`, `docs`.
+- Small PRs, one concern each. `make check` green before asking for review.
+- Behavior change ⇒ update docs in the same PR: `docs/contract.md`, `docs/architecture.md`,
+  §2 Status here.
+- **Decisions:** anything that changes an invariant, a boundary, the contract's shape, or the stack
+  needs an ADR (`docs/adr/template.md`). Accepted ADRs are not relitigated in code review.
+
+## 13. Sibling repos and routes
+
+- App repos: `education` (first: Notes + Calendar; later Review Coach, ExplorePal, Opportunity
+  Radar), `research`. They depend on `@ppma/contracts` only and develop against
+  `ppma serve --profile fake`.
+- **Route A** (fast demos on existing harnesses + LLM APIs, possibly on Orbit, our internal
+  workspace) and **Route B** (PPMA-owned core with System-1 + memory-native models) serve the same
+  contract. The conformance suite decides whether a backend qualifies.
+- Orbit integration is an **open question** — do not design around Orbit internals.
+
+## 14. Glossary
+
+| Term | Meaning |
+|---|---|
+| space | one living memory (v0: one per user); scope of every message |
+| event | a fact, past tense; may be ignored; dedupe-safe |
+| command | an intent targeted at one app; must get a `command.outcome`; executed at most once |
+| outcome | `command.outcome` event: executed/rejected/modified/expired/failed + auto/asked |
+| manifest | app's MCP-shaped declaration of emitted events, tools, resources, policy defaults |
+| execution policy | app-side per-tool thresholds deciding auto-execute vs ask |
+| doorbell | Runtime ingress; every message enters here |
+| System-1 | fast typed-decision gating (`decide` port; JEV-class models) |
+| JEV | TypeSafe AI's System-1 model: unstructured state in, typed calibrated decision out, no text generation |
+| Deliberation | the single reasoning core in the Epistemic Core |
+| lane | Runtime queue with its own concurrency/profile (interactive, background, jobs) |
+| Activation Decision | NOOP / UPDATE_STATE / ISSUE_COMMAND / START_JOB |
+| job / job envelope | bounded sandboxed agent run / its goal, scope, budget and stop conditions |
+| memory view | rendered, user-facing snapshot of beliefs (`about_me`, `project:{id}`) |
+| north / south | app-facing contract / model-and-harness-facing ports |
+| Route A / B | fast demo backend / owned core — same contract |
+
+## 15. Open questions — ask, don't guess
+
+Orbit integration shape · auth and accounts · offline sync for tablet apps · shared spaces ·
+general silence handling · where domain modules live · when to publish south ports.

@@ -1,0 +1,19 @@
+# Architecture Decision Records
+
+Short records of decisions that shape PPMA. **Do not relitigate an accepted ADR in code or PRs.**
+To change a decision, add a new ADR that supersedes it and mark the old one `Superseded by ADR-NNNN`.
+
+Format: copy `template.md`, next number, kebab-case title.
+
+| ADR | Title | Status |
+|---|---|---|
+| [0001](0001-polyrepo-contracts-published-from-ppma.md) | Polyrepo; contracts published from the PPMA repo | Accepted |
+| [0002](0002-python-core-stack.md) | Python core stack | Accepted |
+| [0003](0003-pydantic-first-contract.md) | Contract authored Pydantic-first | Accepted |
+| [0004](0004-events-in-commands-out.md) | North contract: events in, commands out | Accepted |
+| [0005](0005-two-sided-mcp.md) | Two-sided MCP: MCP-shaped manifests, own event channel | Accepted |
+| [0006](0006-app-side-execution-policy.md) | Execution policy applied by apps; PPMA emits calibrated confidence | Accepted |
+| [0007](0007-provenance-internal-rationale-on-wire.md) | Provenance: always internal, rationale on the wire | Accepted |
+| [0008](0008-engine-independence-ports-and-adapters.md) | Engine independence via capability ports and adapters | Accepted |
+| [0009](0009-single-deliberation-core-runtime-lanes.md) | One Deliberation core; queues are Runtime lanes | Accepted |
+| [0010](0010-ci-equals-make-check.md) | CI runs `make check` and nothing else | Accepted |
