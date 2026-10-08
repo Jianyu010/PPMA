@@ -100,6 +100,8 @@ These are reserved and defined by the contract:
 
 Each app registers what it can do. Field names follow MCP's Tool / Resource template shapes so
 any app can be exposed as an MCP server by a generic bridge (useful for Route-A agent backends).
+On the wire, names are snake_case; the MCP bridge maps them to MCP's camelCase (`input_schema` →
+`inputSchema`, `uri_template` → `uriTemplate`, `mime_type` → `mimeType`).
 
 ```
 AppManifest {
@@ -147,7 +149,7 @@ full basis on demand via `explain` (ADR-0007).
 | Method | Path | Purpose |
 |---|---|---|
 | `PUT` | `/v0/apps/{app}/manifest` | Register / update an app manifest. |
-| `POST` | `/v0/spaces/{space}/messages` | App → PPMA events (single or batch). `202 {accepted, duplicates}`. Rejects `kind: command`. |
+| `POST` | `/v0/spaces/{space}/messages` | App → PPMA events, always as a `MessageBatch` (batch-only, even for one). `202 IngestResult`. Rejects `kind: command`. |
 | `GET` | `/v0/spaces/{space}/stream?app={app}` | PPMA → App events + commands over SSE. SSE id = ledger cursor; resume with `Last-Event-ID`. |
 | `POST` | `/v0/spaces/{space}/converse` | User ↔ PPMA chat. Streams `converse.delta` … `converse.done{decision_id}`. Commands issued during a reply are delivered on `/stream`, never inline. |
 | `GET` | `/v0/spaces/{space}/memory/views` · `/memory/views/{view}` | Snapshot reads. `MemoryView{view, version, statements[{id, text, confidence, origin: user\|inferred, editable, updated_at}]}`. Views: `about_me`, `project:{id}`. |
@@ -155,6 +157,37 @@ full basis on demand via `explain` (ADR-0007).
 | `GET` | `/v0/spaces/{space}/decisions/{decision_id}/explain` | `{decision_id, rationale, basis[{kind, ref, note}]}`. |
 
 Corrections are not an endpoint: they are `user.correction` events on `/messages`.
+
+**Request / response bodies**
+
+- `PUT /v0/apps/{app}/manifest` takes an `AppManifest` and returns `200 ManifestReceipt`.
+- `POST /v0/spaces/{space}/messages` takes a `MessageBatch` — always a batch of 1..100
+  `Message`s, never a bare `Message` (one schema, no union). It returns `202
+  IngestResult{accepted, duplicates}`: `accepted` lists ids newly recorded, `duplicates` lists
+  ids already seen. Duplicates are still a success (at-least-once delivery; PPMA dedupes on
+  `id`). A batch containing any `kind: command` message is rejected as a whole (422) and nothing
+  is recorded.
+- The snapshot, status and explain endpoints return `MemoryViewList`, `MemoryView`, `JobList`,
+  `JobView`, or `Explanation` as `application/json`.
+
+**Errors**
+
+Every error response has one shape — `ErrorResponse{error, detail, ids[]}` — where `error` is a
+machine-readable code. Codes: `unauthorized` (401); `not_found` (404); `validation_error`,
+`commands_not_accepted`, `space_mismatch`, `app_mismatch` (422). `ids` carries the offending
+message ids when relevant. The published spec exposes only `ErrorResponse`; framework validation
+errors are translated to it server-side.
+
+**Streams (SSE)**
+
+- `/v0/spaces/{space}/stream?app={app}` responds `text/event-stream`. Each event is
+  `id: <ledger seq>`, `event: <message kind>`, `data: <Message JSON>`. The stream carries only
+  PPMA-originated messages (`source.app == "ppma"`); `?app=` selects those with `target == app`
+  or no target. Apps never see other apps' raw events. Resume with `Last-Event-ID`.
+- `/v0/spaces/{space}/converse` responds `text/event-stream`. Each event is
+  `event: <frame type>` (`converse.delta` / `converse.done` / `converse.error`),
+  `data: <frame JSON>`. No ids — not resumable in v0. Commands issued during a reply are
+  delivered on `/stream`, never inline.
 
 **Delivery semantics**
 - App → PPMA: at-least-once; PPMA dedupes on `id`.
@@ -168,3 +201,23 @@ Corrections are not an endpoint: they are `user.correction` events on `/messages
 
 Auth and accounts · offline sync · shared spaces · silence beyond `expired` outcomes and PPMA's
 own timers · Route-A / Orbit binding · publishing the south contract.
+
+## 10. Python package map
+
+One line per module of `ppma_contracts`:
+
+| Module | Contents |
+|---|---|
+| `base` | `ContractModel` base and constrained field types (`NonEmptyStr`, `AppId`, `Probability`, …). |
+| `ids` | `Ulid` field type and `new_ulid()` generator. |
+| `envelope` | `Message`, `Kind`, `Source`, `ResourceRef`. |
+| `standard` | Payloads of the reserved message types and the `STANDARD_TYPES` registry. |
+| `jobs` | `JobStatus`, `JobView`, `JobList`. |
+| `converse` | `ConverseRequest`, the `converse.*` frames, `ConverseFrame` and its `TypeAdapter`. |
+| `manifest` | `AppManifest`, `ManifestReceipt`, execution policy and the auto-execute rule. |
+| `memory` | `Statement`, `MemoryView`, `MemoryViewSummary`, `MemoryViewList`, view helpers. |
+| `explain` | `BasisItem`, `Explanation`. |
+| `ingest` | `MessageBatch`, `IngestResult`. |
+| `errors` | `ErrorResponse` and the error-code constants. |
+| `http` | The declarative `Route` table (`ROUTES`, `ROUTES_BY_ID`). |
+| `catalog` | `SCHEMA_MODELS` — every model exported to JSON Schema. |
