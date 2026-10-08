@@ -21,11 +21,15 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
-- 2026-10-09 — **Layout skeleton exists** (Phase 1a): every component package with a docstring
-  stating its responsibility, uv workspace, `make check`, CI workflow, import-linter boundaries.
-  **No behavior yet**: contract modules and ports are docstring-only; `ppma serve` exits
-  "not implemented". Next: Phase 1b — contract v0 models + routes, port Protocols
-  (`docs/specs/2026-10-08-day0-foundation-design.md`).
+- 2026-10-09 — **Phase 1 done** (1a layout, 1b contents). North contract v0 is real: Pydantic
+  models, route table, exported OpenAPI + JSON Schemas (`contracts/`). Gateway and persistence
+  ports are Protocols. Acceptance verified (vendor SDK in runtime, persistence in agents, and
+  contract drift each fail `make check`).
+- 2026-10-09 — **Phase 2 in progress** (`docs/plans/2026-10-09-phase2-fake-backend.md`). Exists:
+  fake gateway adapters, in-memory storage + port test kit, agents sandbox/worker, Epistemic
+  vocabulary (`triggers`, `decisions`, `records`), `Deliberation` (fake rules), `Gate`,
+  `FixedCalibrator`. Not yet: commit/views, Core facade, Runtime, API — `ppma serve` still exits
+  "not implemented".
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not

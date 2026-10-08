@@ -43,7 +43,8 @@ local git repo.
 Split on 2026-10-09 so collaborators get a stable layout before contents land:
 - **1a — Layout (done, branch `chore/repo-skeleton`):** items 1, 4 (docstrings only), 5, 6, 7, 8,
   plus the export pipeline of item 3 over an empty catalog, and contract module stubs.
-- **1b — Contents (next):** item 2 (models, routes, tests) and the port Protocols of item 4.
+- **1b — Contents (done 2026-10-09, PRs #2, #4–#6, #9, #13):** item 2 (models, routes, tests)
+  and the port Protocols of item 4. Acceptance criteria verified.
 
 
 1. **Workspace.** uv workspace: root package `ppma` (src layout) + members `contracts/`
