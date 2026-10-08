@@ -86,7 +86,7 @@ Split on 2026-10-09 so collaborators get a stable layout before contents land:
 - A command `Message` without `confidence` fails validation; an event with `confidence` fails.
 - `AGENTS.md` §2 Status updated to reflect what now exists.
 
-### Phase 2 — Running backend and release path (separate plan, after Phase 1)
+### Phase 2 — Running backend and release path (done 2026-10-09; plan `docs/plans/2026-10-09-phase2-fake-backend.md`)
 Fake adapters for every port; in-memory storage; API implementing `/manifest`, `/messages`,
 `/stream`; `ppma serve --profile fake`; conformance suite v0 run in CI; oasdiff breaking-change
 gate against the last `contracts-v*` tag; TS SDK generation + `release-contracts.yml`; GitHub

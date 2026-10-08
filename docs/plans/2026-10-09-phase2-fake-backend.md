@@ -3,6 +3,7 @@
 - Date: 2026-10-09
 - Spec: `docs/specs/2026-10-08-day0-foundation-design.md` §3 Phase 2
 - Depends on: Phase 1b (contract v0 models + routes, gateway and persistence ports)
+- Status: **done 2026-10-09** except command-expiry timers (step 6), carried forward.
 
 ## Goal
 
@@ -58,12 +59,12 @@ Parallel where marked ∥. Each step is one PR.
 |---|---|---|---|
 | 1 ∥ | Fake gateway adapters: `adapters/models/fake.py`, `adapters/harnesses/fake.py` | 1b gateway ports | #10 |
 | 2 ∥ | In-memory storage adapters `adapters/storage/memory.py` + reusable port test kit `tests/persistence/kit.py` | 1b persistence ports | #14 |
-| 3 ∥ | Conformance suite v0 (black-box, httpx): manifest, messages, stream resume, commands rejected, dedupe, auth, reads | 1b contract | |
-| 4 ∥ | Contract release path: TS SDK generation, `release-contracts.yml` (tag `contracts-vX.Y.Z`), oasdiff breaking gate vs last tag (skips when no tag), Dependabot | 1b contract | |
-| 5 | Epistemic Core: `Trigger`, `Profile`, `ActivationDecision`, `Committer`, `Calibrator`, `Deliberation` (fake rules), `Core.handle`, view readers | 1, 2 | #7, #15 (5a); 5b in progress |
-| 6 | Runtime: `Doorbell`, lanes, delivery filter, command expiry; Agent Module sandbox/worker | 5 | #11 (agents) |
-| 7 | API app (route mounting by `operation_id`, SSE, auth, error mapping), `bootstrap` profiles, `ppma serve --profile fake` | 6 | |
-| 8 | CI: start the fake backend and run the conformance suite in `make check` | 3, 7 | |
+| 3 ∥ | Conformance suite v0 (black-box, httpx): manifest, messages, stream resume, commands rejected, dedupe, auth, reads | 1b contract | #19 |
+| 4 ∥ | Contract release path: TS SDK generation, `release-contracts.yml` (tag `contracts-vX.Y.Z`), oasdiff breaking gate vs last tag (skips when no tag), Dependabot | 1b contract | #17 |
+| 5 | Epistemic Core: `Trigger`, `Profile`, `ActivationDecision`, `Committer`, `Calibrator`, `Deliberation` (fake rules), `Core.handle`, view readers | 1, 2 | #7, #15, #18, #24 |
+| 6 | Runtime: `Doorbell`, lanes, delivery filter, command expiry; Agent Module sandbox/worker | 5 | #11, #24 (expiry timers not done) |
+| 7 | API app (route mounting by `operation_id`, SSE, auth, error mapping), `bootstrap` profiles, `ppma serve --profile fake` | 6 | #25 |
+| 8 | CI: start the fake backend and run the conformance suite in `make check` | 3, 7 | #26 |
 
 ## Done when
 
