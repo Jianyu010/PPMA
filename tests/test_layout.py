@@ -12,6 +12,7 @@ COMPONENTS = [
     "ppma.epistemic",
     "ppma.epistemic.commit",
     "ppma.epistemic.decisions",
+    "ppma.epistemic.records",
     "ppma.epistemic.triggers",
     "ppma.agents",
     "ppma.persistence",
