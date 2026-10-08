@@ -17,6 +17,7 @@ COMPONENTS = [
     "ppma.epistemic.gate",
     "ppma.epistemic.records",
     "ppma.epistemic.triggers",
+    "ppma.epistemic.views",
     "ppma.agents",
     "ppma.agents.sandbox",
     "ppma.agents.worker",

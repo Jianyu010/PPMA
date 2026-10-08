@@ -3,4 +3,350 @@
 Atomically commits accepted deltas with provenance, updates memory views, and emits
 ``ppma.memory_updated``. The only core module allowed to import ``ppma.persistence.write``
 (AGENTS.md invariant 3, enforced by import-linter).
+
+``Committer`` also records inbound app events (``record_inbound``; dedupe is the ledger's
+contract) and registers app manifests. ``apply`` commits one decision — its deltas, the decision
+record, one job record for ``START_JOB``, and a meta record per touched memory view — in a single
+state commit, then appends the resulting commands and projection events (``ppma.memory_updated``,
+``ppma.job_updated``, ``converse.turn``) to the ledger. v0 does not make the state commit and the
+ledger appends one transaction: state commits first, so a crash can lose a notification but never
+deliver a command whose decision is unrecorded.
 """
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from importlib.metadata import PackageNotFoundError, version
+from typing import Any
+
+from ppma.epistemic import records
+from ppma.epistemic.decisions import ActivationDecision, CommandDraft, DecisionKind, Delta
+from ppma.persistence.read import CommitProvenance, LedgerEntry, StateRecord
+from ppma.persistence.write import AppendResult, EventLedger, StateChange, StateStore
+from ppma_contracts.envelope import Kind, Message, Source
+from ppma_contracts.ids import new_ulid
+from ppma_contracts.jobs import JobStatus
+from ppma_contracts.manifest import AppManifest
+from ppma_contracts.standard import PPMA_JOB_UPDATED, PPMA_MEMORY_UPDATED
+
+CONVERSE_TURN = "converse.turn"
+"""Message type of a recorded converse turn (docs/contract.md §4)."""
+
+_JOBS_PREFIX = "jobs/"
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def _ppma_version() -> str:
+    try:
+        return version("ppma")
+    except PackageNotFoundError:
+        return "0.0.0"
+
+
+PPMA_VERSION = _ppma_version()
+
+
+@dataclass(frozen=True, slots=True)
+class Applied:
+    """Outcome of one ``apply``: the new space version and the appended ledger entries.
+
+    ``commands`` are the PPMA-originated command entries, ``events`` the projection events
+    (``ppma.memory_updated``, ``ppma.job_updated``) and any ``converse.turn`` reply.
+    """
+
+    version: int
+    commands: tuple[LedgerEntry, ...]
+    events: tuple[LedgerEntry, ...]
+
+
+def _to_change(delta: Delta) -> StateChange:
+    return StateChange(key=delta.key, value=delta.value)
+
+
+def _touched_views(deltas: Sequence[Delta]) -> tuple[str, ...]:
+    views = {view for delta in deltas if (view := records.view_of(delta.key)) is not None}
+    return tuple(sorted(views))
+
+
+class Committer:
+    """The sole commit authority (AGENTS.md invariant 3; docs/architecture.md §2, 02)."""
+
+    def __init__(
+        self,
+        ledger: EventLedger,
+        state: StateStore,
+        *,
+        clock: Callable[[], datetime] = _utcnow,
+        ids: Callable[[], str] = new_ulid,
+        ppma_version: str = PPMA_VERSION,
+    ) -> None:
+        self._ledger = ledger
+        self._state = state
+        self._clock = clock
+        self._ids = ids
+        self._ppma_version = ppma_version
+
+    async def record_inbound(self, message: Message) -> AppendResult:
+        """Append an inbound app event to the ledger (dedupe is the ledger's job).
+
+        PPMA never feeds its own messages back through the ingress path, so a
+        ``source.app == "ppma"`` message is rejected.
+        """
+        if message.source.app == "ppma":
+            raise ValueError("PPMA-originated messages do not enter through record_inbound")
+        return await self._ledger.append(message.space, message)
+
+    async def register_manifest(self, manifest: AppManifest) -> StateRecord:
+        """Store an app manifest under ``records.manifest_key(app)`` in ``SYSTEM_SPACE``."""
+        result = await self._state.commit(
+            records.SYSTEM_SPACE,
+            (
+                StateChange(
+                    key=records.manifest_key(manifest.app),
+                    value=manifest.model_dump(mode="json"),
+                ),
+            ),
+            CommitProvenance(
+                actor="epistemic.commit",
+                trigger=f"manifest:{manifest.app}",
+                decision_id=None,
+                basis=(),
+                at=self._clock(),
+            ),
+        )
+        return result.records[0]
+
+    async def apply(
+        self,
+        space: str,
+        decision: ActivationDecision,
+        *,
+        trigger: str,
+        confidences: Sequence[float] = (),
+        job_id: str | None = None,
+        requested_by: str | None = None,
+        causation_id: str | None = None,
+        correlation_id: str | None = None,
+    ) -> Applied:
+        """Commit one decision and project its commands and projection events.
+
+        ``confidences[i]`` is the CALIBRATED confidence of ``decision.commands[i]``; its length
+        must match the command count or a ``ValueError`` is raised (a draft's raw confidence is
+        never emitted — invariant 10).
+        """
+        if len(confidences) != len(decision.commands):
+            raise ValueError(
+                f"expected {len(decision.commands)} calibrated confidences, got {len(confidences)}"
+            )
+
+        changes: list[StateChange] = [_to_change(delta) for delta in decision.deltas]
+        views = _touched_views(decision.deltas)
+        for view in views:
+            changes.append(_to_change(records.view_meta_delta(view)))
+        changes.append(
+            _to_change(
+                records.decision_delta(
+                    decision.decision_id,
+                    kind=decision.kind,
+                    rationale=decision.rationale,
+                    basis=decision.basis,
+                    trigger=trigger,
+                )
+            )
+        )
+        if decision.kind is DecisionKind.START_JOB:
+            if job_id is None:
+                raise ValueError("START_JOB requires a job_id")
+            if requested_by is None:
+                raise ValueError("START_JOB requires requested_by")
+            assert decision.job is not None  # enforced by ActivationDecision.__post_init__
+            changes.append(
+                _to_change(
+                    records.job_delta(
+                        job_id,
+                        title=decision.job.title,
+                        status=JobStatus.QUEUED,
+                        decision_id=decision.decision_id,
+                        requested_by=requested_by,
+                        correlation_id=correlation_id,
+                    )
+                )
+            )
+
+        provenance = CommitProvenance(
+            actor="epistemic.commit",
+            trigger=trigger,
+            decision_id=decision.decision_id,
+            basis=tuple(ref.ref for ref in decision.basis),
+            at=self._clock(),
+        )
+        result = await self._state.commit(space, changes, provenance)
+
+        source = Source(app="ppma", app_version=self._ppma_version)
+        commands = [
+            (
+                await self._append_command(
+                    space,
+                    source,
+                    decision.decision_id,
+                    draft,
+                    confidences[index],
+                    causation_id,
+                    correlation_id,
+                )
+            ).entry
+            for index, draft in enumerate(decision.commands)
+        ]
+
+        events: list[LedgerEntry] = []
+        for view in views:
+            events.append(
+                (
+                    await self._append_event(
+                        space,
+                        source,
+                        PPMA_MEMORY_UPDATED,
+                        {"view": view, "version": result.version},
+                    )
+                ).entry
+            )
+        for record in result.records:
+            if not record.key.startswith(_JOBS_PREFIX):
+                continue
+            events.append(
+                (
+                    await self._append_event(
+                        space,
+                        source,
+                        PPMA_JOB_UPDATED,
+                        {
+                            "job_id": record.key.removeprefix(_JOBS_PREFIX),
+                            "status": record.value["status"],
+                            "progress": record.value.get("progress"),
+                        },
+                    )
+                ).entry
+            )
+        if decision.reply is not None:
+            events.append(
+                (
+                    await self._append_event(
+                        space,
+                        source,
+                        CONVERSE_TURN,
+                        {"role": "assistant", "text": decision.reply},
+                        causation_id=causation_id,
+                        correlation_id=correlation_id,
+                    )
+                ).entry
+            )
+
+        return Applied(
+            version=result.version,
+            commands=tuple(commands),
+            events=tuple(events),
+        )
+
+    async def _append_command(
+        self,
+        space: str,
+        source: Source,
+        decision_id: str,
+        draft: CommandDraft,
+        confidence: float,
+        causation_id: str | None,
+        correlation_id: str | None,
+    ) -> AppendResult:
+        message = Message(
+            id=self._ids(),
+            kind=Kind.COMMAND,
+            type=draft.type,
+            space=space,
+            source=source,
+            target=draft.target,
+            occurred_at=self._clock(),
+            causation_id=causation_id,
+            correlation_id=correlation_id,
+            payload=dict(draft.args),
+            confidence=confidence,
+            rationale=draft.rationale,
+            decision_id=decision_id,
+            expires_at=draft.expires_at,
+        )
+        return await self._ledger.append(space, message)
+
+    async def _append_event(
+        self,
+        space: str,
+        source: Source,
+        type_: str,
+        payload: Mapping[str, Any],
+        *,
+        causation_id: str | None = None,
+        correlation_id: str | None = None,
+    ) -> AppendResult:
+        message = Message(
+            id=self._ids(),
+            kind=Kind.EVENT,
+            type=type_,
+            space=space,
+            source=source,
+            occurred_at=self._clock(),
+            causation_id=causation_id,
+            correlation_id=correlation_id,
+            payload=dict(payload),
+        )
+        return await self._ledger.append(space, message)
+
+    async def update_job(
+        self,
+        space: str,
+        job_id: str,
+        *,
+        status: JobStatus,
+        progress: float | None = None,
+        summary: str | None = None,
+    ) -> Applied:
+        """Rewrite a job record in place and emit ``ppma.job_updated``.
+
+        Reads the current record (a missing job raises ``KeyError``) and preserves the fields it
+        was created with, changing only ``status``, ``progress`` and ``summary``.
+        """
+        record = await self._state.get(space, records.job_key(job_id))
+        if record is None:
+            raise KeyError(f"no job {job_id!r} in space {space!r}")
+        value = record.value
+        change = StateChange(
+            key=records.job_key(job_id),
+            value={
+                "title": value["title"],
+                "status": status.value,
+                "decision_id": value["decision_id"],
+                "requested_by": value["requested_by"],
+                "correlation_id": value.get("correlation_id"),
+                "progress": progress,
+                "summary": summary,
+            },
+        )
+        result = await self._state.commit(
+            space,
+            (change,),
+            CommitProvenance(
+                actor="epistemic.commit",
+                trigger=f"job:{job_id}",
+                decision_id=None,
+                basis=(),
+                at=self._clock(),
+            ),
+        )
+        source = Source(app="ppma", app_version=self._ppma_version)
+        event = await self._append_event(
+            space,
+            source,
+            PPMA_JOB_UPDATED,
+            {"job_id": job_id, "status": status.value, "progress": progress},
+        )
+        return Applied(version=result.version, commands=(), events=(event.entry,))

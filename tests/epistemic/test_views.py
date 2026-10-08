@@ -1,0 +1,201 @@
+"""Tests for ``ppma.epistemic.views`` — the read-only renderers behind the API snapshot reads.
+
+Each test writes state through ``Committer`` and reads it back through ``Views`` over the shared
+in-memory state store, proving the renderers return exactly what commit wrote (round-trip) and
+return ``None`` for unknown views, jobs, decisions and manifests.
+"""
+
+import asyncio
+import itertools
+from collections.abc import Callable
+from datetime import UTC, datetime
+
+from ppma.adapters.storage.memory import InMemoryEventLedger, InMemoryStateStore
+from ppma.epistemic.commit import Committer
+from ppma.epistemic.decisions import ActivationDecision, BasisRef, DecisionKind, Delta, JobRequest
+from ppma.epistemic.views import Views
+from ppma.gateway.harness import Budget
+from ppma_contracts.explain import Explanation
+from ppma_contracts.jobs import JobList, JobStatus, JobView
+from ppma_contracts.manifest import AppManifest
+from ppma_contracts.memory import MemoryView, MemoryViewList, StatementOrigin
+
+_NOW = datetime(2026, 10, 9, 12, 0, 0, tzinfo=UTC)
+_SPACE = "space1"
+
+
+def _fixed_clock() -> datetime:
+    return _NOW
+
+
+def _ids() -> Callable[[], str]:
+    counter = itertools.count()
+
+    def generate() -> str:
+        return f"01J{next(counter):023d}"
+
+    return generate
+
+
+def _views() -> tuple[Views, Committer]:
+    ledger = InMemoryEventLedger(clock=_fixed_clock)
+    state = InMemoryStateStore(clock=_fixed_clock)
+    committer = Committer(ledger, state, clock=_fixed_clock, ids=_ids())
+    return Views(state), committer
+
+
+def _statement_decision() -> ActivationDecision:
+    return ActivationDecision(
+        decision_id="d1",
+        kind=DecisionKind.UPDATE_STATE,
+        rationale="why",
+        basis=(),
+        deltas=(
+            Delta(
+                key="memory/about_me/statements/s1",
+                value={
+                    "text": "prefers mornings",
+                    "origin": "user",
+                    "confidence": 1.0,
+                    "editable": True,
+                },
+            ),
+        ),
+    )
+
+
+def _start_job_decision() -> ActivationDecision:
+    return ActivationDecision(
+        decision_id="d4",
+        kind=DecisionKind.START_JOB,
+        rationale="explore",
+        basis=(BasisRef(kind="event", ref="m4"),),
+        job=JobRequest(
+            title="Explore idea",
+            goal="Survey prior work",
+            completion_criteria=("brief",),
+            context=(),
+            budget=Budget(max_wall_seconds=600),
+        ),
+    )
+
+
+def test_memory_view_round_trips_what_commit_wrote() -> None:
+    async def scenario() -> MemoryView | None:
+        views, committer = _views()
+        await committer.apply(_SPACE, _statement_decision(), trigger="m1")
+        return await views.memory_view(_SPACE, "about_me")
+
+    view = asyncio.run(scenario())
+    assert view is not None
+    assert view.view == "about_me"
+    assert view.version == 1
+    assert view.updated_at == _NOW
+    assert len(view.statements) == 1
+    statement = view.statements[0]
+    assert statement.id == "s1"
+    assert statement.text == "prefers mornings"
+    assert statement.origin is StatementOrigin.USER
+    assert statement.confidence == 1.0
+    assert statement.editable is True
+    assert statement.updated_at == _NOW
+
+
+def test_memory_views_lists_views_with_meta_records() -> None:
+    async def scenario() -> MemoryViewList:
+        views, committer = _views()
+        await committer.apply(_SPACE, _statement_decision(), trigger="m1")
+        return await views.memory_views(_SPACE)
+
+    result = asyncio.run(scenario())
+    assert [summary.view for summary in result.views] == ["about_me"]
+    assert result.views[0].version == 1
+    assert result.views[0].title is None
+
+
+def test_job_round_trips_with_created_at_equal_to_updated_at() -> None:
+    async def scenario() -> JobView | None:
+        views, committer = _views()
+        await committer.apply(
+            _SPACE, _start_job_decision(), trigger="m4", job_id="j1", requested_by="notes"
+        )
+        return await views.job(_SPACE, "j1")
+
+    job = asyncio.run(scenario())
+    assert job is not None
+    assert job.job_id == "j1"
+    assert job.status is JobStatus.QUEUED
+    assert job.title == "Explore idea"
+    assert job.created_at == _NOW
+    assert job.updated_at == _NOW
+    assert job.decision_id == "d4"
+    assert job.correlation_id is None
+    assert job.progress is None
+
+
+def test_jobs_lists_all_jobs() -> None:
+    async def scenario() -> JobList:
+        views, committer = _views()
+        await committer.apply(
+            _SPACE, _start_job_decision(), trigger="m4", job_id="j1", requested_by="notes"
+        )
+        return await views.jobs(_SPACE)
+
+    result = asyncio.run(scenario())
+    assert [job.job_id for job in result.jobs] == ["j1"]
+
+
+def test_explanation_round_trips_rationale_and_basis() -> None:
+    async def scenario() -> Explanation | None:
+        views, committer = _views()
+        decision = ActivationDecision(
+            decision_id="d7",
+            kind=DecisionKind.NOOP,
+            rationale="because",
+            basis=(BasisRef(kind="event", ref="m1", note="calendar"),),
+        )
+        await committer.apply(_SPACE, decision, trigger="m1")
+        return await views.explanation(_SPACE, "d7")
+
+    explanation = asyncio.run(scenario())
+    assert explanation is not None
+    assert explanation.decision_id == "d7"
+    assert explanation.rationale == "because"
+    assert [(item.kind, item.ref, item.note) for item in explanation.basis] == [
+        ("event", "m1", "calendar")
+    ]
+
+
+def test_manifest_round_trips_through_system_space() -> None:
+    async def scenario() -> AppManifest | None:
+        views, committer = _views()
+        await committer.register_manifest(
+            AppManifest(app="notes", version="1.0.0", display_name="Notes")
+        )
+        return await views.manifest("notes")
+
+    manifest = asyncio.run(scenario())
+    assert manifest is not None
+    assert manifest.app == "notes"
+    assert manifest.version == "1.0.0"
+    assert manifest.display_name == "Notes"
+
+
+def test_unknown_view_job_decision_and_manifest_are_none() -> None:
+    async def scenario() -> tuple[
+        MemoryView | None, JobView | None, Explanation | None, AppManifest | None
+    ]:
+        views, committer = _views()
+        await committer.apply(_SPACE, _statement_decision(), trigger="m1")
+        return (
+            await views.memory_view(_SPACE, "project:missing"),
+            await views.job(_SPACE, "missing"),
+            await views.explanation(_SPACE, "missing"),
+            await views.manifest("missing"),
+        )
+
+    view, job, explanation, manifest = asyncio.run(scenario())
+    assert view is None
+    assert job is None
+    assert explanation is None
+    assert manifest is None
