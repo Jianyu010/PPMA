@@ -29,7 +29,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `uv run ppma serve --profile fake` serves contract v0 (HTTP + SSE) through the real path
   API → Runtime → Epistemic Core → commit, on fake adapters and in-memory storage. `make check`
   runs the conformance suite against it (30/30). Contract release path exists (tag
-  `contracts-vX.Y.Z`, human-pushed); no release has been cut yet.
+  `contracts-vX.Y.Z`, human-pushed). First release: `contracts-v0.1.0` (2026-10-10).
 - 2026-10-09 — **Silence (ADR-0011) implemented** and the Codex review backlog triaged/fixed:
   commands always carry `expires_at`; `dismissed` outcomes; the Runtime fires a command-expiry
   timer and the Core records `no_outcome` (app silence); ingress rules (`check_inbound`) are
