@@ -12,6 +12,7 @@ single loop. Every timestamp comes from an injectable ``clock`` (default: ``date
 """
 
 import asyncio
+import copy
 import hashlib
 from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import UTC, datetime
@@ -27,6 +28,28 @@ if TYPE_CHECKING:
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+def _copy_entry(entry: LedgerEntry) -> LedgerEntry:
+    """Deep copy of a ledger entry so callers cannot reach the stored message."""
+    return LedgerEntry(
+        space=entry.space,
+        seq=entry.seq,
+        message=entry.message.model_copy(deep=True),
+        recorded_at=entry.recorded_at,
+    )
+
+
+def _copy_record(record: StateRecord) -> StateRecord:
+    """Deep copy of a state record so callers cannot reach the stored value."""
+    return StateRecord(
+        space=record.space,
+        key=record.key,
+        value=copy.deepcopy(record.value),
+        version=record.version,
+        updated_at=record.updated_at,
+        provenance=record.provenance,
+    )
 
 
 class _LedgerSpace:
@@ -76,10 +99,13 @@ class InMemoryEventLedger:
         return state
 
     async def get(self, space: str, message_id: str) -> LedgerEntry | None:
-        return self._by_id.get(space, {}).get(message_id)
+        entry = self._by_id.get(space, {}).get(message_id)
+        return _copy_entry(entry) if entry is not None else None
 
     async def read(self, space: str, *, after: int = 0, limit: int = 100) -> Sequence[LedgerEntry]:
-        return [entry for entry in self._entries.get(space, []) if entry.seq > after][:limit]
+        return [_copy_entry(entry) for entry in self._entries.get(space, []) if entry.seq > after][
+            :limit
+        ]
 
     async def head(self, space: str) -> int:
         entries = self._entries.get(space, [])
@@ -94,18 +120,18 @@ class InMemoryEventLedger:
         async with state.lock:
             existing = self._by_id.get(space, {}).get(message.id)
             if existing is not None:
-                return AppendResult(entry=existing, duplicate=True)
+                return AppendResult(entry=_copy_entry(existing), duplicate=True)
             seq = len(self._entries.get(space, [])) + 1
             entry = LedgerEntry(
                 space=space,
                 seq=seq,
-                message=message,
+                message=message.model_copy(deep=True),
                 recorded_at=self._clock(),
             )
             self._entries.setdefault(space, []).append(entry)
             self._by_id.setdefault(space, {})[message.id] = entry
             state.condition.notify_all()
-            return AppendResult(entry=entry, duplicate=False)
+            return AppendResult(entry=_copy_entry(entry), duplicate=False)
 
     def follow(self, space: str, *, after: int = 0) -> AsyncIterator[LedgerEntry]:
         state = self._space(space)
@@ -123,7 +149,7 @@ class InMemoryEventLedger:
                     else:
                         await state.condition.wait()
                 for entry in batch:
-                    yield entry
+                    yield _copy_entry(entry)
 
         return stream()
 
@@ -144,11 +170,12 @@ class InMemoryStateStore:
         self._locks = _SpaceLocks()
 
     async def get(self, space: str, key: str) -> StateRecord | None:
-        return self._records.get(space, {}).get(key)
+        record = self._records.get(space, {}).get(key)
+        return _copy_record(record) if record is not None else None
 
     async def list(self, space: str, *, prefix: str = "") -> Sequence[StateRecord]:
         return [
-            record
+            _copy_record(record)
             for key, record in sorted(self._records.get(space, {}).items())
             if key.startswith(prefix)
         ]
@@ -183,7 +210,7 @@ class InMemoryStateStore:
                     record = StateRecord(
                         space=space,
                         key=change.key,
-                        value=change.value,
+                        value=copy.deepcopy(change.value),
                         version=new_version,
                         updated_at=stamp,
                         provenance=provenance,
@@ -194,7 +221,12 @@ class InMemoryStateStore:
             self._versions[space] = new_version
             return CommitResult(
                 version=new_version,
-                records=tuple(sorted(written.values(), key=lambda record: record.key)),
+                records=tuple(
+                    sorted(
+                        (_copy_record(record) for record in written.values()),
+                        key=lambda record: record.key,
+                    )
+                ),
             )
 
 
