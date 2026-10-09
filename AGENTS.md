@@ -16,7 +16,7 @@ Naming: older docs say "Persistent Proactive Memory Architecture" (arch doc, Wav
 "Proactive Project Manager Agent" (v13 deck). Same project; renamed 2026-10-08. Don't flag it.
 
 This repo contains the PPMA core and the **north contract** that apps build against. Apps live in
-separate repos (ADR-0001). PPMA works at the *harness level*: it uses external models (LLMs,
+separate repos, one repo per app suite; apps in a suite are independent (ADR-0001, ADR-0012). PPMA works at the *harness level*: it uses external models (LLMs,
 JEV-class System-1 models, vision models) through swappable adapters and depends on none of them.
 
 ## 2. Status (keep updated)
@@ -37,6 +37,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   Known gaps: expiry timers are in-memory (lost on restart); no persistent storage adapter;
   dev auth accepts any bearer token (not bound to an app — auth is an open question);
   reasoning is fake rules only.
+- 2026-10-09 — **Route A health demo planned (draft)** — management chose a health bundle
+  (calendar, diet, workout, health, mail) for the first demo video, due 2026-10-16. Plan and open
+  questions: `docs/plans/2026-10-09-route-a-health-demo.md`.
+- 2026-10-09 — **Boundaries decided**: one repo per app suite (ADR-0012, `ppma-health-suite`);
+  apps are domain specialists and the playbook is memory (ADR-0013); "job" is renamed "dispatch"
+  (ADR-0014, done on the wire and in code).
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not
@@ -219,8 +225,12 @@ CI runs `make check` and nothing else (ADR-0010). Reproduce any failure locally 
 
 ## 13. Sibling repos and routes
 
-- App repos: `education` (first: Notes + Calendar; later Review Coach, ExplorePal, Opportunity
-  Radar), `research`. They depend on `@ppma/contracts` only and develop against
+- Suite repos (ADR-0012), one per app suite, each app in `apps/<app>/`, no app aware of another:
+  - `ppma-health-suite` (`git@github.com:Jianyu010/ppma-health-suite.git`) — first, for the
+    Route A demo: calendar, diet, workout, health, mail, plus the Orbit bridge or hub.
+  - Future suites: `education` (Notes + Calendar; later Review Coach, ExplorePal, Opportunity
+    Radar) and `research`.
+  Suites depend on `ppma-contracts` / `@ppma/contracts` only (pinned) and develop against
   `ppma serve --profile fake`.
 - **Route A** (fast demos on existing harnesses + LLM APIs, possibly on Orbit, our internal
   workspace) and **Route B** (PPMA-owned core with System-1 + memory-native models) serve the same
@@ -251,4 +261,7 @@ CI runs `make check` and nothing else (ADR-0010). Reproduce any failure locally 
 ## 15. Open questions — ask, don't guess
 
 Orbit integration shape · auth and accounts · offline sync for tablet apps · shared spaces ·
-where domain modules live · when to publish south ports.
+how a suite guide reaches PPMA (demo: config) · when to publish south ports.
+
+Decided: no domain modules in PPMA. Apps own domain computation; the cross-app playbook is
+learnable memory, seeded by an optional suite guide or a manifest scan (ADR-0013).
