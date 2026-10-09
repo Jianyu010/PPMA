@@ -37,6 +37,9 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   Known gaps: expiry timers are in-memory (lost on restart); no persistent storage adapter;
   dev auth accepts any bearer token (not bound to an app — auth is an open question);
   reasoning is fake rules only.
+- 2026-10-09 — **Route A health demo planned (draft)** — management chose a health bundle
+  (calendar, diet, workout, health, mail) for the first demo video, due 2026-10-16. Plan and open
+  questions: `docs/plans/2026-10-09-route-a-health-demo.md`.
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not
