@@ -17,3 +17,4 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0008](0008-engine-independence-ports-and-adapters.md) | Engine independence via capability ports and adapters | Accepted |
 | [0009](0009-single-deliberation-core-runtime-lanes.md) | One Deliberation core; queues are Runtime lanes | Accepted |
 | [0010](0010-ci-equals-make-check.md) | CI runs `make check` and nothing else | Accepted |
+| [0011](0011-ppma-outputs-decisions-silence-is-a-missing-outcome.md) | PPMA only outputs decisions; silence is the outcome at the deadline | Accepted |
