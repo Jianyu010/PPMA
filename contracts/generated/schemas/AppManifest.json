@@ -151,7 +151,7 @@
   "description": "An app's events, tools, resources and policy defaults (docs/contract.md §5).",
   "properties": {
     "app": {
-      "pattern": "^[a-z][a-z0-9_]*$",
+      "pattern": "^[a-z][a-z0-9]*$",
       "title": "App",
       "type": "string"
     },
@@ -161,6 +161,7 @@
       "type": "string"
     },
     "emits": {
+      "default": [],
       "items": {
         "$ref": "#/$defs/EventTypeDecl"
       },
@@ -168,6 +169,7 @@
       "type": "array"
     },
     "resources": {
+      "default": [],
       "items": {
         "$ref": "#/$defs/ResourceDecl"
       },
@@ -175,6 +177,7 @@
       "type": "array"
     },
     "tools": {
+      "default": [],
       "items": {
         "$ref": "#/$defs/ToolDecl"
       },

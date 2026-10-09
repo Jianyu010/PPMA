@@ -7,15 +7,16 @@ and ``policy.set_threshold``. This module models each payload and registers the 
 """
 
 import builtins
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationError, model_validator
 
 from ppma_contracts.base import (
+    RESERVED_NAMESPACES,
     ContractModel,
     MessageType,
     NonEmptyStr,
@@ -23,6 +24,7 @@ from ppma_contracts.base import (
     UtcDatetime,
 )
 from ppma_contracts.envelope import Kind, Message, ResourceRef
+from ppma_contracts.ids import Ulid
 from ppma_contracts.jobs import JobStatus
 
 
@@ -34,6 +36,7 @@ class OutcomeStatus(StrEnum):
     MODIFIED = "modified"
     EXPIRED = "expired"
     FAILED = "failed"
+    DISMISSED = "dismissed"
 
 
 class OutcomePath(StrEnum):
@@ -60,6 +63,8 @@ class CommandOutcomePayload(ContractModel):
             raise ValueError("modified_args is required when status is 'modified'")
         if self.status is not OutcomeStatus.MODIFIED and self.modified_args is not None:
             raise ValueError("modified_args is only allowed when status is 'modified'")
+        if self.status is OutcomeStatus.DISMISSED and self.path is not OutcomePath.ASKED:
+            raise ValueError("dismissed outcomes must have path 'asked'")
         return self
 
 
@@ -97,7 +102,7 @@ class MemoryUpdatedPayload(ContractModel):
 class JobUpdatedPayload(ContractModel):
     """A bounded job changed status."""
 
-    job_id: str
+    job_id: Ulid
     status: JobStatus
     progress: Probability | None = None
 
@@ -254,3 +259,55 @@ def parse_payload(message: Message) -> ContractModel | None:
     if message.kind is not entry.kind:
         raise ValueError(f"{message.type} is a {entry.kind.value} type, got {message.kind.value}")
     return entry.payload_model.model_validate(message.payload)
+
+
+def _compact_validation_error(exc: ValidationError) -> str:
+    """Compact, one-line summary of a pydantic error list (loc: msg pairs)."""
+    errors: Sequence[Any] = exc.errors()
+    parts = [
+        f"{'.'.join(str(part) for part in error.get('loc', ()))}: {error.get('msg', '')}"
+        for error in errors
+    ]
+    return "; ".join(parts) if parts else str(exc)
+
+
+def check_inbound(message: Message) -> list[str]:
+    """Apply the contract's ingress rules to one message (docs/contract.md §8).
+
+    Returns a list of problem descriptions; an empty list means the message is acceptable. A
+    backend runs these over every message of a ``POST /messages`` batch before recording anything
+    and rejects the whole batch (422 ``validation_error``) if any message fails. Unknown
+    app-namespace types are accepted (tolerant reader, docs/contract.md §3).
+    """
+    problems: list[str] = []
+
+    if message.is_command:
+        problems.append(f"kind must be 'event', got '{message.kind.value}'")
+    if message.source.app == "ppma":
+        problems.append("source.app must not be 'ppma'")
+
+    entry = STANDARD_TYPES.get(message.type)
+    namespace = message.type.partition(".")[0]
+    if namespace in RESERVED_NAMESPACES:
+        if entry is None:
+            problems.append(
+                f"type '{message.type}' uses reserved namespace '{namespace}' but is not a "
+                "registered standard type"
+            )
+        elif entry.direction is not Direction.APP_TO_PPMA:
+            problems.append(
+                f"type '{message.type}' is a {entry.direction.value} type; apps cannot send it"
+            )
+
+    if entry is not None and entry.direction is Direction.APP_TO_PPMA:
+        try:
+            entry.payload_model.model_validate(message.payload)
+        except ValidationError as exc:
+            problems.append(
+                f"invalid payload for '{message.type}': {_compact_validation_error(exc)}"
+            )
+
+    if message.type == COMMAND_OUTCOME and message.causation_id is None:
+        problems.append("command.outcome requires causation_id")
+
+    return problems

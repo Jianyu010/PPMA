@@ -47,7 +47,7 @@
   "properties": {
     "app": {
       "description": "The app hosting the chat.",
-      "pattern": "^[a-z][a-z0-9_]*$",
+      "pattern": "^[a-z][a-z0-9]*$",
       "title": "App",
       "type": "string"
     },

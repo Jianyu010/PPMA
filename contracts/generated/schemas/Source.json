@@ -3,7 +3,7 @@
   "properties": {
     "app": {
       "description": "App id; PPMA-originated messages use ``app: \"ppma\"``.",
-      "pattern": "^[a-z][a-z0-9_]*$",
+      "pattern": "^[a-z][a-z0-9]*$",
       "title": "App",
       "type": "string"
     },

@@ -128,9 +128,9 @@ class AppManifest(ContractModel):
     app: AppId
     version: NonEmptyStr
     display_name: NonEmptyStr
-    emits: list[EventTypeDecl] = Field(default_factory=list)
-    tools: list[ToolDecl] = Field(default_factory=list)
-    resources: list[ResourceDecl] = Field(default_factory=list)
+    emits: tuple[EventTypeDecl, ...] = ()
+    tools: tuple[ToolDecl, ...] = ()
+    resources: tuple[ResourceDecl, ...] = ()
 
     @model_validator(mode="after")
     def _validate_manifest(self) -> Self:
