@@ -47,9 +47,29 @@ def test_empty_input_yields_nothing() -> None:
     assert _parse([]) == []
 
 
-def test_id_and_event_without_data() -> None:
+def test_id_without_data_is_not_dispatched() -> None:
     events = _parse(["id: 42", ""])
-    assert events == [SseEvent(id="42", event=None, data="")]
+    assert events == []
+
+
+def test_event_without_data_is_not_dispatched() -> None:
+    events = _parse(["event: update", ""])
+    assert events == []
+
+
+def test_retry_control_block_is_not_dispatched() -> None:
+    events = _parse(["retry: 1000", ""])
+    assert events == []
+
+
+def test_retry_block_followed_by_data_still_dispatches() -> None:
+    events = _parse(["retry: 1000", "", "data: {}", ""])
+    assert events == [SseEvent(id=None, event=None, data="{}")]
+
+
+def test_control_only_block_without_blank_line_is_not_dispatched() -> None:
+    events = _parse(["id: 42"])
+    assert events == []
 
 
 def test_crlf_lines() -> None:
