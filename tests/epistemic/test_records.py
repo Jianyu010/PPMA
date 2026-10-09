@@ -2,7 +2,7 @@ import pytest
 
 from ppma.epistemic import records
 from ppma.epistemic.decisions import BasisRef, DecisionKind
-from ppma_contracts.jobs import JobStatus
+from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.memory import StatementOrigin
 
 
@@ -11,7 +11,7 @@ from ppma_contracts.memory import StatementOrigin
     [
         ("memory/about_me/statements/s1", "about_me"),
         ("memory/project:thesis/meta", "project:thesis"),
-        ("jobs/j1", None),
+        ("dispatches/j1", None),
         ("memory/", None),
     ],
 )
@@ -32,20 +32,24 @@ def test_statement_delta_shape() -> None:
     }
 
 
-def test_job_delta_stores_wire_status() -> None:
-    delta = records.job_delta(
-        "j1", title="Explore", status=JobStatus.QUEUED, decision_id="d1", requested_by="explorepal"
+def test_dispatch_delta_stores_wire_status() -> None:
+    delta = records.dispatch_delta(
+        "j1",
+        title="Explore",
+        status=DispatchStatus.QUEUED,
+        decision_id="d1",
+        requested_by="explorepal",
     )
-    assert delta.key == "jobs/j1"
+    assert delta.key == "dispatches/j1"
     assert delta.value is not None
     assert delta.value["status"] == "queued"
 
 
-def test_job_delta_stores_created_at_when_given() -> None:
-    delta = records.job_delta(
+def test_dispatch_delta_stores_created_at_when_given() -> None:
+    delta = records.dispatch_delta(
         "j1",
         title="Explore",
-        status=JobStatus.QUEUED,
+        status=DispatchStatus.QUEUED,
         decision_id="d1",
         requested_by="explorepal",
         created_at="2026-10-09T12:00:00+00:00",
@@ -54,9 +58,13 @@ def test_job_delta_stores_created_at_when_given() -> None:
     assert delta.value["created_at"] == "2026-10-09T12:00:00+00:00"
 
 
-def test_job_delta_created_at_defaults_to_none() -> None:
-    delta = records.job_delta(
-        "j1", title="Explore", status=JobStatus.QUEUED, decision_id="d1", requested_by="explorepal"
+def test_dispatch_delta_created_at_defaults_to_none() -> None:
+    delta = records.dispatch_delta(
+        "j1",
+        title="Explore",
+        status=DispatchStatus.QUEUED,
+        decision_id="d1",
+        requested_by="explorepal",
     )
     assert delta.value is not None
     assert delta.value["created_at"] is None

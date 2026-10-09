@@ -13,18 +13,18 @@ import anyio
 import pytest
 
 from ppma.epistemic.expiry import ExpiryPolicy
-from ppma.gateway.harness import JobEnvelope, JobResult
+from ppma.gateway.harness import DispatchEnvelope, DispatchResult
 from ppma_contracts.converse import ConverseDelta, ConverseDone, ConverseRequest
 from ppma_contracts.ingest import MessageBatch
 from ppma_contracts.manifest import AppManifest
-from ppma_contracts.standard import PPMA_JOB_UPDATED, PPMA_MEMORY_UPDATED, UI_NOTIFY
+from ppma_contracts.standard import PPMA_DISPATCH_UPDATED, PPMA_MEMORY_UPDATED, UI_NOTIFY
 from tests.runtime import helpers
 
 _SPACE = "space1"
 
 
 class _SlowHarness:
-    """A harness whose ``run`` never finishes, to hold a job in flight during ``stop``."""
+    """A harness whose ``run`` never finishes, to hold a dispatch in flight during ``stop``."""
 
     def __init__(self) -> None:
         self.started = asyncio.Event()
@@ -33,7 +33,7 @@ class _SlowHarness:
     def name(self) -> str:
         return "slow"
 
-    async def run(self, envelope: JobEnvelope) -> JobResult:
+    async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
         self.started.set()
         await asyncio.sleep(3600)
         raise AssertionError("the slow harness must be cancelled by stop()")
@@ -126,7 +126,7 @@ async def test_request_without_manifest_drops_the_command_but_stays_explainable(
 
 
 @pytest.mark.anyio
-async def test_explore_request_runs_the_job_lifecycle_and_delivers_a_brief(
+async def test_explore_request_runs_the_dispatch_lifecycle_and_delivers_a_brief(
     tmp_path: Path,
 ) -> None:
     built = helpers.build_runtime(tmp_path)
@@ -146,14 +146,14 @@ async def test_explore_request_runs_the_job_lifecycle_and_delivers_a_brief(
         entries = await helpers.collect_until(
             stream,
             lambda entry: (
-                entry.message.type == PPMA_JOB_UPDATED
+                entry.message.type == PPMA_DISPATCH_UPDATED
                 and entry.message.payload.get("status") == "completed"
             ),
         )
         statuses = [
             entry.message.payload["status"]
             for entry in entries
-            if entry.message.type == PPMA_JOB_UPDATED
+            if entry.message.type == PPMA_DISPATCH_UPDATED
         ]
         assert statuses == ["queued", "running", "reviewing", "completed"]
         briefs = [entry for entry in entries if entry.message.type == "ui.deliver_brief"]
@@ -211,7 +211,7 @@ async def test_converse_without_correlation_id_threads_one_through_the_turn(
 
 
 @pytest.mark.anyio
-async def test_stop_returns_promptly_while_a_job_is_inflight(tmp_path: Path) -> None:
+async def test_stop_returns_promptly_while_a_dispatch_is_inflight(tmp_path: Path) -> None:
     slow = _SlowHarness()
     built = helpers.build_runtime(tmp_path, harness=slow)
     await built.core.register_manifest(_manifest())

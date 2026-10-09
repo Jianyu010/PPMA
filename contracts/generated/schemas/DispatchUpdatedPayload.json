@@ -1,7 +1,7 @@
 {
   "$defs": {
-    "JobStatus": {
-      "description": "Lifecycle of a bounded job launched by PPMA.",
+    "DispatchStatus": {
+      "description": "Lifecycle of a bounded dispatch launched by PPMA.",
       "enum": [
         "queued",
         "running",
@@ -10,15 +10,15 @@
         "failed",
         "cancelled"
       ],
-      "title": "JobStatus",
+      "title": "DispatchStatus",
       "type": "string"
     }
   },
-  "description": "A bounded job changed status.",
+  "description": "A bounded dispatch changed status.",
   "properties": {
-    "job_id": {
+    "dispatch_id": {
       "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-      "title": "Job Id",
+      "title": "Dispatch Id",
       "type": "string"
     },
     "progress": {
@@ -36,13 +36,13 @@
       "title": "Progress"
     },
     "status": {
-      "$ref": "#/$defs/JobStatus"
+      "$ref": "#/$defs/DispatchStatus"
     }
   },
   "required": [
-    "job_id",
+    "dispatch_id",
     "status"
   ],
-  "title": "JobUpdatedPayload",
+  "title": "DispatchUpdatedPayload",
   "type": "object"
 }

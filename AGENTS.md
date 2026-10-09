@@ -112,7 +112,7 @@ src/ppma/
   api/               00  FastAPI binding of the contract (thin, no domain logic)
   runtime/           01  doorbell, System-1 router, activation policy, lanes, delivery
   epistemic/         02  interpret, context compiler, Deliberation, gate, commit, calibration
-  agents/            03  job envelope, sandbox, result staging
+  agents/            03  dispatch envelope, sandbox, result staging
   persistence/       04  PORTS: EventLedger, StateStore, FileStore, Index
     read.py / write.py   write ports importable only by epistemic.commit
   gateway/           south PORTS: decide, extract, perceive, generate, embed, Harness
@@ -241,9 +241,9 @@ CI runs `make check` and nothing else (ADR-0010). Reproduce any failure locally 
 | System-1 | fast typed-decision gating (`decide` port; JEV-class models) |
 | JEV | TypeSafe AI's System-1 model: unstructured state in, typed calibrated decision out, no text generation |
 | Deliberation | the single reasoning core in the Epistemic Core |
-| lane | Runtime queue with its own concurrency/profile (interactive, background, jobs) |
-| Activation Decision | NOOP / UPDATE_STATE / ISSUE_COMMAND / START_JOB |
-| job / job envelope | bounded sandboxed agent run / its goal, scope, budget and stop conditions |
+| lane | Runtime queue with its own concurrency/profile (interactive, background, dispatches) |
+| Activation Decision | NOOP / UPDATE_STATE / ISSUE_COMMAND / DISPATCH |
+| dispatch / dispatch envelope | bounded sandboxed agent run / its goal, scope, budget and stop conditions |
 | memory view | rendered, user-facing snapshot of beliefs (`about_me`, `project:{id}`) |
 | north / south | app-facing contract / model-and-harness-facing ports |
 | Route A / B | fast demo backend / owned core — same contract |

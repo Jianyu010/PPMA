@@ -2,7 +2,7 @@
 
 For the fake profile this is a deterministic rule set (docs/plans/2026-10-09-phase2-fake-backend.md
 decision 5). It reads state only through ``StateReader``, proposes ``Delta``s with ``records``
-builders, and reviews job proposals through the ``Gate`` before returning one typed
+builders, and reviews dispatch proposals through the ``Gate`` before returning one typed
 ``ActivationDecision``. It never writes state and never calls ``decide``: System-1 triage happens
 earlier, in the Runtime router.
 """
@@ -18,25 +18,25 @@ from ppma.epistemic.decisions import (
     CommandDraft,
     DecisionKind,
     Delta,
-    JobRequest,
+    DispatchRequest,
 )
 from ppma.epistemic.gate import Gate
 from ppma.epistemic.triggers import (
     COMMAND_EXPIRY,
+    DispatchResultTrigger,
     EventTrigger,
-    JobResultTrigger,
     Profile,
     TimerTrigger,
     Trigger,
     UserMessageTrigger,
 )
 from ppma.gateway import ChatMessage, GenerateRequest, Generator
-from ppma.gateway.harness import Budget, JobResult
+from ppma.gateway.harness import Budget, DispatchResult
 from ppma.persistence.read import StateReader
 from ppma_contracts.converse import ConverseRequest
+from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Message
 from ppma_contracts.ids import new_ulid
-from ppma_contracts.jobs import JobStatus
 from ppma_contracts.memory import ABOUT_ME, StatementOrigin
 from ppma_contracts.standard import (
     CommandOutcomePayload,
@@ -48,7 +48,7 @@ from ppma_contracts.standard import (
 )
 
 _EVENT = "event"
-_JOB = "job"
+_DISPATCH = "dispatch"
 _TIMER = "timer"
 _CONVERSE = "converse"
 
@@ -84,11 +84,11 @@ class Deliberation:
                 return await self._handle_converse(request, turn_id, decision_id, profile, on_delta)
             case TimerTrigger(space=space, timer_id=timer_id, payload=payload):
                 return await self._handle_timer(space, timer_id, payload, decision_id)
-            case JobResultTrigger(
-                space=space, job_id=job_id, decision_id=trigger_decision_id, result=result
+            case DispatchResultTrigger(
+                space=space, dispatch_id=dispatch_id, decision_id=trigger_decision_id, result=result
             ):
-                return await self._handle_job_result(
-                    space, job_id, result, trigger_decision_id, decision_id
+                return await self._handle_dispatch_result(
+                    space, dispatch_id, result, trigger_decision_id, decision_id
                 )
 
     async def _handle_timer(
@@ -148,10 +148,10 @@ class Deliberation:
                     topic = text[len("explore:") :].strip()
                     return ActivationDecision(
                         decision_id=decision_id,
-                        kind=DecisionKind.START_JOB,
+                        kind=DecisionKind.DISPATCH,
                         rationale="Explore request",
                         basis=basis,
-                        job=JobRequest(
+                        dispatch=DispatchRequest(
                             title=f"Explore: {topic[:60]}",
                             goal=topic,
                             completion_criteria=("A markdown brief summarizing what was found",),
@@ -253,44 +253,46 @@ class Deliberation:
             reply=reply,
         )
 
-    async def _handle_job_result(
+    async def _handle_dispatch_result(
         self,
         space: str,
-        job_id: str,
-        result: JobResult,
+        dispatch_id: str,
+        result: DispatchResult,
         trigger_decision_id: str,
         decision_id: str,
     ) -> ActivationDecision:
-        record = await self._state.get(space, records.job_key(job_id))
+        record = await self._state.get(space, records.dispatch_key(dispatch_id))
         if record is None:
             return ActivationDecision(
                 decision_id=decision_id,
                 kind=DecisionKind.NOOP,
-                rationale="unknown job",
-                basis=(BasisRef(kind=_JOB, ref=job_id),),
+                rationale="unknown dispatch",
+                basis=(BasisRef(kind=_DISPATCH, ref=dispatch_id),),
             )
-        if result.job_id != job_id or trigger_decision_id != str(record.value["decision_id"]):
+        if result.dispatch_id != dispatch_id or trigger_decision_id != str(
+            record.value["decision_id"]
+        ):
             return ActivationDecision(
                 decision_id=decision_id,
                 kind=DecisionKind.NOOP,
-                rationale="job result does not match job record",
-                basis=(BasisRef(kind=_JOB, ref=job_id),),
+                rationale="dispatch result does not match dispatch record",
+                basis=(BasisRef(kind=_DISPATCH, ref=dispatch_id),),
             )
         title = str(record.value["title"])
         requested_by = str(record.value["requested_by"])
         start_decision = str(record.value["decision_id"])
-        reasons = self._gate.review_job(result)
+        reasons = self._gate.review_dispatch(result)
         if reasons:
             return ActivationDecision(
                 decision_id=decision_id,
                 kind=DecisionKind.UPDATE_STATE,
-                rationale="Rejected job result",
-                basis=(BasisRef(kind=_JOB, ref=job_id),),
+                rationale="Rejected dispatch result",
+                basis=(BasisRef(kind=_DISPATCH, ref=dispatch_id),),
                 deltas=(
-                    records.job_delta(
-                        job_id,
+                    records.dispatch_delta(
+                        dispatch_id,
                         title=title,
-                        status=JobStatus.FAILED,
+                        status=DispatchStatus.FAILED,
                         decision_id=start_decision,
                         requested_by=requested_by,
                         correlation_id=record.value.get("correlation_id"),
@@ -304,8 +306,8 @@ class Deliberation:
         return ActivationDecision(
             decision_id=decision_id,
             kind=DecisionKind.ISSUE_COMMAND,
-            rationale="Deliver the accepted job report",
-            basis=(BasisRef(kind=_JOB, ref=job_id),),
+            rationale="Deliver the accepted dispatch report",
+            basis=(BasisRef(kind=_DISPATCH, ref=dispatch_id),),
             commands=(
                 CommandDraft(
                     target=requested_by,
@@ -315,14 +317,14 @@ class Deliberation:
                     ),
                     confidence=0.9,
                     calibrated=False,
-                    rationale="Deliver the accepted job report",
+                    rationale="Deliver the accepted dispatch report",
                 ),
             ),
             deltas=(
-                records.job_delta(
-                    job_id,
+                records.dispatch_delta(
+                    dispatch_id,
                     title=title,
-                    status=JobStatus.COMPLETED,
+                    status=DispatchStatus.COMPLETED,
                     decision_id=start_decision,
                     requested_by=requested_by,
                     correlation_id=record.value.get("correlation_id"),

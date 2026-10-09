@@ -31,9 +31,9 @@ export type MemoryView = components["schemas"]["MemoryView"];
 export type MemoryViewSummary = components["schemas"]["MemoryViewSummary"];
 export type MemoryViewList = components["schemas"]["MemoryViewList"];
 
-export type JobStatus = components["schemas"]["JobStatus"];
-export type JobView = components["schemas"]["JobView"];
-export type JobList = components["schemas"]["JobList"];
+export type DispatchStatus = components["schemas"]["DispatchStatus"];
+export type DispatchView = components["schemas"]["DispatchView"];
+export type DispatchList = components["schemas"]["DispatchList"];
 
 export type ConverseRequest = components["schemas"]["ConverseRequest"];
 export type ConverseDelta = components["schemas"]["ConverseDelta"];

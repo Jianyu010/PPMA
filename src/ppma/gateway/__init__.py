@@ -1,7 +1,7 @@
 """South ports — capability interfaces to models and agent harnesses (ADR-0008).
 
 ``decide`` (System-1 typed decisions; JEV-class), ``extract``, ``perceive``, ``generate``,
-``embed``, and ``Harness.run(JobEnvelope) -> JobResult``. Protocols only; implementations live
+``embed``, and ``Harness.run(DispatchEnvelope) -> DispatchResult``. Protocols only; implementations
 in ``ppma.adapters``. Core code depends on these ports, never on a vendor SDK.
 
 Modules: ``types`` (shared value types), ``models`` (model capability ports), ``harness``
@@ -12,10 +12,10 @@ from ppma.gateway.harness import (
     Artifact,
     Budget,
     ContextItem,
+    DispatchEnvelope,
+    DispatchOutcome,
+    DispatchResult,
     Harness,
-    JobEnvelope,
-    JobOutcome,
-    JobResult,
 )
 from ppma.gateway.models import (
     ChatMessage,
@@ -43,6 +43,9 @@ __all__ = [
     "DecideRequest",
     "Decider",
     "Decision",
+    "DispatchEnvelope",
+    "DispatchOutcome",
+    "DispatchResult",
     "Embedder",
     "Embeddings",
     "Extraction",
@@ -51,9 +54,6 @@ __all__ = [
     "Generation",
     "Generator",
     "Harness",
-    "JobEnvelope",
-    "JobOutcome",
-    "JobResult",
     "MediaInput",
     "ModelProvenance",
     "Perceiver",

@@ -69,7 +69,7 @@ class Message(ContractModel):
         description="The message that directly caused this one (outcome → its command).",
     )
     correlation_id: str | None = Field(
-        default=None, description="Groups a chain (one converse turn, one job)."
+        default=None, description="Groups a chain (one converse turn, one dispatch)."
     )
     payload: dict[str, Any] = Field(
         default_factory=dict,

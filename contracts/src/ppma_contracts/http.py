@@ -14,10 +14,10 @@ from typing import Any, Literal
 from pydantic import BaseModel, TypeAdapter
 
 from ppma_contracts.converse import CONVERSE_FRAME_ADAPTER, ConverseRequest
+from ppma_contracts.dispatches import DispatchList, DispatchView
 from ppma_contracts.envelope import Message
 from ppma_contracts.explain import Explanation
 from ppma_contracts.ingest import IngestResult, MessageBatch
-from ppma_contracts.jobs import JobList, JobView
 from ppma_contracts.manifest import AppManifest, ManifestReceipt
 from ppma_contracts.memory import MemoryView, MemoryViewList
 
@@ -125,19 +125,19 @@ ROUTES: tuple[Route, ...] = (
     ),
     Route(
         method="GET",
-        path="/v0/spaces/{space}/jobs",
-        operation_id="list_jobs",
-        summary="List bounded jobs.",
-        response_model=JobList,
+        path="/v0/spaces/{space}/dispatches",
+        operation_id="list_dispatches",
+        summary="List bounded dispatches.",
+        response_model=DispatchList,
         status_code=200,
         errors=(401,),
     ),
     Route(
         method="GET",
-        path="/v0/spaces/{space}/jobs/{job_id}",
-        operation_id="get_job",
-        summary="Read one bounded job's status.",
-        response_model=JobView,
+        path="/v0/spaces/{space}/dispatches/{dispatch_id}",
+        operation_id="get_dispatch",
+        summary="Read one bounded dispatch's status.",
+        response_model=DispatchView,
         status_code=200,
         errors=(401, 404),
     ),

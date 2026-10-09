@@ -50,7 +50,7 @@
             }
           ],
           "default": null,
-          "description": "Groups a chain (one converse turn, one job).",
+          "description": "Groups a chain (one converse turn, one dispatch).",
           "title": "Correlation Id"
         },
         "decision_id": {

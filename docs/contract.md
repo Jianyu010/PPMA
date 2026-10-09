@@ -22,7 +22,7 @@ published contract yet. See `docs/architecture.md` §South ports.
 | Owns | its UI, its data (calendar entries, note pages, …) | the user's living memory and project state |
 | Sends | **events** (observations, outcomes, corrections) | **events** (state changed) and **commands** (act) |
 | Decides | *whether to auto-execute or ask*, by applying execution policy | *what, when and how*, with calibrated confidence |
-| Acts | user-/world-facing actions through its own tools | cognitive actions internally: memory upkeep, bounded jobs |
+| Acts | user-/world-facing actions through its own tools | cognitive actions internally: memory upkeep, bounded dispatches |
 
 Principles:
 1. **Apps report facts; PPMA decides.** Apps never send commands to PPMA. A user's explicit
@@ -51,7 +51,7 @@ receiver's obligations differ (ADR-0004).
 | `target` | string? | App id. **Required for commands.** Events without target go to all subscribed apps. |
 | `occurred_at` | datetime (UTC) | When it happened at the source. |
 | `causation_id` | string? | The message that directly caused this one (outcome → its command). |
-| `correlation_id` | string? | Groups a chain (one converse turn, one job). |
+| `correlation_id` | string? | Groups a chain (one converse turn, one dispatch). |
 | `payload` | object | Validated against the schema declared for `type` (manifest or standard type). |
 | `resources` | `[ResourceRef]` | References to app-owned content (`notes://page/123`) instead of bytes. |
 | `confidence` | float [0,1] | *Command only, required.* Calibrated P(command is correct as issued). §6 |
@@ -65,8 +65,8 @@ referenced, and PPMA reads them on demand (§5).
 **Tolerant reader rule:** consumers MUST ignore unknown fields and unknown `type`s.
 This is what makes additive changes non-breaking.
 
-PPMA-generated identifiers — `decision_id` (also on `converse.done`, `Explanation`), `job_id` and
-`JobView.job_id` — are ULIDs. `Statement.id` stays a plain string: apps may supply it.
+PPMA-generated identifiers — `decision_id` (also on `converse.done`, `Explanation`), `dispatch_id` and
+`DispatchView.dispatch_id` — are ULIDs. `Statement.id` stays a plain string: apps may supply it.
 
 ## 4. Standard message types (v0)
 
@@ -79,7 +79,7 @@ These are reserved and defined by the contract:
 |---|---|---|
 | `command.outcome` | `{status, path, result?, detail?, modified_args?}` | `status`: `executed` \| `rejected` \| `modified` \| `expired` \| `failed` \| `dismissed`. `path`: `auto` \| `asked`; `dismissed` ⇒ `path: asked`. `causation_id` = the command id. `result` = the tool's return value (MCP-style). |
 | `user.correction` | `{text, statement_id?, structured?}` | User asserts something about themselves/project. **User authority: PPMA must accept**, then propagate. |
-| `user.request` | `{text, resources?}` | Explicit user ask. PPMA decides what it becomes (answer, command, job). |
+| `user.request` | `{text, resources?}` | Explicit user ask. PPMA decides what it becomes (answer, command, dispatch). |
 | `policy.changed` | `{tool, threshold, always_ask, pinned}` | User edited an execution-policy entry in the app. |
 
 **PPMA → App (events)**
@@ -87,7 +87,7 @@ These are reserved and defined by the contract:
 | type | payload | meaning |
 |---|---|---|
 | `ppma.memory_updated` | `{view, version}` | A memory view changed; refetch the snapshot. |
-| `ppma.job_updated` | `{job_id, status, progress?}` | A bounded job changed status. |
+| `ppma.dispatch_updated` | `{dispatch_id, status, progress?}` | A bounded dispatch changed status. |
 
 **PPMA → App (commands)** — standard tools every app implements, plus its own manifest tools:
 
@@ -95,7 +95,7 @@ These are reserved and defined by the contract:
 |---|---|---|
 | `ui.notify` | `{title, body, link?}` | |
 | `ui.ask` | `{question, options?, allow_free_text}` | Answer comes back in `command.outcome.result`. |
-| `ui.deliver_brief` | `{title, body_markdown, resources?}` | Job results, digests. |
+| `ui.deliver_brief` | `{title, body_markdown, resources?}` | Dispatch results, digests. |
 | `resources.read` | `{uri}` | Effect `none`, never asked. `result` = inline text or a short-lived URL. |
 | `policy.set_threshold` | `{tool, threshold, always_ask}` | PPMA's learned update. App rejects it for pinned entries. |
 
@@ -174,7 +174,7 @@ full basis on demand via `explain` (ADR-0007).
 | `GET` | `/v0/spaces/{space}/stream?app={app}` | PPMA → App events + commands over SSE. SSE id = ledger cursor; resume with `Last-Event-ID`. |
 | `POST` | `/v0/spaces/{space}/converse` | User ↔ PPMA chat. Streams `converse.delta` … `converse.done{decision_id}`. Commands issued during a reply are delivered on `/stream`, never inline. |
 | `GET` | `/v0/spaces/{space}/memory/views` · `/memory/views/{view}` | Snapshot reads. `MemoryView{view, version, statements[{id, text, confidence, origin: user\|inferred, editable, updated_at}]}`. Views: `about_me`, `project:{id}`. |
-| `GET` | `/v0/spaces/{space}/jobs` · `/jobs/{id}` | Bounded job status. |
+| `GET` | `/v0/spaces/{space}/dispatches` · `/dispatches/{id}` | Bounded dispatch status. |
 | `GET` | `/v0/spaces/{space}/decisions/{decision_id}/explain` | `{decision_id, rationale, basis[{kind, ref, note}]}`. |
 
 Corrections are not an endpoint: they are `user.correction` events on `/messages`.
@@ -188,8 +188,8 @@ Corrections are not an endpoint: they are `user.correction` events on `/messages
   ids already seen. Duplicates are still a success (at-least-once delivery; PPMA dedupes on
   `id`). A batch containing any `kind: command` message is rejected as a whole (422) and nothing
   is recorded.
-- The snapshot, status and explain endpoints return `MemoryViewList`, `MemoryView`, `JobList`,
-  `JobView`, or `Explanation` as `application/json`.
+- The snapshot, status and explain endpoints return `MemoryViewList`, `MemoryView`, `DispatchList`,
+  `DispatchView`, or `Explanation` as `application/json`.
 
 **Ingress validation**
 
@@ -251,7 +251,7 @@ One line per module of `ppma_contracts`:
 | `ids` | `Ulid` field type and `new_ulid()` generator. |
 | `envelope` | `Message`, `Kind`, `Source`, `ResourceRef`. |
 | `standard` | Payloads of the reserved message types and the `STANDARD_TYPES` registry. |
-| `jobs` | `JobStatus`, `JobView`, `JobList`. |
+| `dispatches` | `DispatchStatus`, `DispatchView`, `DispatchList`. |
 | `converse` | `ConverseRequest`, the `converse.*` frames, `ConverseFrame` and its `TypeAdapter`. |
 | `manifest` | `AppManifest`, `ManifestReceipt`, execution policy and the auto-execute rule. |
 | `memory` | `Statement`, `MemoryView`, `MemoryViewSummary`, `MemoryViewList`, view helpers. |

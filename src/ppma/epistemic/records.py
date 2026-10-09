@@ -3,7 +3,7 @@
 One module owns the layout so that Deliberation (which proposes ``Delta``s), commit (which
 writes them) and the read views (which render them as contract models) cannot drift apart.
 Builders return ``Delta``s; parsers turn stored values back into contract models. Record
-timestamps come from ``StateRecord.updated_at``; the one stored exception is a job's
+timestamps come from ``StateRecord.updated_at``; the one stored exception is a dispatch's
 ``created_at``, which must survive rewrites.
 """
 
@@ -11,8 +11,8 @@ from collections.abc import Mapping
 from typing import Any
 
 from ppma.epistemic.decisions import BasisRef, DecisionKind, Delta
+from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.explain import BasisItem
-from ppma_contracts.jobs import JobStatus
 from ppma_contracts.memory import StatementOrigin
 
 SYSTEM_SPACE = "_ppma"
@@ -40,9 +40,9 @@ def view_meta_key(view: str) -> str:
     return f"{memory_prefix(view)}meta"
 
 
-def job_key(job_id: str) -> str:
-    """``jobs/<job_id>``."""
-    return f"jobs/{job_id}"
+def dispatch_key(dispatch_id: str) -> str:
+    """``dispatches/<dispatch_id>``."""
+    return f"dispatches/{dispatch_id}"
 
 
 def decision_key(decision_id: str) -> str:
@@ -93,11 +93,11 @@ def view_meta_delta(view: str, *, title: str | None = None) -> Delta:
     return Delta(key=view_meta_key(view), value={"title": title})
 
 
-def job_delta(
-    job_id: str,
+def dispatch_delta(
+    dispatch_id: str,
     *,
     title: str,
-    status: JobStatus,
+    status: DispatchStatus,
     decision_id: str,
     requested_by: str,
     correlation_id: str | None = None,
@@ -105,7 +105,7 @@ def job_delta(
     summary: str | None = None,
     created_at: str | None = None,
 ) -> Delta:
-    """Create or update a job record. ``created_at`` is an ISO-8601 UTC string."""
+    """Create or update a dispatch record. ``created_at`` is an ISO-8601 UTC string."""
     value = {
         "title": title,
         "status": status.value,
@@ -116,7 +116,7 @@ def job_delta(
         "summary": summary,
         "created_at": created_at,
     }
-    return Delta(key=job_key(job_id), value=value)
+    return Delta(key=dispatch_key(dispatch_id), value=value)
 
 
 def decision_delta(

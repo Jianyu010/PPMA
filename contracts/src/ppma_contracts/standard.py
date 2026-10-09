@@ -23,9 +23,9 @@ from ppma_contracts.base import (
     Probability,
     UtcDatetime,
 )
+from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Kind, Message, ResourceRef
 from ppma_contracts.ids import Ulid
-from ppma_contracts.jobs import JobStatus
 
 
 class OutcomeStatus(StrEnum):
@@ -99,11 +99,11 @@ class MemoryUpdatedPayload(ContractModel):
     version: int = Field(ge=0, description="Monotonic snapshot version.")
 
 
-class JobUpdatedPayload(ContractModel):
-    """A bounded job changed status."""
+class DispatchUpdatedPayload(ContractModel):
+    """A bounded dispatch changed status."""
 
-    job_id: Ulid
-    status: JobStatus
+    dispatch_id: Ulid
+    status: DispatchStatus
     progress: Probability | None = None
 
 
@@ -130,7 +130,7 @@ class UiAskArgs(ContractModel):
 
 
 class UiDeliverBriefArgs(ContractModel):
-    """Arguments of the standard ``ui.deliver_brief`` command (job results, digests)."""
+    """Arguments of the standard ``ui.deliver_brief`` command (dispatch results, digests)."""
 
     title: NonEmptyStr
     body_markdown: str
@@ -178,7 +178,7 @@ USER_CORRECTION = "user.correction"
 USER_REQUEST = "user.request"
 POLICY_CHANGED = "policy.changed"
 PPMA_MEMORY_UPDATED = "ppma.memory_updated"
-PPMA_JOB_UPDATED = "ppma.job_updated"
+PPMA_DISPATCH_UPDATED = "ppma.dispatch_updated"
 UI_NOTIFY = "ui.notify"
 UI_ASK = "ui.ask"
 UI_DELIVER_BRIEF = "ui.deliver_brief"
@@ -221,8 +221,8 @@ STANDARD_TYPES: Mapping[str, StandardType] = MappingProxyType(
         PPMA_MEMORY_UPDATED: StandardType(
             PPMA_MEMORY_UPDATED, Kind.EVENT, Direction.PPMA_TO_APP, MemoryUpdatedPayload
         ),
-        PPMA_JOB_UPDATED: StandardType(
-            PPMA_JOB_UPDATED, Kind.EVENT, Direction.PPMA_TO_APP, JobUpdatedPayload
+        PPMA_DISPATCH_UPDATED: StandardType(
+            PPMA_DISPATCH_UPDATED, Kind.EVENT, Direction.PPMA_TO_APP, DispatchUpdatedPayload
         ),
         UI_NOTIFY: StandardType(UI_NOTIFY, Kind.COMMAND, Direction.PPMA_TO_APP, UiNotifyArgs),
         UI_ASK: StandardType(UI_ASK, Kind.COMMAND, Direction.PPMA_TO_APP, UiAskArgs, UiAskResult),

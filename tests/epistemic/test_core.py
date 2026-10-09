@@ -23,9 +23,9 @@ from ppma.epistemic.gate import Gate
 from ppma.epistemic.triggers import BACKGROUND, EventTrigger, UserMessageTrigger
 from ppma.epistemic.views import Views
 from ppma_contracts.converse import ConverseRequest
+from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
-from ppma_contracts.jobs import JobStatus
 from ppma_contracts.manifest import AppManifest, ManifestReceipt
 from ppma_contracts.standard import UI_NOTIFY
 
@@ -160,7 +160,7 @@ async def test_handle_without_manifest_drops_the_command_but_stays_explainable()
 
 
 @pytest.mark.anyio
-async def test_handle_explore_request_starts_a_job_and_tracks_provenance() -> None:
+async def test_handle_explore_request_starts_a_dispatch_and_tracks_provenance() -> None:
     core, _, state, views = _core()
     message = _event("user.request", payload={"text": "explore: quantum dots"})
 
@@ -168,13 +168,13 @@ async def test_handle_explore_request_starts_a_job_and_tracks_provenance() -> No
         EventTrigger(space=_SPACE, seq=1, message=message), BACKGROUND
     )
 
-    assert handled.decision.kind is DecisionKind.START_JOB
-    assert handled.job_id is not None
-    job = await views.job(_SPACE, handled.job_id)
-    assert job is not None
-    assert job.status is JobStatus.QUEUED
-    assert job.decision_id == handled.decision.decision_id
-    record = await state.get(_SPACE, records.job_key(handled.job_id))
+    assert handled.decision.kind is DecisionKind.DISPATCH
+    assert handled.dispatch_id is not None
+    dispatch = await views.dispatch(_SPACE, handled.dispatch_id)
+    assert dispatch is not None
+    assert dispatch.status is DispatchStatus.QUEUED
+    assert dispatch.decision_id == handled.decision.decision_id
+    record = await state.get(_SPACE, records.dispatch_key(handled.dispatch_id))
     assert record is not None
     assert record.value["requested_by"] == "notes"
     assert record.provenance.trigger == message.id

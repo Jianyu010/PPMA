@@ -15,8 +15,8 @@ from ppma.epistemic.triggers import (
     BACKGROUND,
     COMMAND_EXPIRY,
     INTERACTIVE,
+    DispatchResultTrigger,
     EventTrigger,
-    JobResultTrigger,
     TimerTrigger,
     UserMessageTrigger,
     command_expiry_trigger,
@@ -24,20 +24,20 @@ from ppma.epistemic.triggers import (
 from ppma.gateway import (
     Artifact,
     ChatMessage,
+    DispatchOutcome,
+    DispatchResult,
     GenerateRequest,
     Generation,
     Generator,
-    JobOutcome,
-    JobResult,
     ModelProvenance,
     Usage,
 )
 from ppma.persistence.read import CommitProvenance, StateRecord
 from ppma.persistence.write import CommitResult, StateChange
 from ppma_contracts.converse import ConverseRequest
+from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
-from ppma_contracts.jobs import JobStatus
 
 _NOW = datetime(2026, 10, 9, tzinfo=UTC)
 
@@ -154,15 +154,15 @@ def _deliberation(
     return Deliberation(generator, state, Gate(state), ids=ids)
 
 
-def _job_result(
+def _dispatch_result(
     *,
-    job_id: str = "j1",
+    dispatch_id: str = "j1",
     report: str = "report",
-    outcome: JobOutcome = JobOutcome.COMPLETED,
+    outcome: DispatchOutcome = DispatchOutcome.COMPLETED,
     artifacts: Sequence[Artifact] = (),
-) -> JobResult:
-    return JobResult(
-        job_id=job_id,
+) -> DispatchResult:
+    return DispatchResult(
+        dispatch_id=dispatch_id,
         outcome=outcome,
         report=report,
         evidence=(),
@@ -215,18 +215,18 @@ def test_user_correction_without_statement_id_uses_a_generated_id() -> None:
     assert delta.key == "memory/about_me/statements/id1"
 
 
-def test_explore_request_starts_a_job() -> None:
+def test_explore_request_starts_a_dispatch() -> None:
     message = _message("user.request", payload={"text": "Explore:   Gauss law  "})
 
     decision = _run_event(FakeGenerator(), _ids(), message)
 
-    assert decision.kind is DecisionKind.START_JOB
-    assert decision.job is not None
-    assert decision.job.title == "Explore: Gauss law"
-    assert decision.job.goal == "Gauss law"
-    assert decision.job.completion_criteria == ("A markdown brief summarizing what was found",)
-    assert decision.job.context == ()
-    assert decision.job.budget.max_wall_seconds == 300
+    assert decision.kind is DecisionKind.DISPATCH
+    assert decision.dispatch is not None
+    assert decision.dispatch.title == "Explore: Gauss law"
+    assert decision.dispatch.goal == "Gauss law"
+    assert decision.dispatch.completion_criteria == ("A markdown brief summarizing what was found",)
+    assert decision.dispatch.context == ()
+    assert decision.dispatch.budget.max_wall_seconds == 300
 
 
 def test_explore_prefix_is_case_insensitive() -> None:
@@ -234,8 +234,8 @@ def test_explore_prefix_is_case_insensitive() -> None:
 
     decision = _run_event(FakeGenerator(), _ids(), message)
 
-    assert decision.job is not None
-    assert decision.job.goal == "quantum"
+    assert decision.dispatch is not None
+    assert decision.dispatch.goal == "quantum"
 
 
 def test_other_user_request_acknowledges_with_ui_notify() -> None:
@@ -363,37 +363,41 @@ def test_timer_trigger_is_a_noop() -> None:
     assert decision.basis == (BasisRef(kind="timer", ref="t1"),)
 
 
-def test_job_result_for_an_unknown_job_is_a_noop() -> None:
-    result = _job_result()
-    trigger = JobResultTrigger(space="_space", job_id="j_missing", decision_id="d0", result=result)
+def test_dispatch_result_for_an_unknown_dispatch_is_a_noop() -> None:
+    result = _dispatch_result()
+    trigger = DispatchResultTrigger(
+        space="_space", dispatch_id="j_missing", decision_id="d0", result=result
+    )
     deliberation = _deliberation(FakeGenerator(), _ids())
 
     decision = asyncio.run(deliberation.run(trigger, BACKGROUND))
 
     assert decision.kind is DecisionKind.NOOP
-    assert decision.rationale == "unknown job"
-    assert decision.basis == (BasisRef(kind="job", ref="j_missing"),)
+    assert decision.rationale == "unknown dispatch"
+    assert decision.basis == (BasisRef(kind="dispatch", ref="j_missing"),)
 
 
-def test_accepted_job_result_delivers_a_brief() -> None:
+def test_accepted_dispatch_result_delivers_a_brief() -> None:
     async def scenario() -> ActivationDecision:
         state = State()
         await _seed_delta(
             state,
             "_space",
-            records.job_delta(
+            records.dispatch_delta(
                 "j1",
                 title="Explore: Gauss law",
-                status=JobStatus.QUEUED,
+                status=DispatchStatus.QUEUED,
                 decision_id="d0",
                 requested_by="explorepal",
             ),
         )
-        result = _job_result(
+        result = _dispatch_result(
             report="Brief summary\nmore detail",
             artifacts=[Artifact(Path("report.md"), "text/markdown", "report")],
         )
-        trigger = JobResultTrigger(space="_space", job_id="j1", decision_id="d0", result=result)
+        trigger = DispatchResultTrigger(
+            space="_space", dispatch_id="j1", decision_id="d0", result=result
+        )
         deliberation = _deliberation(FakeGenerator(), _ids(), state=state)
         return await deliberation.run(trigger, BACKGROUND)
 
@@ -408,31 +412,33 @@ def test_accepted_job_result_delivers_a_brief() -> None:
     assert command.confidence == 0.9
     assert command.calibrated is False
     completed = decision.deltas[0]
-    assert completed.key == "jobs/j1"
+    assert completed.key == "dispatches/j1"
     assert completed.value is not None
     assert completed.value["status"] == "completed"
     assert completed.value["summary"] == "Brief summary"
-    assert decision.basis == (BasisRef(kind="job", ref="j1"),)
+    assert decision.basis == (BasisRef(kind="dispatch", ref="j1"),)
 
 
-def test_completed_job_result_preserves_correlation_id() -> None:
+def test_completed_dispatch_result_preserves_correlation_id() -> None:
     async def scenario() -> ActivationDecision:
         state = State()
         await _seed_delta(
             state,
             "_space",
-            records.job_delta(
+            records.dispatch_delta(
                 "j1",
                 title="Explore: Gauss law",
-                status=JobStatus.RUNNING,
+                status=DispatchStatus.RUNNING,
                 decision_id="d0",
                 requested_by="explorepal",
                 correlation_id="c-123",
                 progress=0.5,
             ),
         )
-        result = _job_result(report="Brief summary\nmore detail")
-        trigger = JobResultTrigger(space="_space", job_id="j1", decision_id="d0", result=result)
+        result = _dispatch_result(report="Brief summary\nmore detail")
+        trigger = DispatchResultTrigger(
+            space="_space", dispatch_id="j1", decision_id="d0", result=result
+        )
         deliberation = _deliberation(FakeGenerator(), _ids(), state=state)
         return await deliberation.run(trigger, BACKGROUND)
 
@@ -446,25 +452,25 @@ def test_completed_job_result_preserves_correlation_id() -> None:
     assert completed.value["summary"] == "Brief summary"
 
 
-def test_rejected_job_result_records_a_failure() -> None:
+def test_rejected_dispatch_result_records_a_failure() -> None:
     async def scenario() -> ActivationDecision:
         state = State()
         await _seed_delta(
             state,
             "_space",
-            records.job_delta(
+            records.dispatch_delta(
                 "j1",
                 title="Explore: Gauss law",
-                status=JobStatus.RUNNING,
+                status=DispatchStatus.RUNNING,
                 decision_id="d0",
                 requested_by="explorepal",
             ),
         )
-        trigger = JobResultTrigger(
+        trigger = DispatchResultTrigger(
             space="_space",
-            job_id="j1",
+            dispatch_id="j1",
             decision_id="d0",
-            result=_job_result(outcome=JobOutcome.BUDGET_EXCEEDED),
+            result=_dispatch_result(outcome=DispatchOutcome.BUDGET_EXCEEDED),
         )
         deliberation = _deliberation(FakeGenerator(), _ids(), state=state)
         return await deliberation.run(trigger, BACKGROUND)
@@ -476,25 +482,28 @@ def test_rejected_job_result_records_a_failure() -> None:
     failed = decision.deltas[0]
     assert failed.value is not None
     assert failed.value["status"] == "failed"
-    assert failed.value["summary"] == "job outcome is budget_exceeded, expected completed"
+    assert failed.value["summary"] == "dispatch outcome is budget_exceeded, expected completed"
 
 
-def test_job_result_with_mismatched_job_id_is_a_noop() -> None:
+def test_dispatch_result_with_mismatched_dispatch_id_is_a_noop() -> None:
     async def scenario() -> ActivationDecision:
         state = State()
         await _seed_delta(
             state,
             "_space",
-            records.job_delta(
+            records.dispatch_delta(
                 "j1",
                 title="Explore: Gauss law",
-                status=JobStatus.RUNNING,
+                status=DispatchStatus.RUNNING,
                 decision_id="d0",
                 requested_by="explorepal",
             ),
         )
-        trigger = JobResultTrigger(
-            space="_space", job_id="j1", decision_id="d0", result=_job_result(job_id="j2")
+        trigger = DispatchResultTrigger(
+            space="_space",
+            dispatch_id="j1",
+            decision_id="d0",
+            result=_dispatch_result(dispatch_id="j2"),
         )
         deliberation = _deliberation(FakeGenerator(), _ids(), state=state)
         return await deliberation.run(trigger, BACKGROUND)
@@ -502,26 +511,29 @@ def test_job_result_with_mismatched_job_id_is_a_noop() -> None:
     decision = asyncio.run(scenario())
 
     assert decision.kind is DecisionKind.NOOP
-    assert decision.rationale == "job result does not match job record"
-    assert decision.basis == (BasisRef(kind="job", ref="j1"),)
+    assert decision.rationale == "dispatch result does not match dispatch record"
+    assert decision.basis == (BasisRef(kind="dispatch", ref="j1"),)
 
 
-def test_job_result_with_mismatched_decision_id_is_a_noop() -> None:
+def test_dispatch_result_with_mismatched_decision_id_is_a_noop() -> None:
     async def scenario() -> ActivationDecision:
         state = State()
         await _seed_delta(
             state,
             "_space",
-            records.job_delta(
+            records.dispatch_delta(
                 "j1",
                 title="Explore: Gauss law",
-                status=JobStatus.RUNNING,
+                status=DispatchStatus.RUNNING,
                 decision_id="d0",
                 requested_by="explorepal",
             ),
         )
-        trigger = JobResultTrigger(
-            space="_space", job_id="j1", decision_id="d-other", result=_job_result(job_id="j1")
+        trigger = DispatchResultTrigger(
+            space="_space",
+            dispatch_id="j1",
+            decision_id="d-other",
+            result=_dispatch_result(dispatch_id="j1"),
         )
         deliberation = _deliberation(FakeGenerator(), _ids(), state=state)
         return await deliberation.run(trigger, BACKGROUND)
@@ -529,8 +541,8 @@ def test_job_result_with_mismatched_decision_id_is_a_noop() -> None:
     decision = asyncio.run(scenario())
 
     assert decision.kind is DecisionKind.NOOP
-    assert decision.rationale == "job result does not match job record"
-    assert decision.basis == (BasisRef(kind="job", ref="j1"),)
+    assert decision.rationale == "dispatch result does not match dispatch record"
+    assert decision.basis == (BasisRef(kind="dispatch", ref="j1"),)
 
 
 def test_command_expiry_trigger_builds_an_expiry_timer() -> None:

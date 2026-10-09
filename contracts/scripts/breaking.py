@@ -66,7 +66,7 @@ def changelog_section_error(changelog_text: str, version: str) -> str | None:
     """Return a message when the changelog has no ``## <version>`` section, else ``None``.
 
     An "unreleased" heading is accepted here: the breaking gate only needs the bumped version to
-    have a section. Requiring a date is release verification's job (``verify_release.py``).
+    have a section. Requiring a date is release verification's task (``verify_release.py``).
     """
     if changelog_heading(changelog_text, version) is None:
         return (

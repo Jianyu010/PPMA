@@ -6,10 +6,11 @@ Atomically commits accepted deltas with provenance, updates memory views, and em
 
 ``Committer`` also records inbound app events (``record_inbound``; dedupe is the ledger's
 contract) and registers app manifests. ``apply`` commits one decision — its deltas, the decision
-record, one job record for ``START_JOB``, and a meta record per touched memory view — in a single
-state commit, then appends the resulting commands and projection events (``ppma.memory_updated``,
-``ppma.job_updated``, ``converse.turn``) to the ledger. v0 does not make the state commit and the
-ledger appends one transaction: state commits first, so a crash can lose a notification but never
+record, one dispatch record for ``DISPATCH``, and a meta record per touched memory view — in a
+single state commit, then appends the resulting commands and projection events
+(``ppma.memory_updated``, ``ppma.dispatch_updated``, ``converse.turn``) to the ledger. v0 does
+not make the state commit and the ledger appends one transaction: state commits first, so a
+crash can lose a notification but never
 deliver a command whose decision is unrecorded.
 """
 
@@ -24,16 +25,16 @@ from ppma.epistemic import records
 from ppma.epistemic.decisions import ActivationDecision, CommandDraft, DecisionKind, Delta
 from ppma.persistence.read import CommitProvenance, LedgerEntry, StateRecord
 from ppma.persistence.write import AppendResult, EventLedger, StateChange, StateStore
+from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
-from ppma_contracts.jobs import JobStatus
 from ppma_contracts.manifest import AppManifest
-from ppma_contracts.standard import PPMA_JOB_UPDATED, PPMA_MEMORY_UPDATED
+from ppma_contracts.standard import PPMA_DISPATCH_UPDATED, PPMA_MEMORY_UPDATED
 
 CONVERSE_TURN = "converse.turn"
 """Message type of a recorded converse turn (docs/contract.md §4)."""
 
-_JOBS_PREFIX = "jobs/"
+_DISPATCHES_PREFIX = "dispatches/"
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
@@ -75,7 +76,7 @@ class Applied:
     """Outcome of one ``apply``: the new space version and the appended ledger entries.
 
     ``commands`` are the PPMA-originated command entries, ``events`` the projection events
-    (``ppma.memory_updated``, ``ppma.job_updated``) and any ``converse.turn`` reply.
+    (``ppma.memory_updated``, ``ppma.dispatch_updated``) and any ``converse.turn`` reply.
     """
 
     version: int
@@ -111,7 +112,7 @@ class Committer:
         self._ppma_version = ppma_version
 
     async def record_inbound(self, message: Message) -> AppendResult:
-        """Append an inbound app event to the ledger (dedupe is the ledger's job).
+        """Append an inbound app event to the ledger (dedupe is the ledger's responsibility).
 
         PPMA never feeds its own messages back through the ingress path, so a
         ``source.app == "ppma"`` message is rejected.
@@ -147,7 +148,7 @@ class Committer:
         *,
         trigger: str,
         confidences: Sequence[float] = (),
-        job_id: str | None = None,
+        dispatch_id: str | None = None,
         requested_by: str | None = None,
         causation_id: str | None = None,
         correlation_id: str | None = None,
@@ -182,18 +183,18 @@ class Committer:
                 )
             )
         )
-        if decision.kind is DecisionKind.START_JOB:
-            if job_id is None:
-                raise ValueError("START_JOB requires a job_id")
+        if decision.kind is DecisionKind.DISPATCH:
+            if dispatch_id is None:
+                raise ValueError("DISPATCH requires a dispatch_id")
             if requested_by is None:
-                raise ValueError("START_JOB requires requested_by")
-            assert decision.job is not None  # enforced by ActivationDecision.__post_init__
+                raise ValueError("DISPATCH requires requested_by")
+            assert decision.dispatch is not None  # enforced by ActivationDecision.__post_init__
             changes.append(
                 _to_change(
-                    records.job_delta(
-                        job_id,
-                        title=decision.job.title,
-                        status=JobStatus.QUEUED,
+                    records.dispatch_delta(
+                        dispatch_id,
+                        title=decision.dispatch.title,
+                        status=DispatchStatus.QUEUED,
                         decision_id=decision.decision_id,
                         requested_by=requested_by,
                         correlation_id=correlation_id,
@@ -241,16 +242,16 @@ class Committer:
                 ).entry
             )
         for record in result.records:
-            if not record.key.startswith(_JOBS_PREFIX):
+            if not record.key.startswith(_DISPATCHES_PREFIX):
                 continue
             events.append(
                 (
                     await self._append_event(
                         space,
                         source,
-                        PPMA_JOB_UPDATED,
+                        PPMA_DISPATCH_UPDATED,
                         {
-                            "job_id": record.key.removeprefix(_JOBS_PREFIX),
+                            "dispatch_id": record.key.removeprefix(_DISPATCHES_PREFIX),
                             "status": record.value["status"],
                             "progress": record.value.get("progress"),
                         },
@@ -337,26 +338,26 @@ class Committer:
         )
         return await self._ledger.append(space, message)
 
-    async def update_job(
+    async def update_dispatch(
         self,
         space: str,
-        job_id: str,
+        dispatch_id: str,
         *,
-        status: JobStatus,
+        status: DispatchStatus,
         progress: float | None = None,
         summary: str | None = None,
     ) -> Applied:
-        """Rewrite a job record in place and emit ``ppma.job_updated``.
+        """Rewrite a dispatch record in place and emit ``ppma.dispatch_updated``.
 
-        Reads the current record (a missing job raises ``KeyError``) and preserves the fields it
-        was created with, changing only ``status``, ``progress`` and ``summary``.
+        Reads the current record (a missing dispatch raises ``KeyError``) and preserves the fields
+        it was created with, changing only ``status``, ``progress`` and ``summary``.
         """
-        record = await self._state.get(space, records.job_key(job_id))
+        record = await self._state.get(space, records.dispatch_key(dispatch_id))
         if record is None:
-            raise KeyError(f"no job {job_id!r} in space {space!r}")
+            raise KeyError(f"no dispatch {dispatch_id!r} in space {space!r}")
         value = record.value
         change = StateChange(
-            key=records.job_key(job_id),
+            key=records.dispatch_key(dispatch_id),
             value={
                 "title": value["title"],
                 "status": status.value,
@@ -373,7 +374,7 @@ class Committer:
             (change,),
             CommitProvenance(
                 actor="epistemic.commit",
-                trigger=f"job:{job_id}",
+                trigger=f"dispatch:{dispatch_id}",
                 decision_id=None,
                 basis=(),
                 at=self._clock(),
@@ -383,7 +384,7 @@ class Committer:
         event = await self._append_event(
             space,
             source,
-            PPMA_JOB_UPDATED,
-            {"job_id": job_id, "status": status.value, "progress": progress},
+            PPMA_DISPATCH_UPDATED,
+            {"dispatch_id": dispatch_id, "status": status.value, "progress": progress},
         )
         return Applied(version=result.version, commands=(), events=(event.entry,))

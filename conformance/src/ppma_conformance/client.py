@@ -90,13 +90,13 @@ class ConformanceClient:
         """``GET /v0/spaces/{space}/memory/views/{view}`` (read one view)."""
         return self._client.get(self._path("get_memory_view", space=space, view=view))
 
-    def list_jobs(self, space: str) -> httpx.Response:
-        """``GET /v0/spaces/{space}/jobs`` (list bounded jobs)."""
-        return self._client.get(self._path("list_jobs", space=space))
+    def list_dispatches(self, space: str) -> httpx.Response:
+        """``GET /v0/spaces/{space}/dispatches`` (list bounded dispatches)."""
+        return self._client.get(self._path("list_dispatches", space=space))
 
-    def get_job(self, space: str, job_id: str) -> httpx.Response:
-        """``GET /v0/spaces/{space}/jobs/{job_id}`` (read one job's status)."""
-        return self._client.get(self._path("get_job", space=space, job_id=job_id))
+    def get_dispatch(self, space: str, dispatch_id: str) -> httpx.Response:
+        """``GET /v0/spaces/{space}/dispatches/{dispatch_id}`` (read one dispatch's status)."""
+        return self._client.get(self._path("get_dispatch", space=space, dispatch_id=dispatch_id))
 
     def explain_decision(self, space: str, decision_id: str) -> httpx.Response:
         """``GET /v0/spaces/{space}/decisions/{decision_id}/explain`` (decision basis)."""

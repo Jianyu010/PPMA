@@ -1,7 +1,7 @@
 """Runtime lanes: per-lane queues with worker pools (docs/architecture.md §2, 01; ADR-0009).
 
 Each lane owns an ``asyncio.Queue`` and a fixed number of worker tasks that apply the lane's
-profile and handler to submitted items. ``interactive``, ``background`` and ``jobs`` differ only
+profile and handler to submitted items. ``interactive``, ``background`` and ``dispatches`` differ
 in profile and concurrency; new kinds of work add a lane, never a new reasoning path. A handler
 failure fails that item's future and is logged, and the worker keeps running.
 """
@@ -103,4 +103,4 @@ class Lane:
 
 
 Lanes = Mapping[str, Lane]
-"""The lanes a Runtime owns, keyed by name (``interactive``, ``background``, ``jobs``)."""
+"""The lanes a Runtime owns, keyed by name (``interactive``, ``background``, ``dispatches``)."""

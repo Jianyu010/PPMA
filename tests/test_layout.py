@@ -36,7 +36,7 @@ COMPONENTS = [
     "ppma.runtime.doorbell",
     "ppma.runtime.delivery",
     "ppma.runtime.activation",
-    "ppma.runtime.jobs",
+    "ppma.runtime.dispatches",
     "ppma.runtime.service",
     "ppma.gateway",
     "ppma.gateway.types",

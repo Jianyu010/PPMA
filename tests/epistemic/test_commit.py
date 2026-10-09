@@ -22,17 +22,17 @@ from ppma.epistemic.decisions import (
     CommandDraft,
     DecisionKind,
     Delta,
-    JobRequest,
+    DispatchRequest,
 )
 from ppma.gateway.harness import Budget
 from ppma.persistence.read import LedgerEntry, StateRecord
 from ppma.persistence.write import AppendResult
+from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import ULID_PATTERN
-from ppma_contracts.jobs import JobStatus
 from ppma_contracts.manifest import AppManifest
 from ppma_contracts.memory import StatementOrigin
-from ppma_contracts.standard import PPMA_JOB_UPDATED, PPMA_MEMORY_UPDATED
+from ppma_contracts.standard import PPMA_DISPATCH_UPDATED, PPMA_MEMORY_UPDATED
 
 _NOW = datetime(2026, 10, 9, 12, 0, 0, tzinfo=UTC)
 _SPACE = "space1"
@@ -131,13 +131,13 @@ def _command_decision() -> ActivationDecision:
     )
 
 
-def _start_job_decision() -> ActivationDecision:
+def _start_dispatch_decision() -> ActivationDecision:
     return ActivationDecision(
         decision_id="d4",
-        kind=DecisionKind.START_JOB,
+        kind=DecisionKind.DISPATCH,
         rationale="explore",
         basis=(BasisRef(kind="event", ref="m4"),),
-        job=JobRequest(
+        dispatch=DispatchRequest(
             title="Explore idea",
             goal="Survey prior work",
             completion_criteria=("brief",),
@@ -220,13 +220,13 @@ def test_memory_updated_emitted_per_touched_view_with_new_version() -> None:
     ]
 
 
-def test_start_job_writes_a_job_record_and_emits_job_updated() -> None:
+def test_start_dispatch_writes_a_dispatch_record_and_emits_dispatch_updated() -> None:
     async def scenario() -> tuple[list[LedgerEntry], StateRecord | None]:
         committer, _, state = _fresh()
         applied = await committer.apply(
-            _SPACE, _start_job_decision(), trigger="m4", job_id="j1", requested_by="notes"
+            _SPACE, _start_dispatch_decision(), trigger="m4", dispatch_id="j1", requested_by="notes"
         )
-        record = await state.get(_SPACE, records.job_key("j1"))
+        record = await state.get(_SPACE, records.dispatch_key("j1"))
         return list(applied.events), record
 
     events, record = asyncio.run(scenario())
@@ -234,43 +234,49 @@ def test_start_job_writes_a_job_record_and_emits_job_updated() -> None:
     assert record.value["status"] == "queued"
     assert record.value["title"] == "Explore idea"
     assert record.value["requested_by"] == "notes"
-    jobs = _event_of_type(events, PPMA_JOB_UPDATED)
-    assert len(jobs) == 1
-    assert jobs[0].message.payload["job_id"] == "j1"
-    assert jobs[0].message.payload["status"] == "queued"
-    assert jobs[0].message.payload["progress"] is None
+    dispatches = _event_of_type(events, PPMA_DISPATCH_UPDATED)
+    assert len(dispatches) == 1
+    assert dispatches[0].message.payload["dispatch_id"] == "j1"
+    assert dispatches[0].message.payload["status"] == "queued"
+    assert dispatches[0].message.payload["progress"] is None
 
 
-def test_start_job_requires_a_job_id() -> None:
+def test_start_dispatch_requires_a_dispatch_id() -> None:
     async def scenario() -> None:
         committer, _, _ = _fresh()
-        with pytest.raises(ValueError, match="job_id"):
-            await committer.apply(_SPACE, _start_job_decision(), trigger="m4", requested_by="notes")
+        with pytest.raises(ValueError, match="dispatch_id"):
+            await committer.apply(
+                _SPACE, _start_dispatch_decision(), trigger="m4", requested_by="notes"
+            )
 
     asyncio.run(scenario())
 
 
-def test_start_job_requires_a_requested_by() -> None:
+def test_start_dispatch_requires_a_requested_by() -> None:
     async def scenario() -> None:
         committer, _, _ = _fresh()
         with pytest.raises(ValueError, match="requested_by"):
-            await committer.apply(_SPACE, _start_job_decision(), trigger="m4", job_id="j1")
+            await committer.apply(
+                _SPACE, _start_dispatch_decision(), trigger="m4", dispatch_id="j1"
+            )
 
     asyncio.run(scenario())
 
 
-def test_update_job_rewrites_record_and_emits_job_updated() -> None:
+def test_update_dispatch_rewrites_record_and_emits_dispatch_updated() -> None:
     async def scenario() -> tuple[Applied, StateRecord | None]:
         committer, _, state = _fresh()
         await committer.apply(
-            _SPACE, _start_job_decision(), trigger="m4", job_id="j1", requested_by="notes"
+            _SPACE, _start_dispatch_decision(), trigger="m4", dispatch_id="j1", requested_by="notes"
         )
-        applied = await committer.update_job(_SPACE, "j1", status=JobStatus.RUNNING, progress=0.5)
-        record = await state.get(_SPACE, records.job_key("j1"))
+        applied = await committer.update_dispatch(
+            _SPACE, "j1", status=DispatchStatus.RUNNING, progress=0.5
+        )
+        record = await state.get(_SPACE, records.dispatch_key("j1"))
         return applied, record
 
     applied, record = asyncio.run(scenario())
-    assert applied.events[0].message.type == PPMA_JOB_UPDATED
+    assert applied.events[0].message.type == PPMA_DISPATCH_UPDATED
     assert applied.events[0].message.payload["status"] == "running"
     assert applied.events[0].message.payload["progress"] == 0.5
     assert record is not None
@@ -279,11 +285,11 @@ def test_update_job_rewrites_record_and_emits_job_updated() -> None:
     assert record.value["title"] == "Explore idea"
 
 
-def test_update_job_unknown_job_raises_keyerror() -> None:
+def test_update_dispatch_unknown_dispatch_raises_keyerror() -> None:
     async def scenario() -> None:
         committer, _, _ = _fresh()
         with pytest.raises(KeyError):
-            await committer.update_job(_SPACE, "missing", status=JobStatus.RUNNING)
+            await committer.update_dispatch(_SPACE, "missing", status=DispatchStatus.RUNNING)
 
     asyncio.run(scenario())
 
@@ -461,20 +467,20 @@ def test_explicit_meta_delta_wins_over_auto_title() -> None:
     assert record.value["title"] == "Chemistry"
 
 
-def test_start_job_records_created_at() -> None:
+def test_start_dispatch_records_created_at() -> None:
     async def scenario() -> StateRecord | None:
         committer, _, state = _fresh()
         await committer.apply(
-            _SPACE, _start_job_decision(), trigger="m4", job_id="j1", requested_by="notes"
+            _SPACE, _start_dispatch_decision(), trigger="m4", dispatch_id="j1", requested_by="notes"
         )
-        return await state.get(_SPACE, records.job_key("j1"))
+        return await state.get(_SPACE, records.dispatch_key("j1"))
 
     record = asyncio.run(scenario())
     assert record is not None
     assert record.value["created_at"] == _NOW.isoformat()
 
 
-def test_update_job_preserves_created_at() -> None:
+def test_update_dispatch_preserves_created_at() -> None:
     t0 = datetime(2026, 10, 9, 12, 0, 0, tzinfo=UTC)
     t1 = datetime(2026, 10, 9, 13, 0, 0, tzinfo=UTC)
 
@@ -484,11 +490,11 @@ def test_update_job_preserves_created_at() -> None:
         state = InMemoryStateStore(clock=clock)
         committer = Committer(ledger, state, clock=clock, ids=_ids())
         await committer.apply(
-            _SPACE, _start_job_decision(), trigger="m4", job_id="j1", requested_by="notes"
+            _SPACE, _start_dispatch_decision(), trigger="m4", dispatch_id="j1", requested_by="notes"
         )
         clock.now = t1
-        await committer.update_job(_SPACE, "j1", status=JobStatus.RUNNING, progress=0.5)
-        return await state.get(_SPACE, records.job_key("j1"))
+        await committer.update_dispatch(_SPACE, "j1", status=DispatchStatus.RUNNING, progress=0.5)
+        return await state.get(_SPACE, records.dispatch_key("j1"))
 
     record = asyncio.run(scenario())
     assert record is not None

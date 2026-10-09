@@ -1,7 +1,7 @@
 # PPMA Architecture
 
 **PPMA — Persistent Proactive Management Agent** (formerly "Persistent Proactive Memory Architecture";
-renamed 2026-10-08 — memory is the means, management is the job).
+renamed 2026-10-08 — memory is the means, management is the work).
 Maintained English architecture. It adapts `docs/vision/ppma-architecture-zh.md` (2025-09-25) with
 the day-0 decisions in `docs/adr/`. Where they disagree, this file and the ADRs win.
 
@@ -31,7 +31,7 @@ outputs are only proposals until PPMA's Epistemic Core accepts them.
 │                                          Deliberation · gate · commit ·     │
 │                                          composer   ← SOLE COMMIT AUTHORITY │
 ├───────────────────────────────────────────────────────────────────────────┤
-│ 03 Agent Module   src/ppma/agents/       job envelope · sandbox · staging   │
+│ 03 Agent Module   src/ppma/agents/       dispatch envelope · sandbox        │
 │                                          (proposes only, never commits)     │
 ├───────────────────────────────────────────────────────────────────────────┤
 │ 04 Persistence    src/ppma/persistence/  PORTS: EventLedger · StateStore ·  │
@@ -54,7 +54,7 @@ SSE. No domain logic.
 
 ### 01 Runtime — `src/ppma/runtime/`
 The persistent, doorbell-triggered daemon.
-- **Doorbell & ingress** — every inbound message (app events, PPMA's own timers, job results)
+- **Doorbell & ingress** — every inbound message (app events, PPMA's own timers, dispatch results)
   enters here. Assigns ledger sequence, dedupes on `id`.
 - **System-1 router** — fast, cheap classification and gating (`decide` port; JEV-class
   models fit here). Most events are short-circuited to NOOP or a trivial update without an LLM
@@ -63,7 +63,7 @@ The persistent, doorbell-triggered daemon.
   (deadline timers are v0's scoped form of "silence").
 - **Lanes** — separate queues with their own concurrency and budget profile:
   `interactive` (converse; streamed, latency-bound), `background` (events past the gate),
-  `jobs` (reviewing job results). Queueing policy lives here, never in Deliberation (ADR-0009).
+  `dispatches` (reviewing dispatch results). Queueing policy lives here, never in Deliberation (ADR-0009).
 - **Delivery** — pushes events/commands to apps over the stream; tracks command expiry.
 - Runtime **executes** routing and lifecycle. It never decides domain truth or commits state.
 
@@ -76,7 +76,7 @@ Maintains *what the system currently believes, on what basis, and which changes 
   ledger, and resources (fetched via `resources.read` commands when needed).
 - **Deliberation** — the single reasoning core. `run(trigger, profile)`: a user question and a
   self-posed question are the same call with a different trigger (ADR-0009).
-- **Decision & output gate** — chooses the Activation Decision (below); validates job outputs
+- **Decision & output gate** — chooses the Activation Decision (below); validates dispatch outputs
   (scope, evidence, permissions, schema) before anything is accepted.
 - **Commit & projection** — the **only** code path that writes authoritative state. Atomic
   commit of accepted deltas + provenance; updates memory views; emits `ppma.memory_updated`.
@@ -91,7 +91,7 @@ Maintains *what the system currently believes, on what basis, and which changes 
 | `NOOP` | recorded / merged / deferred; no model or agent work |
 | `UPDATE_STATE` | Core commits a delta; apps get `ppma.memory_updated` if a view changed |
 | `ISSUE_COMMAND` | Runtime delivers a command (app tool or `ui.*`) with calibrated confidence |
-| `START_JOB` | Runtime queues a bounded job; its result returns to the Core for review |
+| `DISPATCH` | Runtime queues a bounded dispatch; its result returns to the Core for review |
 
 (The original doc's `NOTIFY/ASK` is now `ISSUE_COMMAND` with a `ui.notify` / `ui.ask` tool.)
 
@@ -101,8 +101,8 @@ never a stable-kernel prerequisite): fine-grained memory classification, consoli
 forgetting, large-scale semantic rewriting (MnemonicOS/MemoryOS-style).
 
 ### 03 Agent Module — `src/ppma/agents/`
-Bounded, goal-oriented execution launched only on `START_JOB`.
-- **Job envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline,
+Bounded, goal-oriented execution launched only on `DISPATCH`.
+- **Dispatch envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline,
   stop conditions. Assembled by the Runtime from the Core's decision.
 - **Sandbox** — temporary isolated workspace; whitelisted inputs; short-lived credentials;
   network/tool limits; audit log.
@@ -115,7 +115,7 @@ Bounded, goal-oriented execution launched only on `START_JOB`.
 Ports only; implementations in `adapters/storage/`.
 - **EventLedger** — append-only, sequenced, per space. Every message in or out is recorded here
   (an issued command is a "command issued" event; its outcome is another event).
-- **StateStore** — authoritative current state, versions, topology, job/command metadata.
+- **StateStore** — authoritative current state, versions, topology, dispatch/command metadata.
 - **FileStore** — PPMA-held copies of ingested content and accepted artifacts.
 - **Index** — full-text/vector/caches. Derived and rebuildable; never a source of truth.
 
@@ -127,7 +127,7 @@ only by `epistemic.commit` (enforced in CI).
 | Component | Modules |
 |---|---|
 | 00 API | `api.app` (mounts `ppma_contracts.http.ROUTES` by `operation_id`), `api.sse`, `api.auth` |
-| 01 Runtime | `runtime.doorbell`, `runtime.router` (System-1 triage), `runtime.lanes`, `runtime.delivery`, `runtime.activation` (command-expiry timers), `runtime.jobs`, `runtime.service` (`Runtime`) |
+| 01 Runtime | `runtime.doorbell`, `runtime.router` (System-1 triage), `runtime.lanes`, `runtime.delivery`, `runtime.activation` (command-expiry timers), `runtime.dispatches`, `runtime.service` (`Runtime`) |
 | 02 Epistemic Core | `epistemic.core` (`EpistemicCore` facade), `triggers`, `decisions`, `records` (state layout), `deliberation`, `gate`, `calibration`, `expiry` (command deadlines), `commit` (sole writer), `views` (read renderers) |
 | 03 Agent Module | `agents.sandbox`, `agents.worker`, `agents.staging` |
 | 04 Persistence | `persistence.read`, `persistence.write` (Protocols) |
@@ -146,14 +146,14 @@ PPMA does not depend on any inference engine (ADR-0008). Components call **capab
 | `perceive` | image/PDF → structured content | vision-language models |
 | `generate` | messages → text (streamable) | Claude, OpenAI, … |
 | `embed` | texts → vectors | any embedding model |
-| `Harness.run` | JobEnvelope → JobResult | Claude Code, Codex, opencode, fake |
+| `Harness.run` | DispatchEnvelope → DispatchResult | Claude Code, Codex, opencode, fake |
 
 Routing (which adapter serves which port for which task) is configuration in `bootstrap`.
 Every port has a deterministic `fake` adapter — used by all tests and by
 `ppma serve --profile fake`, which is also the mock backend app repos develop against.
 South ports are internal and unversioned until they need to be published. The ports live in
 three modules: `types` (shared value types), `models` (decide/extract/perceive/generate/embed),
-and `harness` (JobEnvelope → JobResult). The fake adapters live in
+and `harness` (DispatchEnvelope → DispatchResult). The fake adapters live in
 `src/ppma/adapters/models/fake.py` and `src/ppma/adapters/harnesses/fake.py`.
 
 ## 4. Domain knowledge
@@ -162,7 +162,7 @@ The original architecture bundled app vocabulary and domain logic into "Domain P
 Day-0 split (ADR-0004/0005):
 - **North side → App Manifest** (in the contract): event types an app emits, tools it accepts,
   resources it exposes, execution-policy defaults.
-- **PPMA side → domain modules** (planned, internal): interpretation rules, job templates,
+- **PPMA side → domain modules** (planned, internal): interpretation rules, dispatch templates,
   what a good review plan is. Location TBD (likely `src/ppma/domains/<suite>/`).
 
 ## 5. Data flow examples
@@ -179,7 +179,7 @@ Day-0 split (ADR-0004/0005):
    {executed, auto}` → calibration label.
 
 **Idea → overnight exploration** (p6, Thu)
-`user.request` → Core decides `START_JOB` → Agent Module runs a harness in a sandbox → staged
+`user.request` → Core decides `DISPATCH` → Agent Module runs a harness in a sandbox → staged
 brief → Core reviews → `ISSUE_COMMAND ui.deliver_brief` to the ExplorePal app.
 
 ## 6. Route A / Route B
@@ -202,7 +202,7 @@ referee: any backend that passes it can serve the apps.
 | 6 | Core components never import adapters; only `bootstrap` wires them. | import-linter |
 | 7 | `ppma_contracts` depends on nothing in `ppma`. | import-linter |
 | 7a | Layer order: api > runtime > (epistemic \| agents) > (gateway \| persistence). | import-linter |
-| 8 | Contract changes are versioned; breaking ⇒ version bump. | CI contract job |
+| 8 | Contract changes are versioned; breaking ⇒ version bump. | CI contract check |
 | 9 | Provenance is always recorded internally. | review, tests |
 | 10 | Emitted confidence is calibrated. | review, tests |
 | 11 | User-pinned settings are never overridden by learning. | contract, conformance |

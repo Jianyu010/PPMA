@@ -12,6 +12,7 @@ import pytest
 
 from ppma_conformance.sse import SseEvent
 from ppma_contracts.converse import ConverseDone, ConverseRequest
+from ppma_contracts.dispatches import DispatchList
 from ppma_contracts.envelope import Message
 from ppma_contracts.errors import (
     APP_MISMATCH,
@@ -24,7 +25,6 @@ from ppma_contracts.errors import (
 from ppma_contracts.explain import Explanation
 from ppma_contracts.ids import new_ulid
 from ppma_contracts.ingest import IngestResult, MessageBatch
-from ppma_contracts.jobs import JobList
 from ppma_contracts.manifest import ManifestReceipt
 from ppma_contracts.memory import MemoryView, MemoryViewList, StatementOrigin
 from ppma_contracts.standard import PPMA_MEMORY_UPDATED, UI_NOTIFY
@@ -60,8 +60,8 @@ async def test_every_route_requires_auth(tmp_path: Path) -> None:
         ),
         ("GET", f"/v0/spaces/{_SPACE}/memory/views", b"", {}),
         ("GET", f"/v0/spaces/{_SPACE}/memory/views/about_me", b"", {}),
-        ("GET", f"/v0/spaces/{_SPACE}/jobs", b"", {}),
-        ("GET", f"/v0/spaces/{_SPACE}/jobs/{token_id}", b"", {}),
+        ("GET", f"/v0/spaces/{_SPACE}/dispatches", b"", {}),
+        ("GET", f"/v0/spaces/{_SPACE}/dispatches/{token_id}", b"", {}),
         ("GET", f"/v0/spaces/{_SPACE}/decisions/{token_id}/explain", b"", {}),
     ]
     for method, path, body, headers in cases:
@@ -125,7 +125,7 @@ async def test_reads_return_not_found_when_missing(tmp_path: Path) -> None:
         missing = new_ulid()
         cases = [
             (f"/v0/spaces/{_SPACE}/memory/views/conf-no-such-view"),
-            (f"/v0/spaces/{_SPACE}/jobs/{missing}"),
+            (f"/v0/spaces/{_SPACE}/dispatches/{missing}"),
             (f"/v0/spaces/{_SPACE}/decisions/{missing}/explain"),
         ]
         for path in cases:
@@ -137,13 +137,13 @@ async def test_reads_return_not_found_when_missing(tmp_path: Path) -> None:
 @pytest.mark.anyio
 async def test_empty_read_lists_round_trip(tmp_path: Path) -> None:
     async with helpers.running_backend(tmp_path) as built:
-        for path in (f"/v0/spaces/{_SPACE}/memory/views", f"/v0/spaces/{_SPACE}/jobs"):
+        for path in (f"/v0/spaces/{_SPACE}/memory/views", f"/v0/spaces/{_SPACE}/dispatches"):
             response = await helpers.request(built.app, "GET", path, headers=helpers.AUTH)
             assert response.status == 200
             if path.endswith("memory/views"):
                 MemoryViewList.model_validate_json(response.body)
             else:
-                JobList.model_validate_json(response.body)
+                DispatchList.model_validate_json(response.body)
 
 
 @pytest.mark.anyio
