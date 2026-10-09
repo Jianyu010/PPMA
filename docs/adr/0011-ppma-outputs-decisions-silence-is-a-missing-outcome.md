@@ -19,10 +19,13 @@ and its own idea of what "no answer" means.
    PPMA also emits facts about its own state (`ppma.memory_updated`, `ppma.job_updated`); these
    are cache-invalidation events, never asks.
 2. **Permissions are granted once, per app, not asked at runtime.** Registering an app manifest
-   for a space grants PPMA: receipt of the app's events, read access to its declared resources
+   (`PUT /v0/apps/{app}/manifest`) grants PPMA: receipt of the app's events, read access to its
+   declared resources
    (`resources.read`, effect `none`, never asked), and the right to *propose* its declared tools.
    PPMA's own derived structures (memory, topology, jobs) need no grant. Executing an effectful
    tool stays guarded by the app's policy — that is the app protecting its user, not PPMA asking.
+   In v0 the grant is global per app (one space per user, no accounts); scoping grants per
+   space or per user belongs to the open auth question and will need a contract change.
 3. **Every command has a deadline and owes exactly one outcome.** PPMA always sets `expires_at`
    (default per tool, e.g. `ui.notify` 1 h). Silence is then read from the outcome:
    - **ignored** — `command.outcome{status: expired, path: asked}`: shown, deadline passed;
