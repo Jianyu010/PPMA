@@ -155,6 +155,29 @@ def test_previous_tag_sorts_by_semver_not_lexicographic() -> None:
     )
 
 
+def test_previous_tag_ignores_malformed_tags(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # A stray ``contracts-v*`` tag that is not MAJOR.MINOR.PATCH (e.g. a mistyped
+    # ``contracts-v0.2``) is ignored with a warning rather than crashing the semver sort.
+    assert (
+        breaking.select_previous_tag(
+            ["contracts-v0.2", "contracts-v1.beta", "contracts-v0.1.0"], []
+        )
+        == "contracts-v0.1.0"
+    )
+    err = capsys.readouterr().err
+    assert "contracts-v0.2" in err
+    assert "contracts-v1.beta" in err
+
+
+def test_previous_tag_returns_none_when_only_malformed_tags_exist(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert breaking.select_previous_tag(["contracts-v0.2"], []) is None
+    assert "contracts-v0.2" in capsys.readouterr().err
+
+
 def test_main_skips_when_only_head_tag_exists(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
