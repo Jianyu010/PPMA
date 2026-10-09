@@ -3,10 +3,11 @@
 Usage:
     uv run python contracts/scripts/breaking.py          # `make contracts-breaking`
 
-Compares ``contracts/generated/openapi.json`` against the last ``contracts-v*`` tag reachable from
-HEAD using ``oasdiff breaking --fail-on ERR``. Exits 0 when there is no tag yet (nothing to compare
-against), when there are no breaking changes, or when a breaking change is accompanied by a MINOR
-version bump and a ``CHANGELOG.md`` section (0.x rule, AGENTS.md §6).
+Compares ``contracts/generated/openapi.json`` against the previous ``contracts-v*`` release (the
+highest-version tag reachable from HEAD that does not point at HEAD itself) using
+``oasdiff breaking --fail-on ERR``. Exits 0 when there is no previous release to compare against,
+when there are no breaking changes, or when a breaking change is accompanied by a MINOR version
+bump and a ``CHANGELOG.md`` section (0.x rule, AGENTS.md §6).
 """
 
 from __future__ import annotations
@@ -115,16 +116,48 @@ def _run(args: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(args, capture_output=True, text=True, check=False)
 
 
+def _version_key(tag: str) -> tuple[int, int, int]:
+    """Sort key for a ``contracts-v*`` tag: its numeric ``major.minor.patch``."""
+    return parse_version(tag[len(TAG_PREFIX) :])
+
+
+def select_previous_tag(merged: list[str], points_at: list[str]) -> str | None:
+    """Choose the base tag for the breaking-change diff.
+
+    The base is the highest-version ``contracts-v*`` tag reachable from HEAD that does not point
+    at HEAD itself. In the release workflow HEAD is the tag being released, so comparing against
+    HEAD's own tag would produce an empty diff and let a breaking change ship as a patch;
+    excluding it makes the gate compare against the previous release. Returns ``None`` when there
+    is no previous release tag to compare against.
+    """
+    at_head = set(points_at)
+    candidates = [tag for tag in merged if tag.startswith(TAG_PREFIX) and tag not in at_head]
+    if not candidates:
+        return None
+    return max(candidates, key=_version_key)
+
+
 def main() -> int:
-    describe = _run(["git", "describe", "--tags", "--match", "contracts-v*", "--abbrev=0"])
-    if describe.returncode != 0:
+    merged_run = _run(["git", "tag", "--merged", "HEAD", "--list", "contracts-v*"])
+    if merged_run.returncode != 0:
+        print("could not list merged contracts-v* tags", file=sys.stderr)
+        return 1
+    merged = merged_run.stdout.split()
+    if not merged:
         print("no contracts-v* tag yet; skipping breaking-change check")
         return 0
 
-    tag = describe.stdout.strip()
-    if not tag.startswith(TAG_PREFIX):
-        print(f"unexpected tag {tag!r}; expected a {TAG_PREFIX}* tag", file=sys.stderr)
+    points_run = _run(["git", "tag", "--points-at", "HEAD"])
+    if points_run.returncode != 0:
+        print("could not list tags pointing at HEAD", file=sys.stderr)
         return 1
+    points_at = points_run.stdout.split()
+
+    tag = select_previous_tag(merged, points_at)
+    if tag is None:
+        print("no previous contracts-v* tag; skipping breaking-change check")
+        return 0
+
     tag_version = tag[len(TAG_PREFIX) :]
 
     show = _run(["git", "show", f"{tag}:contracts/generated/openapi.json"])
