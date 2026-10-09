@@ -162,8 +162,10 @@ The original architecture bundled app vocabulary and domain logic into "Domain P
 Day-0 split (ADR-0004/0005):
 - **North side → App Manifest** (in the contract): event types an app emits, tools it accepts,
   resources it exposes, execution-policy defaults.
-- **PPMA side → domain modules** (planned, internal): interpretation rules, job templates,
-  what a good review plan is. Location TBD (likely `src/ppma/domains/<suite>/`).
+- **Domain logic → apps** (ADR-0013, replaces the planned PPMA-side domain modules). Apps
+  compute domain quantities and expose them as event facts or `effect: none` query tools.
+  PPMA has no domain modules. Cross-app knowledge is a learnable **playbook** in memory, seeded
+  by an optional suite guide (data) or a manifest scan.
 
 ## 5. Data flow examples
 

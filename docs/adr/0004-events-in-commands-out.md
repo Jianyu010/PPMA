@@ -20,6 +20,7 @@ command outcomes and corrections are events.
 - Inside PPMA everything is an event on the ledger (an issued command is a "command issued" event).
 - Domain Packages split: app vocabulary → App Manifest (contract); domain logic → PPMA-side
   domain modules (internal).
+  *Domain-logic half refined by ADR-0013: domain logic lives in apps; PPMA has no domain modules.*
 - Silence v0: only `expired` command outcomes and PPMA's own deadline timers. General silence
   handling is deferred.
 
