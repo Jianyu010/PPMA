@@ -22,6 +22,7 @@ from ppma.epistemic.calibration import FixedCalibrator
 from ppma.epistemic.commit import Committer
 from ppma.epistemic.core import EpistemicCore
 from ppma.epistemic.deliberation import Deliberation
+from ppma.epistemic.expiry import ExpiryPolicy
 from ppma.epistemic.gate import Gate
 from ppma.epistemic.views import Views
 from ppma.runtime.router import Router
@@ -45,7 +46,7 @@ def build(profile: str = "fake", *, sandbox_root: Path | None = None) -> FastAPI
     committer = Committer(ledger, state)
     gate = Gate(state)
     deliberation = Deliberation(FakeGenerator(), state, gate)
-    core = EpistemicCore(deliberation, gate, FixedCalibrator(), committer)
+    core = EpistemicCore(deliberation, gate, FixedCalibrator(), committer, expiry=ExpiryPolicy())
     router = Router(FakeDecider())
 
     if sandbox_root is None:

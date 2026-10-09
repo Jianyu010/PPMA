@@ -9,12 +9,14 @@ The Core never imports or touches Runtime.
 """
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 
 from ppma.epistemic.calibration import Calibrator
 from ppma.epistemic.commit import Applied, Committer
 from ppma.epistemic.decisions import ActivationDecision, DecisionKind
 from ppma.epistemic.deliberation import Deliberation
+from ppma.epistemic.expiry import ExpiryPolicy
 from ppma.epistemic.gate import Gate
 from ppma.epistemic.triggers import (
     EventTrigger,
@@ -29,6 +31,10 @@ from ppma_contracts.envelope import Message
 from ppma_contracts.ids import new_ulid
 from ppma_contracts.jobs import JobStatus
 from ppma_contracts.manifest import AppManifest, ManifestReceipt
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,12 +65,16 @@ class EpistemicCore:
         committer: Committer,
         *,
         ids: Callable[[], str] = new_ulid,
+        expiry: ExpiryPolicy | None = None,
+        clock: Callable[[], datetime] = _utcnow,
     ) -> None:
         self._deliberation = deliberation
         self._gate = gate
         self._calibrator = calibrator
         self._committer = committer
         self._ids = ids
+        self._expiry = ExpiryPolicy() if expiry is None else expiry
+        self._clock = clock
 
     async def ingest(self, message: Message) -> Ingested:
         """Record an inbound app event through the ledger (dedupe is the ledger's job)."""
@@ -107,6 +117,7 @@ class EpistemicCore:
                     reply=decision.reply,
                 )
 
+        decision = self._fill_expiries(decision)
         confidences = [self._calibrator.calibrate(command) for command in decision.commands]
         job_id = self._ids() if decision.kind is DecisionKind.START_JOB else None
 
@@ -135,6 +146,17 @@ class EpistemicCore:
         return await self._committer.update_job(
             space, job_id, status=status, progress=progress, summary=summary
         )
+
+    def _fill_expiries(self, decision: ActivationDecision) -> ActivationDecision:
+        """Give every command without a deadline one, before commit (ADR-0011)."""
+        now = self._clock()
+        commands = tuple(
+            replace(draft, expires_at=self._expiry.deadline(draft, now))
+            if draft.expires_at is None
+            else draft
+            for draft in decision.commands
+        )
+        return replace(decision, commands=commands)
 
     @staticmethod
     def _context(
