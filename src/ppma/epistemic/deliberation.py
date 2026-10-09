@@ -7,8 +7,8 @@ builders, and reviews job proposals through the ``Gate`` before returning one ty
 earlier, in the Runtime router.
 """
 
-from collections.abc import Awaitable, Callable
-from typing import cast
+from collections.abc import Awaitable, Callable, Mapping
+from typing import Any, cast
 
 import ppma_contracts.standard as standard
 from ppma.epistemic import records
@@ -22,6 +22,7 @@ from ppma.epistemic.decisions import (
 )
 from ppma.epistemic.gate import Gate
 from ppma.epistemic.triggers import (
+    COMMAND_EXPIRY,
     EventTrigger,
     JobResultTrigger,
     Profile,
@@ -81,15 +82,43 @@ class Deliberation:
                 return await self._handle_event(message, decision_id)
             case UserMessageTrigger(turn_id=turn_id, request=request):
                 return await self._handle_converse(request, turn_id, decision_id, profile, on_delta)
-            case TimerTrigger(timer_id=timer_id):
-                return ActivationDecision(
-                    decision_id=decision_id,
-                    kind=DecisionKind.NOOP,
-                    rationale="timer has no rule in v0",
-                    basis=(BasisRef(kind=_TIMER, ref=timer_id),),
+            case TimerTrigger(space=space, timer_id=timer_id, payload=payload):
+                return await self._handle_timer(space, timer_id, payload, decision_id)
+            case JobResultTrigger(
+                space=space, job_id=job_id, decision_id=trigger_decision_id, result=result
+            ):
+                return await self._handle_job_result(
+                    space, job_id, result, trigger_decision_id, decision_id
                 )
-            case JobResultTrigger(space=space, job_id=job_id, result=result):
-                return await self._handle_job_result(space, job_id, result, decision_id)
+
+    async def _handle_timer(
+        self, space: str, timer_id: str, payload: Mapping[str, Any], decision_id: str
+    ) -> ActivationDecision:
+        if payload.get("kind") != COMMAND_EXPIRY:
+            return ActivationDecision(
+                decision_id=decision_id,
+                kind=DecisionKind.NOOP,
+                rationale="timer has no rule in v0",
+                basis=(BasisRef(kind=_TIMER, ref=timer_id),),
+            )
+        command_id = str(payload["command_id"])
+        label = await self._state.get(space, records.label_key(command_id))
+        if label is not None:
+            return ActivationDecision(
+                decision_id=decision_id,
+                kind=DecisionKind.NOOP,
+                rationale="outcome already recorded",
+                basis=(BasisRef(kind=_TIMER, ref=timer_id),),
+            )
+        return ActivationDecision(
+            decision_id=decision_id,
+            kind=DecisionKind.UPDATE_STATE,
+            rationale="App silence: no outcome by the command's deadline",
+            basis=(BasisRef(kind=_TIMER, ref=timer_id),),
+            deltas=(
+                records.label_delta(command_id, status="no_outcome", path="none", outcome_id=""),
+            ),
+        )
 
     async def _handle_event(self, message: Message, decision_id: str) -> ActivationDecision:
         basis = (BasisRef(kind=_EVENT, ref=message.id),)
@@ -225,7 +254,12 @@ class Deliberation:
         )
 
     async def _handle_job_result(
-        self, space: str, job_id: str, result: JobResult, decision_id: str
+        self,
+        space: str,
+        job_id: str,
+        result: JobResult,
+        trigger_decision_id: str,
+        decision_id: str,
     ) -> ActivationDecision:
         record = await self._state.get(space, records.job_key(job_id))
         if record is None:
@@ -233,6 +267,13 @@ class Deliberation:
                 decision_id=decision_id,
                 kind=DecisionKind.NOOP,
                 rationale="unknown job",
+                basis=(BasisRef(kind=_JOB, ref=job_id),),
+            )
+        if result.job_id != job_id or trigger_decision_id != str(record.value["decision_id"]):
+            return ActivationDecision(
+                decision_id=decision_id,
+                kind=DecisionKind.NOOP,
+                rationale="job result does not match job record",
                 basis=(BasisRef(kind=_JOB, ref=job_id),),
             )
         title = str(record.value["title"])
@@ -255,6 +296,7 @@ class Deliberation:
                         correlation_id=record.value.get("correlation_id"),
                         progress=record.value.get("progress"),
                         summary="; ".join(reasons),
+                        created_at=record.value.get("created_at"),
                     ),
                 ),
             )
@@ -286,6 +328,7 @@ class Deliberation:
                     correlation_id=record.value.get("correlation_id"),
                     progress=1.0,
                     summary=summary,
+                    created_at=record.value.get("created_at"),
                 ),
             ),
         )

@@ -7,6 +7,7 @@ per-space locks are created inside the running loop.
 
 import asyncio
 import itertools
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
@@ -27,8 +28,10 @@ from ppma.gateway.harness import Budget
 from ppma.persistence.read import LedgerEntry, StateRecord
 from ppma.persistence.write import AppendResult
 from ppma_contracts.envelope import Kind, Message, Source
+from ppma_contracts.ids import ULID_PATTERN
 from ppma_contracts.jobs import JobStatus
 from ppma_contracts.manifest import AppManifest
+from ppma_contracts.memory import StatementOrigin
 from ppma_contracts.standard import PPMA_JOB_UPDATED, PPMA_MEMORY_UPDATED
 
 _NOW = datetime(2026, 10, 9, 12, 0, 0, tzinfo=UTC)
@@ -37,6 +40,14 @@ _SPACE = "space1"
 
 def _fixed_clock() -> datetime:
     return _NOW
+
+
+class _MutableClock:
+    def __init__(self, now: datetime) -> None:
+        self.now = now
+
+    def __call__(self) -> datetime:
+        return self.now
 
 
 def _ids() -> Callable[[], str]:
@@ -343,3 +354,143 @@ def test_register_manifest_stores_in_system_space() -> None:
     assert record.value["app"] == "notes"
     assert record.value["version"] == "1.0.0"
     assert record.provenance.trigger == "manifest:notes"
+
+
+def test_retried_apply_reuses_command_ids_and_appends_once() -> None:
+    decision = ActivationDecision(
+        decision_id=_COMMAND_DECISION_ID,
+        kind=DecisionKind.ISSUE_COMMAND,
+        rationale="why",
+        basis=(BasisRef(kind="event", ref="m3"),),
+        commands=(_command(), _command()),
+    )
+
+    async def scenario() -> tuple[Applied, Applied, int]:
+        committer, ledger, _ = _fresh()
+        first = await committer.apply(_SPACE, decision, trigger="m3", confidences=(0.5, 0.5))
+        second = await committer.apply(_SPACE, decision, trigger="m3", confidences=(0.5, 0.5))
+        return first, second, await ledger.head(_SPACE)
+
+    first, second, head = asyncio.run(scenario())
+    first_ids = [entry.message.id for entry in first.commands]
+    second_ids = [entry.message.id for entry in second.commands]
+    assert first_ids == second_ids
+    assert first_ids[0] != first_ids[1]
+    assert all(re.fullmatch(ULID_PATTERN, command_id) for command_id in first_ids)
+    assert head == 2
+
+
+def test_view_meta_delta_preserves_stored_title() -> None:
+    async def scenario() -> StateRecord | None:
+        committer, _, state = _fresh()
+        await committer.apply(
+            _SPACE,
+            ActivationDecision(
+                decision_id="d6",
+                kind=DecisionKind.UPDATE_STATE,
+                rationale="why",
+                basis=(),
+                deltas=(records.view_meta_delta("about_me", title="Physics"),),
+            ),
+            trigger="m6",
+        )
+        await committer.apply(
+            _SPACE,
+            ActivationDecision(
+                decision_id="d7",
+                kind=DecisionKind.UPDATE_STATE,
+                rationale="why",
+                basis=(),
+                deltas=(
+                    records.statement_delta(
+                        "about_me",
+                        "s1",
+                        text="prefers mornings",
+                        origin=StatementOrigin.USER,
+                        confidence=1.0,
+                    ),
+                ),
+            ),
+            trigger="m7",
+        )
+        return await state.get(_SPACE, records.view_meta_key("about_me"))
+
+    record = asyncio.run(scenario())
+    assert record is not None
+    assert record.value["title"] == "Physics"
+
+
+def test_explicit_meta_delta_wins_over_auto_title() -> None:
+    async def scenario() -> StateRecord | None:
+        committer, _, state = _fresh()
+        await committer.apply(
+            _SPACE,
+            ActivationDecision(
+                decision_id="d8",
+                kind=DecisionKind.UPDATE_STATE,
+                rationale="why",
+                basis=(),
+                deltas=(records.view_meta_delta("about_me", title="Physics"),),
+            ),
+            trigger="m8",
+        )
+        await committer.apply(
+            _SPACE,
+            ActivationDecision(
+                decision_id="d9",
+                kind=DecisionKind.UPDATE_STATE,
+                rationale="why",
+                basis=(),
+                deltas=(
+                    records.view_meta_delta("about_me", title="Chemistry"),
+                    records.statement_delta(
+                        "about_me",
+                        "s1",
+                        text="electrons",
+                        origin=StatementOrigin.USER,
+                        confidence=1.0,
+                    ),
+                ),
+            ),
+            trigger="m9",
+        )
+        return await state.get(_SPACE, records.view_meta_key("about_me"))
+
+    record = asyncio.run(scenario())
+    assert record is not None
+    assert record.value["title"] == "Chemistry"
+
+
+def test_start_job_records_created_at() -> None:
+    async def scenario() -> StateRecord | None:
+        committer, _, state = _fresh()
+        await committer.apply(
+            _SPACE, _start_job_decision(), trigger="m4", job_id="j1", requested_by="notes"
+        )
+        return await state.get(_SPACE, records.job_key("j1"))
+
+    record = asyncio.run(scenario())
+    assert record is not None
+    assert record.value["created_at"] == _NOW.isoformat()
+
+
+def test_update_job_preserves_created_at() -> None:
+    t0 = datetime(2026, 10, 9, 12, 0, 0, tzinfo=UTC)
+    t1 = datetime(2026, 10, 9, 13, 0, 0, tzinfo=UTC)
+
+    async def scenario() -> StateRecord | None:
+        clock = _MutableClock(t0)
+        ledger = InMemoryEventLedger(clock=clock)
+        state = InMemoryStateStore(clock=clock)
+        committer = Committer(ledger, state, clock=clock, ids=_ids())
+        await committer.apply(
+            _SPACE, _start_job_decision(), trigger="m4", job_id="j1", requested_by="notes"
+        )
+        clock.now = t1
+        await committer.update_job(_SPACE, "j1", status=JobStatus.RUNNING, progress=0.5)
+        return await state.get(_SPACE, records.job_key("j1"))
+
+    record = asyncio.run(scenario())
+    assert record is not None
+    assert record.value["created_at"] == t0.isoformat()
+    assert record.value["created_at"] != t1.isoformat()

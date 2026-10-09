@@ -41,6 +41,27 @@ def test_job_delta_stores_wire_status() -> None:
     assert delta.value["status"] == "queued"
 
 
+def test_job_delta_stores_created_at_when_given() -> None:
+    delta = records.job_delta(
+        "j1",
+        title="Explore",
+        status=JobStatus.QUEUED,
+        decision_id="d1",
+        requested_by="explorepal",
+        created_at="2026-10-09T12:00:00+00:00",
+    )
+    assert delta.value is not None
+    assert delta.value["created_at"] == "2026-10-09T12:00:00+00:00"
+
+
+def test_job_delta_created_at_defaults_to_none() -> None:
+    delta = records.job_delta(
+        "j1", title="Explore", status=JobStatus.QUEUED, decision_id="d1", requested_by="explorepal"
+    )
+    assert delta.value is not None
+    assert delta.value["created_at"] is None
+
+
 def test_decision_record_round_trips_to_basis_items() -> None:
     delta = records.decision_delta(
         "d1",

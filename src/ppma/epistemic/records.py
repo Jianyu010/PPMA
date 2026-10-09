@@ -3,7 +3,8 @@
 One module owns the layout so that Deliberation (which proposes ``Delta``s), commit (which
 writes them) and the read views (which render them as contract models) cannot drift apart.
 Builders return ``Delta``s; parsers turn stored values back into contract models. Record
-timestamps are not stored in values: they come from ``StateRecord.updated_at``.
+timestamps come from ``StateRecord.updated_at``; the one stored exception is a job's
+``created_at``, which must survive rewrites.
 """
 
 from collections.abc import Mapping
@@ -102,8 +103,9 @@ def job_delta(
     correlation_id: str | None = None,
     progress: float | None = None,
     summary: str | None = None,
+    created_at: str | None = None,
 ) -> Delta:
-    """Create or update a job record."""
+    """Create or update a job record. ``created_at`` is an ISO-8601 UTC string."""
     value = {
         "title": title,
         "status": status.value,
@@ -112,6 +114,7 @@ def job_delta(
         "correlation_id": correlation_id,
         "progress": progress,
         "summary": summary,
+        "created_at": created_at,
     }
     return Delta(key=job_key(job_id), value=value)
 

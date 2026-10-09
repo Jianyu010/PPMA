@@ -5,6 +5,8 @@ renderers. They depend on ``StateReader`` only — never a write port — and ma
 values written by ``epistemic.commit`` back onto the ``ppma_contracts`` models.
 """
 
+from datetime import datetime
+
 from ppma.epistemic import records
 from ppma.persistence.read import StateReader, StateRecord
 from ppma_contracts.explain import Explanation
@@ -104,12 +106,15 @@ class Views:
     @staticmethod
     def _job_view(record: StateRecord) -> JobView:
         value = record.value
+        created_at = record.updated_at
+        created_raw = value.get("created_at")
+        if isinstance(created_raw, str):
+            created_at = datetime.fromisoformat(created_raw)
         return JobView(
             job_id=record.key.removeprefix(_JOBS_PREFIX),
             status=JobStatus(value["status"]),
             title=value["title"],
-            # TODO(v1): created_at needs history — v0 stores nothing extra, so it equals updated_at.
-            created_at=record.updated_at,
+            created_at=created_at,
             updated_at=record.updated_at,
             progress=value.get("progress"),
             summary=value.get("summary"),
