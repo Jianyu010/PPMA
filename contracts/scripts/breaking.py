@@ -37,6 +37,8 @@ OASDIFF_INSTALL = (
 
 _VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
 
+_TAG_VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+
 
 def parse_version(version: str) -> tuple[int, int, int]:
     """Parse a ``major.minor.patch`` version, ignoring any pre-release/build suffix."""
@@ -116,9 +118,17 @@ def _run(args: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(args, capture_output=True, text=True, check=False)
 
 
-def _version_key(tag: str) -> tuple[int, int, int]:
-    """Sort key for a ``contracts-v*`` tag: its numeric ``major.minor.patch``."""
-    return parse_version(tag[len(TAG_PREFIX) :])
+def _parsed_tag_version(tag: str) -> tuple[int, int, int] | None:
+    """Numeric version of a ``contracts-v*`` tag, or ``None`` when not ``MAJOR.MINOR.PATCH``.
+
+    A release tag is strictly ``contracts-vMAJOR.MINOR.PATCH`` (AGENTS.md §6); anything else —
+    e.g. a mistyped ``contracts-v0.2`` — is ignored by :func:`select_previous_tag` rather than
+    crashing the sort, so a stray tag never blocks the breaking-change gate.
+    """
+    match = _TAG_VERSION_RE.match(tag[len(TAG_PREFIX) :])
+    if match is None:
+        return None
+    return int(match.group(1)), int(match.group(2)), int(match.group(3))
 
 
 def select_previous_tag(merged: list[str], points_at: list[str]) -> str | None:
@@ -127,14 +137,27 @@ def select_previous_tag(merged: list[str], points_at: list[str]) -> str | None:
     The base is the highest-version ``contracts-v*`` tag reachable from HEAD that does not point
     at HEAD itself. In the release workflow HEAD is the tag being released, so comparing against
     HEAD's own tag would produce an empty diff and let a breaking change ship as a patch;
-    excluding it makes the gate compare against the previous release. Returns ``None`` when there
-    is no previous release tag to compare against.
+    excluding it makes the gate compare against the previous release. A ``contracts-v*`` tag whose
+    version is not ``MAJOR.MINOR.PATCH`` is skipped with a warning on stderr. Returns ``None`` when
+    there is no previous release tag to compare against.
     """
     at_head = set(points_at)
-    candidates = [tag for tag in merged if tag.startswith(TAG_PREFIX) and tag not in at_head]
+    candidates: list[tuple[tuple[int, int, int], str]] = []
+    for tag in merged:
+        if not tag.startswith(TAG_PREFIX) or tag in at_head:
+            continue
+        version = _parsed_tag_version(tag)
+        if version is None:
+            print(
+                f"ignoring malformed {TAG_PREFIX}* tag {tag!r}: expected "
+                f"{TAG_PREFIX}MAJOR.MINOR.PATCH",
+                file=sys.stderr,
+            )
+            continue
+        candidates.append((version, tag))
     if not candidates:
         return None
-    return max(candidates, key=_version_key)
+    return max(candidates)[1]
 
 
 def main() -> int:

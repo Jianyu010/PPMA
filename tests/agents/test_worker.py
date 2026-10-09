@@ -37,6 +37,7 @@ def _result(
     *,
     artifacts: tuple[Artifact, ...] = (),
     usage: Usage | None = None,
+    provenance: ModelProvenance | None = None,
     at: datetime | None = None,
 ) -> JobResult:
     return JobResult(
@@ -48,7 +49,8 @@ def _result(
         log="log",
         proposed_delta=None,
         usage=usage or Usage(),
-        provenance=ModelProvenance(adapter="stub", model=None, at=at or datetime.now(UTC)),
+        provenance=provenance
+        or ModelProvenance(adapter="stub", model=None, at=at or datetime.now(UTC)),
     )
 
 
@@ -150,8 +152,11 @@ def test_run_job_cost_over_budget_is_budget_exceeded(tmp_path: Path) -> None:
     result = asyncio.run(run_job(harness, envelope))
     assert result.outcome is JobOutcome.BUDGET_EXCEEDED
     assert "cost budget exceeded" in result.log
+    assert result.report == ""
     assert result.artifacts == ()
-    assert result.usage == Usage()
+    assert result.proposed_delta is None
+    assert result.usage == Usage(cost_usd=0.5)
+    assert result.provenance.adapter == "stub"
 
 
 def test_run_job_cost_at_budget_completes(tmp_path: Path) -> None:
@@ -168,7 +173,22 @@ def test_run_job_tokens_over_budget_is_budget_exceeded(tmp_path: Path) -> None:
     result = asyncio.run(run_job(harness, envelope))
     assert result.outcome is JobOutcome.BUDGET_EXCEEDED
     assert "token budget exceeded" in result.log
-    assert result.usage == Usage()
+    assert result.usage == usage
+
+
+def test_run_job_budget_exceeded_preserves_usage_and_provenance(tmp_path: Path) -> None:
+    at = datetime(2026, 10, 9, 12, 0, 0, tzinfo=UTC)
+    provenance = ModelProvenance(adapter="stub", model="sonnet", at=at, request_id="req-1")
+    harness: Harness = StubHarness(_result(usage=Usage(cost_usd=0.5), provenance=provenance))
+    envelope = _envelope(tmp_path, budget=Budget(max_wall_seconds=60, max_cost_usd=0.1))
+    result = asyncio.run(run_job(harness, envelope))
+    assert result.outcome is JobOutcome.BUDGET_EXCEEDED
+    assert result.usage == Usage(cost_usd=0.5)
+    assert result.provenance == provenance
+    assert result.evidence == ("e1",)
+    assert result.report == ""
+    assert result.artifacts == ()
+    assert result.proposed_delta is None
 
 
 def test_run_job_tokens_at_budget_completes(tmp_path: Path) -> None:

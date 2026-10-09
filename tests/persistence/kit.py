@@ -107,6 +107,27 @@ async def check_ledger_read_and_get(make_ledger: LedgerFactory) -> None:
     assert await ledger.get(space, new_ulid()) is None
 
 
+async def check_ledger_read_returns_copies(make_ledger: LedgerFactory) -> None:
+    ledger = make_ledger()
+    space = "space1"
+    message = Message(
+        id=new_ulid(),
+        kind=Kind.EVENT,
+        type="notes.page_saved",
+        space=space,
+        source=Source(app="notes", app_version="0.1.0"),
+        occurred_at=FIXED_TIME,
+        payload={"nested": {"x": 1}},
+    )
+    await ledger.append(space, message)
+    page = await ledger.read(space, after=0, limit=1)
+    assert len(page) == 1
+    assert page[0].message.payload["nested"]["x"] == 1
+    page[0].message.payload["nested"]["x"] = 42
+    read_back = await ledger.read(space, after=0, limit=1)
+    assert read_back[0].message.payload["nested"]["x"] == 1
+
+
 async def check_ledger_follow_catch_up_and_live(make_ledger: LedgerFactory) -> None:
     ledger = make_ledger()
     space = "space1"
@@ -378,6 +399,7 @@ LEDGER_CHECKS: Sequence[LedgerCheck] = (
     check_ledger_dedupe_returns_original,
     check_ledger_space_mismatch_raises,
     check_ledger_read_and_get,
+    check_ledger_read_returns_copies,
     check_ledger_follow_catch_up_and_live,
     check_ledger_follow_cancellation,
     check_ledger_concurrent_appends,

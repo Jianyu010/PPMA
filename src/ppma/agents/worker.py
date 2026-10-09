@@ -10,6 +10,7 @@ invariant 4).
 
 import asyncio
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -45,6 +46,22 @@ def _budget_violation(envelope: JobEnvelope, result: JobResult) -> str | None:
         if tokens > budget.max_tokens:
             return f"token budget exceeded (used {tokens} of {budget.max_tokens})"
     return None
+
+
+def _budget_exceeded(result: JobResult, log: str) -> JobResult:
+    """Demote a COMPLETED result to BUDGET_EXCEEDED, preserving spend accounting.
+
+    The harness's ``usage`` and ``provenance`` are kept so the Core can account for the real
+    spend; only the outcome, log and accepted payload (report/artifacts/proposed_delta) change.
+    """
+    return replace(
+        result,
+        outcome=JobOutcome.BUDGET_EXCEEDED,
+        report="",
+        artifacts=(),
+        proposed_delta=None,
+        log=log,
+    )
 
 
 def _failure(
@@ -134,7 +151,5 @@ async def run_job(
     if result.outcome is JobOutcome.COMPLETED:
         violation = _budget_violation(envelope, result)
         if violation is not None:
-            return _failure(
-                harness.name, envelope.job_id, JobOutcome.BUDGET_EXCEEDED, violation, clock()
-            )
+            return _budget_exceeded(result, violation)
     return await asyncio.to_thread(stage, result, envelope.workspace)

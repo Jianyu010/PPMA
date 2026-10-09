@@ -19,6 +19,13 @@ def _is_memory_updated(message: Message) -> bool:
     return message.type == PPMA_MEMORY_UPDATED
 
 
+def _assert_sse_id(sse: SseEvent) -> None:
+    assert sse.id is not None, (
+        "every /stream event must carry an SSE id (the ledger cursor, contract §8); "
+        "got an event without one"
+    )
+
+
 def _post_correction(client: ConformanceClient, space: str) -> None:
     event = make_event(space, USER_CORRECTION, payload={"text": "I prefer mornings for deep work"})
     response = client.post_messages(space, MessageBatch(messages=[event]))
@@ -84,10 +91,12 @@ def test_stream_without_cursor_replays_from_start(client: ConformanceClient, spa
             "ppma.memory_updated not delivered when streaming without Last-Event-ID; "
             "contract §8 requires the stream to replay from the space's ledger start"
         )
+    _assert_sse_id(first[0][0])
 
     replay = _stream(client, space, limit=1)
     if not replay:
         pytest.fail("second stream without Last-Event-ID delivered nothing within timeout")
+    _assert_sse_id(replay[0][0])
 
     first_id = first[0][1].id
     replay_id = replay[0][1].id
@@ -106,8 +115,10 @@ def test_stream_resume(client: ConformanceClient, space: str) -> None:
         pytest.skip("fewer than two messages delivered on /stream within timeout")
 
     first_cursor = first[0][0].id
-    if first_cursor is None:
-        pytest.skip("stream did not set an SSE id; cannot test resume")
+    assert first_cursor is not None, (
+        "the first /stream event carried no SSE id (contract §8); refusing to skip, the ledger "
+        "cursor is required for resume"
+    )
 
     second_message_id = first[1][1].id
     resumed = _stream(client, space, last_event_id=first_cursor, limit=1)
@@ -121,6 +132,15 @@ def test_stream_resume(client: ConformanceClient, space: str) -> None:
         "the first re-delivered message after Last-Event-ID was not the message that followed "
         f"the cursor: {resumed[0][1].id!r} != {second_message_id!r}"
     )
+
+
+def test_stream_every_event_carries_sse_id(client: ConformanceClient, space: str) -> None:
+    _post_correction(client, space)
+
+    delivered = _stream(client, space, limit=2)
+    assert delivered, "expected at least one message on /stream within timeout"
+    for sse, _ in delivered:
+        _assert_sse_id(sse)
 
 
 def test_stream_excludes_converse_messages(client: ConformanceClient, space: str) -> None:
