@@ -42,7 +42,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 | Task | Read |
 |---|---|
 | Anything | this file, `docs/architecture.md` §2 and §7 |
-| Contract / API | `docs/contract.md`, ADR-0003…0007 |
+| Contract / API | `docs/contract.md`, ADR-0003…0007, ADR-0011 |
 | Core components | `docs/architecture.md`, ADR-0008, 0009 |
 | Models, harnesses, storage | `docs/architecture.md` §3, ADR-0008 |
 | CI, tooling | ADR-0010, §10–11 below |
@@ -136,7 +136,7 @@ The contract is what app repos depend on. Treat every change as a public API cha
 
 Rules: new fields are optional with defaults; never rename or retype a field in place (add new,
 deprecate old); new message types use a namespace (`<app>.*`, or reserved `ppma.*`, `command.*`,
-`user.*`, `policy.*`, `ui.*`, `resources.*`); one tool per effect (`add_block` / `delete_block`).
+`user.*`, `policy.*`, `ui.*`, `resources.*`, `converse.*`); one tool per effect (`add_block` / `delete_block`).
 
 ## 7. Working on core
 
@@ -246,4 +246,4 @@ CI runs `make check` and nothing else (ADR-0010). Reproduce any failure locally 
 ## 15. Open questions — ask, don't guess
 
 Orbit integration shape · auth and accounts · offline sync for tablet apps · shared spaces ·
-general silence handling · where domain modules live · when to publish south ports.
+where domain modules live · when to publish south ports.

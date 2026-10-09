@@ -25,6 +25,11 @@ updates:
     directory: "/contracts/ts"
     schedule:
       interval: weekly
+    # TypeScript 7 (native compiler) drops the compiler API openapi-typescript needs; verified
+    # 2026-10-09 (`make contracts-ts` fails). Revisit when openapi-typescript supports it.
+    ignore:
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
     groups:
       minor-patch:
         update-types:

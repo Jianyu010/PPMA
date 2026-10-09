@@ -90,7 +90,8 @@ Split on 2026-10-09 so collaborators get a stable layout before contents land:
 Fake adapters for every port; in-memory storage; API implementing `/manifest`, `/messages`,
 `/stream`; `ppma serve --profile fake`; conformance suite v0 run in CI; oasdiff breaking-change
 gate against the last `contracts-v*` tag; TS SDK generation + `release-contracts.yml`; GitHub
-remote, branch protection, Dependabot.
+remote, Dependabot. (Branch protection: deferred — not enforceable on a private GitHub Free
+repo; "PR + green CI before merge" is a convention, AGENTS.md §2.)
 
 ## 4. Non-goals for day 0
 Reasoning logic, real model/harness adapters, any app code, Orbit integration, auth.
