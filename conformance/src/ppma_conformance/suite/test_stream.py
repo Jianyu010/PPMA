@@ -1,5 +1,7 @@
 """PPMA → app stream (docs/contract.md §8)."""
 
+from collections.abc import Callable
+
 import httpx
 import pytest
 
@@ -12,10 +14,43 @@ from ppma_contracts.ingest import MessageBatch
 from ppma_contracts.standard import PPMA_MEMORY_UPDATED, USER_CORRECTION
 
 
+def _is_memory_updated(message: Message) -> bool:
+    return message.type == PPMA_MEMORY_UPDATED
+
+
 def _post_correction(client: ConformanceClient, space: str) -> None:
     event = make_event(space, USER_CORRECTION, payload={"text": "I prefer mornings for deep work"})
     response = client.post_messages(space, MessageBatch(messages=[event]))
     assert response.status_code == 202
+
+
+def _stream(
+    client: ConformanceClient,
+    space: str,
+    *,
+    last_event_id: str | None = None,
+    stop_when: Callable[[Message], bool] | None = None,
+    limit: int | None = None,
+) -> list[tuple[SseEvent, Message]]:
+    """Collect ``(sse, message)`` pairs from one ``/stream`` connection.
+
+    Stops early once ``stop_when`` matches a message or ``limit`` messages have arrived; a read
+    timeout just ends collection, returning whatever arrived first.
+    """
+    delivered: list[tuple[SseEvent, Message]] = []
+    try:
+        with stream_messages(
+            client, space, app="conformance", last_event_id=last_event_id
+        ) as events:
+            for sse, message in events:
+                delivered.append((sse, message))
+                if (stop_when is not None and stop_when(message)) or (
+                    limit is not None and len(delivered) >= limit
+                ):
+                    break
+    except httpx.TimeoutException:
+        pass
+    return delivered
 
 
 def test_stream_serves_event_stream(client: ConformanceClient, space: str) -> None:
@@ -42,31 +77,22 @@ def test_stream_framing(client: ConformanceClient, space: str) -> None:
 def test_stream_without_cursor_replays_from_start(client: ConformanceClient, space: str) -> None:
     _post_correction(client, space)
 
-    delivered: list[tuple[SseEvent, Message]] = []
-    try:
-        with stream_messages(client, space, app="conformance") as events:
-            for sse, message in events:
-                delivered.append((sse, message))
-                if message.type == PPMA_MEMORY_UPDATED:
-                    break
-    except httpx.TimeoutException:
-        pass
-
-    if not delivered:
+    first = _stream(client, space, stop_when=_is_memory_updated)
+    if not first:
         pytest.fail(
             "ppma.memory_updated not delivered when streaming without Last-Event-ID; "
             "contract §8 requires the stream to replay from the space's ledger start"
         )
 
-    ids: list[str] = []
-    for sse, _message in delivered:
-        if sse.id is None:
-            pytest.fail("stream delivered messages without an SSE id; cannot verify replay order")
-        ids.append(sse.id)
+    replay = _stream(client, space, limit=1)
+    if not replay:
+        pytest.fail("second stream without Last-Event-ID delivered nothing within timeout")
 
-    assert ids[0] == min(ids), (
-        "the first delivered message must carry the smallest SSE id "
-        "(the stream did not replay from the ledger start)"
+    first_id = first[0][1].id
+    replay_id = replay[0][1].id
+    assert replay_id == first_id, (
+        "a stream without Last-Event-ID did not replay from the same starting message: "
+        f"{replay_id!r} != {first_id!r}"
     )
 
 
@@ -74,33 +100,23 @@ def test_stream_resume(client: ConformanceClient, space: str) -> None:
     _post_correction(client, space)
     _post_correction(client, space)
 
-    delivered: list[tuple[SseEvent, Message]] = []
-    try:
-        with stream_messages(client, space, app="conformance") as events:
-            for sse, message in events:
-                delivered.append((sse, message))
-                if len(delivered) >= 2:
-                    break
-    except httpx.TimeoutException:
-        pass
-    if len(delivered) < 2:
+    first = _stream(client, space, limit=2)
+    if len(first) < 2:
         pytest.skip("fewer than two messages delivered on /stream within timeout")
 
-    first_sse, _first_message = delivered[0]
-    second_message = delivered[1][1]
-    if first_sse.id is None:
+    first_cursor = first[0][0].id
+    if first_cursor is None:
         pytest.skip("stream did not set an SSE id; cannot test resume")
 
-    resumed: Message | None = None
-    try:
-        with stream_messages(
-            client, space, app="conformance", last_event_id=first_sse.id
-        ) as events:
-            for _sse, message in events:
-                resumed = message
-                break
-    except httpx.TimeoutException:
-        pass
-    if resumed is None:
-        pytest.skip("backend did not re-deliver after Last-Event-ID")
-    assert resumed.id == second_message.id
+    second_message_id = first[1][1].id
+    resumed = _stream(client, space, last_event_id=first_cursor, limit=1)
+    if not resumed:
+        pytest.fail(
+            "resumed stream was empty despite already observing a cursor "
+            f"({first_cursor!r}) and {len(first)} messages; the backend did not resume the "
+            "ledger from after Last-Event-ID (contract §8)"
+        )
+    assert resumed[0][1].id == second_message_id, (
+        "the first re-delivered message after Last-Event-ID was not the message that followed "
+        f"the cursor: {resumed[0][1].id!r} != {second_message_id!r}"
+    )

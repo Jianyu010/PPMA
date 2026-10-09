@@ -21,35 +21,37 @@ class SseEvent:
 def parse_sse(lines: Iterable[str]) -> Iterator[SseEvent]:
     """Yield :class:`SseEvent` objects from an iterable of SSE lines.
 
-    A blank line dispatches the buffered event and resets all fields. ``data:`` lines are joined
-    with ``\\n``; ``id:`` and ``event:`` set their fields; comment lines (``:``) and unknown
-    fields (e.g. ``retry:``) are ignored. A trailing partial event without a final blank line is
-    flushed when input ends, so a final ``converse.done`` frame is never dropped.
+    A blank line dispatches the buffered event and resets all fields, but only if the block held
+    at least one ``data:`` field; a control-only block (``retry:``, a lone ``id:``/``event:``) is
+    dropped, never emitted. ``data:`` lines are joined with ``\\n``; ``id:`` and ``event:`` set
+    their fields; comment lines (``:``) and unknown fields are ignored. A trailing partial event
+    that has data but no final blank line is flushed when input ends, so a final ``converse.done``
+    frame is never dropped.
     """
     event_id: str | None = None
     event: str | None = None
     data_lines: list[str] = []
-    seen = False
+    has_data = False
 
     for raw in lines:
         line = raw.rstrip("\r\n")
         if line == "":
-            if seen:
+            if has_data:
                 yield SseEvent(id=event_id, event=event, data="\n".join(data_lines))
-            event_id, event, data_lines, seen = None, None, [], False
+            event_id, event, data_lines, has_data = None, None, [], False
             continue
         if line.startswith(":"):
             continue
         field, _, value = line.partition(":")
         if value.startswith(" "):
             value = value[1:]
-        seen = True
         if field == "id":
             event_id = value
         elif field == "event":
             event = value
         elif field == "data":
             data_lines.append(value)
+            has_data = True
 
-    if seen:
+    if has_data:
         yield SseEvent(id=event_id, event=event, data="\n".join(data_lines))
