@@ -1,5 +1,5 @@
 """Runtime composition: doorbell, router, lanes, delivery, dispatches, converse
-(docs/architecture.md §2).
+(ARCHITECTURE.md §2).
 
 Builds the three lanes, wires their shared handler to ``core.handle`` plus lifecycle execution
 (a DISPATCH decision launches ``DispatchRunner.start_dispatch`` as a background task), and

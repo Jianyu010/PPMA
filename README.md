@@ -5,7 +5,7 @@ maintains a project's living state, turns every event into propagation through t
 proactively through apps. Goal-driven agents are bounded tools it launches, not the system itself.
 
 - Start here: [`AGENTS.md`](AGENTS.md) (for agents and humans alike)
-- Architecture: [`docs/architecture.md`](docs/architecture.md)
+- Architecture: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 - North contract (apps ⇄ PPMA): [`docs/contract.md`](docs/contract.md)
 - Decisions: [`docs/adr/`](docs/adr/README.md)
 - Vision: [`docs/vision/`](docs/vision/)

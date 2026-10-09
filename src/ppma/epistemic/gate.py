@@ -1,4 +1,4 @@
-"""Decision & output gate: what Deliberation may accept (docs/architecture.md §2, 02).
+"""Decision & output gate: what Deliberation may accept (ARCHITECTURE.md §2, 02).
 
 Outgoing commands are checked against the target app's manifest (stored globally in the reserved
 space) and against the contract's standard command types. Dispatch results are proposals

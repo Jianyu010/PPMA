@@ -43,6 +43,9 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - 2026-10-09 — **Boundaries decided**: one repo per app suite (ADR-0012, `ppma-health-suite`);
   apps are domain specialists and the playbook is memory (ADR-0013); "job" is renamed "dispatch"
   (ADR-0014, done on the wire and in code).
+- 2026-10-10 — Architecture doc moved to the root as `ARCHITECTURE.md` (drift fixed: suites,
+  silence, ingress, stream filter, converse). Memory model, decomposition and surface are being
+  drafted as ADR-0016–0018 (proposed).
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not
@@ -52,15 +55,15 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 | Task | Read |
 |---|---|
-| Anything | this file, `docs/architecture.md` §2 and §7 |
+| Anything | this file, `ARCHITECTURE.md` §2 and §7 |
 | Contract / API | `docs/contract.md`, ADR-0003…0007, ADR-0011 |
-| Core components | `docs/architecture.md`, ADR-0008, 0009 |
-| Models, harnesses, storage | `docs/architecture.md` §3, ADR-0008 |
+| Core components | `ARCHITECTURE.md`, ADR-0008, 0009 |
+| Models, harnesses, storage | `ARCHITECTURE.md` §3, ADR-0008 |
 | CI, tooling | ADR-0010, §10–11 below |
 | Product intent ("why") | `docs/vision/wavefront.md`, `docs/vision/concept-v13.md` |
 
 `docs/vision/*.html|.pptx` are bundled originals agents cannot read; use their `.md` extractions.
-Where vision docs and `docs/architecture.md` + ADRs disagree, the latter win.
+Where vision docs and `ARCHITECTURE.md` + ADRs disagree, the latter win.
 
 ## 4. Invariants — never violate
 
@@ -97,10 +100,10 @@ contract step in CI.
 
 ```
 AGENTS.md            this file (CLAUDE.md → symlink)
+ARCHITECTURE.md      maintained architecture: components, invariants, code map
 Makefile             make check = exactly what CI runs
 pyproject.toml       uv workspace root; ruff, mypy, pytest, import-linter config
 docs/
-  architecture.md    maintained architecture (English)
   contract.md        north contract v0
   adr/               decision records — index in adr/README.md
   specs/  plans/     design specs and implementation plans
@@ -129,7 +132,7 @@ tests/               tests for src/ppma (fake adapters only); test_layout.py gua
 .github/             workflows/ci.yml, pull_request_template.md
 ```
 
-Component responsibilities in one line each: `docs/architecture.md` §2.
+Component responsibilities in one line each: `ARCHITECTURE.md` §2.
 
 ## 6. Working on the north contract
 
@@ -206,7 +209,7 @@ CI runs `make check` and nothing else (ADR-0010). Reproduce any failure locally 
 | types | mypy --strict errors | fix types; `# type: ignore[code]` only with a reason comment |
 | arch | import-linter contract broken (§4 inv. 3–7) | move code to the right layer; don't add ignores |
 | test | pytest fails | fix code or test; never mark a failing test skip without an issue |
-| test_layout | a component module was removed/renamed | restore it, or update `tests/test_layout.py` + `docs/architecture.md` (+ ADR if a boundary moved) |
+| test_layout | a component module was removed/renamed | restore it, or update `tests/test_layout.py` + `ARCHITECTURE.md` (+ ADR if a boundary moved) |
 | contract drift | generated/ out of date | `make contracts`, commit |
 | contracts-breaking | a breaking change vs the last `contracts-v*` tag lacks a MINOR bump + CHANGELOG section | bump version + CHANGELOG (§6), or make it additive |
 | conformance (Phase 2) | backend violates the contract | fix the backend, not the conformance test |
@@ -218,7 +221,7 @@ CI runs `make check` and nothing else (ADR-0010). Reproduce any failure locally 
 - Conventional Commits: `feat|fix|docs|refactor|test|ci|chore(<scope>): summary`.
   Scopes: `contracts`, `api`, `runtime`, `epistemic`, `agents`, `persistence`, `gateway`, `adapters`, `ci`, `docs`.
 - Small PRs, one concern each. `make check` green before asking for review.
-- Behavior change ⇒ update docs in the same PR: `docs/contract.md`, `docs/architecture.md`,
+- Behavior change ⇒ update docs in the same PR: `docs/contract.md`, `ARCHITECTURE.md`,
   §2 Status here.
 - **Decisions:** anything that changes an invariant, a boundary, the contract's shape, or the stack
   needs an ADR (`docs/adr/template.md`). Accepted ADRs are not relitigated in code review.

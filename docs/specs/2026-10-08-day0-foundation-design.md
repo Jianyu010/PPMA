@@ -8,7 +8,7 @@
 
 By the end of day 0 the PPMA repo:
 1. documents the architecture and the north contract v0 well enough that any agent can work in it
-   without the original conversation (`AGENTS.md`, `docs/architecture.md`, `docs/contract.md`, ADRs);
+   without the original conversation (`AGENTS.md`, `ARCHITECTURE.md`, `docs/contract.md`, ADRs);
 2. contains the north contract v0 as real, exported Pydantic models;
 3. contains a code skeleton whose layer boundaries are enforced mechanically;
 4. has a CI gate that is exactly `make check` and passes on a clean clone.
@@ -34,7 +34,7 @@ handling, domain-module location, publishing south ports.
 ## 3. Phases
 
 ### Phase 0 — Documentation (done in this session)
-`AGENTS.md` (+ `CLAUDE.md` symlink), `README.md`, `docs/architecture.md`, `docs/contract.md`,
+`AGENTS.md` (+ `CLAUDE.md` symlink), `README.md`, `ARCHITECTURE.md`, `docs/contract.md`,
 `docs/adr/0001–0010`, text extractions of vision docs in `docs/vision/*.md`, `.gitignore`,
 local git repo.
 
@@ -66,7 +66,7 @@ Split on 2026-10-09 so collaborators get a stable layout before contents land:
    `contracts/generated/`. `make check` re-exports to a temp dir and fails on any diff.
 4. **Core skeleton** in `src/ppma/`: `api`, `runtime`, `epistemic`, `agents`, `persistence`,
    `gateway`, `adapters/{models,harnesses,storage}`, `bootstrap.py`. Each package has a docstring
-   stating its responsibility (from `docs/architecture.md`). Port `Protocol`s with signatures only:
+   stating its responsibility (from `ARCHITECTURE.md`). Port `Protocol`s with signatures only:
    gateway `Decider`, `Extractor`, `Perceiver`, `Generator`, `Embedder`, `Harness`; persistence
    `EventLedger`, `StateStore`, `FileStore`, `Index`. No implementations yet.
 5. **Boundaries.** import-linter contracts encoding AGENTS.md invariants 3–7, including a

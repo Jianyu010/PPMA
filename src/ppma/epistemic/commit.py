@@ -94,7 +94,7 @@ def _touched_views(deltas: Sequence[Delta]) -> tuple[str, ...]:
 
 
 class Committer:
-    """The sole commit authority (AGENTS.md invariant 3; docs/architecture.md §2, 02)."""
+    """The sole commit authority (AGENTS.md invariant 3; ARCHITECTURE.md §2, 02)."""
 
     def __init__(
         self,

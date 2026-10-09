@@ -1,4 +1,4 @@
-"""Epistemic Core facade — the single public handle the Runtime holds (docs/architecture.md §2, 02).
+"""Epistemic Core facade — the single public handle the Runtime holds (ARCHITECTURE.md §2, 02).
 
 ``EpistemicCore`` wires the four Core collaborators into one object: ``Deliberation`` (the single
 reasoning entry point, ADR-0009), the ``Gate`` (command/dispatch-proposal validation), a
@@ -55,7 +55,7 @@ class Handled:
 
 
 class EpistemicCore:
-    """The Core's public facade, called by the Runtime (docs/architecture.md §2, 02)."""
+    """The Core's public facade, called by the Runtime (ARCHITECTURE.md §2, 02)."""
 
     def __init__(
         self,

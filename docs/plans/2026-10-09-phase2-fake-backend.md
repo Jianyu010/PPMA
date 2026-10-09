@@ -72,4 +72,4 @@ Parallel where marked ∥. Each step is one PR.
   against it locally and in CI.
 - Walkthrough: PUT a manifest → POST `user.request` → the command appears on `/stream` →
   POST its `command.outcome` → `explain` returns the decision's rationale and basis.
-- AGENTS.md §2 Status and `docs/architecture.md` describe what exists.
+- AGENTS.md §2 Status and `ARCHITECTURE.md` describe what exists.

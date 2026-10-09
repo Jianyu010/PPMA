@@ -1,7 +1,7 @@
 # PPMA Core Architecture — original (zh, text extraction)
 
 > Machine-extracted text of `ppma-architecture.html` (diagram page, 2025-09-25). Kept verbatim for fidelity.
-> The maintained English architecture, updated with day-0 decisions, is `docs/architecture.md`. Where they disagree, `docs/architecture.md` + `docs/adr/` win.
+> The maintained English architecture, updated with day-0 decisions, is `ARCHITECTURE.md`. Where they disagree, `ARCHITECTURE.md` + `docs/adr/` win.
 > Name note: this document says "Persistent Proactive Memory Architecture"; the current name (since 2026-10-08) is "Persistent Proactive Management Agent".
 
 PPMA Core Architecture

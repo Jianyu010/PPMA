@@ -1,4 +1,4 @@
-"""Write-side persistence ports (docs/architecture.md §2, 04 Persistence).
+"""Write-side persistence ports (ARCHITECTURE.md §2, 04 Persistence).
 
 Importable ONLY by ``ppma.epistemic.commit`` and the storage adapters implementing them
 (AGENTS.md invariant 3, enforced by import-linter). Note that even ingress recording — the
