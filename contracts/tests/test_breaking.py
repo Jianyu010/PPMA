@@ -1,5 +1,7 @@
 """Tests for the contract breaking-change gate (contracts/scripts/breaking.py)."""
 
+from collections.abc import Callable
+
 import pytest
 
 from contracts.scripts import breaking
@@ -14,9 +16,20 @@ class _FakeCompleted:
         self.stderr = stderr
 
 
-def _no_tag_run(args: list[str]) -> _FakeCompleted:
-    del args
-    return _FakeCompleted(returncode=1, stderr="fatal: No names found")
+_Run = Callable[[list[str]], _FakeCompleted]
+
+
+def _fake_run_for(merged: str, points_at: str = "") -> _Run:
+    """Return a fake ``_run`` answering the two ``git tag`` calls with stubbed output."""
+
+    def run(args: list[str]) -> _FakeCompleted:
+        if "--merged" in args:
+            return _FakeCompleted(0, stdout=merged)
+        if "--points-at" in args:
+            return _FakeCompleted(0, stdout=points_at)
+        raise AssertionError(f"unexpected git args: {args!r}")
+
+    return run
 
 
 def test_parse_version_strips_pre_release_suffix() -> None:
@@ -98,6 +111,55 @@ def test_evaluate_accepts_unreleased_changelog_section() -> None:
 def test_no_tag_path_skips_check(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(breaking, "_run", _no_tag_run)
+    monkeypatch.setattr(breaking, "_run", _fake_run_for(merged=""))
+    assert breaking.main() == 0
+    assert "skipping breaking-change check" in capsys.readouterr().out
+
+
+def test_previous_tag_prefers_earlier_tag_when_head_is_tagged() -> None:
+    # (a) HEAD tagged v0.2.0, earlier v0.1.0 -> base v0.1.0.
+    assert (
+        breaking.select_previous_tag(["contracts-v0.2.0", "contracts-v0.1.0"], ["contracts-v0.2.0"])
+        == "contracts-v0.1.0"
+    )
+
+
+def test_previous_tag_returns_newest_when_head_untagged() -> None:
+    # (b) HEAD untagged -> newest merged tag, even when git returns them out of order.
+    assert (
+        breaking.select_previous_tag(["contracts-v0.1.0", "contracts-v0.2.0"], [])
+        == "contracts-v0.2.0"
+    )
+
+
+def test_previous_tag_returns_none_when_only_head_tag_exists() -> None:
+    # (c) only HEAD's own tag -> no previous release, skip.
+    assert breaking.select_previous_tag(["contracts-v0.2.0"], ["contracts-v0.2.0"]) is None
+
+
+def test_previous_tag_ignores_non_contract_tag_at_head() -> None:
+    # A non-contracts tag pointing at HEAD must not hide a real previous release.
+    assert (
+        breaking.select_previous_tag(
+            ["contracts-v0.2.0", "contracts-v0.1.0"], ["release", "contracts-v0.2.0"]
+        )
+        == "contracts-v0.1.0"
+    )
+
+
+def test_previous_tag_sorts_by_semver_not_lexicographic() -> None:
+    # "0.10.0" is a higher release than "0.9.0" even though "0.9.0" sorts later lexically.
+    assert (
+        breaking.select_previous_tag(["contracts-v0.9.0", "contracts-v0.10.0"], [])
+        == "contracts-v0.10.0"
+    )
+
+
+def test_main_skips_when_only_head_tag_exists(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(
+        breaking, "_run", _fake_run_for(merged="contracts-v0.2.0\n", points_at="contracts-v0.2.0\n")
+    )
     assert breaking.main() == 0
     assert "skipping breaking-change check" in capsys.readouterr().out
