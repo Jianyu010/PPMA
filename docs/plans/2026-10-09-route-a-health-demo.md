@@ -30,7 +30,7 @@ is made live by PPMA."* The director (§3) only plays the world. It never tells 
  MacBook (recording)                                   HP laptop (server)
  ┌──────────────────────────────┐                      ┌──────────────────────────────────┐
  │ Orbit (hub)                  │                      │ ppma serve --profile demo        │
- │  └ orbit bridge  (app=orbit) │◄── SSE /stream ──────│  API → Runtime → Epistemic Core  │
+ │  └ hubconnector app          │◄── SSE /stream ──────│  API → Runtime → Epistemic Core  │
  │     renders ui.notify/ask/   │─── POST /messages ──►│   Deliberation + playbook memory │
  │     deliver_brief, Why?      │                      │  adapters: deepseek, qwen-vl,    │
  │ Health suite web app         │                      │   replay cassettes, claude-code  │
@@ -47,7 +47,7 @@ is made live by PPMA."* The director (§3) only plays the world. It never tells 
   `calendar`, `diet`, `workout`, `health`, `mail`. Each one registers a manifest, emits events,
   applies execution policy and reports `command.outcome`. Apps are the domain specialists: they
   compute kcal, pace, projections and free slots (ADR-0013). One web project can host all five UIs.
-- **Orbit** is the hub. A small **orbit bridge** (app id `orbit`) receives the `ui.*` commands and
+- **Orbit** is the hub. A small **hub connector** (app id `hubconnector`) receives the `ui.*` commands and
   shows them as Orbit notifications and cards. How the bridge attaches depends on Orbit's extension
   surface (open question §10). The fallback is our own hub shell styled like Orbit, so the rest
   of the work isn't blocked.
@@ -132,7 +132,7 @@ Query tools are `effect: none` (always auto-executed).
 | `health` | `health.vitals_recorded {kind, values[]}`, `health.weight_recorded`, `health.anomaly_detected {kind, severity, episodes[]}` | `health.project_weight {goal_kg, by} → {eta}` none · `health.set_monitoring {level, until}` update / 0.7 |
 | `calendar` | `calendar.event_added/updated/removed`, `calendar.reminder_fired` | `calendar.find_free_slots {from, to, min_minutes} → {slots[]}` none · `calendar.add_block` create / 0.7 · `calendar.update_block` update / 0.7 · `calendar.delete_block` delete / 0.8 (PPMA-owned blocks only) |
 | `mail` | `mail.received {from, subject, body, thread_id, invite?}`, `mail.sent` | `mail.send` external / **requires_confirmation** |
-| `orbit` | — | standard `ui.notify`, `ui.ask`, `ui.deliver_brief` |
+| `hubconnector` | — | standard `ui.notify`, `ui.ask`, `ui.deliver_brief` |
 
 Recurring blocks and reminders are fields of `calendar.add_block` (`rrule`, `reminders[]`,
 `status: tentative|confirmed`, `tags[]`, `owner: ppma`).
@@ -211,7 +211,7 @@ All of it has fake-adapter tests. `make check` stays green, and live calls are m
    canned).
 2. UI: calendar (week view with PPMA-tentative styling), diet (photo log plus the day's kcal ring),
    workout (activity rings), health (HR/weight charts), mail (inbox/outbox).
-3. Orbit bridge, or a fallback hub shell: notification stack, ask cards with options and free
+3. Hub connector (`apps/hubconnector`): Orbit bridge, or a fallback hub shell: notification stack, ask cards with options and free
    text, a draft-review card with **Send**, and **Why?** → `explain`.
 4. Director: scenario YAML (`beats: [{at, emit[], advance_clock}]`), keypress stepping, reset.
 5. Mock-data generator (§4), seeded.
