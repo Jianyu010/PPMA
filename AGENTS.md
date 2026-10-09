@@ -143,7 +143,7 @@ The contract is what app repos depend on. Treat every change as a public API cha
 5. Add or update conformance tests in `conformance/`.
 6. Release (human-approved): push tag `contracts-vX.Y.Z`; `release-contracts.yml` verifies the
    tag version matches `pyproject.toml` (plus a CHANGELOG section), then publishes the wheel +
-   sdist as a GitHub Release and `@ppma/contracts` to GitHub Packages.
+   sdist as a GitHub Release. The TS package is not published for now (ADR-0015).
 
 Rules: new fields are optional with defaults; never rename or retype a field in place (add new,
 deprecate old); new message types use a namespace (`<app>.*`, or reserved `ppma.*`, `command.*`,
@@ -230,7 +230,7 @@ CI runs `make check` and nothing else (ADR-0010). Reproduce any failure locally 
     Route A demo: calendar, diet, workout, health, mail, plus the Orbit bridge or hub.
   - Future suites: `education` (Notes + Calendar; later Review Coach, ExplorePal, Opportunity
     Radar) and `research`.
-  Suites depend on `ppma-contracts` / `@ppma/contracts` only (pinned) and develop against
+  Suites depend on `ppma-contracts` only (pinned git tag) and develop against
   `ppma serve --profile fake`.
 - **Route A** (fast demos on existing harnesses + LLM APIs, possibly on Orbit, our internal
   workspace) and **Route B** (PPMA-owned core with System-1 + memory-native models) serve the same

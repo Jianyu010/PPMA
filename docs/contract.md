@@ -5,7 +5,8 @@ It is the only thing app repos share with this repo. Any backend that honors it 
 a Route-A agent backend, an Orbit facade — is interchangeable from the app's point of view.
 
 - Source of truth: Pydantic models in `contracts/src/ppma_contracts/` (ADR-0003).
-- Published as: `ppma-contracts` (Python, via git tag) and `@ppma/contracts` (TS, GitHub Packages).
+- Published as: `ppma-contracts` (Python, via git tag). The TS types (`@ppma/contracts`) are
+  generated but not published for now (ADR-0015).
 - Status: **v0, unstable.** Breaking changes allowed with a minor bump (0.3 → 0.4) + CHANGELOG entry.
 - Decisions behind this document: ADR-0004, 0005, 0006, 0007.
 
