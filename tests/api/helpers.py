@@ -11,7 +11,7 @@ import json
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -114,6 +114,7 @@ def event(
 
 def command(space: str, type_: str, target: str, *, app: str = "notes") -> Message:
     """An inbound command (``kind="command"``); used only to prove commands are rejected."""
+    now = datetime.now(UTC)
     return Message(
         id=new_ulid(),
         kind=Kind.COMMAND,
@@ -121,7 +122,8 @@ def command(space: str, type_: str, target: str, *, app: str = "notes") -> Messa
         space=space,
         source=Source(app=app, app_version="0.1.0"),
         target=target,
-        occurred_at=datetime.now(UTC),
+        occurred_at=now,
+        expires_at=now + timedelta(hours=1),
         payload={},
         confidence=0.8,
         rationale="test command",

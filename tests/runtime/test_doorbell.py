@@ -25,6 +25,7 @@ def _command(space: str) -> Message:
         source=Source(app="ppma", app_version="0.0.0"),
         target="notes",
         occurred_at=_NOW,
+        expires_at=datetime(2026, 10, 10, 12, 0, 0, tzinfo=UTC),
         confidence=0.5,
         rationale="why",
         decision_id=new_ulid(),

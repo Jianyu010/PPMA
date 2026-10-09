@@ -8,7 +8,7 @@ per-space locks are created inside the running loop.
 import asyncio
 import itertools
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -103,12 +103,16 @@ def _command() -> CommandDraft:
         confidence=0.95,
         calibrated=False,
         rationale="midterm",
+        expires_at=_NOW + timedelta(hours=1),
     )
+
+
+_COMMAND_DECISION_ID = "01J9Q0GRYV4F8E6PXZB6H0X9M0"
 
 
 def _command_decision() -> ActivationDecision:
     return ActivationDecision(
-        decision_id="d3",
+        decision_id=_COMMAND_DECISION_ID,
         kind=DecisionKind.ISSUE_COMMAND,
         rationale="why",
         basis=(BasisRef(kind="event", ref="m3"),),
