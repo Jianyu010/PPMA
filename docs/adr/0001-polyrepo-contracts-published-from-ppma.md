@@ -10,7 +10,7 @@ run against other backends (Route A). The team is small and new to CI.
 ## Decision
 - Separate repos: `ppma` (this repo), `education`, `research`, …
 - The north contract lives in `ppma/contracts/` and is the **only** artifact app repos consume.
-- Published as `@ppma/contracts` (TS, GitHub Packages npm) and `ppma-contracts` (Python, pinned
+- *TS publishing paused by ADR-0015.* Published as `@ppma/contracts` (TS, GitHub Packages npm) and `ppma-contracts` (Python, pinned
   by git tag — GitHub Packages has no Python registry). Release = push tag `contracts-vX.Y.Z`.
 - App repos pin an exact contracts version and upgrade by PR.
 

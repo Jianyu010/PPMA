@@ -9,7 +9,6 @@ on:
 
 permissions:
   contents: write
-  packages: write
 
 jobs:
   release:
@@ -57,17 +56,3 @@ jobs:
             --title "$TAG" \
             --notes-file release-notes.md \
             dist/*.whl dist/*.tar.gz
-
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          registry-url: https://npm.pkg.github.com
-
-      - name: Generate TypeScript SDK (make contracts-ts)
-        run: make contracts-ts
-
-      - name: Publish @ppma/contracts
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npm publish
-        working-directory: contracts/ts

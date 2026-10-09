@@ -21,3 +21,4 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0012](0012-one-repo-per-app-suite-apps-independent.md) | One repo per app suite; apps in a suite are independent | Accepted |
 | [0013](0013-apps-are-specialists-playbook-is-memory.md) | Apps are domain specialists; the cross-app playbook is memory | Accepted |
 | [0014](0014-job-renamed-dispatch.md) | "Job" is renamed "dispatch" | Accepted |
+| [0015](0015-ts-contracts-not-published-for-now.md) | TS contracts are not published for now | Accepted |

@@ -20,18 +20,8 @@ exact release:
 ppma-contracts @ git+https://github.com/Jianyu010/PPMA@contracts-v0.1.0#subdirectory=contracts
 ```
 
-**TypeScript** (`@ppma/contracts`, via GitHub Packages). Point npm at the registry and install
-the exact version; the scope line lives in an app repo's `.npmrc`:
-
-```
-//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
-@ppma:registry=https://npm.pkg.github.com
-```
-
-```jsonc
-// package.json
-"dependencies": { "@ppma/contracts": "0.1.0" }
-```
+**TypeScript**: not published for now (ADR-0015). `make contracts-ts` still generates the
+`@ppma/contracts` types locally from `openapi.json`.
 
 Consumers follow the tolerant-reader rule: ignore unknown fields and unknown message `type`s.
 While on 0.x, a breaking change bumps the minor version.
@@ -43,4 +33,4 @@ While on 0.x, a breaking change bumps the minor version.
 2. Push a tag: `git tag contracts-vX.Y.Z && git push --tags`.
 3. `.github/workflows/release-contracts.yml` runs `make check`, verifies the tag version equals
    the package version (and that the CHANGELOG has a section for it), publishes the wheel + sdist
-   as a GitHub Release, generates the TS SDK, and publishes `@ppma/contracts`.
+   as a GitHub Release.
