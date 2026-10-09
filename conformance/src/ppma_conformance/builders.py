@@ -39,6 +39,7 @@ def make_event(
     source: Source | None = None,
     occurred_at: datetime | None = None,
     payload: dict[str, Any] | None = None,
+    causation_id: str | None = None,
 ) -> Message:
     """Build a valid ``kind="event"`` message from the conformance app."""
     return Message(
@@ -48,6 +49,7 @@ def make_event(
         space=space,
         source=source or conformance_source(),
         occurred_at=occurred_at or utcnow(),
+        causation_id=causation_id,
         payload=payload or {},
     )
 
