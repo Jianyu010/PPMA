@@ -43,7 +43,7 @@
       "type": "object"
     }
   },
-  "description": "Arguments of the standard ``ui.deliver_brief`` command (job results, digests).",
+  "description": "Arguments of the standard ``ui.deliver_brief`` command (dispatch results, digests).",
   "properties": {
     "body_markdown": {
       "title": "Body Markdown",

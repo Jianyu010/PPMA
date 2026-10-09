@@ -1,7 +1,7 @@
 """Epistemic Core facade — the single public handle the Runtime holds (docs/architecture.md §2, 02).
 
 ``EpistemicCore`` wires the four Core collaborators into one object: ``Deliberation`` (the single
-reasoning entry point, ADR-0009), the ``Gate`` (command/job-proposal validation), a ``Calibrator``
+reasoning entry point, ADR-0009), the ``Gate`` (command/dispatch-proposal validation), a
 (emitted confidence, invariant 10) and the ``Committer`` (the sole commit authority, invariant 3).
 ``handle`` runs a trigger through Deliberation, re-gates any outgoing commands, calibrates their
 confidence and commits the resulting decision; the Runtime then executes only the lifecycle part.
@@ -19,17 +19,17 @@ from ppma.epistemic.deliberation import Deliberation
 from ppma.epistemic.expiry import ExpiryPolicy
 from ppma.epistemic.gate import Gate
 from ppma.epistemic.triggers import (
+    DispatchResultTrigger,
     EventTrigger,
-    JobResultTrigger,
     Profile,
     TimerTrigger,
     Trigger,
     UserMessageTrigger,
 )
 from ppma.persistence.read import LedgerEntry
+from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Message
 from ppma_contracts.ids import new_ulid
-from ppma_contracts.jobs import JobStatus
 from ppma_contracts.manifest import AppManifest, ManifestReceipt
 
 
@@ -47,11 +47,11 @@ class Ingested:
 
 @dataclass(frozen=True, slots=True)
 class Handled:
-    """The outcome of one ``handle``: the decision, what commit appended, and any job it started."""
+    """The outcome of one ``handle``: the decision, what commit appended, any dispatch started."""
 
     decision: ActivationDecision
     applied: Applied
-    job_id: str | None = None
+    dispatch_id: str | None = None
 
 
 class EpistemicCore:
@@ -77,7 +77,7 @@ class EpistemicCore:
         self._clock = clock
 
     async def ingest(self, message: Message) -> Ingested:
-        """Record an inbound app event through the ledger (dedupe is the ledger's job)."""
+        """Record an inbound app event through the ledger (dedupe is the ledger's concern)."""
         result = await self._committer.record_inbound(message)
         return Ingested(entry=result.entry, duplicate=result.duplicate)
 
@@ -98,7 +98,7 @@ class EpistemicCore:
         """Reason about ``trigger``, then gate, calibrate and commit the resulting decision.
 
         Commands the Gate rejects are dropped and never emitted (invariant 1: PPMA decides). A
-        ``START_JOB`` decision is assigned a fresh ``job_id`` before commit.
+        ``DISPATCH`` decision is assigned a fresh ``dispatch_id`` before commit.
         """
         decision = await self._deliberation.run(trigger, profile, on_delta=on_delta)
 
@@ -119,32 +119,32 @@ class EpistemicCore:
 
         decision = self._fill_expiries(decision)
         confidences = [self._calibrator.calibrate(command) for command in decision.commands]
-        job_id = self._ids() if decision.kind is DecisionKind.START_JOB else None
+        dispatch_id = self._ids() if decision.kind is DecisionKind.DISPATCH else None
 
         applied = await self._committer.apply(
             space,
             decision,
             trigger=trigger_ref,
             confidences=confidences,
-            job_id=job_id,
+            dispatch_id=dispatch_id,
             requested_by=requested_by,
             causation_id=causation_id,
             correlation_id=correlation_id,
         )
-        return Handled(decision=decision, applied=applied, job_id=job_id)
+        return Handled(decision=decision, applied=applied, dispatch_id=dispatch_id)
 
-    async def job_status(
+    async def dispatch_status(
         self,
         space: str,
-        job_id: str,
-        status: JobStatus,
+        dispatch_id: str,
+        status: DispatchStatus,
         *,
         progress: float | None = None,
         summary: str | None = None,
     ) -> Applied:
-        """Advance a job record to ``status`` and emit ``ppma.job_updated``."""
-        return await self._committer.update_job(
-            space, job_id, status=status, progress=progress, summary=summary
+        """Advance a dispatch record to ``status`` and emit ``ppma.dispatch_updated``."""
+        return await self._committer.update_dispatch(
+            space, dispatch_id, status=status, progress=progress, summary=summary
         )
 
     def _fill_expiries(self, decision: ActivationDecision) -> ActivationDecision:
@@ -177,8 +177,8 @@ class EpistemicCore:
                 )
             case UserMessageTrigger(space=space, turn_id=turn_id, request=request):
                 return space, request.app, turn_id, request.correlation_id, turn_id
-            case JobResultTrigger(space=space, job_id=job_id):
-                return space, None, None, None, f"job:{job_id}"
+            case DispatchResultTrigger(space=space, dispatch_id=dispatch_id):
+                return space, None, None, None, f"dispatch:{dispatch_id}"
             case TimerTrigger(space=space, timer_id=timer_id):
                 return space, None, None, None, f"timer:{timer_id}"
             case _:

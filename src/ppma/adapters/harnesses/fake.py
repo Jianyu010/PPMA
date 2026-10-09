@@ -1,8 +1,8 @@
 """Deterministic ``fake`` agent-harness adapter for the ``ppma.gateway.Harness`` port.
 
-``FakeHarness`` "runs" a bounded job without executing a real agent: it writes a markdown
+``FakeHarness`` "runs" a bounded dispatch without executing a real agent: it writes a markdown
 report into the envelope workspace and reports success. Used by tests and by
-``ppma serve --profile fake`` (AGENTS.md §8). It never writes outside the job workspace.
+``ppma serve --profile fake`` (AGENTS.md §8). It never writes outside the dispatch workspace.
 """
 
 import asyncio
@@ -11,7 +11,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ppma.gateway import Artifact, JobEnvelope, JobOutcome, JobResult, ModelProvenance, Usage
+from ppma.gateway import (
+    Artifact,
+    DispatchEnvelope,
+    DispatchOutcome,
+    DispatchResult,
+    ModelProvenance,
+    Usage,
+)
 
 if TYPE_CHECKING:
     from ppma.gateway import Harness
@@ -30,7 +37,7 @@ def _write_report(path: Path, report: str) -> None:
 class FakeHarness:
     """A harness that produces a deterministic report without a real agent.
 
-    A non-positive wall-clock budget yields ``timed_out`` with no artifacts. Otherwise the job
+    A non-positive wall-clock budget yields ``timed_out`` with no artifacts. Otherwise the dispatch
     completes: ``report.md`` (a markdown report titled with the goal and listing completion
     criteria as checked items and context refs) is written into ``envelope.workspace``, and the
     result carries that report, one artifact, the context refs as evidence, a ``None`` proposed
@@ -44,11 +51,11 @@ class FakeHarness:
     def name(self) -> str:
         return "fake"
 
-    async def run(self, envelope: JobEnvelope) -> JobResult:
+    async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
         if envelope.budget.max_wall_seconds <= 0:
-            return JobResult(
-                job_id=envelope.job_id,
-                outcome=JobOutcome.TIMED_OUT,
+            return DispatchResult(
+                dispatch_id=envelope.dispatch_id,
+                outcome=DispatchOutcome.TIMED_OUT,
                 report="",
                 evidence=(),
                 artifacts=(),
@@ -61,7 +68,7 @@ class FakeHarness:
         report = self._render_report(envelope)
         report_path = envelope.workspace / "report.md"
         assert report_path.resolve().is_relative_to(envelope.workspace.resolve()), (
-            "fake harness must write inside the job workspace"
+            "fake harness must write inside the dispatch workspace"
         )
 
         await asyncio.to_thread(_write_report, report_path, report)
@@ -71,9 +78,9 @@ class FakeHarness:
             mime_type="text/markdown",
             description="Fake harness report.",
         )
-        return JobResult(
-            job_id=envelope.job_id,
-            outcome=JobOutcome.COMPLETED,
+        return DispatchResult(
+            dispatch_id=envelope.dispatch_id,
+            outcome=DispatchOutcome.COMPLETED,
             report=report,
             evidence=tuple(item.ref for item in envelope.context),
             artifacts=(artifact,),
@@ -83,7 +90,7 @@ class FakeHarness:
             provenance=ModelProvenance(adapter="fake", model="fake-harness", at=self._clock()),
         )
 
-    def _render_report(self, envelope: JobEnvelope) -> str:
+    def _render_report(self, envelope: DispatchEnvelope) -> str:
         lines = [f"# {envelope.goal}", "", "## Completion criteria", ""]
         lines.extend(f"- [x] {criterion}" for criterion in envelope.completion_criteria)
         lines.append("")

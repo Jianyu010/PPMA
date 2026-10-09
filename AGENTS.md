@@ -42,7 +42,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   questions: `docs/plans/2026-10-09-route-a-health-demo.md`.
 - 2026-10-09 — **Boundaries decided**: one repo per app suite (ADR-0012, `ppma-health-suite`);
   apps are domain specialists and the playbook is memory (ADR-0013); "job" is renamed "dispatch"
-  (ADR-0014, rename in progress).
+  (ADR-0014, done on the wire and in code).
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not
@@ -118,7 +118,7 @@ src/ppma/
   api/               00  FastAPI binding of the contract (thin, no domain logic)
   runtime/           01  doorbell, System-1 router, activation policy, lanes, delivery
   epistemic/         02  interpret, context compiler, Deliberation, gate, commit, calibration
-  agents/            03  job envelope, sandbox, result staging
+  agents/            03  dispatch envelope, sandbox, result staging
   persistence/       04  PORTS: EventLedger, StateStore, FileStore, Index
     read.py / write.py   write ports importable only by epistemic.commit
   gateway/           south PORTS: decide, extract, perceive, generate, embed, Harness
@@ -251,9 +251,9 @@ CI runs `make check` and nothing else (ADR-0010). Reproduce any failure locally 
 | System-1 | fast typed-decision gating (`decide` port; JEV-class models) |
 | JEV | TypeSafe AI's System-1 model: unstructured state in, typed calibrated decision out, no text generation |
 | Deliberation | the single reasoning core in the Epistemic Core |
-| lane | Runtime queue with its own concurrency/profile (interactive, background, jobs) |
-| Activation Decision | NOOP / UPDATE_STATE / ISSUE_COMMAND / START_JOB |
-| job / job envelope | bounded sandboxed agent run / its goal, scope, budget and stop conditions |
+| lane | Runtime queue with its own concurrency/profile (interactive, background, dispatches) |
+| Activation Decision | NOOP / UPDATE_STATE / ISSUE_COMMAND / DISPATCH |
+| dispatch / dispatch envelope | bounded sandboxed agent run / its goal, scope, budget and stop conditions |
 | memory view | rendered, user-facing snapshot of beliefs (`about_me`, `project:{id}`) |
 | north / south | app-facing contract / model-and-harness-facing ports |
 | Route A / B | fast demo backend / owned core — same contract |

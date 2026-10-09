@@ -255,7 +255,7 @@ async def check_state_list_sorted_by_prefix(make_store: StateFactory) -> None:
     await store.commit(
         space,
         [
-            StateChange(key="jobs/j1", value={"n": 3}),
+            StateChange(key="dispatches/j1", value={"n": 3}),
             StateChange(key="memory/about_me/s2", value={"n": 4}),
             StateChange(key="apps/calendar/manifest", value={"n": 1}),
             StateChange(key="memory/about_me/s1", value={"n": 2}),
@@ -265,7 +265,7 @@ async def check_state_list_sorted_by_prefix(make_store: StateFactory) -> None:
     all_keys = [record.key for record in await store.list(space, prefix="")]
     assert all_keys == [
         "apps/calendar/manifest",
-        "jobs/j1",
+        "dispatches/j1",
         "memory/about_me/s1",
         "memory/about_me/s2",
     ]
@@ -291,7 +291,7 @@ async def check_state_records_returned_in_key_order(make_store: StateFactory) ->
 async def check_state_provenance_stored(make_store: StateFactory) -> None:
     store = make_store()
     space = "space1"
-    provenance = _provenance(trigger="job:j1")
+    provenance = _provenance(trigger="dispatch:j1")
     await store.commit(space, [StateChange(key="a", value={"v": 1})], provenance)
     record = await store.get(space, "a")
     assert record is not None

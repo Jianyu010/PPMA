@@ -14,6 +14,9 @@ from ppma.gateway import (
     Decider,
     DecideRequest,
     Decision,
+    DispatchEnvelope,
+    DispatchOutcome,
+    DispatchResult,
     Embedder,
     Embeddings,
     Extraction,
@@ -22,9 +25,6 @@ from ppma.gateway import (
     Generation,
     Generator,
     Harness,
-    JobEnvelope,
-    JobOutcome,
-    JobResult,
     MediaInput,
     ModelProvenance,
     Perceiver,
@@ -149,10 +149,10 @@ class FakeHarness:
     def name(self) -> str:
         return "fake"
 
-    async def run(self, envelope: JobEnvelope) -> JobResult:
-        return JobResult(
-            job_id=envelope.job_id,
-            outcome=JobOutcome.COMPLETED,
+    async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
+        return DispatchResult(
+            dispatch_id=envelope.dispatch_id,
+            outcome=DispatchOutcome.COMPLETED,
             report="# done",
             evidence=("e1",),
             artifacts=(),
@@ -163,13 +163,13 @@ class FakeHarness:
         )
 
 
-async def use_harness(harness: Harness, envelope: JobEnvelope) -> JobResult:
+async def use_harness(harness: Harness, envelope: DispatchEnvelope) -> DispatchResult:
     return await harness.run(envelope)
 
 
 def test_harness_protocol_runs(tmp_path: Path) -> None:
-    envelope = JobEnvelope(
-        job_id="j1",
+    envelope = DispatchEnvelope(
+        dispatch_id="j1",
         goal="goal",
         completion_criteria=("c",),
         context=(),
@@ -180,8 +180,8 @@ def test_harness_protocol_runs(tmp_path: Path) -> None:
         workspace=tmp_path,
     )
     result = asyncio.run(use_harness(FakeHarness(), envelope))
-    assert result.job_id == "j1"
-    assert result.outcome is JobOutcome.COMPLETED
+    assert result.dispatch_id == "j1"
+    assert result.outcome is DispatchOutcome.COMPLETED
 
 
 def test_decide_request_rejects_fewer_than_two_options() -> None:

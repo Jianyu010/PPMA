@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from ppma.gateway.harness import JobResult
+from ppma.gateway.harness import DispatchResult
 from ppma_contracts.converse import ConverseRequest
 from ppma_contracts.envelope import Message
 
@@ -44,13 +44,13 @@ class TimerTrigger:
 
 
 @dataclass(frozen=True, slots=True)
-class JobResultTrigger:
-    """A bounded job finished; its result is a proposal awaiting review (invariant 4)."""
+class DispatchResultTrigger:
+    """A bounded dispatch finished; its result is a proposal awaiting review (invariant 4)."""
 
     space: str
-    job_id: str
+    dispatch_id: str
     decision_id: str
-    result: JobResult
+    result: DispatchResult
 
 
 COMMAND_EXPIRY = "command_expiry"
@@ -67,7 +67,7 @@ def command_expiry_trigger(space: str, command_id: str, fired_at: datetime) -> T
     )
 
 
-Trigger = EventTrigger | UserMessageTrigger | TimerTrigger | JobResultTrigger
+Trigger = EventTrigger | UserMessageTrigger | TimerTrigger | DispatchResultTrigger
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,4 +87,4 @@ class Profile:
 
 INTERACTIVE = Profile(name="interactive", latency_budget_s=10.0, stream=True)
 BACKGROUND = Profile(name="background", latency_budget_s=120.0)
-JOBS = Profile(name="jobs", latency_budget_s=300.0)
+DISPATCHES = Profile(name="dispatches", latency_budget_s=300.0)

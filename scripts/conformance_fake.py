@@ -1,7 +1,7 @@
 """Run the conformance suite against ``ppma serve --profile fake`` (make conformance-fake).
 
 Binds a free 127.0.0.1 port, launches the fake backend as a subprocess in its own process group
-with stdout/stderr captured to a temp log, waits until ``GET /v0/spaces/ready-probe/jobs`` returns
+with stdout/stderr captured, waits until ``GET /v0/spaces/ready-probe/dispatches`` returns
 200, runs ``pytest --pyargs ppma_conformance.suite`` against it, then always terminates the server
 (SIGTERM, then SIGKILL after a grace period). Exits with pytest's status; on failure it prints the
 last 100 lines of the server log. Standard library only.
@@ -22,8 +22,8 @@ from contextlib import suppress
 from pathlib import Path
 from typing import BinaryIO
 
-READY_PATH = "/v0/spaces/ready-probe/jobs"
-"""Readiness probe: any auth-protected GET; ``list_jobs`` on a fresh space needs no prior state."""
+READY_PATH = "/v0/spaces/ready-probe/dispatches"
+"""Readiness probe: any auth-protected GET; ``list_dispatches`` needs no prior state."""
 
 READY_TIMEOUT = 20.0
 """Seconds to wait for the backend to answer the readiness probe before giving up."""

@@ -1,6 +1,6 @@
 """Read-only renderers for the API's snapshot reads (docs/architecture.md §2, 02).
 
-The API serves memory views, job status, decision explanations and app manifests through these
+The API serves memory views, dispatch status, decision explanations and app manifests through these
 renderers. They depend on ``StateReader`` only — never a write port — and map the opaque state
 values written by ``epistemic.commit`` back onto the ``ppma_contracts`` models.
 """
@@ -9,8 +9,8 @@ from datetime import datetime
 
 from ppma.epistemic import records
 from ppma.persistence.read import StateReader, StateRecord
+from ppma_contracts.dispatches import DispatchList, DispatchStatus, DispatchView
 from ppma_contracts.explain import Explanation
-from ppma_contracts.jobs import JobList, JobStatus, JobView
 from ppma_contracts.manifest import AppManifest
 from ppma_contracts.memory import (
     MemoryView,
@@ -21,7 +21,7 @@ from ppma_contracts.memory import (
 )
 
 _MEMORY_PREFIX = "memory/"
-_JOBS_PREFIX = "jobs/"
+_DISPATCHES_PREFIX = "dispatches/"
 
 
 class Views:
@@ -73,17 +73,17 @@ class Views:
             updated_at=meta.updated_at,
         )
 
-    async def jobs(self, space: str) -> JobList:
-        """All job records in ``space``."""
-        records_list = await self._state.list(space, prefix=_JOBS_PREFIX)
-        return JobList(jobs=[self._job_view(record) for record in records_list])
+    async def dispatches(self, space: str) -> DispatchList:
+        """All dispatch records in ``space``."""
+        records_list = await self._state.list(space, prefix=_DISPATCHES_PREFIX)
+        return DispatchList(dispatches=[self._dispatch_view(record) for record in records_list])
 
-    async def job(self, space: str, job_id: str) -> JobView | None:
-        """One job, or ``None`` if unknown."""
-        record = await self._state.get(space, records.job_key(job_id))
+    async def dispatch(self, space: str, dispatch_id: str) -> DispatchView | None:
+        """One dispatch, or ``None`` if unknown."""
+        record = await self._state.get(space, records.dispatch_key(dispatch_id))
         if record is None:
             return None
-        return self._job_view(record)
+        return self._dispatch_view(record)
 
     async def explanation(self, space: str, decision_id: str) -> Explanation | None:
         """The decision's rationale and basis, or ``None`` if unknown."""
@@ -104,15 +104,15 @@ class Views:
         return AppManifest.model_validate(dict(record.value))
 
     @staticmethod
-    def _job_view(record: StateRecord) -> JobView:
+    def _dispatch_view(record: StateRecord) -> DispatchView:
         value = record.value
         created_at = record.updated_at
         created_raw = value.get("created_at")
         if isinstance(created_raw, str):
             created_at = datetime.fromisoformat(created_raw)
-        return JobView(
-            job_id=record.key.removeprefix(_JOBS_PREFIX),
-            status=JobStatus(value["status"]),
+        return DispatchView(
+            dispatch_id=record.key.removeprefix(_DISPATCHES_PREFIX),
+            status=DispatchStatus(value["status"]),
             title=value["title"],
             created_at=created_at,
             updated_at=record.updated_at,

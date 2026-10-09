@@ -1,7 +1,9 @@
-"""Runtime composition: doorbell, router, lanes, delivery, jobs, converse (docs/architecture.md §2).
+"""Runtime composition: doorbell, router, lanes, delivery, dispatches, converse
+(docs/architecture.md §2).
 
 Builds the three lanes, wires their shared handler to ``core.handle`` plus lifecycle execution
-(a START_JOB decision launches ``JobRunner.start_job`` as a background task), and exposes the
+(a DISPATCH decision launches ``DispatchRunner.start_dispatch`` as a background task), and
+exposes the
 doorbell and delivery streams plus converse streaming. The Runtime executes routing and lifecycle
 only — it never decides domain truth and never commits state.
 """
@@ -16,8 +18,8 @@ from ppma.epistemic.core import EpistemicCore, Handled
 from ppma.epistemic.decisions import DecisionKind
 from ppma.epistemic.triggers import (
     BACKGROUND,
+    DISPATCHES,
     INTERACTIVE,
-    JOBS,
     Profile,
     TimerTrigger,
     Trigger,
@@ -27,8 +29,8 @@ from ppma.gateway.harness import Harness
 from ppma.persistence.read import EventLedgerReader
 from ppma.runtime.activation import ExpiryTimers, Sleeper, default_sleep
 from ppma.runtime.delivery import Delivery
+from ppma.runtime.dispatches import DispatchRunner
 from ppma.runtime.doorbell import Doorbell
-from ppma.runtime.jobs import JobRunner
 from ppma.runtime.lanes import Lane, LaneItem, Lanes
 from ppma.runtime.router import Router
 from ppma_contracts.converse import (
@@ -49,7 +51,7 @@ def _utcnow() -> datetime:
 
 
 class Runtime:
-    """Wires the doorbell, router, lanes, delivery, expiry timers and job runner into one daemon.
+    """Wires the doorbell, router, lanes, delivery, expiry timers and dispatch runner together.
 
     ``expiry_grace`` is added to each issued command's deadline before its expiry timer fires
     (ADR-0011); ``clock`` and ``sleep`` are injectable so tests can shorten the wait.
@@ -76,10 +78,10 @@ class Runtime:
         lanes: dict[str, Lane] = {
             INTERACTIVE.name: Lane(INTERACTIVE.name, INTERACTIVE, 4, self._handle),
             BACKGROUND.name: Lane(BACKGROUND.name, BACKGROUND, 2, self._handle),
-            JOBS.name: Lane(JOBS.name, JOBS, 1, self._handle),
+            DISPATCHES.name: Lane(DISPATCHES.name, DISPATCHES, 1, self._handle),
         }
         self._lanes: Lanes = lanes
-        self._jobs = JobRunner(core, harness, sandbox, lanes)
+        self._dispatches = DispatchRunner(core, harness, sandbox, lanes)
         self._timers = ExpiryTimers(
             grace=expiry_grace, clock=clock, sleep=sleep, submit=self._submit_timer_trigger
         )
@@ -92,7 +94,7 @@ class Runtime:
             await lane.start()
 
     async def stop(self) -> None:
-        """Stop every lane's worker pool, then cancel and await any outstanding job tasks."""
+        """Stop every lane's worker pool, then cancel and await any outstanding dispatch tasks."""
         for lane in self._lanes.values():
             await lane.stop()
         tasks = list(self._tasks)
@@ -108,9 +110,11 @@ class Runtime:
         on_delta: Callable[[str], Awaitable[None]] | None,
     ) -> Handled:
         handled = await self._core.handle(trigger, profile, on_delta=on_delta)
-        if handled.decision.kind is DecisionKind.START_JOB and handled.job_id is not None:
+        if handled.decision.kind is DecisionKind.DISPATCH and handled.dispatch_id is not None:
             task = asyncio.create_task(
-                self._jobs.start_job(trigger.space, handled.decision, handled.job_id)
+                self._dispatches.start_dispatch(
+                    trigger.space, handled.decision, handled.dispatch_id
+                )
             )
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)

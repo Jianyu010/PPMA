@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ppma.adapters.harnesses.fake import FakeHarness
-from ppma.gateway import Budget, ContextItem, JobEnvelope, JobOutcome
+from ppma.gateway import Budget, ContextItem, DispatchEnvelope, DispatchOutcome
 
 FIXED_TIME = datetime(2026, 10, 9, 12, 0, 0, tzinfo=UTC)
 
@@ -14,9 +14,9 @@ def _fixed_clock() -> datetime:
     return FIXED_TIME
 
 
-def _envelope(workspace: Path, max_wall_seconds: int = 60) -> JobEnvelope:
-    return JobEnvelope(
-        job_id="job-1",
+def _envelope(workspace: Path, max_wall_seconds: int = 60) -> DispatchEnvelope:
+    return DispatchEnvelope(
+        dispatch_id="dispatch-1",
         goal="Write a summary",
         completion_criteria=("crit-a", "crit-b"),
         context=(ContextItem(ref="stmt-1", content="some context"),),
@@ -37,8 +37,8 @@ def test_harness_completes_and_writes_report(tmp_path: Path) -> None:
     workspace = tmp_path / "ws"
     result = asyncio.run(harness.run(_envelope(workspace)))
 
-    assert result.outcome is JobOutcome.COMPLETED
-    assert result.job_id == "job-1"
+    assert result.outcome is DispatchOutcome.COMPLETED
+    assert result.dispatch_id == "dispatch-1"
     report_path = workspace / "report.md"
     assert report_path.exists()
     assert report_path.read_text(encoding="utf-8") == result.report
@@ -76,7 +76,7 @@ def test_harness_times_out_on_non_positive_budget(tmp_path: Path) -> None:
     harness = FakeHarness(clock=_fixed_clock)
     workspace = tmp_path / "ws"
     result = asyncio.run(harness.run(_envelope(workspace, max_wall_seconds=0)))
-    assert result.outcome is JobOutcome.TIMED_OUT
+    assert result.outcome is DispatchOutcome.TIMED_OUT
     assert result.artifacts == ()
     assert result.report == ""
     assert not workspace.exists()

@@ -23,11 +23,11 @@ from ppma.epistemic.views import Views
 from ppma.runtime.doorbell import IngestRejected
 from ppma.runtime.service import Runtime
 from ppma_contracts.converse import ConverseRequest
+from ppma_contracts.dispatches import DispatchList, DispatchView
 from ppma_contracts.errors import APP_MISMATCH, NOT_FOUND, UNAUTHORIZED, VALIDATION, ErrorResponse
 from ppma_contracts.explain import Explanation
 from ppma_contracts.http import ROUTES
 from ppma_contracts.ingest import IngestResult, MessageBatch
-from ppma_contracts.jobs import JobList, JobView
 from ppma_contracts.manifest import AppManifest, ManifestReceipt
 from ppma_contracts.memory import MemoryView, MemoryViewList
 
@@ -190,22 +190,22 @@ async def get_memory_view(
     return snapshot
 
 
-async def list_jobs(
+async def list_dispatches(
     space: str,
     views: Annotated[Views, Depends(_get_views)],
-) -> JobList:
-    return await views.jobs(space)
+) -> DispatchList:
+    return await views.dispatches(space)
 
 
-async def get_job(
+async def get_dispatch(
     space: str,
-    job_id: str,
+    dispatch_id: str,
     views: Annotated[Views, Depends(_get_views)],
-) -> JobView:
-    job = await views.job(space, job_id)
-    if job is None:
-        raise ApiError(404, NOT_FOUND, f"no job {job_id!r} in space {space!r}")
-    return job
+) -> DispatchView:
+    dispatch = await views.dispatch(space, dispatch_id)
+    if dispatch is None:
+        raise ApiError(404, NOT_FOUND, f"no dispatch {dispatch_id!r} in space {space!r}")
+    return dispatch
 
 
 async def explain_decision(
@@ -226,8 +226,8 @@ HANDLERS: dict[str, Callable[..., Any]] = {
     "converse": converse,
     "list_memory_views": list_memory_views,
     "get_memory_view": get_memory_view,
-    "list_jobs": list_jobs,
-    "get_job": get_job,
+    "list_dispatches": list_dispatches,
+    "get_dispatch": get_dispatch,
     "explain_decision": explain_decision,
 }
 

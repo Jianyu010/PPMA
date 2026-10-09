@@ -1,7 +1,7 @@
 {
   "$defs": {
-    "JobStatus": {
-      "description": "Lifecycle of a bounded job launched by PPMA.",
+    "DispatchStatus": {
+      "description": "Lifecycle of a bounded dispatch launched by PPMA.",
       "enum": [
         "queued",
         "running",
@@ -10,11 +10,11 @@
         "failed",
         "cancelled"
       ],
-      "title": "JobStatus",
+      "title": "DispatchStatus",
       "type": "string"
     },
-    "JobView": {
-      "description": "A job's status as exposed to apps (docs/contract.md §8).",
+    "DispatchView": {
+      "description": "A dispatch's status as exposed to apps (docs/contract.md §8).",
       "properties": {
         "correlation_id": {
           "anyOf": [
@@ -26,11 +26,11 @@
             }
           ],
           "default": null,
-          "description": "Groups the job with the chain that caused it.",
+          "description": "Groups the dispatch with the chain that caused it.",
           "title": "Correlation Id"
         },
         "created_at": {
-          "description": "When the job was created (UTC).",
+          "description": "When the dispatch was created (UTC).",
           "format": "date-time",
           "title": "Created At",
           "type": "string"
@@ -46,13 +46,13 @@
             }
           ],
           "default": null,
-          "description": "The decision that started the job.",
+          "description": "The decision that started the dispatch.",
           "title": "Decision Id"
         },
-        "job_id": {
-          "description": "ULID of the job.",
+        "dispatch_id": {
+          "description": "ULID of the dispatch.",
           "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-          "title": "Job Id",
+          "title": "Dispatch Id",
           "type": "string"
         },
         "progress": {
@@ -71,7 +71,7 @@
           "title": "Progress"
         },
         "status": {
-          "$ref": "#/$defs/JobStatus",
+          "$ref": "#/$defs/DispatchStatus",
           "description": "Current lifecycle status."
         },
         "summary": {
@@ -88,39 +88,39 @@
           "title": "Summary"
         },
         "title": {
-          "description": "Human-readable job title.",
+          "description": "Human-readable dispatch title.",
           "minLength": 1,
           "title": "Title",
           "type": "string"
         },
         "updated_at": {
-          "description": "When the job last changed status (UTC).",
+          "description": "When the dispatch last changed status (UTC).",
           "format": "date-time",
           "title": "Updated At",
           "type": "string"
         }
       },
       "required": [
-        "job_id",
+        "dispatch_id",
         "status",
         "title",
         "created_at",
         "updated_at"
       ],
-      "title": "JobView",
+      "title": "DispatchView",
       "type": "object"
     }
   },
-  "description": "A listing of jobs in a space (docs/contract.md §8).",
+  "description": "A listing of dispatches in a space (docs/contract.md §8).",
   "properties": {
-    "jobs": {
+    "dispatches": {
       "items": {
-        "$ref": "#/$defs/JobView"
+        "$ref": "#/$defs/DispatchView"
       },
-      "title": "Jobs",
+      "title": "Dispatches",
       "type": "array"
     }
   },
-  "title": "JobList",
+  "title": "DispatchList",
   "type": "object"
 }

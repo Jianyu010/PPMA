@@ -36,8 +36,8 @@ def test_every_route_requires_auth(base_url: str) -> None:
             _assert_unauthorized("converse", response)
         _assert_unauthorized("list_memory_views", client.list_memory_views(space))
         _assert_unauthorized("get_memory_view", client.get_memory_view(space, "about_me"))
-        _assert_unauthorized("list_jobs", client.list_jobs(space))
-        _assert_unauthorized("get_job", client.get_job(space, new_ulid()))
+        _assert_unauthorized("list_dispatches", client.list_dispatches(space))
+        _assert_unauthorized("get_dispatch", client.get_dispatch(space, new_ulid()))
         _assert_unauthorized("explain_decision", client.explain_decision(space, new_ulid()))
     finally:
         client.close()

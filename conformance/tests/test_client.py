@@ -75,7 +75,7 @@ def test_stream_sets_app_query_and_last_event_id_header() -> None:
 
 
 def test_no_token_omits_authorization_header() -> None:
-    request = _capture(None, lambda c: c.list_jobs("conf-1"))
+    request = _capture(None, lambda c: c.list_dispatches("conf-1"))
     assert request.method == "GET"
-    assert request.url.path == "/v0/spaces/conf-1/jobs"
+    assert request.url.path == "/v0/spaces/conf-1/dispatches"
     assert "authorization" not in request.headers

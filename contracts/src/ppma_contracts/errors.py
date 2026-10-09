@@ -19,7 +19,7 @@ APP_MISMATCH = "app_mismatch"
 """A manifest's ``app`` disagrees with the request path's ``{app}`` (422)."""
 
 NOT_FOUND = "not_found"
-"""The referenced view, job or decision does not exist (404)."""
+"""The referenced view, dispatch or decision does not exist (404)."""
 
 UNAUTHORIZED = "unauthorized"
 """Missing or invalid bearer token (401)."""

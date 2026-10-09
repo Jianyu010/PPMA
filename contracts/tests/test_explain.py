@@ -2,8 +2,8 @@ import pytest
 from pydantic import ValidationError
 
 from ppma_contracts.explain import (
+    BASIS_DISPATCH,
     BASIS_EVENT,
-    BASIS_JOB,
     BASIS_MODEL,
     BASIS_POLICY,
     BASIS_RESOURCE,
@@ -17,7 +17,7 @@ def test_basis_kind_constants() -> None:
     assert BASIS_EVENT == "event"
     assert BASIS_STATEMENT == "statement"
     assert BASIS_RESOURCE == "resource"
-    assert BASIS_JOB == "job"
+    assert BASIS_DISPATCH == "dispatch"
     assert BASIS_POLICY == "policy"
     assert BASIS_MODEL == "model"
 

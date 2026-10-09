@@ -5,7 +5,7 @@ from ppma.epistemic.decisions import (
     CommandDraft,
     DecisionKind,
     Delta,
-    JobRequest,
+    DispatchRequest,
 )
 from ppma.gateway.harness import Budget
 
@@ -18,7 +18,7 @@ _COMMAND = CommandDraft(
     calibrated=False,
     rationale="Midterm Thu; Gauss-law notes weakest",
 )
-_JOB = JobRequest(
+_DISPATCH = DispatchRequest(
     title="Explore idea",
     goal="Survey prior work",
     completion_criteria=("brief written",),
@@ -38,7 +38,7 @@ def _decision(kind: DecisionKind, **fields: object) -> ActivationDecision:
         (DecisionKind.UPDATE_STATE, {"deltas": (_DELTA,)}),
         (DecisionKind.ISSUE_COMMAND, {"commands": (_COMMAND,)}),
         (DecisionKind.ISSUE_COMMAND, {"commands": (_COMMAND,), "deltas": (_DELTA,)}),
-        (DecisionKind.START_JOB, {"job": _JOB}),
+        (DecisionKind.DISPATCH, {"dispatch": _DISPATCH}),
     ],
 )
 def test_well_formed_decisions_are_accepted(kind: DecisionKind, fields: dict[str, object]) -> None:
@@ -51,9 +51,13 @@ def test_well_formed_decisions_are_accepted(kind: DecisionKind, fields: dict[str
         (DecisionKind.NOOP, {"deltas": (_DELTA,)}, "NOOP"),
         (DecisionKind.UPDATE_STATE, {}, "UPDATE_STATE"),
         (DecisionKind.ISSUE_COMMAND, {}, "ISSUE_COMMAND"),
-        (DecisionKind.START_JOB, {}, "START_JOB"),
+        (DecisionKind.DISPATCH, {}, "DISPATCH"),
         (DecisionKind.UPDATE_STATE, {"deltas": (_DELTA,), "commands": (_COMMAND,)}, "commands"),
-        (DecisionKind.UPDATE_STATE, {"deltas": (_DELTA,), "job": _JOB}, "job request"),
+        (
+            DecisionKind.UPDATE_STATE,
+            {"deltas": (_DELTA,), "dispatch": _DISPATCH},
+            "dispatch request",
+        ),
     ],
 )
 def test_malformed_decisions_are_rejected(

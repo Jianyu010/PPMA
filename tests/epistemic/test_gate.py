@@ -1,4 +1,4 @@
-"""Tests for ``ppma.epistemic.gate``: command and job-proposal validation."""
+"""Tests for ``ppma.epistemic.gate``: command and dispatch-proposal validation."""
 
 import asyncio
 from collections.abc import Sequence
@@ -8,7 +8,7 @@ from pathlib import Path
 from ppma.epistemic import records
 from ppma.epistemic.decisions import CommandDraft
 from ppma.epistemic.gate import Gate
-from ppma.gateway import Artifact, JobOutcome, JobResult, ModelProvenance, Usage
+from ppma.gateway import Artifact, DispatchOutcome, DispatchResult, ModelProvenance, Usage
 from ppma.persistence.read import CommitProvenance, StateRecord
 from ppma.persistence.write import CommitResult, StateChange
 from ppma_contracts.manifest import AppManifest, ToolDecl, ToolEffect
@@ -107,13 +107,13 @@ async def _seed(state: State, *, app: str = "notes", manifest: AppManifest | Non
     )
 
 
-def _job_result(
+def _dispatch_result(
     *,
-    outcome: JobOutcome = JobOutcome.COMPLETED,
+    outcome: DispatchOutcome = DispatchOutcome.COMPLETED,
     artifacts: Sequence[Artifact] = (),
-) -> JobResult:
-    return JobResult(
-        job_id="j1",
+) -> DispatchResult:
+    return DispatchResult(
+        dispatch_id="j1",
         outcome=outcome,
         report="report",
         evidence=(),
@@ -182,25 +182,25 @@ def test_check_commands_rejects_reserved_namespace_type() -> None:
     assert asyncio.run(scenario()) == ["reserved type 'ppma.teleport' is not a standard command"]
 
 
-def test_review_job_accepts_completed_with_relative_artifact() -> None:
+def test_review_dispatch_accepts_completed_with_relative_artifact() -> None:
     gate = Gate(State())
-    result = _job_result(artifacts=[Artifact(Path("report.md"), "text/markdown", "report")])
-    assert gate.review_job(result) == []
+    result = _dispatch_result(artifacts=[Artifact(Path("report.md"), "text/markdown", "report")])
+    assert gate.review_dispatch(result) == []
 
 
-def test_review_job_rejects_non_completed_outcome() -> None:
+def test_review_dispatch_rejects_non_completed_outcome() -> None:
     gate = Gate(State())
-    result = _job_result(outcome=JobOutcome.FAILED)
-    assert gate.review_job(result) == ["job outcome is failed, expected completed"]
+    result = _dispatch_result(outcome=DispatchOutcome.FAILED)
+    assert gate.review_dispatch(result) == ["dispatch outcome is failed, expected completed"]
 
 
-def test_review_job_rejects_absolute_artifact_path() -> None:
+def test_review_dispatch_rejects_absolute_artifact_path() -> None:
     gate = Gate(State())
-    result = _job_result(artifacts=[Artifact(Path("/etc/passwd"), None, "escape")])
-    assert gate.review_job(result) == ["artifact path is absolute: /etc/passwd"]
+    result = _dispatch_result(artifacts=[Artifact(Path("/etc/passwd"), None, "escape")])
+    assert gate.review_dispatch(result) == ["artifact path is absolute: /etc/passwd"]
 
 
-def test_review_job_rejects_parent_artifact_path() -> None:
+def test_review_dispatch_rejects_parent_artifact_path() -> None:
     gate = Gate(State())
-    result = _job_result(artifacts=[Artifact(Path("a/../b.md"), None, "escape")])
-    assert gate.review_job(result) == ["artifact path escapes the workspace: a/../b.md"]
+    result = _dispatch_result(artifacts=[Artifact(Path("a/../b.md"), None, "escape")])
+    assert gate.review_dispatch(result) == ["artifact path escapes the workspace: a/../b.md"]

@@ -13,7 +13,7 @@ from ppma_contracts.ids import Ulid
 BASIS_EVENT = "event"
 BASIS_STATEMENT = "statement"
 BASIS_RESOURCE = "resource"
-BASIS_JOB = "job"
+BASIS_DISPATCH = "dispatch"
 BASIS_POLICY = "policy"
 BASIS_MODEL = "model"
 

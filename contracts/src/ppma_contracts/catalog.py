@@ -11,11 +11,11 @@ from ppma_contracts.converse import (
     ConverseError,
     ConverseRequest,
 )
+from ppma_contracts.dispatches import DispatchList, DispatchView
 from ppma_contracts.envelope import Message, ResourceRef, Source
 from ppma_contracts.errors import ErrorResponse
 from ppma_contracts.explain import BasisItem, Explanation
 from ppma_contracts.ingest import IngestResult, MessageBatch
-from ppma_contracts.jobs import JobList, JobView
 from ppma_contracts.manifest import (
     AppManifest,
     EventTypeDecl,
@@ -27,7 +27,7 @@ from ppma_contracts.manifest import (
 from ppma_contracts.memory import MemoryView, MemoryViewList, MemoryViewSummary, Statement
 from ppma_contracts.standard import (
     CommandOutcomePayload,
-    JobUpdatedPayload,
+    DispatchUpdatedPayload,
     MemoryUpdatedPayload,
     PolicyChangedPayload,
     PolicySetThresholdArgs,
@@ -52,7 +52,7 @@ SCHEMA_MODELS: tuple[type[BaseModel], ...] = (
     UserRequestPayload,
     PolicyChangedPayload,
     MemoryUpdatedPayload,
-    JobUpdatedPayload,
+    DispatchUpdatedPayload,
     UiNotifyArgs,
     UiAskArgs,
     UiDeliverBriefArgs,
@@ -60,9 +60,9 @@ SCHEMA_MODELS: tuple[type[BaseModel], ...] = (
     PolicySetThresholdArgs,
     UiAskResult,
     ResourcesReadResult,
-    # jobs.py — job views (docs/contract.md §8)
-    JobView,
-    JobList,
+    # dispatches.py — dispatch views (docs/contract.md §8)
+    DispatchView,
+    DispatchList,
     # converse.py — converse frames (docs/contract.md §8)
     ConverseRequest,
     ConverseDelta,

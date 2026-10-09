@@ -36,7 +36,7 @@ def build(profile: str = "fake", *, sandbox_root: Path | None = None) -> FastAPI
 
     Only ``fake`` exists in v0: deterministic fake model/harness adapters over in-memory storage
     (docs/plans/2026-10-09-phase2-fake-backend.md). ``sandbox_root`` defaults to a fresh temp
-    directory; job workspaces are created under it on demand.
+    directory; dispatch workspaces are created under it on demand.
     """
     if profile not in _PROFILES:
         raise ValueError(f"unknown profile {profile!r}; known profiles: {', '.join(_PROFILES)}")

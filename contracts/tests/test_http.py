@@ -21,8 +21,8 @@ EXPECTED_ROUTES = {
     ("POST", "/v0/spaces/{space}/converse"),
     ("GET", "/v0/spaces/{space}/memory/views"),
     ("GET", "/v0/spaces/{space}/memory/views/{view}"),
-    ("GET", "/v0/spaces/{space}/jobs"),
-    ("GET", "/v0/spaces/{space}/jobs/{job_id}"),
+    ("GET", "/v0/spaces/{space}/dispatches"),
+    ("GET", "/v0/spaces/{space}/dispatches/{dispatch_id}"),
     ("GET", "/v0/spaces/{space}/decisions/{decision_id}/explain"),
 }
 

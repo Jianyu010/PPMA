@@ -37,7 +37,7 @@ class CommitProvenance:
     """Who committed a state change, on what basis (AGENTS.md invariant 9: always recorded).
 
     ``actor`` is the committing component (e.g. ``"epistemic.commit"``); ``trigger`` names what
-    caused it (a message id, ``"timer:<id>"``, ``"job:<id>"``); ``basis`` lists the references
+    caused it (a message id, ``"timer:<id>"``, ``"dispatch:<id>"``); ``basis`` lists the references
     the change rests on (message ids, statement keys, resource uris).
     """
 
@@ -53,8 +53,8 @@ class StateRecord:
     """The current value of one state key, with the provenance of its last write.
 
     ``key`` is slash-separated, e.g. ``"apps/calendar/manifest"``,
-    ``"memory/about_me/statements/<id>"``, ``"jobs/<job_id>"``. ``version`` is the space version
-    at the commit that last wrote this key.
+    ``"memory/about_me/statements/<id>"``, ``"dispatches/<dispatch_id>"``. ``version`` is the
+    space version at the commit that last wrote this key.
     """
 
     space: str

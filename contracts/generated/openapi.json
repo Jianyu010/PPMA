@@ -199,6 +199,126 @@
         "title": "ConverseRequest",
         "type": "object"
       },
+      "DispatchList": {
+        "description": "A listing of dispatches in a space (docs/contract.md §8).",
+        "properties": {
+          "dispatches": {
+            "items": {
+              "$ref": "#/components/schemas/DispatchView"
+            },
+            "title": "Dispatches",
+            "type": "array"
+          }
+        },
+        "title": "DispatchList",
+        "type": "object"
+      },
+      "DispatchStatus": {
+        "description": "Lifecycle of a bounded dispatch launched by PPMA.",
+        "enum": [
+          "queued",
+          "running",
+          "reviewing",
+          "completed",
+          "failed",
+          "cancelled"
+        ],
+        "title": "DispatchStatus",
+        "type": "string"
+      },
+      "DispatchView": {
+        "description": "A dispatch's status as exposed to apps (docs/contract.md §8).",
+        "properties": {
+          "correlation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Groups the dispatch with the chain that caused it.",
+            "title": "Correlation Id"
+          },
+          "created_at": {
+            "description": "When the dispatch was created (UTC).",
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "decision_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The decision that started the dispatch.",
+            "title": "Decision Id"
+          },
+          "dispatch_id": {
+            "description": "ULID of the dispatch.",
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "title": "Dispatch Id",
+            "type": "string"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Progress in [0, 1].",
+            "title": "Progress"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DispatchStatus",
+            "description": "Current lifecycle status."
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One-line summary, once available.",
+            "title": "Summary"
+          },
+          "title": {
+            "description": "Human-readable dispatch title.",
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "description": "When the dispatch last changed status (UTC).",
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dispatch_id",
+          "status",
+          "title",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "DispatchView",
+        "type": "object"
+      },
       "ErrorResponse": {
         "description": "The single error body returned by every endpoint (docs/contract.md §8).",
         "properties": {
@@ -307,126 +427,6 @@
           }
         },
         "title": "IngestResult",
-        "type": "object"
-      },
-      "JobList": {
-        "description": "A listing of jobs in a space (docs/contract.md §8).",
-        "properties": {
-          "jobs": {
-            "items": {
-              "$ref": "#/components/schemas/JobView"
-            },
-            "title": "Jobs",
-            "type": "array"
-          }
-        },
-        "title": "JobList",
-        "type": "object"
-      },
-      "JobStatus": {
-        "description": "Lifecycle of a bounded job launched by PPMA.",
-        "enum": [
-          "queued",
-          "running",
-          "reviewing",
-          "completed",
-          "failed",
-          "cancelled"
-        ],
-        "title": "JobStatus",
-        "type": "string"
-      },
-      "JobView": {
-        "description": "A job's status as exposed to apps (docs/contract.md §8).",
-        "properties": {
-          "correlation_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Groups the job with the chain that caused it.",
-            "title": "Correlation Id"
-          },
-          "created_at": {
-            "description": "When the job was created (UTC).",
-            "format": "date-time",
-            "title": "Created At",
-            "type": "string"
-          },
-          "decision_id": {
-            "anyOf": [
-              {
-                "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The decision that started the job.",
-            "title": "Decision Id"
-          },
-          "job_id": {
-            "description": "ULID of the job.",
-            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-            "title": "Job Id",
-            "type": "string"
-          },
-          "progress": {
-            "anyOf": [
-              {
-                "maximum": 1.0,
-                "minimum": 0.0,
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Progress in [0, 1].",
-            "title": "Progress"
-          },
-          "status": {
-            "$ref": "#/components/schemas/JobStatus",
-            "description": "Current lifecycle status."
-          },
-          "summary": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "One-line summary, once available.",
-            "title": "Summary"
-          },
-          "title": {
-            "description": "Human-readable job title.",
-            "minLength": 1,
-            "title": "Title",
-            "type": "string"
-          },
-          "updated_at": {
-            "description": "When the job last changed status (UTC).",
-            "format": "date-time",
-            "title": "Updated At",
-            "type": "string"
-          }
-        },
-        "required": [
-          "job_id",
-          "status",
-          "title",
-          "created_at",
-          "updated_at"
-        ],
-        "title": "JobView",
         "type": "object"
       },
       "Kind": {
@@ -590,7 +590,7 @@
                 "type": "null"
               }
             ],
-            "description": "Groups a chain (one converse turn, one job).",
+            "description": "Groups a chain (one converse turn, one dispatch).",
             "title": "Correlation Id"
           },
           "decision_id": {
@@ -1191,9 +1191,9 @@
         "summary": "Explain a decision's full basis."
       }
     },
-    "/v0/spaces/{space}/jobs": {
+    "/v0/spaces/{space}/dispatches": {
       "get": {
-        "operationId": "list_jobs",
+        "operationId": "list_dispatches",
         "parameters": [
           {
             "in": "path",
@@ -1210,7 +1210,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/JobList"
+                  "$ref": "#/components/schemas/DispatchList"
                 }
               }
             },
@@ -1232,12 +1232,12 @@
             "bearerAuth": []
           }
         ],
-        "summary": "List bounded jobs."
+        "summary": "List bounded dispatches."
       }
     },
-    "/v0/spaces/{space}/jobs/{job_id}": {
+    "/v0/spaces/{space}/dispatches/{dispatch_id}": {
       "get": {
-        "operationId": "get_job",
+        "operationId": "get_dispatch",
         "parameters": [
           {
             "in": "path",
@@ -1250,10 +1250,10 @@
           },
           {
             "in": "path",
-            "name": "job_id",
+            "name": "dispatch_id",
             "required": true,
             "schema": {
-              "title": "Job Id",
+              "title": "Dispatch Id",
               "type": "string"
             }
           }
@@ -1263,7 +1263,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/JobView"
+                  "$ref": "#/components/schemas/DispatchView"
                 }
               }
             },
@@ -1295,7 +1295,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Read one bounded job's status."
+        "summary": "Read one bounded dispatch's status."
       }
     },
     "/v0/spaces/{space}/memory/views": {

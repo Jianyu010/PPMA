@@ -1,8 +1,8 @@
 """Decision & output gate: what Deliberation may accept (docs/architecture.md §2, 02).
 
 Outgoing commands are checked against the target app's manifest (stored globally in the reserved
-space) and against the contract's standard command types. Job results are proposals
-(AGENTS.md invariant 4): only a completed job whose artifact paths stay inside the workspace is
+space) and against the contract's standard command types. Dispatch results are proposals
+(AGENTS.md invariant 4): only a completed dispatch whose artifact paths stay inside the workspace is
 accepted.
 """
 
@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from ppma.epistemic import records
 from ppma.epistemic.decisions import CommandDraft
-from ppma.gateway.harness import JobOutcome, JobResult
+from ppma.gateway.harness import DispatchOutcome, DispatchResult
 from ppma.persistence.read import StateReader
 from ppma_contracts.base import RESERVED_NAMESPACES
 from ppma_contracts.envelope import Kind
@@ -21,7 +21,7 @@ from ppma_contracts.standard import STANDARD_TYPES
 
 
 class Gate:
-    """Validates commands and job proposals against the contract and stored manifests."""
+    """Validates commands and dispatch proposals against the contract and stored manifests."""
 
     def __init__(self, state: StateReader) -> None:
         self._state = state
@@ -52,10 +52,10 @@ class Gate:
             return [f"app '{command.target}' does not declare tool '{command.type}'"]
         return []
 
-    def review_job(self, result: JobResult) -> list[str]:
+    def review_dispatch(self, result: DispatchResult) -> list[str]:
         reasons: list[str] = []
-        if result.outcome is not JobOutcome.COMPLETED:
-            reasons.append(f"job outcome is {result.outcome.value}, expected completed")
+        if result.outcome is not DispatchOutcome.COMPLETED:
+            reasons.append(f"dispatch outcome is {result.outcome.value}, expected completed")
         for artifact in result.artifacts:
             if artifact.path.is_absolute():
                 reasons.append(f"artifact path is absolute: {artifact.path}")

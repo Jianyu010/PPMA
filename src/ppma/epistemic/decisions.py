@@ -2,7 +2,7 @@
 
 The Epistemic Core returns exactly one ``ActivationDecision`` per trigger. The Core itself
 commits what the decision accepts (state deltas, issued commands, the decision record); the
-Runtime then executes the lifecycle part (delivery, expiry timers, queueing a job). Nothing here
+Runtime then executes the lifecycle part (delivery, expiry timers, queueing a dispatch). Nothing
 touches storage: ``Delta`` is the Core's own vocabulary, translated to persistence write types
 only inside ``epistemic.commit`` (invariant 3).
 """
@@ -22,7 +22,7 @@ class DecisionKind(StrEnum):
     NOOP = "noop"
     UPDATE_STATE = "update_state"
     ISSUE_COMMAND = "issue_command"
-    START_JOB = "start_job"
+    DISPATCH = "dispatch"
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,8 +64,8 @@ class CommandDraft:
 
 
 @dataclass(frozen=True, slots=True)
-class JobRequest:
-    """What a START_JOB asks for. The Runtime turns it into a sandboxed ``JobEnvelope``."""
+class DispatchRequest:
+    """What a DISPATCH asks for. The Runtime turns it into a sandboxed ``DispatchEnvelope``."""
 
     title: str
     goal: str
@@ -82,7 +82,7 @@ class ActivationDecision:
     """The single, typed outcome of handling one trigger.
 
     Field use by kind: NOOP — none; UPDATE_STATE — ``deltas``; ISSUE_COMMAND — ``commands``
-    (and optionally ``deltas`` the commands depend on); START_JOB — ``job`` (and optionally
+    (and optionally ``deltas`` the commands depend on); DISPATCH — ``dispatch`` (and optionally
     ``deltas``). Every decision has an id, a one-line rationale and its basis (invariant 9).
     ``reply`` is the composed answer to a converse turn; any kind may carry one.
     """
@@ -93,19 +93,19 @@ class ActivationDecision:
     basis: tuple[BasisRef, ...] = ()
     deltas: tuple[Delta, ...] = ()
     commands: tuple[CommandDraft, ...] = ()
-    job: JobRequest | None = None
+    dispatch: DispatchRequest | None = None
     reply: str | None = None
 
     def __post_init__(self) -> None:
-        if self.kind is DecisionKind.NOOP and (self.deltas or self.commands or self.job):
-            raise ValueError("NOOP carries no deltas, commands or job")
+        if self.kind is DecisionKind.NOOP and (self.deltas or self.commands or self.dispatch):
+            raise ValueError("NOOP carries no deltas, commands or dispatch")
         if self.kind is DecisionKind.UPDATE_STATE and not self.deltas:
             raise ValueError("UPDATE_STATE needs at least one delta")
         if self.kind is DecisionKind.ISSUE_COMMAND and not self.commands:
             raise ValueError("ISSUE_COMMAND needs at least one command")
-        if self.kind is DecisionKind.START_JOB and self.job is None:
-            raise ValueError("START_JOB needs a job request")
+        if self.kind is DecisionKind.DISPATCH and self.dispatch is None:
+            raise ValueError("DISPATCH needs a dispatch request")
         if self.kind is not DecisionKind.ISSUE_COMMAND and self.commands:
             raise ValueError("only ISSUE_COMMAND carries commands")
-        if self.kind is not DecisionKind.START_JOB and self.job is not None:
-            raise ValueError("only START_JOB carries a job request")
+        if self.kind is not DecisionKind.DISPATCH and self.dispatch is not None:
+            raise ValueError("only DISPATCH carries a dispatch request")
