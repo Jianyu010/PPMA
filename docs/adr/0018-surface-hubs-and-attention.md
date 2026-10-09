@@ -41,7 +41,9 @@ stored instead (decision 6) because hub formation is a judgement that cannot be 
    through the pipeline; that is a recovery path, not the normal one.
 7. **Decide acts on surface changes, not on raw events.** The decide stage reads the surface diff
    (hub spawned, band crossed, status changed, an ask expired) and returns the
-   `ActivationDecision`. No surface change ⇒ `NOOP` or `UPDATE_STATE` only.
+   `ActivationDecision`. For event and timer triggers, no surface change ⇒ `NOOP` or
+   `UPDATE_STATE` only. A `UserMessageTrigger` (converse) is the exception: it always gets an
+   answer, composed from memory and the surface, even when no hub changes.
 8. Silence (ADR-0011) feeds attention: an ignored or dismissed ask is an outcome that bumps or
    lowers its hub per policy; `no_outcome` (app silence) does not touch importance.
 9. Policies plug in, the shape does not: decay half-life, bump sizes, band thresholds and the spawn

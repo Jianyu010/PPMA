@@ -43,7 +43,7 @@ same thing differently across contracts, which needed fuzzy matching to repair.
 
    | | STM (working memory) | LTM (consolidated) |
    |---|---|---|
-   | enters | from a single observation | only by promotion (see 4) or a user statement |
+   | enters | from a single observation | only by `promote` (verb in 4, rule in 5) or a user statement |
    | changes | `replace`: a newer observation of the same identity overwrites the claim | only by evidence: support adds a replica; contradiction lowers confidence and past a threshold `supersede`s it with a new item; never overwritten in place |
    | forgets | decays: not reinforced within its category's TTL → `deactivate` | not by time; by `supersede` or `deactivate` |
    | examples | a tentative plan, "client dinner Thu", today's intake so far | "runs Mon–Sat ~07:00", tennis partners, the playbook |
