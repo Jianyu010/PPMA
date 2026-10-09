@@ -103,9 +103,8 @@ class InMemoryEventLedger:
         return _copy_entry(entry) if entry is not None else None
 
     async def read(self, space: str, *, after: int = 0, limit: int = 100) -> Sequence[LedgerEntry]:
-        return [_copy_entry(entry) for entry in self._entries.get(space, []) if entry.seq > after][
-            :limit
-        ]
+        page = [entry for entry in self._entries.get(space, []) if entry.seq > after][:limit]
+        return [_copy_entry(entry) for entry in page]
 
     async def head(self, space: str) -> int:
         entries = self._entries.get(space, [])
