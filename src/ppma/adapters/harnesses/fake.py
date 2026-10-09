@@ -5,6 +5,7 @@ report into the envelope workspace and reports success. Used by tests and by
 ``ppma serve --profile fake`` (AGENTS.md §8). It never writes outside the job workspace.
 """
 
+import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,6 +19,12 @@ if TYPE_CHECKING:
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+def _write_report(path: Path, report: str) -> None:
+    """Write ``report`` to ``path`` (creating parent directories) — called off the event loop."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(report, encoding="utf-8")
 
 
 class FakeHarness:
@@ -57,8 +64,7 @@ class FakeHarness:
             "fake harness must write inside the job workspace"
         )
 
-        envelope.workspace.mkdir(parents=True, exist_ok=True)
-        report_path.write_text(report, encoding="utf-8")
+        await asyncio.to_thread(_write_report, report_path, report)
 
         artifact = Artifact(
             path=Path("report.md"),

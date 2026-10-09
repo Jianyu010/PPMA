@@ -36,6 +36,7 @@ def _result(
     job_id: str = "job-1",
     *,
     artifacts: tuple[Artifact, ...] = (),
+    usage: Usage | None = None,
     at: datetime | None = None,
 ) -> JobResult:
     return JobResult(
@@ -46,7 +47,7 @@ def _result(
         artifacts=artifacts,
         log="log",
         proposed_delta=None,
-        usage=Usage(),
+        usage=usage or Usage(),
         provenance=ModelProvenance(adapter="stub", model=None, at=at or datetime.now(UTC)),
     )
 
@@ -141,3 +142,56 @@ def test_run_job_drops_missing_artifact(tmp_path: Path) -> None:
     result = asyncio.run(run_job(harness, _envelope(tmp_path)))
     assert result.outcome is JobOutcome.COMPLETED
     assert result.artifacts == (kept,)
+
+
+def test_run_job_cost_over_budget_is_budget_exceeded(tmp_path: Path) -> None:
+    harness: Harness = StubHarness(_result(usage=Usage(cost_usd=0.5)))
+    envelope = _envelope(tmp_path, budget=Budget(max_wall_seconds=60, max_cost_usd=0.1))
+    result = asyncio.run(run_job(harness, envelope))
+    assert result.outcome is JobOutcome.BUDGET_EXCEEDED
+    assert "cost budget exceeded" in result.log
+    assert result.artifacts == ()
+    assert result.usage == Usage()
+
+
+def test_run_job_cost_at_budget_completes(tmp_path: Path) -> None:
+    harness: Harness = StubHarness(_result(usage=Usage(cost_usd=0.1)))
+    envelope = _envelope(tmp_path, budget=Budget(max_wall_seconds=60, max_cost_usd=0.1))
+    result = asyncio.run(run_job(harness, envelope))
+    assert result.outcome is JobOutcome.COMPLETED
+
+
+def test_run_job_tokens_over_budget_is_budget_exceeded(tmp_path: Path) -> None:
+    usage = Usage(input_tokens=50, output_tokens=60)
+    harness: Harness = StubHarness(_result(usage=usage))
+    envelope = _envelope(tmp_path, budget=Budget(max_wall_seconds=60, max_tokens=100))
+    result = asyncio.run(run_job(harness, envelope))
+    assert result.outcome is JobOutcome.BUDGET_EXCEEDED
+    assert "token budget exceeded" in result.log
+    assert result.usage == Usage()
+
+
+def test_run_job_tokens_at_budget_completes(tmp_path: Path) -> None:
+    usage = Usage(input_tokens=50, output_tokens=50)
+    harness: Harness = StubHarness(_result(usage=usage))
+    envelope = _envelope(tmp_path, budget=Budget(max_wall_seconds=60, max_tokens=100))
+    result = asyncio.run(run_job(harness, envelope))
+    assert result.outcome is JobOutcome.COMPLETED
+
+
+def test_run_job_unset_budgets_never_exceeded(tmp_path: Path) -> None:
+    usage = Usage(input_tokens=1000, output_tokens=1000, cost_usd=100.0)
+    harness: Harness = StubHarness(_result(usage=usage))
+    result = asyncio.run(run_job(harness, _envelope(tmp_path)))
+    assert result.outcome is JobOutcome.COMPLETED
+
+
+def test_run_job_artifact_symlink_loop_is_failed(tmp_path: Path) -> None:
+    (tmp_path / "a").symlink_to(tmp_path / "b", target_is_directory=True)
+    (tmp_path / "b").symlink_to(tmp_path / "a", target_is_directory=True)
+    artifact = Artifact(Path("a") / "loop.txt", None, "loop")
+    harness: Harness = StubHarness(_result(artifacts=(artifact,)))
+    result = asyncio.run(run_job(harness, _envelope(tmp_path)))
+    assert result.outcome is JobOutcome.FAILED
+    assert "Symlink loop" in result.log
+    assert result.artifacts == ()
