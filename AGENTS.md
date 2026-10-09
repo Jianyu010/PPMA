@@ -30,8 +30,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   API → Runtime → Epistemic Core → commit, on fake adapters and in-memory storage. `make check`
   runs the conformance suite against it (24/24). Contract release path exists (tag
   `contracts-vX.Y.Z`, human-pushed); no release has been cut yet.
-  Known gaps: command-expiry timers (`TimerTrigger` is defined but nothing fires it); job
-  `created_at` equals `updated_at`; no persistent storage adapter; reasoning is fake rules only.
+  Known gaps: job `created_at` equals `updated_at`; no persistent storage adapter; reasoning is
+  fake rules only.
+- 2026-10-09 — **Runtime/API review fixes** (`fix/runtime-review`): doorbell runs
+  `check_inbound` over every message before recording (whole-batch 422 `validation_error`); the
+  router fails open to the background lane when `decide` raises; `Lane.stop()` cancels every
+  pending future; `/stream` carries only commands and PPMA_TO_APP events (never `converse.*`);
+  the Runtime fires a command-expiry `TimerTrigger` per issued command (`runtime.activation`,
+  v0 in-memory).
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not

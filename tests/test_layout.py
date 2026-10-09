@@ -35,6 +35,7 @@ COMPONENTS = [
     "ppma.runtime.lanes",
     "ppma.runtime.doorbell",
     "ppma.runtime.delivery",
+    "ppma.runtime.activation",
     "ppma.runtime.jobs",
     "ppma.runtime.service",
     "ppma.gateway",

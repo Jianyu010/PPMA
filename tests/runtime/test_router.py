@@ -1,10 +1,20 @@
 """Tests for ``ppma.runtime.router`` — System-1 triage of an event into a lane."""
 
+import logging
+
 import pytest
 
 from ppma.adapters.models.fake import FakeDecider
+from ppma.gateway.models import DecideRequest, Decision
 from ppma.runtime.router import Router
 from tests.runtime import helpers
+
+
+class _FailingDecider:
+    """A decider that always raises, to prove the router fails open."""
+
+    async def decide(self, request: DecideRequest) -> Decision:
+        raise RuntimeError("decide down")
 
 
 @pytest.mark.anyio
@@ -29,3 +39,15 @@ async def test_attended_app_specific_type_routes_to_background() -> None:
     router = Router(FakeDecider(rules={"runtime.triage": "attend"}))
 
     assert await router.route(helpers.event("s1", "notes.page_saved")) == "background"
+
+
+@pytest.mark.anyio
+async def test_decider_failure_fails_open_to_background(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    router = Router(_FailingDecider())
+
+    with caplog.at_level(logging.ERROR, logger="ppma.runtime.router"):
+        assert await router.route(helpers.event("s1", "notes.page_saved")) == "background"
+
+    assert any("decider failed" in record.getMessage() for record in caplog.records)

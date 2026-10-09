@@ -1,17 +1,19 @@
 """Doorbell & ingress: validate a batch, then record and route it (docs/architecture.md §2, 01).
 
 Every inbound message enters here. The whole batch is validated first so a rejected batch records
-nothing (docs/contract.md §8): a ``kind: command`` message or a space disagreement raises
-``IngestRejected``. Accepted messages are recorded through the Core (dedupe on id); non-duplicates
-are then routed and submitted to a lane fire-and-forget, so the doorbell never awaits a decision.
+nothing (docs/contract.md §8): a ``kind: command`` message, a space disagreement, or any message
+failing the contract's ingress rules raises ``IngestRejected`` with the matching error code.
+Accepted messages are recorded through the Core (dedupe on id); non-duplicates are then routed and
+submitted to a lane fire-and-forget, so the doorbell never awaits a decision.
 """
 
 from ppma.epistemic.core import EpistemicCore
 from ppma.epistemic.triggers import EventTrigger
 from ppma.runtime.lanes import LaneItem, Lanes
 from ppma.runtime.router import Router
-from ppma_contracts.errors import COMMANDS_NOT_ACCEPTED, SPACE_MISMATCH
+from ppma_contracts.errors import COMMANDS_NOT_ACCEPTED, SPACE_MISMATCH, VALIDATION
 from ppma_contracts.ingest import IngestResult, MessageBatch
+from ppma_contracts.standard import check_inbound
 
 
 class IngestRejected(Exception):
@@ -47,6 +49,16 @@ class Doorbell:
                 "message space disagrees with the request path",
                 mismatched,
             )
+
+        problems: list[str] = []
+        offending_ids: list[str] = []
+        for message in batch.messages:
+            reasons = check_inbound(message)
+            if reasons:
+                offending_ids.append(message.id)
+                problems.extend(reasons)
+        if problems:
+            raise IngestRejected(VALIDATION, "; ".join(problems), offending_ids)
 
         accepted: list[str] = []
         duplicates: list[str] = []

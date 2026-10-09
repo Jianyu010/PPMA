@@ -6,11 +6,13 @@ fake-backend.md decision 5) through the production Runtime → Core → commit p
 """
 
 import asyncio
+from datetime import timedelta
 from pathlib import Path
 
 import anyio
 import pytest
 
+from ppma.epistemic.expiry import ExpiryPolicy
 from ppma.gateway.harness import JobEnvelope, JobResult
 from ppma_contracts.converse import ConverseDelta, ConverseDone, ConverseRequest
 from ppma_contracts.ingest import MessageBatch
@@ -226,6 +228,39 @@ async def test_stop_returns_promptly_while_a_job_is_inflight(tmp_path: Path) -> 
     finally:
         with anyio.fail_after(2.0):
             await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_issued_command_schedules_an_expiry_timer_that_fires(tmp_path: Path) -> None:
+    built = helpers.build_runtime(
+        tmp_path,
+        expiry=ExpiryPolicy(per_type={}, default=timedelta(milliseconds=50)),
+        expiry_grace=timedelta(milliseconds=10),
+    )
+    await built.core.register_manifest(_manifest())
+    await built.runtime.start()
+    try:
+        stream = built.runtime.delivery.stream(_SPACE, "notes")
+        await built.runtime.doorbell.ingest(
+            _SPACE,
+            MessageBatch(
+                messages=[helpers.event(_SPACE, "user.request", payload={"text": "remind me"})]
+            ),
+        )
+        entries = await helpers.collect_until(stream, lambda entry: entry.message.type == UI_NOTIFY)
+        command_id = entries[-1].message.id
+
+        async def expiry_fired() -> bool:
+            for record in await built.state.list(_SPACE, prefix="decisions/"):
+                if record.value.get("trigger") == f"timer:expiry:{command_id}":
+                    return True
+            return False
+
+        with anyio.fail_after(5.0):
+            while not await expiry_fired():
+                await anyio.sleep(0.01)
+    finally:
+        await built.runtime.stop()
 
 
 @pytest.mark.anyio

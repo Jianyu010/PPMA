@@ -8,7 +8,7 @@ only — it never decides domain truth and never commits state.
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from ppma.agents.sandbox import Sandbox
 from ppma.epistemic.commit import CONVERSE_TURN
@@ -19,11 +19,13 @@ from ppma.epistemic.triggers import (
     INTERACTIVE,
     JOBS,
     Profile,
+    TimerTrigger,
     Trigger,
     UserMessageTrigger,
 )
 from ppma.gateway.harness import Harness
 from ppma.persistence.read import EventLedgerReader
+from ppma.runtime.activation import ExpiryTimers, Sleeper, default_sleep
 from ppma.runtime.delivery import Delivery
 from ppma.runtime.doorbell import Doorbell
 from ppma.runtime.jobs import JobRunner
@@ -42,8 +44,16 @@ from ppma_contracts.ids import new_ulid
 _UNKNOWN_APP_VERSION = "0.0.0"
 
 
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
 class Runtime:
-    """Wires the doorbell, router, lanes, delivery and job runner into one daemon."""
+    """Wires the doorbell, router, lanes, delivery, expiry timers and job runner into one daemon.
+
+    ``expiry_grace`` is added to each issued command's deadline before its expiry timer fires
+    (ADR-0011); ``clock`` and ``sleep`` are injectable so tests can shorten the wait.
+    """
 
     def __init__(
         self,
@@ -52,6 +62,10 @@ class Runtime:
         ledger: EventLedgerReader,
         harness: Harness,
         sandbox: Sandbox,
+        *,
+        expiry_grace: timedelta = timedelta(seconds=60),
+        clock: Callable[[], datetime] = _utcnow,
+        sleep: Sleeper = default_sleep,
     ) -> None:
         self._core = core
         self._router = router
@@ -66,6 +80,9 @@ class Runtime:
         }
         self._lanes: Lanes = lanes
         self._jobs = JobRunner(core, harness, sandbox, lanes)
+        self._timers = ExpiryTimers(
+            grace=expiry_grace, clock=clock, sleep=sleep, submit=self._submit_timer_trigger
+        )
         self.doorbell = Doorbell(core, router, lanes)
         self.delivery = Delivery(ledger)
 
@@ -97,7 +114,28 @@ class Runtime:
             )
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
+        self._schedule_command_expiries(trigger.space, handled)
         return handled
+
+    def _schedule_command_expiries(self, space: str, handled: Handled) -> None:
+        """Schedule one expiry timer per issued command (ADR-0011).
+
+        ``handled.applied.commands`` holds the committed ledger entries aligned 1:1 with
+        ``handled.decision.commands``; each entry's message id is the command id the timer keys on.
+        """
+        for draft, entry in zip(handled.decision.commands, handled.applied.commands, strict=True):
+            if draft.expires_at is None:
+                continue
+            command_id = entry.message.id
+            task = asyncio.create_task(
+                self._timers.run(space, command_id, draft.expires_at),
+                name=f"expiry:{command_id}",
+            )
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+
+    def _submit_timer_trigger(self, trigger: TimerTrigger) -> None:
+        self._lanes[BACKGROUND.name].submit_detached(LaneItem(trigger=trigger))
 
     def converse(self, space: str, request: ConverseRequest) -> AsyncIterator[ConverseFrame]:
         """Stream a converse turn as ``converse.delta`` frames and a terminal frame."""
