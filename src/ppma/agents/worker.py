@@ -1,9 +1,11 @@
 """Worker — run one bounded job through the ``Harness`` port (docs/architecture.md §2, 03).
 
-The worker is the proposal-side runner: it enforces the job's wall-clock and deadline budget,
-never lets a harness exception propagate (the failure is staged for the Core to review), and
-sanitizes the result before returning. Whatever comes back is still a PROPOSAL — the Epistemic
-Core is the sole commit authority (AGENTS.md invariant 4).
+The worker is the proposal-side runner: it enforces the job's wall-clock, deadline, cost and
+token budgets, never lets a harness exception propagate (the failure is staged for the Core to
+review), and sanitizes the result before returning. Blocking filesystem checks are offloaded to a
+worker thread with ``asyncio.to_thread`` so the event loop never blocks (AGENTS.md §7). Whatever
+comes back is still a PROPOSAL — the Epistemic Core is the sole commit authority (AGENTS.md
+invariant 4).
 """
 
 import asyncio
@@ -32,6 +34,19 @@ def _artifacts_within_workspace(result: JobResult, workspace: Path) -> bool:
     return all((workspace / a.path).resolve().is_relative_to(root) for a in result.artifacts)
 
 
+def _budget_violation(envelope: JobEnvelope, result: JobResult) -> str | None:
+    """Return one line naming the budget the result exceeded, or ``None`` if within all limits."""
+    budget = envelope.budget
+    usage = result.usage
+    if budget.max_cost_usd is not None and usage.cost_usd > budget.max_cost_usd:
+        return f"cost budget exceeded (used {usage.cost_usd} of {budget.max_cost_usd})"
+    if budget.max_tokens is not None:
+        tokens = usage.input_tokens + usage.output_tokens
+        if tokens > budget.max_tokens:
+            return f"token budget exceeded (used {tokens} of {budget.max_tokens})"
+    return None
+
+
 def _failure(
     harness_name: str, job_id: str, outcome: JobOutcome, log: str, at: datetime
 ) -> JobResult:
@@ -57,8 +72,10 @@ async def run_job(
     """Run ``envelope`` on ``harness`` under its budget and return a staged ``JobResult``.
 
     A non-positive budget (wall clock or deadline) and an ``asyncio.TimeoutError`` both yield a
-    ``TIMED_OUT`` proposal. A harness exception, a result whose ``job_id`` does not match the
-    envelope, or an artifact whose path escapes the workspace yield a ``FAILED`` proposal.
+    ``TIMED_OUT`` proposal. A COMPLETED result whose usage exceeds the cost or token budget yields
+    a ``BUDGET_EXCEEDED`` proposal. A harness exception, a result whose ``job_id`` does not match
+    the envelope, an artifact whose path escapes the workspace, or an artifact path that cannot be
+    resolved (a symlink loop or an ``OSError``) yield a ``FAILED`` proposal.
     """
     now = clock()
     timeout = _timeout_seconds(envelope, now)
@@ -96,7 +113,17 @@ async def run_job(
             f"harness returned job_id {result.job_id!r}, expected {envelope.job_id!r}",
             clock(),
         )
-    if not _artifacts_within_workspace(result, envelope.workspace):
+    try:
+        contained = await asyncio.to_thread(_artifacts_within_workspace, result, envelope.workspace)
+    except (OSError, RuntimeError) as exc:
+        return _failure(
+            harness.name,
+            envelope.job_id,
+            JobOutcome.FAILED,
+            f"artifact path resolution failed: {type(exc).__name__}: {exc}",
+            clock(),
+        )
+    if not contained:
         return _failure(
             harness.name,
             envelope.job_id,
@@ -104,4 +131,10 @@ async def run_job(
             "artifact path escapes the job workspace",
             clock(),
         )
-    return stage(result, envelope.workspace)
+    if result.outcome is JobOutcome.COMPLETED:
+        violation = _budget_violation(envelope, result)
+        if violation is not None:
+            return _failure(
+                harness.name, envelope.job_id, JobOutcome.BUDGET_EXCEEDED, violation, clock()
+            )
+    return await asyncio.to_thread(stage, result, envelope.workspace)
