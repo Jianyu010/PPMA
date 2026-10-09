@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-10-09
+- Refines: ADR-0004 (its domain-logic bullet)
 - Resolves: AGENTS.md §15 "where domain modules live"
 
 ## Context
