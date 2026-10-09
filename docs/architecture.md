@@ -128,7 +128,7 @@ only by `epistemic.commit` (enforced in CI).
 |---|---|
 | 00 API | `api.app` (mounts `ppma_contracts.http.ROUTES` by `operation_id`), `api.sse`, `api.auth` |
 | 01 Runtime | `runtime.doorbell`, `runtime.router` (System-1 triage), `runtime.lanes`, `runtime.delivery`, `runtime.jobs`, `runtime.service` (`Runtime`) |
-| 02 Epistemic Core | `epistemic.core` (`EpistemicCore` facade), `triggers`, `decisions`, `records` (state layout), `deliberation`, `gate`, `calibration`, `commit` (sole writer), `views` (read renderers) |
+| 02 Epistemic Core | `epistemic.core` (`EpistemicCore` facade), `triggers`, `decisions`, `records` (state layout), `deliberation`, `gate`, `calibration`, `expiry` (command deadlines), `commit` (sole writer), `views` (read renderers) |
 | 03 Agent Module | `agents.sandbox`, `agents.worker`, `agents.staging` |
 | 04 Persistence | `persistence.read`, `persistence.write` (Protocols) |
 | South ports | `gateway.types`, `gateway.models`, `gateway.harness` |
