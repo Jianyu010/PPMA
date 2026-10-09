@@ -1,4 +1,4 @@
-"""Result staging — sanitize a dispatch proposal before the Core reviews it (architecture.md §2).
+"""Result staging — sanitize a dispatch proposal before the Core reviews it (ARCHITECTURE.md §2).
 
 Agents propose, never commit (AGENTS.md invariant 4); staging is the last proposal-side check.
 ``stage`` drops artifacts whose files no longer exist on disk so a proposal never references a

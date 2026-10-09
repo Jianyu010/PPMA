@@ -1,4 +1,4 @@
-"""Dispatch lifecycle: a DISPATCH decision becomes a bounded sandboxed run (architecture.md §2).
+"""Dispatch lifecycle: a DISPATCH decision becomes a bounded sandboxed run (ARCHITECTURE.md §2).
 
 After ``core.handle`` returns a DISPATCH decision, the Runtime runs
 ``DispatchRunner.start_dispatch`` as a
