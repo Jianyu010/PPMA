@@ -4,6 +4,6 @@ Doorbell & ingress, System-1 router (``decide`` port), lanes (``interactive``, `
 ``jobs``), delivery of events/commands to apps, job lifecycle and converse streaming.
 Executes routing and lifecycle; never decides domain truth or commits state.
 
-Modules: ``router``, ``lanes``, ``doorbell``, ``delivery``, ``jobs``, ``service`` (composition).
-Planned: ``activation`` (timers / expiry).
+Modules: ``router``, ``lanes``, ``doorbell``, ``delivery``, ``activation`` (command-expiry
+timers), ``jobs``, ``service`` (composition).
 """

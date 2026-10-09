@@ -87,6 +87,32 @@ async def test_handler_failure_fails_the_future_but_the_worker_keeps_running() -
 
 
 @pytest.mark.anyio
+async def test_stop_cancels_queued_and_inflight_futures() -> None:
+    started = asyncio.Event()
+
+    async def handler(
+        trigger: Trigger,
+        profile: Profile,
+        on_delta: Callable[[str], Awaitable[None]] | None,
+    ) -> Handled:
+        assert isinstance(trigger, TimerTrigger)
+        if trigger.timer_id == "inflight":
+            started.set()
+            await asyncio.sleep(3600)
+        return _handled("d0")
+
+    lane = Lane("test", BACKGROUND, 1, handler)
+    await lane.start()
+    inflight = lane.submit(_item("inflight"))
+    await started.wait()
+    queued = lane.submit(_item("queued"))
+    await lane.stop()
+
+    assert inflight.cancelled()
+    assert queued.cancelled()
+
+
+@pytest.mark.anyio
 async def test_detached_failure_emits_no_never_retrieved_warning(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

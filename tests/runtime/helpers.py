@@ -6,7 +6,7 @@ tests exercise the real object graph under the asyncio backend without any model
 
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +20,7 @@ from ppma.epistemic.calibration import FixedCalibrator
 from ppma.epistemic.commit import Committer
 from ppma.epistemic.core import EpistemicCore
 from ppma.epistemic.deliberation import Deliberation
+from ppma.epistemic.expiry import ExpiryPolicy
 from ppma.epistemic.gate import Gate
 from ppma.epistemic.views import Views
 from ppma.gateway.harness import Harness
@@ -41,16 +42,33 @@ class Built:
     views: Views
 
 
-def build_runtime(root: Path, *, harness: Harness | None = None) -> Built:
-    """Wire the real Core + Runtime over fresh in-memory stores and fake adapters."""
+def build_runtime(
+    root: Path,
+    *,
+    harness: Harness | None = None,
+    expiry: ExpiryPolicy | None = None,
+    expiry_grace: timedelta = timedelta(seconds=60),
+) -> Built:
+    """Wire the real Core + Runtime over fresh in-memory stores and fake adapters.
+
+    ``expiry`` overrides the Core's command-deadline policy; ``expiry_grace`` is the Runtime's
+    extra wait before a command-expiry timer fires (ADR-0011).
+    """
     ledger = InMemoryEventLedger()
     state = InMemoryStateStore()
     committer = Committer(ledger, state)
     gate = Gate(state)
     deliberation = Deliberation(FakeGenerator(), state, gate)
-    core = EpistemicCore(deliberation, gate, FixedCalibrator(), committer)
+    core = EpistemicCore(deliberation, gate, FixedCalibrator(), committer, expiry=expiry)
     router = Router(FakeDecider())
-    runtime = Runtime(core, router, ledger, harness or FakeHarness(), Sandbox(root))
+    runtime = Runtime(
+        core,
+        router,
+        ledger,
+        harness or FakeHarness(),
+        Sandbox(root),
+        expiry_grace=expiry_grace,
+    )
     return Built(runtime=runtime, core=core, ledger=ledger, state=state, views=Views(state))
 
 

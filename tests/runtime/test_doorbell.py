@@ -7,7 +7,7 @@ import pytest
 
 from ppma.runtime.doorbell import IngestRejected
 from ppma_contracts.envelope import Kind, Message, Source
-from ppma_contracts.errors import COMMANDS_NOT_ACCEPTED, SPACE_MISMATCH
+from ppma_contracts.errors import COMMANDS_NOT_ACCEPTED, SPACE_MISMATCH, VALIDATION
 from ppma_contracts.ids import new_ulid
 from ppma_contracts.ingest import MessageBatch
 from tests.runtime import helpers
@@ -78,3 +78,79 @@ async def test_doorbell_reports_duplicates_on_repost(tmp_path: Path) -> None:
     assert second.duplicates == [message.id]
     entries = list(await built.ledger.read(_SPACE, after=0, limit=100))
     assert [entry.message.id for entry in entries] == [message.id]
+
+
+@pytest.mark.anyio
+async def test_doorbell_rejects_ppma_sourced_message(tmp_path: Path) -> None:
+    built = helpers.build_runtime(tmp_path)
+    message = helpers.event(_SPACE, "notes.page_saved", app="ppma")
+    batch = MessageBatch(messages=[message])
+
+    with pytest.raises(IngestRejected) as exc:
+        await built.runtime.doorbell.ingest(_SPACE, batch)
+
+    assert exc.value.code == VALIDATION
+    assert exc.value.ids == [message.id]
+    assert list(await built.ledger.read(_SPACE, after=0, limit=100)) == []
+
+
+@pytest.mark.anyio
+async def test_doorbell_rejects_outcome_without_causation_id(tmp_path: Path) -> None:
+    built = helpers.build_runtime(tmp_path)
+    message = helpers.event(
+        _SPACE, "command.outcome", payload={"status": "executed", "path": "auto"}
+    )
+    batch = MessageBatch(messages=[message])
+
+    with pytest.raises(IngestRejected) as exc:
+        await built.runtime.doorbell.ingest(_SPACE, batch)
+
+    assert exc.value.code == VALIDATION
+    assert exc.value.ids == [message.id]
+    assert "causation_id" in exc.value.detail
+    assert list(await built.ledger.read(_SPACE, after=0, limit=100)) == []
+
+
+@pytest.mark.anyio
+async def test_doorbell_rejects_app_sent_reserved_type(tmp_path: Path) -> None:
+    built = helpers.build_runtime(tmp_path)
+    message = helpers.event(
+        _SPACE, "ppma.memory_updated", payload={"view": "about_me", "version": 1}
+    )
+    batch = MessageBatch(messages=[message])
+
+    with pytest.raises(IngestRejected) as exc:
+        await built.runtime.doorbell.ingest(_SPACE, batch)
+
+    assert exc.value.code == VALIDATION
+    assert exc.value.ids == [message.id]
+    assert list(await built.ledger.read(_SPACE, after=0, limit=100)) == []
+
+
+@pytest.mark.anyio
+async def test_doorbell_rejects_invalid_standard_payload(tmp_path: Path) -> None:
+    built = helpers.build_runtime(tmp_path)
+    message = helpers.event(_SPACE, "user.correction", payload={})
+    batch = MessageBatch(messages=[message])
+
+    with pytest.raises(IngestRejected) as exc:
+        await built.runtime.doorbell.ingest(_SPACE, batch)
+
+    assert exc.value.code == VALIDATION
+    assert exc.value.ids == [message.id]
+    assert list(await built.ledger.read(_SPACE, after=0, limit=100)) == []
+
+
+@pytest.mark.anyio
+async def test_doorbell_rejects_whole_batch_when_one_message_is_invalid(tmp_path: Path) -> None:
+    built = helpers.build_runtime(tmp_path)
+    valid = helpers.event(_SPACE, "notes.page_saved")
+    invalid = helpers.event(_SPACE, "notes.page_saved", app="ppma")
+    batch = MessageBatch(messages=[valid, invalid])
+
+    with pytest.raises(IngestRejected) as exc:
+        await built.runtime.doorbell.ingest(_SPACE, batch)
+
+    assert exc.value.code == VALIDATION
+    assert exc.value.ids == [invalid.id]
+    assert list(await built.ledger.read(_SPACE, after=0, limit=100)) == []

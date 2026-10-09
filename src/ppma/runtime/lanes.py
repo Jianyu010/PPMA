@@ -49,6 +49,7 @@ class Lane:
         self._handler = handler
         self._queue: asyncio.Queue[tuple[LaneItem, asyncio.Future[Handled]]] = asyncio.Queue()
         self._workers: list[asyncio.Task[None]] = []
+        self._pending: set[asyncio.Future[Handled]] = set()
 
     async def start(self) -> None:
         """Spawn the worker pool."""
@@ -58,6 +59,8 @@ class Lane:
     def submit(self, item: LaneItem) -> asyncio.Future[Handled]:
         """Queue ``item`` and return the future the worker will settle with the ``Handled``."""
         future: asyncio.Future[Handled] = asyncio.get_running_loop().create_future()
+        self._pending.add(future)
+        future.add_done_callback(self._pending.discard)
         self._queue.put_nowait((item, future))
         return future
 
@@ -67,11 +70,20 @@ class Lane:
         future.add_done_callback(_retrieve_outcome)
 
     async def stop(self) -> None:
-        """Cancel the workers and await them (in-flight handlers are cancelled cleanly)."""
+        """Cancel the workers, then cancel every unsettled future (queued or in-flight).
+
+        A worker cancelled mid-handler leaves its future pending; a caller awaiting that future
+        (e.g. converse) would otherwise hang forever. Cancelling the leftover futures makes stop
+        settle them all.
+        """
         for worker in self._workers:
             worker.cancel()
         await asyncio.gather(*self._workers, return_exceptions=True)
         self._workers.clear()
+        for future in list(self._pending):
+            if not future.done():
+                future.cancel()
+        self._pending.clear()
 
     async def _worker(self) -> None:
         while True:

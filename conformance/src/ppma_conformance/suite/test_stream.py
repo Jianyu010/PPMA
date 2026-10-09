@@ -7,8 +7,9 @@ import pytest
 
 from ppma_conformance.builders import make_event
 from ppma_conformance.client import ConformanceClient
-from ppma_conformance.sse import SseEvent
+from ppma_conformance.sse import SseEvent, parse_sse
 from ppma_conformance.suite._helpers import stream_messages
+from ppma_contracts.converse import ConverseRequest
 from ppma_contracts.envelope import Message
 from ppma_contracts.ingest import MessageBatch
 from ppma_contracts.standard import PPMA_MEMORY_UPDATED, USER_CORRECTION
@@ -120,3 +121,16 @@ def test_stream_resume(client: ConformanceClient, space: str) -> None:
         "the first re-delivered message after Last-Event-ID was not the message that followed "
         f"the cursor: {resumed[0][1].id!r} != {second_message_id!r}"
     )
+
+
+def test_stream_excludes_converse_messages(client: ConformanceClient, space: str) -> None:
+    _post_correction(client, space)
+
+    with client.converse(space, ConverseRequest(app="conformance", text="hello")) as response:
+        response.raise_for_status()
+        for _ in parse_sse(response.iter_lines()):
+            pass
+
+    delivered = _stream(client, space, limit=5)
+    assert delivered, "expected the stream to deliver the memory_updated event"
+    assert all(not message.type.startswith("converse.") for _, message in delivered)

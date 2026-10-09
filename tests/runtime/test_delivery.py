@@ -1,6 +1,6 @@
 """Tests for ``ppma.runtime.delivery`` — the per-app filter over PPMA-originated messages."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -26,17 +26,33 @@ def _ppma_event(space: str, type_: str, *, target: str | None = None) -> Message
     )
 
 
+def _command(space: str, type_: str, *, target: str) -> Message:
+    return Message(
+        id=new_ulid(),
+        kind=Kind.COMMAND,
+        type=type_,
+        space=space,
+        source=Source(app="ppma", app_version="0.0.0"),
+        target=target,
+        occurred_at=_NOW,
+        expires_at=_NOW + timedelta(hours=1),
+        confidence=0.8,
+        rationale="why",
+        decision_id=new_ulid(),
+    )
+
+
 @pytest.mark.anyio
-async def test_stream_yields_only_ppma_messages_for_the_requesting_app() -> None:
+async def test_stream_yields_commands_and_projection_events_for_the_app() -> None:
     ledger = InMemoryEventLedger(clock=lambda: _NOW)
     await ledger.append(_SPACE, helpers.event(_SPACE, "notes.page_saved"))
-    to_notes = _ppma_event(_SPACE, "ui.notify", target="notes")
-    to_calendar = _ppma_event(_SPACE, "ui.notify", target="calendar")
+    to_notes = _command(_SPACE, "notes.touch", target="notes")
+    to_calendar = _command(_SPACE, "notes.touch", target="calendar")
     broadcast = _ppma_event(_SPACE, "ppma.memory_updated")
     await ledger.append(_SPACE, to_notes)
     await ledger.append(_SPACE, to_calendar)
     await ledger.append(_SPACE, broadcast)
-    sentinel = _ppma_event(_SPACE, "ppma.sentinel")
+    sentinel = _command(_SPACE, "notes.touch", target="notes")
     await ledger.append(_SPACE, sentinel)
 
     delivery = Delivery(ledger)
@@ -51,3 +67,22 @@ async def test_stream_yields_only_ppma_messages_for_the_requesting_app() -> None
         sentinel.id,
     ]
     assert all(entry.message.source.app == "ppma" for entry in collected)
+
+
+@pytest.mark.anyio
+async def test_stream_never_yields_internal_or_unknown_event_types() -> None:
+    ledger = InMemoryEventLedger(clock=lambda: _NOW)
+    turn = _ppma_event(_SPACE, "converse.turn")
+    unknown = _ppma_event(_SPACE, "ppma.internal_thing")
+    await ledger.append(_SPACE, turn)
+    await ledger.append(_SPACE, unknown)
+    sentinel = _command(_SPACE, "notes.touch", target="notes")
+    await ledger.append(_SPACE, sentinel)
+
+    delivery = Delivery(ledger)
+    collected = await helpers.collect_until(
+        delivery.stream(_SPACE, "notes"),
+        lambda entry: entry.message.id == sentinel.id,
+    )
+
+    assert [entry.message.id for entry in collected] == [sentinel.id]

@@ -6,10 +6,14 @@ to the background lane; app-specific types are triaged by the System-1 ``decide`
 drops land outside the pond without any model reasoning.
 """
 
+import logging
+
 from ppma.epistemic.triggers import BACKGROUND as BACKGROUND_PROFILE
 from ppma.gateway.models import Decider, DecideRequest
 from ppma_contracts.envelope import Message
 from ppma_contracts.standard import STANDARD_TYPES
+
+logger = logging.getLogger(__name__)
 
 
 class Router:
@@ -27,5 +31,11 @@ class Router:
             options=("ignore", "attend"),
             task="runtime.triage",
         )
-        decision = await self._decider.decide(request)
+        try:
+            decision = await self._decider.decide(request)
+        except Exception:
+            # Fail open: a recorded event must never lose its routing. A retried event would be
+            # deduped and skipped, so routing it to the background lane is the only safe fallback.
+            logger.exception("decider failed during triage; routing to the background lane")
+            return BACKGROUND_PROFILE.name
         return BACKGROUND_PROFILE.name if decision.value == "attend" else None
