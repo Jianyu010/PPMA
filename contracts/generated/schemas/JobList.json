@@ -38,6 +38,7 @@
         "decision_id": {
           "anyOf": [
             {
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
               "type": "string"
             },
             {
@@ -50,6 +51,7 @@
         },
         "job_id": {
           "description": "ULID of the job.",
+          "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
           "title": "Job Id",
           "type": "string"
         },

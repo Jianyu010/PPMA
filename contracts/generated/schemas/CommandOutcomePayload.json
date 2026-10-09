@@ -16,7 +16,8 @@
         "rejected",
         "modified",
         "expired",
-        "failed"
+        "failed",
+        "dismissed"
       ],
       "title": "OutcomeStatus",
       "type": "string"

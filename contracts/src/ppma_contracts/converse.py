@@ -10,6 +10,7 @@ from pydantic import Field, TypeAdapter
 
 from ppma_contracts.base import AppId, ContractModel, NonEmptyStr
 from ppma_contracts.envelope import ResourceRef
+from ppma_contracts.ids import Ulid
 
 
 class ConverseRequest(ContractModel):
@@ -32,7 +33,7 @@ class ConverseDone(ContractModel):
     """Terminal frame: the reply is complete."""
 
     type: Literal["converse.done"] = "converse.done"
-    decision_id: str
+    decision_id: Ulid
     correlation_id: str | None = None
 
 

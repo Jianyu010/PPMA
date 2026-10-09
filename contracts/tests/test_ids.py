@@ -3,6 +3,8 @@
 import re
 from datetime import UTC, datetime
 
+import pytest
+
 from ppma_contracts.ids import ULID_PATTERN, new_ulid
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -41,3 +43,8 @@ def test_default_timestamp_is_now() -> None:
     after = datetime.now(UTC)
     ms = _decode(ulid[:10])
     assert int(before.timestamp() * 1000) <= ms <= int(after.timestamp() * 1000)
+
+
+def test_naive_datetime_is_rejected() -> None:
+    with pytest.raises(ValueError, match="timezone-aware"):
+        new_ulid(datetime(2026, 10, 9, 0, 0, 0))

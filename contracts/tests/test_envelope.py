@@ -8,12 +8,15 @@ from pydantic import ValidationError
 
 from ppma_contracts.envelope import Kind, Message
 
+DECISION_ID = "01J9Q0GRYV4F8E6PXZB6H0X9M0"
+
 VALID_COMMAND = {
     "kind": "command",
     "target": "notes",
     "confidence": 0.8,
     "rationale": "midterm is soon",
-    "decision_id": "d-1",
+    "decision_id": DECISION_ID,
+    "expires_at": "2026-10-10T00:00:00Z",
     "type": "ui.notify",
     "payload": {"title": "Hi", "body": "there"},
 }
@@ -28,17 +31,28 @@ def test_event_is_valid_by_default(make_message: Callable[..., Message]) -> None
 
 def test_command_without_confidence_fails(make_message: Callable[..., Message]) -> None:
     with pytest.raises(ValidationError):
-        make_message(kind="command", target="notes", rationale="r", decision_id="d-1")
+        make_message(kind="command", target="notes", rationale="r", decision_id=DECISION_ID)
 
 
 def test_command_without_target_fails(make_message: Callable[..., Message]) -> None:
     with pytest.raises(ValidationError):
-        make_message(kind="command", confidence=0.8, rationale="r", decision_id="d-1")
+        make_message(kind="command", confidence=0.8, rationale="r", decision_id=DECISION_ID)
+
+
+def test_command_without_expires_at_fails(make_message: Callable[..., Message]) -> None:
+    with pytest.raises(ValidationError, match="expires_at"):
+        make_message(
+            kind="command",
+            target="notes",
+            confidence=0.8,
+            rationale="r",
+            decision_id=DECISION_ID,
+        )
 
 
 def test_command_missing_fields_lists_every_one(make_message: Callable[..., Message]) -> None:
     with pytest.raises(ValidationError, match="target, confidence"):
-        make_message(kind="command", rationale="r", decision_id="d-1")
+        make_message(kind="command", rationale="r", decision_id=DECISION_ID)
 
 
 def test_event_with_confidence_fails(make_message: Callable[..., Message]) -> None:
@@ -53,7 +67,7 @@ def test_event_with_rationale_fails(make_message: Callable[..., Message]) -> Non
 
 def test_event_with_decision_id_fails(make_message: Callable[..., Message]) -> None:
     with pytest.raises(ValidationError):
-        make_message(decision_id="d-1")
+        make_message(decision_id=DECISION_ID)
 
 
 def test_event_with_expires_at_fails(make_message: Callable[..., Message]) -> None:
@@ -92,11 +106,11 @@ def test_unknown_top_level_fields_are_ignored(make_message: Callable[..., Messag
 
 def test_expires_at_must_be_after_occurred_at(make_message: Callable[..., Message]) -> None:
     with pytest.raises(ValidationError):
-        make_message(**VALID_COMMAND, expires_at="2026-10-09T00:00:00Z")
+        make_message(**{**VALID_COMMAND, "expires_at": "2026-10-09T00:00:00Z"})
 
 
 def test_expires_at_after_occurred_at_is_allowed(make_message: Callable[..., Message]) -> None:
-    message = make_message(**VALID_COMMAND, expires_at="2026-10-10T00:00:00Z")
+    message = make_message(**{**VALID_COMMAND, "expires_at": "2026-10-10T00:00:00Z"})
     assert message.expires_at == datetime(2026, 10, 10, tzinfo=UTC)
 
 

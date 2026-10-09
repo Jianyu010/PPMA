@@ -39,6 +39,8 @@ def test_make_command_is_valid() -> None:
     assert command.rationale is not None
     assert command.rationale != ""
     assert command.decision_id is not None
+    assert command.expires_at is not None
+    assert command.expires_at > command.occurred_at
 
 
 def test_conformance_manifest_declares_touch() -> None:

@@ -37,5 +37,7 @@ def new_ulid(now: datetime | None = None) -> str:
     """
     if now is None:
         now = datetime.now(UTC)
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must be a timezone-aware datetime (UTC)")
     timestamp_ms = int(now.timestamp() * 1000)
     return _encode((timestamp_ms << 80) | secrets.randbits(80), 26)

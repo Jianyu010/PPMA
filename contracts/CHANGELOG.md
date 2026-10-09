@@ -6,6 +6,15 @@ fields and message types (tolerant reader), so additive changes are non-breaking
 ## Unreleased
 
 ## 0.1.0 — unreleased
+- `base.Probability` rejects booleans (JSON `true`/`false` are not coerced to 1.0/0.0).
+- `APP_ID_PATTERN` tightened to `^[a-z][a-z0-9]*$` (no underscore: an app id is its URI scheme).
+- ULID-typed ids: `Message.decision_id`, `ConverseDone.decision_id`, `Explanation.decision_id`,
+  `JobView.job_id`, `JobView.decision_id`, `JobUpdatedPayload.job_id`; `Statement.id` stays `str`.
+- `ids.new_ulid(now)` raises `ValueError` for a naive `now`.
+- Commands require `expires_at` (ADR-0011); `OutcomeStatus.dismissed` (path must be `asked`).
+- `Explanation.basis` requires at least one item (no decision without a basis).
+- `AppManifest.emits/tools/resources` and `MemoryView.statements` are tuples (immutable).
+- `standard.check_inbound` — the contract's ingress rules for any backend (docs/contract.md §8).
 - Package skeleton: module layout, HTTP route table type, export pipeline. No models yet.
 - `ids.py` — ULID identifier type and a dependency-free generator.
 - `envelope.py` — `Message`, `Kind`, `Source`, `ResourceRef` with command/event validation.

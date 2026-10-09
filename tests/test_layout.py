@@ -18,6 +18,7 @@ COMPONENTS = [
     "ppma.epistemic.core",
     "ppma.epistemic.decisions",
     "ppma.epistemic.deliberation",
+    "ppma.epistemic.expiry",
     "ppma.epistemic.gate",
     "ppma.epistemic.records",
     "ppma.epistemic.triggers",

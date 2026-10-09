@@ -5,7 +5,7 @@ well-formed contract messages (docs/contract.md §3, §5). They are unit-tested 
 ``conformance/tests``.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ppma_contracts.envelope import Kind, Message, Source
@@ -59,12 +59,14 @@ def make_command(
     *,
     source: Source | None = None,
     occurred_at: datetime | None = None,
+    expires_at: datetime | None = None,
     payload: dict[str, Any] | None = None,
     confidence: float = 0.8,
     rationale: str = "test command",
     decision_id: str | None = None,
 ) -> Message:
     """Build a valid ``kind="command"`` message (used to prove commands are rejected)."""
+    occurred = occurred_at or utcnow()
     return Message(
         id=new_ulid(),
         kind=Kind.COMMAND,
@@ -72,7 +74,8 @@ def make_command(
         space=space,
         source=source or conformance_source(),
         target=target,
-        occurred_at=occurred_at or utcnow(),
+        occurred_at=occurred,
+        expires_at=expires_at or occurred + timedelta(hours=1),
         payload=payload or {},
         confidence=confidence,
         rationale=rationale,

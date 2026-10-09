@@ -30,6 +30,31 @@ def test_probability_is_bounded(p: float) -> None:
         _Sample(at=datetime.now(UTC), p=p, type="notes.page_saved")
 
 
+def test_probability_rejects_python_booleans() -> None:
+    with pytest.raises(ValidationError):
+        _Sample(at=datetime.now(UTC), p=True, type="notes.page_saved")
+    with pytest.raises(ValidationError):
+        _Sample(at=datetime.now(UTC), p=False, type="notes.page_saved")
+
+
+def test_probability_rejects_json_booleans() -> None:
+    with pytest.raises(ValidationError):
+        _Sample.model_validate_json(
+            '{"at": "2026-10-09T00:00:00Z", "p": true, "type": "ui.notify"}'
+        )
+
+
+def test_probability_accepts_int_and_float_json() -> None:
+    as_int = _Sample.model_validate_json(
+        '{"at": "2026-10-09T00:00:00Z", "p": 1, "type": "ui.notify"}'
+    )
+    as_float = _Sample.model_validate_json(
+        '{"at": "2026-10-09T00:00:00Z", "p": 0.5, "type": "ui.notify"}'
+    )
+    assert as_int.p == 1.0
+    assert as_float.p == 0.5
+
+
 @pytest.mark.parametrize("bad", ["notes", "Notes.saved", "notes.", ".saved", "notes.page-saved"])
 def test_message_types_are_dotted_and_namespaced(bad: str) -> None:
     with pytest.raises(ValidationError):

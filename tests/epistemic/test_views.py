@@ -22,6 +22,9 @@ from ppma_contracts.memory import MemoryView, MemoryViewList, StatementOrigin
 
 _NOW = datetime(2026, 10, 9, 12, 0, 0, tzinfo=UTC)
 _SPACE = "space1"
+_JOB_ID = "01J9Q0GRYV4F8E6PXZB6H0X9M1"
+_JOB_DECISION_ID = "01J9Q0GRYV4F8E6PXZB6H0X9M4"
+_EXPLAIN_DECISION_ID = "01J9Q0GRYV4F8E6PXZB6H0X9M7"
 
 
 def _fixed_clock() -> datetime:
@@ -66,7 +69,7 @@ def _statement_decision() -> ActivationDecision:
 
 def _start_job_decision() -> ActivationDecision:
     return ActivationDecision(
-        decision_id="d4",
+        decision_id=_JOB_DECISION_ID,
         kind=DecisionKind.START_JOB,
         rationale="explore",
         basis=(BasisRef(kind="event", ref="m4"),),
@@ -117,18 +120,18 @@ def test_job_round_trips_with_created_at_equal_to_updated_at() -> None:
     async def scenario() -> JobView | None:
         views, committer = _views()
         await committer.apply(
-            _SPACE, _start_job_decision(), trigger="m4", job_id="j1", requested_by="notes"
+            _SPACE, _start_job_decision(), trigger="m4", job_id=_JOB_ID, requested_by="notes"
         )
-        return await views.job(_SPACE, "j1")
+        return await views.job(_SPACE, _JOB_ID)
 
     job = asyncio.run(scenario())
     assert job is not None
-    assert job.job_id == "j1"
+    assert job.job_id == _JOB_ID
     assert job.status is JobStatus.QUEUED
     assert job.title == "Explore idea"
     assert job.created_at == _NOW
     assert job.updated_at == _NOW
-    assert job.decision_id == "d4"
+    assert job.decision_id == _JOB_DECISION_ID
     assert job.correlation_id is None
     assert job.progress is None
 
@@ -137,29 +140,29 @@ def test_jobs_lists_all_jobs() -> None:
     async def scenario() -> JobList:
         views, committer = _views()
         await committer.apply(
-            _SPACE, _start_job_decision(), trigger="m4", job_id="j1", requested_by="notes"
+            _SPACE, _start_job_decision(), trigger="m4", job_id=_JOB_ID, requested_by="notes"
         )
         return await views.jobs(_SPACE)
 
     result = asyncio.run(scenario())
-    assert [job.job_id for job in result.jobs] == ["j1"]
+    assert [job.job_id for job in result.jobs] == [_JOB_ID]
 
 
 def test_explanation_round_trips_rationale_and_basis() -> None:
     async def scenario() -> Explanation | None:
         views, committer = _views()
         decision = ActivationDecision(
-            decision_id="d7",
+            decision_id=_EXPLAIN_DECISION_ID,
             kind=DecisionKind.NOOP,
             rationale="because",
             basis=(BasisRef(kind="event", ref="m1", note="calendar"),),
         )
         await committer.apply(_SPACE, decision, trigger="m1")
-        return await views.explanation(_SPACE, "d7")
+        return await views.explanation(_SPACE, _EXPLAIN_DECISION_ID)
 
     explanation = asyncio.run(scenario())
     assert explanation is not None
-    assert explanation.decision_id == "d7"
+    assert explanation.decision_id == _EXPLAIN_DECISION_ID
     assert explanation.rationale == "because"
     assert [(item.kind, item.ref, item.note) for item in explanation.basis] == [
         ("event", "m1", "calendar")

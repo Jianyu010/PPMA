@@ -56,14 +56,17 @@ receiver's obligations differ (ADR-0004).
 | `resources` | `[ResourceRef]` | References to app-owned content (`notes://page/123`) instead of bytes. |
 | `confidence` | float [0,1] | *Command only, required.* Calibrated P(command is correct as issued). §6 |
 | `rationale` | string | *Command only, required.* One human-readable line: why. |
-| `decision_id` | string | *Command only, required.* Handle for `explain`. |
-| `expires_at` | datetime? | *Command only, optional.* After this the app must not execute; it reports `expired`. |
+| `decision_id` | string (ULID) | *Command only, required.* Handle for `explain`. |
+| `expires_at` | datetime? | *Command only, required.* PPMA always sets a deadline; after it the app must not execute and reports `expired`. |
 
 `ResourceRef = {uri, mime_type?, title?}`. Small content may be inlined in `payload`; files are
 referenced, and PPMA reads them on demand (§5).
 
 **Tolerant reader rule:** consumers MUST ignore unknown fields and unknown `type`s.
 This is what makes additive changes non-breaking.
+
+PPMA-generated identifiers — `decision_id` (also on `converse.done`, `Explanation`), `job_id` and
+`JobView.job_id` — are ULIDs. `Statement.id` stays a plain string: apps may supply it.
 
 ## 4. Standard message types (v0)
 
@@ -74,7 +77,7 @@ These are reserved and defined by the contract:
 
 | type | payload | meaning |
 |---|---|---|
-| `command.outcome` | `{status, path, result?, detail?, modified_args?}` | `status`: `executed` \| `rejected` \| `modified` \| `expired` \| `failed`. `path`: `auto` \| `asked`. `causation_id` = the command id. `result` = the tool's return value (MCP-style). |
+| `command.outcome` | `{status, path, result?, detail?, modified_args?}` | `status`: `executed` \| `rejected` \| `modified` \| `expired` \| `failed` \| `dismissed`. `path`: `auto` \| `asked`; `dismissed` ⇒ `path: asked`. `causation_id` = the command id. `result` = the tool's return value (MCP-style). |
 | `user.correction` | `{text, statement_id?, structured?}` | User asserts something about themselves/project. **User authority: PPMA must accept**, then propagate. |
 | `user.request` | `{text, resources?}` | Explicit user ask. PPMA decides what it becomes (answer, command, job). |
 | `policy.changed` | `{tool, threshold, always_ask, pinned}` | User edited an execution-policy entry in the app. |
@@ -122,6 +125,9 @@ AppManifest {
   mode flag — execution thresholds key on the tool name.
 - Resource reads travel over the command channel (`resources.read`), so an app needs no
   inbound server: one outbound POST + one SSE stream is enough.
+- **App id shape:** `^[a-z][a-z0-9]*$` — lowercase, no underscore. An app id is also its resource
+  URI scheme (`notes://`) and `_` is illegal in URI schemes (RFC 3986). Message-type segments
+  *after* the namespace still allow `_` (`notes.page_saved`).
 
 ## 6. Execution policy (app-side) and confidence
 
@@ -138,6 +144,21 @@ PPMA emits instructions + confidence. **The app decides auto-execute vs ask** (A
 - **Confidence semantics are part of the contract:** a calibrated probability that the command
   is correct as issued. A backend whose confidence is not calibrated (e.g. raw LLM self-report)
   must calibrate before emitting. This keeps user thresholds meaningful across backend swaps.
+
+### Silence (ADR-0011)
+
+PPMA's only actionable output is a decision, delivered as commands with a deadline. Silence is
+read from the command's outcome:
+
+- **ignored** — `command.outcome{status: expired, path: asked}`: the ask was shown and its deadline
+  passed without an answer;
+- **dismissed** — `command.outcome{status: dismissed, path: asked}`: the user closed the ask
+  without accepting or rejecting it (`rejected` remains an explicit "no");
+- **app silence** — no `command.outcome` at all by `expires_at` (+ grace): a delivery/app problem,
+  not a user signal. PPMA's own timer fires and records `no_outcome`.
+
+Silence outcomes are calibration labels and Deliberation inputs like any other outcome; they are
+never treated as acceptance. Every command therefore carries a required `expires_at`.
 
 ## 7. Provenance
 
@@ -169,6 +190,22 @@ Corrections are not an endpoint: they are `user.correction` events on `/messages
   is recorded.
 - The snapshot, status and explain endpoints return `MemoryViewList`, `MemoryView`, `JobList`,
   `JobView`, or `Explanation` as `application/json`.
+
+**Ingress validation**
+
+Every backend applies the contract's ingress rules to every message of a `POST /messages` batch
+*before recording anything*, and rejects the whole batch (422 `validation_error`, offending ids in
+`ErrorResponse.ids`) if any message fails. `ppma_contracts.standard.check_inbound(message)` is the
+reference implementation; empty list = acceptable:
+
+- `kind` must be `event`;
+- `source.app` must not be `ppma`;
+- a `type` in a reserved namespace (`ppma.*`, `command.*`, `user.*`, `policy.*`, `ui.*`,
+  `resources.*`, `converse.*`) must be a registered standard type with direction app→PPMA;
+- a registered type's payload must validate against its model;
+- `command.outcome` requires `causation_id`.
+
+Unknown app-namespace types are accepted (tolerant reader, §3).
 
 **Errors**
 

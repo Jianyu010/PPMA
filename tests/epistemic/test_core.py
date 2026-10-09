@@ -48,7 +48,7 @@ def _core() -> tuple[EpistemicCore, InMemoryEventLedger, InMemoryStateStore, Vie
     committer = Committer(ledger, state, clock=lambda: _NOW, ids=_ids())
     gate = Gate(state)
     deliberation = Deliberation(FakeGenerator(), state, gate, ids=_ids())
-    core = EpistemicCore(deliberation, gate, FixedCalibrator(), committer)
+    core = EpistemicCore(deliberation, gate, FixedCalibrator(), committer, clock=lambda: _NOW)
     return core, ledger, state, Views(state)
 
 

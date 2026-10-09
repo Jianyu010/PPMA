@@ -52,6 +52,12 @@ def test_command_outcome_modified_with_args_is_valid() -> None:
     assert payload.status is OutcomeStatus.MODIFIED
 
 
+def test_command_outcome_dismissed_requires_asked_path() -> None:
+    assert CommandOutcomePayload(status="dismissed", path="asked").status is OutcomeStatus.DISMISSED
+    with pytest.raises(ValidationError, match="path 'asked'"):
+        CommandOutcomePayload(status="dismissed", path="auto")
+
+
 def test_command_outcome_other_status_forbids_modified_args() -> None:
     with pytest.raises(ValidationError):
         CommandOutcomePayload(status="executed", path="auto", modified_args={"start": "09:00"})
@@ -115,7 +121,8 @@ def test_parse_payload_raises_on_kind_mismatch(make_message: Callable[..., Messa
         target="notes",
         confidence=0.9,
         rationale="r",
-        decision_id="d-1",
+        decision_id="01J9Q0GRYV4F8E6PXZB6H0X9M0",
+        expires_at="2026-10-10T00:00:00Z",
         payload={"status": "executed", "path": "auto"},
     )
     with pytest.raises(ValueError, match="is a event type"):

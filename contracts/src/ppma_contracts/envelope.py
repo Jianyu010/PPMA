@@ -88,14 +88,14 @@ class Message(ContractModel):
         default=None,
         description="Command only, required. One human-readable line: why.",
     )
-    decision_id: str | None = Field(
+    decision_id: Ulid | None = Field(
         default=None,
         description="Command only, required. Handle for ``explain``.",
     )
     expires_at: UtcDatetime | None = Field(
         default=None,
-        description="Command only, optional. After this the app must not execute; it "
-        "reports ``expired``.",
+        description="Command only, required. PPMA always sets a deadline; after it the app "
+        "must not execute and reports ``expired``.",
     )
 
     @model_validator(mode="after")
@@ -103,7 +103,7 @@ class Message(ContractModel):
         if self.kind is Kind.COMMAND:
             missing = [
                 name
-                for name in ("target", "confidence", "rationale", "decision_id")
+                for name in ("target", "confidence", "rationale", "decision_id", "expires_at")
                 if getattr(self, name) is None
             ]
             if missing:

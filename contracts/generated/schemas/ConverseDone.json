@@ -14,6 +14,7 @@
       "title": "Correlation Id"
     },
     "decision_id": {
+      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
       "title": "Decision Id",
       "type": "string"
     },

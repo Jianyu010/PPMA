@@ -55,6 +55,7 @@
   "description": "A snapshot of a single memory view (docs/contract.md §8).",
   "properties": {
     "statements": {
+      "default": [],
       "items": {
         "$ref": "#/$defs/Statement"
       },

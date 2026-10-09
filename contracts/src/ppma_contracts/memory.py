@@ -36,7 +36,7 @@ class MemoryView(ContractModel):
 
     view: NonEmptyStr
     version: int = Field(ge=0)
-    statements: list[Statement] = Field(default_factory=list)
+    statements: tuple[Statement, ...] = ()
     updated_at: UtcDatetime | None = None
 
     @model_validator(mode="after")

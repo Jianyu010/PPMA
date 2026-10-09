@@ -8,6 +8,7 @@ contract's constants below.
 from pydantic import Field
 
 from ppma_contracts.base import ContractModel, NonEmptyStr
+from ppma_contracts.ids import Ulid
 
 BASIS_EVENT = "event"
 BASIS_STATEMENT = "statement"
@@ -28,6 +29,6 @@ class BasisItem(ContractModel):
 class Explanation(ContractModel):
     """Full basis of a decision, fetched via ``GET /decisions/{decision_id}/explain``."""
 
-    decision_id: NonEmptyStr
+    decision_id: Ulid
     rationale: NonEmptyStr
-    basis: list[BasisItem] = Field(default_factory=list)
+    basis: list[BasisItem] = Field(min_length=1)

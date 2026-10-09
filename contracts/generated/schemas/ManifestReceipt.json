@@ -2,7 +2,7 @@
   "description": "Acknowledgement returned by ``PUT /v0/apps/{app}/manifest`` (docs/contract.md §8).",
   "properties": {
     "app": {
-      "pattern": "^[a-z][a-z0-9_]*$",
+      "pattern": "^[a-z][a-z0-9]*$",
       "title": "App",
       "type": "string"
     },

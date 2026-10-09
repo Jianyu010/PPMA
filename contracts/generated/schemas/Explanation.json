@@ -40,11 +40,12 @@
       "items": {
         "$ref": "#/$defs/BasisItem"
       },
+      "minItems": 1,
       "title": "Basis",
       "type": "array"
     },
     "decision_id": {
-      "minLength": 1,
+      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
       "title": "Decision Id",
       "type": "string"
     },
@@ -56,7 +57,8 @@
   },
   "required": [
     "decision_id",
-    "rationale"
+    "rationale",
+    "basis"
   ],
   "title": "Explanation",
   "type": "object"
