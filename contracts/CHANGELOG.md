@@ -5,7 +5,7 @@ fields and message types (tolerant reader), so additive changes are non-breaking
 
 ## Unreleased
 
-## 0.1.0 — unreleased
+## 0.1.0 — 2026-10-10
 - Renamed job -> dispatch on the wire and in models (ADR-0014).
 - `base.Probability` rejects booleans (JSON `true`/`false` are not coerced to 1.0/0.0).
 - `APP_ID_PATTERN` tightened to `^[a-z][a-z0-9]*$` (no underscore: an app id is its URI scheme).
