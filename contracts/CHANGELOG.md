@@ -15,7 +15,6 @@ fields and message types (tolerant reader), so additive changes are non-breaking
 - `Explanation.basis` requires at least one item (no decision without a basis).
 - `AppManifest.emits/tools/resources` and `MemoryView.statements` are tuples (immutable).
 - `standard.check_inbound` — the contract's ingress rules for any backend (docs/contract.md §8).
-- Package skeleton: module layout, HTTP route table type, export pipeline. No models yet.
 - `ids.py` — ULID identifier type and a dependency-free generator.
 - `envelope.py` — `Message`, `Kind`, `Source`, `ResourceRef` with command/event validation.
 - `jobs.py` — `JobStatus`, `JobView`, `JobList`.
