@@ -13,6 +13,7 @@ ledger appends one transaction: state commits first, so a crash can lose a notif
 deliver a command whose decision is unrecorded.
 """
 
+import hashlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -33,6 +34,26 @@ CONVERSE_TURN = "converse.turn"
 """Message type of a recorded converse turn (docs/contract.md §4)."""
 
 _JOBS_PREFIX = "jobs/"
+
+_CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+
+def _command_id(decision_id: str, index: int) -> str:
+    """The stable id of command ``index`` of a decision (docs/contract.md §3).
+
+    A ULID's first 10 chars encode its timestamp and the last 16 its entropy. Reusing the
+    decision's timestamp prefix and deriving the entropy from ``sha256(f"{decision_id}:{index}")``
+    makes command ids deterministic, so a retried ``apply`` appends the same id and ledger dedupe
+    makes the retry idempotent.
+    """
+    digest = hashlib.sha256(f"{decision_id}:{index}".encode()).digest()
+    entropy = int.from_bytes(digest[:10], "big")
+    chars: list[str] = []
+    for _ in range(16):
+        chars.append(_CROCKFORD[entropy & 0x1F])
+        entropy >>= 5
+    chars.reverse()
+    return f"{decision_id[:10]}{''.join(chars)}"
 
 
 def _utcnow() -> datetime:
@@ -145,7 +166,11 @@ class Committer:
         changes: list[StateChange] = [_to_change(delta) for delta in decision.deltas]
         views = _touched_views(decision.deltas)
         for view in views:
-            changes.append(_to_change(records.view_meta_delta(view)))
+            if any(delta.key == records.view_meta_key(view) for delta in decision.deltas):
+                continue
+            changes.append(
+                _to_change(records.view_meta_delta(view, title=await self._meta_title(space, view)))
+            )
         changes.append(
             _to_change(
                 records.decision_delta(
@@ -172,6 +197,7 @@ class Committer:
                         decision_id=decision.decision_id,
                         requested_by=requested_by,
                         correlation_id=correlation_id,
+                        created_at=self._clock().isoformat(),
                     )
                 )
             )
@@ -193,6 +219,7 @@ class Committer:
                     source,
                     decision.decision_id,
                     draft,
+                    index,
                     confidences[index],
                     causation_id,
                     correlation_id,
@@ -250,18 +277,27 @@ class Committer:
             events=tuple(events),
         )
 
+    async def _meta_title(self, space: str, view: str) -> str | None:
+        """The stored meta title of ``view`` (or ``None``) so auto meta touches don't clobber it."""
+        record = await self._state.get(space, records.view_meta_key(view))
+        if record is None:
+            return None
+        title = record.value.get("title")
+        return title if isinstance(title, str) else None
+
     async def _append_command(
         self,
         space: str,
         source: Source,
         decision_id: str,
         draft: CommandDraft,
+        index: int,
         confidence: float,
         causation_id: str | None,
         correlation_id: str | None,
     ) -> AppendResult:
         message = Message(
-            id=self._ids(),
+            id=_command_id(decision_id, index),
             kind=Kind.COMMAND,
             type=draft.type,
             space=space,
@@ -329,6 +365,7 @@ class Committer:
                 "correlation_id": value.get("correlation_id"),
                 "progress": progress,
                 "summary": summary,
+                "created_at": value.get("created_at"),
             },
         )
         result = await self._state.commit(

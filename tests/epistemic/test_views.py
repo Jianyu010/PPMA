@@ -11,10 +11,13 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 
 from ppma.adapters.storage.memory import InMemoryEventLedger, InMemoryStateStore
+from ppma.epistemic import records
 from ppma.epistemic.commit import Committer
 from ppma.epistemic.decisions import ActivationDecision, BasisRef, DecisionKind, Delta, JobRequest
 from ppma.epistemic.views import Views
 from ppma.gateway.harness import Budget
+from ppma.persistence.read import CommitProvenance
+from ppma.persistence.write import StateChange
 from ppma_contracts.explain import Explanation
 from ppma_contracts.jobs import JobList, JobStatus, JobView
 from ppma_contracts.manifest import AppManifest
@@ -29,6 +32,14 @@ _EXPLAIN_DECISION_ID = "01J9Q0GRYV4F8E6PXZB6H0X9M7"
 
 def _fixed_clock() -> datetime:
     return _NOW
+
+
+class _MutableClock:
+    def __init__(self, now: datetime) -> None:
+        self.now = now
+
+    def __call__(self) -> datetime:
+        return self.now
 
 
 def _ids() -> Callable[[], str]:
@@ -146,6 +157,59 @@ def test_jobs_lists_all_jobs() -> None:
 
     result = asyncio.run(scenario())
     assert [job.job_id for job in result.jobs] == [_JOB_ID]
+
+
+def test_job_created_at_comes_from_stored_value() -> None:
+    t0 = datetime(2026, 10, 9, 12, 0, 0, tzinfo=UTC)
+    t1 = datetime(2026, 10, 9, 13, 0, 0, tzinfo=UTC)
+
+    async def scenario() -> JobView | None:
+        clock = _MutableClock(t0)
+        ledger = InMemoryEventLedger(clock=clock)
+        state = InMemoryStateStore(clock=clock)
+        committer = Committer(ledger, state, clock=clock, ids=_ids())
+        views = Views(state)
+        await committer.apply(
+            _SPACE, _start_job_decision(), trigger="m4", job_id=_JOB_ID, requested_by="notes"
+        )
+        clock.now = t1
+        await committer.update_job(_SPACE, _JOB_ID, status=JobStatus.RUNNING)
+        return await views.job(_SPACE, _JOB_ID)
+
+    job = asyncio.run(scenario())
+    assert job is not None
+    assert job.created_at == t0
+    assert job.updated_at == t1
+
+
+def test_job_created_at_falls_back_to_updated_at_when_absent() -> None:
+    async def scenario() -> JobView | None:
+        state = InMemoryStateStore(clock=_fixed_clock)
+        views = Views(state)
+        await state.commit(
+            _SPACE,
+            [
+                StateChange(
+                    key=records.job_key(_JOB_ID),
+                    value={
+                        "title": "Explore idea",
+                        "status": "queued",
+                        "decision_id": _JOB_DECISION_ID,
+                        "requested_by": "notes",
+                        "correlation_id": None,
+                        "progress": None,
+                        "summary": None,
+                    },
+                )
+            ],
+            CommitProvenance(actor="test", trigger="test", decision_id=None, basis=(), at=_NOW),
+        )
+        return await views.job(_SPACE, _JOB_ID)
+
+    job = asyncio.run(scenario())
+    assert job is not None
+    assert job.created_at == _NOW
+    assert job.updated_at == _NOW
 
 
 def test_explanation_round_trips_rationale_and_basis() -> None:

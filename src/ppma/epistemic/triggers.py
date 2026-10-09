@@ -53,6 +53,20 @@ class JobResultTrigger:
     result: JobResult
 
 
+COMMAND_EXPIRY = "command_expiry"
+"""``TimerTrigger.payload["kind"]`` for a command that reached its deadline without an outcome."""
+
+
+def command_expiry_trigger(space: str, command_id: str, fired_at: datetime) -> TimerTrigger:
+    """The timer PPMA schedules per issued command, fired at its deadline (ADR-0011)."""
+    return TimerTrigger(
+        space,
+        timer_id=f"expiry:{command_id}",
+        fired_at=fired_at,
+        payload={"kind": COMMAND_EXPIRY, "command_id": command_id},
+    )
+
+
 Trigger = EventTrigger | UserMessageTrigger | TimerTrigger | JobResultTrigger
 
 

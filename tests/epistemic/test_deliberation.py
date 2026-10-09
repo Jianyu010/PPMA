@@ -13,11 +13,13 @@ from ppma.epistemic.deliberation import Deliberation
 from ppma.epistemic.gate import Gate
 from ppma.epistemic.triggers import (
     BACKGROUND,
+    COMMAND_EXPIRY,
     INTERACTIVE,
     EventTrigger,
     JobResultTrigger,
     TimerTrigger,
     UserMessageTrigger,
+    command_expiry_trigger,
 )
 from ppma.gateway import (
     Artifact,
@@ -154,12 +156,13 @@ def _deliberation(
 
 def _job_result(
     *,
+    job_id: str = "j1",
     report: str = "report",
     outcome: JobOutcome = JobOutcome.COMPLETED,
     artifacts: Sequence[Artifact] = (),
 ) -> JobResult:
     return JobResult(
-        job_id="j1",
+        job_id=job_id,
         outcome=outcome,
         report=report,
         evidence=(),
@@ -474,3 +477,138 @@ def test_rejected_job_result_records_a_failure() -> None:
     assert failed.value is not None
     assert failed.value["status"] == "failed"
     assert failed.value["summary"] == "job outcome is budget_exceeded, expected completed"
+
+
+def test_job_result_with_mismatched_job_id_is_a_noop() -> None:
+    async def scenario() -> ActivationDecision:
+        state = State()
+        await _seed_delta(
+            state,
+            "_space",
+            records.job_delta(
+                "j1",
+                title="Explore: Gauss law",
+                status=JobStatus.RUNNING,
+                decision_id="d0",
+                requested_by="explorepal",
+            ),
+        )
+        trigger = JobResultTrigger(
+            space="_space", job_id="j1", decision_id="d0", result=_job_result(job_id="j2")
+        )
+        deliberation = _deliberation(FakeGenerator(), _ids(), state=state)
+        return await deliberation.run(trigger, BACKGROUND)
+
+    decision = asyncio.run(scenario())
+
+    assert decision.kind is DecisionKind.NOOP
+    assert decision.rationale == "job result does not match job record"
+    assert decision.basis == (BasisRef(kind="job", ref="j1"),)
+
+
+def test_job_result_with_mismatched_decision_id_is_a_noop() -> None:
+    async def scenario() -> ActivationDecision:
+        state = State()
+        await _seed_delta(
+            state,
+            "_space",
+            records.job_delta(
+                "j1",
+                title="Explore: Gauss law",
+                status=JobStatus.RUNNING,
+                decision_id="d0",
+                requested_by="explorepal",
+            ),
+        )
+        trigger = JobResultTrigger(
+            space="_space", job_id="j1", decision_id="d-other", result=_job_result(job_id="j1")
+        )
+        deliberation = _deliberation(FakeGenerator(), _ids(), state=state)
+        return await deliberation.run(trigger, BACKGROUND)
+
+    decision = asyncio.run(scenario())
+
+    assert decision.kind is DecisionKind.NOOP
+    assert decision.rationale == "job result does not match job record"
+    assert decision.basis == (BasisRef(kind="job", ref="j1"),)
+
+
+def test_command_expiry_trigger_builds_an_expiry_timer() -> None:
+    timer = command_expiry_trigger("_space", "cmd1", _NOW)
+
+    assert timer.space == "_space"
+    assert timer.timer_id == "expiry:cmd1"
+    assert timer.fired_at == _NOW
+    assert timer.payload == {"kind": COMMAND_EXPIRY, "command_id": "cmd1"}
+
+
+def test_command_expiry_without_outcome_records_no_outcome() -> None:
+    async def scenario() -> ActivationDecision:
+        trigger = command_expiry_trigger("_space", "cmd1", _NOW)
+        deliberation = _deliberation(FakeGenerator(), _ids())
+        return await deliberation.run(trigger, BACKGROUND)
+
+    decision = asyncio.run(scenario())
+
+    assert decision.kind is DecisionKind.UPDATE_STATE
+    assert decision.rationale == "App silence: no outcome by the command's deadline"
+    assert decision.basis == (BasisRef(kind="timer", ref="expiry:cmd1"),)
+    delta = decision.deltas[0]
+    assert delta.key == "calibration/labels/cmd1"
+    assert delta.value == {"status": "no_outcome", "path": "none", "outcome_id": ""}
+
+
+def test_command_expiry_with_existing_outcome_is_a_noop() -> None:
+    async def scenario() -> ActivationDecision:
+        state = State()
+        await _seed_delta(
+            state,
+            "_space",
+            records.label_delta("cmd1", status="executed", path="auto", outcome_id="o1"),
+        )
+        trigger = command_expiry_trigger("_space", "cmd1", _NOW)
+        deliberation = _deliberation(FakeGenerator(), _ids(), state=state)
+        return await deliberation.run(trigger, BACKGROUND)
+
+    decision = asyncio.run(scenario())
+
+    assert decision.kind is DecisionKind.NOOP
+    assert decision.rationale == "outcome already recorded"
+
+
+def test_timer_with_an_unknown_kind_is_a_noop() -> None:
+    trigger = TimerTrigger(space="_space", timer_id="t1", fired_at=_NOW, payload={"kind": "other"})
+    deliberation = _deliberation(FakeGenerator(), _ids())
+
+    decision = asyncio.run(deliberation.run(trigger, BACKGROUND))
+
+    assert decision.kind is DecisionKind.NOOP
+    assert decision.rationale == "timer has no rule in v0"
+
+
+def test_dismissed_outcome_is_labelled() -> None:
+    command_id = new_ulid()
+    message = _message(
+        "command.outcome", payload={"status": "dismissed", "path": "asked"}, causation_id=command_id
+    )
+
+    decision = _run_event(FakeGenerator(), _ids(), message)
+
+    assert decision.kind is DecisionKind.UPDATE_STATE
+    delta = decision.deltas[0]
+    assert delta.key == f"calibration/labels/{command_id}"
+    assert delta.value == {"status": "dismissed", "path": "asked", "outcome_id": message.id}
+
+
+def test_expired_outcome_is_labelled() -> None:
+    command_id = new_ulid()
+    message = _message(
+        "command.outcome", payload={"status": "expired", "path": "asked"}, causation_id=command_id
+    )
+
+    decision = _run_event(FakeGenerator(), _ids(), message)
+
+    assert decision.kind is DecisionKind.UPDATE_STATE
+    delta = decision.deltas[0]
+    assert delta.key == f"calibration/labels/{command_id}"
+    assert delta.value == {"status": "expired", "path": "asked", "outcome_id": message.id}
