@@ -25,4 +25,4 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0016](0016-memory-model-items-tiers-fixed-shape.md) | Memory model: one item shape, two tiers; the shape is fixed, the policies plug in | Proposed |
 | [0017](0017-decomposition-memory-categories-and-operations.md) | Decomposition: memory categories and memory operations inside the one Deliberation | Proposed |
 | [0018](0018-surface-hubs-and-attention.md) | The surface: exposed hubs with memory attached; attention drives proactivity | Proposed |
-| [0019](0019-intake-and-action-are-separate.md) | Intake and action are separate; user requests always surface; one entrance | Proposed |
+| [0019](0019-intake-and-action-are-separate.md) | Intake and action are separate | Proposed |

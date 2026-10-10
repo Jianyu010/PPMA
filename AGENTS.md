@@ -48,7 +48,8 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   drafted as ADR-0016–0018 (proposed).
 - 2026-10-11 — Review of ADR-0016–0018: contradictions use a simple three-state rule instead of a
   threshold; `user.*` events take the `interactive` lane. ADR-0019 (proposed) splits intake from
-  action, makes every user request open a hub, and folds `/converse` into `/messages` after the demo.
+  action; a user request always surfaces. ADR-0020 (proposed) moves chat to agents that use PPMA's
+  memory.
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not
