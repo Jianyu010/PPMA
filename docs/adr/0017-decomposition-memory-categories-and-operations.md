@@ -19,7 +19,8 @@ serve itself, which would specialise the core and break other suites.
    pipeline of four stages ending in **one atomic commit through `epistemic.commit`** (memory
    ops + lifecycle bookkeeping + surface ops + decision and outgoing command records, with
    provenance). Deliberation proposes; the Core gates and commits; Runtime delivers only after
-   commit. This is one decision transaction, separate from recording the inbound event:
+   commit. This is one decision transaction, separate from recording the inbound event.
+   (ADR-0019, proposed, moves decide into its own transaction: intake, then action.)
 
    | stage | in | out |
    |---|---|---|
