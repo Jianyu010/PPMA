@@ -47,10 +47,11 @@ is made live by PPMA."* The director (§3) only plays the world. It never tells 
   `calendar`, `diet`, `workout`, `health`, `mail`. Each one registers a manifest, emits events,
   applies execution policy and reports `command.outcome`. Apps are the domain specialists: they
   compute kcal, pace, projections and free slots (ADR-0013). One web project can host all five UIs.
-- **Mega-entrance** (`megaentrance`, in the suite) is the optional unified UI. It places each
-  app's own card and renders PPMA's `ui.*` commands as notification, question and brief cards with
-  **Why?** (suite ARCHITECTURE.md §10). Every app also works standalone. Orbit integration is
-  postponed until after the demo.
+- **Mega-entrance** (in the suite) is the optional unified UI: a **shell** (`shell/`, not an app)
+  that places each app's own card, plus the **`megaentrance` app**, which renders PPMA's `ui.*`
+  commands from its own stream as notification, question and brief cards with **Why?** (suite
+  ARCHITECTURE.md §10). No app knows another exists (ADR-0012); every app also works standalone.
+  Orbit integration is postponed until after the demo.
 - **Director** replays mock history, fires scripted world events (photo upload, emails, replies,
   heart readings) and advances the **demo clock** on a keypress, so the presenter controls pacing.
 - **PPMA Live panel** shows events flowing in and decisions and commands going out, with confidence
@@ -211,9 +212,9 @@ All of it has fake-adapter tests. `make check` stays green, and live calls are m
    canned).
 2. UI: calendar (week view with PPMA-tentative styling), diet (photo log plus the day's kcal ring),
    workout (activity rings), health (HR/weight charts), mail (inbox/outbox).
-3. Mega-entrance (`apps/megaentrance`): layout placing app cards; a feed of notification, question
-   and brief cards (options and free text), **Why?** → `explain`. The invite drafts with **Send**
-   are the mail app's confirmations.
+3. Mega-entrance: the shell (`shell/`) placing app cards from `shell/suite.json`, and the
+   `megaentrance` app's feed of notification, question and brief cards (options and free text),
+   **Why?** → `explain`. The invite drafts with **Send** are the mail app's confirmations.
 4. Director: scenario YAML (`beats: [{at, emit[], advance_clock}]`), keypress stepping, reset.
 5. Mock-data generator (§4), seeded.
 6. PPMA Live panel.

@@ -230,7 +230,7 @@ CI runs `make check` and nothing else (ADR-0010). Reproduce any failure locally 
 
 - Suite repos (ADR-0012), one per app suite, each app in `apps/<app>/`, no app aware of another:
   - `ppma-health-suite` (`git@github.com:Jianyu010/ppma-health-suite.git`) — first, for the
-    Route A demo: calendar, diet, workout, health, mail, plus `megaentrance` (the optional unified UI).
+    Route A demo: calendar, diet, workout, health, mail, plus the mega-entrance (`shell/` + the `megaentrance` app; optional unified UI).
   - Future suites: `education` (Notes + Calendar; later Review Coach, ExplorePal, Opportunity
     Radar) and `research`.
   Suites depend on `ppma-contracts` only (pinned git tag) and develop against
