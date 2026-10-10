@@ -106,3 +106,6 @@ including duplicate evidence, concurrent outcome/expiry, stale timers, pinned co
 terminal-item detachment, quiet-item view visibility and command-to-hub finalization. Define typed
 claim schemas and exact policy parameters in that implementation; do not infer medical or
 educational correctness from this walkthrough.
+
+See also the beat-by-beat [health demo trace](2026-10-10-health-demo-category-trace.md), which runs
+every demo message through these rules and lists the remaining fixes.
