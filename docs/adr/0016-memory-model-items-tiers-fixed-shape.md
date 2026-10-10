@@ -44,7 +44,7 @@ same thing differently across contracts, which needed fuzzy matching to repair.
    | | STM (working memory) | LTM (consolidated) |
    |---|---|---|
    | enters | from a single observation | only by `promote` (verb in 4, rule in 5) or a user statement |
-   | changes | `replace`: a newer observation of the same identity overwrites the claim | only by evidence: support adds a replica; contradiction lowers confidence and past a threshold `supersede`s it with a new item; never overwritten in place |
+   | changes | `replace`: a newer verified value of the same identity overwrites the claim | support adds a replica; a new value `supersede`s the item with a new one; never overwritten in place (contradiction rule below) |
    | forgets | decays: not reinforced within its category's TTL → `deactivate` | not by time; by `supersede` or `deactivate` |
    | examples | a tentative plan, "client dinner Thu", today's intake so far | "runs Mon–Sat ~07:00", tennis partners, the playbook |
 
@@ -52,11 +52,29 @@ same thing differently across contracts, which needed fuzzy matching to repair.
    an explicitly stated goal or preference). A question, quotation, hypothetical or inferred desire
    is not a user assertion. Learning never changes their claim, confidence, tier or lifecycle;
    only an explicit user revision can supersede or resolve them. Contradicting evidence stays
-   separate and may motivate a `ui.ask` decision; it never overwrites the pin. This extends the
+   separate and is settled only by the user (a `ui.ask`), never by a model; it never overwrites
+   the pin. This extends the
    user-authority principle to memory; invariant 11 still protects execution-policy entries.
    The cross-app playbook is an exception: its `procedure` items are always learnable and never
    pinned, even when seeded from user input (ADR-0013). Preserve an explicit user goal, preference
    or constraint as a separate pinned item that constrains the learned procedure.
+
+   **Contradictions** follow one rule in both tiers, with no confidence threshold. A
+   *single-valued* claim (a fact, commitment, relation, decision or user-stated preference) has
+   one current value A. When a conflicting value B arrives:
+   - **Verified** B replaces A at once: `replace` in STM, `supersede` in LTM, so A stays in
+     history. Verified means B comes from the claim's authoritative source (the app updating its
+     own record, matched by source identity) or is an explicit user assertion.
+   - **Unverified** B (another source, an inference, extraction from free text) overwrites
+     nothing. A and B both stay active, linked by `contradict`, and the pair always surfaces as
+     contested (ADR-0018), even if A was quiet. A capable model settles it, never a System-1
+     `decide` call alone. Exactly one value survives: A, B, or a new value C; the others are
+     `supersede`d by it. If the model cannot settle it, or A is pinned, the user settles it
+     through a `ui.ask`, and the answer is a user assertion.
+
+   *Statistical* claims (`pattern`, an inferred `preference`) are different. One contrary
+   observation is a data point, not a contradiction ("runs Mon–Sat" survives a skipped Tuesday).
+   Their confidence stays count-based (5), and revising them follows the category's policy.
 4. A fixed set of lifecycle verbs. Every memory change is one of them and goes through
    `epistemic.commit` with provenance: `observe` (add a replica; create an STM item if no identity
    match; an eligible explicit user assertion instead creates pinned LTM as in 3), `replace` (STM only),
@@ -68,8 +86,9 @@ same thing differently across contracts, which needed fuzzy matching to repair.
    with user provenance; ordinary observations cannot revise a pin.
 5. Policies plug in; the shape does not. Per category, configured in `bootstrap`: the promotion
    rule (e.g. N independent replicas over at least M days), the STM TTL, the confidence estimator
-   (default: a Beta posterior over supporting vs contradicting replicas, e.g. 34 of 36 mornings ≈
-   0.92), the contradiction threshold. Future memory experiments are policy swaps, never shape
+   (default: a Beta posterior over supporting vs contrary replicas, e.g. 34 of 36 mornings ≈
+   0.92; for single-valued claims it ranks support and never triggers a change). There is no
+   contradiction threshold (3). Future memory experiments are policy swaps, never shape
    changes. Replicas of the same evidence do not count as independent support. Item confidence is
    belief support, not P(command correct as issued); emitted commands still pass through the
    separate calibration layer required by ADR-0006. A guide seeds learnable STM `procedure` items;

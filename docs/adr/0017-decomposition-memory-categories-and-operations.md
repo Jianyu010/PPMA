@@ -111,7 +111,9 @@ serve itself, which would specialise the core and break other suites.
    b. **Memory operations** (verbs; goal-based processors). Each runs over observations and existing
       items and emits only ADR-0016 verbs. Initial set: *identity matcher* (find the item with the
       same identity key: exact first, then fuzzy), *support/conflict detector* (reinforce, refine or
-      contradict), *user-assertion recorder* (eligible explicit assertions and corrections → pinned
+      contradict, by ADR-0016's contradiction rule: a verified value replaces or supersedes; an
+      unverified one links both items as contested; settling a contested pair runs on a capable
+      model under an escalated profile), *user-assertion recorder* (eligible explicit assertions and corrections → pinned
       items, preserving the playbook exception), *pattern miner* (repeated episodes over a ledger
       window → `pattern` item), *consolidator* (STM → LTM
       per policy; STM decay), *outcome learner* (`command.outcome` → reinforce or contradict the
