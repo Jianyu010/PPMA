@@ -29,8 +29,8 @@ is made live by PPMA."* The director (§3) only plays the world. It never tells 
 ```
  MacBook (recording)                                   HP laptop (server)
  ┌──────────────────────────────┐                      ┌──────────────────────────────────┐
- │ Orbit (hub)                  │                      │ ppma serve --profile demo        │
- │  └ hubconnector app          │◄── SSE /stream ──────│  API → Runtime → Epistemic Core  │
+ │ Mega-entrance (unified UI)   │                      │ ppma serve --profile demo        │
+ │  └ megaentrance app          │◄── SSE /stream ──────│  API → Runtime → Epistemic Core  │
  │     renders ui.notify/ask/   │─── POST /messages ──►│   Deliberation + playbook memory │
  │     deliver_brief, Why?      │                      │  adapters: deepseek, qwen-vl,    │
  │ Health suite web app         │                      │   replay cassettes, claude-code  │
@@ -47,10 +47,10 @@ is made live by PPMA."* The director (§3) only plays the world. It never tells 
   `calendar`, `diet`, `workout`, `health`, `mail`. Each one registers a manifest, emits events,
   applies execution policy and reports `command.outcome`. Apps are the domain specialists: they
   compute kcal, pace, projections and free slots (ADR-0013). One web project can host all five UIs.
-- **Orbit** is the hub. A small **hub connector** (app id `hubconnector`) receives the `ui.*` commands and
-  shows them as Orbit notifications and cards. How the bridge attaches depends on Orbit's extension
-  surface (open question §10). The fallback is our own hub shell styled like Orbit, so the rest
-  of the work isn't blocked.
+- **Mega-entrance** (`megaentrance`, in the suite) is the optional unified UI. It places each
+  app's own card and renders PPMA's `ui.*` commands as notification, question and brief cards with
+  **Why?** (suite ARCHITECTURE.md §10). Every app also works standalone. Orbit integration is
+  postponed until after the demo.
 - **Director** replays mock history, fires scripted world events (photo upload, emails, replies,
   heart readings) and advances the **demo clock** on a keypress, so the presenter controls pacing.
 - **PPMA Live panel** shows events flowing in and decisions and commands going out, with confidence
@@ -65,7 +65,7 @@ entitlements. Every bridge brings its own auth, rate limits and review processes
 we own are faster, and they are also the start of the planned app suite:
 
 - **Web apps, not native.** One small web project (React + a thin Python or Node backend) runs in a
-  browser or Orbit web view, sized like a phone. No App Store, no Xcode, no devices.
+  browser, sized like a phone. No App Store, no Xcode, no devices.
 - **Each app is small**: a page of state (a list of meals, a week grid, a chart), a manifest, an
   SSE listener that executes commands, and a POST for events. That's a few hundred lines each, the
   kind of code coding agents write well from a clear spec. The human work is reviewing UX and
@@ -132,7 +132,7 @@ Query tools are `effect: none` (always auto-executed).
 | `health` | `health.vitals_recorded {kind, values[]}`, `health.weight_recorded`, `health.anomaly_detected {kind, severity, episodes[]}` | `health.project_weight {goal_kg, by} → {eta}` none · `health.set_monitoring {level, until}` update / 0.7 |
 | `calendar` | `calendar.event_added/updated/removed`, `calendar.reminder_fired` | `calendar.find_free_slots {from, to, min_minutes} → {slots[]}` none · `calendar.add_block` create / 0.7 · `calendar.update_block` update / 0.7 · `calendar.delete_block` delete / 0.8 (PPMA-owned blocks only) |
 | `mail` | `mail.received {from, subject, body, thread_id, invite?}`, `mail.sent` | `mail.send` external / **requires_confirmation** |
-| `hubconnector` | — | standard `ui.notify`, `ui.ask`, `ui.deliver_brief` |
+| `megaentrance` | — | standard `ui.notify`, `ui.ask`, `ui.deliver_brief` |
 
 Recurring blocks and reminders are fields of `calendar.add_block` (`rrule`, `reminders[]`,
 `status: tentative|confirmed`, `tags[]`, `owner: ppma`).
@@ -152,13 +152,13 @@ Sim clock on screen. *Italics* are on-screen copy drafts; the final wording is a
 | 2 | (same replay) | After 2 weeks of history the pattern confidence is 0.62, below the 0.7 threshold, so the calendar shows **"Suggested: Morning run"** (asked). After 4 weeks it's 0.91, so the block is **auto-added**: Mon–Sat 07:00–08:00, reminder 06:45 (lead time learned from start-time spread), **no Sunday** | calibration and execution policy in action |
 | 3 | Goal and plan imported | `about_me`: *goal 70 kg by Dec 31 (you set this)* | user-pinned memory |
 | 4 | Tue 07:35 `workout.session_recorded` walk 30 min; `health.weight_recorded` 78.4 kg | UPDATE_STATE only, no command | most events are quiet |
-| 5 | Tue 12:40 user snaps lunch in **diet** (via Orbit): double burger, fries, shake | Diet app estimates ≈ 1,650 kcal (`kcal_est` + photo ref). PPMA: 3rd over-budget meal this week (memory); asks `diet.energy_balance`, `workout.estimate_duration`, `health.project_weight` → gap ≈ 2,300 kcal ≈ 3 h running, 70 kg in mid-Feb instead of Dec 31 | the trigger is a photo, not a prompt; apps compute, PPMA connects |
-| 6 | — | `calendar.add_block` ×3 tentative runs Tue/Wed/Thu 19:00–20:00 + reminders (auto) · `ui.notify` → Orbit: *"This week is drifting. Today's lunch is your 3rd over-budget meal; you're ~2,300 kcal behind, about 3 h of running. I pencilled in 3 evening runs."* [View calendar] [Why?] | the chain across 3 apps |
+| 5 | Tue 12:40 user snaps lunch in **diet**: double burger, fries, shake | Diet app estimates ≈ 1,650 kcal (`kcal_est` + photo ref). PPMA: 3rd over-budget meal this week (memory); asks `diet.energy_balance`, `workout.estimate_duration`, `health.project_weight` → gap ≈ 2,300 kcal ≈ 3 h running, 70 kg in mid-Feb instead of Dec 31 | the trigger is a photo, not a prompt; apps compute, PPMA connects |
+| 6 | — | `calendar.add_block` ×3 tentative runs Tue/Wed/Thu 19:00–20:00 + reminders (auto) · `ui.notify` → mega-entrance: *"This week is drifting. Today's lunch is your 3rd over-budget meal; you're ~2,300 kcal behind, about 3 h of running. I pencilled in 3 evening runs."* [View calendar] [Why?] | the chain across 3 apps |
 | 7 | Presenter opens calendar | Tentative evening runs, tagged "added by PPMA" | — |
 | 8 | Tue 15:10 two `mail.received`: "Q4 planning Wed 18:30–20:00" (ics) and "can we do client dinner Thu 7pm?" (plain text) | `extract` → `calendar.add_block` meetings · `calendar.delete_block` Wed/Thu runs (own, reversible, auto) · re-plan: gap still about 1,550 kcal; `calendar.find_free_slots` → only the weekend is free | meetings outrank workouts (pinned rule) |
 | 9 | — | `calendar.add_block` 2 tentative tennis options (Sat 14:00–17:00, Sun 15:00–18:00 *"your usual rest day"*) · `ui.ask`: *"Evenings are filling up. Swap the lost runs for 3 h of tennis singles? Pick a slot and who to invite."* (suggested: Alex, Sam) | memory of tennis partners |
 | 10 | User picks Sat, types "Alex, Jordan", taps **Invite** | `command.outcome{executed, asked, result}` → DISPATCH "draft invites in the user's voice" (tone samples as context, scope: these two contacts, these slots) → Gate checks recipients ⊆ named, slot matches → `mail.send` ×2 (`requires_confirmation`) | agents propose; consent before anything external |
-| 11 | Orbit shows both drafts; user taps **Send** | outcomes executed/asked | — |
+| 11 | The mail app shows both drafts as confirmations; user taps **Send** | outcomes executed/asked | — |
 | 12 | Replies: Alex "2pm works!", Jordan "can't this weekend" | `extract` intents → `calendar.update_block` 14:00–15:30 confirmed with Alex · `ui.notify` *"Sat 14:00 confirmed with Alex"* · `ui.ask` *"Jordan can't make 15:30. Try Sam or Priya? (both played you this autumn)"* | correlation across a thread of events |
 | 13 | User taps Sam → draft → Send → Sam accepts | confirmed: *"Saturday's set: Alex 14:00, Sam 15:30"* | loop closes |
 
@@ -211,8 +211,9 @@ All of it has fake-adapter tests. `make check` stays green, and live calls are m
    canned).
 2. UI: calendar (week view with PPMA-tentative styling), diet (photo log plus the day's kcal ring),
    workout (activity rings), health (HR/weight charts), mail (inbox/outbox).
-3. Hub connector (`apps/hubconnector`): Orbit bridge, or a fallback hub shell: notification stack, ask cards with options and free
-   text, a draft-review card with **Send**, and **Why?** → `explain`.
+3. Mega-entrance (`apps/megaentrance`): layout placing app cards; a feed of notification, question
+   and brief cards (options and free text), **Why?** → `explain`. The invite drafts with **Send**
+   are the mail app's confirmations.
 4. Director: scenario YAML (`beats: [{at, emit[], advance_clock}]`), keypress stepping, reset.
 5. Mock-data generator (§4), seeded.
 6. PPMA Live panel.
@@ -224,7 +225,7 @@ All of it has fake-adapter tests. `make check` stays green, and live calls are m
 |---|---|---|---|
 | Fri 10-09 / weekend | answer §10; freeze manifests (§5) and copy | data generator; UI skeleton | storyboard agreed |
 | Mon 10-12 | clock, scheduler, demo profile, DeepSeek + replay adapters | 5 clients connected over SSE; director skeleton | S1 beats 1–2 end to end (runs appear in calendar) |
-| Tue 10-13 | playbook + guide loading, pattern beliefs | diet photo flow, query tools, guide; Orbit or hub cards | S1 beats 5–7 |
+| Tue 10-13 | playbook + guide loading, pattern beliefs | diet photo flow, query tools, guide; mega-entrance feed | S1 beats 5–7 |
 | Wed 10-14 | mail extract, re-plan, drafting dispatch, reply handling | mail UI, draft/send card, Live panel | S1 complete |
 | Thu 10-15 | importance, silence path, analysis dispatch | health charts, severity styling | S2 complete; dry runs; record takes in replay mode |
 | Fri 10-16 | buffer | — | edit, voice-over, deliver |
@@ -239,12 +240,13 @@ monitoring command) → S1 beats 12–13 (end on "invites sent") → calibration
 
 ## 10. Open questions (need answers before Monday)
 
-1. **Orbit's extension surface.** Can it host a web view or panel, take notifications from an
-   external process, or load plugins? The answer decides bridge versus fallback hub. AGENTS.md
-   §13 keeps Orbit internals out of PPMA; the bridge lives in `ppma-health-suite` either way.
+1. ~~Orbit's extension surface~~ **Answered (2026-10-10):** Orbit has no external push surface
+   without changes on its side; integration is postponed until after the demo. The demo uses the
+   suite's mega-entrance.
 2. ~~Vision model~~ **Answered:** the csi gateway's Qwen3.8-Max, Qwen3.8-Flash and Qwen3.7-Plus
    accept images (test image, 2026-10-09). Confirm on the demo meal photos. Used by the diet app
    for its estimate, and optionally by PPMA's lazy `perceive`.
 3. ~~Domain module location~~ **Answered:** no domain modules in PPMA (ADR-0013).
-4. **Language** of the UI copy and the voice-over (English, Chinese or both).
+4. ~~Language~~ **Answered:** English first. UI strings live in per-language label catalogs written
+   natively, so Chinese is a catalog swap, not a translation pass (suite ARCHITECTURE.md §10).
 5. **Contract change:** accept `ui.notify.severity` (additive) for this demo?

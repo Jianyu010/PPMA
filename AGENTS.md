@@ -230,7 +230,7 @@ CI runs `make check` and nothing else (ADR-0010). Reproduce any failure locally 
 
 - Suite repos (ADR-0012), one per app suite, each app in `apps/<app>/`, no app aware of another:
   - `ppma-health-suite` (`git@github.com:Jianyu010/ppma-health-suite.git`) — first, for the
-    Route A demo: calendar, diet, workout, health, mail, plus `hubconnector` (Orbit bridge or fallback hub).
+    Route A demo: calendar, diet, workout, health, mail, plus `megaentrance` (the optional unified UI).
   - Future suites: `education` (Notes + Calendar; later Review Coach, ExplorePal, Opportunity
     Radar) and `research`.
   Suites depend on `ppma-contracts` only (pinned git tag) and develop against
@@ -238,7 +238,8 @@ CI runs `make check` and nothing else (ADR-0010). Reproduce any failure locally 
 - **Route A** (fast demos on existing harnesses + LLM APIs, possibly on Orbit, our internal
   workspace) and **Route B** (PPMA-owned core with System-1 + memory-native models) serve the same
   contract. The conformance suite decides whether a backend qualifies.
-- Orbit integration is an **open question** — do not design around Orbit internals.
+- Orbit integration is **postponed until after the demo** (2026-10-10) — do not design around
+  Orbit internals.
 
 ## 14. Glossary
 
@@ -263,7 +264,7 @@ CI runs `make check` and nothing else (ADR-0010). Reproduce any failure locally 
 
 ## 15. Open questions — ask, don't guess
 
-Orbit integration shape · auth and accounts · offline sync for tablet apps · shared spaces ·
+Orbit integration shape (postponed until after the demo) · auth and accounts · offline sync for tablet apps · shared spaces ·
 how a suite guide reaches PPMA (demo: config) · when to publish south ports.
 
 Decided: no domain modules in PPMA. Apps own domain computation; the cross-app playbook is
