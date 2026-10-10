@@ -47,9 +47,9 @@ stored instead (decision 6) because hub formation is a judgement that cannot be 
    - `supersede`: replace the old pointer with the active successor where still relevant; otherwise
      detach. Recompute attention from the change and evidence, never bump simply for retiring the
      old item.
-   - An active item matching no hub can spawn one if the spawn policy passes (category salience ×
-     confidence × links to active goals); otherwise memory changes quietly. Goal links raise spawn
-     priority; they are not a required factor, so a routine unrelated to any goal can still surface.
+   - An active item matching no hub can spawn one if the spawn policy passes (category salience and
+     confidence; links to active goals raise spawn priority but are not a required factor, so a
+     routine unrelated to any goal can still surface); otherwise memory changes quietly.
    - Outcomes, expiry and dispatch completion update pending work and waiting status through their
      recorded hub links even if no memory item changes. Attention effects follow decision 8.
 
