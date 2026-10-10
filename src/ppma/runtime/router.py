@@ -1,19 +1,23 @@
 """System-1 router: fast triage of an inbound event into a lane (ARCHITECTURE.md §2, 01).
 
 For every recorded app event the router returns the lane it should be queued on, or ``None`` when
-the event only needs recording. Reserved standard types skip the ``decide`` port and go straight
-to the background lane; app-specific types are triaged by the System-1 ``decide`` port so most
-drops land outside the pond without any model reasoning.
+the event only needs recording. ``user.*`` events go straight to the interactive lane: a user is
+waiting, so they outrank app facts and are never triaged away. Other reserved standard types skip
+the ``decide`` port and go straight to the background lane; app-specific types are triaged by the
+System-1 ``decide`` port so most drops land outside the pond without any model reasoning.
 """
 
 import logging
 
 from ppma.epistemic.triggers import BACKGROUND as BACKGROUND_PROFILE
+from ppma.epistemic.triggers import INTERACTIVE as INTERACTIVE_PROFILE
 from ppma.gateway.models import Decider, DecideRequest
 from ppma_contracts.envelope import Message
 from ppma_contracts.standard import STANDARD_TYPES
 
 logger = logging.getLogger(__name__)
+
+_USER_NAMESPACE = "user."
 
 
 class Router:
@@ -23,6 +27,8 @@ class Router:
         self._decider = decider
 
     async def route(self, message: Message) -> str | None:
+        if message.type.startswith(_USER_NAMESPACE):
+            return INTERACTIVE_PROFILE.name
         if message.type in STANDARD_TYPES:
             return BACKGROUND_PROFILE.name
         request = DecideRequest(

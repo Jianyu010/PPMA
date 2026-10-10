@@ -21,10 +21,16 @@ class _FailingDecider:
 async def test_standard_type_routes_to_background() -> None:
     router = Router(FakeDecider())
 
-    assert (
-        await router.route(helpers.event("s1", "user.correction", payload={"text": "x"}))
-        == "background"
-    )
+    assert await router.route(helpers.event("s1", "command.outcome", payload={})) == "background"
+
+
+@pytest.mark.parametrize("type_", ["user.request", "user.correction"])
+@pytest.mark.anyio
+async def test_user_event_routes_to_interactive(type_: str) -> None:
+    # A user is waiting on user.* events, so they outrank app facts and skip System-1 triage.
+    router = Router(FakeDecider())
+
+    assert await router.route(helpers.event("s1", type_, payload={"text": "x"})) == "interactive"
 
 
 @pytest.mark.anyio
