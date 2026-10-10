@@ -2,7 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-10-10
-- Supersedes: the "Baseline vs slow line" paragraph of the architecture doc (only that paragraph)
+- On acceptance, supersedes: the "Baseline vs slow line" paragraph of the architecture doc (only that paragraph)
 
 ## Context
 
@@ -48,23 +48,42 @@ same thing differently across contracts, which needed fuzzy matching to repair.
    | forgets | decays: not reinforced within its category's TTL → `deactivate` | not by time; by `supersede` or `deactivate` |
    | examples | a tentative plan, "client dinner Thu", today's intake so far | "runs Mon–Sat ~07:00", tennis partners, the playbook |
 
-   **Pinned** items are user-stated LTM items (`user.correction`, a goal). Learning never changes
-   them (invariant 11). Contradicting evidence against a pinned item becomes a question to the user
-   (a `ui.ask` decision), never an update.
+   **Pinned** items are explicit user assertions or corrections admitted as LTM (`user.correction`,
+   an explicitly stated goal or preference). A question, quotation, hypothetical or inferred desire
+   is not a user assertion. Learning never changes their claim, confidence, tier or lifecycle;
+   only an explicit user revision can supersede or resolve them. Contradicting evidence stays
+   separate and may motivate a `ui.ask` decision; it never overwrites the pin. This extends the
+   user-authority principle to memory; invariant 11 still protects execution-policy entries.
+   The cross-app playbook is an exception: its `procedure` items are always learnable and never
+   pinned, even when seeded from user input (ADR-0013). Preserve an explicit user goal, preference
+   or constraint as a separate pinned item that constrains the learned procedure.
 4. A fixed set of lifecycle verbs. Every memory change is one of them and goes through
    `epistemic.commit` with provenance: `observe` (add a replica; create an STM item if no identity
-   match), `replace` (STM only), `reinforce`, `contradict`, `promote` (STM → LTM), `supersede`
+   match; an eligible explicit user assertion instead creates pinned LTM as in 3), `replace` (STM only),
+   `reinforce`, `contradict`, `promote` (STM → LTM), `supersede`
    (LTM), `link`, `resolve`, `deactivate`. There is no delete. Forgetting is `deactivate`; the
-   ledger keeps the raw, so re-interpretation can revive an item.
+   ledger keeps the event and its resource references (app-owned raw stays in the app, ADR-0013).
+   Re-interpretation uses `observe` to create a new active item linked to the inactive predecessor;
+   it does not silently reactivate or mutate historical items. User revisions use the same verbs
+   with user provenance; ordinary observations cannot revise a pin.
 5. Policies plug in; the shape does not. Per category, configured in `bootstrap`: the promotion
    rule (e.g. N independent replicas over at least M days), the STM TTL, the confidence estimator
    (default: a Beta posterior over supporting vs contradicting replicas, e.g. 34 of 36 mornings ≈
    0.92), the contradiction threshold. Future memory experiments are policy swaps, never shape
-   changes.
+   changes. Replicas of the same evidence do not count as independent support. Item confidence is
+   belief support, not P(command correct as issued); emitted commands still pass through the
+   separate calibration layer required by ADR-0006. A guide seeds learnable STM `procedure` items;
+   any promotion needs its own recorded evidence and policy, not confidence assigned by the guide.
 6. Retrieval indexes replicas and returns items (the experiment's result). The index stays derived
    and rebuildable (`persistence.Index`).
-7. Memory views on the wire (`about_me`, `project:{id}`) become renderings of active items. No
-   contract change in v0.
+7. Memory views on the wire (`about_me`, `project:{id}`) render active items relevant to that
+   view, whether or not a hub references them. Hub membership or importance never filters out an
+   otherwise relevant active item. Surface summaries do not become extra memory statements.
+   The existing v0 statement fields remain: stable item identity maps to statement `id`, rendered
+   claim to `text`, and internal `user` origin to wire `user`; `app_fact`, `inferred` and `guide`
+   map to wire `inferred` (PPMA's adopted belief). Richer provenance remains in `explain`.
+   User corrections still target statement ids. A changed view increments its version and emits
+   `ppma.memory_updated` as today. No contract change in v0.
 
 ## Consequences
 

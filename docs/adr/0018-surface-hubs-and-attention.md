@@ -23,42 +23,72 @@ stored instead (decision 6) because hub formation is a judgement that cannot be 
    attached items stay underneath. Same two-level idea one level up: replica → item → hub.
 2. Hub shape (kernel, fixed): `hub_id`; `summary` (rendered); `status` (`open` | `watching` |
    `waiting_on_user` | `resolved`); attached items with a role; importance state (`i0`, `t0`,
-   decay policy id); `band`; open command ids; `next_crossing_at`; provenance.
+   decay policy id); `band`; open command ids; `next_crossing_at`; provenance. Command and dispatch
+   records retain their originating hub ids; decision finalization writes these links atomically
+   (ADR-0017 §1).
 3. **The surface holds pointers and attention, never claims.** Facts live only in memory items. A
    hub's summary is re-rendered from its attached items. One source of truth.
 4. **Surface maintainer** (stage 3 of ADR-0017). Compares the staged memory operations with the
-   current surface and emits surface operations: `attach`, `detach`, `bump`, `spawn`, `merge`,
-   `split`, `resolve`. Rules: an operation on an item already attached to a hub → attach and bump
-   that hub; an operation matching no hub that passes the spawn rule (policy: category salience ×
-   confidence × links to pinned goals) → spawn a hub; otherwise no surface change: memory changed
-   quietly. Most events end here.
+   current surface and lifecycle bookkeeping and emits surface operations: `attach`, `detach`,
+   `bump`, `spawn`, `merge`, `split`, `resolve`, plus updates to status and open command ids.
+   Apply the final staged item state, not every intermediate operation independently:
+   - `observe`, `replace`, `reinforce`, `contradict`, `promote`, `link`: attach relevant active
+     items and refresh summaries; an attention increase needs new relevant evidence under policy.
+     Duplicate support, promotion alone or bookkeeping alone never implies a bump.
+   - Item `resolve` / `deactivate`: detach that item from active hub membership and recompute the
+     summary; do not bump or spawn a hub for the departing item. Historical links remain in
+     provenance. Resolve the hub if no live situation or pending work remains; another active
+     item or pending command can keep it open.
+   - `supersede`: replace the old pointer with the active successor where still relevant; otherwise
+     detach. Recompute attention from the change and evidence, never bump simply for retiring the
+     old item.
+   - An active item matching no hub can spawn one if the spawn policy passes (category salience ×
+     confidence × links to pinned goals); otherwise memory changes quietly.
+   - Outcomes, expiry and dispatch completion update pending work and waiting status through their
+     recorded hub links even if no memory item changes. Attention effects follow decision 8.
+
+   Detachment, resolution and replacements still appear in the surface diff, so decide can, for
+   example, cancel an obsolete plan without artificially increasing importance.
 5. **Importance decays lazily.** Its value at time t is computed from (`i0`, `t0`, policy); there
    are no per-item ticks. The maintainer schedules only **threshold crossings** (band change, the
    resolve floor, a hold-until such as wake time) as `TimerTrigger`s in the Runtime scheduler.
-   These timers are PPMA's own doorbell: they are how it acts without an incoming event.
+   These internal triggers enter Runtime lanes: they are how it acts without an incoming event.
+   A resolve-floor crossing may retire attention to a hub; it does not resolve or deactivate its
+   attached memory items. Low attention is not evidence that a claim is false or a situation fixed.
+   A memory lifecycle change requires its own evidence/TTL policy and decompose step (ADR-0017).
+   Recompute crossings after a bump or policy change; discard stale timers against current hub
+   state. Restart recovery must restore pending deadlines from committed state.
 6. The surface is committed state (through `epistemic.commit`, with provenance), so it survives
    restarts and `explain` can cite it. In principle it can be rebuilt by replaying the ledger
-   through the pipeline; that is a recovery path, not the normal one.
+   through the pipeline; that is a recovery path, not the normal one. Restart survival requires a
+   durable adapter and scheduler recovery in the implementing PR; today's in-memory fake backend
+   and command timers do not yet provide it.
 7. **Decide acts on surface changes, not on raw events.** The decide stage reads the surface diff
    (hub spawned, band crossed, status changed, an ask expired) and returns the
    `ActivationDecision`. For event and timer triggers, no surface change ⇒ `NOOP` or
    `UPDATE_STATE` only. A `UserMessageTrigger` (converse) is the exception: it always gets an
    answer, composed from memory and the surface, even when no hub changes.
 8. Silence (ADR-0011) feeds attention: an ignored or dismissed ask is an outcome that bumps or
-   lowers its hub per policy; `no_outcome` (app silence) does not touch importance.
+   lowers its hub per policy; `no_outcome` (app silence) closes outstanding command tracking but
+   does not touch importance or imply anything about the user's preferences. An outcome closes
+   only its own command; a hub with other pending work must not be resolved solely for that reason.
 9. Policies plug in, the shape does not: decay half-life, bump sizes, band thresholds and the spawn
    rule are policies per category of attached items, configured in `bootstrap`. Demo values
    (36 h half-life, +0.3 per new episode, +0.2 per ignored ask; bands high ≥ 0.7, medium ≥ 0.4,
    low ≥ 0.15, resolve < 0.15) are one such policy.
-10. The surface is internal. Memory views (`about_me`, `project:{id}`) and `ui.*` commands are
-    renderings of it for apps. A `surface` view on the wire is possible later; not now.
+10. The surface is internal. Memory views (`about_me`, `project:{id}`) follow ADR-0016 §7: render
+    relevant active memory items, including those with no hub. `ui.*` commands may present
+    decisions and summaries based on hubs and their supporting items, through normal command
+    calibration and app execution policy. A `surface` view on the wire is possible later; not now.
 
 ## Consequences
 
 - The Runtime needs the general scheduler the demo already plans (§8.2).
-- Demo scenario 2 maps one to one (hub spawned at 02:14, held until 07:00 by a hold-until crossing,
-  bumped by the ignored ask, decays, resolves under the floor and leaves the active view while the
-  ledger keeps it).
+- Demo scenario 2 exercises hub spawn at 02:14, a hold-until crossing at 07:00, an ignored ask,
+  decay and attention retirement. The draft demo plan's "statement resolved" / "all clear" step
+  cannot follow from attention decay alone: resolving the underlying belief needs separate
+  evidence or lifecycle policy; domain conclusions remain the app's responsibility (ADR-0013).
+  The implementation must reconcile that storyboard with these rules before presenting it.
 - `explain` basis = hub → items → replicas → ledger events.
 - Risk: hub spawn and merge are judgement calls (LLM or rules); wrong hubs mis-aim attention, so
   spawn and merge must be logged with their basis and be easy to correct.
