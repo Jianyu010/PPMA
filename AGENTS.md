@@ -50,6 +50,8 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   threshold; `user.*` events take the `interactive` lane. ADR-0019 (proposed) splits intake from
   action; a user request always surfaces. ADR-0020 (proposed) moves chat to agents that use PPMA's
   memory.
+- 2026-10-11 — ARCHITECTURE.md rewritten for ADR-0016–0020 (Proposed): memory items, surface,
+  intake/action, goals, chat via agents.
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not
@@ -59,7 +61,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 | Task | Read |
 |---|---|
-| Anything | this file, `ARCHITECTURE.md` §2 and §7 |
+| Anything | this file, `ARCHITECTURE.md` §2 and §11 |
 | Contract / API | `docs/contract.md`, ADR-0003…0007, ADR-0011 |
 | Core components | `ARCHITECTURE.md`, ADR-0008, 0009 |
 | Models, harnesses, storage | `ARCHITECTURE.md` §3, ADR-0008 |
@@ -96,9 +98,10 @@ Do not work around them (no import-linter ignores, no "temporary" bypasses).
     `@pytest.mark.live`.
 
 Invariants 3–7 are enforced by `lint-imports` (config: `[tool.importlinter]` in `pyproject.toml`),
-plus the layer order `api > runtime > (epistemic | agents) > (gateway | persistence)`: a layer may
-import layers below it, never above; `|` siblings may not import each other. 8 is enforced by the
-contract step in CI.
+plus the layer order `api > runtime > (epistemic | agents) > (memory | gateway | persistence)`: a
+layer may import layers below it, never above; `|` siblings may not import each other; `agents` never
+imports `memory` (agents get context as data in the dispatch envelope). 8 is enforced by the contract
+step in CI.
 
 ## 5. Repo map
 
@@ -263,13 +266,22 @@ CI runs `make check` and nothing else (ADR-0010). Reproduce any failure locally 
 | Activation Decision | NOOP / UPDATE_STATE / ISSUE_COMMAND / DISPATCH |
 | dispatch / dispatch envelope | bounded sandboxed agent run / its goal, scope, budget and stop conditions |
 | memory view | rendered, user-facing snapshot of beliefs (`about_me`, `project:{id}`) |
+| intake | interpret → decompose → maintain surface; commits state only |
+| action | separate phase started by `SurfaceChangedTrigger`; reads the surface diff, returns NOOP / ISSUE_COMMAND / DISPATCH |
+| memory item | one face — identity + current claim — with evidence attached as replicas |
+| replica | one observation from one ledger event, with provenance to that event |
+| category | a memory noun defining claim schema, identity key and lifecycle (`fact`, `goal`, …) |
+| goal | a category: an aim (measure, target, by-date/recurrence, scope) reported by its authoritative app |
+| hub / surface | a live situation or thread of attention with attached memory items |
+| extension point | an in-process Protocol implemented by a module and registered in `bootstrap` |
 | north / south | app-facing contract / model-and-harness-facing ports |
 | Route A / B | fast demo backend / owned core — same contract |
 
 ## 15. Open questions — ask, don't guess
 
 Orbit integration shape (postponed until after the demo) · auth and accounts · offline sync for tablet apps · shared spaces ·
-how a suite guide reaches PPMA (demo: config) · when to publish south ports.
+how a suite guide reaches PPMA (demo: config) · when to publish south ports ·
+which agents may read a space's memory (ADR-0020).
 
 Decided: no domain modules in PPMA. Apps own domain computation; the cross-app playbook is
 learnable memory, seeded by an optional suite guide or a manifest scan (ADR-0013).
