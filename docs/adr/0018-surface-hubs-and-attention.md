@@ -23,7 +23,9 @@ stored instead (decision 6) because hub formation is a judgement that cannot be 
    attached items stay underneath. Same two-level idea one level up: replica → item → hub.
 2. Hub shape (kernel, fixed): `hub_id`; `summary` (rendered); `status` (`open` | `watching` |
    `waiting_on_user` | `resolved`); attached items with a role; importance state (`i0`, `t0`,
-   decay policy id); `band`; open command ids; `next_crossing_at`; provenance. Command and dispatch
+   decay policy id); `band`; open command ids; `next_crossing_at`; provenance. A contested pair
+   (ADR-0016 §3) attaches both items with the role `contested`; the hub cannot resolve while the
+   pair stands. Command and dispatch
    records retain their originating hub ids; decision finalization writes these links atomically
    (ADR-0017 §1).
 3. **The surface holds pointers and attention, never claims.** Facts live only in memory items. A
@@ -32,6 +34,9 @@ stored instead (decision 6) because hub formation is a judgement that cannot be 
    current surface and lifecycle bookkeeping and emits surface operations: `attach`, `detach`,
    `bump`, `spawn`, `merge`, `split`, `resolve`, plus updates to status and open command ids.
    Apply the final staged item state, not every intermediate operation independently:
+   - An unverified `contradict` (ADR-0016 §3) always surfaces: attach both items as `contested`
+     to the hub that holds the old item, or spawn one without consulting the spawn policy. Once
+     the pair is settled, the superseded items detach as below.
    - `observe`, `replace`, `reinforce`, `contradict`, `promote`, `link`: attach relevant active
      items and refresh summaries; an attention increase needs new relevant evidence under policy.
      Duplicate support, promotion alone or bookkeeping alone never implies a bump.
@@ -85,10 +90,9 @@ stored instead (decision 6) because hub formation is a judgement that cannot be 
 
 - The Runtime needs the general scheduler the demo already plans (§8.2).
 - Demo scenario 2 exercises hub spawn at 02:14, a hold-until crossing at 07:00, an ignored ask,
-  decay and attention retirement. The draft demo plan's "statement resolved" / "all clear" step
-  cannot follow from attention decay alone: resolving the underlying belief needs separate
-  evidence or lifecycle policy; domain conclusions remain the app's responsibility (ADR-0013).
-  The implementation must reconcile that storyboard with these rules before presenting it.
+  decay and attention retirement. Its "all clear" comes from the health app's own clearing fact
+  (`health.monitoring_completed`), not from attention decay: resolving a belief needs evidence,
+  and domain conclusions remain the app's responsibility (ADR-0013).
 - `explain` basis = hub → items → replicas → ledger events.
 - Risk: hub spawn and merge are judgement calls (LLM or rules); wrong hubs mis-aim attention, so
   spawn and merge must be logged with their basis and be easy to correct.

@@ -130,7 +130,7 @@ Query tools are `effect: none` (always auto-executed).
 |---|---|---|
 | `workout` | `workout.session_recorded {kind, start, end, distance?, pace?, avg_hr?, kcal_burned, partner?}` | `workout.estimate_duration {kcal, kind} → {minutes}` none |
 | `diet` | `diet.meal_logged {meal, items[], kcal_est, photo}` (resource `diet://photo/{id}`) | `diet.energy_balance {from, to} → {intake, target, gap}` none · `diet.annotate_meal` update / 0.6 |
-| `health` | `health.vitals_recorded {kind, values[]}`, `health.weight_recorded`, `health.anomaly_detected {kind, severity, episodes[]}` | `health.project_weight {goal_kg, by} → {eta}` none · `health.set_monitoring {level, until}` update / 0.7 |
+| `health` | `health.vitals_recorded {kind, values[]}`, `health.weight_recorded`, `health.anomaly_detected {kind, severity, episodes[]}`, `health.monitoring_completed {kind, from, to, episodes}` | `health.project_weight {goal_kg, by} → {eta}` none · `health.set_monitoring {level, until}` update / 0.7 |
 | `calendar` | `calendar.event_added/updated/removed`, `calendar.reminder_fired` | `calendar.find_free_slots {from, to, min_minutes} → {slots[]}` none · `calendar.add_block` create / 0.7 · `calendar.update_block` update / 0.7 · `calendar.delete_block` delete / 0.8 (PPMA-owned blocks only) |
 | `mail` | `mail.received {from, subject, body, thread_id, invite?}`, `mail.sent` | `mail.send` external / **requires_confirmation** |
 | `megaentrance` | — | standard `ui.notify`, `ui.ask`, `ui.deliver_brief` |
@@ -175,7 +175,7 @@ That makes "confirmed with X / declined, try Y" natural.
 | 3 | User ignores it | 10:00 outcome `expired/asked` = **ignored** (ADR-0011): PPMA can't confirm the user is fine, so importance goes up | silence is a signal |
 | 4 | — | `health.set_monitoring{high, 72h}` (auto) · DISPATCH analysis on Claude Code with the stronger model every 12 sim-hours → `ui.deliver_brief` to health: *"6 h of high-res data: no further episodes; resting HR 63."* | stronger agents bounded and scheduled |
 | 5 | Pre-workout timers (block start − 30 min) | Fri 06:30 run: *warning*, "consider an easy run". Sat 13:30 tennis: *info*, "rally pace; stop if dizzy". Mon 06:30: *info*, "rhythm normal 4 days, watching quietly" | severity decays with time without anomaly |
-| 6 | Wed, no anomaly for 5 days | importance < floor → statement resolved and removed from the active view (kept in the ledger) · `health.set_monitoring{normal}` · ⚠ tags removed · `ui.notify` *"All clear. Monitoring back to normal."* | forgetting is decay of attention; history is kept |
+| 6 | Wed: the health app reports `health.monitoring_completed{episodes: 0}` for the 5 days since the anomaly | the app's fact resolves the anomaly item (evidence, not decay); the hub, already below the attention floor, retires (all kept in the ledger) · `health.set_monitoring{normal}` · ⚠ tags removed · `ui.notify` *"All clear. Monitoring back to normal."* | the all-clear comes from app evidence; decay only quiets attention |
 
 Importance model: decays with a 36 sim-hour half-life, +0.3 on a new episode, +0.2 on an ignored
 ask. Bands: high ≥ 0.7, medium ≥ 0.4, low ≥ 0.15, resolve < 0.15. Medical copy always offers
