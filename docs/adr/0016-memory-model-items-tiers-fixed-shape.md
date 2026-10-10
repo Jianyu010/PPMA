@@ -59,6 +59,9 @@ same thing differently across contracts, which needed fuzzy matching to repair.
    pinned, even when seeded from user input (ADR-0013). Preserve an explicit user goal, preference
    or constraint as a separate pinned item that constrains the learned procedure.
 
+   An app-held goal (or any app-held record) is not pinned. Its app is the authoritative source,
+   so its updates replace or supersede at once under the contradiction rule.
+
    **Contradictions** follow one rule in both tiers, with no confidence threshold. A
    *single-valued* claim (a fact, commitment, relation, decision or user-stated preference) has
    one current value A. When a conflicting value B arrives:
@@ -91,7 +94,15 @@ same thing differently across contracts, which needed fuzzy matching to repair.
    contradiction threshold (3). Future memory experiments are policy swaps, never shape
    changes. Replicas of the same evidence do not count as independent support. Item confidence is
    belief support, not P(command correct as issued); emitted commands still pass through the
-   separate calibration layer required by ADR-0006. A guide seeds learnable STM `procedure` items;
+   separate calibration layer required by ADR-0006. Command confidence comes from the `decide`
+   port, not from item support: action proposes candidate commands, and each is scored by `decide`
+   over the supporting items (claims, support, provenance) and the surface diff, with the question
+   "issue <tool>(<args>) now?" and yes/no options. A JEV-class adapter returns a calibrated
+   probability (`calibrated=True`); LLM or rule adapters return `calibrated=False`. The calibration
+   layer maps that to the command's confidence, identity for calibrated adapters (and until outcome
+   labels exist), then learned per (app, tool) from `command.outcome` labels; the app's
+   execution-policy threshold decides auto vs ask (ADR-0006). Item support is an input to `decide`,
+   never itself the command confidence. A guide seeds learnable STM `procedure` items;
    any promotion needs its own recorded evidence and policy, not confidence assigned by the guide.
 6. Retrieval indexes replicas and returns items (the experiment's result). The index stays derived
    and rebuildable (`persistence.Index`).

@@ -48,7 +48,8 @@ stored instead (decision 6) because hub formation is a judgement that cannot be 
      detach. Recompute attention from the change and evidence, never bump simply for retiring the
      old item.
    - An active item matching no hub can spawn one if the spawn policy passes (category salience ×
-     confidence × links to pinned goals); otherwise memory changes quietly.
+     confidence × links to active goals); otherwise memory changes quietly. Goal links raise spawn
+     priority; they are not a required factor, so a routine unrelated to any goal can still surface.
    - Outcomes, expiry and dispatch completion update pending work and waiting status through their
      recorded hub links even if no memory item changes. Attention effects follow decision 8.
 
@@ -81,11 +82,17 @@ stored instead (decision 6) because hub formation is a judgement that cannot be 
 9. Policies plug in, the shape does not: decay half-life, bump sizes, band thresholds and the spawn
    rule are policies per category of attached items, configured in `bootstrap`. Demo values
    (36 h half-life, +0.3 per new episode, +0.2 per ignored ask; bands high ≥ 0.7, medium ≥ 0.4,
-   low ≥ 0.15, resolve < 0.15) are one such policy.
+   low ≥ 0.15, resolve < 0.15) are one such policy. Importance is clamped to [0, 1].
 10. The surface is internal. Memory views (`about_me`, `project:{id}`) follow ADR-0016 §7: render
     relevant active memory items, including those with no hub. `ui.*` commands may present
     decisions and summaries based on hubs and their supporting items, through normal command
     calibration and app execution policy. A `surface` view on the wire is possible later; not now.
+   Every command targets exactly one app (contract). Choosing which app receives it is an ordinary
+   action decision, learned like any playbook knowledge (`procedure` items seeded by the suite guide
+   and adjusted by outcomes), with no contract field and no designated "UI host". The mega-entrance
+   shell is not connected to PPMA; it only arranges the apps' own cards. A notification centre, if a
+   suite wants one, is a standalone app with a manifest that PPMA targets like any app (in the
+   health suite today that is the `megaentrance` app).
 
 ## Consequences
 
