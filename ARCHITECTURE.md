@@ -61,14 +61,16 @@ The persistent, doorbell-triggered daemon.
   as typed triggers; they do not pass through the app-message doorbell.
 - **System-1 router** — fast, cheap classification and gating (`decide` port; JEV-class
   models fit here). Most events are short-circuited to NOOP or a trivial update without an LLM
-  ("most drops land outside the pond"). Outcomes are fast-pathed by `causation_id`.
+  ("most drops land outside the pond"). Outcomes are fast-pathed by `causation_id`. `user.*`
+  events are never triaged away: a user is waiting, so they go to the `interactive` lane.
 - **Activation policy & scheduler** — ignore, delay, merge, or escalate; owns timers. Built: one
   expiry timer per issued command; when it fires without an outcome the Core records `no_outcome`
   (app silence, ADR-0011). Planned: general scheduled `TimerTrigger`s (Route A demo plan §8.2).
   v0 timers are in memory and lost on restart.
 - **Lanes** — separate queues with their own concurrency and budget profile:
-  `interactive` (converse; streamed, latency-bound), `background` (events past the gate),
-  `dispatches` (reviewing dispatch results). Queueing policy lives here, never in Deliberation (ADR-0009).
+  `interactive` (converse and `user.*` events; latency-bound), `background` (app events past the
+  gate), `dispatches` (reviewing dispatch results). Queueing policy lives here, never in
+  Deliberation (ADR-0009).
 - **Converse is an entrance, not a component.** `POST /converse` becomes a `UserMessageTrigger`
   on the `interactive` lane and runs the same Deliberation as any event (ADR-0009); every turn is
   logged to the ledger, so memory learns from chat.
