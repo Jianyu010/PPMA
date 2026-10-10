@@ -54,9 +54,11 @@ SSE. No domain logic.
 
 ### 01 Runtime — `src/ppma/runtime/`
 The persistent, doorbell-triggered daemon.
-- **Doorbell & ingress** — every inbound message (app events, PPMA's own timers, dispatch results)
-  enters here. Assigns ledger sequence, dedupes on `id`. Ingress rules (`check_inbound`: e.g. apps
-  may not send commands or reserved PPMA types) are enforced before anything is recorded (ADR-0011).
+- **Doorbell & ingress** — validates app event batches before asking the Core to record them
+  (ledger sequence assignment and dedupe on `id`), then routes new events to lanes. Ingress rules
+  (`check_inbound`: e.g. apps may not send commands or reserved PPMA types) are enforced before
+  anything is recorded (ADR-0011). Internal timers and dispatch results enter the Runtime's lanes
+  as typed triggers; they do not pass through the app-message doorbell.
 - **System-1 router** — fast, cheap classification and gating (`decide` port; JEV-class
   models fit here). Most events are short-circuited to NOOP or a trivial update without an LLM
   ("most drops land outside the pond"). Outcomes are fast-pathed by `causation_id`.
@@ -123,7 +125,8 @@ Ports only; implementations in `adapters/storage/`.
 - **EventLedger** — append-only, sequenced, per space. Every message in or out is recorded here
   (an issued command is a "command issued" event; its outcome is another event).
 - **StateStore** — authoritative current state, versions, topology, dispatch/command metadata.
-- **FileStore** — PPMA-held copies of ingested content and accepted artifacts.
+- **FileStore** — PPMA-owned artifacts, including accepted dispatch artifacts. App-owned raw
+  content stays in the app and is preserved by resource reference, not copied into PPMA (ADR-0013).
 - **Index** — full-text/vector/caches. Derived and rebuildable; never a source of truth.
 
 Read ports live in `persistence.read`, write ports in `persistence.write`; the latter is importable
