@@ -1,4 +1,4 @@
-"""System-1 router: fast triage of an inbound event into a lane (docs/architecture.md §2, 01).
+"""System-1 router: fast triage of an inbound event into a lane (ARCHITECTURE.md §2, 01).
 
 For every recorded app event the router returns the lane it should be queued on, or ``None`` when
 the event only needs recording. Reserved standard types skip the ``decide`` port and go straight

@@ -91,7 +91,7 @@ addopts = ["--import-mode=importlib", "-m", "not live", "--strict-markers"]
 markers = ["live: calls a real model provider; needs secrets; excluded by default"]
 
 # ---------------------------------------------------------------- import-linter
-# Mechanical enforcement of AGENTS.md §4 invariants 3-7 and the layer order in docs/architecture.md.
+# Mechanical enforcement of AGENTS.md §4 invariants 3-7 and the layer order in ARCHITECTURE.md.
 [tool.importlinter]
 root_packages = ["ppma", "ppma_contracts", "ppma_conformance"]
 include_external_packages = true

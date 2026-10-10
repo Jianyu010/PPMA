@@ -1,4 +1,4 @@
-"""Delivery: the app-facing read of PPMA-originated messages (docs/architecture.md §2, 01).
+"""Delivery: the app-facing read of PPMA-originated messages (ARCHITECTURE.md §2, 01).
 
 Backs ``GET /stream`` as a pure ledger read: it follows the event ledger and yields only what apps
 may see — commands, and events whose type is a registered standard type with direction

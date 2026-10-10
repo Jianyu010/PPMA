@@ -1,4 +1,4 @@
-"""Model capability ports: one ``typing.Protocol`` per capability (docs/architecture.md §3).
+"""Model capability ports: one ``typing.Protocol`` per capability (ARCHITECTURE.md §3).
 
 Interfaces only — implementations live in ``ppma.adapters.models`` and never leak vendor SDKs
 into core code (AGENTS.md invariants 5, 6; ADR-0008). Every result carries ``provenance``
@@ -53,7 +53,7 @@ class Decision:
 class Decider(Protocol):
     """System-1 typed-decision port (JEV-class): state + typed choice in, a typed decision out.
 
-    No free text — this is fast gating, not reasoning (docs/architecture.md §2, System-1 router).
+    No free text — this is fast gating, not reasoning (ARCHITECTURE.md §2, System-1 router).
     """
 
     async def decide(self, request: DecideRequest) -> Decision: ...
@@ -77,7 +77,7 @@ class Extractor(Protocol):
     """Structured-extraction port: content + a Pydantic schema → a typed object.
 
     Deterministic parsing runs first; this port is for unstructured content
-    (docs/architecture.md §2, input interpretation).
+    (ARCHITECTURE.md §2, input interpretation).
     """
 
     async def extract[T: BaseModel](

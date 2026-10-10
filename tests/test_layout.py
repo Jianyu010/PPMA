@@ -4,7 +4,7 @@ import importlib
 
 import pytest
 
-# Mirrors docs/architecture.md §2. Changing this list is an architecture change: update the doc
+# Mirrors ARCHITECTURE.md §2. Changing this list is an architecture change: update the doc
 # (and add an ADR if a boundary moves) in the same PR.
 COMPONENTS = [
     "ppma.api",

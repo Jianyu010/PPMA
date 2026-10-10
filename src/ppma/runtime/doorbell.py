@@ -1,4 +1,4 @@
-"""Doorbell & ingress: validate a batch, then record and route it (docs/architecture.md §2, 01).
+"""Doorbell & ingress: validate a batch, then record and route it (ARCHITECTURE.md §2, 01).
 
 Every inbound message enters here. The whole batch is validated first so a rejected batch records
 nothing (docs/contract.md §8): a ``kind: command`` message, a space disagreement, or any message

@@ -2,7 +2,7 @@
 
 Four single-loop, async-safe stores — ``InMemoryEventLedger``, ``InMemoryStateStore``,
 ``InMemoryFileStore`` and ``InMemoryIndex`` — each implementing the matching WRITE Protocol from
-``ppma.persistence.write`` (docs/architecture.md §2, 04 Persistence). They back the test suite and
+``ppma.persistence.write`` (ARCHITECTURE.md §2, 04 Persistence). They back the test suite and
 the ``ppma serve --profile fake`` mock backend that app repositories develop against (AGENTS.md §8).
 
 Thread-safety model: these are async-safe within ONE event loop, never across threads. Each space

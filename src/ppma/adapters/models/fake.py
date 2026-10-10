@@ -1,4 +1,4 @@
-"""Deterministic ``fake`` adapters for the model capability ports (docs/architecture.md §3).
+"""Deterministic ``fake`` adapters for the model capability ports (ARCHITECTURE.md §3).
 
 Offline, deterministic, no randomness: anything that must look derived is computed from the
 sha256 of its inputs, so the same input always yields the same output. These adapters back the

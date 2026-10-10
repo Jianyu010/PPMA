@@ -1,4 +1,4 @@
-"""Activation Decisions: the typed result of a Deliberation (docs/architecture.md §2, 02).
+"""Activation Decisions: the typed result of a Deliberation (ARCHITECTURE.md §2, 02).
 
 The Epistemic Core returns exactly one ``ActivationDecision`` per trigger. The Core itself
 commits what the decision accepts (state deltas, issued commands, the decision record); the

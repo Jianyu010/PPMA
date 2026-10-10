@@ -1,4 +1,4 @@
-"""Runtime lanes: per-lane queues with worker pools (docs/architecture.md §2, 01; ADR-0009).
+"""Runtime lanes: per-lane queues with worker pools (ARCHITECTURE.md §2, 01; ADR-0009).
 
 Each lane owns an ``asyncio.Queue`` and a fixed number of worker tasks that apply the lane's
 profile and handler to submitted items. ``interactive``, ``background`` and ``dispatches`` differ

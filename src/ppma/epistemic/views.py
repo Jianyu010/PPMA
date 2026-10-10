@@ -1,4 +1,4 @@
-"""Read-only renderers for the API's snapshot reads (docs/architecture.md §2, 02).
+"""Read-only renderers for the API's snapshot reads (ARCHITECTURE.md §2, 02).
 
 The API serves memory views, dispatch status, decision explanations and app manifests through these
 renderers. They depend on ``StateReader`` only — never a write port — and map the opaque state

@@ -18,31 +18,31 @@ outputs are only proposals until PPMA's Epistemic Core accepts them.
 ## 2. Component map
 
 ```
-              apps (education, research, …) — separate repos
+              app suites (ppma-health-suite, education, research) — one repo per suite (ADR-0012)
                     │  north contract v0 (docs/contract.md)
-┌───────────────────▼──────────────────────────────────────────────────────┐
+┌───────────────────▼─────────────────────────────────────────────────────────┐
 │ 00 API            src/ppma/api/          HTTP + SSE binding of the contract │
-├───────────────────────────────────────────────────────────────────────────┤
+├─────────────────────────────────────────────────────────────────────────────┤
 │ 01 Runtime        src/ppma/runtime/      doorbell · System-1 router ·       │
 │                                          activation policy · lanes/queues · │
 │                                          delivery                           │
-├───────────────────────────────────────────────────────────────────────────┤
+├─────────────────────────────────────────────────────────────────────────────┤
 │ 02 Epistemic Core src/ppma/epistemic/    interpret · context compiler ·     │
 │                                          Deliberation · gate · commit ·     │
 │                                          composer   ← SOLE COMMIT AUTHORITY │
-├───────────────────────────────────────────────────────────────────────────┤
+├─────────────────────────────────────────────────────────────────────────────┤
 │ 03 Agent Module   src/ppma/agents/       dispatch envelope · sandbox        │
 │                                          (proposes only, never commits)     │
-├───────────────────────────────────────────────────────────────────────────┤
+├─────────────────────────────────────────────────────────────────────────────┤
 │ 04 Persistence    src/ppma/persistence/  PORTS: EventLedger · StateStore ·  │
 │                                          FileStore · Index                  │
-├───────────────────────────────────────────────────────────────────────────┤
+├─────────────────────────────────────────────────────────────────────────────┤
 │ South ports       src/ppma/gateway/      ModelGateway capabilities ·        │
 │                                          Harness                            │
 │ Adapters          src/ppma/adapters/     models/ harnesses/ storage/ —      │
 │                                          the ONLY place vendor SDKs live    │
 │ Composition root  src/ppma/bootstrap.py  config → which adapters are wired  │
-└───────────────────────────────────────────────────────────────────────────┘
+└─────────────────────────────────────────────────────────────────────────────┘
 contracts/   ppma-contracts — Pydantic source of truth for the north contract (published)
 conformance/ ppma-conformance — black-box contract tests, runnable against any backend URL
 ```
@@ -54,17 +54,26 @@ SSE. No domain logic.
 
 ### 01 Runtime — `src/ppma/runtime/`
 The persistent, doorbell-triggered daemon.
-- **Doorbell & ingress** — every inbound message (app events, PPMA's own timers, dispatch results)
-  enters here. Assigns ledger sequence, dedupes on `id`.
+- **Doorbell & ingress** — validates app event batches before asking the Core to record them
+  (ledger sequence assignment and dedupe on `id`), then routes new events to lanes. Ingress rules
+  (`check_inbound`: e.g. apps may not send commands or reserved PPMA types) are enforced before
+  anything is recorded (ADR-0011). Internal timers and dispatch results enter the Runtime's lanes
+  as typed triggers; they do not pass through the app-message doorbell.
 - **System-1 router** — fast, cheap classification and gating (`decide` port; JEV-class
   models fit here). Most events are short-circuited to NOOP or a trivial update without an LLM
   ("most drops land outside the pond"). Outcomes are fast-pathed by `causation_id`.
-- **Activation policy & scheduler** — ignore, delay, merge, or escalate; owns timers
-  (deadline timers are v0's scoped form of "silence").
+- **Activation policy & scheduler** — ignore, delay, merge, or escalate; owns timers. Built: one
+  expiry timer per issued command; when it fires without an outcome the Core records `no_outcome`
+  (app silence, ADR-0011). Planned: general scheduled `TimerTrigger`s (Route A demo plan §8.2).
+  v0 timers are in memory and lost on restart.
 - **Lanes** — separate queues with their own concurrency and budget profile:
   `interactive` (converse; streamed, latency-bound), `background` (events past the gate),
   `dispatches` (reviewing dispatch results). Queueing policy lives here, never in Deliberation (ADR-0009).
-- **Delivery** — pushes events/commands to apps over the stream; tracks command expiry.
+- **Converse is an entrance, not a component.** `POST /converse` becomes a `UserMessageTrigger`
+  on the `interactive` lane and runs the same Deliberation as any event (ADR-0009); every turn is
+  logged to the ledger, so memory learns from chat.
+- **Delivery** — `/stream?app=X` carries only commands targeted at X plus untargeted PPMA→App
+  events (`ppma.*`); tracks command expiry.
 - Runtime **executes** routing and lifecycle. It never decides domain truth or commits state.
 
 ### 02 Epistemic Core — `src/ppma/epistemic/`
@@ -116,7 +125,8 @@ Ports only; implementations in `adapters/storage/`.
 - **EventLedger** — append-only, sequenced, per space. Every message in or out is recorded here
   (an issued command is a "command issued" event; its outcome is another event).
 - **StateStore** — authoritative current state, versions, topology, dispatch/command metadata.
-- **FileStore** — PPMA-held copies of ingested content and accepted artifacts.
+- **FileStore** — PPMA-owned artifacts, including accepted dispatch artifacts. App-owned raw
+  content stays in the app and is preserved by resource reference, not copied into PPMA (ADR-0013).
 - **Index** — full-text/vector/caches. Derived and rebuildable; never a source of truth.
 
 Read ports live in `persistence.read`, write ports in `persistence.write`; the latter is importable
@@ -161,11 +171,14 @@ and `harness` (DispatchEnvelope → DispatchResult). The fake adapters live in
 The original architecture bundled app vocabulary and domain logic into "Domain Packages".
 Day-0 split (ADR-0004/0005):
 - **North side → App Manifest** (in the contract): event types an app emits, tools it accepts,
-  resources it exposes, execution-policy defaults.
+  resources it exposes, execution-policy defaults. Registering a manifest is the permission
+  grant: PPMA receives the app's events, may read its declared resources and may propose its
+  declared tools; the app's execution policy still guards execution (ADR-0011 §2).
 - **Domain logic → apps** (ADR-0013, replaces the planned PPMA-side domain modules). Apps
   compute domain quantities and expose them as event facts or `effect: none` query tools.
   PPMA has no domain modules. Cross-app knowledge is a learnable **playbook** in memory, seeded
-  by an optional suite guide (data) or a manifest scan.
+  by an optional suite guide (data) or a manifest scan. When PPMA wants raw evidence an app never
+  emitted, it records the miss instead of failing silently (ADR-0013 §6).
 
 ## 5. Data flow examples
 
@@ -190,7 +203,8 @@ brief → Core reviews → `ISSUE_COMMAND ui.deliver_brief` to the ExplorePal ap
 swapped underneath. Route A: fast demos using existing harnesses + LLM APIs, possibly on Orbit
 (internal workspace; integration shape is an open question). Route B: PPMA-owned core with
 System-1 (JEV-class) models + LLMs + memory-native models. The conformance suite is the
-referee: any backend that passes it can serve the apps.
+referee: any backend that passes it can serve the apps. The first Route A target is the health
+suite demo: `docs/plans/2026-10-09-route-a-health-demo.md`.
 
 ## 7. Invariants (enforced where possible)
 

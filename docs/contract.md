@@ -11,7 +11,7 @@ a Route-A agent backend, an Orbit facade — is interchangeable from the app's p
 - Decisions behind this document: ADR-0004, 0005, 0006, 0007.
 
 The *south* side (PPMA ⇄ model providers / agent harnesses) is internal Python ports, not a
-published contract yet. See `docs/architecture.md` §South ports.
+published contract yet. See `ARCHITECTURE.md` §South ports.
 
 ---
 

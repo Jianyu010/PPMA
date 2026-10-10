@@ -1,4 +1,4 @@
-"""Activation: PPMA's own command-expiry timers (ADR-0011; docs/architecture.md §2, 01).
+"""Activation: PPMA's own command-expiry timers (ADR-0011; ARCHITECTURE.md §2, 01).
 
 After a handled decision issues commands, the Runtime schedules one command-expiry timer per
 command. Each timer sleeps until the command's ``expires_at + grace`` and then submits a

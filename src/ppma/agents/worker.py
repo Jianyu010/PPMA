@@ -1,4 +1,4 @@
-"""Worker — run one bounded dispatch through the ``Harness`` port (docs/architecture.md §2, 03).
+"""Worker — run one bounded dispatch through the ``Harness`` port (ARCHITECTURE.md §2, 03).
 
 The worker is the proposal-side runner: it enforces the dispatch's wall-clock, deadline, cost and
 token budgets, never lets a harness exception propagate (the failure is staged for the Core to

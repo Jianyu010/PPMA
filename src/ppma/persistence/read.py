@@ -1,4 +1,4 @@
-"""Read-side persistence ports (docs/architecture.md §2, 04 Persistence).
+"""Read-side persistence ports (ARCHITECTURE.md §2, 04 Persistence).
 
 Query-only ``typing.Protocol``s plus the value types they exchange. Importable by any core
 component. The ledger records the contract ``ppma_contracts.envelope.Message`` verbatim; a
@@ -142,7 +142,7 @@ class IndexReader(Protocol):
     """Query side of the derived index.
 
     The index is derived and rebuildable; it is never a source of truth
-    (docs/architecture.md §2, 04 Persistence).
+    (ARCHITECTURE.md §2, 04 Persistence).
     """
 
     async def search(self, space: str, query: str, *, k: int = 10) -> Sequence[IndexHit]:

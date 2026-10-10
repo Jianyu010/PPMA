@@ -1,4 +1,4 @@
-"""Agent-harness port (docs/architecture.md §2, 03 Agent Module; ADR-0008).
+"""Agent-harness port (ARCHITECTURE.md §2, 03 Agent Module; ADR-0008).
 
 The ``Harness`` runs a bounded, goal-oriented dispatch in an isolated sandbox and returns a staged
 result. A ``DispatchResult`` is a PROPOSAL — it is never authoritative state and stays pending until
@@ -34,7 +34,7 @@ class ContextItem:
 
 @dataclass(frozen=True, slots=True)
 class DispatchEnvelope:
-    """Everything the harness needs to run one bounded dispatch (docs/architecture.md §2, 03).
+    """Everything the harness needs to run one bounded dispatch (ARCHITECTURE.md §2, 03).
 
     ``tool_scope`` lists the tools the worker may use (empty = none); ``workspace`` is the only
     directory the harness may write to. ``deadline`` is timezone-aware UTC.

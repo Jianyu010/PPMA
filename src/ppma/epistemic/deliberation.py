@@ -1,4 +1,4 @@
-"""Deliberation — the single reasoning core (ADR-0009, docs/architecture.md §2, 02).
+"""Deliberation — the single reasoning core (ADR-0009, ARCHITECTURE.md §2, 02).
 
 For the fake profile this is a deterministic rule set (docs/plans/2026-10-09-phase2-fake-backend.md
 decision 5). It reads state only through ``StateReader``, proposes ``Delta``s with ``records``

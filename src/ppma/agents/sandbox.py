@@ -1,4 +1,4 @@
-"""Sandbox — one private workspace directory per dispatch (docs/architecture.md §2, 03).
+"""Sandbox — one private workspace directory per dispatch (ARCHITECTURE.md §2, 03).
 
 v0 isolation is a private directory only: a path built from a validated dispatch id (no path
 traversal) created with mode ``0o700``. Network limits, tool limits and short-lived credentials
