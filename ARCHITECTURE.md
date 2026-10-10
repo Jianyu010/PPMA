@@ -1,8 +1,10 @@
 # PPMA Architecture
 
-Describes the target architecture of ADR-0016–0020, which are Proposed until maintainers accept them. Built vs planned is marked per component.
-
-Where this file and the ADRs disagree, the ADRs win.
+**PPMA — Persistent Proactive Management Agent.** This file is the scaffold: components, memory,
+surface, action, boundaries, invariants and the code map. It describes the target architecture of
+ADR-0016–0020, which are Proposed until maintainers accept them; built vs planned is marked per
+component. It descends from `docs/vision/ppma-architecture-zh.md` (2025-09-25). Where this file
+and the ADRs disagree, the ADRs win.
 
 ## 1. The idea in one paragraph
 
@@ -19,8 +21,7 @@ apps → /messages → doorbell/router → intake [interpret → decompose → m
 ```
 
 **Skeleton and extension points.** Everything that does the work is an extension point: an in-process
-Python Protocol implemented by a module and registered in `bootstrap`. Nothing is networked; there are
-no "sockets".
+Python Protocol implemented by a module and registered in `bootstrap`. Nothing here is networked.
 
 | Fixed skeleton (kernel) | Extension points (the work) |
 |---|---|
@@ -126,7 +127,7 @@ Bounded, goal-oriented execution launched only on `DISPATCH`.
 
 - **Dispatch envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline,
   stop conditions. Assembled by the Runtime from the Core's decision. Agents get context as data in the
-  envelope; they never import `memory` (ADR-0020's memory is read-only for them).
+  envelope; they never import `memory` (ADR-0016).
 - **Sandbox, worker, result staging** — isolated workspace; runs through the `Harness` port; a staged
   report, evidence and proposed delta, pending until the Core reviews it.
 
@@ -161,7 +162,7 @@ below `epistemic` in the layer order (§11). Details in §4 and §5.
 | 03 Agent Module | `agents.sandbox`, `agents.worker`, `agents.staging` | — |
 | 04 Persistence | `persistence.read`, `persistence.write` | durable storage adapter |
 | Memory | — | `ppma.memory` (item & hub types, verbs, Protocol suite) |
-| South ports | `gateway.types`, `gateway.models`, `gateway.harness` | `decide` command-scoring path (D4) |
+| South ports | `gateway.types`, `gateway.models`, `gateway.harness` | `decide` command-scoring path (ADR-0016) |
 | Adapters | `adapters.models.fake`, `adapters.harnesses.fake`, `adapters.storage.memory` | real model and harness adapters |
 | Composition | `bootstrap.build(profile)`, `cli` | category/operation/policy registration lists |
 
@@ -181,7 +182,7 @@ PPMA does not depend on any inference engine (ADR-0008). Components call **capab
 `decide` also scores candidate commands during the action phase: state = the supporting items (claims,
 support, provenance) and the surface diff; question = "issue `<tool>(<args>)` now?"; options yes/no.
 A JEV-class adapter returns a calibrated probability (`calibrated=True`); LLM or rule adapters return
-`calibrated=False`, and the calibration layer maps it (D4).
+`calibrated=False`, and the calibration layer maps it (ADR-0016).
 
 Routing (which adapter serves which port for which task) is configuration in `bootstrap`. Every port
 has a deterministic `fake` adapter — used by all tests and by `ppma serve --profile fake`, the mock
@@ -232,7 +233,7 @@ when a conflicting value B arrives:
   data point, not a contradiction.
 
 **Ten categories** (`fact`, `preference`, `pattern`, `relation`, `commitment`, `episode`, `decision`,
-`procedure`, `concept`, `goal`). The `goal` category (D3) holds what is aimed at, reported by its app:
+`procedure`, `concept`, `goal`). The `goal` category (ADR-0017) holds what is aimed at, reported by its app:
 
 | Category | Identity key | Example |
 |---|---|---|
@@ -247,7 +248,7 @@ when a conflicting value B arrives:
 | `concept` | concept id | aerobic endurance |
 | `goal` | owner, goal id from its source | 70 kg by Dec 31 (health app) |
 
-**Goals are shaped by apps and held in PPMA** (D3). The app that owns a domain holds the goal and
+**Goals are shaped by apps and held in PPMA** (ADR-0016, ADR-0017). The app that owns a domain holds the goal and
 reports it as its own fact — it is the authoritative source, and a change from it replaces or supersedes
 at once. A goal stated to PPMA directly by the user is pinned LTM; an inferred goal is STM and never
 pinned. A goal is an aim, not an obligation (`commitment`), a desire (`preference`) or observed
@@ -271,8 +272,9 @@ underneath.
   `resolve`) plus status and open-command updates. A `contradict` pair attaches as `contested`; item
   `resolve`/`deactivate` detaches without bumping.
 - **Spawn** — an active item matching no hub can spawn one if the spawn policy passes (category salience
-  × confidence × links to active goals); goal links raise spawn priority but are not a required factor
-  (D6). A `user.request` always surfaces: it opens or joins a hub without consulting spawn policy (D1).
+  and confidence; links to active goals raise priority but are not required, so a routine unrelated to
+  any goal can still surface). A `user.request` always surfaces: it opens or joins a hub without
+  consulting spawn policy (ADR-0019).
 - **Lazy decay + threshold timers.** Importance at time t is computed from (`i0`, `t0`, policy); there
   are no per-item ticks. The maintainer schedules only threshold crossings (band change, resolve floor,
   a hold-until like wake time) as `TimerTrigger`s. A resolve-floor crossing retires attention, not the
@@ -285,7 +287,7 @@ underneath.
 
 The surface is committed state (through `epistemic.commit`, with provenance), so it survives restarts
 and `explain` can cite it. Policies plug in; the shape does not: decay, bump sizes, band thresholds and
-the spawn rule are per-category policies configured in `bootstrap`. Importance is clamped to [0, 1] (D6).
+the spawn rule are per-category policies configured in `bootstrap`. Importance is clamped to [0, 1].
 
 ## 6. Action
 
@@ -297,18 +299,18 @@ the spawn rule are per-category policies configured in `bootstrap`. Importance i
   the commit is refused and action reruns on the newer version. One action run may cover several surface
   versions. An intake commit is never left without an action pass.
 - **Action timers.** A hub may hold a committed action timer — a one-shot or recurring duty of PPMA
-  (e.g. the demo's 12-hourly analysis). It enters the action phase directly (D1).
-- **Command confidence** (D4). Action proposes candidate commands (rules or an LLM fill the args); each
+  (e.g. the demo's 12-hourly analysis). It enters the action phase directly.
+- **Command confidence** (ADR-0016). Action proposes candidate commands (rules or an LLM fill the args); each
   is scored by the `decide` port (§3). The calibration layer maps that score: identity for calibrated
   adapters and until outcome labels exist; later learned per (app, tool) from `command.outcome` labels.
   The result is the command's calibrated confidence; the app's execution-policy threshold decides
   auto vs ask. Item support is an input to `decide`, never itself the command confidence.
-- **Target choice** (D5). Every command targets exactly one app. Choosing it is an ordinary action
+- **Target choice** (ADR-0018). Every command targets exactly one app. Choosing it is an ordinary action
   decision, learned like any playbook knowledge (`procedure` items seeded by the suite guide, adjusted
   by outcomes). There is no contract field and no designated UI host. The mega-entrance `shell` is not
   connected to PPMA; it only arranges apps' own cards. A notification centre, if a suite wants one, is a
   standalone app with a manifest for PPMA to target.
-- **PPMA's own proposals** (tentative blocks) are action-phase command state, never memory items (F2).
+- **PPMA's own proposals** (tentative blocks) are action-phase command state, never memory items (ADR-0019).
 
 ## 7. Boundaries
 
@@ -346,8 +348,9 @@ PPMA wants raw evidence an app never emitted, it records the miss instead of fai
 
 1. The diet app estimates a lunch and `POST /messages` `diet.meal_logged{over_target, kcal_est, photo}`.
 2. Doorbell validates and routes it to a lane; the System-1 router says "attend".
-3. Intake: interpret → an observation; decompose → an `episode` item (the meal) and support for the
-   "3rd over-budget meal this week" pattern; maintain surface → the weight-goal hub bumps.
+3. Intake: interpret → an observation; decompose → an `episode` item (the meal, over target); maintain
+   surface → the weight-goal hub, which already holds this week's two over-target meals, attaches it
+   and bumps (new evidence). "3rd this week" is a count over those episodes, not a stored claim.
 4. Intake commits; the Runtime queues a `SurfaceChangedTrigger`.
 5. Action: reads the surface diff, proposes candidate query commands (`diet.energy_balance`,
    `workout.estimate_duration`, `health.project_weight`), scores each with `decide`, and issues them.
@@ -359,7 +362,8 @@ PPMA wants raw evidence an app never emitted, it records the miss instead of fai
 1. Thu 02:14 the health app posts `health.anomaly_detected`.
 2. Intake admits an `episode`; maintain surface spawns a hub ("watching an unusual heart rhythm"),
    importance 1.0, with a hold-until-wake-time timer.
-3. At 07:00 the hold-until crossing fires; action issues `ui.notify` + `ui.ask` and `health.set_monitoring`.
+3. At 07:00 the hold-until crossing fires; action issues `ui.notify` + `ui.ask` and tags the upcoming
+   training blocks (`calendar.update_block`), without cancelling them.
 4. The user ignores it; at expiry the app reports `command.outcome{expired, asked}`; intake treats it as
    bookkeeping and the ignore bumps the hub's importance (silence is a signal).
 5. Action acts on the increased importance: `health.set_monitoring{high, 72h}` and a recurring analysis

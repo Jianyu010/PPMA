@@ -100,7 +100,7 @@ Do not work around them (no import-linter ignores, no "temporary" bypasses).
 Invariants 3–7 are enforced by `lint-imports` (config: `[tool.importlinter]` in `pyproject.toml`),
 plus the layer order `api > runtime > (epistemic | agents) > (memory | gateway | persistence)`: a
 layer may import layers below it, never above; `|` siblings may not import each other; `agents` never
-imports `memory` (agents get context as data in the dispatch envelope). 8 is enforced by the contract
+imports `memory` (agents get context as data in the dispatch envelope; `memory` is planned). 8 is enforced by the contract
 step in CI.
 
 ## 5. Repo map
