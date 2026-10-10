@@ -26,3 +26,4 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0017](0017-decomposition-memory-categories-and-operations.md) | Decomposition: memory categories and memory operations inside the one Deliberation | Proposed |
 | [0018](0018-surface-hubs-and-attention.md) | The surface: exposed hubs with memory attached; attention drives proactivity | Proposed |
 | [0019](0019-intake-and-action-are-separate.md) | Intake and action are separate | Proposed |
+| [0020](0020-chat-is-an-agents-job.md) | Chat is an agent's job; PPMA is its memory and observes the conversation | Proposed |
