@@ -72,7 +72,8 @@ stored instead (decision 6) because hub formation is a judgement that cannot be 
    (hub spawned, band crossed, status changed, an ask expired) and returns the
    `ActivationDecision`. For event and timer triggers, no surface change ⇒ `NOOP` or
    `UPDATE_STATE` only. A `UserMessageTrigger` (converse) is the exception: it always gets an
-   answer, composed from memory and the surface, even when no hub changes.
+   answer, composed from memory and the surface, even when no hub changes. (ADR-0019, proposed,
+   removes this exception: every user request opens a hub, so it always changes the surface.)
 8. Silence (ADR-0011) feeds attention: an ignored or dismissed ask is an outcome that bumps or
    lowers its hub per policy; `no_outcome` (app silence) closes outstanding command tracking but
    does not touch importance or imply anything about the user's preferences. An outcome closes
