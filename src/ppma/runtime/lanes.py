@@ -64,6 +64,11 @@ class Lane:
         self._queue.put_nowait((item, future))
         return future
 
+    @property
+    def busy(self) -> bool:
+        """Whether any submitted item is still queued or being handled."""
+        return any(not future.done() for future in self._pending)
+
     def submit_detached(self, item: LaneItem) -> None:
         """Queue ``item`` fire-and-forget; the worker logs failures, so consume the outcome."""
         future = self.submit(item)

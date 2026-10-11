@@ -11,6 +11,7 @@ only — it never decides domain truth and never commits state.
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from ppma.agents.sandbox import Sandbox
 from ppma.epistemic.commit import CONVERSE_TURN
@@ -122,6 +123,13 @@ class Runtime:
                             )
                         )
                     )
+
+    def busy(self, parked: Callable[[asyncio.Task[Any]], bool]) -> bool:
+        """Whether lane work or a tracked task is outstanding and not parked on the clock."""
+        tasks = (*self._tasks, *(self._scheduler.tasks() if self._scheduler else ()))
+        return any(lane.busy for lane in self._lanes.values()) or any(
+            not task.done() and not parked(task) for task in tasks
+        )
 
     async def stop(self) -> None:
         """Stop every lane's worker pool, then cancel and await any outstanding dispatch tasks."""

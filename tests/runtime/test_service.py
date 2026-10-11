@@ -268,7 +268,7 @@ async def test_dispatch_budget_expires_when_virtual_time_advances(tmp_path: Path
         await slow.started.wait()
         # Let the timeout coroutine register its virtual waiter without advancing wall time.
         await asyncio.sleep(0)
-        clock.advance_seconds(301)
+        await clock.advance_seconds(301)
         with anyio.fail_after(1):
             entries = await helpers.collect_until(
                 stream,

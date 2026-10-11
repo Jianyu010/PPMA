@@ -22,19 +22,20 @@ def test_default_start_is_the_deterministic_demo_instant() -> None:
     assert clock.now().tzinfo is UTC
 
 
-def test_naive_timestamps_are_rejected() -> None:
+@pytest.mark.anyio
+async def test_naive_timestamps_are_rejected() -> None:
     with pytest.raises(ValueError, match="timezone-aware"):
         DemoClock(start=datetime(2026, 10, 13, 6, 0, 0))
     clock = DemoClock()
     with pytest.raises(ValueError, match="timezone-aware"):
-        clock.set(datetime(2026, 10, 13, 7, 0, 0))
+        await clock.set(datetime(2026, 10, 13, 7, 0, 0))
 
 
 @pytest.mark.anyio
 async def test_sleep_zero_returns_immediately_and_registers_nothing() -> None:
     clock = DemoClock()
     await clock.sleep(0)
-    assert clock._waiters == set()
+    assert clock._waiters == []
 
 
 @pytest.mark.anyio
@@ -48,11 +49,11 @@ async def test_sleep_wakes_when_the_target_is_reached() -> None:
 
     task = asyncio.create_task(waiter())
     await _settle()
-    clock.advance_seconds(9)
+    await clock.advance_seconds(9)
     await _settle()
     assert woke == []
     assert not task.done()
-    clock.advance_seconds(1)
+    await clock.advance_seconds(1)
     await task
     assert woke == ["a"]
 
@@ -72,10 +73,10 @@ async def test_multiple_waiters_wake_at_their_own_targets() -> None:
         asyncio.create_task(waiter("twenty-2", 20)),
     ]
     await _settle()
-    clock.advance_seconds(10)
+    await clock.advance_seconds(10)
     await _settle()
     assert woke == ["ten"]
-    clock.advance_seconds(10)
+    await clock.advance_seconds(10)
     await asyncio.gather(*tasks)
     assert woke[0] == "ten"
     assert set(woke) == {"ten", "twenty-1", "twenty-2"}
@@ -90,28 +91,28 @@ async def test_cancellation_removes_the_waiter() -> None:
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert clock._waiters == set()
+    assert clock._waiters == []
     # Advancing past the cancelled target must not raise (no stale, already-done waiter).
-    clock.advance_seconds(7200)
+    await clock.advance_seconds(7200)
 
 
 @pytest.mark.anyio
 async def test_one_initial_rewind_then_backward_is_rejected() -> None:
     clock = DemoClock()
-    clock.set(_HISTORY)
+    await clock.set(_HISTORY)
     assert clock.now() == _HISTORY
     # Forward from the rewound history is fine.
-    clock.set(_HISTORY + timedelta(days=1))
+    await clock.set(_HISTORY + timedelta(days=1))
     with pytest.raises(ClockRewindError):
-        clock.set(_HISTORY)
+        await clock.set(_HISTORY)
 
 
 @pytest.mark.anyio
 async def test_backward_after_a_forward_move_is_rejected() -> None:
     clock = DemoClock()
-    clock.advance_seconds(60)
+    await clock.advance_seconds(60)
     with pytest.raises(ClockRewindError):
-        clock.set(DEFAULT_DEMO_START)
+        await clock.set(DEFAULT_DEMO_START)
 
 
 @pytest.mark.anyio
@@ -120,18 +121,56 @@ async def test_backward_with_a_pending_waiter_is_rejected() -> None:
     task = asyncio.create_task(clock.sleep(60))
     await _settle()
     with pytest.raises(ClockRewindError):
-        clock.set(DEFAULT_DEMO_START - timedelta(days=1))
-    clock.advance_seconds(60)
+        await clock.set(DEFAULT_DEMO_START - timedelta(days=1))
+    await clock.advance_seconds(60)
     await task
 
 
-def test_negative_advance_is_rejected() -> None:
+@pytest.mark.anyio
+async def test_negative_advance_is_rejected() -> None:
     clock = DemoClock()
     with pytest.raises(ValueError, match="negative"):
-        clock.advance_seconds(-1)
+        await clock.advance_seconds(-1)
 
 
-def test_set_to_the_same_instant_is_a_noop() -> None:
+@pytest.mark.anyio
+async def test_set_to_the_same_instant_is_a_noop() -> None:
     clock = DemoClock()
-    clock.set(DEFAULT_DEMO_START)
+    await clock.set(DEFAULT_DEMO_START)
     assert clock.now() == DEFAULT_DEMO_START
+
+
+@pytest.mark.anyio
+async def test_a_jump_wakes_waiters_in_deadline_order_at_their_own_instants() -> None:
+    clock = DemoClock()
+    woke: list[tuple[int, datetime]] = []
+
+    async def waiter(hours: int) -> None:
+        await clock.sleep(hours * 3600)
+        woke.append((hours, clock.now()))
+
+    # Created out of order: wake order must follow the deadlines, not creation or hashing.
+    tasks = [asyncio.create_task(waiter(hours)) for hours in (5, 2, 9, 1, 7, 3)]
+    await _settle()
+    await clock.advance_seconds(24 * 3600)
+    await asyncio.gather(*tasks)
+    assert [hours for hours, _ in woke] == [1, 2, 3, 5, 7, 9]
+    assert all(at == DEFAULT_DEMO_START + timedelta(hours=hours) for hours, at in woke)
+    assert clock.now() == DEFAULT_DEMO_START + timedelta(hours=24)
+
+
+@pytest.mark.anyio
+async def test_work_scheduled_by_a_woken_waiter_fires_within_the_same_move() -> None:
+    clock = DemoClock()
+    seen: list[datetime] = []
+
+    async def recurring() -> None:
+        for _ in range(3):
+            await clock.sleep(12 * 3600)
+            seen.append(clock.now())
+
+    task = asyncio.create_task(recurring())
+    await _settle()
+    await clock.advance_seconds(48 * 3600)
+    await task
+    assert seen == [DEFAULT_DEMO_START + timedelta(hours=12 * step) for step in (1, 2, 3)]

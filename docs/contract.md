@@ -285,6 +285,9 @@ allowed. Exactly one initial rewind is allowed — from the deterministic defaul
 `2026-10-13T06:00:00Z` back to the history date — and only before any move, recorded activity or pending sleeper;
 after that, a backward move needs `POST /_demo/reset`. Virtual `sleep` wakes when a move reaches its
 target and removes itself on cancellation, so command-expiry and dispatch timers follow sim time.
+A move steps through due sleepers in deadline order: the clock stands at each sleeper's target
+while the work it woke runs to quiescence (bounded), then lands on the requested instant. The
+`POST` returns after that work, so one long jump records the same ledger as several short moves.
 
 **Ledger.** A diagnostic, append-only tap of *actually committed* records (never authoritative
 state). Common fields are `cursor`, `at` (demo time) and `kind`; `cursor` is per space, strictly

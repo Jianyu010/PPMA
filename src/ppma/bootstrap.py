@@ -200,6 +200,7 @@ def _build_demo(
             inference_fixtures=inference_fixtures,
             epoch=fixture_epoch,
         )
+        clock.bind(runtime.busy)
         return Generation(
             epoch=epoch, clock=clock, runtime=runtime, core=core, views=views, tap=tap
         )
