@@ -112,8 +112,8 @@ class Pipeline:
         return None
 
     async def _intake(self, trigger: EventTrigger) -> ActivationDecision:
+        version = await self._state.version(trigger.space)
         return await intake(
-            self._state,
             self._extractor,
             self._clock,
             self._ids,
@@ -121,6 +121,7 @@ class Pipeline:
             self._guide_path,
             await self._context(trigger.space),
             trigger,
+            version,
         )
 
     async def _action(self, trigger: SurfaceChangedTrigger) -> ActivationDecision:

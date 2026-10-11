@@ -19,7 +19,6 @@ from ppma.memory.operations import MemoryOperation, Observe, Promote
 from ppma.memory.reducer import apply_operations
 from ppma.memory.surface import DEFAULT_SURFACE_POLICIES
 from ppma.memory.types import Origin, Provenance, SourceRef, Tier
-from ppma.persistence.read import StateReader
 from ppma_contracts.envelope import Message
 
 
@@ -79,7 +78,6 @@ def admitted_operations(
 
 
 async def intake(
-    state: StateReader,
     extractor: Extractor,
     clock: Callable[[], datetime],
     ids: Callable[[], str],
@@ -87,11 +85,14 @@ async def intake(
     guide_path: str,
     context: dict[str, Any],
     trigger: EventTrigger,
+    version: int,
 ) -> ActivationDecision:
-    """Propose state only; effects require a later SurfaceChangedTrigger."""
+    """Propose state only; effects require a later SurfaceChangedTrigger.
 
+    ``version`` is the space version read *before* ``context`` was built, so a write that the
+    context missed makes this proposal stale instead of silently committing over it.
+    """
     decision_id = ids()
-    version = await state.version(trigger.space)
     context["event"] = trigger.message.model_dump(mode="json")
     extraction = await extractor.extract(json.dumps(context), IntakePlan, task="memory.interpret")
     operations = admitted_operations(extraction.value, trigger.message, decision_id)
