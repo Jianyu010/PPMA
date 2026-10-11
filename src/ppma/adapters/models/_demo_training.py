@@ -97,12 +97,13 @@ def training_actions(
             )
             severity = "Warning" if importance >= 0.4 else "Info"
             body = (
-                "Consider an easy run; stop if you feel unwell."
+                "Consider an easy run; stop and talk to a doctor if you feel unwell."
                 if sport == "run"
-                else "Consider rally pace; stop if dizzy."
+                else "Consider rally pace; stop if dizzy, and talk to a doctor if it persists."
             )
-            if importance < 0.15:
-                body = "No new episode reported; watching quietly. " + body
+            quiet = (at - since).days  # the watch starts at the reported episode
+            if severity == "Info" and quiet >= 3:
+                body = f"Rhythm normal {quiet} days, watching quietly. " + body
             emit(
                 effect,
                 "megaentrance",

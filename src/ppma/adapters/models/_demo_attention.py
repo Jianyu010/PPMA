@@ -39,8 +39,8 @@ def attention_actions(
             {
                 "title": "All clear",
                 "body": (
-                    "The health app reports no further episodes during the monitoring window. "
-                    "Monitoring back to normal."
+                    "Monitoring back to normal: the health app reports no further episodes "
+                    "during the monitoring window. Talk to a doctor if symptoms return."
                 ),
             },
             "Resolve on app evidence, while retaining the episode's history",
@@ -69,7 +69,7 @@ def attention_actions(
             "title": "Warning: rhythm watch",
             "body": (
                 "Health reported an unusual rhythm pattern overnight. Consider how you feel; "
-                "this is a watch, not a diagnosis."
+                "this is a watch, not a diagnosis. If you feel unwell, talk to a doctor."
             ),
         },
         "Deliver an important non-critical observation at the learned wake hour",

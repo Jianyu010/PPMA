@@ -51,3 +51,45 @@ def test_a_timer_processed_after_the_run_started_still_warns_at_its_due_time() -
 def test_no_warning_without_a_fired_timer() -> None:
     rows = run("2026-10-22T07:00:00+00:00", [], [RUN])
     assert not [row for row in rows if row[2] == "ui.notify"]
+
+
+def fired_for(start: str, at: str) -> dict[str, Any]:
+    timer = "watch:a1:training:" + start
+    return {
+        "key": "scheduler/timers/" + timer,
+        "value": {"timer_id": timer, "status": "completed", "fired_at": at},
+    }
+
+
+def test_severity_and_copy_decay_with_quiet_days_and_always_offer_a_doctor() -> None:
+    tennis = {
+        **RUN,
+        "event_id": "tennis",
+        "title": "Tennis",
+        "start": "2026-10-24T14:00:00+00:00",
+        "end": "2026-10-24T15:30:00+00:00",
+        "rrule": None,
+    }
+    friday = run(
+        "2026-10-23T07:05:00+00:00",
+        [fired_for("2026-10-23T07:00:00+00:00", "2026-10-23T06:30:00+00:00")],
+        [RUN],
+    )
+    saturday = run(
+        "2026-10-24T13:30:00+00:00",
+        [fired_for("2026-10-24T14:00:00+00:00", "2026-10-24T13:30:00+00:00")],
+        [tennis],
+    )
+    monday = run(
+        "2026-10-26T06:30:00+00:00",
+        [fired_for("2026-10-26T07:00:00+00:00", "2026-10-26T06:30:00+00:00")],
+        [RUN],
+    )
+    notes = [
+        next(row[3] for row in rows if row[2] == "ui.notify") for rows in (friday, saturday, monday)
+    ]
+    assert [note["title"].split(":")[0] for note in notes] == ["Warning", "Info", "Info"]
+    assert "rally pace" in notes[1]["body"]
+    assert "Rhythm normal" not in notes[1]["body"]
+    assert notes[2]["body"].startswith("Rhythm normal 4 days, watching quietly.")
+    assert all("talk to a doctor" in note["body"] for note in notes)
