@@ -60,7 +60,12 @@ same thing differently across contracts, which needed fuzzy matching to repair.
    or constraint as a separate pinned item that constrains the learned procedure.
 
    An app-held goal (or any app-held record) is not pinned. Its app is the authoritative source,
-   so its updates replace or supersede at once under the contradiction rule.
+   so its updates replace or supersede at once under the contradiction rule. Initial admission
+   still records `observe` into STM. For a goal reported by its authoritative app with a stable
+   source identity, the goal category's promotion policy passes immediately: record `promote`
+   into unpinned LTM in the same transaction. Authority is the recorded promotion evidence,
+   not an exception to the lifecycle verbs. Inferred goals remain STM until their own
+   evidence-based promotion policy passes; an explicit user assertion instead creates pinned LTM.
 
    **Contradictions** follow one rule in both tiers, with no confidence threshold. A
    *single-valued* claim (a fact, commitment, relation, decision or user-stated preference) has
@@ -99,8 +104,13 @@ same thing differently across contracts, which needed fuzzy matching to repair.
    over the supporting items (claims, support, provenance) and the surface diff, with the question
    "issue <tool>(<args>) now?" and yes/no options. A JEV-class adapter returns a calibrated
    probability (`calibrated=True`); LLM or rule adapters return `calibrated=False`. The calibration
-   layer maps that to the command's confidence, identity for calibrated adapters (and until outcome
-   labels exist), then learned per (app, tool) from `command.outcome` labels; the app's
+   layer maps that to the command's confidence. Only already-calibrated adapter values pass
+   through unchanged. Without outcome labels, an uncalibrated source uses a configured
+   conservative default/per-tool mapping (the current `FixedCalibrator`), never its raw score;
+   this fallback does not establish empirical calibration and must not be presented as such.
+   The demo emits only calibrated JEV values or their replay/fixtures; uncalibrated LLM
+   self-reports never reach apps (demo plan §3). Learned calibration per (app, tool) from
+   `command.outcome` labels follows when sufficient labels exist; the app's
    execution-policy threshold decides auto vs ask (ADR-0006). Item support is an input to `decide`,
    never itself the command confidence. A guide seeds learnable STM `procedure` items;
    any promotion needs its own recorded evidence and policy, not confidence assigned by the guide.

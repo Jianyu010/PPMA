@@ -68,7 +68,7 @@ serve itself, which would specialise the core and break other suites.
       | category | identity key | health example | education example | admission / consolidation |
       |---|---|---|---|---|
       | `fact` | subject, predicate, scope | current weight 78.4 kg | midterm scheduled Thu 14:00 | STM → LTM by promotion; explicit user assertion → pinned LTM |
-      | `goal` | owner, goal id from its source | 70 kg by Dec 31 | B+ in physics | LTM from its authoritative app or the user; inferred goals STM, never pinned |
+      | `goal` | owner, goal id from its source | 70 kg by Dec 31 | B+ in physics | authoritative app: observe STM → immediate promote to unpinned LTM; user assertion: pinned LTM; inferred: STM, never pinned |
       | `preference` | person, dimension, context | explicitly prefers morning runs | explicitly prefers evening study | user assertion → pinned LTM; evidenced inference → STM, promotable |
       | `pattern` | subject, behaviour, context | runs Mon–Sat ~07:00 | reviews the night before quizzes | STM → LTM by promotion; recurrence is claim data |
       | `relation` | (subject, relation, object) | Alex plays tennis with the user | Lin is the lab partner | STM → LTM by promotion |
@@ -83,6 +83,9 @@ serve itself, which would specialise the core and break other suites.
 
       Non-user observations always enter STM via `observe`. A promotion may occur in the same
       transaction only if its evidence-based category policy already passes; record both verbs.
+      For an authoritative-app `goal`, a stable source identity and the app's authority are
+      sufficient promotion evidence (ADR-0016 §3); `observe` and `promote` are both recorded.
+      The identity includes the source app and its stable goal id within the owner/space scope.
       ADR-0016's user-authority exception applies except to the always-learnable playbook
       procedures (ADR-0013); user goals or constraints remain separate pinned items. Identity keys are scoped
       to the space and category and exclude mutable values; a moved deadline updates the same
