@@ -1,6 +1,31 @@
-# Route A health demo: plan (draft for discussion)
+# Route A health demo: goal and plan
 
-Status: **draft**, 2026-10-09, revised for ADR-0012–0014. Deliverable: an end-to-end demo video by **Fri 2026-10-16**.
+Status: **goal fixed** 2026-10-11 (first draft 2026-10-09). Deliverable: an end-to-end demo video
+by **Fri 2026-10-16**. This file exists in two identical copies, `docs/plans/` in PPMA and in
+`ppma-health-suite`; change both together.
+
+## Goal
+
+**Scenario 1 (§6) and Scenario 2 (§7) run end to end, recorded as the demo video.** That is the
+whole goal; everything else in this plan serves these two scenarios.
+
+| Layer | In this demo | Why |
+|---|---|---|
+| **The world** (the user, devices, inboxes) | Simulated: director, datagen, `/_sim/*` | Unavoidable in any demo; it's input, not system |
+| **The system** (six apps + the core's whole pipeline: memory, calibration, gate, commands, outcomes) | **Real code paths, nothing scripted** | This is what the video claims |
+| **Inference** (LLM / JEV / vision outputs at the south ports) | Real calls while rehearsing, **recorded and replayed** deterministically for takes; hand-written fixtures where a model isn't ready | Reproducible takes, no flaky API on take 7 |
+
+The diet app's photo estimate is inference too: a real Qwen-VL estimator, or canned estimates for
+the demo photos.
+
+**Fallback ladder.** The suite is identical on every rung.
+
+1. **Target:** the core's real pipeline, with recorded real inference replayed.
+2. **Fallback:** the same pipeline, with hand-written inference fixtures at the south ports
+   (`decide`, `extract`, `generate`, `perceive`).
+3. **Never:** scripted PPMA commands per beat. That would break the honesty line and the contract's
+   first invariant (apps report facts, PPMA decides).
+
 Context: management backed the PPMA concept and the "memory-based proactive workflow instead of
 session-based prompting" framing, and asked for a **health bundle** (not education) as the first
 Route A demo. The committee can test it on themselves.
@@ -78,8 +103,8 @@ we own are faster, and they are also the start of the planned app suite:
 ## 3. Who decides what (ADR-0013)
 
 Apps compute domain quantities and PPMA manages. Numbers on screen come from apps, either as facts
-in events or as query tools (`effect: none`, answer in `command.outcome.result`). In the demo these
-are simple arithmetic mocks inside the apps.
+in events or as query tools (`effect: none`, answer in `command.outcome.result`), computed by
+deterministic domain code in each app.
 
 | Concern | Owner | How |
 |---|---|---|
@@ -119,8 +144,9 @@ is fixed; learning it needs many outcome labels, which a demo doesn't have. Say 
 - **Mail:** a few past messages the user wrote to friends (tone samples for drafting).
 - **Contacts:** Alex, Jordan, Sam, Priya (tennis), plus colleagues.
 
-One generator script (seeded) writes all of this as contract `Message`s, so "import history" is the
-same `POST /messages` path as live traffic.
+One seeded generator (suite `make world`) writes this history as each app's `/_sim/load` input;
+each app then emits its own events, so "import history" is the same `POST /messages` path as live
+traffic.
 
 ## 5. Manifests (app-namespaced, no contract change needed)
 
@@ -207,18 +233,21 @@ All of it has fake-adapter tests. `make check` stays green, and live calls are m
 
 ### `ppma-health-suite` repo (new)
 
-1. Five contract clients plus app state, manifests, execution policy and outcome reporting.
-   Each app owns its domain computation and query tools (simple mocks; diet photo via Qwen-VL or
-   canned).
-2. UI: calendar (week view with PPMA-tentative styling), diet (photo log plus the day's kcal ring),
-   workout (activity rings), health (HR/weight charts), mail (inbox/outbox).
-3. Mega-entrance: the shell (`shell/`) placing app cards from `shell/suite.json`, and the
+1. ✅ Five contract clients plus app state, manifests, execution policy and outcome reporting, on
+   a shared runtime. Each app owns its domain computation and query tools; diet photo via Qwen-VL
+   or canned (suite #4, #7–#9). Gap: `health.monitoring_completed` (§5) is not emitted yet.
+2. ✅ UI: calendar (week view with PPMA-tentative styling), diet (photo log plus the day's kcal
+   ring), workout, health (weight/vitals), mail (inbox/outbox, drafts with **Send**) (suite #12).
+3. ✅ Mega-entrance: the shell (`shell/`) placing app cards from `shell/suite.json`, and the
    `megaentrance` app's feed of notification, question and brief cards (options and free text),
-   **Why?** → `explain`. The invite drafts with **Send** are the mail app's confirmations.
-4. Director: scenario YAML (`beats: [{at, emit[], advance_clock}]`), keypress stepping, reset.
-5. Mock-data generator (§4), seeded.
-6. PPMA Live panel.
-7. `guide/`: the suite guide (data), describing how the five apps relate. It seeds PPMA's playbook.
+   **Why?** → `explain`. The invite drafts with **Send** are the mail app's confirmations
+   (suite #6, #10, #12).
+4. ✅ Director: scenario YAML (`beats: [{id, title, at, actions, note}]`, world actions only),
+   keypress stepping (suite #11).
+5. ✅ Seeded history generator (§4) (suite #11).
+6. PPMA Live panel (needs the core's `/_demo/ledger`).
+7. ✅ `guide/`: the suite guide (data), describing how the five apps relate. It seeds PPMA's
+   playbook (suite #11).
 
 ## 9. Schedule and cut list
 
