@@ -64,6 +64,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   explicitly attributed hand-written fixture substitute; no empirical confidence learning or real
   model/harness calls are claimed. A server launch starts a fresh take; diagnostic tap and command
   delivery/expiry recovery are not durable. Details: `docs/fixtures.md` and the integration plan.
+- 2026-10-12 — **Demo review fixes** (stacked on PR #70): clock moves step through deadlines in
+  order; demo ids are deterministic per take; a decision may issue commands and queue a dispatch;
+  action passes are attributed to the change they review; built-in fixtures report
+  `builtin:demo-health` and command scores are in the decision basis; ledger trigger kind
+  `surface`.
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not
