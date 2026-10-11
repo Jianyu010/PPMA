@@ -300,6 +300,8 @@ Finite requests are serialized with reset. Kinds and fields:
 - `outcome`: `message_id, command_id, command_type|null, source_app, status, path, result?`
   (`auto`/`asked` is never invented; an unknown command type is `null`).
 - `decision`: `decision_id, trigger{kind,ref}, activation, rationale, basis[], command_ids[]`.
+  `trigger.kind` is `event` or `outcome` (ref: the message id), `timer` (`timer:<id>`),
+  `dispatch` (`dispatch:<id>`) or `surface` (`surface:<version>`, an action pass).
 - `command`: `command_id, decision_id, target, type, args, confidence (the emitted calibrated
   value), expires_at`.
 - `memory`: `view, statement_id, op(added|updated|retired), text, confidence, origin, decision_id?`.

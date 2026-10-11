@@ -255,6 +255,8 @@ class DemoTap:
             return {"kind": "timer", "ref": ref}
         if ref.startswith("dispatch:"):
             return {"kind": "dispatch", "ref": ref}
+        if ref.startswith("surface:"):
+            return {"kind": "surface", "ref": ref}
         if ref in self._outcome_ids:
             return {"kind": "outcome", "ref": ref}
         return {"kind": "event", "ref": ref}
