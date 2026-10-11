@@ -42,8 +42,8 @@ class DemoHarness:
                                 f"Hey {address.split('@')[0].title()} - "
                                 f"up for tennis from {start} to {end}? Let me know!"
                             ),
-                            "thread_id": "tennis-"
-                            + datetime.fromisoformat(start).strftime("%a").lower(),
+                            "thread_id": scope.get("thread_id")
+                            or "tennis-" + datetime.fromisoformat(start).strftime("%a").lower(),
                         },
                     }
                     for address in scope["recipients"]

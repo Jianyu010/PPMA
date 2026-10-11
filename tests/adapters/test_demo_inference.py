@@ -32,6 +32,7 @@ def test_reply_needs_authorized_recipient_and_replacement_reuses_exact_half_slot
                 "from": name + "@friends.example",
                 "subject": "Re: tennis Saturday",
                 "body": body,
+                "thread_id": "tennis-sat",
             },
         }
         for name, body in [
@@ -40,10 +41,17 @@ def test_reply_needs_authorized_recipient_and_replacement_reuses_exact_half_slot
             ("stranger", "Yes, see you"),
         ]
     ]
+    invites = [
+        {
+            "occurred_at": "2026-10-16T09:55:00Z",
+            "payload": {"to": [name + "@example.com"], "thread_id": "tennis-sat"},
+        }
+        for name in ["alex", "jordan", "stranger"]
+    ]
     reply_actions(
         context,
         lambda *args, **kwargs: emitted.append(args),
-        lambda kind: replies if kind == "mail.received" else [],
+        lambda kind: {"mail.received": replies, "mail.sent": invites}.get(kind, []),
     )
     assert len(emitted) == 3
     confirm = next(row for row in emitted if row[2] == "calendar.add_block")

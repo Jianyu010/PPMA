@@ -23,16 +23,33 @@ def reply_actions(context: dict[str, Any], emit: Emitter, events: Events) -> Non
         blocks[event["payload"]["event_id"]] = event["payload"]
     for event in events("calendar.event_removed"):
         blocks.pop(event["payload"]["event_id"], None)
+    sent: list[tuple[str, str | None, datetime]] = []
+    for event in events("mail.sent"):
+        to = event["payload"].get("to", [])
+        for address in [to] if isinstance(to, str) else to:
+            sent.append(
+                (
+                    address.split("@")[0].lower(),
+                    event["payload"].get("thread_id"),
+                    datetime.fromisoformat(event["occurred_at"]),
+                )
+            )
     for event in events("mail.received"):
         payload = event["payload"]
         if "tennis" not in payload.get("subject", "").lower():
             continue
         name = payload.get("from", "").split("@")[0].lower()
+        thread = payload.get("thread_id")
+        received = datetime.fromisoformat(event["occurred_at"])
+        # A reply answers an invite only on that invite's thread, received after it was sent.
+        if not any(person == name and on == thread and at <= received for person, on, at in sent):
+            continue
         scope = next(
             (
                 scope
                 for scope in reversed(scopes)
-                if any(address.split("@")[0].lower() == name for address in scope["recipients"])
+                if scope.get("thread_id", thread) == thread
+                and any(address.split("@")[0].lower() == name for address in scope["recipients"])
             ),
             None,
         )
@@ -46,7 +63,7 @@ def reply_actions(context: dict[str, Any], emit: Emitter, events: Events) -> Non
         else:
             half_start, half_end = (start, midpoint) if first else (midpoint, end)
         body = payload.get("body", "").lower()
-        key = "reply:" + event["event_id"]
+        key = f"reply:{thread}:{name}"  # one answer per invitee and thread
         if any(word in body for word in ["can't", "cannot", "sorry", "decline"]):
             emit(
                 key + ":replace",

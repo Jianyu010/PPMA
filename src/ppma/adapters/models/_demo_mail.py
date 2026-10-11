@@ -259,10 +259,16 @@ def invitation_dispatch(
         if len(candidates) != 1:
             continue
         selected = candidates[0]
+        day = datetime.fromisoformat(selected["start"])
+        # One thread per invitation; a replacement invite starts its own.
+        thread = f"tennis-{day:%a}".lower()
+        if replacement:
+            thread += "-" + "-".join(address.split("@")[0].lower() for address in contacts)
         scope: dict[str, Any] = {
             "recipients": contacts,
             "slot": {"start": selected["start"], "end": selected["end"]},
-            "subject": "Tennis " + datetime.fromisoformat(selected["start"]).strftime("%A"),
+            "subject": "Tennis " + day.strftime("%A"),
+            "thread_id": thread,
             "tone": [event["payload"]["body"] for event in events("mail.sent")][-3:],
         }
         scope["max_commands"] = len(contacts)
@@ -273,6 +279,7 @@ def invitation_dispatch(
             {"path": "commands.*.args.to", "one_of": contacts},
             {"path": "commands.*.slot", "equals": scope["slot"]},
             {"path": "commands.*.args.subject", "equals": scope["subject"]},
+            {"path": "commands.*.args.thread_id", "equals": thread},
             {"path": "commands.*.args.body", "contains": [selected["start"], selected["end"]]},
         ]
         return {
