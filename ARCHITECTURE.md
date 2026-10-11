@@ -249,8 +249,10 @@ when a conflicting value B arrives:
 | `goal` | owner, goal id from its source | 70 kg by Dec 31 (health app) |
 
 **Goals are shaped by apps and held in PPMA** (ADR-0016, ADR-0017). The app that owns a domain holds the goal and
-reports it as its own fact — it is the authoritative source, and a change from it replaces or supersedes
-at once. A goal stated to PPMA directly by the user is pinned LTM; an inferred goal is STM and never
+reports it as its own fact — it is the authoritative source. Initial admission records `observe`
+into STM, then immediate `promote` to unpinned LTM under the goal category's authority-based policy;
+both verbs and the source identity are recorded. A change from that app replaces or supersedes at
+once. A goal stated to PPMA directly by the user is pinned LTM; an inferred goal is STM and never
 pinned. A goal is an aim, not an obligation (`commitment`), a desire (`preference`) or observed
 behaviour (`pattern`); a goal and a pattern can diverge, which is a surface signal, never a
 contradiction.
@@ -301,10 +303,13 @@ the spawn rule are per-category policies configured in `bootstrap`. Importance i
 - **Action timers.** A hub may hold a committed action timer — a one-shot or recurring duty of PPMA
   (e.g. the demo's 12-hourly analysis). It enters the action phase directly.
 - **Command confidence** (ADR-0016). Action proposes candidate commands (rules or an LLM fill the args); each
-  is scored by the `decide` port (§3). The calibration layer maps that score: identity for calibrated
-  adapters and until outcome labels exist; later learned per (app, tool) from `command.outcome` labels.
-  The result is the command's calibrated confidence; the app's execution-policy threshold decides
-  auto vs ask. Item support is an input to `decide`, never itself the command confidence.
+  is scored by the `decide` port (§3). Only already-calibrated adapter values pass through unchanged.
+  Without outcome labels, uncalibrated sources use a configured conservative default/per-tool mapping
+  (the current `FixedCalibrator`), never their raw scores; that fallback does not establish empirical
+  calibration. The demo emits only calibrated JEV values or their replay/fixtures (demo plan §3).
+  Learned calibration per (app, tool) from `command.outcome` labels follows when sufficient labels
+  exist. The app's execution-policy threshold decides auto vs ask. Item support is an input to
+  `decide`, never itself the command confidence.
 - **Target choice** (ADR-0018). Every command targets exactly one app. Choosing it is an ordinary action
   decision, learned like any playbook knowledge (`procedure` items seeded by the suite guide, adjusted
   by outcomes). There is no contract field and no designated UI host. The mega-entrance `shell` is not
@@ -325,7 +330,12 @@ the spawn rule are per-category policies configured in `bootstrap`. Importance i
   (views, `explain`, and a new additive `recall` route), reached through an MCP server, and it never
   writes memory. The only gate is observation: the chat host posts each turn and action as app-namespaced
   events, and intake handles them like any event. A turn addressed to the chat agent is not a
-  `user.request`, and PPMA never replies in chat. On acceptance this supersedes ADR-0009's two-entrance
+  `user.request`, and PPMA never replies in chat. The chat agent owns the effects requested in its
+  turns; the host records ownership and action progress with causal links to the turn and resulting
+  app records/events. Observed plans or imperatives do not authorize PPMA to duplicate those effects;
+  missing progress or failed actions do not delegate them. A handoff requires a separate explicit
+  `user.request`. PPMA may still react to resulting app facts with distinct proactive work.
+  On acceptance this supersedes ADR-0009's two-entrance
   bullet; after the demo the contract adds `recall` (additive) and deprecates `/converse`.
 - **Extending memory.** Adding a category or operation is a maintainer action with a scope rule: it names
   no app, suite or domain; it has a concrete example in at least two suites; a category defines its
@@ -366,9 +376,11 @@ PPMA wants raw evidence an app never emitted, it records the miss instead of fai
    training blocks (`calendar.update_block`), without cancelling them.
 4. The user ignores it; at expiry the app reports `command.outcome{expired, asked}`; intake treats it as
    bookkeeping and the ignore bumps the hub's importance (silence is a signal).
-5. Action acts on the increased importance: `health.set_monitoring{high, 72h}` and a recurring analysis
+5. Action acts on the increased importance: `health.set_monitoring{level: high, until: Tue 10:00}`
+   (five days, before the Wednesday evidence check) and a recurring analysis
    `DISPATCH` (a hub action timer) every 12 hours.
-6. Wed the health app posts `health.monitoring_completed{episodes: 0}`; intake resolves the anomaly item
+6. Wed the health app's `health.monitoring_completed{episodes: 0}` for that five-day period
+   is reviewed; intake resolves the anomaly item
    (evidence, not decay), attention retires, and action issues `health.set_monitoring{normal}` and a
    "all clear" `ui.notify`.
 
@@ -391,7 +403,7 @@ is the health suite demo (`docs/plans/2026-10-09-route-a-health-demo.md`).
 | 5 | Vendor SDKs only under `ppma.adapters`. | import-linter |
 | 6 | Core components never import adapters; only `bootstrap` wires them. | import-linter |
 | 7 | `ppma_contracts` depends on nothing in `ppma`. | import-linter |
-| 7a | Layer order: api > runtime > (epistemic \| agents) > (memory \| gateway \| persistence); siblings never import each other; `agents` never imports `memory`. | import-linter |
+| 7a | Current layer order: api > runtime > (epistemic \| agents) > (gateway \| persistence); siblings never import each other. Planned: add `memory` to the bottom layer and forbid `agents` → `memory` (ADR-0016). | import-linter for current layers; memory rules come with implementation |
 | 8 | Contract changes are versioned; breaking ⇒ version bump. | CI contract check |
 | 9 | Provenance is always recorded internally. | review, tests |
 | 10 | Emitted confidence is calibrated. | review, tests |
