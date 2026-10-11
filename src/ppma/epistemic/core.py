@@ -8,13 +8,14 @@ confidence and commits the resulting decision; the Runtime then executes only th
 The Core never imports or touches Runtime.
 """
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from ppma.epistemic.calibration import Calibrator
 from ppma.epistemic.commit import Applied, Committer
-from ppma.epistemic.decisions import ActivationDecision, DecisionKind
+from ppma.epistemic.decisions import ActivationDecision, DecisionKind, StaleDecision
 from ppma.epistemic.deliberation import Deliberation
 from ppma.epistemic.expiry import ExpiryPolicy
 from ppma.epistemic.gate import Gate
@@ -75,6 +76,7 @@ class EpistemicCore:
         self._ids = ids
         self._expiry = ExpiryPolicy() if expiry is None else expiry
         self._clock = clock
+        self._space_locks: dict[str, asyncio.Lock] = {}
 
     async def ingest(self, message: Message) -> Ingested:
         """Record an inbound app event through the ledger (dedupe is the ledger's concern)."""
@@ -89,6 +91,23 @@ class EpistemicCore:
         )
 
     async def handle(
+        self,
+        trigger: Trigger,
+        profile: Profile,
+        *,
+        on_delta: Callable[[str], Awaitable[None]] | None = None,
+    ) -> Handled:
+        """Serialize a space's phases; retry externally invalidated proposals."""
+        async with self._space_locks.setdefault(trigger.space, asyncio.Lock()):
+            for attempt in range(8):
+                try:
+                    return await self._handle_once(trigger, profile, on_delta=on_delta)
+                except StaleDecision:
+                    if attempt == 7:
+                        raise
+        raise AssertionError("unreachable")
+
+    async def _handle_once(
         self,
         trigger: Trigger,
         profile: Profile,
@@ -115,6 +134,7 @@ class EpistemicCore:
                     basis=decision.basis,
                     deltas=decision.deltas,
                     reply=decision.reply,
+                    expected_version=decision.expected_version,
                 )
 
         decision = self._fill_expiries(decision)

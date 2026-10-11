@@ -24,7 +24,13 @@ from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 from ppma.epistemic import records
-from ppma.epistemic.decisions import ActivationDecision, CommandDraft, DecisionKind, Delta
+from ppma.epistemic.decisions import (
+    ActivationDecision,
+    CommandDraft,
+    DecisionKind,
+    Delta,
+    StaleDecision,
+)
 from ppma.epistemic.observations import (
     LedgerObserved,
     Observation,
@@ -33,7 +39,7 @@ from ppma.epistemic.observations import (
     observed_changes,
 )
 from ppma.persistence.read import CommitProvenance, LedgerEntry, StateRecord
-from ppma.persistence.write import AppendResult, EventLedger, StateChange, StateStore
+from ppma.persistence.write import AppendResult, ConflictError, EventLedger, StateChange, StateStore
 from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
@@ -243,7 +249,12 @@ class Committer:
             basis=tuple(ref.ref for ref in decision.basis),
             at=now,
         )
-        result = await self._state.commit(space, changes, provenance)
+        try:
+            result = await self._state.commit(
+                space, changes, provenance, expected_version=decision.expected_version
+            )
+        except ConflictError as exc:
+            raise StaleDecision(str(exc)) from exc
         observed = observed_changes([(change.key, change.value) for change in changes], now)
         self._observed(
             StateObserved(

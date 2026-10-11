@@ -16,6 +16,10 @@ from typing import Any
 from ppma.gateway.harness import Budget, ContextItem
 
 
+class StaleDecision(Exception):
+    """The state version read by a proposal changed; recompute it before committing."""
+
+
 class DecisionKind(StrEnum):
     """The four Activation Decisions."""
 
@@ -95,6 +99,7 @@ class ActivationDecision:
     commands: tuple[CommandDraft, ...] = ()
     dispatch: DispatchRequest | None = None
     reply: str | None = None
+    expected_version: int | None = None
 
     def __post_init__(self) -> None:
         if self.kind is DecisionKind.NOOP and (self.deltas or self.commands or self.dispatch):
