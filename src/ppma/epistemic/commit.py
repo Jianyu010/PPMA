@@ -27,7 +27,6 @@ from ppma.epistemic import records
 from ppma.epistemic.decisions import (
     ActivationDecision,
     CommandDraft,
-    DecisionKind,
     Delta,
     StaleDecision,
 )
@@ -223,12 +222,11 @@ class Committer:
                 )
             )
         )
-        if decision.kind is DecisionKind.DISPATCH:
+        if decision.dispatch is not None:
             if dispatch_id is None:
-                raise ValueError("DISPATCH requires a dispatch_id")
+                raise ValueError("a dispatch request requires a dispatch_id")
             if requested_by is None:
-                raise ValueError("DISPATCH requires requested_by")
-            assert decision.dispatch is not None  # enforced by ActivationDecision.__post_init__
+                raise ValueError("a dispatch request requires requested_by")
             changes.append(
                 _to_change(
                     records.dispatch_delta(

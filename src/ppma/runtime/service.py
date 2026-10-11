@@ -16,7 +16,6 @@ from typing import Any
 from ppma.agents.sandbox import Sandbox
 from ppma.epistemic.commit import CONVERSE_TURN
 from ppma.epistemic.core import EpistemicCore, Handled
-from ppma.epistemic.decisions import DecisionKind
 from ppma.epistemic.triggers import (
     BACKGROUND,
     DISPATCHES,
@@ -153,7 +152,7 @@ class Runtime:
         on_delta: Callable[[str], Awaitable[None]] | None,
     ) -> Handled:
         handled = await self._core.handle(trigger, profile, on_delta=on_delta)
-        if handled.decision.kind is DecisionKind.DISPATCH and handled.dispatch_id is not None:
+        if handled.decision.dispatch is not None and handled.dispatch_id is not None:
             task = asyncio.create_task(
                 self._dispatches.start_dispatch(
                     trigger.space, handled.decision, handled.dispatch_id

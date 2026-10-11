@@ -191,37 +191,16 @@ class Pipeline:
                 generation.provenance.request_id or generation.provenance.model,
             ),
         )
-        if commands:
+        dispatch = _dispatch_request(plan)
+        if commands or dispatch is not None:
+            # Commands and a dispatch proposed together are one decision; neither is dropped.
             return ActivationDecision(
                 decision_id,
-                DecisionKind.ISSUE_COMMAND,
+                DecisionKind.ISSUE_COMMAND if commands else DecisionKind.DISPATCH,
                 plan.rationale,
                 basis=basis,
                 deltas=deltas,
                 commands=tuple(commands),
-                expected_version=version,
-            )
-        if plan.dispatch:
-            proposal = plan.dispatch
-            dispatch = DispatchRequest(
-                proposal.title,
-                proposal.goal,
-                tuple(proposal.completion_criteria),
-                tuple(ContextItem(item.ref, item.content) for item in proposal.context),
-                Budget(proposal.max_wall_seconds),
-                tuple(proposal.tool_scope),
-                tuple(proposal.stop_conditions),
-                proposal.deadline,
-                proposal.return_to,
-                proposal.effect_key,
-                proposal.hub_id,
-            )
-            return ActivationDecision(
-                decision_id,
-                DecisionKind.DISPATCH,
-                plan.rationale,
-                basis=basis,
-                deltas=deltas,
                 dispatch=dispatch,
                 expected_version=version,
             )
@@ -239,3 +218,23 @@ class Pipeline:
 
     async def _expire(self, trigger: TimerTrigger) -> ActivationDecision:
         return await expiry(self._state, trigger, self._ids)
+
+
+def _dispatch_request(plan: ActionPlan) -> DispatchRequest | None:
+    """The plan's proposed dispatch as a request, if any."""
+    proposal = plan.dispatch
+    if proposal is None:
+        return None
+    return DispatchRequest(
+        proposal.title,
+        proposal.goal,
+        tuple(proposal.completion_criteria),
+        tuple(ContextItem(item.ref, item.content) for item in proposal.context),
+        Budget(proposal.max_wall_seconds),
+        tuple(proposal.tool_scope),
+        tuple(proposal.stop_conditions),
+        proposal.deadline,
+        proposal.return_to,
+        proposal.effect_key,
+        proposal.hub_id,
+    )

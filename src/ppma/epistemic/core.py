@@ -127,20 +127,27 @@ class EpistemicCore:
         if decision.commands:
             reasons = await self._gate.check_commands(space, decision.commands)
             if reasons:
-                kind = DecisionKind.UPDATE_STATE if decision.deltas else DecisionKind.NOOP
+                kind = (
+                    DecisionKind.DISPATCH
+                    if decision.dispatch is not None
+                    else DecisionKind.UPDATE_STATE
+                    if decision.deltas
+                    else DecisionKind.NOOP
+                )
                 decision = ActivationDecision(
                     decision_id=decision.decision_id,
                     kind=kind,
                     rationale=f"{decision.rationale} — not issued: {'; '.join(reasons)}",
                     basis=decision.basis,
                     deltas=decision.deltas,
+                    dispatch=decision.dispatch,
                     reply=decision.reply,
                     expected_version=decision.expected_version,
                 )
 
         decision = self._fill_expiries(decision)
         confidences = [self._calibrator.calibrate(command) for command in decision.commands]
-        dispatch_id = self._ids() if decision.kind is DecisionKind.DISPATCH else None
+        dispatch_id = self._ids() if decision.dispatch is not None else None
         if decision.dispatch is not None and decision.dispatch.return_to is not None:
             requested_by = decision.dispatch.return_to
 

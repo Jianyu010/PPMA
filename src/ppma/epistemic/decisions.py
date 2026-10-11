@@ -91,8 +91,9 @@ class ActivationDecision:
     """The single, typed outcome of handling one trigger.
 
     Field use by kind: NOOP — none; UPDATE_STATE — ``deltas``; ISSUE_COMMAND — ``commands``
-    (and optionally ``deltas`` the commands depend on); DISPATCH — ``dispatch`` (and optionally
-    ``deltas``). Every decision has an id, a one-line rationale and its basis (invariant 9).
+    (and optionally ``deltas`` the commands depend on, and a ``dispatch`` queued by the same
+    decision); DISPATCH — ``dispatch`` (and optionally ``deltas``). Every decision has an id, a
+    one-line rationale and its basis (invariant 9).
     ``reply`` is the composed answer to a converse turn; any kind may carry one.
     """
 
@@ -117,5 +118,8 @@ class ActivationDecision:
             raise ValueError("DISPATCH needs a dispatch request")
         if self.kind is not DecisionKind.ISSUE_COMMAND and self.commands:
             raise ValueError("only ISSUE_COMMAND carries commands")
-        if self.kind is not DecisionKind.DISPATCH and self.dispatch is not None:
-            raise ValueError("only DISPATCH carries a dispatch request")
+        if self.dispatch is not None and self.kind not in (
+            DecisionKind.DISPATCH,
+            DecisionKind.ISSUE_COMMAND,
+        ):
+            raise ValueError("only DISPATCH or ISSUE_COMMAND carries a dispatch request")

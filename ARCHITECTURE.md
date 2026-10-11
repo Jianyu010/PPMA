@@ -139,12 +139,12 @@ Built today: fake-rule Deliberation, gate, commit, views, calibration, expiry. P
 |---|---|
 | `NOOP` | nothing to do; the surface did not move enough to act |
 | `UPDATE_STATE` | intake committed a delta; apps get `ppma.memory_updated` if a view changed |
-| `ISSUE_COMMAND` | Runtime delivers a command (app tool or `ui.*`) with calibrated confidence |
+| `ISSUE_COMMAND` | Runtime delivers a command (app tool or `ui.*`) with calibrated confidence; a dispatch proposed with it is queued by the same decision |
 | `DISPATCH` | Runtime queues a bounded dispatch; its result returns through intake for review |
 
 ### 03 Agent Module — `src/ppma/agents/` (Built)
 
-Bounded, goal-oriented execution launched only on `DISPATCH`.
+Bounded, goal-oriented execution launched only by a decision that carries a dispatch request.
 
 - **Dispatch envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline,
   stop conditions. Assembled by the Runtime from the Core's decision. Agents get context as data in the
