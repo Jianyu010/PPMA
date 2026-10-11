@@ -1,13 +1,38 @@
-# Route A health demo: plan (draft for discussion)
+# Route A health demo: goal and plan
 
-Status: **draft**, 2026-10-09, revised for ADR-0012–0014. Deliverable: an end-to-end demo video by **Fri 2026-10-16**.
+Status: **goal fixed** 2026-10-11 (first draft 2026-10-09). Deliverable: an end-to-end demo video
+by **Fri 2026-10-16**. This file exists in two identical copies, `docs/plans/` in PPMA and in
+`ppma-health-suite`; change both together.
+
+## Goal
+
+**Scenario 1 (§6) and Scenario 2 (§7) run end to end, recorded as the demo video.** That is the
+whole goal; everything else in this plan serves these two scenarios.
+
+| Layer | In this demo | Why |
+|---|---|---|
+| **The world** (the user, devices, inboxes) | Simulated: director, datagen, `/_sim/*`. Includes the user's **starting execution-policy thresholds**, seeded as already learned after weeks of use (§3, §4) | Unavoidable in any demo; it's input, not system |
+| **The system** (six apps + the core's whole pipeline: memory, calibration, gate, commands, outcomes) | **Real code paths, nothing scripted** | This is what the video claims |
+| **Inference** (LLM / JEV / vision outputs at the south ports) | Real calls while rehearsing, **recorded and replayed** deterministically for takes; hand-written fixtures where a model isn't ready | Reproducible takes, no flaky API on take 7 |
+
+The diet app's photo estimate is inference too: a real Qwen-VL estimator, or canned estimates for
+the demo photos.
+
+**Fallback ladder.** The suite is identical on every rung.
+
+1. **Target:** the core's real pipeline, with recorded real inference replayed.
+2. **Fallback:** the same pipeline, with hand-written inference fixtures at the south ports
+   (`decide`, `extract`, `generate`, `perceive`) and recorded dispatch results at `Harness`.
+3. **Never:** scripted PPMA commands per beat. That would break the honesty line and the contract's
+   first invariant (apps report facts, PPMA decides).
+
 Context: management backed the PPMA concept and the "memory-based proactive workflow instead of
 session-based prompting" framing, and asked for a **health bundle** (not education) as the first
 Route A demo. The committee can test it on themselves.
 
 ## 1. What the video must prove
 
-Three claims. Every beat should support at least one, and the cut list (§9) drops beats that don't.
+Three claims. Every beat supports at least one.
 
 1. **No sessions.** Nobody prompts PPMA. Each PPMA action traces to an *event* (an app reported
    something) or a *timer* (PPMA's own clock). The only things the user types are an answer in a
@@ -41,12 +66,13 @@ is made live by PPMA."* The director (§3) only plays the world. It never tells 
                                                        └──────────────────────────────────┘
 ```
 
-- **PPMA** (this repo) runs a new `demo` profile: real Runtime, Core, commit, lanes, silence and
+- **PPMA** (the core repo) runs a new `demo` profile: real Runtime, Core, commit, lanes, silence and
   explain, plus real model adapters and a controllable clock.
 - **Apps** (new suite repo `ppma-health-suite`, per ADR-0012) are *five separate contract clients*:
   `calendar`, `diet`, `workout`, `health`, `mail`. Each one registers a manifest, emits events,
   applies execution policy and reports `command.outcome`. Apps are the domain specialists: they
-  compute kcal, pace, projections and free slots (ADR-0013). One web project can host all five UIs.
+  compute kcal, pace, projections and free slots (ADR-0013). Each app serves its own UI and card
+  (one pnpm workspace in the suite).
 - **Mega-entrance** (in the suite) is the optional unified UI: a **shell** (`shell/`, not an app)
   that places each app's own card, plus the **`megaentrance` app**, which renders PPMA's `ui.*`
   commands from its own stream as notification, question and brief cards with **Why?** (suite
@@ -78,8 +104,8 @@ we own are faster, and they are also the start of the planned app suite:
 ## 3. Who decides what (ADR-0013)
 
 Apps compute domain quantities and PPMA manages. Numbers on screen come from apps, either as facts
-in events or as query tools (`effect: none`, answer in `command.outcome.result`). In the demo these
-are simple arithmetic mocks inside the apps.
+in events or as query tools (`effect: none`, answer in `command.outcome.result`), computed by
+deterministic domain code in each app.
 
 | Concern | Owner | How |
 |---|---|---|
@@ -102,9 +128,22 @@ are simple arithmetic mocks inside the apps.
 Every model call goes through a **record/replay wrapper** (cassettes). We rehearse live, then
 record final takes in replay mode, so a flaky API call can't ruin take 7.
 
-Confidence comes from evidence in memory: pattern support (runs on 34 of 36 mornings gives a Beta
-posterior ≈ 0.92) and outcome history. Model self-reports are `calibrated=False`. The Calibrator
-is fixed; learning it needs many outcome labels, which a demo doesn't have. Say so if asked.
+**Confidence (decided 2026-10-11).** A command's emitted confidence is P(command correct as issued)
+(invariant 10). It comes from the JEV-class `decide` adapter, which emits calibrated confidence
+(`calibrated=True`). In the demo its outputs are replayed recordings or hand-written fixtures (Goal,
+fallback ladder). The Calibrator passes calibrated values through unchanged, so invariant 10 holds.
+LLM self-reports stay `calibrated=False` and never reach an app. Belief support (runs on 34 of 36
+mornings gives a Beta posterior ≈ 0.92) is evidence for a belief, not a command's confidence, and is
+never passed through as one.
+
+**Execution policy at the start of the demo.** The suggested → auto progression belongs to threshold
+learning (`policy.set_threshold`), not to the video. The demo starts after weeks of use, with
+thresholds already moved to suitable positions: datagen seeds each app's policy table with entries of
+origin `learned` (§4), set so that a meaningful share of decisions run automatically (PPMA-owned
+calendar blocks, monitoring, meal annotations). External effects always ask: `mail.send` has
+`requires_confirmation`, which no threshold overrides. Manifest defaults (§5) are unchanged, because
+they are the product defaults for a new user. Outcome-based calibration (PPMA#52) stays open for after
+the demo.
 
 ## 4. Persona and mock data (the "world")
 
@@ -118,9 +157,14 @@ is fixed; learning it needs many outcome labels, which a demo doesn't have. Say 
 - **Calendar:** workday meetings 09:00–18:00. The user has **never** entered the runs.
 - **Mail:** a few past messages the user wrote to friends (tone samples for drafting).
 - **Contacts:** Alex, Jordan, Sam, Priya (tennis), plus colleagues.
+- **Execution policy, after weeks of use** (origin `learned`; manifest default in brackets):
+  `calendar.add_block` 0.55 (0.7), `calendar.update_block` 0.55 (0.7), `calendar.delete_block` 0.6
+  (0.8), `diet.annotate_meal` 0.45 (0.6), `health.set_monitoring` 0.5 (0.7). `mail.send` keeps its
+  default and always asks (`requires_confirmation`). Query tools (`effect: none`) always run.
 
-One generator script (seeded) writes all of this as contract `Message`s, so "import history" is the
-same `POST /messages` path as live traffic.
+One seeded generator (suite `make world`) writes this history as each app's `/_sim/load` input;
+each app then emits its own events, so "import history" is the same `POST /messages` path as live
+traffic.
 
 ## 5. Manifests (app-namespaced, no contract change needed)
 
@@ -128,9 +172,9 @@ Query tools are `effect: none` (always auto-executed).
 
 | App | Emits (events) | Tools (commands) — effect / default threshold |
 |---|---|---|
-| `workout` | `workout.session_recorded {kind, start, end, distance?, pace?, avg_hr?, kcal_burned, partner?}` | `workout.estimate_duration {kcal, kind} → {minutes}` none |
+| `workout` | `workout.session_recorded {kind, start, end, distance_km?, pace_min_per_km?, avg_hr?, kcal_burned, partner?}` | `workout.estimate_duration {kcal, kind} → {minutes}` none |
 | `diet` | `diet.meal_logged {meal, items[], kcal_est, photo}` (resource `diet://photo/{id}`) | `diet.energy_balance {from, to} → {intake, target, gap}` none · `diet.annotate_meal` update / 0.6 |
-| `health` | `health.vitals_recorded {kind, values[]}`, `health.weight_recorded`, `health.anomaly_detected {kind, severity, episodes[]}`, `health.monitoring_completed {kind, from, to, episodes}` | `health.project_weight {goal_kg, by} → {eta}` none · `health.set_monitoring {level, until}` update / 0.7 |
+| `health` | `health.vitals_recorded {kind, values[]}`, `health.weight_recorded {kg, measured_at}`, `health.anomaly_detected {kind, severity, episodes[]}`, `health.monitoring_completed {kind, from, to, episodes}` (not yet emitted by the suite) | `health.project_weight {goal_kg, by} → {eta, on_track}` none · `health.set_monitoring {level, until}` update / 0.7 |
 | `calendar` | `calendar.event_added/updated/removed`, `calendar.reminder_fired` | `calendar.find_free_slots {from, to, min_minutes} → {slots[]}` none · `calendar.add_block` create / 0.7 · `calendar.update_block` update / 0.7 · `calendar.delete_block` delete / 0.8 (PPMA-owned blocks only) |
 | `mail` | `mail.received {from, subject, body, thread_id, invite?}`, `mail.sent` | `mail.send` external / **requires_confirmation** |
 | `megaentrance` | — | standard `ui.notify`, `ui.ask`, `ui.deliver_brief` |
@@ -150,7 +194,7 @@ Sim clock on screen. *Italics* are on-screen copy drafts; the final wording is a
 | # | World (director) | PPMA (decision → commands) | Shows |
 |---|---|---|---|
 | 1 | Import 6 weeks of history, replayed fast (about 30 s) | Memory statements appear live: *runs Mon–Sat ~07:00 (inferred)*, *plays tennis, usually with Alex* | memory forms from events |
-| 2 | (same replay) | After 2 weeks of history the pattern confidence is 0.62, below the 0.7 threshold, so the calendar shows **"Suggested: Morning run"** (asked). After 4 weeks it's 0.91, so the block is **auto-added**: Mon–Sat 07:00–08:00, reminder 06:45 (lead time learned from start-time spread), **no Sunday** | calibration and execution policy in action |
+| 2 | (same replay) | Once the running pattern is a belief, `calendar.add_block` recurring run: Mon–Sat 07:00–08:00, reminder 06:45 (lead time learned from start-time spread), **no Sunday**. Its calibrated confidence clears the learned threshold (§4), so the block is **auto-added** from the start | PPMA's own reversible blocks run automatically (execution policy, already learned) |
 | 3 | Goal and plan imported | `about_me`: *goal 70 kg by Dec 31 (you set this)* | user-pinned memory |
 | 4 | Tue 07:35 `workout.session_recorded` walk 30 min; `health.weight_recorded` 78.4 kg | UPDATE_STATE only, no command | most events are quiet |
 | 5 | Tue 12:40 user snaps lunch in **diet**: double burger, fries, shake | Diet app estimates ≈ 1,650 kcal (`kcal_est` + photo ref). PPMA: 3rd over-budget meal this week (memory); asks `diet.energy_balance`, `workout.estimate_duration`, `health.project_weight` → gap ≈ 2,300 kcal ≈ 3 h running, 70 kg in mid-Feb instead of Dec 31 | the trigger is a photo, not a prompt; apps compute, PPMA connects |
@@ -173,7 +217,7 @@ That makes "confirmed with X / declined, try Y" natural.
 | 1 | Thu 02:14 `health.anomaly_detected`: the health app flags irregular-rhythm episodes during sleep | importance := 1.0 · memory: *watching an unusual heart-rhythm pattern since Thu* · **holds the notification until wake time (07:00)**, because it isn't critical enough to wake the user | judgement about *when* |
 | 2 | 07:00 | `ui.notify` severity warning + `ui.ask` *"Feeling OK? [I'm fine] [Log symptoms] [Talk to a doctor]"*, expires 10:00 · `calendar.update_block` all upcoming training tagged **⚠ watch** (not cancelled) | risk carried in memory |
 | 3 | User ignores it | 10:00 outcome `expired/asked` = **ignored** (ADR-0011): PPMA can't confirm the user is fine, so importance goes up | silence is a signal |
-| 4 | — | `health.set_monitoring{high, 72h}` (auto) · DISPATCH analysis on Claude Code with the stronger model every 12 sim-hours → `ui.deliver_brief` to health: *"6 h of high-res data: no further episodes; resting HR 63."* | stronger agents bounded and scheduled |
+| 4 | — | `health.set_monitoring{high, until Tue 10:00}` (auto; 5 days, so the period ends before the Wed check and the app's evidence lands on beat 6) · DISPATCH analysis on Claude Code with the stronger model every 12 sim-hours → `ui.deliver_brief` → mega-entrance (health brief): *"6 h of high-res data: no further episodes; resting HR 63."* | stronger agents bounded and scheduled |
 | 5 | Pre-workout timers (block start − 30 min) | Fri 06:30 run: *warning*, "consider an easy run". Sat 13:30 tennis: *info*, "rally pace; stop if dizzy". Mon 06:30: *info*, "rhythm normal 4 days, watching quietly" | severity decays with time without anomaly |
 | 6 | Wed: the health app reports `health.monitoring_completed{episodes: 0}` for the 5 days since the anomaly | the app's fact resolves the anomaly item (evidence, not decay); the hub, already below the attention floor, retires (all kept in the ledger) · `health.set_monitoring{normal}` · ⚠ tags removed · `ui.notify` *"All clear. Monitoring back to normal."* | the all-clear comes from app evidence; decay only quiets attention |
 
@@ -183,7 +227,7 @@ ask. Bands: high ≥ 0.7, medium ≥ 0.4, low ≥ 0.15, resolve < 0.15. Medical 
 
 ## 8. Build list
 
-### PPMA (this repo)
+### PPMA core repo
 
 0. **Rename job → dispatch** (ADR-0014). Lands first, before the first contracts release.
 1. **Demo clock + virtual sleep.** Every component already takes `clock`. Add a shared `DemoClock`
@@ -205,22 +249,32 @@ ask. Bands: high ≥ 0.7, medium ≥ 0.4, low ≥ 0.15, resolve < 0.15. Medical 
 All of it has fake-adapter tests. `make check` stays green, and live calls are marked
 `@pytest.mark.live`.
 
-### `ppma-health-suite` repo (new)
+### `ppma-health-suite` repo
 
-1. Five contract clients plus app state, manifests, execution policy and outcome reporting.
-   Each app owns its domain computation and query tools (simple mocks; diet photo via Qwen-VL or
-   canned).
+Status 2026-10-11: built, reviewed and merged (PR numbers below).
+
+1. Five contract clients plus app state, manifests, execution policy and outcome reporting, on a
+   shared runtime (#4 merged; #7–#9). Each app owns its domain computation and query tools; diet
+   photo via Qwen-VL or canned. `health.monitoring_completed` (§5) is emitted when a high period
+   ends on the app clock (#18).
 2. UI: calendar (week view with PPMA-tentative styling), diet (photo log plus the day's kcal ring),
-   workout (activity rings), health (HR/weight charts), mail (inbox/outbox).
+   workout, health (weight/vitals), mail (inbox/outbox, drafts with **Send**) (#12).
 3. Mega-entrance: the shell (`shell/`) placing app cards from `shell/suite.json`, and the
    `megaentrance` app's feed of notification, question and brief cards (options and free text),
-   **Why?** → `explain`. The invite drafts with **Send** are the mail app's confirmations.
-4. Director: scenario YAML (`beats: [{at, emit[], advance_clock}]`), keypress stepping, reset.
-5. Mock-data generator (§4), seeded.
-6. PPMA Live panel.
-7. `guide/`: the suite guide (data), describing how the five apps relate. It seeds PPMA's playbook.
+   **Why?** → `explain`. The invite drafts with **Send** are the mail app's confirmations
+   (#6, #10, #12).
+4. Director: scenario YAML (`beats: [{id, title, at, actions, note}]`, world actions only),
+   keypress stepping (#11).
+5. Seeded history generator (§4), `make world` (#11), including the learned policy entries (#17).
+   Real test photos with canned estimates: `data/test-photos/` (#21, in review).
+6. PPMA Live panel (`tools/live-panel`, #22): reads the core's `/_demo/ledger` (shape proposed in
+   PPMA#54); `LIVE_PANEL_FAKE=1` serves a fixture until the core does.
+7. `guide/`: the suite guide (data), describing how the five apps relate. It seeds PPMA's
+   playbook (#11).
+8. One-command stack: `make demo-up` / `demo-down` / `demo-reset`, `make director scenario=<name>`
+   (#19, #22).
 
-## 9. Schedule and cut list
+## 9. Schedule and scope
 
 | Day | PPMA | suite repo | Gate at end of day |
 |---|---|---|---|
@@ -235,9 +289,42 @@ Four workstreams (PPMA core, adapters, apps UI, director/data) map well onto sep
 (Claude Code / Codex / opencode), each with a human owner. Freezing the manifests and the scenario
 YAML on day 0 is what lets them run in parallel.
 
-**Cut order if late** (last cut first): weekly digest/extras → S2 beat 4 analysis dispatch (keep the
-monitoring command) → S1 beats 12–13 (end on "invites sent") → calibration progression in S1 beat 2
-(auto-add straight away). **Never cut:** S1 beats 5–7, S2 beats 1–3, 5–6, and **Why?**
+**If late:** scenario beats are never cut, because both scenarios end to end are the goal. Move
+down the fallback ladder instead (Goal). Only extras outside S1 and S2 (e.g. a weekly digest) can
+be cut. S1 beat 2 shows the run block auto-added straight away: the demo starts with learned
+thresholds (§3), so there is no ask → auto progression on camera. That progression is threshold
+learning, which is outside the video.
+
+### Rehearsal checklist
+
+Once, before the first take:
+
+- [ ] PPMA at the agreed commit with `--profile demo` and replay cassettes from the last good live
+      rehearsal (`/_demo/clock`, `/_demo/reset`, `/_demo/ledger` answer).
+- [ ] Suite at `main`: `uv sync`, `pnpm install`, `make world` (seed 7, today 2026-10-13).
+- [ ] Photos: `data/test-photos/` (suite #21 merged); S1's lunch is `double_cheeseburger_fries_shake.jpg`,
+      canned at 1,650 kcal.
+- [ ] Ports 8001–8005, 8080, 8090, 8099 and 8765 are free (`make demo-up` refuses otherwise), then
+      `make demo-up PPMA_DIR=… PPMA_PROFILE=demo` once (it builds the UIs).
+- [ ] Screen at 1920×1080: shell (`:8080`) on the left half, Live panel (`:8090`) on the right;
+      system notifications off; the honesty line ready as the first frame (§1).
+
+Each take:
+
+1. `make demo-reset PPMA_DIR=… PPMA_PROFILE=demo`: fresh app state and a fresh PPMA. The panel
+   empties and its clock resets.
+2. `make director scenario=s1`, one keypress per beat. Presenter input only at beats 10 (pick
+   Sat, type "Alex, Jordan", **Invite**), 11 (**Send** both drafts in mail) and 13 (tap Sam,
+   **Send**).
+3. At each beat, compare the panel with §6's PPMA column. A core-side mismatch is a PPMA issue,
+   a suite-side one a suite PR; never patch it in the scenario.
+4. `make demo-reset …`, then `make director scenario=s2`. No presenter input: at beat 3, doing
+   nothing *is* the action.
+5. A take is **stable** when two replay runs in a row produce the same ledger:
+   `curl -s 'http://127.0.0.1:8765/_demo/ledger?space=demo&limit=10000' | jq -c '.entries[] |
+   {kind, type, target, confidence, status, path}' > take-N.jsonl`, then `diff` the two files.
+6. After the session: `make demo-down`. Logs are in `.data/logs/`. Stage files by explicit path,
+   never `git add -A` (live runs write into the tree).
 
 ## 10. Open questions (need answers before Monday)
 
