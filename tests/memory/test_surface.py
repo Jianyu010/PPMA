@@ -214,6 +214,27 @@ def test_ignored_ask_bumps_attention_but_app_silence_does_not() -> None:
     assert "bump" not in [op.kind for op in quiet.operations]
 
 
+def test_ignored_ask_already_unlinked_by_expiry_bumps_its_recorded_hub() -> None:
+    existing = hub(i0=0.5)  # PPMA's own no_outcome expiry already removed the link
+    unlinked = maintain_surface(
+        (existing,),
+        (AttentionSignal(command_id="c1", effect="ignored"),),
+        at=T0,
+        policies=policies(),
+        ids=_IDS,
+    )
+    assert "bump" not in [op.kind for op in unlinked.operations]
+    recorded = maintain_surface(
+        (existing,),
+        (AttentionSignal(command_id="c1", effect="ignored", hub_id=existing.hub_id),),
+        at=T0,
+        policies=policies(),
+        ids=_IDS,
+    )
+    assert "bump" in [op.kind for op in recorded.operations]
+    assert recorded.hubs[0].i0 == pytest.approx(0.7)
+
+
 def test_resolve_floor_crossing_retires_attention_not_memory() -> None:
     existing = hub(i0=0.1, items=(hitem("m1", HubItemRole.SUBJECT, "k1"),))
     result = maintain_surface((existing,), (AttentionTick(),), at=T0, policies=policies(), ids=_IDS)

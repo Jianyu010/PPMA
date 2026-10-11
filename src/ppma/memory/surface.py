@@ -122,7 +122,9 @@ def maintain_surface(
                 updated = hub.without_dispatch(change.dispatch_id)
                 work[hub.hub_id] = _maybe_resolve(updated, ops, "dispatch_settled")
         elif isinstance(change, AttentionSignal):
-            hub = _find_by_command(work, change.command_id)
+            hub = _find_by_command(work, change.command_id) or (
+                work.get(change.hub_id) if change.hub_id else None
+            )
             if hub is not None and change.effect in ("ignored", "dismissed"):
                 work[hub.hub_id] = hub.with_bump(
                     policies.attention.bump_ignored_ask, at, policies.attention

@@ -1,11 +1,14 @@
 """Regression tests for reviewed demo-path defects (clock order, ids, phases, attention)."""
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from ppma.memory.hub import Hub
+from ppma.memory.surface import DEFAULT_SURFACE_POLICIES
 from ppma_contracts.ingest import MessageBatch
 from tests.api import helpers
 from tests.api.test_demo import _post_clock, _wait_for, running_demo
@@ -252,3 +255,50 @@ async def test_reviewed_dispatch_brief_records_its_scoring_decider(tmp_path: Pat
             and "surface.command" in str(item.get("note"))
             for item in basis
         )
+
+
+async def hub_of(app: Any, command_id: str) -> Hub:
+    state = app.state.demo.current.views._state
+    record = await state.get("demo", f"commands/{command_id}")
+    assert record is not None
+    assert record.value["hub_id"]
+    hub = await state.get("demo", f"surface/hubs/{record.value['hub_id']}")
+    assert hub is not None
+    return Hub.model_validate(hub.value)
+
+
+@pytest.mark.anyio
+async def test_an_ask_ppma_already_expired_still_bumps_attention_when_ignored(
+    tmp_path: Path,
+) -> None:
+    async with running_demo(tmp_path) as app:
+        ask = await ignored_watch_ask(app)
+        # PPMA's own expiry (deadline + grace) settles the ask as no_outcome first.
+        assert (await _post_clock(app, {"now": "2026-10-15T10:02:00Z"})).status == 200
+        ref = "expiry:" + ask["command_id"]
+        await _wait_for(
+            app,
+            lambda rows: any(
+                row["kind"] == "decision" and any(b["ref"] == ref for b in row["basis"])
+                for row in rows
+            ),
+        )
+        at = datetime(2026, 10, 15, 10, 2, tzinfo=UTC)
+        before = await hub_of(app, ask["command_id"])
+        assert ask["command_id"] not in before.open_command_ids
+        policy = DEFAULT_SURFACE_POLICIES.attention
+        expected = min(1.0, before.importance_at(at, policy) + policy.bump_ignored_ask)
+        # The app then reports that the user ignored it: silence is a signal (plan §7 beat 3).
+        await send(
+            app,
+            event(
+                "megaentrance",
+                "command.outcome",
+                "2026-10-15T10:02:00Z",
+                {"status": "expired", "path": "asked"},
+                ask["command_id"],
+            ),
+        )
+        after = await hub_of(app, ask["command_id"])
+        assert after.t0 == at
+        assert after.i0 == pytest.approx(expected)

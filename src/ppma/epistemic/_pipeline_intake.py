@@ -172,8 +172,21 @@ async def intake(
             },
         )
     )
+    commands = {
+        record["key"]: record["value"]
+        for record in context["state_records"]
+        if record["key"].startswith("commands/")
+    }
+    settled = commands.get(f"commands/{trigger.message.causation_id}", {})
     deltas.extend(
-        surface_deltas(context["hubs"], reduction.view_deltas, trigger.message, decision_id, ids)
+        surface_deltas(
+            context["hubs"],
+            reduction.view_deltas,
+            trigger.message,
+            decision_id,
+            ids,
+            settled.get("hub_id") if trigger.message.type == "command.outcome" else None,
+        )
     )
     if extraction.value.attention is not None:
         attention = extraction.value.attention

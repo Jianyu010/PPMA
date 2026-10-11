@@ -179,6 +179,8 @@ class AttentionSignal(_SurfaceChange):
     kind: Literal["attention_signal"] = "attention_signal"
     command_id: str
     effect: Literal["ignored", "dismissed", "no_outcome"]
+    hub_id: str | None = None
+    """The command's recorded hub, used when PPMA's own expiry already unlinked the command."""
 
 
 class AttentionTick(_SurfaceChange):
