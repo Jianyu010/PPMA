@@ -1,8 +1,13 @@
 # Route A health demo: goal and plan
 
 Status: **goal fixed** 2026-10-11 (first draft 2026-10-09). Deliverable: an end-to-end demo video
-by **Fri 2026-10-16**. This file exists in two identical copies, `docs/plans/` in PPMA and in
-`ppma-health-suite`; change both together.
+by **Fri 2026-10-16**. Progress: the checkbox tracker at the end of §8.
+
+> **Sync rule.** This file exists in two byte-identical copies: `docs/plans/` in
+> `Jianyu010/PPMA` and in `Jianyu010/ppma-health-suite`. Change both in the same sitting (twin PRs;
+> merge the PPMA one first). The suite's `make check` runs `plan-sync`, which fails when its copy
+> differs from PPMA's `main`. A red `plan-sync`, or any difference you notice, is an alarm:
+> reconcile both copies before other work.
 
 ## Goal
 
@@ -67,7 +72,7 @@ is made live by PPMA."* The director (§3) only plays the world. It never tells 
  │ Health suite web app         │                      │   replay cassettes, claude-code  │
  │  calendar · diet · workout · │◄── SSE ─────────────│   harness, demo clock            │
  │  health · mail  (5 app ids)  │─── POST ───────────►│  /_demo/* (clock, reset, ledger) │
- │ PPMA Live panel (right half) │◄── /_demo/ledger ────│                                  │
+ │ PPMA stage (full screen)     │◄── /_demo/ledger ────│                                  │
  └──────────────────────────────┘                      │ director (scenario runner, CLI)  │
                                                        └──────────────────────────────────┘
 ```
@@ -298,13 +303,90 @@ Status 2026-10-11: built, reviewed and merged (PR numbers below).
 4. Director: scenario YAML (`beats: [{id, title, at, actions, note}]`, world actions only),
    keypress stepping (#11).
 5. Seeded history generator (§4), `make world` (#11), including the learned policy entries (#17).
-   Real test photos with canned estimates: `data/test-photos/` (#21, in review).
-6. PPMA stage, evolving from the Live panel (`tools/live-panel`, #22): reads the core's `/_demo/ledger` (shape proposed in
-   PPMA#54); `LIVE_PANEL_FAKE=1` serves a fixture until the core does.
+   Real test photos with canned estimates: `data/test-photos/` (#21, landed on main via #24).
+6. PPMA stage, evolving from the Live panel (`tools/live-panel`, #22): reads the core's
+   `/_demo/ledger` (shape proposed in PPMA#54); `LIVE_PANEL_FAKE=1` serves a fixture until the core
+   does.
 7. `guide/`: the suite guide (data), describing how the five apps relate. It seeds PPMA's
    playbook (#11).
 8. One-command stack: `make demo-up` / `demo-down` / `demo-reset`, `make director scenario=<name>`
    (#19, #22).
+
+### Progress tracker (both repos)
+
+The development roadmap, at checkbox level, for **both** the core and the suite. Tick a box only
+when the work is merged on `main` (cite the PR); in-flight work stays unticked with its status.
+Same sync rule as the whole file (top). Last reconciled: 2026-10-11.
+
+**PPMA core** (`Jianyu010/PPMA`; the suite raises needs as issues, PPMA#54)
+
+- [x] North contract v0, fake backend, conformance suite; `contracts-v0.1.0` released
+- [x] Rename job → dispatch (ADR-0014)
+- [x] Silence and ingress (ADR-0011): `expires_at`, command-expiry timers, `check_inbound`
+- [ ] ADR-0016–0020 accepted (memory model, decomposition, surface, intake/action, chat agents);
+      written and merged as **Proposed**, incl. the `goal` category clarification (#55–#58)
+- [ ] Demo clock + virtual sleep, `/_demo/clock` (§8 core 1; PPMA#54 need 2)
+- [ ] Scheduler: general `TimerTrigger` (wake-time delivery, threshold crossings, hub action
+      timers); today only command-expiry timers exist (§8 core 2)
+- [ ] Memory and playbook (ADR-0013, 0016–0019): items and hubs, categories incl. `goal`, the
+      surface, intake/action split, suite-guide loading, pattern beliefs, importance and decay
+      (§8 core 3)
+- [ ] Adapters: JEV-class `decide` (calibrated), DeepSeek `generate`/`extract`, Qwen-VL `perceive`,
+      record/replay cassettes, Claude Code harness (§8 core 4)
+- [ ] `demo` profile + `/_demo/reset` + `/_demo/ledger` in the proposed shape incl. `epoch`
+      (§8 core 5; PPMA#54); today `--profile fake` is the only profile
+- [ ] Consume the suite's new facts: goal events, `over_target`, the calendar preference
+      (`user.correction`), sleep wake time (PPMA#54 comment, 2026-10-11)
+- [ ] `ui.notify.severity` (§5), pending the decision in §10.5
+- [ ] After the demo: outcome-based calibration (PPMA#52), category trace (PPMA#53), README
+      (PPMA#60)
+
+**Suite apps** (`Jianyu010/ppma-health-suite`)
+
+- [x] `suite_runtime`: contract client, execution policy, outcomes, outbox (#4); learned policy
+      seeding (#17); app→PPMA standard events (#27)
+- [ ] Idempotent history loads + `make demo-fresh` (#34, in review)
+- [x] calendar: backend, UI, reminders (#8, #12); stated preference → `user.correction` (#27)
+- [x] diet: backend, UI, canned/Qwen-VL estimate (#9, #12); `target_set`, `over_target` (#30)
+- [ ] diet: real **Log a meal** photo upload in the UI, estimates matched by content (S1's active
+      input; in progress)
+- [x] workout: backend, UI (#9, #12); `plan_set` (#31)
+- [x] health: backend, UI (#9, #12); `monitoring_completed` (#18); `goal_set`, sleep wake time (#31)
+- [x] mail: backend, UI, `.ics` invite parsing, drafts with Send (#9, #12)
+- [x] megaentrance feed and shell (#6, #7, #10, #12)
+- [x] Test photos `data/test-photos/` (#21 via #24)
+- [x] datagen / `make world` (#11, #17, #30, #31); director and scenarios (#11, #32)
+- [x] Demo stack: `make demo-up/down/reset`, `make director`, PPMA on the HP laptop (#19, #22, #26)
+- [x] Live panel with fake ledger (#22)
+- [ ] PPMA stage: full-screen live diagram, active/passive inputs, director beat captions (§2;
+      in progress)
+- [ ] S1 beat 5 in `scenarios/s1.yaml` becomes the presenter's upload (after the two above)
+- [ ] `plan-sync` check in `make check` (this tracker's PR)
+
+**Inference assets** (between the repos; owner to be decided, §10)
+
+- [ ] `decide` fixtures/cassettes for every S1/S2 command, calibrated against the §4 thresholds
+- [ ] `extract` fixtures: beat 8 dinner mail, beat 12 replies
+- [ ] `generate` fixtures: notification copy and **Why?** sentences
+- [ ] Dispatch results: invite drafts (S1), the analysis brief (S2)
+- [ ] Live rehearsal on the HP laptop to record the cassettes (fallback ladder rung 1)
+
+**Integration and recording**
+
+- [x] S1 and S2 play end to end on `--profile fake` (world side only; the core accepts every event)
+- [ ] S1 and S2 against `--profile demo`, compared beat by beat with the PPMA columns
+- [ ] Stable replay takes (§9 ledger diff)
+- [ ] Record, edit, voice-over; deliver Fri 2026-10-16
+
+**After the demo: product foundations**
+
+- [ ] Core persistence (storage adapter; the fake core is in-memory)
+- [ ] Auth and accounts; shared spaces (AGENTS.md open questions)
+- [ ] User-initiated inputs in every app (calendar events, weight, mail compose, goals, plan,
+      preferences, "ask PPMA")
+- [ ] Real device entry points (phone/watch, HealthKit); LAN/mobile web access meanwhile
+- [ ] Offline sync for tablet apps; Orbit integration; the education and research suites;
+      publishing the TypeScript contracts package (ADR-0015) and the south ports
 
 ## 9. Schedule and scope
 
@@ -341,8 +423,8 @@ Once, before the first take:
       canned at 1,650 kcal.
 - [ ] Ports 8001–8005, 8080, 8090, 8099 and 8765 are free (`make demo-up` refuses otherwise), then
       `make demo-up <ppma> PPMA_PROFILE=demo` once (it builds the UIs).
-- [ ] Screen at 1920×1080: shell (`:8080`) on the left half, Live panel (`:8090`) on the right;
-      system notifications off; the honesty line ready as the first frame (§1).
+- [ ] Screen at 1920×1080: the PPMA stage (`:8090`) full screen (§2), the diet app at hand for
+      beat 5's upload; system notifications off; the honesty line ready as the first frame (§1).
 
 Each take:
 
@@ -373,3 +455,4 @@ Each take:
 4. ~~Language~~ **Answered:** English first. UI strings live in per-language label catalogs written
    natively, so Chinese is a catalog swap, not a translation pass (suite ARCHITECTURE.md §10).
 5. **Contract change:** accept `ui.notify.severity` (additive) for this demo?
+6. **Inference assets:** who records the cassettes and writes the fixtures (§8 tracker)?
