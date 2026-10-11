@@ -116,6 +116,8 @@ def propose(context: dict[str, Any]) -> dict[str, Any]:
                 if abs(value.hour * 60 + value.minute - start.hour * 60 - start.minute) <= 30
             ]
             lead = max(5, ((max(offsets) - min(offsets) + 9) // 5) * 5) if offsets else 15
+            # Settled only once two full plan weeks of runs are in; an earlier spread still moves.
+            settled = len(offsets) >= 2 * len(running.get("weekdays", []))
             days = {
                 "mon": "MO",
                 "tue": "TU",
@@ -126,7 +128,7 @@ def propose(context: dict[str, Any]) -> dict[str, Any]:
                 "sun": "SU",
             }
             weekdays = [days[day] for day in running.get("weekdays", [])]
-            if weekdays:
+            if weekdays and settled:
                 emit(
                     "usual-running-plan",
                     "calendar",

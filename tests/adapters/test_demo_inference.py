@@ -199,7 +199,8 @@ def test_morning_reminder_spread_excludes_evening_runs() -> None:
             },
         },
     ]
-    for start in ["2026-10-01T06:55:00Z", "2026-10-02T07:05:00Z", "2026-10-03T19:00:00Z"]:
+    starts = ["2026-09-30T06:55:00Z", "2026-10-01T07:05:00Z", "2026-10-02T07:00:00Z"]
+    for start in [*starts, "2026-10-05T07:00:00Z", "2026-10-03T19:00:00Z"]:
         memory.append(
             {
                 "category": "episode",
