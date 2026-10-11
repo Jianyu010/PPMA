@@ -71,7 +71,8 @@ is made live by PPMA."* The director (§3) only plays the world. It never tells 
 - **Apps** (new suite repo `ppma-health-suite`, per ADR-0012) are *five separate contract clients*:
   `calendar`, `diet`, `workout`, `health`, `mail`. Each one registers a manifest, emits events,
   applies execution policy and reports `command.outcome`. Apps are the domain specialists: they
-  compute kcal, pace, projections and free slots (ADR-0013). One web project can host all five UIs.
+  compute kcal, pace, projections and free slots (ADR-0013). Each app serves its own UI and card
+  (one pnpm workspace in the suite).
 - **Mega-entrance** (in the suite) is the optional unified UI: a **shell** (`shell/`, not an app)
   that places each app's own card, plus the **`megaentrance` app**, which renders PPMA's `ui.*`
   commands from its own stream as notification, question and brief cards with **Why?** (suite
@@ -128,8 +129,11 @@ Every model call goes through a **record/replay wrapper** (cassettes). We rehear
 record final takes in replay mode, so a flaky API call can't ruin take 7.
 
 Confidence comes from evidence in memory: pattern support (runs on 34 of 36 mornings gives a Beta
-posterior ≈ 0.92) and outcome history. Model self-reports are `calibrated=False`. The Calibrator
-is fixed; learning it needs many outcome labels, which a demo doesn't have. Say so if asked.
+posterior ≈ 0.92) and outcome history. Model self-reports are `calibrated=False`. Emitted confidence
+must stay P(command correct as issued) (invariant 10), so belief support is never passed through as
+confidence. Today's Calibrator is fixed and cannot produce S1 beat 2's ask → auto progression;
+PPMA#52 proposes calibrating from outcome history. Until that lands, beat 2 follows the cut list
+(§9: auto-add straight away).
 
 ## 4. Persona and mock data (the "world")
 
@@ -154,9 +158,9 @@ Query tools are `effect: none` (always auto-executed).
 
 | App | Emits (events) | Tools (commands) — effect / default threshold |
 |---|---|---|
-| `workout` | `workout.session_recorded {kind, start, end, distance?, pace?, avg_hr?, kcal_burned, partner?}` | `workout.estimate_duration {kcal, kind} → {minutes}` none |
+| `workout` | `workout.session_recorded {kind, start, end, distance_km?, pace_min_per_km?, avg_hr?, kcal_burned, partner?}` | `workout.estimate_duration {kcal, kind} → {minutes}` none |
 | `diet` | `diet.meal_logged {meal, items[], kcal_est, photo}` (resource `diet://photo/{id}`) | `diet.energy_balance {from, to} → {intake, target, gap}` none · `diet.annotate_meal` update / 0.6 |
-| `health` | `health.vitals_recorded {kind, values[]}`, `health.weight_recorded`, `health.anomaly_detected {kind, severity, episodes[]}`, `health.monitoring_completed {kind, from, to, episodes}` | `health.project_weight {goal_kg, by} → {eta}` none · `health.set_monitoring {level, until}` update / 0.7 |
+| `health` | `health.vitals_recorded {kind, values[]}`, `health.weight_recorded {kg, measured_at}`, `health.anomaly_detected {kind, severity, episodes[]}`, `health.monitoring_completed {kind, from, to, episodes}` (not yet emitted by the suite) | `health.project_weight {goal_kg, by} → {eta, on_track}` none · `health.set_monitoring {level, until}` update / 0.7 |
 | `calendar` | `calendar.event_added/updated/removed`, `calendar.reminder_fired` | `calendar.find_free_slots {from, to, min_minutes} → {slots[]}` none · `calendar.add_block` create / 0.7 · `calendar.update_block` update / 0.7 · `calendar.delete_block` delete / 0.8 (PPMA-owned blocks only) |
 | `mail` | `mail.received {from, subject, body, thread_id, invite?}`, `mail.sent` | `mail.send` external / **requires_confirmation** |
 | `megaentrance` | — | standard `ui.notify`, `ui.ask`, `ui.deliver_brief` |
