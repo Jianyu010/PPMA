@@ -1,151 +1,170 @@
 # PPMA Architecture
 
-**PPMA — Persistent Proactive Management Agent** (formerly "Persistent Proactive Memory Architecture";
-renamed 2026-10-08 — memory is the means, management is the work).
-Maintained English architecture. It adapts `docs/vision/ppma-architecture-zh.md` (2025-09-25) with
-the day-0 decisions in `docs/adr/`. Where they disagree, this file and the ADRs win.
+**PPMA — Persistent Proactive Management Agent.** This file is the scaffold: components, memory,
+surface, action, boundaries, invariants and the code map. It describes the target architecture of
+ADR-0016–0020, which are Proposed until maintainers accept them; built vs planned is marked per
+component. It descends from `docs/vision/ppma-architecture-zh.md` (2025-09-25). Where this file
+and the ADRs disagree, the ADRs win.
 
 ## 1. The idea in one paragraph
 
-Today's agents are goal-oriented: someone states a target, the agent aims, misses, corrects,
-and stops. Memory is an archive found again by keyword. PPMA inverts this: **the first-class
-citizen is the project's living state** (memory, materials, status). Anything that happens is an
-event; each event propagates through that state; PPMA acts proactively when something
-changes. Goal-seeking agents remain, but as **bounded tools PPMA launches**, sandboxed, whose
-outputs are only proposals until PPMA's Epistemic Core accepts them.
-(Vision: `docs/vision/wavefront.md` p1–p5, p11.)
+PPMA is built memory-first. Memory maintenance is about 90% of the work; acting is the remaining
+10%, and acting is only as good as the surface it reads. Anything that happens is an **event**; each
+event propagates through memory and the surface, and PPMA acts proactively when the surface changes.
+Goal-seeking agents remain, but as **bounded tools PPMA launches**, sandboxed, whose outputs are only
+proposals until PPMA's Epistemic Core accepts them.
+
+```
+apps → /messages → doorbell/router → intake [interpret → decompose → maintain surface]
+      → commit → SurfaceChangedTrigger → action → commit → delivery → apps
+      ↺ outcomes return as events; dispatch results return through intake
+```
+
+**Skeleton and extension points.** Everything that does the work is an extension point: an in-process
+Python Protocol implemented by a module and registered in `bootstrap`. Nothing here is networked.
+
+| Fixed skeleton (kernel) | Extension points (the work) |
+|---|---|
+| the ledger · the stage order intake → action · the item and hub shapes · the memory verbs · the single commit path and gate · the north contract | apps (via manifest, at runtime, no code) · model, harness and storage adapters · memory categories and operations · memory policies · surface policies · lanes and profiles · suite guides (data) |
 
 ## 2. Component map
 
 ```
               app suites (ppma-health-suite, education, research) — one repo per suite (ADR-0012)
                     │  north contract v0 (docs/contract.md)
-┌───────────────────▼─────────────────────────────────────────────────────────┐
-│ 00 API            src/ppma/api/          HTTP + SSE binding of the contract │
-├─────────────────────────────────────────────────────────────────────────────┤
-│ 01 Runtime        src/ppma/runtime/      doorbell · System-1 router ·       │
-│                                          activation policy · lanes/queues · │
-│                                          delivery                           │
-├─────────────────────────────────────────────────────────────────────────────┤
-│ 02 Epistemic Core src/ppma/epistemic/    interpret · context compiler ·     │
-│                                          Deliberation · gate · commit ·     │
-│                                          composer   ← SOLE COMMIT AUTHORITY │
-├─────────────────────────────────────────────────────────────────────────────┤
-│ 03 Agent Module   src/ppma/agents/       dispatch envelope · sandbox        │
-│                                          (proposes only, never commits)     │
-├─────────────────────────────────────────────────────────────────────────────┤
-│ 04 Persistence    src/ppma/persistence/  PORTS: EventLedger · StateStore ·  │
-│                                          FileStore · Index                  │
-├─────────────────────────────────────────────────────────────────────────────┤
-│ South ports       src/ppma/gateway/      ModelGateway capabilities ·        │
-│                                          Harness                            │
-│ Adapters          src/ppma/adapters/     models/ harnesses/ storage/ —      │
-│                                          the ONLY place vendor SDKs live    │
-│ Composition root  src/ppma/bootstrap.py  config → which adapters are wired  │
-└─────────────────────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│ 00 API            src/ppma/api/         HTTP + SSE binding of the contract (Built)     │
+├────────────────────────────────────────────────────────────────────────────────────────┤
+│ 01 Runtime        src/ppma/runtime/     doorbell · System-1 router · lanes             │
+│                                         delivery · command-expiry timers (Built)       │
+├────────────────────────────────────────────────────────────────────────────────────────┤
+│ 02 Epistemic Core src/ppma/epistemic/   intake (interpret · decompose · surface)       │
+│                                         action · gate · calibration · commit           │
+│                                         views (Built + Planned)                        │
+├────────────────────────────────────────────────────────────────────────────────────────┤
+│ 03 Agent Module   src/ppma/agents/      dispatch envelope · sandbox · staging (Built)  │
+├────────────────────────────────────────────────────────────────────────────────────────┤
+│ 04 Persistence    src/ppma/persistence/ PORTS: EventLedger · StateStore                │
+│                                         FileStore · Index (Built)                      │
+├────────────────────────────────────────────────────────────────────────────────────────┤
+│ Memory            src/ppma/memory/      item & hub types · verbs · Protocols (Planned) │
+│                                         categories, operations and policies            │
+├────────────────────────────────────────────────────────────────────────────────────────┤
+│ South ports       src/ppma/gateway/     decide · extract · perceive · generate         │
+│                                         embed · Harness (Built)                        │
+├────────────────────────────────────────────────────────────────────────────────────────┤
+│ Adapters          src/ppma/adapters/    models/ harnesses/ storage/ — the ONLY place   │
+│                                         vendor SDKs live (Built)                       │
+├────────────────────────────────────────────────────────────────────────────────────────┤
+│ Composition root  src/ppma/bootstrap.py config → which adapters are wired (Built)      │
+└────────────────────────────────────────────────────────────────────────────────────────┘
 contracts/   ppma-contracts — Pydantic source of truth for the north contract (published)
 conformance/ ppma-conformance — black-box contract tests, runnable against any backend URL
 ```
 
-### 00 API — `src/ppma/api/`
-FastAPI app exposing the north contract (`docs/contract.md` §8). Thin: validates with
-`ppma_contracts` models, hands events to the Runtime doorbell, serves snapshot reads, streams
-SSE. No domain logic.
+### 00 API — `src/ppma/api/` (Built)
 
-### 01 Runtime — `src/ppma/runtime/`
+FastAPI binding of the north contract (`docs/contract.md` §8). Thin: validates with `ppma_contracts`
+models, hands events to the Runtime doorbell, serves snapshot reads and streams SSE. No domain logic.
+
+### 01 Runtime — `src/ppma/runtime/` (Built; scheduler planned)
+
 The persistent, doorbell-triggered daemon.
-- **Doorbell & ingress** — validates app event batches before asking the Core to record them
-  (ledger sequence assignment and dedupe on `id`), then routes new events to lanes. Ingress rules
-  (`check_inbound`: e.g. apps may not send commands or reserved PPMA types) are enforced before
-  anything is recorded (ADR-0011). Internal timers and dispatch results enter the Runtime's lanes
-  as typed triggers; they do not pass through the app-message doorbell.
-- **System-1 router** — fast, cheap classification and gating (`decide` port; JEV-class
-  models fit here). Most events are short-circuited to NOOP or a trivial update without an LLM
-  ("most drops land outside the pond"). Outcomes are fast-pathed by `causation_id`. `user.*`
-  events are never triaged away: a user is waiting, so they go to the `interactive` lane.
-- **Activation policy & scheduler** — ignore, delay, merge, or escalate; owns timers. Built: one
-  expiry timer per issued command; when it fires without an outcome the Core records `no_outcome`
-  (app silence, ADR-0011). Planned: general scheduled `TimerTrigger`s (Route A demo plan §8.2).
-  v0 timers are in memory and lost on restart.
-- **Lanes** — separate queues with their own concurrency and budget profile:
-  `interactive` (converse and `user.*` events; latency-bound), `background` (app events past the
-  gate), `dispatches` (reviewing dispatch results). Queueing policy lives here, never in
-  Deliberation (ADR-0009).
-- **Converse is an entrance, not a component.** `POST /converse` becomes a `UserMessageTrigger`
-  on the `interactive` lane and runs the same Deliberation as any event (ADR-0009); every turn is
-  logged to the ledger, so memory learns from chat.
-- **Delivery** — `/stream?app=X` carries only commands targeted at X plus untargeted PPMA→App
-  events (`ppma.*`); tracks command expiry.
-- Runtime **executes** routing and lifecycle. It never decides domain truth or commits state.
 
-### 02 Epistemic Core — `src/ppma/epistemic/`
-Maintains *what the system currently believes, on what basis, and which changes are acceptable*.
-- **Input interpretation** — deterministic parsing first; `extract`/`perceive` ports when
-  content is unstructured (handwriting photos → `perceive`). Outputs typed candidates with
-  provenance and confidence. Never writes directly.
-- **Context compiler** — assembles provenance-carrying context for a trigger from state,
-  ledger, and resources (fetched via `resources.read` commands when needed).
-- **Deliberation** — the single reasoning core. `run(trigger, profile)`: a user question and a
-  self-posed question are the same call with a different trigger (ADR-0009).
-- **Decision & output gate** — chooses the Activation Decision (below); validates dispatch outputs
-  (scope, evidence, permissions, schema) before anything is accepted.
-- **Commit & projection** — the **only** code path that writes authoritative state. Atomic
-  commit of accepted deltas + provenance; updates memory views; emits `ppma.memory_updated`.
-- **Composer** — renders answers, briefs, rationales from accepted state.
-- **Calibration** — maps raw model confidence to calibrated confidence using `command.outcome`
-  labels, before any command leaves PPMA (ADR-0006).
+- **Doorbell & ingress** — validates app event batches before recording (ledger sequence, dedupe on
+  `id`), enforces ingress rules (`check_inbound`) before anything is recorded (ADR-0011), then routes
+  new events to lanes. Internal timers and dispatch results enter lanes as typed triggers; they do not
+  pass the app-message doorbell.
+- **System-1 router** — fast, cheap classification and gating (`decide` port; JEV-class models fit
+  here). Most events short-circuit to NOOP or a trivial update. `user.*` events are never triaged away:
+  a user is waiting, so they go to the `interactive` lane.
+- **Lanes** — separate queues, each with its own concurrency and budget profile: `interactive`,
+  `background`, `dispatches`. Queueing policy lives here, never in Deliberation (ADR-0009).
+- **Delivery** — `/stream?app=X` carries only commands targeted at X plus untargeted PPMA→App events
+  (`ppma.*`); tracks command expiry.
+- **Activation & timers** — built: one expiry timer per issued command; when it fires unanswered the
+  Core records `no_outcome` (app silence, ADR-0011). Planned: the general scheduler for attention
+  threshold crossings and memory lifecycle timers (ADR-0018), hub action timers that enter the action
+  phase directly (ADR-0019), and timer recovery from durable storage after a restart.
 
-**Activation Decisions** (typed, returned by the Core, executed by the Runtime):
+Runtime executes routing and lifecycle. It never decides domain truth or commits state.
+
+### 02 Epistemic Core — `src/ppma/epistemic/` (partly built; memory and action planned)
+
+Maintains *what PPMA believes, on what basis, and which changes are acceptable*. One reasoning entry,
+`Deliberation.run(trigger, profile)` (ADR-0009), split into two phases (ADR-0019):
+
+- **Intake** (planned) ─ `interpret` → `decompose` → `maintain surface`. Turns a trigger into
+  observations, memory operations and surface operations, and commits them. Its only output is state;
+  it never issues a command or a dispatch. `UPDATE_STATE` describes what intake did.
+- **Action** (planned) ─ the decide stage moved into its own transaction, started by a
+  `SurfaceChangedTrigger`. It reads the committed surface and its diff, and returns `NOOP`,
+  `ISSUE_COMMAND` or `DISPATCH`; it commits the decision, the command/dispatch records and their hub
+  links, plus a cursor. Action never changes memory items. To learn, it asks (`ui.ask`, whose answer
+  is an event) or dispatches, and the result comes back through intake.
+- **Gate** — what Deliberation may accept; validates dispatch outputs (scope, evidence, permissions,
+  schema) before anything is accepted.
+- **Calibration** — maps model confidence to calibrated confidence before any command leaves PPMA
+  (ADR-0006).
+- **Commit** — the only code path that writes authoritative state, with provenance attached.
+- **Views** — read-only renderers of memory (`about_me`, `project:{id}`).
+
+Built today: fake-rule Deliberation, gate, commit, views, calibration, expiry. Planned: interpret,
+`decompose/{categories,operations}`, surface, action — the whole of ADR-0016–0019.
+
+**Activation Decisions** (typed, returned by the Core in its action phase, delivered by the Runtime):
 
 | Decision | Effect |
 |---|---|
-| `NOOP` | recorded / merged / deferred; no model or agent work |
-| `UPDATE_STATE` | Core commits a delta; apps get `ppma.memory_updated` if a view changed |
+| `NOOP` | nothing to do; the surface did not move enough to act |
+| `UPDATE_STATE` | intake committed a delta; apps get `ppma.memory_updated` if a view changed |
 | `ISSUE_COMMAND` | Runtime delivers a command (app tool or `ui.*`) with calibrated confidence |
-| `DISPATCH` | Runtime queues a bounded dispatch; its result returns to the Core for review |
+| `DISPATCH` | Runtime queues a bounded dispatch; its result returns through intake for review |
 
-(The original doc's `NOTIFY/ASK` is now `ISSUE_COMMAND` with a `ui.notify` / `ui.ask` tool.)
+### 03 Agent Module — `src/ppma/agents/` (Built)
 
-**Baseline vs slow line.** Baseline: append-only event ledger + current-state projection +
-explicit topology and provenance + simple dedupe/retention. Slow line (pluggable experiments,
-never a stable-kernel prerequisite): fine-grained memory classification, consolidation,
-forgetting, large-scale semantic rewriting (MnemonicOS/MemoryOS-style).
-
-### 03 Agent Module — `src/ppma/agents/`
 Bounded, goal-oriented execution launched only on `DISPATCH`.
-- **Dispatch envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline,
-  stop conditions. Assembled by the Runtime from the Core's decision.
-- **Sandbox** — temporary isolated workspace; whitelisted inputs; short-lived credentials;
-  network/tool limits; audit log.
-- **Worker** — runs through the `Harness` port (Claude Code, Codex, opencode, … as adapters).
-- **Result staging** — report, evidence, artifacts, logs, proposed state delta. **Pending**
-  until the Core reviews it.
-- Hard boundary: agents can write their sandbox and staging only. Never authoritative state.
 
-### 04 Persistence — `src/ppma/persistence/`
-Ports only; implementations in `adapters/storage/`.
-- **EventLedger** — append-only, sequenced, per space. Every message in or out is recorded here
-  (an issued command is a "command issued" event; its outcome is another event).
-- **StateStore** — authoritative current state, versions, topology, dispatch/command metadata.
-- **FileStore** — PPMA-owned artifacts, including accepted dispatch artifacts. App-owned raw
-  content stays in the app and is preserved by resource reference, not copied into PPMA (ADR-0013).
+- **Dispatch envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline,
+  stop conditions. Assembled by the Runtime from the Core's decision. Agents get context as data in the
+  envelope; they never import `memory` (ADR-0016).
+- **Sandbox, worker, result staging** — isolated workspace; runs through the `Harness` port; a staged
+  report, evidence and proposed delta, pending until the Core reviews it.
+
+Agents write their sandbox and staging only. Never authoritative state; never memory.
+
+### 04 Persistence — `src/ppma/persistence/` (Built ports; durable adapter planned)
+
+Ports only; implementations in `adapters/storage/`. Read ports in `persistence.read`, write ports in
+`persistence.write`; the latter is importable only by `epistemic.commit` (enforced in CI).
+
+- **EventLedger** — append-only, sequenced, per space. Every message in or out is recorded here.
+- **StateStore** — authoritative current state, versions, topology, dispatch and command metadata.
+- **FileStore** — PPMA-owned artifacts. App-owned raw content stays in the app, preserved by resource
+  reference (ADR-0013).
 - **Index** — full-text/vector/caches. Derived and rebuildable; never a source of truth.
 
-Read ports live in `persistence.read`, write ports in `persistence.write`; the latter is importable
-only by `epistemic.commit` (enforced in CI).
+Planned: a durable (non-in-memory) storage adapter and scheduler/timer recovery.
 
-### Code map (as built, 2026-10-09)
+### Memory — `src/ppma/memory/` (Planned)
 
-| Component | Modules |
-|---|---|
-| 00 API | `api.app` (mounts `ppma_contracts.http.ROUTES` by `operation_id`), `api.sse`, `api.auth` |
-| 01 Runtime | `runtime.doorbell`, `runtime.router` (System-1 triage), `runtime.lanes`, `runtime.delivery`, `runtime.activation` (command-expiry timers), `runtime.dispatches`, `runtime.service` (`Runtime`) |
-| 02 Epistemic Core | `epistemic.core` (`EpistemicCore` facade), `triggers`, `decisions`, `records` (state layout), `deliberation`, `gate`, `calibration`, `expiry` (command deadlines), `commit` (sole writer), `views` (read renderers) |
-| 03 Agent Module | `agents.sandbox`, `agents.worker`, `agents.staging` |
-| 04 Persistence | `persistence.read`, `persistence.write` (Protocols) |
-| South ports | `gateway.types`, `gateway.models`, `gateway.harness` |
-| Adapters | `adapters.models.fake`, `adapters.harnesses.fake`, `adapters.storage.memory` |
-| Composition | `bootstrap.build(profile)`, `cli` (`ppma serve`) |
+A pure package (ADR-0016): item and hub types, the memory verbs, lifecycle rules, and the Protocols
+for categories, operations and policies. No I/O; imports neither `gateway` nor `persistence`. It sits
+below `epistemic` in the layer order (§11). Details in §4 and §5.
+
+### Code map
+
+| Component | Built modules | Planned (ADR-0016–0020) |
+|---|---|---|
+| 00 API | `api.app`, `api.sse`, `api.auth` | recall read route (ADR-0020) |
+| 01 Runtime | `runtime.doorbell`, `router`, `lanes`, `delivery`, `activation`, `dispatches`, `service` | scheduler (general timers), timer recovery |
+| 02 Epistemic Core | `epistemic.core`, `triggers`, `decisions`, `records`, `deliberation`, `gate`, `calibration`, `expiry`, `commit`, `views` | `interpret`, `decompose/{categories,operations}`, `surface`, `action`; `records`→items migration |
+| 03 Agent Module | `agents.sandbox`, `agents.worker`, `agents.staging` | — |
+| 04 Persistence | `persistence.read`, `persistence.write` | durable storage adapter |
+| Memory | — | `ppma.memory` (item & hub types, verbs, Protocol suite) |
+| South ports | `gateway.types`, `gateway.models`, `gateway.harness` | `decide` command-scoring path (ADR-0016) |
+| Adapters | `adapters.models.fake`, `adapters.harnesses.fake`, `adapters.storage.memory` | real model and harness adapters |
+| Composition | `bootstrap.build(profile)`, `cli` | category/operation/policy registration lists |
 
 ## 3. South ports — `src/ppma/gateway/`
 
@@ -160,55 +179,220 @@ PPMA does not depend on any inference engine (ADR-0008). Components call **capab
 | `embed` | texts → vectors | any embedding model |
 | `Harness.run` | DispatchEnvelope → DispatchResult | Claude Code, Codex, opencode, fake |
 
-Routing (which adapter serves which port for which task) is configuration in `bootstrap`.
-Every port has a deterministic `fake` adapter — used by all tests and by
-`ppma serve --profile fake`, which is also the mock backend app repos develop against.
-South ports are internal and unversioned until they need to be published. The ports live in
-three modules: `types` (shared value types), `models` (decide/extract/perceive/generate/embed),
-and `harness` (DispatchEnvelope → DispatchResult). The fake adapters live in
-`src/ppma/adapters/models/fake.py` and `src/ppma/adapters/harnesses/fake.py`.
+`decide` also scores candidate commands during the action phase: state = the supporting items (claims,
+support, provenance) and the surface diff; question = "issue `<tool>(<args>)` now?"; options yes/no.
+A JEV-class adapter returns a calibrated probability (`calibrated=True`); LLM or rule adapters return
+`calibrated=False`, and the calibration layer maps it (ADR-0016).
 
-## 4. Domain knowledge
+Routing (which adapter serves which port for which task) is configuration in `bootstrap`. Every port
+has a deterministic `fake` adapter — used by all tests and by `ppma serve --profile fake`, the mock
+backend app repos develop against. South ports are internal and unversioned until they need to be
+published.
 
-The original architecture bundled app vocabulary and domain logic into "Domain Packages".
-Day-0 split (ADR-0004/0005):
-- **North side → App Manifest** (in the contract): event types an app emits, tools it accepts,
-  resources it exposes, execution-policy defaults. Registering a manifest is the permission
-  grant: PPMA receives the app's events, may read its declared resources and may propose its
-  declared tools; the app's execution policy still guards execution (ADR-0011 §2).
-- **Domain logic → apps** (ADR-0013, replaces the planned PPMA-side domain modules). Apps
-  compute domain quantities and expose them as event facts or `effect: none` query tools.
-  PPMA has no domain modules. Cross-app knowledge is a learnable **playbook** in memory, seeded
-  by an optional suite guide (data) or a manifest scan. When PPMA wants raw evidence an app never
-  emitted, it records the miss instead of failing silently (ADR-0013 §6).
+## 4. Memory
 
-## 5. Data flow examples
+Three levels, raw to meaning:
 
-**Handwritten notes → review plan** (Wavefront p6, Mon–Tue)
-1. Notes app: `POST /messages` `notes.page_saved` with `resources: [notes://page/123]`.
-2. Doorbell → System-1 router: worth looking at → background lane.
-3. Core: `resources.read` command → app returns image URL → `perceive` → candidate concepts →
-   commit (`UPDATE_STATE`).
-4. Calendar app later sends `calendar.event_added` (midterm in 9 days) → Deliberation over
-   state → `ISSUE_COMMAND calendar.add_block` ×3 with confidence 0.86, rationale
-   "Midterm Thu; Gauss-law notes weakest".
-5. Calendar app policy: `add_block` threshold 0.7 → auto-executes → `command.outcome
-   {executed, auto}` → calibration label.
+1. **Ledger** — every message in or out, append-only. The history. Never forgotten.
+2. **Memory items** — what PPMA believes. Each item is a **face**: one identity, one current claim, with
+   its evidence attached as **replicas**. A replica is one observation from one ledger event, with
+   provenance to that event.
+3. **Surface** — attention over items (§5).
 
-**Idea → overnight exploration** (p6, Thu)
-`user.request` → Core decides `DISPATCH` → Agent Module runs a harness in a sandbox → staged
-brief → Core reviews → `ISSUE_COMMAND ui.deliver_brief` to the ExplorePal app.
+**Item shape** (kernel, fixed): `item_id`; `category`; `identity_key` (the category's merge criterion);
+`claim` (typed payload per the category schema, plus rendered text); `replicas[]`; `confidence`
+(computed from evidence, not a raw model number); `tier`; `lifecycle` (`active` | `superseded` |
+`resolved` | `deactivated`); `supersedes` / `superseded_by`; `links[]`; `pinned`; `origin`
+(`user` | `app_fact` | `inferred` | `guide`). Importance is not on the item; attention belongs to the
+surface.
 
-## 6. Route A / Route B
+**Two tiers**, defined by how they change:
 
-(Wavefront p12.) Apps are built against the north contract from day one, so the engine can be
-swapped underneath. Route A: fast demos using existing harnesses + LLM APIs, possibly on Orbit
-(internal workspace; integration shape is an open question). Route B: PPMA-owned core with
-System-1 (JEV-class) models + LLMs + memory-native models. The conformance suite is the
-referee: any backend that passes it can serve the apps. The first Route A target is the health
-suite demo: `docs/plans/2026-10-09-route-a-health-demo.md`.
+- **STM** (working memory) — enters from a single observation; a newer verified value `replace`s the
+  claim; decays to `deactivate` if not reinforced within its category's TTL.
+- **LTM** (consolidated) — enters only by `promote` or a user statement; support adds replicas; a new
+  value `supersede`s; forgotten only by `supersede` or `deactivate`, never by time.
+- **Pinned** — explicit user assertions or corrections admitted as LTM. Learning never changes their
+  claim, confidence, tier or lifecycle; only an explicit user revision can supersede or resolve them.
+  The playbook's `procedure` items are the exception: always learnable, never pinned.
 
-## 7. Invariants (enforced where possible)
+**Verbs** (fixed; every memory change is one of them and goes through `epistemic.commit`): `observe`,
+`replace`, `reinforce`, `contradict`, `promote`, `supersede`, `link`, `resolve`, `deactivate`. There is
+no delete; forgetting is `deactivate`.
+
+**Contradictions** follow one rule in both tiers, with no threshold (ADR-0016). A single-valued claim
+(a `fact`, `commitment`, `relation`, `decision` or user-stated `preference`) has one current value A;
+when a conflicting value B arrives:
+
+- **Verified** B replaces A at once (`replace` in STM, `supersede` in LTM). Verified means B comes from
+  the claim's authoritative source (the app updating its own record) or is an explicit user assertion.
+- **Unverified** B overwrites nothing. A and B both stay active, linked by `contradict`, and the pair
+  always surfaces as contested. A capable model settles it; otherwise, or if A is pinned, the user
+  settles it through a `ui.ask`.
+- **Statistical** claims (`pattern`, inferred `preference`) are exempt: one contrary observation is a
+  data point, not a contradiction.
+
+**Ten categories** (`fact`, `preference`, `pattern`, `relation`, `commitment`, `episode`, `decision`,
+`procedure`, `concept`, `goal`). The `goal` category (ADR-0017) holds what is aimed at, reported by its app:
+
+| Category | Identity key | Example |
+|---|---|---|
+| `fact` | subject, predicate, scope | current weight 78.4 kg |
+| `preference` | person, dimension, context | prefers morning runs |
+| `pattern` | subject, behaviour, context | runs Mon–Sat ~07:00 |
+| `relation` | subject, relation, object | Alex plays tennis with the user |
+| `commitment` | owner, obligation id | tennis with Alex Sat 14:00 |
+| `episode` | episode signature | an over-budget lunch |
+| `decision` | decision id | Saturday tennis selected from options |
+| `procedure` | trigger, action, scope | on `diet.meal_logged` consider `diet.energy_balance` |
+| `concept` | concept id | aerobic endurance |
+| `goal` | owner, goal id from its source | 70 kg by Dec 31 (health app) |
+
+**Goals are shaped by apps and held in PPMA** (ADR-0016, ADR-0017). The app that owns a domain holds the goal and
+reports it as its own fact — it is the authoritative source. Initial admission records `observe`
+into STM, then immediate `promote` to unpinned LTM under the goal category's authority-based policy;
+both verbs and the source identity are recorded. A change from that app replaces or supersedes at
+once. A goal stated to PPMA directly by the user is pinned LTM; an inferred goal is STM and never
+pinned. A goal is an aim, not an obligation (`commitment`), a desire (`preference`) or observed
+behaviour (`pattern`); a goal and a pattern can diverge, which is a surface signal, never a
+contradiction.
+
+Retrieval **indexes replicas and returns items** (ADR-0016). The index stays derived and rebuildable.
+`explain`'s basis runs hub → items → replicas → ledger events.
+
+## 5. Surface and attention
+
+The surface is a small set of **hubs**: live situations or threads ("this week is drifting from the
+weight goal", "watching an unusual heart rhythm", "Saturday tennis being arranged"). Memory items
+attach to hubs many-to-many; a hub exposes a summary and a status, and the attached items stay
+underneath.
+
+- **Pointers, never claims.** Facts live only in memory items. A hub's summary is re-rendered from its
+  attached items. One source of truth.
+- **The surface maintainer** (stage 3 of intake) compares staged memory operations with the current
+  surface and emits surface operations (`attach`, `detach`, `bump`, `spawn`, `merge`, `split`,
+  `resolve`) plus status and open-command updates. A `contradict` pair attaches as `contested`; item
+  `resolve`/`deactivate` detaches without bumping.
+- **Spawn** — an active item matching no hub can spawn one if the spawn policy passes (category salience
+  and confidence; links to active goals raise priority but are not required, so a routine unrelated to
+  any goal can still surface). A `user.request` always surfaces: it opens or joins a hub without
+  consulting spawn policy (ADR-0019).
+- **Lazy decay + threshold timers.** Importance at time t is computed from (`i0`, `t0`, policy); there
+  are no per-item ticks. The maintainer schedules only threshold crossings (band change, resolve floor,
+  a hold-until like wake time) as `TimerTrigger`s. A resolve-floor crossing retires attention, not the
+  attached items; low attention is not evidence that a claim is false.
+- **Silence feeds attention** (ADR-0011): an ignored or dismissed ask bumps or lowers its hub per
+  policy; `no_outcome` (app silence) closes command tracking without touching importance. An outcome
+  closes only its own command.
+- **Decide reads the surface, not raw events.** Action reads the surface diff and returns the decision;
+  no surface change means `NOOP` or `UPDATE_STATE`. This holds for every trigger (ADR-0019).
+
+The surface is committed state (through `epistemic.commit`, with provenance), so it survives restarts
+and `explain` can cite it. Policies plug in; the shape does not: decay, bump sizes, band thresholds and
+the spawn rule are per-category policies configured in `bootstrap`. Importance is clamped to [0, 1].
+
+## 6. Action
+
+- **Intake/action split** (ADR-0019). Intake commits state only. After an intake commit that changed the
+  surface, the Runtime queues a `SurfaceChangedTrigger` for that space on the lane of the originating
+  trigger. Action reads the committed surface diff, returns `NOOP` / `ISSUE_COMMAND` / `DISPATCH`, and
+  commits its decision, records and hub links.
+- **Cursor.** Action commits the last surface version it acted on. If the surface moved after it read it,
+  the commit is refused and action reruns on the newer version. One action run may cover several surface
+  versions. An intake commit is never left without an action pass.
+- **Action timers.** A hub may hold a committed action timer — a one-shot or recurring duty of PPMA
+  (e.g. the demo's 12-hourly analysis). It enters the action phase directly.
+- **Command confidence** (ADR-0016). Action proposes candidate commands (rules or an LLM fill the args); each
+  is scored by the `decide` port (§3). Only already-calibrated adapter values pass through unchanged.
+  Without outcome labels, uncalibrated sources use a configured conservative default/per-tool mapping
+  (the current `FixedCalibrator`), never their raw scores; that fallback does not establish empirical
+  calibration. The demo emits only calibrated JEV values or their replay/fixtures (demo plan §3).
+  Learned calibration per (app, tool) from `command.outcome` labels follows when sufficient labels
+  exist. The app's execution-policy threshold decides auto vs ask. Item support is an input to
+  `decide`, never itself the command confidence.
+- **Target choice** (ADR-0018). Every command targets exactly one app. Choosing it is an ordinary action
+  decision, learned like any playbook knowledge (`procedure` items seeded by the suite guide, adjusted
+  by outcomes). There is no contract field and no designated UI host. The mega-entrance `shell` is not
+  connected to PPMA; it only arranges apps' own cards. A notification centre, if a suite wants one, is a
+  standalone app with a manifest for PPMA to target.
+- **PPMA's own proposals** (tentative blocks) are action-phase command state, never memory items (ADR-0019).
+
+## 7. Boundaries
+
+- **North contract.** The only thing app repos share with this repo (`docs/contract.md`): events in,
+  commands out, over one ingestion path. Apps report facts; PPMA decides. Registering a manifest grants
+  event receipt, resource reads and the right to *propose* tools; executing effectful tools stays guarded
+  by the app's execution policy (ADR-0011). Additive changes only; breaking changes need a version bump.
+- **Dispatch.** A bounded, sandboxed agent run launched on `DISPATCH`. Its result is a proposal until the
+  Core accepts it. Agents propose, never commit.
+- **Chat** (ADR-0020, Proposed). PPMA runs no chat loop and puts no gate in front of a chat. If the user
+  wants to chat, a goal-oriented agent the user chose does it; PPMA is that agent's read-only memory pool
+  (views, `explain`, and a new additive `recall` route), reached through an MCP server, and it never
+  writes memory. The only gate is observation: the chat host posts each turn and action as app-namespaced
+  events, and intake handles them like any event. A turn addressed to the chat agent is not a
+  `user.request`, and PPMA never replies in chat. The chat agent owns the effects requested in its
+  turns; the host records ownership and action progress with causal links to the turn and resulting
+  app records/events. Observed plans or imperatives do not authorize PPMA to duplicate those effects;
+  missing progress or failed actions do not delegate them. A handoff requires a separate explicit
+  `user.request`. PPMA may still react to resulting app facts with distinct proactive work.
+  On acceptance this supersedes ADR-0009's two-entrance
+  bullet; after the demo the contract adds `recall` (additive) and deprecates `/converse`.
+- **Extending memory.** Adding a category or operation is a maintainer action with a scope rule: it names
+  no app, suite or domain; it has a concrete example in at least two suites; a category defines its
+  identity key, admission rule, merge rule and lifecycle; memory mutations use only the verbs. There is no
+  plugin API, and suites never ship categories or operations (ADR-0013); a suite with domain-specific
+  memory puts it in its app's events or its guide.
+
+## 8. Domain knowledge
+
+Apps are the domain specialists; PPMA has no domain modules (ADR-0013). Domain computation lives in apps
+and is exposed as event facts or `effect: none` query tools. The cross-app **playbook** — beliefs about
+how plugged-in apps relate and when to poke which tool — is memory (`procedure` items): always learnable,
+never pinned, carrying provenance and morphing with outcomes. It is seeded by an optional suite **guide**
+(data, not code) or by scanning manifests; a suite can seed it but never ships code into the core. When
+PPMA wants raw evidence an app never emitted, it records the miss instead of failing silently.
+
+## 9. Data flow examples
+
+**A meal photo starts a chain** (health demo S1 beats 5–6).
+
+1. The diet app estimates a lunch and `POST /messages` `diet.meal_logged{over_target, kcal_est, photo}`.
+2. Doorbell validates and routes it to a lane; the System-1 router says "attend".
+3. Intake: interpret → an observation; decompose → an `episode` item (the meal, over target); maintain
+   surface → the weight-goal hub, which already holds this week's two over-target meals, attaches it
+   and bumps (new evidence). "3rd this week" is a count over those episodes, not a stored claim.
+4. Intake commits; the Runtime queues a `SurfaceChangedTrigger`.
+5. Action: reads the surface diff, proposes candidate query commands (`diet.energy_balance`,
+   `workout.estimate_duration`, `health.project_weight`), scores each with `decide`, and issues them.
+6. The query outcomes return as events with results; intake updates memory; action then issues
+   `calendar.add_block` ×3 and `ui.notify` "This week is drifting … I pencilled in 3 evening runs".
+
+**An abnormal heart rhythm, with no user input** (S2 beats 1–3, 6).
+
+1. Thu 02:14 the health app posts `health.anomaly_detected`.
+2. Intake admits an `episode`; maintain surface spawns a hub ("watching an unusual heart rhythm"),
+   importance 1.0, with a hold-until-wake-time timer.
+3. At 07:00 the hold-until crossing fires; action issues `ui.notify` + `ui.ask` and tags the upcoming
+   training blocks (`calendar.update_block`), without cancelling them.
+4. The user ignores it; at expiry the app reports `command.outcome{expired, asked}`; intake treats it as
+   bookkeeping and the ignore bumps the hub's importance (silence is a signal).
+5. Action acts on the increased importance: `health.set_monitoring{level: high, until: Tue 10:00}`
+   (five days, before the Wednesday evidence check) and a recurring analysis
+   `DISPATCH` (a hub action timer) every 12 hours.
+6. Wed the health app's `health.monitoring_completed{episodes: 0}` for that five-day period
+   is reviewed; intake resolves the anomaly item
+   (evidence, not decay), attention retires, and action issues `health.set_monitoring{normal}` and a
+   "all clear" `ui.notify`.
+
+## 10. Route A / Route B
+
+Apps are built against the north contract from day one, so the engine can be swapped underneath. Route A:
+fast demos using existing harnesses + LLM APIs, possibly on Orbit (integration postponed until after the
+demo). Route B: the PPMA-owned core with System-1 (JEV-class) models + LLMs + memory-native models. The
+conformance suite is the referee: any backend that passes it can serve the apps. The first Route A target
+is the health suite demo (`docs/plans/2026-10-09-route-a-health-demo.md`).
+
+## 11. Invariants (enforced where possible)
 
 | # | Invariant | Enforced by |
 |---|---|---|
@@ -219,9 +403,14 @@ suite demo: `docs/plans/2026-10-09-route-a-health-demo.md`.
 | 5 | Vendor SDKs only under `ppma.adapters`. | import-linter |
 | 6 | Core components never import adapters; only `bootstrap` wires them. | import-linter |
 | 7 | `ppma_contracts` depends on nothing in `ppma`. | import-linter |
-| 7a | Layer order: api > runtime > (epistemic \| agents) > (gateway \| persistence). | import-linter |
+| 7a | Current layer order: api > runtime > (epistemic \| agents) > (gateway \| persistence); siblings never import each other. Planned: add `memory` to the bottom layer and forbid `agents` → `memory` (ADR-0016). | import-linter for current layers; memory rules come with implementation |
 | 8 | Contract changes are versioned; breaking ⇒ version bump. | CI contract check |
 | 9 | Provenance is always recorded internally. | review, tests |
 | 10 | Emitted confidence is calibrated. | review, tests |
 | 11 | User-pinned settings are never overridden by learning. | contract, conformance |
 | 12 | No real model calls in tests or CI. | `live` marker, no secrets in PR CI |
+
+## 12. Open questions
+
+The open questions live in `AGENTS.md` §15. One addition from this document: **which agents may read a
+space's memory** (ADR-0020) — it belongs to the existing auth question.
