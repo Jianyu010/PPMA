@@ -1,0 +1,95 @@
+"""Demo-only operational routes: clock, reset and ledger (outside the north contract; PPMA#54).
+
+Mounted only for the ``demo`` profile. These routes are the suite director's control surface and
+the PPMA stage's diagnostic feed; they carry **no auth** (the demo runs behind a loopback proxy)
+and add nothing to the v0 contract, so no contract release is needed. The contract routes keep
+their auth.
+"""
+
+from datetime import datetime
+from typing import Annotated, Any
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import BaseModel, ConfigDict, model_validator
+
+from ppma.runtime.demo import DemoController
+from ppma.runtime.demo_clock import ClockRewindError
+
+DEFAULT_DEMO_SPACE = "demo"
+"""The space the director and stage use unless they pass another."""
+
+router = APIRouter(tags=["demo"])
+
+
+class ClockPatch(BaseModel):
+    """A clock move: exactly one of ``now`` (jump) or ``advance_seconds`` (forward step)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    now: str | None = None
+    advance_seconds: float | None = None
+
+    @model_validator(mode="after")
+    def _validate(self) -> "ClockPatch":
+        if (self.now is None) == (self.advance_seconds is None):
+            raise ValueError("provide exactly one of 'now' or 'advance_seconds'")
+        if self.advance_seconds is not None and self.advance_seconds < 0:
+            raise ValueError("advance_seconds must not be negative")
+        return self
+
+
+def _controller(request: Request) -> DemoController:
+    controller: DemoController | None = getattr(request.app.state, "demo", None)
+    if controller is None:
+        raise HTTPException(status_code=404, detail="the demo profile is not active")
+    return controller
+
+
+@router.get("/_demo/clock")
+async def get_clock(request: Request) -> dict[str, Any]:
+    """Report the current sim time and take epoch."""
+    generation = _controller(request).current
+    return {"now": generation.clock.now().isoformat(), "epoch": generation.epoch}
+
+
+@router.post("/_demo/clock")
+async def set_clock(body: ClockPatch, request: Request) -> dict[str, Any]:
+    """Move the sim clock by an absolute ``now`` or a non-negative ``advance_seconds``."""
+    generation = _controller(request).current
+    try:
+        if body.now is not None:
+            generation.clock.set(datetime.fromisoformat(body.now))
+        else:
+            assert body.advance_seconds is not None
+            generation.clock.advance_seconds(body.advance_seconds)
+    except ClockRewindError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"now": generation.clock.now().isoformat(), "epoch": generation.epoch}
+
+
+@router.post("/_demo/reset")
+async def reset(request: Request) -> dict[str, Any]:
+    """Start a fresh take: new clock, runtime, stores, core, views, epoch."""
+    generation = await _controller(request).reset()
+    return {"epoch": generation.epoch, "now": generation.clock.now().isoformat()}
+
+
+@router.get("/_demo/ledger")
+async def ledger(
+    request: Request,
+    space: str = DEFAULT_DEMO_SPACE,
+    after: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=10000)] = 200,
+) -> dict[str, Any]:
+    """Snapshot the demo tap: entries with ``cursor > after`` for ``space`` (diagnostic only)."""
+    generation = _controller(request).current
+    head, entries = generation.tap.snapshot(space, after=after, limit=limit)
+    return {
+        "space": space,
+        "head": head,
+        "clock": generation.clock.now().isoformat(),
+        "epoch": generation.epoch,
+        "entries": entries,
+    }

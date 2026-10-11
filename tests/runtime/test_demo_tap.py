@@ -1,0 +1,206 @@
+"""Unit tests for ``ppma.runtime.demo_tap`` — rendering and cursor guarantees (PPMA#54)."""
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from ppma.epistemic.observations import LedgerObserved, StateChangeObserved, StateObserved
+from ppma.persistence.read import LedgerEntry
+from ppma.runtime.demo_tap import CursorPool, DemoTap
+from ppma_contracts.envelope import Kind, Message, Source
+from ppma_contracts.ids import new_ulid
+
+_AT = datetime(2026, 10, 13, 6, 0, 0, tzinfo=UTC)
+_SPACE = "demo"
+
+
+def _entry(message: Message, seq: int = 1) -> LedgerEntry:
+    return LedgerEntry(space=message.space, seq=seq, message=message, recorded_at=_AT)
+
+
+def _command(decision_id: str) -> Message:
+    return Message(
+        id=new_ulid(),
+        kind=Kind.COMMAND,
+        type="ui.notify",
+        space=_SPACE,
+        source=Source(app="ppma", app_version="0.0.0"),
+        target="notes",
+        occurred_at=_AT,
+        expires_at=_AT + timedelta(hours=1),
+        payload={"title": "t", "body": "b"},
+        confidence=0.5,
+        rationale="why",
+        decision_id=decision_id,
+    )
+
+
+def _event(type_: str, *, app: str = "notes", payload: dict[str, object] | None = None) -> Message:
+    return Message(
+        id=new_ulid(),
+        kind=Kind.EVENT,
+        type=type_,
+        space=_SPACE,
+        source=Source(app=app, app_version="1.0.0"),
+        occurred_at=_AT,
+        payload=payload or {},
+    )
+
+
+def _state(space: str, decision_id: str | None, *changes: tuple[str, Any]) -> StateObserved:
+    return StateObserved(
+        space=space,
+        version=1,
+        decision_id=decision_id,
+        changes=tuple(
+            StateChangeObserved(key=key, value=value, updated_at=_AT) for key, value in changes
+        ),
+    )
+
+
+def test_event_entry_renders_message_fields() -> None:
+    tap = DemoTap(CursorPool())
+    message = _event("notes.page_saved", payload={"page": 3})
+    tap.observe(LedgerObserved(entry=_entry(message)))
+    _, page = tap.snapshot(_SPACE, after=0, limit=10)
+    assert page[0]["kind"] == "event"
+    assert page[0]["message_id"] == message.id
+    assert page[0]["source_app"] == "notes"
+    assert page[0]["payload"] == {"page": 3}
+
+
+def test_outcome_resolves_its_command_type_and_result() -> None:
+    tap = DemoTap(CursorPool())
+    command = _command(new_ulid())
+    tap.observe(LedgerObserved(entry=_entry(command)))
+    outcome = _event(
+        "command.outcome",
+        payload={"status": "executed", "path": "auto", "result": {"ok": True}},
+    )
+    outcome = outcome.model_copy(update={"causation_id": command.id})
+    tap.observe(LedgerObserved(entry=_entry(outcome, seq=2)))
+
+    _, page = tap.snapshot(_SPACE, after=0, limit=10)
+    rendered = next(entry for entry in page if entry["kind"] == "outcome")
+    assert rendered["command_id"] == command.id
+    assert rendered["command_type"] == "ui.notify"
+    assert rendered["status"] == "executed"
+    assert rendered["path"] == "auto"
+    assert rendered["result"] == {"ok": True}
+
+
+def test_outcome_with_unknown_command_type_is_null_not_invented() -> None:
+    tap = DemoTap(CursorPool())
+    outcome = _event("command.outcome", payload={"status": "expired", "path": "asked"}).model_copy(
+        update={"causation_id": "missing"}
+    )
+    tap.observe(LedgerObserved(entry=_entry(outcome)))
+    _, page = tap.snapshot(_SPACE, after=0, limit=10)
+    assert page[0]["command_type"] is None
+    assert page[0]["path"] == "asked"
+
+
+def test_decision_and_command_link_by_ids() -> None:
+    tap = DemoTap(CursorPool())
+    decision_id = new_ulid()
+    tap.observe(
+        _state(
+            _SPACE,
+            decision_id,
+            (
+                f"decisions/{decision_id}",
+                {
+                    "kind": "issue_command",
+                    "rationale": "because",
+                    "basis": [{"kind": "event", "ref": "m1", "note": None}],
+                    "trigger": "m1",
+                },
+            ),
+        )
+    )
+    command = _command(decision_id)
+    tap.observe(LedgerObserved(entry=_entry(command)))
+
+    _, page = tap.snapshot(_SPACE, after=0, limit=10)
+    decision = next(entry for entry in page if entry["kind"] == "decision")
+    assert decision["activation"] == "issue_command"
+    assert decision["trigger"] == {"kind": "event", "ref": "m1"}
+    assert decision["command_ids"] == [command.id]
+    rendered_command = next(entry for entry in page if entry["kind"] == "command")
+    assert rendered_command["confidence"] == 0.5
+    assert rendered_command["decision_id"] == decision_id
+
+
+def test_memory_entries_track_added_updated_retired() -> None:
+    tap = DemoTap(CursorPool())
+    key = "memory/about_me/statements/s1"
+    value = {"text": "prefers mornings", "origin": "user", "confidence": 1.0, "editable": True}
+    tap.observe(_state(_SPACE, None, (key, value)))
+    tap.observe(_state(_SPACE, None, (key, {**value, "text": "prefers early mornings"})))
+    tap.observe(_state(_SPACE, None, (key, None)))
+
+    _, page = tap.snapshot(_SPACE, after=0, limit=10)
+    memory = [entry for entry in page if entry["kind"] == "memory"]
+    assert [entry["op"] for entry in memory] == ["added", "updated", "retired"]
+    assert memory[1]["text"] == "prefers early mornings"
+    assert memory[2]["text"] == "prefers early mornings"  # retired entry keeps the last known text
+
+
+def test_dispatch_entry_renders_summary_when_present() -> None:
+    tap = DemoTap(CursorPool())
+    tap.observe(
+        _state(
+            _SPACE,
+            "d-start",
+            (
+                "dispatches/disp1",
+                {
+                    "title": "Draft invites",
+                    "status": "completed",
+                    "decision_id": "d-start",
+                    "summary": "done",
+                },
+            ),
+        )
+    )
+    _, page = tap.snapshot(_SPACE, after=0, limit=10)
+    assert page[0]["kind"] == "dispatch"
+    assert page[0]["dispatch_id"] == "disp1"
+    assert page[0]["summary"] == "done"
+
+
+def test_cursors_are_monotonic_and_polling_does_not_duplicate() -> None:
+    tap = DemoTap(CursorPool())
+    for index in range(3):
+        tap.observe(LedgerObserved(entry=_entry(_event(f"notes.e{index}"), seq=index + 1)))
+
+    head, first = tap.snapshot(_SPACE, after=0, limit=1)
+    assert head == 3
+    assert [entry["cursor"] for entry in first] == [1]
+    _, second = tap.snapshot(_SPACE, after=first[-1]["cursor"], limit=10)
+    assert [entry["cursor"] for entry in second] == [2, 3]
+    _, again = tap.snapshot(_SPACE, after=0, limit=10)
+    assert [entry["cursor"] for entry in again] == [1, 2, 3]
+
+
+def test_spaces_are_isolated() -> None:
+    tap = DemoTap(CursorPool())
+    tap.observe(LedgerObserved(entry=_entry(_event("notes.a"))))
+    other = _event("mail.b", app="mail").model_copy(update={"space": "elsewhere"})
+    tap.observe(LedgerObserved(entry=_entry(other)))
+
+    _, demo = tap.snapshot(_SPACE, after=0, limit=10)
+    _, elsewhere = tap.snapshot("elsewhere", after=0, limit=10)
+    assert [entry["source_app"] for entry in demo] == ["notes"]
+    assert [entry["source_app"] for entry in elsewhere] == ["mail"]
+
+
+def test_reset_reserves_head_so_a_new_take_is_strictly_greater() -> None:
+    cursors = CursorPool()
+    tap = DemoTap(cursors)
+    tap.observe(LedgerObserved(entry=_entry(_event("notes.a"))))
+    old_head = tap.snapshot(_SPACE, after=0, limit=10)[0]
+
+    cursors.reserve_reset()
+    fresh = DemoTap(cursors)
+    new_head = fresh.snapshot(_SPACE, after=0, limit=10)[0]
+    assert new_head > old_head

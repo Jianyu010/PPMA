@@ -52,6 +52,15 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   memory.
 - 2026-10-11 — ARCHITECTURE.md rewritten for ADR-0016–0020 (Proposed): memory items, surface,
   intake/action, goals, chat via agents.
+- 2026-10-11 — **Demo foundation landed (PPMA#54, branch `feat/demo-foundation`)**: `ppma serve
+  --profile demo` runs the real API → Runtime → Epistemic Core → commit pipeline on the existing
+  fake inference adapters, with a shared `DemoClock` (virtual `sleep`) injected into every
+  timestamp/deadline path, `/_demo/clock`, `/_demo/reset` (rebuilds the object graph, new epoch)
+  and `/_demo/ledger` (diagnostic tap: event/outcome/decision/command/memory/dispatch). Honest
+  gaps: scenario reasoning is still the fake rule set; suite-guide loading, playbook/pattern
+  memory, health-domain behaviours and the general scheduler are **not** implemented, and the
+  ledger's `timer` kind is intentionally omitted. `fake` is unchanged and mounts no `/_demo`
+  routes. Details: `docs/plans/2026-10-11-demo-foundation.md`.
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not

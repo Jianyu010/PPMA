@@ -89,6 +89,13 @@ The persistent, doorbell-triggered daemon.
 
 Runtime executes routing and lifecycle. It never decides domain truth or commits state.
 
+**Demo profile (built, PPMA#54).** `bootstrap.build("demo")` runs this same pipeline on the fake
+inference adapters but with a shared, director-controlled `DemoClock` (virtual time wired into every
+timestamp/deadline path), a `Committer` observation hook feeding a diagnostic `DemoTap`, and the
+`/_demo` clock/reset/ledger routes. `DemoController` rebuilds the whole object graph per reset and
+swaps it atomically. Reasoning is still the fake rule set; the demo's scenario behaviours are not
+implemented yet.
+
 ### 02 Epistemic Core — `src/ppma/epistemic/` (partly built; memory and action planned)
 
 Maintains *what PPMA believes, on what basis, and which changes are acceptable*. One reasoning entry,
@@ -156,9 +163,9 @@ below `epistemic` in the layer order (§11). Details in §4 and §5.
 
 | Component | Built modules | Planned (ADR-0016–0020) |
 |---|---|---|
-| 00 API | `api.app`, `api.sse`, `api.auth` | recall read route (ADR-0020) |
-| 01 Runtime | `runtime.doorbell`, `router`, `lanes`, `delivery`, `activation`, `dispatches`, `service` | scheduler (general timers), timer recovery |
-| 02 Epistemic Core | `epistemic.core`, `triggers`, `decisions`, `records`, `deliberation`, `gate`, `calibration`, `expiry`, `commit`, `views` | `interpret`, `decompose/{categories,operations}`, `surface`, `action`; `records`→items migration |
+| 00 API | `api.app`, `api.sse`, `api.auth`, `api.demo` (`/_demo` only) | recall read route (ADR-0020) |
+| 01 Runtime | `runtime.doorbell`, `router`, `lanes`, `delivery`, `activation`, `dispatches`, `service`, `demo_clock`, `demo_tap`, `demo` (demo profile) | scheduler (general timers), timer recovery |
+| 02 Epistemic Core | `epistemic.core`, `triggers`, `decisions`, `records`, `observations`, `deliberation`, `gate`, `calibration`, `expiry`, `commit`, `views` | `interpret`, `decompose/{categories,operations}`, `surface`, `action`; `records`→items migration |
 | 03 Agent Module | `agents.sandbox`, `agents.worker`, `agents.staging` | — |
 | 04 Persistence | `persistence.read`, `persistence.write` | durable storage adapter |
 | Memory | — | `ppma.memory` (item & hub types, verbs, Protocol suite) |

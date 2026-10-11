@@ -17,9 +17,11 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ppma.api.auth import Authenticator
+from ppma.api.demo import router as demo_router
 from ppma.api.sse import frame, with_heartbeats
 from ppma.epistemic.core import EpistemicCore
 from ppma.epistemic.views import Views
+from ppma.runtime.demo import DemoController
 from ppma.runtime.doorbell import IngestRejected
 from ppma.runtime.service import Runtime
 from ppma_contracts.converse import ConverseRequest
@@ -71,15 +73,28 @@ def _bearer_token(request: Request) -> str | None:
 # ------------------------------------------------------------------ dependencies
 
 
+def _demo(request: Request) -> DemoController | None:
+    return cast(DemoController | None, getattr(request.app.state, "demo", None))
+
+
 def _get_runtime(request: Request) -> Runtime:
+    demo = _demo(request)
+    if demo is not None:
+        return demo.current.runtime
     return cast(Runtime, request.app.state.runtime)
 
 
 def _get_core(request: Request) -> EpistemicCore:
+    demo = _demo(request)
+    if demo is not None:
+        return demo.current.core
     return cast(EpistemicCore, request.app.state.core)
 
 
 def _get_views(request: Request) -> Views:
+    demo = _demo(request)
+    if demo is not None:
+        return demo.current.views
     return cast(Views, request.app.state.views)
 
 
@@ -273,12 +288,15 @@ def create_app(
     auth: Authenticator,
     heartbeat_interval: float = 15.0,
     lifespan: Callable[[FastAPI], AbstractAsyncContextManager[None]] | None = None,
+    demo: DemoController | None = None,
 ) -> FastAPI:
     """Build the contract API, mounting handlers onto ``ppma_contracts.http.ROUTES``.
 
     The published OpenAPI is ``contracts/generated`` (single source of truth), so this app serves
     no OpenAPI of its own (``openapi_url=None``). Runtime start/stop lives in the caller-provided
-    ``lifespan`` (see ``ppma.bootstrap``); tests wire their own lifecycle around the app.
+    ``lifespan`` (see ``ppma.bootstrap``); tests wire their own lifecycle around the app. When
+    ``demo`` is given, contract handlers resolve the CURRENT generation and the demo-only
+    ``/_demo`` routes are mounted.
     """
     assert set(HANDLERS) == {route.operation_id for route in ROUTES}, (
         f"HANDLERS drift from the contract route table: "
@@ -289,6 +307,7 @@ def create_app(
     app.state.runtime = runtime
     app.state.core = core
     app.state.views = views
+    app.state.demo = demo
     app.state.heartbeat_interval = heartbeat_interval
 
     app.add_exception_handler(ApiError, _api_error_handler)
@@ -309,4 +328,6 @@ def create_app(
             response_model=route.response_model,
             dependencies=dependencies,
         )
+    if demo is not None:
+        app.include_router(demo_router)
     return app

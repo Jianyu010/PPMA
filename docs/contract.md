@@ -261,3 +261,46 @@ One line per module of `ppma_contracts`:
 | `errors` | `ErrorResponse` and the error-code constants. |
 | `http` | The declarative `Route` table (`ROUTES`, `ROUTES_BY_ID`). |
 | `catalog` | `SCHEMA_MODELS` — every model exported to JSON Schema. |
+
+## 11. Demo-only operational surface (NOT part of the contract)
+
+The `demo` profile (`ppma serve --profile demo`) mounts four routes under `/_demo` for the suite
+director and the PPMA stage. They are **outside the north contract**: not in the route table, not
+versioned, not part of the published spec, and they carry **no auth** (the demo runs behind a
+loopback proxy). The `fake` profile mounts none of them. Contract routes keep their auth.
+
+- `GET /_demo/clock` → `{now, epoch}`.
+- `POST /_demo/clock` → body exactly one of `{now: ISO-8601}` (jump) or
+  `{advance_seconds: number}` (forward step); returns `{now, epoch}`. Naive timestamps, negative
+  advances, both/neither fields are rejected `422`. A backward move is rejected `409` (see policy).
+- `POST /_demo/reset` → starts a fresh take (new clock, runtime, stores, core, views, lanes, expiry
+  and dispatch tasks, manifests cleared, memory and decisions cleared) and returns `{epoch, now}`.
+  Tests and rehearsals reset rather than rewind.
+- `GET /_demo/ledger?space=demo&after=0&limit=200` →
+  `{space, head, clock, epoch, entries}`. `head` is the highest cursor for the space; `limit` is
+  bounded `1..10000`; `after` is `>= 0`; `head` is reported even for an empty or truncated page.
+
+**Time policy.** The clock is UTC and freezes between director moves. Forward moves are always
+allowed. Exactly one initial rewind is allowed — from the deterministic default
+`2026-10-13T06:00:00Z` back to the history date — and only before any move or pending sleeper;
+after that, a backward move needs `POST /_demo/reset`. Virtual `sleep` wakes when a move reaches its
+target and removes itself on cancellation, so command-expiry and dispatch timers follow sim time.
+
+**Ledger.** A diagnostic, append-only tap of *actually committed* records (never authoritative
+state). Common fields are `cursor`, `at` (demo time) and `kind`; `cursor` is per space, strictly
+ascending, and keeps increasing across resets (so a tailer at the old `head` never replays), while
+`epoch` identifies a new take. Kinds and fields:
+
+- `event`: `message_id, type, source_app, occurred_at, payload`.
+- `outcome`: `message_id, command_id, command_type|null, source_app, status, path, result?`
+  (`auto`/`asked` is never invented; an unknown command type is `null`).
+- `decision`: `decision_id, trigger{kind,ref}, activation, rationale, basis[], command_ids[]`.
+- `command`: `command_id, decision_id, target, type, args, confidence (the emitted calibrated
+  value), expires_at`.
+- `memory`: `view, statement_id, op(added|updated|retired), text, confidence, origin, decision_id?`.
+- `dispatch`: `dispatch_id, decision_id, title, status, summary?`.
+
+The `timer` kind is **not produced**: the command-expiry timer lives in the Runtime, outside the
+commit path. This is deliberate and documented; cursor and record completeness stay correct without
+it. Memory entries preserve intermediate updates and retirements rather than the latest state only.
+

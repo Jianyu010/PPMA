@@ -23,6 +23,13 @@ from typing import Any
 
 from ppma.epistemic import records
 from ppma.epistemic.decisions import ActivationDecision, CommandDraft, DecisionKind, Delta
+from ppma.epistemic.observations import (
+    LedgerObserved,
+    Observation,
+    Observer,
+    StateObserved,
+    observed_changes,
+)
 from ppma.persistence.read import CommitProvenance, LedgerEntry, StateRecord
 from ppma.persistence.write import AppendResult, EventLedger, StateChange, StateStore
 from ppma_contracts.dispatches import DispatchStatus
@@ -104,40 +111,58 @@ class Committer:
         clock: Callable[[], datetime] = _utcnow,
         ids: Callable[[], str] = new_ulid,
         ppma_version: str = PPMA_VERSION,
+        observe: Observer | None = None,
     ) -> None:
         self._ledger = ledger
         self._state = state
         self._clock = clock
         self._ids = ids
         self._ppma_version = ppma_version
+        self._observe = observe
+
+    def _observed(self, observation: Observation) -> None:
+        """Hand ``observation`` to the configured observer, if any (diagnostic; never mutates)."""
+        if self._observe is not None:
+            self._observe(observation)
 
     async def record_inbound(self, message: Message) -> AppendResult:
         """Append an inbound app event to the ledger (dedupe is the ledger's responsibility).
 
         PPMA never feeds its own messages back through the ingress path, so a
-        ``source.app == "ppma"`` message is rejected.
+        ``source.app == "ppma"`` message is rejected. Only a newly recorded entry is observed.
         """
         if message.source.app == "ppma":
             raise ValueError("PPMA-originated messages do not enter through record_inbound")
-        return await self._ledger.append(message.space, message)
+        result = await self._ledger.append(message.space, message)
+        if not result.duplicate:
+            self._observed(LedgerObserved(entry=result.entry))
+        return result
 
     async def register_manifest(self, manifest: AppManifest) -> StateRecord:
         """Store an app manifest under ``records.manifest_key(app)`` in ``SYSTEM_SPACE``."""
+        change = StateChange(
+            key=records.manifest_key(manifest.app),
+            value=manifest.model_dump(mode="json"),
+        )
+        at = self._clock()
         result = await self._state.commit(
             records.SYSTEM_SPACE,
-            (
-                StateChange(
-                    key=records.manifest_key(manifest.app),
-                    value=manifest.model_dump(mode="json"),
-                ),
-            ),
+            (change,),
             CommitProvenance(
                 actor="epistemic.commit",
                 trigger=f"manifest:{manifest.app}",
                 decision_id=None,
                 basis=(),
-                at=self._clock(),
+                at=at,
             ),
+        )
+        self._observed(
+            StateObserved(
+                space=records.SYSTEM_SPACE,
+                version=result.version,
+                decision_id=None,
+                changes=observed_changes([(change.key, change.value)], at),
+            )
         )
         return result.records[0]
 
@@ -166,6 +191,7 @@ class Committer:
 
         changes: list[StateChange] = [_to_change(delta) for delta in decision.deltas]
         views = _touched_views(decision.deltas)
+        now = self._clock()
         for view in views:
             if any(delta.key == records.view_meta_key(view) for delta in decision.deltas):
                 continue
@@ -198,7 +224,7 @@ class Committer:
                         decision_id=decision.decision_id,
                         requested_by=requested_by,
                         correlation_id=correlation_id,
-                        created_at=self._clock().isoformat(),
+                        created_at=now.isoformat(),
                     )
                 )
             )
@@ -208,9 +234,18 @@ class Committer:
             trigger=trigger,
             decision_id=decision.decision_id,
             basis=tuple(ref.ref for ref in decision.basis),
-            at=self._clock(),
+            at=now,
         )
         result = await self._state.commit(space, changes, provenance)
+        observed = observed_changes([(change.key, change.value) for change in changes], now)
+        self._observed(
+            StateObserved(
+                space=space,
+                version=result.version,
+                decision_id=decision.decision_id,
+                changes=observed,
+            )
+        )
 
         source = Source(app="ppma", app_version=self._ppma_version)
         commands = [
@@ -271,6 +306,11 @@ class Committer:
                     )
                 ).entry
             )
+
+        for entry in commands:
+            self._observed(LedgerObserved(entry=entry))
+        for entry in events:
+            self._observed(LedgerObserved(entry=entry))
 
         return Applied(
             version=result.version,
@@ -369,6 +409,7 @@ class Committer:
                 "created_at": value.get("created_at"),
             },
         )
+        at = self._clock()
         result = await self._state.commit(
             space,
             (change,),
@@ -377,8 +418,16 @@ class Committer:
                 trigger=f"dispatch:{dispatch_id}",
                 decision_id=None,
                 basis=(),
-                at=self._clock(),
+                at=at,
             ),
+        )
+        self._observed(
+            StateObserved(
+                space=space,
+                version=result.version,
+                decision_id=None,
+                changes=observed_changes([(change.key, change.value)], at),
+            )
         )
         source = Source(app="ppma", app_version=self._ppma_version)
         event = await self._append_event(
@@ -387,4 +436,5 @@ class Committer:
             PPMA_DISPATCH_UPDATED,
             {"dispatch_id": dispatch_id, "status": status.value, "progress": progress},
         )
+        self._observed(LedgerObserved(entry=event.entry))
         return Applied(version=result.version, commands=(), events=(event.entry,))

@@ -73,6 +73,7 @@ class Runtime:
         self._router = router
         self._harness = harness
         self._sandbox = sandbox
+        self._clock = clock
         self._tasks: set[asyncio.Task[None]] = set()
 
         lanes: dict[str, Lane] = {
@@ -81,7 +82,7 @@ class Runtime:
             DISPATCHES.name: Lane(DISPATCHES.name, DISPATCHES, 1, self._handle),
         }
         self._lanes: Lanes = lanes
-        self._dispatches = DispatchRunner(core, harness, sandbox, lanes)
+        self._dispatches = DispatchRunner(core, harness, sandbox, lanes, clock=clock)
         self._timers = ExpiryTimers(
             grace=expiry_grace, clock=clock, sleep=sleep, submit=self._submit_timer_trigger
         )
@@ -155,7 +156,7 @@ class Runtime:
             type=CONVERSE_TURN,
             space=space,
             source=Source(app=request.app, app_version=_UNKNOWN_APP_VERSION),
-            occurred_at=datetime.now(UTC),
+            occurred_at=self._clock(),
             correlation_id=correlation_id,
             payload={"role": "user", "text": request.text},
         )

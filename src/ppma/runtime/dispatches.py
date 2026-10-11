@@ -8,6 +8,9 @@ The worker
 enforces the budget and stages a proposal; nothing here commits state (invariant 4).
 """
 
+from collections.abc import Callable
+from datetime import UTC, datetime
+
 from ppma.agents.sandbox import Sandbox
 from ppma.agents.worker import run_dispatch
 from ppma.epistemic.core import EpistemicCore
@@ -18,16 +21,27 @@ from ppma.runtime.lanes import LaneItem, Lanes
 from ppma_contracts.dispatches import DispatchStatus
 
 
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
 class DispatchRunner:
     """Executes one DISPATCH decision and submits the result back to the dispatches lane."""
 
     def __init__(
-        self, core: EpistemicCore, harness: Harness, sandbox: Sandbox, lanes: Lanes
+        self,
+        core: EpistemicCore,
+        harness: Harness,
+        sandbox: Sandbox,
+        lanes: Lanes,
+        *,
+        clock: Callable[[], datetime] = _utcnow,
     ) -> None:
         self._core = core
         self._harness = harness
         self._sandbox = sandbox
         self._dispatches = lanes["dispatches"]
+        self._clock = clock
 
     async def start_dispatch(
         self, space: str, decision: ActivationDecision, dispatch_id: str
@@ -46,7 +60,7 @@ class DispatchRunner:
             stop_conditions=dispatch.stop_conditions,
             workspace=self._sandbox.create(dispatch_id),
         )
-        result = await run_dispatch(self._harness, envelope)
+        result = await run_dispatch(self._harness, envelope, clock=self._clock)
         await self._core.dispatch_status(space, dispatch_id, DispatchStatus.REVIEWING)
         self._dispatches.submit_detached(
             LaneItem(
