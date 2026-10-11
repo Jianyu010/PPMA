@@ -1,6 +1,6 @@
 # ADR-0016: Memory model — one item shape, two tiers; the shape is fixed, the policies plug in
 
-- Status: Proposed
+- Status: Accepted (2026-10-11, #71)
 - Date: 2026-10-10
 - On acceptance, supersedes: the "Baseline vs slow line" paragraph of the architecture doc (only that paragraph)
 

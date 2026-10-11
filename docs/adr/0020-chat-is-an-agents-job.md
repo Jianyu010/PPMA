@@ -1,6 +1,6 @@
 # ADR-0020: Chat is an agent's job; PPMA is its memory and observes the conversation
 
-- Status: Proposed
+- Status: Accepted (2026-10-11, #71)
 - Date: 2026-10-11
 - On acceptance, supersedes: ADR-0009's "two entrances" bullet and ADR-0018 §7's converse exception
 
