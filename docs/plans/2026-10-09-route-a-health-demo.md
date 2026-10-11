@@ -32,7 +32,7 @@ Route A demo. The committee can test it on themselves.
 
 ## 1. What the video must prove
 
-Three claims. Every beat should support at least one, and the cut list (§9) drops beats that don't.
+Three claims. Every beat supports at least one.
 
 1. **No sessions.** Nobody prompts PPMA. Each PPMA action traces to an *event* (an app reported
    something) or a *timer* (PPMA's own clock). The only things the user types are an answer in a
