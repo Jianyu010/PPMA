@@ -138,3 +138,19 @@ def test_epoch_relative_selector_and_response_shift_together(tmp_path: Path) -> 
         matched = loaded.get("decide", request)
         assert isinstance(matched, DecideRecord)
         assert matched.response.provenance.at == current
+
+
+def test_date_only_relative_fixture_also_requires_an_explicit_epoch(tmp_path: Path) -> None:
+    from ppma.adapters.cassette import CassetteError
+
+    authored = fixture()
+    authored["inputs"] = {"due": "@date(today+P1D)"}
+    loaded = store(tmp_path, authored)
+    # Without an epoch the selector would silently resolve against 1970-01-01.
+    request = fixture_request(
+        task="command.correctness",
+        trigger={"type": "diet.meal_logged"},
+        inputs={"due": "1970-01-02"},
+    )
+    with pytest.raises(CassetteError, match="explicit epoch"):
+        loaded.get("decide", request)
