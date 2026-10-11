@@ -5,7 +5,7 @@
       "id": "s1.third-meal",
       "beat": "s1/third-meal",
       "port": "decide",
-      "task": "command.correctness",
+      "task": "surface.command",
       "trigger": {
         "type": "diet.meal_logged"
       },
@@ -13,21 +13,22 @@
         "over_target_count_this_week": 3
       },
       "response": {
-        "value": "yes",
+        "value": "issue",
         "probabilities": {
-          "yes": 0.97,
-          "no": 0.03
+          "issue": 0.97,
+          "withhold": 0.03
         },
         "calibrated": true,
         "provenance": {
           "adapter": "fixture:health-suite",
           "model": "hand-written",
-          "at": "2026-10-13T12:40:00Z"
+          "at": "@today+PT12H40M"
         }
       },
       "schema_name": null,
       "method": null,
-      "chunks": []
+      "chunks": [],
+      "scenario": "s1"
     }
   ]
 }

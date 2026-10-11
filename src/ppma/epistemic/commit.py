@@ -38,6 +38,7 @@ from ppma.epistemic.observations import (
     StateObserved,
     observed_changes,
 )
+from ppma.memory.hub import Hub
 from ppma.persistence.read import CommitProvenance, LedgerEntry, StateRecord
 from ppma.persistence.write import AppendResult, ConflictError, EventLedger, StateChange, StateStore
 from ppma_contracts.dispatches import DispatchStatus
@@ -242,6 +243,23 @@ class Committer:
                 )
             )
 
+        if decision.dispatch is not None and dispatch_id is not None:
+            key = records.dispatch_key(dispatch_id)
+            for index, change in enumerate(changes):
+                if change.key == key and change.value is not None:
+                    changes[index] = StateChange(
+                        key=key,
+                        value={
+                            **change.value,
+                            "effect_key": decision.dispatch.effect_key,
+                            "hub_id": decision.dispatch.hub_id,
+                            "tool_scope": list(decision.dispatch.tool_scope),
+                            "context": [
+                                {"ref": item.ref, "content": item.content}
+                                for item in decision.dispatch.context
+                            ],
+                        },
+                    )
         provenance = CommitProvenance(
             actor="epistemic.commit",
             trigger=trigger,
@@ -249,6 +267,55 @@ class Committer:
             basis=tuple(ref.ref for ref in decision.basis),
             at=now,
         )
+        for index, draft in enumerate(decision.commands):
+            command_id = _command_id(decision.decision_id, index)
+            changes.append(
+                StateChange(
+                    key=f"commands/{command_id}",
+                    value={
+                        "command_id": command_id,
+                        "decision_id": decision.decision_id,
+                        "issued_at": now.isoformat(),
+                        "confidence": draft.confidence,
+                        "calibrated": draft.calibrated,
+                        "rationale": draft.rationale,
+                        "target": draft.target,
+                        "type": draft.type,
+                        "args": dict(draft.args),
+                        "expires_at": draft.expires_at.isoformat() if draft.expires_at else None,
+                        "hub_id": draft.hub_id,
+                        "effect_key": draft.effect_key,
+                    },
+                )
+            )
+        if decision.dispatch is not None and decision.dispatch.hub_id and dispatch_id:
+            hub_key = f"surface/hubs/{decision.dispatch.hub_id}"
+            current = next(
+                (change.value for change in reversed(changes) if change.key == hub_key), None
+            )
+            if current is None:
+                hub_record = await self._state.get(space, hub_key)
+                current = hub_record.value if hub_record else None
+            if current is not None:
+                hub = Hub.model_validate(current).with_dispatch(dispatch_id)
+                changes = [change for change in changes if change.key != hub_key]
+                changes.append(StateChange(key=hub_key, value=hub.model_dump(mode="json")))
+        for draft_index, draft in enumerate(decision.commands):
+            if draft.hub_id is None:
+                continue
+            hub_key = f"surface/hubs/{draft.hub_id}"
+            current = next(
+                (change.value for change in reversed(changes) if change.key == hub_key), None
+            )
+            if current is None:
+                record = await self._state.get(space, hub_key)
+                current = record.value if record else None
+            if current is not None:
+                hub = Hub.model_validate(current).with_command(
+                    _command_id(decision.decision_id, draft_index)
+                )
+                changes = [change for change in changes if change.key != hub_key]
+                changes.append(StateChange(key=hub_key, value=hub.model_dump(mode="json")))
         try:
             result = await self._state.commit(
                 space, changes, provenance, expected_version=decision.expected_version
@@ -421,6 +488,7 @@ class Committer:
         change = StateChange(
             key=records.dispatch_key(dispatch_id),
             value={
+                **value,
                 "title": value["title"],
                 "status": status.value,
                 "decision_id": value["decision_id"],

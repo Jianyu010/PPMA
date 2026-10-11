@@ -2,7 +2,7 @@
 
 For suite authors, use the version-1 JSON format in
 [`examples/demo-fixtures.json`](../examples/demo-fixtures.json). Each fixture has a readable
-`id`, `beat`, south `port`, `task`, `trigger`, `inputs`, and typed `response`. No SHA256 keys
+`id`, `scenario`, `beat`, south `port`, `task`, `trigger`, `inputs`, and typed `response`. No SHA256 keys
 are required. Hash-keyed cassettes remain available for automated live-call recording.
 
 `beat` groups fixtures for humans. It never drives matching or causes a PPMA command.
@@ -16,7 +16,7 @@ from their selectors, while retaining all facts necessary to justify their infer
 The response schema is the existing south port payload in `adapters/cassette.py`:
 `decide` has value/probabilities/calibrated/provenance; `extract` has
 value/confidence/calibrated/provenance and a fixture-level `schema_name`; `generate` has
-text/usage/provenance and optional method/chunks; `perceive` has description/entities/
+text/usage/provenance and optional method/chunks; `perceive` has text/
 confidence/calibrated/provenance; `harness` has outcome/report/evidence/artifacts/
 proposed_delta/usage/provenance. A harness result is still a proposal reviewed by the Core.
 
@@ -41,16 +41,60 @@ def key(request):
         inputs=context["inputs"],
     )
 
+
 adapter = ReplayDecider(FixtureStore.open(Path("examples/demo-fixtures.json")), key=key)
 ```
 
-For the checked-in example, task is `command.correctness`, trigger is
+For the checked-in example, task is `surface.command`, trigger is
 `{"type":"diet.meal_logged","source_app":"diet"}`, and inputs include
 `{"over_target_count_this_week":3}`. A count of two deliberately misses. The response is
 inference, never an app-facing command envelope. A hand-written calibrated fixture must be
 declared and attributed as such; replay preserves the flag and cannot upgrade raw model
 confidence. Tests execute this example's structure with the actual replay port wrapper.
 
-Demo CLI wiring and task-specific context builders are integration work; this format and API
-are usable independently now. The first format proposal was posted on
+Use the full CLI example in `examples/request-fixtures.json` to exercise `user.request`
+through intake, action and command scoring. It contains no request hashes or literal dates:
+
+```sh
+ppma serve --profile demo --demo-epoch 2026-10-13 \
+  --suite-guide /path/to/ppma-health-suite/guide/health.md \
+  --inference-fixtures examples/request-fixtures.json
+```
+
+This small pack covers the request example, rather than the entire health scenario. Uncovered
+calls fail explicitly. Omitting `--inference-fixtures` uses the declared built-in hand-written
+health inference adapters. A production provider or full suite pack can replace them at the ports.
+
+Each author entry has a `scenario` namespace (default `shared`) and `beat` name. Callers may
+select a namespace and beat with `fixture_request(..., scenario="s2", beat="wake")`; the actual
+trigger and stable inputs must still match. Demo inference uses actual state across the entire
+pack, so director beat labels never grant permission or bypass input checks. Ambiguous entries
+need disjoint semantic selectors or an explicitly selected namespace.
+
+Times use `@today`, `@today+P2DT7H`, `@today-P42D+PT6H`, or
+`@date(today+P79D)`. `today` is UTC midnight of `--demo-epoch` / `PPMA_DEMO_EPOCH`,
+shared with the suite's `scenarios/epoch.toml` (default 2026-10-13). Signed ISO durations support
+days, hours, minutes and seconds. These expressions work in trigger/input selectors and
+responses, including provenance, deadlines and nested command arguments. Shifting the configured
+epoch shifts both matching and response times; replay does not silently remove timestamps.
+Offsets are normalized when comparing timestamp values.
+
+Whole-value references such as `${inputs.event.id}`, `${inputs.event.payload}` and
+`${inputs.commands}` copy actual JSON from the request. They are not code or expressions.
+They let authors preserve take-specific IDs and app quantities without knowing them in advance.
+For generation responses, `text_json` accepts a JSON object instead of an escaped `text` string;
+templates and relative dates are resolved before encoding it. Never include both fields.
+
+Actual demo tasks and semantic inputs:
+
+| Port / task | Inputs available to selectors and templates |
+|---|---|
+| decide / `runtime.triage` | The actual event envelope; options and question |
+| extract / `memory.interpret` | `event`, committed `memory`, `hubs`, `state_records`, manifests, guide and clock; `schema_name: IntakePlan` |
+| generate / `surface.action` | Committed context and diff; derived `over_target_count_this_week` and source-keyed `goals`; `method: generate` |
+| extract / `surface.action_plan` | The generated JSON proposal; `schema_name: ActionPlan` |
+| decide / `surface.command` | Current context plus `candidate`; options `issue` / `withhold` |
+| harness / `dispatch.run` | Goal, read-only context map, and tool scope; trigger kind `dispatch` |
+
+The first proposal was posted on
 [PPMA#54](https://github.com/Jianyu010/PPMA/issues/54#issuecomment-6110275348).

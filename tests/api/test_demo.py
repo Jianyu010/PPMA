@@ -24,9 +24,9 @@ DEMO = "demo"
 
 
 @asynccontextmanager
-async def running_demo(tmp_path: Path) -> AsyncIterator[Any]:
+async def running_demo(tmp_path: Path, *, fixtures: Path | None = None) -> AsyncIterator[Any]:
     """Build the demo app and run its lifespan (starts/stops the controller)."""
-    app = build("demo", sandbox_root=tmp_path)
+    app = build("demo", sandbox_root=tmp_path, inference_fixtures=fixtures)
     async with app.router.lifespan_context(app):
         yield app
 
@@ -136,7 +136,7 @@ async def test_demo_clock_allows_one_initial_rewind(tmp_path: Path) -> None:
 @pytest.mark.anyio
 async def test_demo_pipeline_observes_event_decision_memory_and_command(tmp_path: Path) -> None:
     async with running_demo(tmp_path) as app:
-        await _register(app, "notes")
+        await _register(app, "megaentrance")
         await _ingest(
             app, DEMO, helpers.event(DEMO, "user.correction", payload={"text": "prefers mornings"})
         )
@@ -160,8 +160,8 @@ async def test_demo_pipeline_observes_event_decision_memory_and_command(tmp_path
 
         command = next(entry for entry in entries if entry["kind"] == "command")
         assert command["type"] == "ui.notify"
-        assert command["target"] == "notes"
-        assert command["confidence"] == 0.5  # emitted calibrated value (FixedCalibrator default)
+        assert command["target"] == "megaentrance"
+        assert command["confidence"] == 0.97  # declared calibrated fixture for command correctness
         assert command["decision_id"] is not None
 
         decision = next(
@@ -216,7 +216,7 @@ async def test_advancing_the_clock_wakes_command_expiry_without_real_sleep(
     tmp_path: Path,
 ) -> None:
     async with running_demo(tmp_path) as app:
-        await _register(app, "notes")
+        await _register(app, "megaentrance")
         await _ingest(app, DEMO, helpers.event(DEMO, "user.request", payload={"text": "remind me"}))
         await _wait_for(app, lambda page: any(e["kind"] == "command" for e in page))
         await anyio.sleep(0.05)  # let the Runtime schedule the expiry timer
@@ -261,7 +261,7 @@ async def test_reset_changes_epoch_and_clears_manifests(tmp_path: Path) -> None:
 @pytest.mark.anyio
 async def test_reset_cancels_the_old_takes_expiry_timer(tmp_path: Path) -> None:
     async with running_demo(tmp_path) as app:
-        await _register(app, "notes")
+        await _register(app, "megaentrance")
         await _ingest(app, DEMO, helpers.event(DEMO, "user.request", payload={"text": "remind me"}))
         await _wait_for(app, lambda page: any(e["kind"] == "command" for e in page))
         await anyio.sleep(0.05)
@@ -359,3 +359,13 @@ async def test_reset_ends_old_sse_and_clears_resume_cursor(tmp_path: Path) -> No
         assert await asyncio.wait_for(pending, timeout=1) == b"id:\n\n"
         with pytest.raises(StopAsyncIteration):
             await anext(iterator)
+
+
+@pytest.mark.anyio
+async def test_manifest_startup_does_not_consume_directors_initial_history_rewind(
+    tmp_path: Path,
+) -> None:
+    async with running_demo(tmp_path) as app:
+        await _register(app, "megaentrance")
+        response = await _post_clock(app, {"now": "2026-09-01T06:00:00Z"})
+        assert response.status == 200

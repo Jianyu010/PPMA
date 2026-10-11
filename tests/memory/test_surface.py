@@ -255,3 +255,17 @@ def test_merge_and_split_operations_are_declared() -> None:
     assert Spawn(hub_id="h2", item_id="m1", summary="s").kind == "spawn"
     assert ResolveHub(hub_id="h1", reason="idle").kind == "resolve"
     assert Split(hub_id="h1", new_hub_id="h2", item_ids=("m1",)).kind == "split"
+
+
+def test_unrelated_item_does_not_rearm_existing_hub_timers() -> None:
+    existing = hub().with_crossings(T0, policies().attention)
+    result = maintain_surface(
+        (existing,),
+        (ItemDeltaChange(delta=delta("unrelated", identity_key="other")),),
+        at=at(1),
+        policies=policies(),
+        ids=_IDS,
+    )
+    retained = next(value for value in result.hubs if value.hub_id == existing.hub_id)
+    assert retained == existing
+    assert all(intent.hub_id != existing.hub_id for intent in result.timer_intents)

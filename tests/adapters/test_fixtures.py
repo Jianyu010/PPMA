@@ -77,3 +77,64 @@ async def test_existing_port_wrapper_preserves_calibration(tmp_path: Path) -> No
     assert result.calibrated is True
     assert result.probabilities["yes"] == 0.97
     assert result.provenance.adapter == "replay:fixture:health-suite"
+
+
+def test_response_templates_bind_real_inputs_without_authored_take_ids(tmp_path: Path) -> None:
+    record = {
+        "id": "s1.goal",
+        "beat": "s1/history",
+        "port": "extract",
+        "task": "memory.interpret",
+        "schema_name": "IntakePlan",
+        "trigger": {"type": "health.goal_set"},
+        "inputs": {},
+        "response": {
+            "value": {
+                "actual_id": "${inputs.event.payload.goal_id}",
+                "actual_payload": "${inputs.event.payload}",
+            },
+            "confidence": None,
+            "calibrated": False,
+            "provenance": {"adapter": "fixture:health-suite", "at": "2026-10-11T00:00:00Z"},
+        },
+    }
+    loaded = store(tmp_path, record)
+    key_ = fixture_request(
+        task="memory.interpret",
+        trigger={"type": "health.goal_set"},
+        inputs={"event": {"payload": {"goal_id": "current-take-id", "target": 70}}},
+    )
+    matched = loaded.get("extract", key_)
+    from ppma.adapters.cassette import ExtractRecord
+
+    assert isinstance(matched, ExtractRecord)
+    assert matched.response.value == {
+        "actual_id": "current-take-id",
+        "actual_payload": {"goal_id": "current-take-id", "target": 70},
+    }
+
+
+def test_epoch_relative_selector_and_response_shift_together(tmp_path: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from ppma.adapters.cassette import DecideRecord
+
+    authored = fixture()
+    authored["scenario"] = "s2"
+    authored["beat"] = "wake"
+    authored["inputs"] = {"clock": "@today+P2DT7H"}
+    authored["response"]["provenance"]["at"] = "@today+P2DT7H"
+    loaded = store(tmp_path, authored)
+    for epoch in [datetime(2026, 10, 13, tzinfo=UTC), datetime(2026, 10, 20, tzinfo=UTC)]:
+        current = epoch + timedelta(days=2, hours=7)
+        request = fixture_request(
+            task="command.correctness",
+            trigger={"type": "diet.meal_logged"},
+            inputs={"clock": current.isoformat()},
+            epoch=epoch,
+            scenario="s2",
+            beat="wake",
+        )
+        matched = loaded.get("decide", request)
+        assert isinstance(matched, DecideRecord)
+        assert matched.response.provenance.at == current

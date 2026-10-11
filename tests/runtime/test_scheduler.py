@@ -2,10 +2,12 @@
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
 from ppma.adapters.storage.memory import InMemoryStateStore
+from ppma.adapters.storage.sqlite import SqliteStateStore
 from ppma.epistemic.triggers import TimerTrigger
 from ppma.persistence.read import CommitProvenance
 from ppma.persistence.write import StateChange
@@ -15,7 +17,9 @@ from ppma.runtime.scheduler import Scheduler
 NOW = datetime(2026, 10, 13, 6, tzinfo=UTC)
 
 
-async def save(state: InMemoryStateStore, due: datetime, *, status: str = "pending") -> None:
+async def save(
+    state: InMemoryStateStore | SqliteStateStore, due: datetime, *, status: str = "pending"
+) -> None:
     await state.commit(
         "demo",
         (
@@ -95,3 +99,29 @@ async def test_completed_timer_and_other_space_never_fire() -> None:
     await settle()
     assert fired == []
     await scheduler.stop()
+
+
+@pytest.mark.anyio
+async def test_overdue_timer_recovers_from_reopened_sqlite(tmp_path: Path) -> None:
+    from ppma.adapters.storage.sqlite import SqliteStateStore
+
+    path = tmp_path / "recovery.sqlite"
+    state = SqliteStateStore(path)
+    await save(state, NOW + timedelta(hours=1))
+    await state.close()
+    reopened = SqliteStateStore(path)
+    clock = DemoClock(start=NOW + timedelta(hours=2))
+    fired: list[TimerTrigger] = []
+    scheduler = Scheduler(reopened, clock=clock.now, sleep=clock.sleep, submit=fired.append)
+    try:
+        await scheduler.refresh("demo")
+        for _ in range(100):
+            if fired:
+                break
+            await asyncio.sleep(0.001)
+        assert len(fired) == 1
+        assert fired[0].fired_at == clock.now()
+        assert fired[0].payload["timer_version"] == 1
+    finally:
+        await scheduler.stop()
+        await reopened.close()

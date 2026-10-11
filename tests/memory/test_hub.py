@@ -69,11 +69,18 @@ def test_next_crossing_is_the_resolve_floor() -> None:
 
 
 def test_next_crossing_follows_the_current_band() -> None:
-    hub = _hub(i0=0.5)  # medium -> the low boundary is the resolve floor
-    assert hub.crossing_kind(T0, POLICY) is TimerKind.RESOLVE_FLOOR
+    hub = _hub(i0=0.5)  # medium -> cross its lower edge before the resolve floor
+    assert hub.crossing_kind(T0, POLICY) is TimerKind.BAND_DOWN
     high = _hub(i0=0.9)
     assert high.crossing_kind(T0, POLICY) is TimerKind.BAND_DOWN
 
 
 def test_already_below_floor_has_no_crossing() -> None:
     assert _hub(i0=0.1).crossing_at(T0, POLICY) is None
+
+
+def test_high_crossing_wakes_at_first_band_edge() -> None:
+    hub = _hub(i0=1.0)
+    crossing = hub.crossing_at(T0, POLICY)
+    assert crossing is not None
+    assert hub.importance_at(crossing, POLICY) == pytest.approx(POLICY.band_high)

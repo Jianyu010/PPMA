@@ -65,6 +65,8 @@ class CommandDraft:
     calibrated: bool
     rationale: str
     expires_at: datetime | None = None
+    hub_id: str | None = None
+    effect_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +81,9 @@ class DispatchRequest:
     tool_scope: tuple[str, ...] = ()
     stop_conditions: tuple[str, ...] = ()
     deadline: datetime | None = None
+    return_to: str | None = None
+    effect_key: str | None = None
+    hub_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

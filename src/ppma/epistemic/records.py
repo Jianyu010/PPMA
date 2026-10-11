@@ -62,7 +62,12 @@ def label_key(command_id: str) -> str:
 
 def view_of(key: str) -> str | None:
     """The memory view a key belongs to, or None for non-memory keys."""
-    if not key.startswith("memory/"):
+    parts = key.split("/")
+    if (
+        len(parts) < 3
+        or parts[0] != "memory"
+        or not (parts[2] == "meta" or (parts[2] == "statements" and len(parts) == 4))
+    ):
         return None
     view, _, _ = key.removeprefix("memory/").partition("/")
     return view or None

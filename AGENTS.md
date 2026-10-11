@@ -52,19 +52,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   memory.
 - 2026-10-11 — ARCHITECTURE.md rewritten for ADR-0016–0020 (Proposed): memory items, surface,
   intake/action, goals, chat via agents.
-- 2026-10-11 — **Demo foundation implemented (PPMA#54, branch `feat/demo-foundation`)**: `ppma serve
-  --profile demo` runs the real API → Runtime → Epistemic Core → commit pipeline on the existing
-  fake inference adapters, with a shared `DemoClock` (virtual `sleep`) injected into every
-  timestamp/deadline path, `/_demo/clock`, `/_demo/reset` (rebuilds the object graph, new epoch)
-  and `/_demo/ledger` (diagnostic tap: event/outcome/decision/command/memory/dispatch). Honest
-  gaps: scenario reasoning is still the fake rule set; suite-guide loading, playbook/pattern
-  memory, health-domain behaviours and the general scheduler are **not** implemented, and the
-  ledger's `timer` kind is intentionally omitted. `fake` is unchanged and mounts no `/_demo`
-  routes. Details: `docs/plans/2026-10-11-demo-foundation.md`.
-- If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
-  create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
-- Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not
-  enforceable on private repos, so "PR + green CI before merge" is a convention for now.
+- 2026-10-12 — **Demo pipeline implemented (PPMA#54)**: demo profile uses typed memory intake,
+  consolidation, surface maintenance and action through Deliberation → gate → calibrated commit.
+  SQLite stores, committed attention/action timers and restart reconciliation, suite-guide config,
+  readable epoch-relative fixtures, bounded proposal-only dispatch review, and clock/reset/ledger
+  routes are implemented. `fake` remains the conformance backend. Health demo inference is an
+  explicitly attributed hand-written fixture substitute; no empirical confidence learning or real
+  model/harness calls are claimed. A server launch starts a fresh take; diagnostic tap and command
+  delivery/expiry recovery are not durable. Details: `docs/fixtures.md` and the integration plan.
 
 ## 3. Read before working
 

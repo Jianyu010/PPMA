@@ -208,3 +208,59 @@ def test_perceive_record_round_trips(tmp_path: Path) -> None:
     )
     asyncio.run(store.put(record))
     assert CassetteStore.open(path, mode="replay").get("perceive", "p1") == record
+
+
+@pytest.mark.anyio
+async def test_failed_write_does_not_poison_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import ppma.adapters.cassette as module
+
+    store = CassetteStore.open(tmp_path / "record.json", mode="record")
+    original = module._atomic_write
+
+    def fail(*args: object) -> None:
+        raise OSError("disk unavailable")
+
+    monkeypatch.setattr(module, "_atomic_write", fail)
+    with pytest.raises(OSError, match="disk unavailable"):
+        await store.put(_decide_record("retry"))
+    assert store.get("decide", "retry") is None
+    monkeypatch.setattr(module, "_atomic_write", original)
+    await store.put(_decide_record("retry"))
+    assert (
+        CassetteStore.open(tmp_path / "record.json", mode="replay").get("decide", "retry")
+        is not None
+    )
+
+
+@pytest.mark.anyio
+async def test_cancelled_write_keeps_lock_until_disk_worker_finishes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    import ppma.adapters.cassette as module
+
+    entered, release = threading.Event(), threading.Event()
+    original = module._atomic_write
+
+    def blocked(path: Path, content: str) -> None:
+        entered.set()
+        assert release.wait(2)
+        original(path, content)
+
+    monkeypatch.setattr(module, "_atomic_write", blocked)
+    store = CassetteStore.open(tmp_path / "record.json", mode="record")
+    first = asyncio.create_task(store.put(_decide_record("first")))
+    await asyncio.to_thread(entered.wait)
+    first.cancel()
+    await asyncio.sleep(0)
+    assert not first.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    await store.put(_decide_record("second"))
+    recovered = CassetteStore.open(tmp_path / "record.json", mode="replay")
+    assert recovered.get("decide", "first") is not None
+    assert recovered.get("decide", "second") is not None

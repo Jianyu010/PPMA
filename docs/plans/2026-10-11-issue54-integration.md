@@ -28,3 +28,16 @@ beats never issue PPMA commands.
 
 The demo confidence decision in #52 is already settled: calibrated decide recordings/fixtures
 and pre-learned app thresholds. Outcome-based calibration learning is post-demo scope.
+
+## Fixture workflow correction
+
+The automated request-hash recording format is retained, but it is not the suite author format.
+`docs/fixtures.md` and `examples/demo-fixtures.json` specify human-readable beat/trigger/input
+selectors, tested through the existing replay ports. Proposal posted to #54 on 2026-10-11.
+
+## Delegation interruption
+
+Native collaborators hit account usage limits; subsequent HP jobs hit the gateway's spending cap.
+Their partial pipeline work is being completed locally. This does not mark the scenario behavior
+complete. SQLite review corrections reject naive timestamps and shield connection cleanup from
+caller cancellation; focused regression suite passed 28 tests.

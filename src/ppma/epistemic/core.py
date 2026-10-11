@@ -141,6 +141,8 @@ class EpistemicCore:
         decision = self._fill_expiries(decision)
         confidences = [self._calibrator.calibrate(command) for command in decision.commands]
         dispatch_id = self._ids() if decision.kind is DecisionKind.DISPATCH else None
+        if decision.dispatch is not None and decision.dispatch.return_to is not None:
+            requested_by = decision.dispatch.return_to
 
         applied = await self._committer.apply(
             space,

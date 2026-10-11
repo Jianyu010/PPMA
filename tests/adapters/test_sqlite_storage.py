@@ -414,9 +414,7 @@ def test_naive_clock_is_rejected_without_writes() -> None:
             with pytest.raises(ValueError, match="timezone-aware"):
                 await ledger.append("space1", _message("space1"))
             with pytest.raises(ValueError, match="timezone-aware"):
-                await state.commit(
-                    "space1", [StateChange(key="a", value={"n": 1})], _provenance()
-                )
+                await state.commit("space1", [StateChange(key="a", value={"n": 1})], _provenance())
             assert await ledger.head("space1") == 0
             assert await state.version("space1") == 0
             assert await state.list("space1") == []

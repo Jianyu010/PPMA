@@ -93,7 +93,8 @@ def maintain_surface(
     ids: IdFactory = new_ulid,
 ) -> SurfaceReduction:
     """Apply memory changes and bookkeeping to the surface; return hubs, diff and timer intents."""
-    work: dict[str, Hub] = {hub.hub_id: hub for hub in hubs}
+    original: dict[str, Hub] = {hub.hub_id: hub for hub in hubs}
+    work = dict(original)
     ops: list[SurfaceOperation] = []
 
     for change in changes:
@@ -133,7 +134,10 @@ def maintain_surface(
             _tick(work, ops, at, policies)
 
     intents: list[TimerIntent] = []
+    tick = any(change.kind == "attention_tick" for change in changes)
     for hub_id, hub in list(work.items()):
+        if not tick and original.get(hub_id) == hub:
+            continue
         recomputed = hub.with_crossings(at, policies.attention)
         work[hub_id] = recomputed
         crossing = recomputed.next_crossing_at

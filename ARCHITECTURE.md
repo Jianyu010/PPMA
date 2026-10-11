@@ -83,20 +83,34 @@ The persistent, doorbell-triggered daemon.
 - **Delivery** — `/stream?app=X` carries only commands targeted at X plus untargeted PPMA→App events
   (`ppma.*`); tracks command expiry.
 - **Activation & timers** — built: one expiry timer per issued command; when it fires unanswered the
-  Core records `no_outcome` (app silence, ADR-0011). Planned: the general scheduler for attention
-  threshold crossings and memory lifecycle timers (ADR-0018), hub action timers that enter the action
-  phase directly (ADR-0019), and timer recovery from durable storage after a restart.
+  Core records `no_outcome` (app silence, ADR-0011). The demo scheduler reads committed attention
+  crossing and hub-action intents, discards stale versions and reconciles pending timers when
+  attached to durable state. Command expiry and delivery recovery remain in-memory.
 
 Runtime executes routing and lifecycle. It never decides domain truth or commits state.
 
-**Demo profile (built, PPMA#54).** `bootstrap.build("demo")` runs this same pipeline on the fake
-inference adapters but with a shared, director-controlled `DemoClock` (virtual time wired into every
-timestamp/deadline path), a `Committer` observation hook feeding a diagnostic `DemoTap`, and the
-`/_demo` clock/reset/ledger routes. `DemoController` rebuilds the whole object graph per reset and
-swaps it atomically. Reasoning is still the fake rule set; the demo's scenario behaviours are not
-implemented yet.
+**Demo profile (built, PPMA#54).** `bootstrap.build("demo")` enters typed intake and action
+through the single `Deliberation.run` path. Intake admits source-bound observations, applies the
+pure memory kernel, consolidates eligible items and maintains surface pointers in one versioned
+commit. A committed surface change triggers action; proposals pass the manifest gate and calibrated
+command scoring before commit. Action cursors coalesce queued reviews against the state actually
+read. Commands and dispatches link only to accepted hubs. Outcome and expiry bookkeeping releases
+pending links. Memory support estimates never become command confidence.
 
-### 02 Epistemic Core — `src/ppma/epistemic/` (partly built; memory and action planned)
+Domain reasoning is a declared hand-written south-port fixture adapter (`adapters.models.demo`),
+replaceable with a complete readable replay pack (`docs/fixtures.md`) or a provider. Guide Markdown
+is admitted as an unpinned procedure with a configuration source. App quantities remain app facts;
+user assertions are pinned. Bounded harness results are proposals; scoped effects are reviewed
+against accepted recipients, slots, tool scope and effect counts before issuance.
+
+SQLite stores retain immutable events and versioned state with atomic optimistic commits. A shared
+`DemoClock` drives deadlines, scheduled action and dispatch budgets. `DemoTap` observes committed
+records, including timer intents. Reset swaps disjoint generations and clears stream resume IDs.
+Every launch starts a fresh take; tap, stream delivery and command-expiry tasks are ephemeral.
+Restarted schedulers can reconcile persisted timer records, but the demo CLI does not resume a
+previous take automatically. Real model calls and learned calibration remain post-demo work.
+
+### 02 Epistemic Core — `src/ppma/epistemic/` (built for demo; production inference planned)
 
 Maintains *what PPMA believes, on what basis, and which changes are acceptable*. One reasoning entry,
 `Deliberation.run(trigger, profile)` (ADR-0009), split into two phases (ADR-0019):
@@ -164,13 +178,13 @@ below `epistemic` in the layer order (§11). Details in §4 and §5.
 | Component | Built modules | Planned (ADR-0016–0020) |
 |---|---|---|
 | 00 API | `api.app`, `api.sse`, `api.auth`, `api.demo` (`/_demo` only) | recall read route (ADR-0020) |
-| 01 Runtime | `runtime.doorbell`, `router`, `lanes`, `delivery`, `activation`, `dispatches`, `service`, `demo_clock`, `demo_tap`, `demo` (demo profile) | scheduler (general timers), timer recovery |
-| 02 Epistemic Core | `epistemic.core`, `triggers`, `decisions`, `records`, `observations`, `deliberation`, `gate`, `calibration`, `expiry`, `commit`, `views` | `interpret`, `decompose/{categories,operations}`, `surface`, `action`; `records`→items migration |
+| 01 Runtime | `runtime.doorbell`, `router`, `lanes`, `delivery`, `activation`, `dispatches`, `service`, `demo_clock`, `demo_tap`, `demo`, `scheduler` (demo profile) | command delivery/expiry recovery |
+| 02 Epistemic Core | `epistemic.core`, `triggers`, `decisions`, `records`, `observations`, `deliberation`, `gate`, `calibration`, `expiry`, `commit`, `views`, `pipeline`, `_pipeline_*`, `_dispatch_scope` | production model-backed intake/action |
 | 03 Agent Module | `agents.sandbox`, `agents.worker`, `agents.staging` | — |
-| 04 Persistence | `persistence.read`, `persistence.write` | durable storage adapter |
-| Memory | — | `ppma.memory` (item & hub types, verbs, Protocol suite) |
-| South ports | `gateway.types`, `gateway.models`, `gateway.harness` | `decide` command-scoring path (ADR-0016) |
-| Adapters | `adapters.models.fake`, `adapters.harnesses.fake`, `adapters.storage.memory` | real model and harness adapters |
+| 04 Persistence | `persistence.read`, `persistence.write` | other storage adapters |
+| Memory | `memory` item/replica/category types, reducer, verbs, policies, hub/surface | additional category registration |
+| South ports | `gateway.types`, `gateway.models`, `gateway.harness`; command scoring | real calibrated provider |
+| Adapters | `adapters.models.fake`, `adapters.harnesses.fake`, `adapters.storage.memory`, `sqlite`, model/harness replay, readable fixtures, demo inference | real model and harness adapters |
 | Composition | `bootstrap.build(profile)`, `cli` | category/operation/policy registration lists |
 
 ## 3. South ports — `src/ppma/gateway/`

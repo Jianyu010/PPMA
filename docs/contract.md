@@ -302,7 +302,23 @@ Finite requests are serialized with reset. Kinds and fields:
 - `memory`: `view, statement_id, op(added|updated|retired), text, confidence, origin, decision_id?`.
 - `dispatch`: `dispatch_id, decision_id, title, status, summary?`.
 
-The `timer` kind is **not produced**: the command-expiry timer lives in the Runtime, outside the
-commit path. This is deliberate and documented; cursor and record completeness stay correct without
-it. Memory entries preserve intermediate updates and retirements rather than the latest state only.
+- `timer`: `timer_id, name, due_at, status, decision_id?`, from committed scheduler records.
 
+Memory entries preserve intermediate updates and retirements. Timer entries describe committed
+intents rather than invented future decisions. Command-expiry tasks themselves are ephemeral.
+Manifest registration does not consume the one initial history rewind. For a continuous S1/S2
+run, initialize history once (`demo-fresh`), then advance chronologically; do not reload the S2
+history or rewind between scenes. Core clock semantics need no relaxation.
+
+The demo loads a UTF-8 Markdown guide (including frontmatter) from `--suite-guide` or
+`PPMA_SUITE_GUIDE`. It stores learnable, unpinned procedure data through commit. `--demo-epoch`
+(or `PPMA_DEMO_EPOCH`, date default 2026-10-13) must match the suite epoch configuration. It sets
+the initial demo clock to that date at 06:00 UTC and anchors readable fixtures' relative times.
+`--inference-fixtures` selects a complete author-written replay pack; missing or ambiguous calls
+fail explicitly, with no live-call fallback. Without a pack, the declared hand-written health
+inference and bounded draft/review harness fixtures are used. See `docs/fixtures.md`.
+
+`ui.*` commands target `megaentrance` and include their actual decision IDs for explanation.
+Model provenance is retained in intake operation records and decision bases. Demo scoring uses
+the calibrated fixture declaration agreed in #52, not empirical confidence learning. App-side
+mail confirmation remains required. The published north contract remains v0.1.0 unchanged.

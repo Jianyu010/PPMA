@@ -204,9 +204,9 @@ class Hub(BaseModel):
     def _next_threshold(self, at: datetime, policy: AttentionPolicy) -> float | None:
         band = self.band_at(at, policy)
         if band is Band.HIGH:
-            return policy.band_medium
+            return policy.band_high
         if band is Band.MEDIUM:
-            return policy.band_low
+            return policy.band_medium
         if band is Band.LOW:
             return policy.resolve_floor
         return None

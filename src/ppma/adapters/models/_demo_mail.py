@@ -1,0 +1,267 @@
+"""Mail interpretation and replanning fixtures over actual calendar facts and user answers."""
+
+import json
+import re
+from datetime import datetime, timedelta
+from typing import Any
+
+from ppma.adapters.models._demo_attention import Emitter, Events, Results
+
+
+def mail_actions(
+    context: dict[str, Any],
+    emit: Emitter,
+    events: Events,
+    result: Results,
+    issued: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    now = datetime.fromisoformat(context["clock"])
+    monday = (now - timedelta(days=now.weekday())).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    blocks: dict[str, dict[str, Any]] = {}
+    for type_ in ["calendar.event_added", "calendar.event_updated"]:
+        for event in events(type_):
+            blocks[event["payload"]["event_id"]] = event["payload"]
+    for event in events("calendar.event_removed"):
+        blocks.pop(event["payload"]["event_id"], None)
+    preference = any(
+        item["category"] == "preference"
+        and item["pinned"]
+        and item["claim"]["data"].get("dimension") == "meetings_outrank_workouts"
+        for item in context["memory"]
+    )
+    meetings = []
+    for event in events("mail.received"):
+        payload = event["payload"]
+        invite = payload.get("invite")
+        if not invite:
+            # The fixture supports explicit weekday/time confirmations, rather than guessing dates.
+            match = re.search(
+                r"\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(\d{1,2}):(\d{2})", payload.get("body", "")
+            )
+            if match and "confirmed" in payload.get("body", "").lower():
+                day = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].index(match[1])
+                received = datetime.fromisoformat(event["occurred_at"])
+                start = (received + timedelta(days=(day - received.weekday()) % 7)).replace(
+                    hour=int(match[2]), minute=int(match[3]), second=0, microsecond=0
+                )
+                invite = {
+                    "title": payload["subject"],
+                    "start": start.isoformat(),
+                    "end": (start + timedelta(hours=2)).isoformat(),
+                }
+        if invite and "tennis" not in payload.get("subject", "").lower():
+            meetings.append(invite)
+            emit(
+                "meeting:" + event["event_id"],
+                "calendar",
+                "calendar.add_block",
+                {
+                    "title": invite["title"],
+                    "start": invite["start"],
+                    "end": invite["end"],
+                    "owner": "ppma",
+                    "status": "confirmed",
+                    "reminders": [],
+                    "tags": [],
+                },
+                "The mail app's invite or an explicit confirmation describes this meeting",
+            )
+            if preference:
+                for block in blocks.values():
+                    if block["owner"] != "ppma" or block["title"] != "Recovery run":
+                        continue
+                    if datetime.fromisoformat(block["start"]) < datetime.fromisoformat(
+                        invite["end"]
+                    ) and datetime.fromisoformat(invite["start"]) < datetime.fromisoformat(
+                        block["end"]
+                    ):
+                        emit(
+                            "move:" + block["event_id"],
+                            "calendar",
+                            "calendar.delete_block",
+                            {
+                                "event_id": block["event_id"],
+                            },
+                            "The user's pinned rule prioritizes meetings over PPMA suggestions",
+                        )
+    displaced = [
+        command for command in issued if str(command.get("effect_key", "")).startswith("move:")
+    ]
+    if displaced and len(meetings) >= 2:
+        weekend = monday + timedelta(days=5)
+        key = "tennis-slots:" + weekend.date().isoformat()
+        emit(
+            key,
+            "calendar",
+            "calendar.find_free_slots",
+            {
+                "from": weekend.isoformat(),
+                "to": (weekend + timedelta(days=2)).isoformat(),
+                "min_minutes": 180,
+            },
+            "Query the calendar after conflicting recovery runs are removed",
+        )
+        availability = result("calendar.find_free_slots", key)
+        if availability:
+            options = []
+            for slot in availability.get("slots", []):
+                start = datetime.fromisoformat(slot["start"])
+                boundary = datetime.fromisoformat(slot["end"])
+                for offset in range((boundary.date() - start.date()).days + 1):
+                    date = start + timedelta(days=offset)
+                    if date.weekday() not in {5, 6}:
+                        continue
+                    preferred = date.replace(
+                        hour=14 if date.weekday() == 5 else 15, minute=0, second=0, microsecond=0
+                    )
+                    end = preferred + timedelta(hours=3)
+                    if preferred < start or end > boundary:
+                        continue
+                    label = preferred.strftime("%a %H:%M")
+                    if label in options:
+                        continue
+                    options.append(label)
+                    emit(
+                        "tennis:" + preferred.date().isoformat(),
+                        "calendar",
+                        "calendar.add_block",
+                        {
+                            "title": "Tennis singles",
+                            "start": preferred.isoformat(),
+                            "end": end.isoformat(),
+                            "status": "tentative",
+                            "owner": "ppma",
+                            "reminders": [(preferred - timedelta(minutes=30)).isoformat()],
+                            "tags": [],
+                        },
+                        "The calendar has a free weekend slot for reversible tennis suggestions",
+                    )
+            if options:
+                partners = sorted(
+                    {
+                        item["claim"]["data"]["object"]
+                        for item in context["memory"]
+                        if item["category"] == "relation"
+                        and item["claim"]["data"].get("relation") == "tennis partner"
+                    }
+                )
+                emit(
+                    "tennis-ask:" + weekend.date().isoformat(),
+                    "megaentrance",
+                    "ui.ask",
+                    {
+                        "question": (
+                            "Evenings are filling up. Pick a tennis slot and name who to invite. "
+                            "Suggested partners: "
+                        )
+                        + ", ".join(partners),
+                        "options": options,
+                        "allow_free_text": True,
+                    },
+                    "Ask before inviting anyone or confirming a commitment",
+                )
+    from ppma.adapters.models._demo_replies import reply_actions
+
+    reply_actions(context, emit, events)
+    return invitation_dispatch(context, events, issued, blocks)
+
+
+def invitation_dispatch(
+    context: dict[str, Any],
+    events: Events,
+    issued: list[dict[str, Any]],
+    blocks: dict[str, dict[str, Any]],
+) -> dict[str, Any] | None:
+    asks = {
+        command["command_id"]: command
+        for command in issued
+        if command["type"] == "ui.ask"
+        and str(command.get("effect_key", "")).startswith(("tennis-ask:", "reply:"))
+    }
+    dispatched = {
+        record["value"].get("effect_key")
+        for record in context["state_records"]
+        if record["key"].startswith("dispatches/")
+    }
+    addresses = {}
+    for event in events("mail.sent"):
+        to = event["payload"].get("to", [])
+        for address in [to] if isinstance(to, str) else to:
+            addresses[address.split("@")[0].lower()] = address
+    for event in events("command.outcome"):
+        payload = event["payload"]
+        ask = asks.get(event.get("causation_id"))
+        if ask is None or payload.get("status") != "executed" or payload.get("path") != "asked":
+            continue
+        key = "invite:" + event["event_id"]
+        if key in dispatched:
+            continue
+        answer = (payload.get("result") or {}).get("answer", "")
+        contacts = [
+            address
+            for name, address in addresses.items()
+            if re.search(r"\b" + re.escape(name) + r"\b", answer, flags=re.IGNORECASE)
+        ]
+        contacts.sort(key=lambda address: answer.lower().index(address.split("@")[0].lower()))
+        if not contacts:
+            continue
+        candidates = [
+            block
+            for block in blocks.values()
+            if block["owner"] == "ppma" and block["title"] == "Tennis singles"
+        ]
+        replacement = re.search(r"from (\S+) to (\S+)\.", ask["args"]["question"])
+        if replacement:
+            candidates = [{"start": replacement[1], "end": replacement[2]}]
+        elif "sat" in answer.lower():
+            candidates = [
+                block
+                for block in candidates
+                if datetime.fromisoformat(block["start"]).weekday() == 5
+            ]
+        elif "sun" in answer.lower():
+            candidates = [
+                block
+                for block in candidates
+                if datetime.fromisoformat(block["start"]).weekday() == 6
+            ]
+        else:
+            index = (payload.get("result") or {}).get("option_index")
+            if index is None or index >= len(candidates):
+                continue
+            candidates = [candidates[index]]
+        if len(candidates) != 1:
+            continue
+        selected = candidates[0]
+        scope: dict[str, Any] = {
+            "recipients": contacts,
+            "slot": {"start": selected["start"], "end": selected["end"]},
+            "subject": "Tennis " + datetime.fromisoformat(selected["start"]).strftime("%A"),
+            "tone": [event["payload"]["body"] for event in events("mail.sent")][-3:],
+        }
+        scope["max_commands"] = len(contacts)
+        scope["unique_paths"] = ["commands.*.args.to"]
+        scope["rules"] = [
+            {"path": "commands.*.target", "equals": "mail"},
+            {"path": "commands.*.type", "equals": "mail.send"},
+            {"path": "commands.*.args.to", "one_of": contacts},
+            {"path": "commands.*.slot", "equals": scope["slot"]},
+            {"path": "commands.*.args.subject", "equals": scope["subject"]},
+            {"path": "commands.*.args.body", "contains": [selected["start"], selected["end"]]},
+        ]
+        return {
+            "title": "Draft tennis invitations",
+            "goal": "Draft invites to the explicitly named contacts for the selected slot",
+            "completion_criteria": [
+                "Recipients and slot exactly match the authorized scope",
+                "Draft only; the mail app requires confirmation",
+            ],
+            "context": [{"ref": "authorized_scope", "content": json.dumps(scope)}],
+            "tool_scope": ["mail.send"],
+            "stop_conditions": ["Never send mail", "No other recipients or slots"],
+            "return_to": "megaentrance",
+            "effect_key": key,
+        }
+    return None

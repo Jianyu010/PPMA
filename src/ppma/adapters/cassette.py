@@ -401,6 +401,8 @@ class CassetteStore:
 
     async def put(self, record: AnyRecord) -> None:
         """Append ``record``; an identical record is a no-op, a different one raises."""
+        if self.mode != "record":
+            raise CassetteError("cannot write to a replay cassette")
         async with self._lock:
             existing = self._records.get(record.key)
             if existing is not None:
@@ -409,11 +411,21 @@ class CassetteStore:
                 raise ReplayConflict(
                     f"key {record.key!r} is already recorded with a different response"
                 )
-            self._records[record.key] = record
-            await asyncio.to_thread(self._write)
+            snapshot = {**self._records, record.key: record}
+            task = asyncio.create_task(asyncio.to_thread(self._write, snapshot))
+            cancelled = False
+            while not task.done():
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    cancelled = True
+            task.result()
+            self._records = snapshot
+            if cancelled:
+                raise asyncio.CancelledError
 
-    def _write(self) -> None:
-        records = [self._records[key] for key in sorted(self._records)]
+    def _write(self, snapshot: dict[str, AnyRecord]) -> None:
+        records = [snapshot[key] for key in sorted(snapshot)]
         document = CassetteFile.model_validate(
             {
                 "version": CASSETTE_VERSION,

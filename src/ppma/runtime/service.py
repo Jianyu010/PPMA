@@ -72,6 +72,7 @@ class Runtime:
         sleep: Sleeper = default_sleep,
         state: StateReader | None = None,
         recovery_spaces: tuple[str, ...] = ("demo",),
+        close: tuple[Callable[[], Awaitable[None]], ...] = (),
     ) -> None:
         self._core = core
         self._router = router
@@ -81,6 +82,7 @@ class Runtime:
         self._tasks: set[asyncio.Task[None]] = set()
         self._state = state
         self._recovery_spaces = recovery_spaces
+        self._close = close
         self._scheduler = (
             Scheduler(state, clock=clock, sleep=sleep, submit=self._submit_timer_trigger)
             if state is not None
@@ -133,6 +135,8 @@ class Runtime:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        for close in self._close:
+            await close()
 
     async def _handle(
         self,
@@ -156,8 +160,14 @@ class Runtime:
                 changed = tuple(
                     delta.key
                     for delta in handled.decision.deltas
-                    if delta.key.startswith(("memory/items/", "surface/hubs/"))
+                    if delta.key.startswith("surface/hubs/")
                 )
+                if (
+                    isinstance(trigger, TimerTrigger)
+                    and trigger.payload.get("timer_key")
+                    and trigger.payload.get("kind") == "hub_action"
+                ):
+                    changed = (*changed, str(trigger.payload["timer_key"]))
                 if changed:
                     lane = self._lanes.get(profile.name, self._lanes[BACKGROUND.name])
                     lane.submit_detached(
