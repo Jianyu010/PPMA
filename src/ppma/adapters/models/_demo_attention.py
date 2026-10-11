@@ -1,5 +1,6 @@
 """Health attention inference fixtures; a quiet window resolves only on app evidence."""
 
+import json
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
@@ -158,11 +159,14 @@ def attention_actions(
         )
     dispatch = None
     if review_key not in existing and now <= until:
+        vitals = events("health.vitals_recorded")
+        resting = [event for event in vitals if event["payload"].get("kind") == "heart_rate"]
+        # The app's observations since the episode, plus its latest resting heart rate.
         data = [
             event
-            for event in events("health.vitals_recorded")
+            for event in vitals + events("health.anomaly_detected")
             if datetime.fromisoformat(event["occurred_at"]) >= at
-        ]
+        ] + resting[-1:]
         dispatch = {
             "title": "Review the health app's recent observations",
             "goal": "Summarize the reported observations without diagnosis",
@@ -171,7 +175,19 @@ def attention_actions(
                 "No diagnosis or external effect",
             ],
             "context": [
-                {"ref": event["event_id"], "content": str(event["payload"])} for event in data
+                {
+                    "ref": "watch",
+                    "content": json.dumps({"since": at.isoformat(), "until": now.isoformat()}),
+                },
+                *(
+                    {
+                        "ref": event["event_id"],
+                        "content": json.dumps(
+                            {key: event[key] for key in ("type", "occurred_at", "payload")}
+                        ),
+                    }
+                    for event in data
+                ),
             ],
             "tool_scope": [],
             "return_to": "megaentrance",
