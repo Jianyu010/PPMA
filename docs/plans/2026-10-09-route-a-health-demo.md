@@ -68,6 +68,11 @@ is made live by PPMA."* The director (§3) only plays the world. It never tells 
 
 - **PPMA** (the core repo) runs a new `demo` profile: real Runtime, Core, commit, lanes, silence and
   explain, plus real model adapters and a controllable clock.
+- **Where PPMA runs (decided 2026-10-11)** depends on inference. With replayed or hand-written
+  inference it runs on the MacBook next to the suite (`make demo-up PPMA_DIR=…`). With live
+  inference (multimodal calls, the Claude Code harness) it runs on the HP laptop, as drawn above
+  (`make demo-up PPMA_HOST=jump@hp-laptop`), tunnelled to the MacBook's `127.0.0.1:8765`, so the
+  apps, the director and the Live panel are the same in both setups.
 - **Apps** (new suite repo `ppma-health-suite`, per ADR-0012) are *five separate contract clients*:
   `calendar`, `diet`, `workout`, `health`, `mail`. Each one registers a manifest, emits events,
   applies execution policy and reports `command.outcome`. Apps are the domain specialists: they
@@ -316,17 +321,20 @@ Once, before the first take:
 
 - [ ] PPMA at the agreed commit with `--profile demo` and replay cassettes from the last good live
       rehearsal (`/_demo/clock`, `/_demo/reset`, `/_demo/ledger` answer).
+- [ ] Where PPMA runs (§2): replay takes on the MacBook (`PPMA_DIR=…`); live runs on the HP laptop
+      (`PPMA_HOST=jump@hp-laptop`, checkout in `PPMA_REMOTE_DIR`, default `~/software/PPMA`). Below,
+      `<ppma>` stands for whichever of the two applies.
 - [ ] Suite at `main`: `uv sync`, `pnpm install`, `make world` (seed 7, today 2026-10-13).
 - [ ] Photos: `data/test-photos/` (suite #21 merged); S1's lunch is `double_cheeseburger_fries_shake.jpg`,
       canned at 1,650 kcal.
 - [ ] Ports 8001–8005, 8080, 8090, 8099 and 8765 are free (`make demo-up` refuses otherwise), then
-      `make demo-up PPMA_DIR=… PPMA_PROFILE=demo` once (it builds the UIs).
+      `make demo-up <ppma> PPMA_PROFILE=demo` once (it builds the UIs).
 - [ ] Screen at 1920×1080: shell (`:8080`) on the left half, Live panel (`:8090`) on the right;
       system notifications off; the honesty line ready as the first frame (§1).
 
 Each take:
 
-1. `make demo-reset PPMA_DIR=… PPMA_PROFILE=demo`: fresh app state and a fresh PPMA. The panel
+1. `make demo-reset <ppma> PPMA_PROFILE=demo`: fresh app state and a fresh PPMA. The panel
    empties and its clock resets.
 2. `make director scenario=s1`, one keypress per beat. Presenter input only at beats 10 (pick
    Sat, type "Alex, Jordan", **Invite**), 11 (**Send** both drafts in mail) and 13 (tap Sam,
