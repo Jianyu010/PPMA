@@ -207,11 +207,14 @@ def invitation_dispatch(
         contacts.sort(key=lambda address: answer.lower().index(address.split("@")[0].lower()))
         if not contacts:
             continue
-        candidates = [
-            block
-            for block in blocks.values()
-            if block["owner"] == "ppma" and block["title"] == "Tennis singles"
-        ]
+        candidates = sorted(
+            (
+                block
+                for block in blocks.values()
+                if block["owner"] == "ppma" and block["title"] == "Tennis singles"
+            ),
+            key=lambda block: datetime.fromisoformat(block["start"]),
+        )
         replacement = re.search(r"from (\S+) to (\S+)\.", ask["args"]["question"])
         if replacement:
             candidates = [{"start": replacement[1], "end": replacement[2]}]
@@ -228,10 +231,16 @@ def invitation_dispatch(
                 if datetime.fromisoformat(block["start"]).weekday() == 6
             ]
         else:
+            # The index names one of the ask's offered labels, not a position in report order.
             index = (payload.get("result") or {}).get("option_index")
-            if index is None or index >= len(candidates):
+            offered = ask["args"].get("options") or []
+            if index is None or not 0 <= index < len(offered):
                 continue
-            candidates = [candidates[index]]
+            candidates = [
+                block
+                for block in candidates
+                if datetime.fromisoformat(block["start"]).strftime("%a %H:%M") == offered[index]
+            ]
         if len(candidates) != 1:
             continue
         selected = candidates[0]

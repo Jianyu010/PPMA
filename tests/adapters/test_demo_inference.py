@@ -218,3 +218,44 @@ def test_morning_reminder_spread_excludes_evening_runs() -> None:
     assert block["reminders"] == ["2026-10-13T06:45:00+00:00"]
     assert block["end"] == "2026-10-13T08:00:00+00:00"
     assert block["rrule"] == "FREQ=WEEKLY;BYDAY=MO,WE"
+
+
+def test_an_answered_option_index_selects_the_offered_slot_not_report_order() -> None:
+    import json
+
+    def block(start: str, end: str) -> dict[str, Any]:
+        return {"owner": "ppma", "title": "Tennis singles", "start": start, "end": end}
+
+    # The calendar reported Sunday's block before Saturday's; the ask offered Saturday first.
+    blocks = {
+        "sun": block("2026-10-18T15:00:00+00:00", "2026-10-18T18:00:00+00:00"),
+        "sat": block("2026-10-17T14:00:00+00:00", "2026-10-17T17:00:00+00:00"),
+    }
+    issued = [
+        {
+            "command_id": "c1",
+            "type": "ui.ask",
+            "effect_key": "tennis-ask:2026-10-17",
+            "args": {"question": "Pick a tennis slot", "options": ["Sat 14:00", "Sun 15:00"]},
+        }
+    ]
+    recorded: dict[str, list[dict[str, Any]]] = {
+        "mail.sent": [{"payload": {"to": "alex@friends.example", "body": "hi"}}],
+        "command.outcome": [
+            {
+                "event_id": "o1",
+                "causation_id": "c1",
+                "payload": {
+                    "status": "executed",
+                    "path": "asked",
+                    "result": {"answer": "Invite Alex", "option_index": 0},
+                },
+            }
+        ],
+    }
+    dispatch = invitation_dispatch(
+        {"state_records": []}, lambda type_: recorded.get(type_, []), issued, blocks
+    )
+    assert dispatch is not None
+    scope = json.loads(dispatch["context"][0]["content"])
+    assert scope["slot"]["start"] == "2026-10-17T14:00:00+00:00"
