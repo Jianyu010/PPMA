@@ -1,0 +1,116 @@
+"""Next week's tennis comes from the user's tennis pattern and this week's reported session."""
+
+from typing import Any
+
+from ppma.adapters.models._demo_intake import interpret
+from ppma.adapters.models._demo_tennis import weekly_tennis
+
+
+def session(event_id: str, start: str, end: str, partner: str) -> dict[str, Any]:
+    return {
+        "event_id": event_id,
+        "occurred_at": start,
+        "type": "workout.session_recorded",
+        "payload": {"kind": "tennis", "start": start, "end": end, "partner": partner},
+    }
+
+
+def test_a_tennis_session_is_remembered_as_a_weekly_slot() -> None:
+    plan = interpret(
+        {
+            "event": {
+                "source": {"app": "workout"},
+                "type": "workout.session_recorded",
+                "occurred_at": "2026-09-12T14:00:00Z",
+                "id": "s1",
+                "payload": session("s1", "2026-09-12T14:00:00Z", "2026-09-12T15:30:00Z", "Alex")[
+                    "payload"
+                ],
+            },
+            "memory": [],
+            "hubs": [],
+        }
+    )
+    patterns = [
+        op["observation"]["claim"]
+        for op in plan["operations"]
+        if op["observation"]["category"] == "pattern"
+    ]
+    assert patterns == [
+        {
+            "text": "Plays tennis on Saturdays at 14:00",
+            "data": {
+                "subject": "user",
+                "behaviour": "tennis",
+                "context": "Sat 14:00",
+                "weekday": 5,
+                "hour": 14,
+                "minute": 0,
+                "minutes": 90,
+            },
+        }
+    ]
+
+
+PATTERN = {
+    "item_id": "p",
+    "category": "pattern",
+    "claim": {
+        "data": {
+            "behaviour": "tennis",
+            "context": "Sat 14:00",
+            "weekday": 5,
+            "hour": 14,
+            "minute": 0,
+            "minutes": 90,
+        }
+    },
+    "replicas": [{}] * 6,
+}
+PLAYED = [
+    session("a", "2026-10-17T14:00:00+00:00", "2026-10-17T15:30:00+00:00", "Alex"),
+    session("b", "2026-10-17T15:30:00+00:00", "2026-10-17T17:00:00+00:00", "Sam"),
+]
+OLD = [session("o", "2026-10-10T14:00:00+00:00", "2026-10-10T15:30:00+00:00", "Priya")]
+
+
+def proposals(clock: str, played: list[dict[str, Any]], blocks: list[dict[str, Any]]) -> list[Any]:
+    rows: list[Any] = []
+    history = {"workout.session_recorded": played, "calendar.event_added": blocks}
+    weekly_tennis(
+        {"clock": clock, "memory": [PATTERN]},
+        lambda *args, **kwargs: rows.append(args),
+        lambda kind: history.get(kind, []),
+    )
+    return rows
+
+
+def test_this_weeks_saturday_tennis_pencils_in_next_saturday_without_asking() -> None:
+    rows = proposals("2026-10-17T17:00:00+00:00", PLAYED, [])
+    assert [row[2] for row in rows] == ["calendar.add_block", "ui.notify"]
+    args = rows[0][3]
+    assert args["title"] == "Tennis"
+    assert args["start"] == "2026-10-24T14:00:00+00:00"
+    assert args["end"] == "2026-10-24T15:30:00+00:00"
+    assert args["status"] == "tentative"
+    assert args["owner"] == "ppma"
+    assert args["reminders"] == ["2026-10-24T13:30:00+00:00"]
+    assert args["tags"] == []
+    assert rows[1][3]["title"].startswith("Info")
+
+
+def test_no_proposal_for_last_weeks_or_a_future_session_or_a_booked_saturday() -> None:
+    assert proposals("2026-10-13T06:00:00+00:00", OLD, []) == []
+    upcoming = [session("f", "2026-10-24T14:00:00+00:00", "2026-10-24T15:30:00+00:00", "Alex")]
+    assert proposals("2026-10-24T13:30:00+00:00", upcoming, []) == []
+    booked = {
+        "occurred_at": "2026-10-17T17:00:00+00:00",
+        "payload": {
+            "event_id": "t",
+            "title": "Tennis",
+            "start": "2026-10-24T14:00:00+00:00",
+            "end": "2026-10-24T15:30:00+00:00",
+            "owner": "ppma",
+        },
+    }
+    assert proposals("2026-10-17T17:00:00+00:00", PLAYED, [booked]) == []

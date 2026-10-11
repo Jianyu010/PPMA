@@ -146,6 +146,9 @@ def propose(context: dict[str, Any]) -> dict[str, Any]:
                     "Repeated morning runs support the app's reported weekly plan",
                 )
 
+    from ppma.adapters.models._demo_tennis import weekly_tennis
+
+    weekly_tennis(context, emit, events)
     monday = (now - timedelta(days=now.weekday())).replace(
         hour=0, minute=0, second=0, microsecond=0
     )

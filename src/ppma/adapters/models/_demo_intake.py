@@ -129,6 +129,26 @@ def interpret(context: dict[str, Any]) -> dict[str, Any]:
                 },
                 origin="inferred",
             )
+    if (
+        type_ == "workout.session_recorded"
+        and payload.get("kind") == "tennis"
+        and {"start", "end"} <= payload.keys()
+    ):
+        start, end = (datetime.fromisoformat(payload[field]) for field in ("start", "end"))
+        observe(
+            "pattern",
+            f"Plays tennis on {start:%A}s at {start:%H:%M}",
+            {
+                "subject": "user",
+                "behaviour": "tennis",
+                "context": f"{start:%a %H:%M}",
+                "weekday": start.weekday(),
+                "hour": start.hour,
+                "minute": start.minute,
+                "minutes": int((end - start).total_seconds() // 60),
+            },
+            origin="inferred",
+        )
     if type_ == "workout.session_recorded" and payload.get("partner"):
         partner = payload["partner"]
         observe(
