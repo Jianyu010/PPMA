@@ -11,7 +11,7 @@ whole goal; everything else in this plan serves these two scenarios.
 
 | Layer | In this demo | Why |
 |---|---|---|
-| **The world** (the user, devices, inboxes) | Simulated: director, datagen, `/_sim/*` | Unavoidable in any demo; it's input, not system |
+| **The world** (the user, devices, inboxes) | Simulated: director, datagen, `/_sim/*`. Includes the user's **starting execution-policy thresholds**, seeded as already learned after weeks of use (§3, §4) | Unavoidable in any demo; it's input, not system |
 | **The system** (six apps + the core's whole pipeline: memory, calibration, gate, commands, outcomes) | **Real code paths, nothing scripted** | This is what the video claims |
 | **Inference** (LLM / JEV / vision outputs at the south ports) | Real calls while rehearsing, **recorded and replayed** deterministically for takes; hand-written fixtures where a model isn't ready | Reproducible takes, no flaky API on take 7 |
 
@@ -128,12 +128,22 @@ deterministic domain code in each app.
 Every model call goes through a **record/replay wrapper** (cassettes). We rehearse live, then
 record final takes in replay mode, so a flaky API call can't ruin take 7.
 
-Confidence comes from evidence in memory: pattern support (runs on 34 of 36 mornings gives a Beta
-posterior ≈ 0.92) and outcome history. Model self-reports are `calibrated=False`. Emitted confidence
-must stay P(command correct as issued) (invariant 10), so belief support is never passed through as
-confidence. Today's Calibrator is fixed and cannot produce S1 beat 2's ask → auto progression;
-PPMA#52 proposes calibrating from outcome history. Until that lands, beat 2 uses its decided variant
-(§9: auto-add straight away).
+**Confidence (decided 2026-10-11).** A command's emitted confidence is P(command correct as issued)
+(invariant 10). It comes from the JEV-class `decide` adapter, which emits calibrated confidence
+(`calibrated=True`). In the demo its outputs are replayed recordings or hand-written fixtures (Goal,
+fallback ladder). The Calibrator passes calibrated values through unchanged, so invariant 10 holds.
+LLM self-reports stay `calibrated=False` and never reach an app. Belief support (runs on 34 of 36
+mornings gives a Beta posterior ≈ 0.92) is evidence for a belief, not a command's confidence, and is
+never passed through as one.
+
+**Execution policy at the start of the demo.** The suggested → auto progression belongs to threshold
+learning (`policy.set_threshold`), not to the video. The demo starts after weeks of use, with
+thresholds already moved to suitable positions: datagen seeds each app's policy table with entries of
+origin `learned` (§4), set so that a meaningful share of decisions run automatically (PPMA-owned
+calendar blocks, monitoring, meal annotations). External effects always ask: `mail.send` has
+`requires_confirmation`, which no threshold overrides. Manifest defaults (§5) are unchanged, because
+they are the product defaults for a new user. Outcome-based calibration (PPMA#52) stays open for after
+the demo.
 
 ## 4. Persona and mock data (the "world")
 
@@ -147,6 +157,10 @@ PPMA#52 proposes calibrating from outcome history. Until that lands, beat 2 uses
 - **Calendar:** workday meetings 09:00–18:00. The user has **never** entered the runs.
 - **Mail:** a few past messages the user wrote to friends (tone samples for drafting).
 - **Contacts:** Alex, Jordan, Sam, Priya (tennis), plus colleagues.
+- **Execution policy, after weeks of use** (origin `learned`; manifest default in brackets):
+  `calendar.add_block` 0.55 (0.7), `calendar.update_block` 0.55 (0.7), `calendar.delete_block` 0.6
+  (0.8), `diet.annotate_meal` 0.45 (0.6), `health.set_monitoring` 0.5 (0.7). `mail.send` keeps its
+  default and always asks (`requires_confirmation`). Query tools (`effect: none`) always run.
 
 One seeded generator (suite `make world`) writes this history as each app's `/_sim/load` input;
 each app then emits its own events, so "import history" is the same `POST /messages` path as live
@@ -180,7 +194,7 @@ Sim clock on screen. *Italics* are on-screen copy drafts; the final wording is a
 | # | World (director) | PPMA (decision → commands) | Shows |
 |---|---|---|---|
 | 1 | Import 6 weeks of history, replayed fast (about 30 s) | Memory statements appear live: *runs Mon–Sat ~07:00 (inferred)*, *plays tennis, usually with Alex* | memory forms from events |
-| 2 | (same replay) | After 2 weeks of history the pattern confidence is 0.62, below the 0.7 threshold, so the calendar shows **"Suggested: Morning run"** (asked). After 4 weeks it's 0.91, so the block is **auto-added**: Mon–Sat 07:00–08:00, reminder 06:45 (lead time learned from start-time spread), **no Sunday** | calibration and execution policy in action |
+| 2 | (same replay) | Once the running pattern is a belief, `calendar.add_block` recurring run: Mon–Sat 07:00–08:00, reminder 06:45 (lead time learned from start-time spread), **no Sunday**. Its calibrated confidence clears the learned threshold (§4), so the block is **auto-added** from the start | PPMA's own reversible blocks run automatically (execution policy, already learned) |
 | 3 | Goal and plan imported | `about_me`: *goal 70 kg by Dec 31 (you set this)* | user-pinned memory |
 | 4 | Tue 07:35 `workout.session_recorded` walk 30 min; `health.weight_recorded` 78.4 kg | UPDATE_STATE only, no command | most events are quiet |
 | 5 | Tue 12:40 user snaps lunch in **diet**: double burger, fries, shake | Diet app estimates ≈ 1,650 kcal (`kcal_est` + photo ref). PPMA: 3rd over-budget meal this week (memory); asks `diet.energy_balance`, `workout.estimate_duration`, `health.project_weight` → gap ≈ 2,300 kcal ≈ 3 h running, 70 kg in mid-Feb instead of Dec 31 | the trigger is a photo, not a prompt; apps compute, PPMA connects |
@@ -237,7 +251,7 @@ All of it has fake-adapter tests. `make check` stays green, and live calls are m
 
 ### `ppma-health-suite` repo
 
-Status 2026-10-11: built and reviewed, in the suite's merge queue (PR numbers below).
+Status 2026-10-11: built, reviewed and merged (PR numbers below).
 
 1. Five contract clients plus app state, manifests, execution policy and outcome reporting, on a
    shared runtime (#4 merged; #7–#9). Each app owns its domain computation and query tools; diet
@@ -250,7 +264,8 @@ Status 2026-10-11: built and reviewed, in the suite's merge queue (PR numbers be
    (#6, #10, #12).
 4. Director: scenario YAML (`beats: [{id, title, at, actions, note}]`, world actions only),
    keypress stepping (#11).
-5. Seeded history generator (§4), `make world` (#11).
+5. Seeded history generator (§4), `make world` (#11). Gap: the learned policy entries (§4) are
+   not seeded yet.
 6. PPMA Live panel: not started; needs the core's `/_demo/ledger`.
 7. `guide/`: the suite guide (data), describing how the five apps relate. It seeds PPMA's
    playbook (#11).
@@ -272,8 +287,9 @@ YAML on day 0 is what lets them run in parallel.
 
 **If late:** scenario beats are never cut, because both scenarios end to end are the goal. Move
 down the fallback ladder instead (Goal). Only extras outside S1 and S2 (e.g. a weekly digest) can
-be cut. One decided variant: without PPMA#52, S1 beat 2 shows the run block auto-added straight
-away instead of the ask → auto progression; the beat still runs end to end.
+be cut. S1 beat 2 shows the run block auto-added straight away: the demo starts with learned
+thresholds (§3), so there is no ask → auto progression on camera. That progression is threshold
+learning, which is outside the video.
 
 ## 10. Open questions (need answers before Monday)
 
