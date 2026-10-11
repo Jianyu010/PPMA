@@ -33,6 +33,8 @@ class StorageClosedError(RuntimeError):
 
 def utc(value: datetime) -> datetime:
     """Normalize ``value`` to timezone-aware UTC at the storage edge."""
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("storage timestamps must be timezone-aware")
     return value.astimezone(UTC)
 
 
@@ -87,7 +89,7 @@ class SqliteStoreBase:
         self._conn = connection
         self._db_lock = threading.Lock()
         self._gate = asyncio.Lock()
-        self._close_guard = asyncio.Lock()
+        self._close_task: asyncio.Task[None] | None = None
         self._inflight: set[asyncio.Future[Any]] = set()
         self._closed = False
         with self._db_lock:
@@ -121,16 +123,19 @@ class SqliteStoreBase:
             return fn(self._conn, *args)
 
     async def close(self) -> None:
-        """Wait for outstanding operations, then close an owned connection. Idempotent."""
-        async with self._close_guard:
-            if self._closed:
-                return
+        """Finish cleanup even if one caller cancels; all callers await the same close."""
+        if self._close_task is None:
+            # No suspension between rejecting new work and publishing the cleanup task.
             self._closed = True
-            async with self._gate:
-                while self._inflight:
-                    await asyncio.gather(*list(self._inflight), return_exceptions=True)
-                if self._owns_connection:
-                    await asyncio.to_thread(self._close_connection)
+            self._close_task = asyncio.create_task(self._finish_close())
+        await asyncio.shield(self._close_task)
+
+    async def _finish_close(self) -> None:
+        async with self._gate:
+            while self._inflight:
+                await asyncio.gather(*list(self._inflight), return_exceptions=True)
+            if self._owns_connection:
+                await asyncio.to_thread(self._close_connection)
 
     def _close_connection(self) -> None:
         with self._db_lock:

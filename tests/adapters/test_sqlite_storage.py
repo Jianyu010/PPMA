@@ -378,3 +378,50 @@ def test_cancelled_append_leaves_consistent_state(tmp_path: Path) -> None:
 
     head = asyncio.run(scenario())
     assert head in (0, 1)
+
+
+def test_cancelled_close_still_finishes_cleanup(tmp_path: Path) -> None:
+    path = str(tmp_path / "ppma.db")
+
+    async def scenario() -> None:
+        ledger = SqliteEventLedger(path)
+        holder = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        holder.execute("BEGIN IMMEDIATE")
+        pending = asyncio.create_task(ledger.append("space1", _message("space1")))
+        await asyncio.sleep(0.05)
+        closing = asyncio.create_task(ledger.close())
+        await asyncio.sleep(0.05)
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+        holder.execute("COMMIT")
+        holder.close()
+        await pending
+        await asyncio.wait_for(ledger.close(), timeout=2.0)
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            ledger._conn.execute("SELECT 1")
+
+    asyncio.run(scenario())
+
+
+def test_naive_clock_is_rejected_without_writes() -> None:
+    naive = datetime(2026, 10, 11)
+
+    async def scenario() -> None:
+        ledger = SqliteEventLedger(clock=lambda: naive)
+        state = SqliteStateStore(clock=lambda: naive)
+        try:
+            with pytest.raises(ValueError, match="timezone-aware"):
+                await ledger.append("space1", _message("space1"))
+            with pytest.raises(ValueError, match="timezone-aware"):
+                await state.commit(
+                    "space1", [StateChange(key="a", value={"n": 1})], _provenance()
+                )
+            assert await ledger.head("space1") == 0
+            assert await state.version("space1") == 0
+            assert await state.list("space1") == []
+        finally:
+            await ledger.close()
+            await state.close()
+
+    asyncio.run(scenario())
