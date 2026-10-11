@@ -176,9 +176,9 @@ traffic.
 
 ## 5. Manifests (app-namespaced, no contract change needed)
 
-The goal events and `diet.meal_logged.over_target` below are planned suite additions; they must
-be implemented in the owning apps' manifests, emitters and `/_sim/*` inputs, and seeded by
-`make world` before the corresponding beats can run. `plan_id`, `target_id` and `goal_id` are
+The goal events and `diet.meal_logged.over_target` below are implemented in the owning apps'
+manifests, emitters and `/_sim/*` inputs and seeded by `make world` (suite #27, #30, #31); the
+calendar app reports the stated preference as `user.correction` (§4). `plan_id`, `target_id` and `goal_id` are
 stable identifiers in their source app; changing the target or sessions retains that identity.
 The `goal` category depends on the clarified ADR-0016/0017 in PPMA #56: authoritative-app goals
 record `observe` → immediate `promote` to unpinned LTM; inferred goals remain STM and only
@@ -276,7 +276,9 @@ Status 2026-10-11: built, reviewed and merged (PR numbers below).
 1. Five contract clients plus app state, manifests, execution policy and outcome reporting, on a
    shared runtime (#4 merged; #7–#9). Each app owns its domain computation and query tools; diet
    photo via Qwen-VL or canned. `health.monitoring_completed` (§5) is emitted when a high period
-   ends on the app clock (#18).
+   ends on the app clock (#18). Goals (`health.goal_set`, `diet.target_set`, `workout.plan_set`),
+   `over_target` and the calendar's stated preference (`user.correction`) are reported by the apps
+   (#27, #30, #31); sleep samples carry the wake time.
 2. UI: calendar (week view with PPMA-tentative styling), diet (photo log plus the day's kcal ring),
    workout, health (weight/vitals), mail (inbox/outbox, drafts with **Send**) (#12).
 3. Mega-entrance: the shell (`shell/`) placing app cards from `shell/suite.json`, and the
