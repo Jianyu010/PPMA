@@ -45,6 +45,12 @@ Three claims. Every beat supports at least one.
    leaves the user's world (sending a message) waits for an explicit tap (execution policy,
    ADR-0006).
 
+**Two kinds of input, both visible (decided 2026-10-11).** S1 is driven by an **active** input:
+the presenter really uploads the lunch photo in the diet app's own UI, and that one fact starts the
+real chain; every later step gets deterministic, pre-recorded returns (canned estimate, PPMA's
+inference fixtures). S2 is driven by **passive** inputs: apps report pre-generated facts on their
+own, and the point is to watch them travel from app to PPMA and turn into consequences.
+
 Honesty line (on screen at the start): *"Devices and inboxes are simulated. Every decision you see
 is made live by PPMA."* The director (§3) only plays the world. It never tells PPMA what to do
 (invariant 1).
@@ -86,9 +92,13 @@ is made live by PPMA."* The director (§3) only plays the world. It never tells 
   Orbit integration is postponed until after the demo.
 - **Director** replays mock history, fires scripted world events (photo upload, emails, replies,
   heart readings) and advances the **demo clock** on a keypress, so the presenter controls pacing.
-- **PPMA Live panel** shows events flowing in and decisions and commands going out, with confidence
-  and auto/asked, plus the `about_me` memory view. It's the right half of the video. It makes the
-  architecture visible: *events in, commands out, memory in the middle*.
+- **PPMA stage** (decided 2026-10-11, replaces the right-half Live panel) is the video's main view:
+  full screen, PPMA in the center (memory forming, the current decision), the apps around it as
+  their real cards. Each event visibly travels from its app into PPMA, marked active (the user did
+  it) or passive (an app reported it); each command travels out to its app with its confidence and
+  an auto/asked stamp. A caption shows the director's current beat. The mega-entrance is just the
+  inset where PPMA's notifications land. It makes the architecture visible: *events in, commands
+  out, memory in the middle*.
 
 ### Why our own apps, not bridges to commercial ones
 
@@ -215,7 +225,7 @@ Sim clock on screen. *Italics* are on-screen copy drafts; the final wording is a
 | 2 | (same replay) | Once the running pattern is a belief, `calendar.add_block` recurring run: Mon–Sat 07:00–08:00, reminder 06:45 (lead time learned from start-time spread), **no Sunday**. Its calibrated confidence clears the learned threshold (§4), so the block is **auto-added** from the start | PPMA's own reversible blocks run automatically (execution policy, already learned) |
 | 3 | Apps report the goals: `health.goal_set` 70 kg by Dec 31, `diet.target_set` 1,900 kcal/day, `workout.plan_set` run Mon–Sat + strength 2×/week | `about_me`: *70 kg by Dec 31 · 1,900 kcal/day · run Mon–Sat, strength 2×/week (from the apps)* | goals held in PPMA |
 | 4 | Tue 07:35 `workout.session_recorded` walk 30 min; `health.weight_recorded` 78.4 kg | UPDATE_STATE only, no command | most events are quiet |
-| 5 | Tue 12:40 user snaps lunch in **diet**: double burger, fries, shake | Diet app estimates ≈ 1,650 kcal (`kcal_est`, `over_target`, photo ref). PPMA counts over-target meals: this is the 3rd this week; asks `diet.energy_balance`, `workout.estimate_duration`, `health.project_weight` → gap ≈ 2,300 kcal ≈ 3 h running, 70 kg in mid-Feb instead of Dec 31 | the trigger is a photo, not a prompt; apps compute, PPMA connects |
+| 5 | Tue 12:40 the presenter uploads the lunch photo in the **diet** app's UI (active input): double burger, fries, shake | Diet app estimates ≈ 1,650 kcal (`kcal_est`, `over_target`, photo ref). PPMA counts over-target meals: this is the 3rd this week; asks `diet.energy_balance`, `workout.estimate_duration`, `health.project_weight` → gap ≈ 2,300 kcal ≈ 3 h running, 70 kg in mid-Feb instead of Dec 31 | the trigger is a photo, not a prompt; apps compute, PPMA connects |
 | 6 | — | `calendar.add_block` ×3 tentative runs Tue/Wed/Thu 19:00–20:00 + reminders (auto) · `ui.notify` → mega-entrance: *"This week is drifting. Today's lunch is your 3rd over-budget meal; you're ~2,300 kcal behind, about 3 h of running. I pencilled in 3 evening runs."* [View calendar] [Why?] | the chain across 3 apps |
 | 7 | Presenter opens calendar | Tentative evening runs, tagged "added by PPMA" | — |
 | 8 | Tue 15:10 two `mail.received`: "Q4 planning Wed 18:30–20:00" (ics) and "Client dinner confirmed, Thu 19:00" (plain text) | the ics is parsed deterministically; `extract` reads the plain text → `calendar.add_block` meetings · `calendar.delete_block` Wed/Thu runs (own, reversible, auto) · re-plan: gap still about 1,550 kcal; `calendar.find_free_slots` → only the weekend is free | your rule: meetings outrank workouts |
@@ -289,7 +299,7 @@ Status 2026-10-11: built, reviewed and merged (PR numbers below).
    keypress stepping (#11).
 5. Seeded history generator (§4), `make world` (#11), including the learned policy entries (#17).
    Real test photos with canned estimates: `data/test-photos/` (#21, in review).
-6. PPMA Live panel (`tools/live-panel`, #22): reads the core's `/_demo/ledger` (shape proposed in
+6. PPMA stage, evolving from the Live panel (`tools/live-panel`, #22): reads the core's `/_demo/ledger` (shape proposed in
    PPMA#54); `LIVE_PANEL_FAKE=1` serves a fixture until the core does.
 7. `guide/`: the suite guide (data), describing how the five apps relate. It seeds PPMA's
    playbook (#11).
@@ -338,10 +348,10 @@ Each take:
 
 1. `make demo-reset <ppma> PPMA_PROFILE=demo`: fresh app state and a fresh PPMA. The panel
    empties and its clock resets.
-2. `make director scenario=s1`, one keypress per beat. Presenter input only at beats 10 (pick
-   Sat, type "Alex, Jordan", **Invite**), 11 (**Send** both drafts in mail) and 13 (tap Sam,
-   **Send**).
-3. At each beat, compare the panel with §6's PPMA column. A core-side mismatch is a PPMA issue,
+2. `make director scenario=s1`, one keypress per beat. Presenter input only at beats 5 (upload the
+   lunch photo in the diet app), 10 (pick Sat, type "Alex, Jordan", **Invite**), 11 (**Send** both
+   drafts in mail) and 13 (tap Sam, **Send**).
+3. At each beat, compare the stage with §6's PPMA column. A core-side mismatch is a PPMA issue,
    a suite-side one a suite PR; never patch it in the scenario.
 4. `make demo-reset …`, then `make director scenario=s2`. No presenter input: at beat 3, doing
    nothing *is* the action.
