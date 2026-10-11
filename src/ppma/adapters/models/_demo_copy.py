@@ -41,3 +41,39 @@ def goal(type_: str, payload: dict[str, Any]) -> str:
         if parts:
             return ", ".join(parts)
     return type_.split(".")[0] + " goal"
+
+
+def ordinal(number: int) -> str:
+    """``1st``, ``2nd``, ``3rd``, ``4th``, ``11th``."""
+    suffix = (
+        "th" if 10 <= number % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(number % 10, "th")
+    )
+    return f"{number}{suffix}"
+
+
+def running_time(minutes: float) -> str:
+    """``74 min`` under 90 minutes, else hours to the half hour (``3 h``)."""
+    if minutes < 90:
+        return f"{round(minutes)} min"
+    return f"{round(minutes / 30) / 2:g} h"
+
+
+def drifting(
+    meals: list[dict[str, Any]],
+    now: datetime,
+    balance: dict[str, Any],
+    duration: dict[str, Any],
+    runs: int,
+) -> str:
+    """The plan's lunch notice, with the apps' own numbers."""
+    latest = max(meals, key=lambda meal: meal["occurred_at"])
+    at = datetime.fromisoformat(latest["occurred_at"])
+    when = "Today" if at.date() == now.date() else at.strftime("%A")
+    meal = latest["payload"].get("meal", "meal")
+    plural = "run" if runs == 1 else "runs"
+    return (
+        f"{when}'s {meal} is your {ordinal(len(meals))} over-budget meal; "
+        f"you're ~{float(balance['gap']):,.0f} kcal behind, "
+        f"about {running_time(float(duration['minutes']))} of running. "
+        f"I pencilled in {runs} evening {plural}."
+    )

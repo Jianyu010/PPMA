@@ -3,6 +3,8 @@
 from datetime import datetime, timedelta
 from typing import Any
 
+from ppma.adapters.models._demo_copy import drifting
+
 
 def propose(context: dict[str, Any]) -> dict[str, Any]:
     now = datetime.fromisoformat(context["clock"])
@@ -246,12 +248,8 @@ def propose(context: dict[str, Any]) -> dict[str, Any]:
                             "megaentrance",
                             "ui.notify",
                             {
-                                "title": "Recovery suggestions",
-                                "body": (
-                                    f"The apps report a {balance['gap']} kcal gap and "
-                                    f"about {duration['minutes']} minutes of running. "
-                                    f"I pencilled in {len(chosen)} available evening runs."
-                                ),
+                                "title": "This week is drifting",
+                                "body": drifting(meals, now, balance, duration, len(chosen)),
                             },
                             "Explain the cross-app plan using the apps' own numbers",
                         )
