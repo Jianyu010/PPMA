@@ -255,7 +255,8 @@ Status 2026-10-11: built, reviewed and merged (PR numbers below).
 
 1. Five contract clients plus app state, manifests, execution policy and outcome reporting, on a
    shared runtime (#4 merged; #7–#9). Each app owns its domain computation and query tools; diet
-   photo via Qwen-VL or canned. Gap: `health.monitoring_completed` (§5) is not emitted yet (#15).
+   photo via Qwen-VL or canned. `health.monitoring_completed` (§5) is emitted when a high period
+   ends on the app clock (#18).
 2. UI: calendar (week view with PPMA-tentative styling), diet (photo log plus the day's kcal ring),
    workout, health (weight/vitals), mail (inbox/outbox, drafts with **Send**) (#12).
 3. Mega-entrance: the shell (`shell/`) placing app cards from `shell/suite.json`, and the
@@ -264,11 +265,14 @@ Status 2026-10-11: built, reviewed and merged (PR numbers below).
    (#6, #10, #12).
 4. Director: scenario YAML (`beats: [{id, title, at, actions, note}]`, world actions only),
    keypress stepping (#11).
-5. Seeded history generator (§4), `make world` (#11). Gap: the learned policy entries (§4) are
-   not seeded yet.
-6. PPMA Live panel: not started; needs the core's `/_demo/ledger`.
+5. Seeded history generator (§4), `make world` (#11), including the learned policy entries (#17).
+   Real test photos with canned estimates: `data/test-photos/` (#21, in review).
+6. PPMA Live panel (`tools/live-panel`, #22): reads the core's `/_demo/ledger` (shape proposed in
+   PPMA#54); `LIVE_PANEL_FAKE=1` serves a fixture until the core does.
 7. `guide/`: the suite guide (data), describing how the five apps relate. It seeds PPMA's
    playbook (#11).
+8. One-command stack: `make demo-up` / `demo-down` / `demo-reset`, `make director scenario=<name>`
+   (#19, #22).
 
 ## 9. Schedule and scope
 
@@ -290,6 +294,37 @@ down the fallback ladder instead (Goal). Only extras outside S1 and S2 (e.g. a w
 be cut. S1 beat 2 shows the run block auto-added straight away: the demo starts with learned
 thresholds (§3), so there is no ask → auto progression on camera. That progression is threshold
 learning, which is outside the video.
+
+### Rehearsal checklist
+
+Once, before the first take:
+
+- [ ] PPMA at the agreed commit with `--profile demo` and replay cassettes from the last good live
+      rehearsal (`/_demo/clock`, `/_demo/reset`, `/_demo/ledger` answer).
+- [ ] Suite at `main`: `uv sync`, `pnpm install`, `make world` (seed 7, today 2026-10-13).
+- [ ] Photos: `data/test-photos/` (suite #21 merged); S1's lunch is `double_cheeseburger_fries_shake.jpg`,
+      canned at 1,650 kcal.
+- [ ] Ports 8001–8005, 8080, 8090, 8099 and 8765 are free (`make demo-up` refuses otherwise), then
+      `make demo-up PPMA_DIR=… PPMA_PROFILE=demo` once (it builds the UIs).
+- [ ] Screen at 1920×1080: shell (`:8080`) on the left half, Live panel (`:8090`) on the right;
+      system notifications off; the honesty line ready as the first frame (§1).
+
+Each take:
+
+1. `make demo-reset PPMA_DIR=… PPMA_PROFILE=demo`: fresh app state and a fresh PPMA. The panel
+   empties and its clock resets.
+2. `make director scenario=s1`, one keypress per beat. Presenter input only at beats 10 (pick
+   Sat, type "Alex, Jordan", **Invite**), 11 (**Send** both drafts in mail) and 13 (tap Sam,
+   **Send**).
+3. At each beat, compare the panel with §6's PPMA column. A core-side mismatch is a PPMA issue,
+   a suite-side one a suite PR; never patch it in the scenario.
+4. `make demo-reset …`, then `make director scenario=s2`. No presenter input: at beat 3, doing
+   nothing *is* the action.
+5. A take is **stable** when two replay runs in a row produce the same ledger:
+   `curl -s 'http://127.0.0.1:8765/_demo/ledger?space=demo&limit=10000' | jq -c '.entries[] |
+   {kind, type, target, confidence, status, path}' > take-N.jsonl`, then `diff` the two files.
+6. After the session: `make demo-down`. Logs are in `.data/logs/`. Stage files by explicit path,
+   never `git add -A` (live runs write into the tree).
 
 ## 10. Open questions (need answers before Monday)
 
