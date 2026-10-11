@@ -240,7 +240,7 @@ async def test_advancing_the_clock_wakes_command_expiry_without_real_sleep(
 
 
 @pytest.mark.anyio
-async def test_reset_bumps_epoch_head_and_clears_manifests(tmp_path: Path) -> None:
+async def test_reset_changes_epoch_and_clears_manifests(tmp_path: Path) -> None:
     async with running_demo(tmp_path) as app:
         await _register(app, "notes")
         await _ingest(app, DEMO, helpers.event(DEMO, "user.correction", payload={"text": "x"}))
@@ -248,8 +248,8 @@ async def test_reset_bumps_epoch_head_and_clears_manifests(tmp_path: Path) -> No
 
         assert (await _reset(app)).status == 200
         after = await _ledger(app)
-        assert after["epoch"] > before["epoch"]
-        assert after["head"] > before["head"]
+        assert after["epoch"] != before["epoch"]
+        assert after["head"] == 0
         assert after["entries"] == []
 
         # The manifest is gone: the same request no longer yields a command (gate drops it).
@@ -285,10 +285,77 @@ async def test_repeated_reset_under_concurrent_ingress_never_crosses_takes(
         await asyncio.gather(
             *(send(index) for index in range(6)),
             *(_reset(app) for _ in range(3)),
-            return_exceptions=True,
         )
 
         final = await _ledger(app, limit=10000)
         cursors = [entry["cursor"] for entry in final["entries"]]
         assert cursors == sorted(cursors)
         assert len(cursors) == len(set(cursors))
+
+
+@pytest.mark.anyio
+async def test_reset_epoch_is_string_and_empty_head_is_zero(tmp_path: Path) -> None:
+    async with running_demo(tmp_path) as app:
+        await _ingest(app, DEMO, helpers.event(DEMO, "notes.ping"))
+        old = await _ledger(app)
+        assert isinstance(old["epoch"], str)
+        assert (await _reset(app)).status == 200
+        fresh = await _ledger(app)
+        assert isinstance(fresh["epoch"], str)
+        assert fresh["epoch"] != old["epoch"]
+        assert fresh["head"] == 0
+        assert fresh["entries"] == []
+        for _ in range(old["head"] + 1):
+            await _ingest(app, DEMO, helpers.event(DEMO, "notes.ping"))
+        grown = await _ledger(app)
+        assert grown["head"] > old["head"]
+        assert grown["epoch"] != old["epoch"]
+
+
+@pytest.mark.anyio
+async def test_clock_cannot_rewind_after_recorded_activity(tmp_path: Path) -> None:
+    async with running_demo(tmp_path) as app:
+        await _ingest(app, DEMO, helpers.event(DEMO, "notes.ping"))
+        assert (await _post_clock(app, {"now": "2026-09-01T00:00:00Z"})).status == 409
+
+
+@pytest.mark.anyio
+async def test_reset_waits_for_inflight_ingress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with running_demo(tmp_path) as app:
+        entered, release = asyncio.Event(), asyncio.Event()
+        old = app.state.demo.current
+        original = old.runtime.doorbell.ingest
+
+        async def paused(space: str, batch: MessageBatch) -> Any:
+            entered.set()
+            await release.wait()
+            return await original(space, batch)
+
+        monkeypatch.setattr(old.runtime.doorbell, "ingest", paused)
+        sending = asyncio.create_task(_ingest(app, DEMO, helpers.event(DEMO, "notes.ping")))
+        await entered.wait()
+        resetting = asyncio.create_task(_reset(app))
+        await asyncio.sleep(0)
+        assert not resetting.done()
+        assert app.state.demo.current is old
+        release.set()
+        assert (await sending).status == 202
+        assert (await resetting).status == 200
+        assert (await _ledger(app))["head"] == 0
+
+
+@pytest.mark.anyio
+async def test_reset_ends_old_sse_and_clears_resume_cursor(tmp_path: Path) -> None:
+    from ppma.api.app import _delivery_bytes
+
+    async with running_demo(tmp_path) as app:
+        old = app.state.demo.current
+        iterator = _delivery_bytes(old.runtime, DEMO, "notes", 123, clear_cursor=True)
+        pending = asyncio.ensure_future(anext(iterator))
+        await asyncio.sleep(0)
+        assert (await _reset(app)).status == 200
+        assert await asyncio.wait_for(pending, timeout=1) == b"id:\n\n"
+        with pytest.raises(StopAsyncIteration):
+            await anext(iterator)

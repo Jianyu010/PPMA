@@ -91,3 +91,33 @@ async def test_commands_and_projection_events_are_observed_as_ledger_appends() -
 
     appended = [o.entry.message.type for o in seen if isinstance(o, LedgerObserved)]
     assert appended == ["ppma.memory_updated"]
+
+
+@pytest.mark.anyio
+async def test_reapplying_decision_does_not_duplicate_command_observation() -> None:
+    from ppma.epistemic.decisions import CommandDraft
+
+    seen: list[Observation] = []
+    committer = _committer(seen)
+    decision = ActivationDecision(
+        decision_id=new_ulid(),
+        kind=DecisionKind.ISSUE_COMMAND,
+        rationale="notify",
+        commands=(
+            CommandDraft(
+                type="ui.notify",
+                target="notes",
+                args={},
+                rationale="why",
+                confidence=0.9,
+                calibrated=False,
+                expires_at=datetime(2027, 1, 1, tzinfo=UTC),
+            ),
+        ),
+    )
+    await committer.apply("s", decision, trigger="m1", confidences=(0.5,))
+    await committer.apply("s", decision, trigger="m1", confidences=(0.5,))
+    commands = [
+        o for o in seen if isinstance(o, LedgerObserved) and o.entry.message.kind is Kind.COMMAND
+    ]
+    assert len(commands) == 1

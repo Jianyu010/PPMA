@@ -17,11 +17,12 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ppma.api.auth import Authenticator
+from ppma.api.demo import DemoIsolation
 from ppma.api.demo import router as demo_router
 from ppma.api.sse import frame, with_heartbeats
 from ppma.epistemic.core import EpistemicCore
 from ppma.epistemic.views import Views
-from ppma.runtime.demo import DemoController
+from ppma.runtime.demo import DemoController, Generation
 from ppma.runtime.doorbell import IngestRejected
 from ppma.runtime.service import Runtime
 from ppma_contracts.converse import ConverseRequest
@@ -80,21 +81,21 @@ def _demo(request: Request) -> DemoController | None:
 def _get_runtime(request: Request) -> Runtime:
     demo = _demo(request)
     if demo is not None:
-        return demo.current.runtime
+        return cast(Generation, request.state.demo_generation).runtime
     return cast(Runtime, request.app.state.runtime)
 
 
 def _get_core(request: Request) -> EpistemicCore:
     demo = _demo(request)
     if demo is not None:
-        return demo.current.core
+        return cast(Generation, request.state.demo_generation).core
     return cast(EpistemicCore, request.app.state.core)
 
 
 def _get_views(request: Request) -> Views:
     demo = _demo(request)
     if demo is not None:
-        return demo.current.views
+        return cast(Generation, request.state.demo_generation).views
     return cast(Views, request.app.state.views)
 
 
@@ -143,7 +144,7 @@ def _parse_last_event_id(value: str | None) -> int:
 
 
 async def _delivery_bytes(
-    runtime: Runtime, space: str, app: str, after: int
+    runtime: Runtime, space: str, app: str, after: int, *, clear_cursor: bool = False
 ) -> AsyncIterator[bytes]:
     async for entry in runtime.delivery.stream(space, app, after=after):
         yield frame(
@@ -151,6 +152,9 @@ async def _delivery_bytes(
             event=entry.message.kind.value,
             id=str(entry.seq),
         )
+
+    if clear_cursor:
+        yield b"id:\n\n"
 
 
 async def stream(
@@ -163,7 +167,7 @@ async def stream(
     after = _parse_last_event_id(request.headers.get("Last-Event-ID"))
     return StreamingResponse(
         with_heartbeats(
-            _delivery_bytes(runtime, space, app, after),
+            _delivery_bytes(runtime, space, app, after, clear_cursor=_demo(request) is not None),
             interval=heartbeat_interval,
             is_disconnected=request.is_disconnected,
         ),
@@ -330,4 +334,5 @@ def create_app(
         )
     if demo is not None:
         app.include_router(demo_router)
+        app.add_middleware(DemoIsolation, controller=demo)
     return app

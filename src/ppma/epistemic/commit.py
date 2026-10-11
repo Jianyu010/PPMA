@@ -14,7 +14,9 @@ crash can lose a notification but never
 deliver a command whose decision is unrecorded.
 """
 
+import copy
 import hashlib
+import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -37,6 +39,8 @@ from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
 from ppma_contracts.manifest import AppManifest
 from ppma_contracts.standard import PPMA_DISPATCH_UPDATED, PPMA_MEMORY_UPDATED
+
+logger = logging.getLogger(__name__)
 
 CONVERSE_TURN = "converse.turn"
 """Message type of a recorded converse turn (docs/contract.md §4)."""
@@ -123,7 +127,10 @@ class Committer:
     def _observed(self, observation: Observation) -> None:
         """Hand ``observation`` to the configured observer, if any (diagnostic; never mutates)."""
         if self._observe is not None:
-            self._observe(observation)
+            try:
+                self._observe(copy.deepcopy(observation))
+            except Exception:
+                logger.exception("Diagnostic commit observer failed")
 
     async def record_inbound(self, message: Message) -> AppendResult:
         """Append an inbound app event to the ledger (dedupe is the ledger's responsibility).
@@ -244,6 +251,9 @@ class Committer:
                 version=result.version,
                 decision_id=decision.decision_id,
                 changes=observed,
+                command_ids=tuple(
+                    _command_id(decision.decision_id, i) for i in range(len(decision.commands))
+                ),
             )
         )
 
@@ -307,11 +317,6 @@ class Committer:
                 ).entry
             )
 
-        for entry in commands:
-            self._observed(LedgerObserved(entry=entry))
-        for entry in events:
-            self._observed(LedgerObserved(entry=entry))
-
         return Applied(
             version=result.version,
             commands=tuple(commands),
@@ -353,7 +358,10 @@ class Committer:
             decision_id=decision_id,
             expires_at=draft.expires_at,
         )
-        return await self._ledger.append(space, message)
+        result = await self._ledger.append(space, message)
+        if not result.duplicate:
+            self._observed(LedgerObserved(entry=result.entry))
+        return result
 
     async def _append_event(
         self,
@@ -376,7 +384,10 @@ class Committer:
             correlation_id=correlation_id,
             payload=dict(payload),
         )
-        return await self._ledger.append(space, message)
+        result = await self._ledger.append(space, message)
+        if not result.duplicate:
+            self._observed(LedgerObserved(entry=result.entry))
+        return result
 
     async def update_dispatch(
         self,
@@ -436,5 +447,4 @@ class Committer:
             PPMA_DISPATCH_UPDATED,
             {"dispatch_id": dispatch_id, "status": status.value, "progress": progress},
         )
-        self._observed(LedgerObserved(entry=event.entry))
         return Applied(version=result.version, commands=(), events=(event.entry,))

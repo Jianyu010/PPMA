@@ -33,7 +33,7 @@ from ppma.epistemic.core import EpistemicCore
 from ppma.epistemic.deliberation import Deliberation
 from ppma.epistemic.expiry import ExpiryPolicy
 from ppma.epistemic.gate import Gate
-from ppma.epistemic.observations import Observer
+from ppma.epistemic.observations import Observation, Observer
 from ppma.epistemic.views import Views
 from ppma.runtime.activation import Sleeper, default_sleep
 from ppma.runtime.demo import DemoController, Generation
@@ -97,9 +97,14 @@ def _build_fake(sandbox_root: Path) -> FastAPI:
 
 
 def _build_demo(sandbox_root: Path) -> FastAPI:
-    def factory(epoch: int, clock: DemoClock, tap: DemoTap) -> Generation:
+    def factory(epoch: str, clock: DemoClock, tap: DemoTap) -> Generation:
+        def observe(observation: Observation) -> None:
+            clock.seal()
+            tap.observe(observation)
+
+        (sandbox_root / epoch).mkdir(parents=True, exist_ok=True)
         runtime, core, views = _wire(
-            sandbox_root, clock=clock.now, sleep=clock.sleep, observer=tap.observe
+            sandbox_root / epoch, clock=clock.now, sleep=clock.sleep, observer=observe
         )
         return Generation(
             epoch=epoch, clock=clock, runtime=runtime, core=core, views=views, tap=tap

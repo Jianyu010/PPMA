@@ -39,17 +39,17 @@ Explicitly **not in scope** (honest gaps, not "done")
 ### DemoClock (`src/ppma/runtime/demo_clock.py`)
 
 - `now() -> datetime` (aware UTC), `sleep(seconds)` (virtual), `set(now)`, `advance_seconds(s)`,
-  `epoch`.
+  a per-take UUID epoch in the controller.
 - Waiters are `(target, Future)`; a move to `t` wakes every waiter with `target <= t` once.
   `sleep(<=0)` returns immediately and registers nothing. Cancellation removes the waiter in
   `finally`, so a cancelled expiry/dispatch task never leaves a stale sleeper.
 - **Time policy (documented in the module and `docs/contract.md`):**
   - Forward moves (`advance_seconds >= 0`, or `set` to a later instant) are always allowed.
-  - **Exactly one initial rewind** is allowed, and only while nothing has moved and no waiter
+  - **Exactly one initial rewind** is allowed, and only before recorded activity, any move or waiter
     exists: the director may set the clock back from the deterministic default to the history
     date before activity. After that, any backward move is rejected; a new take requires
     `POST /_demo/reset`.
-  - `set` rejects naive datetimes and non-UTC-aware values; `advance_seconds` rejects negatives.
+  - `set` rejects naive datetimes and normalizes aware offsets to UTC; `advance_seconds` rejects negatives.
 - Default start is deterministic: `2026-10-13T06:00:00Z`.
 
 ### Commit observation (`src/ppma/epistemic/observations.py` + `Committer.observe`)
@@ -82,12 +82,12 @@ Explicitly **not in scope** (honest gaps, not "done")
 
 ### DemoController + profiles (`src/ppma/runtime/demo.py`, `bootstrap.py`, `cli.py`)
 
-- `Generation` = epoch + clock + runtime + core + views + tap + generation scoped stores.
+- `Generation` = UUID string epoch + clock + runtime + core + views + tap + generation scoped stores.
 - `DemoController` holds the current generation behind an `asyncio.Lock`. `reset()` builds a new
   generation (fresh clock/stores/core/runtime/views/tap), starts it, swaps `current`, then
   `await`s the old runtime's `stop()`. Generations are fully disjoint, so in-flight old work writes
-  only to the discarded take. The controller keeps a **per-space monotonic cursor allocator** so
-  cursors keep increasing across takes (a tailer at `after=old_head` never replays).
+  only to the discarded take. Each take has its own cursor pool and a fresh UUID string epoch. Finite HTTP requests hold
+  a generation lease that excludes reset. Old SSE streams end and clear Last-Event-ID.
 - `bootstrap.build("demo")` builds the controller with a generation factory that wires adapters;
   `create_app(..., demo=controller)` resolves `runtime`/`core`/`views` from `demo.current` and
   mounts the demo router only when `demo is not None`. The lifespan starts/stops the controller
@@ -104,11 +104,11 @@ Explicitly **not in scope** (honest gaps, not "done")
    added→updated→retired; command_ids linkage; cursor monotonicity.
 4. `tests/api/test_demo.py` (end to end, lifespan): `fake` → `/_demo/*` 404; demo clock GET/POST
    validation; register manifest → ingest → decision/memory/command/explain data on the ledger;
-   paging/no-duplicates/space isolation; reset epoch + head grows; reset while a command expiry and
+   paging/no-duplicates/space isolation; string reset epoch + head resets to zero; reset while a command expiry and
    a dispatch are in flight cancels them; repeated reset under concurrent ingress cannot cross
-   takes; manifest → ingest → `advance_seconds` → command expiry with **no real sleep**.
+   takes; manifest → ingest → `advance_seconds` → command expiry without waiting for wall-time deadlines.
 
-## Baseline RED/GREEN and gate
+## Verification evidence
 
 Baseline (before any change), `uv sync --frozen` then `make check RUN="uv run --frozen"`:
 
@@ -119,8 +119,15 @@ contracts/generated/ is up to date (38 files).
 no breaking changes vs contracts-v0.1.0
 ```
 
-RED: the new tests fail (missing modules/routes). GREEN: after implementation the same command is
-green. Per-step RED/GREEN summaries are recorded in the final gate section below once run.
+Independent Mac review added failing regression tests for string epochs, rewind after ingress,
+mutable diagnostic snapshots, duplicate command observations and retirement attribution. Each
+was reproduced against the worker implementation and passed after its fix. Virtual dispatch
+timeout was reproduced with a stalled harness and verified using only demo-clock advancement.
+The final implementation also serializes finite requests with reset and closes old SSE followers
+with an empty SSE id, so reconnects start at the new authoritative ledger cursor.
+
+Local verification: `NO_PROXY=127.0.0.1,localhost make check` (loopback bypasses the Mac system
+proxy). The complete gate includes fake-backend conformance and contract checks.
 
 ## Verification
 
@@ -135,3 +142,8 @@ uv run --frozen ppma serve --profile demo    # manual: GET/POST /_demo/clock, /_
 - Suite guide loading and playbook memory; scenario beliefs/commands (S1/S2); scheduler beyond
   command-expiry timers; real inference adapters; `ui.notify.severity`; contract release (the
   `/_demo` routes are outside v0, so none is needed).
+
+Final Mac gate (2026-10-11): `make check` with loopback `NO_PROXY` and the temporary
+`oasdiff` binary on `PATH`: 570 unit/contract tests, 31 conformance tests; lint, formatting,
+strict types, all seven import contracts, generated-contract drift and breaking comparison
+against `contracts-v0.1.0` passed. No contract files, dependencies or lockfile changed.

@@ -1,5 +1,6 @@
 """Unit tests for ``ppma.runtime.demo_tap`` — rendering and cursor guarantees (PPMA#54)."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -102,22 +103,25 @@ def test_outcome_with_unknown_command_type_is_null_not_invented() -> None:
 def test_decision_and_command_link_by_ids() -> None:
     tap = DemoTap(CursorPool())
     decision_id = new_ulid()
+    command = _command(decision_id)
     tap.observe(
-        _state(
-            _SPACE,
-            decision_id,
-            (
-                f"decisions/{decision_id}",
-                {
-                    "kind": "issue_command",
-                    "rationale": "because",
-                    "basis": [{"kind": "event", "ref": "m1", "note": None}],
-                    "trigger": "m1",
-                },
+        replace(
+            _state(
+                _SPACE,
+                decision_id,
+                (
+                    f"decisions/{decision_id}",
+                    {
+                        "kind": "issue_command",
+                        "rationale": "because",
+                        "basis": [{"kind": "event", "ref": "m1", "note": None}],
+                        "trigger": "m1",
+                    },
+                ),
             ),
+            command_ids=(command.id,),
         )
     )
-    command = _command(decision_id)
     tap.observe(LedgerObserved(entry=_entry(command)))
 
     _, page = tap.snapshot(_SPACE, after=0, limit=10)
@@ -194,13 +198,40 @@ def test_spaces_are_isolated() -> None:
     assert [entry["source_app"] for entry in elsewhere] == ["mail"]
 
 
-def test_reset_reserves_head_so_a_new_take_is_strictly_greater() -> None:
-    cursors = CursorPool()
-    tap = DemoTap(cursors)
-    tap.observe(LedgerObserved(entry=_entry(_event("notes.a"))))
-    old_head = tap.snapshot(_SPACE, after=0, limit=10)[0]
+def test_snapshot_cannot_mutate_diagnostic_history() -> None:
+    tap = DemoTap(CursorPool())
+    tap.observe(LedgerObserved(entry=_entry(_event("notes.a", payload={"nested": {"x": 1}}))))
+    _, first = tap.snapshot(_SPACE, after=0, limit=10)
+    first[0]["payload"]["nested"]["x"] = 2
+    _, again = tap.snapshot(_SPACE, after=0, limit=10)
+    assert again[0]["payload"]["nested"]["x"] == 1
 
-    cursors.reserve_reset()
-    fresh = DemoTap(cursors)
-    new_head = fresh.snapshot(_SPACE, after=0, limit=10)[0]
-    assert new_head > old_head
+
+def test_decision_links_are_complete_before_command_observation() -> None:
+    from dataclasses import replace
+
+    tap = DemoTap(CursorPool())
+    command = _command(new_ulid())
+    observation = _state(
+        _SPACE,
+        command.decision_id,
+        (f"decisions/{command.decision_id}", {"kind": "issue_command", "trigger": "m1"}),
+    )
+    observation = replace(observation, command_ids=(command.id,))
+    tap.observe(observation)
+    _, first = tap.snapshot(_SPACE, after=0, limit=10)
+    assert first[0]["command_ids"] == [command.id]
+    tap.observe(LedgerObserved(entry=_entry(command)))
+    _, again = tap.snapshot(_SPACE, after=0, limit=10)
+    assert again[0] == first[0]
+
+
+def test_retirement_links_the_retiring_decision() -> None:
+    tap = DemoTap(CursorPool())
+    key = "memory/about_me/statements/s1"
+    value = {"text": "old belief", "origin": "inferred", "confidence": 0.7}
+    tap.observe(_state(_SPACE, "creator", (key, value)))
+    tap.observe(_state(_SPACE, "retirer", (key, None)))
+    _, page = tap.snapshot(_SPACE, after=0, limit=10)
+    assert page[-1]["decision_id"] == "retirer"
+    assert page[-1]["text"] == "old belief"

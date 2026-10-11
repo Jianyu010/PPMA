@@ -282,14 +282,16 @@ loopback proxy). The `fake` profile mounts none of them. Contract routes keep th
 
 **Time policy.** The clock is UTC and freezes between director moves. Forward moves are always
 allowed. Exactly one initial rewind is allowed — from the deterministic default
-`2026-10-13T06:00:00Z` back to the history date — and only before any move or pending sleeper;
+`2026-10-13T06:00:00Z` back to the history date — and only before any move, recorded activity or pending sleeper;
 after that, a backward move needs `POST /_demo/reset`. Virtual `sleep` wakes when a move reaches its
 target and removes itself on cancellation, so command-expiry and dispatch timers follow sim time.
 
 **Ledger.** A diagnostic, append-only tap of *actually committed* records (never authoritative
 state). Common fields are `cursor`, `at` (demo time) and `kind`; `cursor` is per space, strictly
-ascending, and keeps increasing across resets (so a tailer at the old `head` never replays), while
-`epoch` identifies a new take. Kinds and fields:
+ascending, within a take. Reset clears the head to zero and restarts cursors; the fresh string
+`epoch` identifies each take, including across server restarts. Reset ends existing SSE streams
+and sends an empty SSE id to clear the resume cursor; clients reconnect to the new take.
+Finite requests are serialized with reset. Kinds and fields:
 
 - `event`: `message_id, type, source_app, occurred_at, payload`.
 - `outcome`: `message_id, command_id, command_type|null, source_app, status, path, result?`

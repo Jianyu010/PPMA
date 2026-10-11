@@ -11,9 +11,11 @@ stop, so no old task can touch the new take and the lifespan never closes over a
 """
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from uuid import uuid4
 
 from ppma.epistemic.core import EpistemicCore
 from ppma.epistemic.views import Views
@@ -26,7 +28,7 @@ from ppma.runtime.service import Runtime
 class Generation:
     """One demo take: epoch, clock, Runtime, Core, views and ledger tap."""
 
-    epoch: int
+    epoch: str
     clock: DemoClock
     runtime: Runtime
     core: EpistemicCore
@@ -34,7 +36,7 @@ class Generation:
     tap: DemoTap
 
 
-GenerationFactory = Callable[[int, DemoClock, DemoTap], Generation]
+GenerationFactory = Callable[[str, DemoClock, DemoTap], Generation]
 """Builds a fresh generation from an epoch, a fresh clock and a fresh tap."""
 
 
@@ -48,15 +50,20 @@ class DemoController:
     def __init__(self, factory: GenerationFactory, *, start: datetime = DEFAULT_DEMO_START) -> None:
         self._factory = factory
         self._start = start
-        self._cursors = CursorPool()
         self._lock = asyncio.Lock()
-        self._generation = self._build(0)
+        self._generation = self._build()
         self._started = False
 
     @property
     def current(self) -> Generation:
         """The live generation."""
         return self._generation
+
+    @asynccontextmanager
+    async def lease(self) -> AsyncIterator[Generation]:
+        """Bind a finite request to a take while excluding reset."""
+        async with self._lock:
+            yield self._generation
 
     async def start(self) -> None:
         """Start the current generation (idempotent)."""
@@ -77,13 +84,12 @@ class DemoController:
     async def reset(self) -> Generation:
         """Build a fresh generation, swap it in, then stop the old one; returns the new take.
 
-        The cursor pool reserves each known space's head first, so the new take reports a strictly
-        greater ``head`` and a tailer at the previous head never replays the old records.
+        Each take owns its cursor pool. A fresh string epoch identifies resets even when
+        the new history already exceeds the old head between polls.
         """
         async with self._lock:
             old = self._generation
-            self._cursors.reserve_reset()
-            generation = self._build(old.epoch + 1)
+            generation = self._build()
             await generation.runtime.start()
             self._generation = generation
             if self._started:
@@ -91,7 +97,7 @@ class DemoController:
             self._started = True
             return generation
 
-    def _build(self, epoch: int) -> Generation:
+    def _build(self) -> Generation:
         clock = DemoClock(start=self._start)
-        tap = DemoTap(self._cursors)
-        return self._factory(epoch, clock, tap)
+        tap = DemoTap(CursorPool())
+        return self._factory(str(uuid4()), clock, tap)

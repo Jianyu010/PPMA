@@ -6,11 +6,11 @@ reads it, so "the sim" drives expiry and scheduled work instead of wall time.
 
 Time policy (also documented in ``docs/contract.md`` §11):
 
-- ``now`` is always timezone-aware UTC. Naive or non-UTC input is rejected.
+- ``now`` is always timezone-aware UTC. Naive input is rejected; aware offsets normalize to UTC.
 - Forward moves (``advance_seconds >= 0`` or ``set`` to a later instant) are always allowed.
 - **Exactly one initial rewind** is allowed: the director may set the clock back from the
-  deterministic default to the history date, but only while the clock has never moved and no
-  sleeper is waiting. After that, any backward move is rejected; a new take needs
+  deterministic default to the history date, before recorded activity, any move or sleeper.
+  After that, any backward move is rejected; a new take needs
   ``POST /_demo/reset``.
 
 Waiters are ``(target, future)`` pairs; a move to ``t`` resolves every waiter whose ``target <= t``
@@ -32,7 +32,7 @@ class ClockRewindError(ValueError):
 
 
 def _aware(now: datetime) -> datetime:
-    """Return ``now`` as timezone-aware UTC, rejecting naive or non-UTC values."""
+    """Return ``now`` as timezone-aware UTC, rejecting naive values."""
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("demo clock needs a timezone-aware timestamp")
     return now.astimezone(UTC)
@@ -53,6 +53,10 @@ class DemoClock:
         self._now = _aware(start)
         self._waiters: set[_Waiter] = set()
         self._moved = False
+
+    def seal(self) -> None:
+        """Disallow initial rewind once a take has recorded activity."""
+        self._moved = True
 
     def now(self) -> datetime:
         """The current sim instant (timezone-aware UTC)."""

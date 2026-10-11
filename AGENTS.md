@@ -52,7 +52,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   memory.
 - 2026-10-11 — ARCHITECTURE.md rewritten for ADR-0016–0020 (Proposed): memory items, surface,
   intake/action, goals, chat via agents.
-- 2026-10-11 — **Demo foundation landed (PPMA#54, branch `feat/demo-foundation`)**: `ppma serve
+- 2026-10-11 — **Demo foundation implemented (PPMA#54, branch `feat/demo-foundation`)**: `ppma serve
   --profile demo` runs the real API → Runtime → Epistemic Core → commit pipeline on the existing
   fake inference adapters, with a shared `DemoClock` (virtual `sleep`) injected into every
   timestamp/deadline path, `/_demo/clock`, `/_demo/reset` (rebuilds the object graph, new epoch)

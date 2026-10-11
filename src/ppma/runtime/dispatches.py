@@ -17,6 +17,7 @@ from ppma.epistemic.core import EpistemicCore
 from ppma.epistemic.decisions import ActivationDecision
 from ppma.epistemic.triggers import DispatchResultTrigger
 from ppma.gateway.harness import DispatchEnvelope, Harness
+from ppma.runtime.activation import Sleeper, default_sleep
 from ppma.runtime.lanes import LaneItem, Lanes
 from ppma_contracts.dispatches import DispatchStatus
 
@@ -36,12 +37,14 @@ class DispatchRunner:
         lanes: Lanes,
         *,
         clock: Callable[[], datetime] = _utcnow,
+        sleep: Sleeper = default_sleep,
     ) -> None:
         self._core = core
         self._harness = harness
         self._sandbox = sandbox
         self._dispatches = lanes["dispatches"]
         self._clock = clock
+        self._sleep = sleep
 
     async def start_dispatch(
         self, space: str, decision: ActivationDecision, dispatch_id: str
@@ -60,7 +63,7 @@ class DispatchRunner:
             stop_conditions=dispatch.stop_conditions,
             workspace=self._sandbox.create(dispatch_id),
         )
-        result = await run_dispatch(self._harness, envelope, clock=self._clock)
+        result = await run_dispatch(self._harness, envelope, clock=self._clock, sleep=self._sleep)
         await self._core.dispatch_status(space, dispatch_id, DispatchStatus.REVIEWING)
         self._dispatches.submit_detached(
             LaneItem(

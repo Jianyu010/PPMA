@@ -9,7 +9,7 @@ invariant 4).
 """
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -85,6 +85,7 @@ async def run_dispatch(
     envelope: DispatchEnvelope,
     *,
     clock: Callable[[], datetime] = _utc_now,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> DispatchResult:
     """Run ``envelope`` on ``harness`` under its budget and return a staged ``DispatchResult``.
 
@@ -105,7 +106,7 @@ async def run_dispatch(
             clock(),
         )
     try:
-        result = await asyncio.wait_for(harness.run(envelope), timeout=timeout)
+        result = await _run_with_timeout(harness, envelope, timeout, sleep)
     except TimeoutError:
         return _failure(
             harness.name,
@@ -154,3 +155,24 @@ async def run_dispatch(
         if violation is not None:
             return _budget_exceeded(result, violation)
     return await asyncio.to_thread(stage, result, envelope.workspace)
+
+
+async def _run_with_timeout(
+    harness: Harness,
+    envelope: DispatchEnvelope,
+    timeout: float,
+    sleep: Callable[[float], Awaitable[None]],
+) -> DispatchResult:
+    """Race the harness against the injected timer and settle both tasks before returning."""
+    running = asyncio.create_task(harness.run(envelope))
+    timer = asyncio.ensure_future(sleep(timeout))
+    try:
+        done, _ = await asyncio.wait((running, timer), return_when=asyncio.FIRST_COMPLETED)
+        if running in done:
+            return running.result()
+        timer.result()
+        raise TimeoutError
+    finally:
+        running.cancel()
+        timer.cancel()
+        await asyncio.gather(running, timer, return_exceptions=True)

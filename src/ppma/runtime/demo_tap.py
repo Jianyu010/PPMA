@@ -8,8 +8,9 @@ Guarantees:
 
 - Append-only: every commit is observed, so intermediate memory updates and retirements are kept,
   never collapsed to the latest state.
-- Cursors are per space and strictly ascending, allocated from a shared :class:`CursorPool` that
-  survives resets, so a tailer at ``after=<old head>`` never replays a previous take.
+- Cursors are per space and strictly ascending, allocated from a take-local
+  :class:`CursorPool`. Cursors reset with a fresh epoch, which lets the panel discard its
+  previous cursor.
 - Repeated polling and concurrent commits cannot duplicate a cursor: allocation is synchronous
   within the single event loop, and a read never allocates.
 
@@ -18,6 +19,7 @@ timer lives in the Runtime, outside the commit path. The cursor and record compl
 without it; backing it needs scheduler wiring that this slice does not add.
 """
 
+import copy
 from typing import Any
 
 from ppma.epistemic.observations import LedgerObserved, Observation, StateObserved
@@ -51,11 +53,6 @@ class CursorPool:
         """The highest cursor allocated in ``space`` (0 if none)."""
         return self._heads.get(space, 0)
 
-    def reserve_reset(self) -> None:
-        """Advance every known space's head so a fresh take reports a strictly greater head."""
-        for space in self._heads:
-            self._heads[space] += 1
-
 
 class DemoTap:
     """Renders committed records into diagnostic ledger entries for the PPMA stage (PPMA#54)."""
@@ -66,7 +63,6 @@ class DemoTap:
         self._statements: dict[str, set[tuple[str, str]]] = {}
         self._outcome_ids: set[str] = set()
         self._command_types: dict[str, str] = {}
-        self._decisions: dict[str, tuple[str, int]] = {}
 
     # ------------------------------------------------------------------ observe
     def observe(self, observation: Observation) -> None:
@@ -120,10 +116,6 @@ class DemoTap:
                 "expires_at": message.expires_at.isoformat() if message.expires_at else None,
             },
         )
-        linked = self._decisions.get(message.decision_id or "")
-        if linked is not None:
-            space, decision_index = linked
-            self._entries[space][decision_index]["command_ids"].append(message.id)
 
     def _observe_outcome(self, message: Message, at: str) -> None:
         self._outcome_ids.add(message.id)
@@ -149,7 +141,9 @@ class DemoTap:
             if change.key.startswith(_MEMORY):
                 self._observe_memory(observation.space, change.key, change.value, at, observation)
             elif change.key.startswith(_DECISIONS):
-                self._observe_decision(observation.space, change.key, change.value, at)
+                self._observe_decision(
+                    observation.space, change.key, change.value, at, observation.command_ids
+                )
             elif change.key.startswith(_DISPATCHES):
                 self._observe_dispatch(observation.space, change.key, change.value, at)
 
@@ -176,6 +170,7 @@ class DemoTap:
                 "op": "retired",
             }
             rendered.update(self._statement_fields(space, identity))
+            rendered["decision_id"] = observation.decision_id
         else:
             op = "updated" if identity in seen else "added"
             seen.add(identity)
@@ -203,7 +198,9 @@ class DemoTap:
                 return {field: entry[field] for field in _STATEMENT_FIELDS if field in entry}
         return {}
 
-    def _observe_decision(self, space: str, key: str, value: JsonObject | None, at: str) -> None:
+    def _observe_decision(
+        self, space: str, key: str, value: JsonObject | None, at: str, command_ids: tuple[str, ...]
+    ) -> None:
         if value is None:
             return
         decision_id = key.removeprefix(_DECISIONS)
@@ -215,10 +212,9 @@ class DemoTap:
             "activation": value.get("kind"),
             "rationale": value.get("rationale"),
             "basis": [self._basis_item(item) for item in value.get("basis", [])],
-            "command_ids": [],
+            "command_ids": list(command_ids),
         }
-        index = self._append(space, entry)
-        self._decisions[decision_id] = (space, index)
+        self._append(space, entry)
 
     @staticmethod
     def _basis_item(item: JsonObject) -> Entry:
@@ -255,4 +251,4 @@ class DemoTap:
     def snapshot(self, space: str, *, after: int, limit: int) -> tuple[int, list[Entry]]:
         """Return ``(head, page)``: ``space`` entries with ``cursor > after``, at most ``limit``."""
         page = [entry for entry in self._entries.get(space, []) if entry["cursor"] > after][:limit]
-        return self._cursors.head(space), page
+        return self._cursors.head(space), copy.deepcopy(page)

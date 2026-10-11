@@ -11,6 +11,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, model_validator
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ppma.runtime.demo import DemoController
 from ppma.runtime.demo_clock import ClockRewindError
@@ -24,7 +25,7 @@ router = APIRouter(tags=["demo"])
 class ClockPatch(BaseModel):
     """A clock move: exactly one of ``now`` (jump) or ``advance_seconds`` (forward step)."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     now: str | None = None
     advance_seconds: float | None = None
@@ -64,7 +65,7 @@ async def set_clock(body: ClockPatch, request: Request) -> dict[str, Any]:
             generation.clock.advance_seconds(body.advance_seconds)
     except ClockRewindError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except ValueError as exc:
+    except (ValueError, OverflowError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"now": generation.clock.now().isoformat(), "epoch": generation.epoch}
 
@@ -93,3 +94,23 @@ async def ledger(
         "epoch": generation.epoch,
         "entries": entries,
     }
+
+
+class DemoIsolation:
+    """Bind each request to one generation; serialize finite requests with reset."""
+
+    def __init__(self, app: ASGIApp, controller: DemoController) -> None:
+        self.app = app
+        self.controller = controller
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["path"] == "/_demo/reset":
+            await self.app(scope, receive, send)
+            return
+        streaming = scope["path"].endswith("/stream")
+        async with self.controller.lease() as generation:
+            scope.setdefault("state", {})["demo_generation"] = generation
+            if not streaming:
+                await self.app(scope, receive, send)
+                return
+        await self.app(scope, receive, send)

@@ -82,7 +82,7 @@ class Runtime:
             DISPATCHES.name: Lane(DISPATCHES.name, DISPATCHES, 1, self._handle),
         }
         self._lanes: Lanes = lanes
-        self._dispatches = DispatchRunner(core, harness, sandbox, lanes, clock=clock)
+        self._dispatches = DispatchRunner(core, harness, sandbox, lanes, clock=clock, sleep=sleep)
         self._timers = ExpiryTimers(
             grace=expiry_grace, clock=clock, sleep=sleep, submit=self._submit_timer_trigger
         )
@@ -91,11 +91,13 @@ class Runtime:
 
     async def start(self) -> None:
         """Start every lane's worker pool."""
+        self.delivery.open()
         for lane in self._lanes.values():
             await lane.start()
 
     async def stop(self) -> None:
         """Stop every lane's worker pool, then cancel and await any outstanding dispatch tasks."""
+        self.delivery.close()
         for lane in self._lanes.values():
             await lane.stop()
         tasks = list(self._tasks)

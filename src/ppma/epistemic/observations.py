@@ -30,6 +30,7 @@ class StateObserved:
     version: int
     decision_id: str | None
     changes: tuple[StateChangeObserved, ...]
+    command_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
