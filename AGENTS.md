@@ -52,6 +52,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   memory.
 - 2026-10-11 — ARCHITECTURE.md rewritten for ADR-0016–0020 (Proposed): memory items, surface,
   intake/action, goals, chat via agents.
+- 2026-10-11 — **Decisions (#71):** ADR-0016–0020 accepted. The demo runs on hand-written
+  inference fixtures at the south ports (no real JEV/LLM/VLM yet); the core defines the fixture
+  format and replay, the suite writes the per-beat content. `ui.notify.severity` accepted
+  (additive; needs `contracts-v0.2.0`). The owner is building PPMA#54 (demo profile).
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not

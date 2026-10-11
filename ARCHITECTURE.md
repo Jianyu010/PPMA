@@ -2,7 +2,7 @@
 
 **PPMA — Persistent Proactive Management Agent.** This file is the scaffold: components, memory,
 surface, action, boundaries, invariants and the code map. It describes the target architecture of
-ADR-0016–0020, which are Proposed until maintainers accept them; built vs planned is marked per
+ADR-0016–0020 (accepted 2026-10-11, #71); built vs planned is marked per
 component. It descends from `docs/vision/ppma-architecture-zh.md` (2025-09-25). Where this file
 and the ADRs disagree, the ADRs win.
 

@@ -7,7 +7,8 @@ by **Fri 2026-10-16**. Progress: the checkbox tracker at the end of §8.
 > `Jianyu010/PPMA` and in `Jianyu010/ppma-health-suite`. Change both in the same sitting (twin PRs;
 > merge the PPMA one first). The suite's `make check` runs `plan-sync`, which fails when its copy
 > differs from PPMA's `main`. A red `plan-sync`, or any difference you notice, is an alarm:
-> reconcile both copies before other work.
+> reconcile both copies before other work. After the demo phase the two copies may evolve
+> independently; `plan-sync` is retired then (PPMA#71).
 
 ## Goal
 
@@ -18,16 +19,19 @@ whole goal; everything else in this plan serves these two scenarios.
 |---|---|---|
 | **The world** (the user, devices, inboxes) | Simulated: director, datagen, `/_sim/*`. Includes the user's **starting execution-policy thresholds**, seeded as already learned after weeks of use (§3, §4) | Unavoidable in any demo; it's input, not system |
 | **The system** (six apps + the core's whole pipeline: memory, calibration, gate, commands, outcomes) | **Real code paths, nothing scripted** | This is what the video claims |
-| **Inference** (LLM / JEV / vision outputs at the south ports) | Real calls while rehearsing, **recorded and replayed** deterministically for takes; hand-written fixtures where a model isn't ready | Reproducible takes, no flaky API on take 7 |
+| **Inference** (LLM / JEV / vision outputs at the south ports) | **Hand-written fixtures** for the demo (decided 2026-10-11, PPMA#71): fixed backends behind the real ports. Swapping them for inference services makes the demo the real thing (next phase) | Reproducible takes; the demo shows *"if it works, you get this"* |
 
 The diet app's photo estimate is inference too: a real Qwen-VL estimator, or canned estimates for
 the demo photos.
 
-**Fallback ladder.** The suite is identical on every rung.
+**Fallback ladder.** The suite is identical on every rung. **The demo runs on rung 2** (decided
+2026-10-11, PPMA#71): real LLM/VLM/JEV performance is uncertain, so the fixtures come first.
 
-1. **Target:** the core's real pipeline, with recorded real inference replayed.
-2. **Fallback:** the same pipeline, with hand-written inference fixtures at the south ports
-   (`decide`, `extract`, `generate`, `perceive`) and recorded dispatch results at `Harness`.
+1. **Next phase:** the core's real pipeline with real inference services swapped in behind the same
+   ports, and the core reliably reaching the fixture behaviour.
+2. **Demo:** the same pipeline, with hand-written inference fixtures at the south ports
+   (`decide`, `extract`, `generate`, `perceive`) and fixed dispatch results at `Harness`. The core
+   defines the fixture format and replay (PPMA#54); the suite writes the per-beat content.
 3. **Never:** scripted PPMA commands per beat. That would break the honesty line and the contract's
    first invariant (apps report facts, PPMA decides).
 
@@ -56,9 +60,9 @@ real chain; every later step gets deterministic, pre-recorded returns (canned es
 inference fixtures). S2 is driven by **passive** inputs: apps report pre-generated facts on their
 own, and the point is to watch them travel from app to PPMA and turn into consequences.
 
-Honesty line (on screen at the start): *"Devices and inboxes are simulated. Every decision you see
-is made live by PPMA."* The director (§3) only plays the world. It never tells PPMA what to do
-(invariant 1).
+Opening line (on screen at the start): *"Devices and inboxes are simulated."* The video states what
+happens; it does not describe the backend (decided 2026-10-11, PPMA#71). The director (§3) only
+plays the world. It never tells PPMA what to do (invariant 1).
 
 ## 2. Architecture of the demo
 
@@ -69,7 +73,7 @@ is made live by PPMA."* The director (§3) only plays the world. It never tells 
  │  └ megaentrance app          │◄── SSE /stream ──────│  API → Runtime → Epistemic Core  │
  │     renders ui.notify/ask/   │─── POST /messages ──►│   Deliberation + playbook memory │
  │     deliver_brief, Why?      │                      │  adapters: deepseek, qwen-vl,    │
- │ Health suite web app         │                      │   replay cassettes, claude-code  │
+ │ Health suite web app         │                      │   fixtures (demo), claude-code   │
  │  calendar · diet · workout · │◄── SSE ─────────────│   harness, demo clock            │
  │  health · mail  (5 app ids)  │─── POST ───────────►│  /_demo/* (clock, reset, ledger) │
  │ PPMA stage (full screen)     │◄── /_demo/ledger ────│                                  │
@@ -146,13 +150,14 @@ deterministic domain code in each app.
 | Invite drafts in the user's voice | dispatch | `Harness` |
 | Deep vitals analysis (S2) | dispatch | `Harness`, Claude Code on a stronger model |
 
-Every model call goes through a **record/replay wrapper** (cassettes). We rehearse live, then
-record final takes in replay mode, so a flaky API call can't ruin take 7.
+Every model call goes through the south ports. For the demo they serve **hand-written fixtures**:
+fixed backends that make every take deterministic (PPMA#71). Swapping them for real inference
+services, and making the core reliably reach the same behaviour, is the next phase.
 
 **Confidence (decided 2026-10-11).** A command's emitted confidence is P(command correct as issued)
 (invariant 10). It comes from the JEV-class `decide` adapter, which emits calibrated confidence
-(`calibrated=True`). In the demo its outputs are replayed recordings or hand-written fixtures (Goal,
-fallback ladder). The Calibrator passes calibrated values through unchanged, so invariant 10 holds.
+(`calibrated=True`). In the demo its outputs are hand-written fixtures; there is no real JEV model
+for now (Goal, fallback ladder; PPMA#71). The Calibrator passes calibrated values through unchanged, so invariant 10 holds.
 LLM self-reports stay `calibrated=False` and never reach an app. Belief support (runs on 34 of 36
 mornings gives a Beta posterior ≈ 0.92) is evidence for a belief, not a command's confidence, and is
 never passed through as one.
@@ -213,12 +218,12 @@ Query tools are `effect: none` (always auto-executed).
 Recurring blocks and reminders are fields of `calendar.add_block` (`rrule`, `reminders[]`,
 `status: tentative|confirmed`, `tags[]`, `owner: ppma`).
 
-**One additive contract change (optional):** `ui.notify.severity: info|warning|critical = info`.
+**One additive contract change (accepted 2026-10-11, PPMA#71):**
+`ui.notify.severity: info|warning|critical = info`.
 Scenario 2 needs visibly decreasing severity. PPMA maps its attention bands: high → `warning`,
 medium/low → `info`; `critical` is reserved for the app's own anomaly severity. The change is
 non-breaking (§6 rules). It needs a CHANGELOG entry, a `docs/contract.md` update and
-`make contracts`. Without it, severity goes into an app tool (`health.warn`), which is worse because
-every app would want it.
+`make contracts`, then a `contracts-v0.2.0` release and the suite's pin bump.
 
 ## 6. Scenario 1: one photo starts a chain
 
@@ -273,13 +278,14 @@ ask. Bands: high ≥ 0.7, medium ≥ 0.4, low ≥ 0.15, resolve < 0.15. Medical 
    config into learnable beliefs with provenance; scan manifests for apps the guide doesn't cover.
    Pattern beliefs with evidence-based confidence. Importance and decay (§7). Record missing
    evidence. No domain code.
-4. **Adapters** (optional extras, invariant 5): `models/deepseek.py` (generate + extract, JSON
-   mode, OpenAI-compatible API), `models/qwen_vl.py` (`perceive`, lazy, optional),
-   `models/replay.py` (record/replay cassettes), `harnesses/claude_code.py` (runs `claude -p`
-   headless in the dispatch workspace).
-5. **`demo` profile** in `bootstrap`, plus `/_demo/reset`, `/_demo/ledger` (tail for the Live
-   panel) and `/_demo/clock`.
-6. Optional: `ui.notify.severity` (§5).
+4. **Adapters.** For the demo: fixture-backed adapters at every south port and `Harness` (the
+   format is the core's, the content the suite's; PPMA#71). Next phase (optional extras, invariant
+   5): `models/deepseek.py` (generate + extract, JSON mode, OpenAI-compatible API),
+   `models/qwen_vl.py` (`perceive`, lazy, optional), `models/replay.py` (record/replay for
+   regression), `harnesses/claude_code.py` (runs `claude -p` headless in the dispatch workspace).
+5. **`demo` profile** in `bootstrap`, plus `/_demo/reset`, `/_demo/ledger` (tail for the PPMA
+   stage) and `/_demo/clock`.
+6. `ui.notify.severity` (§5), accepted: release `contracts-v0.2.0`.
 
 All of it has fake-adapter tests. `make check` stays green, and live calls are marked
 `@pytest.mark.live`.
@@ -323,21 +329,22 @@ Same sync rule as the whole file (top). Last reconciled: 2026-10-11.
 - [x] North contract v0, fake backend, conformance suite; `contracts-v0.1.0` released
 - [x] Rename job → dispatch (ADR-0014)
 - [x] Silence and ingress (ADR-0011): `expires_at`, command-expiry timers, `check_inbound`
-- [ ] ADR-0016–0020 accepted (memory model, decomposition, surface, intake/action, chat agents);
-      written and merged as **Proposed**, incl. the `goal` category clarification (#55–#58)
+- [x] ADR-0016–0020 accepted (memory model, decomposition, surface, intake/action, chat agents),
+      incl. the `goal` category clarification (#55–#58; accepted 2026-10-11, #71)
 - [ ] Demo clock + virtual sleep, `/_demo/clock` (§8 core 1; PPMA#54 need 2)
 - [ ] Scheduler: general `TimerTrigger` (wake-time delivery, threshold crossings, hub action
       timers); today only command-expiry timers exist (§8 core 2)
 - [ ] Memory and playbook (ADR-0013, 0016–0019): items and hubs, categories incl. `goal`, the
       surface, intake/action split, suite-guide loading, pattern beliefs, importance and decay
       (§8 core 3)
-- [ ] Adapters: JEV-class `decide` (calibrated), DeepSeek `generate`/`extract`, Qwen-VL `perceive`,
-      record/replay cassettes, Claude Code harness (§8 core 4)
+- [ ] Fixture-backed south ports for the demo: the fixture format and replay at `decide`,
+      `extract`, `generate`, `perceive` and `Harness` (core side of the inference-asset split, #71)
 - [ ] `demo` profile + `/_demo/reset` + `/_demo/ledger` in the proposed shape incl. `epoch`
       (§8 core 5; PPMA#54); today `--profile fake` is the only profile
 - [ ] Consume the suite's new facts: goal events, `over_target`, the calendar preference
       (`user.correction`), sleep wake time (PPMA#54 comment, 2026-10-11)
-- [ ] `ui.notify.severity` (§5), pending the decision in §10.5
+- [ ] `ui.notify.severity` in the contract (accepted, #71): models, `docs/contract.md`, CHANGELOG,
+      `make contracts`, release `contracts-v0.2.0`
 - [ ] After the demo: outcome-based calibration (PPMA#52), category trace (PPMA#53), README
       (PPMA#60)
 
@@ -360,26 +367,43 @@ Same sync rule as the whole file (top). Last reconciled: 2026-10-11.
 - [x] Live panel with fake ledger (#22)
 - [x] PPMA stage: full-screen live diagram, active/passive inputs, director beat captions (§2;
       #37)
-- [ ] PPMA stage polish: tokens cross the memory text; app cards are small for video
+- [ ] Split installation from activation: installing (deps, UI build, world data) starts nothing;
+      starting never installs or builds (#71)
+- [ ] Freeze time: every simulated action happens at sim time (a beat's `at` is the clock before
+      its actions; nothing reads wall time in demo mode), with one place to move the timeline (#71)
+- [ ] Minimal API set: every field the scenarios must show is accepted and exposed by its app
+      (functional only; grows with the apps) (#71)
+- [ ] Bump the `ppma-contracts` pin to `contracts-v0.2.0`; the feed renders `ui.notify.severity`
+- [ ] PPMA stage polish: tokens cross the memory text; app cards are small for video (last step,
+      likely another person, #71)
 - [x] S1 beat 5 in `scenarios/s1.yaml` is the presenter's upload (the director only sets the clock)
 - [x] `plan-sync` check in `make check`: the suite fails when this file differs from PPMA's (#35)
 
-**Inference assets** (between the repos; owner to be decided, §10)
+**Inference assets** (split, #71: the core defines the fixture format and replay, the suite writes
+the per-beat content)
 
-- [ ] `decide` fixtures/cassettes for every S1/S2 command, calibrated against the §4 thresholds
+- [ ] `decide` fixtures for every S1/S2 command, calibrated against the §4 thresholds
 - [ ] `extract` fixtures: beat 8 dinner mail, beat 12 replies
 - [ ] `generate` fixtures: notification copy and **Why?** sentences
 - [ ] Dispatch results: invite drafts (S1), the analysis brief (S2)
-- [ ] Live rehearsal on the HP laptop to record the cassettes (fallback ladder rung 1)
 
 **Integration and recording**
 
 - [x] S1 and S2 play end to end on `--profile fake` (world side only; the core accepts every event)
 - [ ] S1 and S2 against `--profile demo`, compared beat by beat with the PPMA columns
-- [ ] Stable replay takes (§9 ledger diff)
-- [ ] Record, edit, voice-over; deliver Fri 2026-10-16
+- [ ] Stable takes on the fixtures (§9 ledger diff)
+- [ ] Record (presenter beats may be recorded offline and edited in; presenter: the owner or the
+      supervisor), edit, voice-over; deliver Fri 2026-10-16
 
-**After the demo: product foundations**
+**Next phase: the real thing** (may start before the demo, PPMA#71)
+
+- [ ] Swap the fixtures for inference services behind the same ports: JEV-class `decide`
+      (calibrated), DeepSeek `generate`/`extract`, Qwen-VL `perceive`, Claude Code harness (§8 core 4)
+- [ ] Make the core reliably reach the fixture behaviour with real inference (record/replay for
+      regression)
+
+**After the demo: product foundations** (postponed, PPMA#71: first attract interest so the project
+becomes official)
 
 - [ ] Core persistence (storage adapter; the fake core is in-memory)
 - [ ] Auth and accounts; shared spaces (AGENTS.md open questions)
@@ -394,10 +418,10 @@ Same sync rule as the whole file (top). Last reconciled: 2026-10-11.
 | Day | PPMA | suite repo | Gate at end of day |
 |---|---|---|---|
 | Fri 10-09 / weekend | answer §10; freeze manifests (§5) and copy | data generator; UI skeleton | storyboard agreed |
-| Mon 10-12 | clock, scheduler, demo profile, DeepSeek + replay adapters | 5 clients connected over SSE; director skeleton | S1 beats 1–2 end to end (runs appear in calendar) |
+| Mon 10-12 | clock, scheduler, demo profile, fixture-backed ports | 5 clients connected over SSE; director skeleton | S1 beats 1–2 end to end (runs appear in calendar) |
 | Tue 10-13 | playbook + guide loading, pattern beliefs | diet photo flow, query tools, guide; mega-entrance feed | S1 beats 5–7 |
 | Wed 10-14 | mail extract, re-plan, drafting dispatch, reply handling | mail UI, draft/send card, Live panel | S1 complete |
-| Thu 10-15 | importance, silence path, analysis dispatch | health charts, severity styling | S2 complete; dry runs; record takes in replay mode |
+| Thu 10-15 | importance, silence path, analysis dispatch | health charts, severity styling | S2 complete; dry runs; record takes on the fixtures |
 | Fri 10-16 | buffer | — | edit, voice-over, deliver |
 
 Four workstreams (PPMA core, adapters, apps UI, director/data) map well onto separate agents
@@ -414,9 +438,9 @@ learning, which is outside the video.
 
 Once, before the first take:
 
-- [ ] PPMA at the agreed commit with `--profile demo` and replay cassettes from the last good live
-      rehearsal (`/_demo/clock`, `/_demo/reset`, `/_demo/ledger` answer).
-- [ ] Where PPMA runs (§2): replay takes on the MacBook (`PPMA_DIR=…`); live runs on the HP laptop
+- [ ] PPMA at the agreed commit with `--profile demo` and its fixtures (`/_demo/clock`,
+      `/_demo/reset`, `/_demo/ledger` answer).
+- [ ] Where PPMA runs (§2): fixture takes on the MacBook (`PPMA_DIR=…`); live runs on the HP laptop
       (`PPMA_HOST=jump@hp-laptop`, checkout in `PPMA_REMOTE_DIR`, default `~/software/PPMA`). Below,
       `<ppma>` stands for whichever of the two applies.
 - [ ] Suite at `main`: `uv sync`, `pnpm install`, `make world` (seed 7, today 2026-10-13).
@@ -433,12 +457,12 @@ Each take:
    empties and its clock resets.
 2. `make director scenario=s1`, one keypress per beat. Presenter input only at beats 5 (upload the
    lunch photo in the diet app), 10 (pick Sat, type "Alex, Jordan", **Invite**), 11 (**Send** both
-   drafts in mail) and 13 (tap Sam, **Send**).
+   drafts in mail) and 13 (tap Sam, **Send**). These may be recorded offline and edited in.
 3. At each beat, compare the stage with §6's PPMA column. A core-side mismatch is a PPMA issue,
    a suite-side one a suite PR; never patch it in the scenario.
 4. `make demo-reset …`, then `make director scenario=s2`. No presenter input: at beat 3, doing
    nothing *is* the action.
-5. A take is **stable** when two replay runs in a row produce the same ledger:
+5. A take is **stable** when two runs in a row produce the same ledger:
    `curl -s 'http://127.0.0.1:8765/_demo/ledger?space=demo&limit=10000' | jq -c '.entries[] |
    {kind, type, target, confidence, status, path}' > take-N.jsonl`, then `diff` the two files.
 6. After the session: `make demo-down`. Logs are in `.data/logs/`. Stage files by explicit path,
@@ -455,5 +479,10 @@ Each take:
 3. ~~Domain module location~~ **Answered:** no domain modules in PPMA (ADR-0013).
 4. ~~Language~~ **Answered:** English first. UI strings live in per-language label catalogs written
    natively, so Chinese is a catalog swap, not a translation pass (suite ARCHITECTURE.md §10).
-5. **Contract change:** accept `ui.notify.severity` (additive) for this demo?
-6. **Inference assets:** who records the cassettes and writes the fixtures (§8 tracker)?
+5. ~~Contract change~~ **Answered (2026-10-11, PPMA#71):** add `ui.notify.severity` (additive,
+   `contracts-v0.2.0`).
+6. ~~Inference assets~~ **Answered (PPMA#71):** split. The core defines the fixture format and
+   replay; the suite writes the per-beat content. The demo uses fixtures (no real JEV for now).
+7. **Postponed (PPMA#71):** auth and accounts, shared spaces, device entry points, persistence,
+   suite-guide delivery, publishing south ports and the TS contracts, the next suites. Focus first
+   on attracting interest so the project becomes official.

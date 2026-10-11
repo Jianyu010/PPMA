@@ -22,8 +22,8 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0013](0013-apps-are-specialists-playbook-is-memory.md) | Apps are domain specialists; the cross-app playbook is memory | Accepted |
 | [0014](0014-job-renamed-dispatch.md) | "Job" is renamed "dispatch" | Accepted |
 | [0015](0015-ts-contracts-not-published-for-now.md) | TS contracts are not published for now | Accepted |
-| [0016](0016-memory-model-items-tiers-fixed-shape.md) | Memory model: one item shape, two tiers; the shape is fixed, the policies plug in | Proposed |
-| [0017](0017-decomposition-memory-categories-and-operations.md) | Decomposition: memory categories and memory operations inside the one Deliberation | Proposed |
-| [0018](0018-surface-hubs-and-attention.md) | The surface: exposed hubs with memory attached; attention drives proactivity | Proposed |
-| [0019](0019-intake-and-action-are-separate.md) | Intake and action are separate | Proposed |
-| [0020](0020-chat-is-an-agents-job.md) | Chat is an agent's job; PPMA is its memory and observes the conversation | Proposed |
+| [0016](0016-memory-model-items-tiers-fixed-shape.md) | Memory model: one item shape, two tiers; the shape is fixed, the policies plug in | Accepted |
+| [0017](0017-decomposition-memory-categories-and-operations.md) | Decomposition: memory categories and memory operations inside the one Deliberation | Accepted |
+| [0018](0018-surface-hubs-and-attention.md) | The surface: exposed hubs with memory attached; attention drives proactivity | Accepted |
+| [0019](0019-intake-and-action-are-separate.md) | Intake and action are separate | Accepted |
+| [0020](0020-chat-is-an-agents-job.md) | Chat is an agent's job; PPMA is its memory and observes the conversation | Accepted |
