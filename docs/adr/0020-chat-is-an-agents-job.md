@@ -39,9 +39,26 @@ as a `user.request` and once by the chat agent the user is actually talking to.
    `<chatapp>.turn_recorded`, `<chatapp>.action_taken`). Intake handles them like any event: user
    statements in them can be user assertions (ADR-0016 §3); state moves; action may react to the
    resulting surface like any other change.
-4. **A turn addressed to the chat agent is not a `user.request` to PPMA**, so PPMA never acts on
-   the same ask twice. The agent's effects on apps go through the apps' own interfaces as the
-   user's actions, subject to each app's own confirmations, and the apps report them as events.
+4. **A turn addressed to the chat agent is observation, not a `user.request` to PPMA.**
+   The chat agent owns the effects requested in that turn. Intake may learn explicit assertions
+   and preferences from the conversation, but an observed imperative, plan or tool intent is not
+   authorization for PPMA to execute it or proof that an app record exists. Action must not issue
+   a command duplicating an effect owned by the chat agent, including while it is pending.
+   - The host records effect ownership with the turn, before executing its app effects, and
+     reports action progress (`pending`, `succeeded`, `failed` or `cancelled`) with a stable
+     operation identity and the intended effect in its declared event payload. Event
+     `causation_id` links these observations to the recorded turn; successful action observations
+     include references to the resulting app records/events so intake can correlate them with
+     the apps' own facts. This is app payload data, not a new reserved message type.
+   - Missing or delayed progress is not permission to take over. Failure or cancellation also
+     does not delegate the effect to PPMA; a separate explicit `user.request` is required for
+     that handoff. Recording only a turn still cannot authorize a duplicate command.
+   - The agent's effects go through the apps' own interfaces as the user's actions, subject to
+     each app's confirmations. The apps report the resulting facts and remain authoritative
+     for their records. Those facts may prompt distinct proactive work by PPMA; ownership
+     excludes the same effect, not all reactions to the conversation or its consequences.
+   Excluding `user.request` prevents duplicate request routing; the ownership rule above is
+   also required to prevent the race between chat-agent execution and PPMA's action phase.
 5. **PPMA never replies in chat.** What PPMA wants to tell the user is a command to an app, as
    always.
 
