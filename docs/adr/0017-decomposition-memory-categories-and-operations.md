@@ -67,7 +67,8 @@ serve itself, which would specialise the core and break other suites.
 
       | category | identity key | health example | education example | admission / consolidation |
       |---|---|---|---|---|
-      | `fact` | subject, predicate, scope | stated goal 70 kg by Dec 31 | midterm scheduled Thu 14:00 | STM → LTM by promotion; explicit user assertion → pinned LTM |
+      | `fact` | subject, predicate, scope | current weight 78.4 kg | midterm scheduled Thu 14:00 | STM → LTM by promotion; explicit user assertion → pinned LTM |
+      | `goal` | owner, goal id from its source | 70 kg by Dec 31 | B+ in physics | authoritative app: observe STM → immediate promote to unpinned LTM; user assertion: pinned LTM; inferred: STM, never pinned |
       | `preference` | person, dimension, context | explicitly prefers morning runs | explicitly prefers evening study | user assertion → pinned LTM; evidenced inference → STM, promotable |
       | `pattern` | subject, behaviour, context | runs Mon–Sat ~07:00 | reviews the night before quizzes | STM → LTM by promotion; recurrence is claim data |
       | `relation` | (subject, relation, object) | Alex plays tennis with the user | Lin is the lab partner | STM → LTM by promotion |
@@ -77,8 +78,14 @@ serve itself, which would specialise the core and break other suites.
       | `procedure` | trigger, action, scope | on `diet.meal_logged` consider `diet.energy_balance` | on `notes.page_saved` perceive the page | STM → LTM by promotion; guides seed learnable STM (ADR-0013) |
       | `concept` | concept id | aerobic endurance | Gauss's law | STM → LTM by promotion |
 
+      PPMA's own proposals (e.g. tentative blocks) are action-phase command state (ADR-0019),
+      never memory items.
+
       Non-user observations always enter STM via `observe`. A promotion may occur in the same
       transaction only if its evidence-based category policy already passes; record both verbs.
+      For an authoritative-app `goal`, a stable source identity and the app's authority are
+      sufficient promotion evidence (ADR-0016 §3); `observe` and `promote` are both recorded.
+      The identity includes the source app and its stable goal id within the owner/space scope.
       ADR-0016's user-authority exception applies except to the always-learnable playbook
       procedures (ADR-0013); user goals or constraints remain separate pinned items. Identity keys are scoped
       to the space and category and exclude mutable values; a moved deadline updates the same
@@ -93,10 +100,16 @@ serve itself, which would specialise the core and break other suites.
       a contradiction. Reclassifying or duplicating the same evidence cannot multiply its support.
       `commitment` is an obligation; `decision` records a choice; `procedure` is a reusable
       conditional rule; `episode` is a bounded occurrence; `relation` connects entities; `concept`
-      names an idea. `fact` covers propositions outside those narrower roles. For example,
+      names an idea. `fact` covers propositions outside those narrower roles. `goal` is an aim: not
+      an obligation to someone at a time (`commitment`), not a desire or ranking (`preference`), not
+      observed behaviour (`pattern`). A goal and a pattern can diverge ("plans to run Mon–Sat" vs
+      "runs Mon–Sat"); that divergence is a surface signal, never a contradiction. For example,
       "meetings outrank workouts" is a preference, and "Gauss's law is a weak topic for me" is a
       fact about the learner linked to the concept. One event may support distinct linked claims,
-      but should not create duplicate claims in several categories.
+      but should not create duplicate claims in several categories. A `relation` needs a recorded
+      interaction or a user statement; a plan or an invitation is not relation evidence. When an
+      event yields a `commitment`, its time is the commitment's claim data; no separate
+      scheduled-time `fact` is written. A time `fact` is used only when no obligation exists.
 
       **Acceptance scope:** this ADR is Proposed until explicitly accepted by maintainers; merging
       a PR containing a proposal does not accept it. The health-demo and education walkthroughs
