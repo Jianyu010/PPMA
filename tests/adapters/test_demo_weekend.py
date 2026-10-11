@@ -93,3 +93,10 @@ def test_tennis_ask_stays_open_until_the_earliest_offered_slot_starts() -> None:
     expires = ask[1]["expires"]
     assert expires is not None
     assert expires.isoformat() == "2026-10-17T14:00:00+00:00"
+
+
+def test_a_later_week_without_displaced_runs_proposes_no_tennis() -> None:
+    for clock in ["2026-10-22T02:14:00+00:00", "2026-10-26T06:30:00+00:00"]:
+        rows = run(clock)
+        assert not [args for args, _ in rows if args[0].startswith(("tennis", "tennis-slots"))]
+        assert not [args for args, _ in rows if args[2] in {"ui.ask", "calendar.find_free_slots"}]

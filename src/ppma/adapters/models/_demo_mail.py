@@ -23,6 +23,7 @@ def mail_actions(
     for type_ in ["calendar.event_added", "calendar.event_updated"]:
         for event in events(type_):
             blocks[event["payload"]["event_id"]] = event["payload"]
+    every = dict(blocks)  # removed blocks too: what a meeting displaced
     for event in events("calendar.event_removed"):
         blocks.pop(event["payload"]["event_id"], None)
     preference = any(
@@ -86,11 +87,21 @@ def mail_actions(
                             },
                             "The user's pinned rule prioritizes meetings over PPMA suggestions",
                         )
+    weekend = monday + timedelta(days=5)
+
+    def this_week(value: str | None) -> bool:
+        return value is not None and monday <= datetime.fromisoformat(value) < weekend + timedelta(
+            2
+        )
+
+    # Only this week's runs displaced by this week's meetings make the evenings "fill up".
     displaced = [
-        command for command in issued if str(command.get("effect_key", "")).startswith("move:")
+        command
+        for command in issued
+        if str(command.get("effect_key", "")).startswith("move:")
+        and this_week(every.get(command["effect_key"].removeprefix("move:"), {}).get("start"))
     ]
-    if displaced and len(meetings) >= 2:
-        weekend = monday + timedelta(days=5)
+    if displaced and sum(this_week(meeting["start"]) for meeting in meetings) >= 2:
         key = "tennis-slots:" + weekend.date().isoformat()
         emit(
             key,
