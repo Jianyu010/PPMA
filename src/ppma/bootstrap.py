@@ -48,9 +48,11 @@ from ppma.gateway import Decider, Extractor, Generator, Harness
 from ppma.runtime.activation import Sleeper, default_sleep
 from ppma.runtime.demo import DemoController, Generation
 from ppma.runtime.demo_clock import DemoClock
+from ppma.runtime.demo_ids import SequentialIds
 from ppma.runtime.demo_tap import DemoTap
 from ppma.runtime.router import Router
 from ppma.runtime.service import Runtime
+from ppma_contracts.ids import new_ulid
 
 _PROFILES = ("fake", "demo")
 
@@ -86,7 +88,8 @@ def _wire(
     else:
         ledger = InMemoryEventLedger(clock=clock)
         state = InMemoryStateStore(clock=clock)
-    committer = Committer(ledger, state, clock=clock, observe=observer)
+    ids: Callable[[], str] = SequentialIds(clock) if demo else new_ulid
+    committer = Committer(ledger, state, clock=clock, observe=observer, ids=ids)
     gate = Gate(state)
     inference = DemoInference(clock=clock)
     decider: Decider = inference
@@ -138,15 +141,22 @@ def _wire(
             generator,
             decider,
             clock=clock,
+            ids=ids,
             suite_guide=guide.content if guide else "",
             guide_path=str(guide.path) if guide else "config",
         )
         if demo
         else None
     )
-    deliberation = Deliberation(FakeGenerator(clock=clock), state, gate, pipeline=pipeline)
+    deliberation = Deliberation(FakeGenerator(clock=clock), state, gate, ids=ids, pipeline=pipeline)
     core = EpistemicCore(
-        deliberation, gate, FixedCalibrator(), committer, expiry=ExpiryPolicy(), clock=clock
+        deliberation,
+        gate,
+        FixedCalibrator(),
+        committer,
+        ids=ids,
+        expiry=ExpiryPolicy(),
+        clock=clock,
     )
     router = Router(decider if demo else FakeDecider(clock=clock))
     runtime = Runtime(
