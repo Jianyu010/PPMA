@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from pydantic import Field, ValidationError, model_validator
 
@@ -108,11 +108,23 @@ class DispatchUpdatedPayload(ContractModel):
 
 
 class UiNotifyArgs(ContractModel):
-    """Arguments of the standard ``ui.notify`` command."""
+    """Arguments of the standard ``ui.notify`` command.
+
+    ``severity`` is optional and defaults to ``info`` so existing producers stay valid
+    (tolerant reader). PPMA maps its priority bands: high -> ``warning``, medium/low ->
+    ``info``; ``critical`` is reserved for an app's own anomaly severity.
+    """
 
     title: NonEmptyStr
     body: str
     link: str | None = None
+    severity: Literal["info", "warning", "critical"] = Field(
+        default="info",
+        description=(
+            "Display severity. PPMA maps high priority to 'warning' and medium/low to 'info'; "
+            "'critical' is reserved for an app's own anomaly severity."
+        ),
+    )
 
 
 class UiAskArgs(ContractModel):

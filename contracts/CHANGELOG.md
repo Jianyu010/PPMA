@@ -5,6 +5,11 @@ fields and message types (tolerant reader), so additive changes are non-breaking
 
 ## Unreleased
 
+## 0.2.0 — 2026-10-11
+- `ui.notify` gains an optional `severity: info|warning|critical` (default `info`). Additive and
+  non-breaking (tolerant reader). PPMA maps its priority bands: high -> `warning`, medium/low ->
+  `info`; `critical` is reserved for an app's own anomaly severity.
+
 ## 0.1.0 — 2026-10-10
 - Renamed job -> dispatch on the wire and in models (ADR-0014).
 - `base.Probability` rejects booleans (JSON `true`/`false` are not coerced to 1.0/0.0).
