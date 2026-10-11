@@ -16,6 +16,7 @@ from typing import Any
 from ppma.agents.sandbox import Sandbox
 from ppma.epistemic.commit import CONVERSE_TURN
 from ppma.epistemic.core import EpistemicCore, Handled
+from ppma.epistemic.decisions import DecisionKind
 from ppma.epistemic.triggers import (
     BACKGROUND,
     DISPATCHES,
@@ -183,6 +184,7 @@ class Runtime:
                     isinstance(trigger, TimerTrigger)
                     and trigger.payload.get("timer_key")
                     and trigger.payload.get("kind") == "hub_action"
+                    and handled.decision.kind is not DecisionKind.NOOP  # a stale timer is NOOP
                 ):
                     changed = (*changed, str(trigger.payload["timer_key"]))
                 if changed:
