@@ -106,6 +106,7 @@ def mail_actions(
         availability = result("calendar.find_free_slots", key)
         if availability:
             options = []
+            starts: list[datetime] = []
             for slot in availability.get("slots", []):
                 start = datetime.fromisoformat(slot["start"])
                 boundary = datetime.fromisoformat(slot["end"])
@@ -123,6 +124,7 @@ def mail_actions(
                     if label in options:
                         continue
                     options.append(label)
+                    starts.append(preferred)
                     emit(
                         "tennis:" + preferred.date().isoformat(),
                         "calendar",
@@ -161,6 +163,8 @@ def mail_actions(
                         "allow_free_text": True,
                     },
                     "Ask before inviting anyone or confirming a commitment",
+                    # Open until the earliest offered slot starts, never past it.
+                    expires=min(starts),
                 )
     from ppma.adapters.models._demo_replies import reply_actions
 
