@@ -30,6 +30,8 @@ def training_actions(
             word in block["title"].lower() for word in ["run", "tennis", "training"]
         ):
             continue
+        if not block.get("rrule") and datetime.fromisoformat(block["start"]) < now:
+            continue  # the watch carries only upcoming training
         tags = sorted(set(block.get("tags", [])) | {"watch"})
         emit(
             key + ":tag:" + block["event_id"],

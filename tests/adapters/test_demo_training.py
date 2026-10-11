@@ -93,3 +93,25 @@ def test_severity_and_copy_decay_with_quiet_days_and_always_offer_a_doctor() -> 
     assert "Rhythm normal" not in notes[1]["body"]
     assert notes[2]["body"].startswith("Rhythm normal 4 days, watching quietly.")
     assert all("talk to a doctor" in note["body"] for note in notes)
+
+
+def test_only_upcoming_training_is_tagged_watch() -> None:
+    def single(event_id: str, title: str, start: str, end: str) -> dict[str, Any]:
+        return {
+            **RUN,
+            "event_id": event_id,
+            "title": title,
+            "start": start,
+            "end": end,
+            "rrule": None,
+        }
+
+    blocks = [
+        RUN,
+        single("rec", "Recovery run", "2026-10-13T19:00:00+00:00", "2026-10-13T20:00:00+00:00"),
+        single("sat", "Tennis singles", "2026-10-17T14:00:00+00:00", "2026-10-17T15:30:00+00:00"),
+        single("next", "Tennis", "2026-10-24T14:00:00+00:00", "2026-10-24T15:30:00+00:00"),
+    ]
+    rows = run("2026-10-22T07:00:00+00:00", [], blocks)
+    tagged = [row[3]["event_id"] for row in rows if row[2] == "calendar.update_block"]
+    assert tagged == ["run", "next"]
