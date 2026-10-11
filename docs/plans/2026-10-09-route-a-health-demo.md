@@ -345,11 +345,11 @@ Same sync rule as the whole file (top). Last reconciled: 2026-10-11.
 
 - [x] `suite_runtime`: contract client, execution policy, outcomes, outbox (#4); learned policy
       seeding (#17); app→PPMA standard events (#27)
-- [ ] Idempotent history loads + `make demo-fresh` (#34, in review)
+- [x] Idempotent history loads + `make demo-fresh` (#34)
 - [x] calendar: backend, UI, reminders (#8, #12); stated preference → `user.correction` (#27)
 - [x] diet: backend, UI, canned/Qwen-VL estimate (#9, #12); `target_set`, `over_target` (#30)
-- [ ] diet: real **Log a meal** photo upload in the UI, estimates matched by content (S1's active
-      input; in progress)
+- [x] diet: real **Log a meal** photo upload in the UI (phone camera too), estimates matched by
+      content (S1's active input; #36)
 - [x] workout: backend, UI (#9, #12); `plan_set` (#31)
 - [x] health: backend, UI (#9, #12); `monitoring_completed` (#18); `goal_set`, sleep wake time (#31)
 - [x] mail: backend, UI, `.ics` invite parsing, drafts with Send (#9, #12)
@@ -358,10 +358,11 @@ Same sync rule as the whole file (top). Last reconciled: 2026-10-11.
 - [x] datagen / `make world` (#11, #17, #30, #31); director and scenarios (#11, #32)
 - [x] Demo stack: `make demo-up/down/reset`, `make director`, PPMA on the HP laptop (#19, #22, #26)
 - [x] Live panel with fake ledger (#22)
-- [ ] PPMA stage: full-screen live diagram, active/passive inputs, director beat captions (§2;
-      in progress)
-- [ ] S1 beat 5 in `scenarios/s1.yaml` becomes the presenter's upload (after the two above)
-- [ ] `plan-sync` check in `make check` (this tracker's PR)
+- [x] PPMA stage: full-screen live diagram, active/passive inputs, director beat captions (§2;
+      #37)
+- [ ] PPMA stage polish: tokens cross the memory text; app cards are small for video
+- [x] S1 beat 5 in `scenarios/s1.yaml` is the presenter's upload (the director only sets the clock)
+- [x] `plan-sync` check in `make check`: the suite fails when this file differs from PPMA's (#35)
 
 **Inference assets** (between the repos; owner to be decided, §10)
 
