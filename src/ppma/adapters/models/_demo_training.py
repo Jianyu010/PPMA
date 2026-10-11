@@ -60,6 +60,14 @@ def training_actions(
         start = datetime.fromisoformat(event["payload"]["start"])
         if now <= start <= until and event["payload"]["kind"] in {"run", "tennis"}:
             sessions.append((event["event_id"], start, event["payload"]["kind"]))
+    # A pre-training timer reacts at its own due time, not when its pass is processed.
+    fired = {
+        record["value"]["timer_id"]: datetime.fromisoformat(record["value"]["fired_at"])
+        for record in context["state_records"]
+        if record["key"].startswith("scheduler/timers/")
+        and record["value"].get("status") == "completed"
+        and record["value"].get("fired_at")
+    }
     timers = []
     used = set()
     for _identifier, start, sport in sessions:
@@ -70,7 +78,8 @@ def training_actions(
         if effect in used:
             continue
         used.add(effect)
-        if due > now:
+        at = fired.get(effect)
+        if at is None and due > now:
             timers.append(
                 {
                     "timer_id": effect,
@@ -79,10 +88,10 @@ def training_actions(
                     "payload": {"purpose": "pre-training review"},
                 }
             )
-        elif now <= start:
+        elif at is not None and at <= start:
             importance = (
                 float(hub["i0"])
-                * 2 ** (-(now - datetime.fromisoformat(hub["t0"])).total_seconds() / (36 * 3600))
+                * 2 ** (-(at - datetime.fromisoformat(hub["t0"])).total_seconds() / (36 * 3600))
                 if hub
                 else 0
             )
