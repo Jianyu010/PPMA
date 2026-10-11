@@ -1,6 +1,6 @@
 # ADR-0018: The surface — exposed hubs with memory attached; attention drives proactivity
 
-- Status: Proposed
+- Status: Accepted (2026-10-11, #71)
 - Date: 2026-10-10
 - Refines: ADR-0011 (silence feeds attention)
 

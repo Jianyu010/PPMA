@@ -52,6 +52,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   memory.
 - 2026-10-11 — ARCHITECTURE.md rewritten for ADR-0016–0020 (Proposed): memory items, surface,
   intake/action, goals, chat via agents.
+- 2026-10-11 — **Decisions (#71):** ADR-0016–0020 accepted. The demo runs on hand-written
+  inference fixtures at the south ports (no real JEV/LLM/VLM yet); the core defines the fixture
+  format and replay, the suite writes the per-beat content. `ui.notify.severity` accepted
+  (additive; needs `contracts-v0.2.0`). The owner is building PPMA#54 (demo profile).
 - 2026-10-12 — **Demo pipeline implemented (PPMA#54)**: demo profile uses typed memory intake,
   consolidation, surface maintenance and action through Deliberation → gate → calibrated commit.
   SQLite stores, committed attention/action timers and restart reconciliation, suite-guide config,
@@ -60,6 +64,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   explicitly attributed hand-written fixture substitute; no empirical confidence learning or real
   model/harness calls are claimed. A server launch starts a fresh take; diagnostic tap and command
   delivery/expiry recovery are not durable. Details: `docs/fixtures.md` and the integration plan.
+- If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
+  create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
+- Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not
+  enforceable on private repos, so "PR + green CI before merge" is a convention for now.
 
 ## 3. Read before working
 

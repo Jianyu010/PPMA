@@ -1,6 +1,6 @@
 # ADR-0017: Decomposition — memory categories and memory operations inside the one Deliberation
 
-- Status: Proposed
+- Status: Accepted (2026-10-11, #71)
 - Date: 2026-10-10
 - Refines: ADR-0009 (Deliberation's inside), ADR-0013 (unchanged; restated scope rule)
 
