@@ -77,6 +77,7 @@ is made live by PPMA."* The director (§3) only plays the world. It never tells 
   that places each app's own card, plus the **`megaentrance` app**, which renders PPMA's `ui.*`
   commands from its own stream as notification, question and brief cards with **Why?** (suite
   ARCHITECTURE.md §10). No app knows another exists (ADR-0012); every app also works standalone.
+  The shell is not connected to PPMA; which app PPMA targets is its own playbook decision.
   Orbit integration is postponed until after the demo.
 - **Director** replays mock history, fires scripted world events (photo upload, emails, replies,
   heart readings) and advances the **demo clock** on a keypress, so the presenter controls pacing.
@@ -147,9 +148,11 @@ the demo.
 
 ## 4. Persona and mock data (the "world")
 
-- **User:** 80.0 kg on Sep 1, goal **70 kg by Dec 31** (`user.correction` → pinned memory).
-  Today is 78.4 kg, behind trend. Intake target 1,900 kcal/day, lunch ≈ 650.
-- **Plan** (pre-existing, imported): daily kcal target, run Mon–Sat, strength twice a week.
+- **User:** 80.0 kg on Sep 1. Today is 78.4 kg, behind trend. Lunch ≈ 650 kcal.
+- **Goals** (reported by the apps that own the domain, held in PPMA): `health.goal_set` → **70 kg
+  by Dec 31**; `diet.target_set` → 1,900 kcal/day; `workout.plan_set` → run Mon–Sat, strength twice
+  a week.
+- **Preferences:** during import the user states *"meetings outrank workouts"* (a pinned preference).
 - **Workout history, 6 weeks:** runs Mon–Sat starting 07:00–07:08 for 45–55 min, about 10 km/h,
   **never on Sunday**. Five tennis singles sessions (with Alex ×3, Sam ×1, Priya ×1). Daily steps.
 - **Diet history:** 3–4 logs a day, mostly on plan. Two over-budget meals earlier *this* week.
@@ -168,13 +171,21 @@ traffic.
 
 ## 5. Manifests (app-namespaced, no contract change needed)
 
+The goal events and `diet.meal_logged.over_target` below are planned suite additions; they must
+be implemented in the owning apps' manifests, emitters and `/_sim/*` inputs, and seeded by
+`make world` before the corresponding beats can run. `plan_id`, `target_id` and `goal_id` are
+stable identifiers in their source app; changing the target or sessions retains that identity.
+The `goal` category depends on the clarified ADR-0016/0017 in PPMA #56: authoritative-app goals
+record `observe` → immediate `promote` to unpinned LTM; inferred goals remain STM and only
+explicit user assertions are pinned. Merge that clarification before this plan.
+
 Query tools are `effect: none` (always auto-executed).
 
 | App | Emits (events) | Tools (commands) — effect / default threshold |
 |---|---|---|
-| `workout` | `workout.session_recorded {kind, start, end, distance_km?, pace_min_per_km?, avg_hr?, kcal_burned, partner?}` | `workout.estimate_duration {kcal, kind} → {minutes}` none |
-| `diet` | `diet.meal_logged {meal, items[], kcal_est, photo}` (resource `diet://photo/{id}`) | `diet.energy_balance {from, to} → {intake, target, gap}` none · `diet.annotate_meal` update / 0.6 |
-| `health` | `health.vitals_recorded {kind, values[]}`, `health.weight_recorded {kg, measured_at}`, `health.anomaly_detected {kind, severity, episodes[]}`, `health.monitoring_completed {kind, from, to, episodes}` (not yet emitted by the suite) | `health.project_weight {goal_kg, by} → {eta, on_track}` none · `health.set_monitoring {level, until}` update / 0.7 |
+| `workout` | `workout.session_recorded {kind, start, end, distance_km?, pace_min_per_km?, avg_hr?, kcal_burned, partner?}`, `workout.plan_set {plan_id, sessions[]}` | `workout.estimate_duration {kcal, kind} → {minutes}` none |
+| `diet` | `diet.meal_logged {meal, items[], kcal_est, over_target, photo}` (resource `diet://photo/{id}`), `diet.target_set {target_id, kcal_per_day}` | `diet.energy_balance {from, to} → {intake, target, gap}` none · `diet.annotate_meal` update / 0.6 |
+| `health` | `health.vitals_recorded {kind, values[]}`, `health.weight_recorded {kg, measured_at}`, `health.anomaly_detected {kind, severity, episodes[]}`, `health.monitoring_completed {kind, from, to, episodes}`, `health.goal_set {goal_id, measure, target, by}` | `health.project_weight {goal_kg, by} → {eta, on_track}` none · `health.set_monitoring {level, until}` update / 0.7 |
 | `calendar` | `calendar.event_added/updated/removed`, `calendar.reminder_fired` | `calendar.find_free_slots {from, to, min_minutes} → {slots[]}` none · `calendar.add_block` create / 0.7 · `calendar.update_block` update / 0.7 · `calendar.delete_block` delete / 0.8 (PPMA-owned blocks only) |
 | `mail` | `mail.received {from, subject, body, thread_id, invite?}`, `mail.sent` | `mail.send` external / **requires_confirmation** |
 | `megaentrance` | — | standard `ui.notify`, `ui.ask`, `ui.deliver_brief` |
@@ -183,9 +194,11 @@ Recurring blocks and reminders are fields of `calendar.add_block` (`rrule`, `rem
 `status: tentative|confirmed`, `tags[]`, `owner: ppma`).
 
 **One additive contract change (optional):** `ui.notify.severity: info|warning|critical = info`.
-Scenario 2 needs visibly decreasing severity. The change is non-breaking (§6 rules). It needs a
-CHANGELOG entry, a `docs/contract.md` update and `make contracts`. Without it, severity goes into an
-app tool (`health.warn`), which is worse because every app would want it.
+Scenario 2 needs visibly decreasing severity. PPMA maps its attention bands: high → `warning`,
+medium/low → `info`; `critical` is reserved for the app's own anomaly severity. The change is
+non-breaking (§6 rules). It needs a CHANGELOG entry, a `docs/contract.md` update and
+`make contracts`. Without it, severity goes into an app tool (`health.warn`), which is worse because
+every app would want it.
 
 ## 6. Scenario 1: one photo starts a chain
 
@@ -195,12 +208,12 @@ Sim clock on screen. *Italics* are on-screen copy drafts; the final wording is a
 |---|---|---|---|
 | 1 | Import 6 weeks of history, replayed fast (about 30 s) | Memory statements appear live: *runs Mon–Sat ~07:00 (inferred)*, *plays tennis, usually with Alex* | memory forms from events |
 | 2 | (same replay) | Once the running pattern is a belief, `calendar.add_block` recurring run: Mon–Sat 07:00–08:00, reminder 06:45 (lead time learned from start-time spread), **no Sunday**. Its calibrated confidence clears the learned threshold (§4), so the block is **auto-added** from the start | PPMA's own reversible blocks run automatically (execution policy, already learned) |
-| 3 | Goal and plan imported | `about_me`: *goal 70 kg by Dec 31 (you set this)* | user-pinned memory |
+| 3 | Apps report the goals: `health.goal_set` 70 kg by Dec 31, `diet.target_set` 1,900 kcal/day, `workout.plan_set` run Mon–Sat + strength 2×/week | `about_me`: *70 kg by Dec 31 · 1,900 kcal/day · run Mon–Sat, strength 2×/week (from the apps)* | goals held in PPMA |
 | 4 | Tue 07:35 `workout.session_recorded` walk 30 min; `health.weight_recorded` 78.4 kg | UPDATE_STATE only, no command | most events are quiet |
-| 5 | Tue 12:40 user snaps lunch in **diet**: double burger, fries, shake | Diet app estimates ≈ 1,650 kcal (`kcal_est` + photo ref). PPMA: 3rd over-budget meal this week (memory); asks `diet.energy_balance`, `workout.estimate_duration`, `health.project_weight` → gap ≈ 2,300 kcal ≈ 3 h running, 70 kg in mid-Feb instead of Dec 31 | the trigger is a photo, not a prompt; apps compute, PPMA connects |
+| 5 | Tue 12:40 user snaps lunch in **diet**: double burger, fries, shake | Diet app estimates ≈ 1,650 kcal (`kcal_est`, `over_target`, photo ref). PPMA counts over-target meals: this is the 3rd this week; asks `diet.energy_balance`, `workout.estimate_duration`, `health.project_weight` → gap ≈ 2,300 kcal ≈ 3 h running, 70 kg in mid-Feb instead of Dec 31 | the trigger is a photo, not a prompt; apps compute, PPMA connects |
 | 6 | — | `calendar.add_block` ×3 tentative runs Tue/Wed/Thu 19:00–20:00 + reminders (auto) · `ui.notify` → mega-entrance: *"This week is drifting. Today's lunch is your 3rd over-budget meal; you're ~2,300 kcal behind, about 3 h of running. I pencilled in 3 evening runs."* [View calendar] [Why?] | the chain across 3 apps |
 | 7 | Presenter opens calendar | Tentative evening runs, tagged "added by PPMA" | — |
-| 8 | Tue 15:10 two `mail.received`: "Q4 planning Wed 18:30–20:00" (ics) and "can we do client dinner Thu 7pm?" (plain text) | `extract` → `calendar.add_block` meetings · `calendar.delete_block` Wed/Thu runs (own, reversible, auto) · re-plan: gap still about 1,550 kcal; `calendar.find_free_slots` → only the weekend is free | meetings outrank workouts (pinned rule) |
+| 8 | Tue 15:10 two `mail.received`: "Q4 planning Wed 18:30–20:00" (ics) and "Client dinner confirmed, Thu 19:00" (plain text) | the ics is parsed deterministically; `extract` reads the plain text → `calendar.add_block` meetings · `calendar.delete_block` Wed/Thu runs (own, reversible, auto) · re-plan: gap still about 1,550 kcal; `calendar.find_free_slots` → only the weekend is free | your rule: meetings outrank workouts |
 | 9 | — | `calendar.add_block` 2 tentative tennis options (Sat 14:00–17:00, Sun 15:00–18:00 *"your usual rest day"*) · `ui.ask`: *"Evenings are filling up. Swap the lost runs for 3 h of tennis singles? Pick a slot and who to invite."* (suggested: Alex, Sam) | memory of tennis partners |
 | 10 | User picks Sat, types "Alex, Jordan", taps **Invite** | `command.outcome{executed, asked, result}` → DISPATCH "draft invites in the user's voice" (tone samples as context, scope: these two contacts, these slots) → Gate checks recipients ⊆ named, slot matches → `mail.send` ×2 (`requires_confirmation`) | agents propose; consent before anything external |
 | 11 | The mail app shows both drafts as confirmations; user taps **Send** | outcomes executed/asked | — |
@@ -214,11 +227,11 @@ That makes "confirmed with X / declined, try Y" natural.
 
 | # | World | PPMA | Shows |
 |---|---|---|---|
-| 1 | Thu 02:14 `health.anomaly_detected`: the health app flags irregular-rhythm episodes during sleep | importance := 1.0 · memory: *watching an unusual heart-rhythm pattern since Thu* · **holds the notification until wake time (07:00)**, because it isn't critical enough to wake the user | judgement about *when* |
+| 1 | Thu 02:14 `health.anomaly_detected`: the health app flags irregular-rhythm episodes during sleep | importance := 1.0 · memory: *watching an unusual heart-rhythm signal since Thu* · **holds the notification until 07:00**, the user's usual wake time (a sleep pattern mined from `health.vitals_recorded{kind: sleep}`), because it isn't critical enough to wake the user | judgement about *when* |
 | 2 | 07:00 | `ui.notify` severity warning + `ui.ask` *"Feeling OK? [I'm fine] [Log symptoms] [Talk to a doctor]"*, expires 10:00 · `calendar.update_block` all upcoming training tagged **⚠ watch** (not cancelled) | risk carried in memory |
 | 3 | User ignores it | 10:00 outcome `expired/asked` = **ignored** (ADR-0011): PPMA can't confirm the user is fine, so importance goes up | silence is a signal |
-| 4 | — | `health.set_monitoring{high, until Tue 10:00}` (auto; 5 days, so the period ends before the Wed check and the app's evidence lands on beat 6) · DISPATCH analysis on Claude Code with the stronger model every 12 sim-hours → `ui.deliver_brief` → mega-entrance (health brief): *"6 h of high-res data: no further episodes; resting HR 63."* | stronger agents bounded and scheduled |
-| 5 | Pre-workout timers (block start − 30 min) | Fri 06:30 run: *warning*, "consider an easy run". Sat 13:30 tennis: *info*, "rally pace; stop if dizzy". Mon 06:30: *info*, "rhythm normal 4 days, watching quietly" | severity decays with time without anomaly |
+| 4 | — | `health.set_monitoring{high, until Tue 10:00}` (auto; 5 days, so the period ends before the Wed check and the app's evidence lands on beat 6) · a hub action timer (ADR-0019) fires every 12 sim-hours → DISPATCH analysis on Claude Code with the stronger model → `ui.deliver_brief` → mega-entrance (health brief): *"6 h of high-res data: no further episodes; resting HR 63."* | stronger agents bounded and scheduled |
+| 5 | PPMA set `reminders[]` on its blocks; `calendar.reminder_fired` at block start − 30 min | Fri 06:30 run: *warning*, "consider an easy run". Sat 13:30 tennis: *info*, "rally pace; stop if dizzy". Mon 06:30: *info*, "rhythm normal 4 days, watching quietly" | severity decays with time without anomaly |
 | 6 | Wed: the health app reports `health.monitoring_completed{episodes: 0}` for the 5 days since the anomaly | the app's fact resolves the anomaly item (evidence, not decay); the hub, already below the attention floor, retires (all kept in the ledger) · `health.set_monitoring{normal}` · ⚠ tags removed · `ui.notify` *"All clear. Monitoring back to normal."* | the all-clear comes from app evidence; decay only quiets attention |
 
 Importance model: decays with a 36 sim-hour half-life, +0.3 on a new episode, +0.2 on an ignored
@@ -233,11 +246,13 @@ ask. Bands: high ≥ 0.7, medium ≥ 0.4, low ≥ 0.15, resolve < 0.15. Medical 
 1. **Demo clock + virtual sleep.** Every component already takes `clock`. Add a shared `DemoClock`
    with a `sleep` that wakes when sim time passes, so expiry and scheduled timers follow the sim.
    Controlled via `/_demo/clock` (demo profile only, outside the contract).
-2. **Scheduler.** A general `TimerTrigger` scheduling (pre-workout checks, decay ticks, wake-time
-   delivery, recurring analysis dispatches) next to the existing command-expiry timers.
-3. **Playbook memory** (ADR-0013). Load the suite guide from config into learnable beliefs with
-   provenance; scan manifests for apps the guide doesn't cover. Pattern beliefs with
-   evidence-based confidence. Importance and decay (§7). Record missing evidence. No domain code.
+2. **Scheduler.** A general `TimerTrigger` scheduling (wake-time delivery, threshold crossings, hub
+   action timers) next to the existing command-expiry timers.
+3. **Memory and playbook** (ADR-0013, ADR-0016–0019). Memory items and hubs, categories (including
+   the new `goal` category), the surface, and the intake/action split. Load the suite guide from
+   config into learnable beliefs with provenance; scan manifests for apps the guide doesn't cover.
+   Pattern beliefs with evidence-based confidence. Importance and decay (§7). Record missing
+   evidence. No domain code.
 4. **Adapters** (optional extras, invariant 5): `models/deepseek.py` (generate + extract, JSON
    mode, OpenAI-compatible API), `models/qwen_vl.py` (`perceive`, lazy, optional),
    `models/replay.py` (record/replay cassettes), `harnesses/claude_code.py` (runs `claude -p`
