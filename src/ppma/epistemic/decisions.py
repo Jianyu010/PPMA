@@ -14,6 +14,7 @@ from enum import StrEnum
 from typing import Any
 
 from ppma.gateway.harness import Budget, ContextItem
+from ppma.gateway.types import ModelProvenance
 
 
 class StaleDecision(Exception):
@@ -67,6 +68,8 @@ class CommandDraft:
     expires_at: datetime | None = None
     hub_id: str | None = None
     effect_key: str | None = None
+    scored_by: str | None = None
+    """The adapter whose ``decide`` produced ``confidence`` (invariant 9), when one did."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,3 +126,10 @@ class ActivationDecision:
             DecisionKind.ISSUE_COMMAND,
         ):
             raise ValueError("only DISPATCH or ISSUE_COMMAND carries a dispatch request")
+
+
+def scored_basis(task: str, provenance: ModelProvenance) -> BasisRef:
+    """The basis entry attributing a command's confidence to the ``decide`` call that scored it."""
+    return BasisRef(
+        "model", provenance.adapter, f"{task}: {provenance.request_id or provenance.model}"
+    )

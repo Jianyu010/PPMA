@@ -283,6 +283,7 @@ class Committer:
                         "expires_at": draft.expires_at.isoformat() if draft.expires_at else None,
                         "hub_id": draft.hub_id,
                         "effect_key": draft.effect_key,
+                        "scored_by": draft.scored_by,
                     },
                 )
             )

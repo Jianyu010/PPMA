@@ -15,7 +15,7 @@ class DemoHarness:
 
     @property
     def name(self) -> str:
-        return "fixture:health-suite"
+        return "builtin:demo-health"
 
     async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
         scope = next(

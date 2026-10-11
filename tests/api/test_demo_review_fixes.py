@@ -201,3 +201,54 @@ async def test_each_batched_request_is_reviewed_even_after_the_cursor_passed_it(
             if basis["kind"] == "event"
         }
         assert reviewed == {first.id, second.id}
+
+
+def decision_of(rows: list[dict[str, Any]], issued: dict[str, Any]) -> dict[str, Any]:
+    return next(
+        row
+        for row in rows
+        if row["kind"] == "decision" and row["decision_id"] == issued["decision_id"]
+    )
+
+
+@pytest.mark.anyio
+async def test_command_scores_are_attributed_to_the_builtin_decider(tmp_path: Path) -> None:
+    async with running_demo(tmp_path) as app:
+        await register(app)
+        await send(
+            app, event("megaentrance", "user.request", "2026-10-13T06:00:00Z", {"text": "Track"})
+        )
+        issued = await command(app, "ui.notify")
+        rows = await _wait_for(app, lambda rows: any(r["kind"] == "decision" for r in rows))
+        basis = decision_of(rows, issued)["basis"]
+        models = [item for item in basis if item["kind"] == "model"]
+        assert models
+        assert all(item["ref"] == "builtin:demo-health" for item in models)
+        # The calibrated score's source is in the basis, not only the generator's proposal.
+        assert any("surface.command" in str(item.get("note")) for item in models)
+
+
+@pytest.mark.anyio
+async def test_reviewed_dispatch_brief_records_its_scoring_decider(tmp_path: Path) -> None:
+    async with running_demo(tmp_path) as app:
+        ask = await ignored_watch_ask(app)
+        assert (await _post_clock(app, {"now": "2026-10-15T10:00:00Z"})).status == 200
+        await send(
+            app,
+            event(
+                "megaentrance",
+                "command.outcome",
+                "2026-10-15T10:00:00Z",
+                {"status": "expired", "path": "asked"},
+                ask["command_id"],
+            ),
+        )
+        brief = await command(app, "ui.deliver_brief")
+        rows = await _wait_for(app, lambda rows: any(r["kind"] == "decision" for r in rows))
+        basis = decision_of(rows, brief)["basis"]
+        assert any(
+            item["kind"] == "model"
+            and item["ref"] == "builtin:demo-health"
+            and "surface.command" in str(item.get("note"))
+            for item in basis
+        )

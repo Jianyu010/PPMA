@@ -63,7 +63,9 @@ ppma serve --profile demo --demo-epoch 2026-10-13 \
 
 This small pack covers the request example, rather than the entire health scenario. Uncovered
 calls fail explicitly. Omitting `--inference-fixtures` uses the declared built-in hand-written
-health inference adapters. A production provider or full suite pack can replace them at the ports.
+health inference adapters, whose provenance is `builtin:demo-health`; a suite-authored pack keeps
+its own `adapter` label. Each issued command's decision basis names the `decide` call that scored
+it (`model`, note `surface.command: …`), and the command record keeps it as `scored_by`. A production provider or full suite pack can replace them at the ports.
 
 Each author entry has a `scenario` namespace (default `shared`) and `beat` name. Callers may
 select a namespace and beat with `fixture_request(..., scenario="s2", beat="wake")`; the actual

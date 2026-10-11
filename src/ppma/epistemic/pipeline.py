@@ -23,6 +23,7 @@ from ppma.epistemic.decisions import (
     DecisionKind,
     Delta,
     DispatchRequest,
+    scored_basis,
 )
 from ppma.epistemic.triggers import (
     COMMAND_EXPIRY,
@@ -143,6 +144,7 @@ class Pipeline:
             await self._extractor.extract(generation.text, ActionPlan, task="surface.action_plan")
         ).value
         commands: list[CommandDraft] = []
+        scores: list[BasisRef] = []
         for candidate in plan.commands:
             choice = await self._decider.decide(
                 DecideRequest(
@@ -168,8 +170,10 @@ class Pipeline:
                     candidate.expires_at,
                     candidate.hub_id,
                     candidate.effect_key,
+                    choice.provenance.adapter,
                 )
             )
+            scores.append(scored_basis("surface.command", choice.provenance))
         deltas = (
             Delta(ACTION_CURSOR, {"version": version, "at": self._clock().isoformat()}),
             *((reviewed,) if reviewed is not None else ()),
@@ -199,6 +203,7 @@ class Pipeline:
                 generation.provenance.adapter,
                 generation.provenance.request_id or generation.provenance.model,
             ),
+            *dict.fromkeys(scores),
         )
         dispatch = _dispatch_request(plan)
         if commands or dispatch is not None:
