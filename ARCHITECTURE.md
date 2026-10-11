@@ -93,8 +93,10 @@ Runtime executes routing and lifecycle. It never decides domain truth or commits
 through the single `Deliberation.run` path. Intake admits source-bound observations, applies the
 pure memory kernel, consolidates eligible items and maintains surface pointers in one versioned
 commit. A committed surface change triggers action; proposals pass the manifest gate and calibrated
-command scoring before commit. Action cursors coalesce queued reviews against the state actually
-read. Commands and dispatches link only to accepted hubs. Outcome and expiry bookkeeping releases
+command scoring before commit. Each surface change is committed as a pending review attributed
+to the event (or hub action timer) that caused it; an action pass reviews the changes its trigger
+names, presents that cause as its trigger and removes them in its own commit, so a later intake
+cannot re-attribute it and the version cursor never skips an unreviewed cause. Commands and dispatches link only to accepted hubs. Outcome and expiry bookkeeping releases
 pending links. Memory support estimates never become command confidence.
 
 Domain reasoning is a declared hand-written south-port fixture adapter (`adapters.models.demo`),

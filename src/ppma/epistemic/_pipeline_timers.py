@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from datetime import timedelta
 
+from ppma.epistemic._pipeline_pending import appended, pending_entries
 from ppma.epistemic.decisions import ActivationDecision, BasisRef, DecisionKind, Delta
 from ppma.epistemic.records import label_delta
 from ppma.epistemic.triggers import TimerTrigger
@@ -62,6 +63,13 @@ async def scheduled(
                         },
                     )
                 )
+    surfaced = [delta.key for delta in deltas if delta.key.startswith("surface/hubs/")]
+    if trigger.payload.get("kind") == "hub_action":
+        surfaced.insert(0, key)
+    if surfaced:
+        cause = {"kind": "timer", "timer_id": trigger.timer_id, "hub_id": hub_id}
+        entries = await pending_entries(state, trigger.space)
+        deltas.append(appended(entries, f"timer:{trigger.timer_id}", cause, surfaced))
     return ActivationDecision(
         decision_id,
         DecisionKind.UPDATE_STATE,

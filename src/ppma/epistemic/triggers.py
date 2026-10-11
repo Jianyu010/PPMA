@@ -55,12 +55,18 @@ class DispatchResultTrigger:
 
 @dataclass(frozen=True, slots=True)
 class SurfaceChangedTrigger:
-    """An action phase over a committed surface diff; never performs event intake."""
+    """An action phase over a committed surface diff; never performs event intake.
+
+    ``causes`` names the unreviewed changes this pass reviews: the ledger ids of the events whose
+    intake changed the surface, or ``timer:<timer_id>`` for a due hub action timer. Empty (as on
+    recovery) reviews every unreviewed change.
+    """
 
     space: str
     diff: tuple[str, ...]
     at: datetime
     version: int
+    causes: tuple[str, ...] = ()
 
 
 COMMAND_EXPIRY = "command_expiry"

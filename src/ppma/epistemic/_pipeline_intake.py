@@ -1,10 +1,11 @@
 """Interpretation admission, consolidation and surface maintenance propose one atomic intake."""
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import Any
 
+from ppma.epistemic._pipeline_pending import Entry, appended, event_cause
 from ppma.epistemic._pipeline_plans import IntakePlan
 from ppma.epistemic._pipeline_surface import surface_deltas
 from ppma.epistemic.decisions import ActivationDecision, BasisRef, DecisionKind, Delta
@@ -86,11 +87,13 @@ async def intake(
     context: dict[str, Any],
     trigger: EventTrigger,
     version: int,
+    pending: Sequence[Entry] = (),
 ) -> ActivationDecision:
     """Propose state only; effects require a later SurfaceChangedTrigger.
 
     ``version`` is the space version read *before* ``context`` was built, so a write that the
-    context missed makes this proposal stale instead of silently committing over it.
+    context missed makes this proposal stale instead of silently committing over it. A surface
+    change is recorded as ``pending`` review attributed to this event (``_pipeline_pending``).
     """
     decision_id = ids()
     context["event"] = trigger.message.model_dump(mode="json")
@@ -212,12 +215,9 @@ async def intake(
                 Delta(key, {**existing_hubs[hub_id], "review_event_id": trigger.message.id})
             )
     message = trigger.message
-    deltas.append(
-        Delta(
-            "intake/latest_event",
-            {"type": message.type, "source_app": message.source.app, "event_id": message.id},
-        )
-    )
+    surfaced = [delta.key for delta in deltas if delta.key.startswith("surface/hubs/")]
+    if surfaced:
+        deltas.append(appended(pending, message.id, event_cause(message), surfaced))
     if message.type == "command.outcome" and message.causation_id:
         deltas.append(
             label_delta(

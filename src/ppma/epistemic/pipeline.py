@@ -12,6 +12,7 @@ from typing import Any
 
 from ppma.epistemic._pipeline_intake import admitted_operations as admitted_operations
 from ppma.epistemic._pipeline_intake import intake
+from ppma.epistemic._pipeline_pending import event_cause, pending_entries, take
 from ppma.epistemic._pipeline_plans import ActionPlan as ActionPlan
 from ppma.epistemic._pipeline_plans import IntakePlan as IntakePlan
 from ppma.epistemic._pipeline_timers import expiry, scheduled
@@ -71,7 +72,7 @@ class Pipeline:
         self._guide_path = guide_path
         self._ids = ids
 
-    async def _context(self, space: str) -> dict[str, Any]:
+    async def _context(self, space: str, trigger: dict[str, Any]) -> dict[str, Any]:
         records = await self._state.list(space)
         manifests = await self._state.list("_ppma", prefix="apps/")
         return {
@@ -83,11 +84,7 @@ class Pipeline:
                 if r.key.startswith(("commands/", "dispatches/", "scheduler/", "calibration/"))
             ],
             "manifests": [dict(r.value) for r in manifests],
-            "trigger": (
-                dict(record.value)
-                if (record := await self._state.get(space, "intake/latest_event")) is not None
-                else {"kind": "surface"}
-            ),
+            "trigger": trigger,
             "guide": self._guide,
             "clock": self._clock().isoformat(),
         }
@@ -119,19 +116,24 @@ class Pipeline:
             self._ids,
             self._guide,
             self._guide_path,
-            await self._context(trigger.space),
+            await self._context(trigger.space, event_cause(trigger.message)),
             trigger,
             version,
+            await pending_entries(self._state, trigger.space),
         )
 
     async def _action(self, trigger: SurfaceChangedTrigger) -> ActivationDecision:
         decision_id = self._ids()
         version = await self._state.version(trigger.space)
         cursor = await self._state.get(trigger.space, ACTION_CURSOR)
-        if cursor is not None and int(cursor.value["version"]) >= trigger.version:
+        selected, reviewed = take(await pending_entries(self._state, trigger.space), trigger.causes)
+        if not selected and cursor is not None and int(cursor.value["version"]) >= trigger.version:
             return ActivationDecision(decision_id, DecisionKind.NOOP, "Surface already reviewed")
-        context = await self._context(trigger.space)
-        context["diff"] = list(trigger.diff)
+        # The context's trigger is the change under review, never whatever intake ran last.
+        cause = dict(selected[-1]["cause"]) if selected else {"kind": "surface"}
+        diff = list(dict.fromkeys([*trigger.diff, *(k for e in selected for k in e["diff"])]))
+        context = await self._context(trigger.space, cause)
+        context["diff"] = diff
         generation = await self._generator.generate(
             GenerateRequest(
                 messages=(ChatMessage("user", json.dumps(context)),), task="surface.action"
@@ -170,6 +172,7 @@ class Pipeline:
             )
         deltas = (
             Delta(ACTION_CURSOR, {"version": version, "at": self._clock().isoformat()}),
+            *((reviewed,) if reviewed is not None else ()),
             *(
                 Delta(
                     f"scheduler/timers/{timer.timer_id}",
@@ -184,7 +187,13 @@ class Pipeline:
             ),
         )
         basis = (
-            *tuple(BasisRef("state", key) for key in trigger.diff),
+            *(
+                BasisRef("timer", cause_id.removeprefix("timer:"))
+                if cause_id.startswith("timer:")
+                else BasisRef("event", cause_id)
+                for cause_id in dict.fromkeys(entry["cause_id"] for entry in selected)
+            ),
+            *tuple(BasisRef("state", key) for key in diff),
             BasisRef(
                 "model",
                 generation.provenance.adapter,

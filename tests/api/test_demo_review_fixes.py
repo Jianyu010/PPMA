@@ -1,12 +1,17 @@
 """Regression tests for reviewed demo-path defects (clock order, ids, phases, attention)."""
 
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from ppma_contracts.ingest import MessageBatch
+from tests.api import helpers
 from tests.api.test_demo import _post_clock, _wait_for, running_demo
 from tests.api.test_demo_scenarios import command, event, register, send
+
+EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
 
 
 @pytest.mark.anyio
@@ -100,3 +105,99 @@ async def test_commands_and_a_dispatch_proposed_together_are_both_recorded(
         )
         assert decision["activation"] == "issue_command"
         assert high["command_id"] in decision["command_ids"]
+
+
+@pytest.mark.anyio
+async def test_a_batched_request_and_correction_still_surface_the_request(
+    tmp_path: Path,
+) -> None:
+    pack = json.loads((EXAMPLES / "request-fixtures.json").read_text())
+    pack["fixtures"].append(
+        {
+            "id": "correction.intake",
+            "beat": "example/user-correction",
+            "port": "extract",
+            "task": "memory.interpret",
+            "trigger": {"type": "user.correction", "source_app": "megaentrance"},
+            "inputs": {},
+            "response": {
+                "value": {"operations": [], "rationale": "Nothing to change"},
+                "confidence": None,
+                "calibrated": False,
+                "provenance": {
+                    "adapter": "fixture:example",
+                    "model": "hand-written",
+                    "at": "@today",
+                },
+            },
+            "schema_name": "IntakePlan",
+            "scenario": "example",
+        }
+    )
+    fixtures = tmp_path / "fixtures.json"
+    fixtures.write_text(json.dumps(pack))
+    async with running_demo(tmp_path / "take", fixtures=fixtures) as app:
+        await register(app)
+        request = event("megaentrance", "user.request", "2026-10-13T06:00:00Z", {"text": "Track"})
+        correction = event(
+            "megaentrance", "user.correction", "2026-10-13T06:00:00Z", {"text": "Not that"}
+        )
+        response = await helpers.request(
+            app,
+            "POST",
+            "/v0/spaces/demo/messages",
+            headers={**helpers.AUTH, **helpers.JSON_HEADERS},
+            body=helpers.json_body(MessageBatch(messages=[request, correction])),
+        )
+        assert response.status == 202
+        issued = await command(app, "ui.notify")
+        assert issued["args"]["title"] == "Request received"
+        entries = await _wait_for(
+            app,
+            lambda rows: any(
+                row["kind"] == "decision" and row["decision_id"] == issued["decision_id"]
+                for row in rows
+            ),
+        )
+        decision = next(
+            row
+            for row in entries
+            if row["kind"] == "decision" and row["decision_id"] == issued["decision_id"]
+        )
+        # The action is attributed to the request it reviewed, not the later correction.
+        assert {"kind": "event", "ref": request.id} in decision["basis"]
+        assert not any(basis["ref"] == correction.id for basis in decision["basis"])
+
+
+@pytest.mark.anyio
+async def test_each_batched_request_is_reviewed_even_after_the_cursor_passed_it(
+    tmp_path: Path,
+) -> None:
+    async with running_demo(tmp_path, fixtures=EXAMPLES / "request-fixtures.json") as app:
+        await register(app)
+        first = event("megaentrance", "user.request", "2026-10-13T06:00:00Z", {"text": "One"})
+        second = event("megaentrance", "user.request", "2026-10-13T06:00:00Z", {"text": "Two"})
+        response = await helpers.request(
+            app,
+            "POST",
+            "/v0/spaces/demo/messages",
+            headers={**helpers.AUTH, **helpers.JSON_HEADERS},
+            body=helpers.json_body(MessageBatch(messages=[first, second])),
+        )
+        assert response.status == 202
+        entries = await _wait_for(
+            app,
+            lambda rows: sum(row["kind"] == "command" for row in rows) >= 2,
+        )
+        decisions = {
+            row["decision_id"]: row
+            for row in entries
+            if row["kind"] == "decision" and row["activation"] == "issue_command"
+        }
+        reviewed = {
+            basis["ref"]
+            for row in decisions.values()
+            for basis in row["basis"]
+            if basis["kind"] == "event"
+        }
+        assert reviewed == {first.id, second.id}

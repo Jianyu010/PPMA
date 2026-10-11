@@ -20,6 +20,7 @@ from ppma.epistemic.triggers import (
     BACKGROUND,
     DISPATCHES,
     INTERACTIVE,
+    EventTrigger,
     Profile,
     SurfaceChangedTrigger,
     TimerTrigger,
@@ -50,6 +51,15 @@ _UNKNOWN_APP_VERSION = "0.0.0"
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+def _causes(trigger: Trigger) -> tuple[str, ...]:
+    """The cause ids under which intake recorded a trigger's surface change for review."""
+    if isinstance(trigger, EventTrigger):
+        return (trigger.message.id,)
+    if isinstance(trigger, TimerTrigger):
+        return (f"timer:{trigger.timer_id}",)
+    return ()
 
 
 class Runtime:
@@ -184,6 +194,7 @@ class Runtime:
                                 changed,
                                 self._clock(),
                                 handled.applied.version,
+                                _causes(trigger),
                             )
                         )
                     )
