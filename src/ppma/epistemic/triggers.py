@@ -53,6 +53,16 @@ class DispatchResultTrigger:
     result: DispatchResult
 
 
+@dataclass(frozen=True, slots=True)
+class SurfaceChangedTrigger:
+    """An action phase over a committed surface diff; never performs event intake."""
+
+    space: str
+    diff: tuple[str, ...]
+    at: datetime
+    version: int
+
+
 COMMAND_EXPIRY = "command_expiry"
 """``TimerTrigger.payload["kind"]`` for a command that reached its deadline without an outcome."""
 
@@ -67,7 +77,9 @@ def command_expiry_trigger(space: str, command_id: str, fired_at: datetime) -> T
     )
 
 
-Trigger = EventTrigger | UserMessageTrigger | TimerTrigger | DispatchResultTrigger
+Trigger = (
+    EventTrigger | UserMessageTrigger | TimerTrigger | DispatchResultTrigger | SurfaceChangedTrigger
+)
 
 
 @dataclass(frozen=True, slots=True)

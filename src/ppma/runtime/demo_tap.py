@@ -14,9 +14,7 @@ Guarantees:
 - Repeated polling and concurrent commits cannot duplicate a cursor: allocation is synchronous
   within the single event loop, and a read never allocates.
 
-The ``timer`` kind from the proposal is intentionally **not** produced here: the command-expiry
-timer lives in the Runtime, outside the commit path. The cursor and record completeness stay correct
-without it; backing it needs scheduler wiring that this slice does not add.
+The ``timer`` kind describes committed scheduler intents and their lifecycle changes.
 """
 
 import copy
@@ -38,7 +36,7 @@ Entry = dict[str, Any]
 
 
 class CursorPool:
-    """Monotonic per-space cursors shared across takes (so head never moves backwards)."""
+    """Monotonic per-space cursors within one take; a fresh epoch resets the pool."""
 
     def __init__(self) -> None:
         self._heads: dict[str, int] = {}
@@ -146,6 +144,20 @@ class DemoTap:
                 )
             elif change.key.startswith(_DISPATCHES):
                 self._observe_dispatch(observation.space, change.key, change.value, at)
+            elif change.key.startswith("scheduler/timers/") and change.value is not None:
+                value = change.value
+                self._append(
+                    observation.space,
+                    {
+                        "at": at,
+                        "kind": "timer",
+                        "timer_id": value.get("timer_id"),
+                        "name": value.get("payload", {}).get("kind", "scheduled"),
+                        "due_at": value.get("due_at"),
+                        "status": value.get("status", "pending"),
+                        "decision_id": observation.decision_id,
+                    },
+                )
 
     def _observe_memory(
         self,

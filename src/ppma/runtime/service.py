@@ -21,18 +21,20 @@ from ppma.epistemic.triggers import (
     DISPATCHES,
     INTERACTIVE,
     Profile,
+    SurfaceChangedTrigger,
     TimerTrigger,
     Trigger,
     UserMessageTrigger,
 )
 from ppma.gateway.harness import Harness
-from ppma.persistence.read import EventLedgerReader
+from ppma.persistence.read import EventLedgerReader, StateReader
 from ppma.runtime.activation import ExpiryTimers, Sleeper, default_sleep
 from ppma.runtime.delivery import Delivery
 from ppma.runtime.dispatches import DispatchRunner
 from ppma.runtime.doorbell import Doorbell
 from ppma.runtime.lanes import Lane, LaneItem, Lanes
 from ppma.runtime.router import Router
+from ppma.runtime.scheduler import Scheduler
 from ppma_contracts.converse import (
     ConverseDelta,
     ConverseDone,
@@ -68,6 +70,8 @@ class Runtime:
         expiry_grace: timedelta = timedelta(seconds=60),
         clock: Callable[[], datetime] = _utcnow,
         sleep: Sleeper = default_sleep,
+        state: StateReader | None = None,
+        recovery_spaces: tuple[str, ...] = ("demo",),
     ) -> None:
         self._core = core
         self._router = router
@@ -75,6 +79,13 @@ class Runtime:
         self._sandbox = sandbox
         self._clock = clock
         self._tasks: set[asyncio.Task[None]] = set()
+        self._state = state
+        self._recovery_spaces = recovery_spaces
+        self._scheduler = (
+            Scheduler(state, clock=clock, sleep=sleep, submit=self._submit_timer_trigger)
+            if state is not None
+            else None
+        )
 
         lanes: dict[str, Lane] = {
             INTERACTIVE.name: Lane(INTERACTIVE.name, INTERACTIVE, 4, self._handle),
@@ -94,10 +105,27 @@ class Runtime:
         self.delivery.open()
         for lane in self._lanes.values():
             await lane.start()
+        if self._scheduler is not None and self._state is not None:
+            for space in self._recovery_spaces:
+                await self._scheduler.refresh(space)
+                hubs = await self._state.list(space, prefix="surface/hubs/")
+                if hubs:
+                    self._lanes[BACKGROUND.name].submit_detached(
+                        LaneItem(
+                            trigger=SurfaceChangedTrigger(
+                                space,
+                                tuple(record.key for record in hubs),
+                                self._clock(),
+                                await self._state.version(space),
+                            )
+                        )
+                    )
 
     async def stop(self) -> None:
         """Stop every lane's worker pool, then cancel and await any outstanding dispatch tasks."""
         self.delivery.close()
+        if self._scheduler is not None:
+            await self._scheduler.stop()
         for lane in self._lanes.values():
             await lane.stop()
         tasks = list(self._tasks)
@@ -122,6 +150,26 @@ class Runtime:
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
         self._schedule_command_expiries(trigger.space, handled)
+        if self._scheduler is not None:
+            await self._scheduler.refresh(trigger.space)
+            if not isinstance(trigger, SurfaceChangedTrigger):
+                changed = tuple(
+                    delta.key
+                    for delta in handled.decision.deltas
+                    if delta.key.startswith(("memory/items/", "surface/hubs/"))
+                )
+                if changed:
+                    lane = self._lanes.get(profile.name, self._lanes[BACKGROUND.name])
+                    lane.submit_detached(
+                        LaneItem(
+                            trigger=SurfaceChangedTrigger(
+                                trigger.space,
+                                changed,
+                                self._clock(),
+                                handled.applied.version,
+                            )
+                        )
+                    )
         return handled
 
     def _schedule_command_expiries(self, space: str, handled: Handled) -> None:

@@ -235,3 +235,46 @@ def test_retirement_links_the_retiring_decision() -> None:
     _, page = tap.snapshot(_SPACE, after=0, limit=10)
     assert page[-1]["decision_id"] == "retirer"
     assert page[-1]["text"] == "old belief"
+
+
+def test_timer_entries_describe_only_committed_intents() -> None:
+    tap = DemoTap(CursorPool())
+    due = (_AT + timedelta(hours=1)).isoformat()
+    tap.observe(
+        _state(
+            _SPACE,
+            "d1",
+            (
+                "scheduler/timers/t1",
+                {
+                    "timer_id": "t1",
+                    "due_at": due,
+                    "status": "pending",
+                    "payload": {"kind": "surface_crossing", "hub_id": "h1"},
+                },
+            ),
+        )
+    )
+    _, page = tap.snapshot(_SPACE, after=0, limit=10)
+    assert len(page) == 1
+    assert page[0]["kind"] == "timer"
+    assert page[0]["due_at"] == due
+    assert page[0]["name"] == "surface_crossing"
+    assert page[0]["decision_id"] == "d1"
+    tap.observe(
+        _state(
+            _SPACE,
+            "d2",
+            (
+                "scheduler/timers/t1",
+                {
+                    "timer_id": "t1",
+                    "due_at": due,
+                    "status": "completed",
+                    "payload": {},
+                },
+            ),
+        )
+    )
+    _, page = tap.snapshot(_SPACE, after=0, limit=10)
+    assert page[-1]["status"] == "completed"

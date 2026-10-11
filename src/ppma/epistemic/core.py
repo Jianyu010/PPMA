@@ -23,6 +23,7 @@ from ppma.epistemic.triggers import (
     DispatchResultTrigger,
     EventTrigger,
     Profile,
+    SurfaceChangedTrigger,
     TimerTrigger,
     Trigger,
     UserMessageTrigger,
@@ -201,5 +202,7 @@ class EpistemicCore:
                 return space, None, None, None, f"dispatch:{dispatch_id}"
             case TimerTrigger(space=space, timer_id=timer_id):
                 return space, None, None, None, f"timer:{timer_id}"
+            case SurfaceChangedTrigger(space=space, version=version):
+                return space, None, None, None, f"surface:{version}"
             case _:
                 raise TypeError(f"unhandled trigger type: {type(trigger).__name__}")
