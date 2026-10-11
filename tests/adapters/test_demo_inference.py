@@ -58,7 +58,8 @@ def test_reply_needs_authorized_recipient_and_replacement_reuses_exact_half_slot
     assert confirm[3]["start"] == scope["slot"]["start"]
     assert confirm[3]["end"] == "2026-10-17T15:30:00+00:00"
     ask = next(row for row in emitted if row[2] == "ui.ask")
-    assert "2026-10-17T15:30:00+00:00" in ask[3]["question"]
+    assert ask[3]["question"].startswith("Jordan can't make it at 15:30.")
+    assert "T15:" not in ask[3]["question"]
     issued: list[dict[str, Any]] = [
         {"command_id": "ask1", "type": "ui.ask", "effect_key": ask[0], "args": ask[3]}
     ]

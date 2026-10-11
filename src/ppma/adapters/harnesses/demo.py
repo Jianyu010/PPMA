@@ -29,7 +29,7 @@ class DemoHarness:
         )
         proposed = None
         if scope is not None:
-            start, end = scope["slot"]["start"], scope["slot"]["end"]
+            start = scope["slot"]["start"]
             proposed = {
                 "commands": [
                     {
@@ -41,7 +41,7 @@ class DemoHarness:
                             "subject": scope["subject"],
                             "body": (
                                 f"Hey {address.split('@')[0].title()} - "
-                                f"up for tennis from {start} to {end}? Let me know!"
+                                f"up for tennis on {scope.get('label') or start}? Let me know!"
                             ),
                             "thread_id": scope.get("thread_id")
                             or "tennis-" + datetime.fromisoformat(start).strftime("%a").lower(),

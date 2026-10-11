@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from ppma.adapters.models._demo_attention import Emitter, Events, Results
+from ppma.adapters.models._demo_copy import slot
 
 
 def mail_actions(
@@ -166,8 +167,8 @@ def mail_actions(
                     "ui.ask",
                     {
                         "question": (
-                            "Evenings are filling up. Pick a tennis slot and name who to invite. "
-                            "Suggested partners: "
+                            "Evenings are filling up. Swap the lost runs for 3 h of tennis "
+                            "singles? Pick a slot and who to invite. Suggested: "
                         )
                         + ", ".join(partners),
                         "options": options,
@@ -230,9 +231,11 @@ def invitation_dispatch(
             ),
             key=lambda block: datetime.fromisoformat(block["start"]),
         )
-        replacement = re.search(r"from (\S+) to (\S+)\.", ask["args"]["question"])
+        _, marker, half = str(ask.get("effect_key", "")).partition(":replace:")
+        replacement = bool(marker)
         if replacement:
-            candidates = [{"start": replacement[1], "end": replacement[2]}]
+            start, end = half.split("/")
+            candidates = [{"start": start, "end": end}]
         elif "sat" in answer.lower():
             candidates = [
                 block
@@ -260,6 +263,7 @@ def invitation_dispatch(
             continue
         selected = candidates[0]
         day = datetime.fromisoformat(selected["start"])
+        label = slot(day, datetime.fromisoformat(selected["end"]))
         # One thread per invitation; a replacement invite starts its own.
         thread = f"tennis-{day:%a}".lower()
         if replacement:
@@ -269,6 +273,7 @@ def invitation_dispatch(
             "slot": {"start": selected["start"], "end": selected["end"]},
             "subject": "Tennis " + day.strftime("%A"),
             "thread_id": thread,
+            "label": label,
             "tone": [event["payload"]["body"] for event in events("mail.sent")][-3:],
         }
         scope["max_commands"] = len(contacts)
@@ -280,7 +285,7 @@ def invitation_dispatch(
             {"path": "commands.*.slot", "equals": scope["slot"]},
             {"path": "commands.*.args.subject", "equals": scope["subject"]},
             {"path": "commands.*.args.thread_id", "equals": thread},
-            {"path": "commands.*.args.body", "contains": [selected["start"], selected["end"]]},
+            {"path": "commands.*.args.body", "contains": [label]},
         ]
         return {
             "title": "Draft tennis invitations",

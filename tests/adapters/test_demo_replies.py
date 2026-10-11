@@ -3,6 +3,8 @@
 import json
 from typing import Any
 
+import pytest
+
 from ppma.adapters.models._demo_mail import invitation_dispatch
 from ppma.adapters.models._demo_replies import reply_actions
 
@@ -90,11 +92,9 @@ def test_a_replacement_invite_gets_its_own_thread() -> None:
         {
             "command_id": "ask",
             "type": "ui.ask",
-            "effect_key": "reply:tennis-sat:jordan:replace",
-            "args": {
-                "question": "Jordan can't make it. Name a replacement for tennis from "
-                "2026-10-17T15:30:00+00:00 to 2026-10-17T17:00:00+00:00."
-            },
+            "effect_key": "reply:tennis-sat:jordan:replace:"
+            "2026-10-17T15:30:00+00:00/2026-10-17T17:00:00+00:00",
+            "args": {"question": "Jordan can't make it at 15:30. Try Priya or Sam?"},
         }
     ]
     history: dict[str, list[dict[str, Any]]] = {
@@ -114,3 +114,38 @@ def test_a_replacement_invite_gets_its_own_thread() -> None:
     scope = json.loads(dispatch["context"][0]["content"])
     assert scope["thread_id"] == "tennis-sat-sam"
     assert {"path": "commands.*.args.thread_id", "equals": "tennis-sat-sam"} in scope["rules"]
+    assert scope["slot"] == {
+        "start": "2026-10-17T15:30:00+00:00",
+        "end": "2026-10-17T17:00:00+00:00",
+    }
+    assert scope["label"] == "Sat 15:30" + chr(0x2013) + "17:00"
+    assert {"path": "commands.*.args.body", "contains": [scope["label"]]} in scope["rules"]
+
+
+@pytest.mark.anyio
+async def test_invite_drafts_name_the_slot_in_human_time() -> None:
+    from datetime import UTC, datetime
+    from pathlib import Path
+
+    from ppma.adapters.harnesses.demo import DemoHarness
+    from ppma.gateway import Budget, ContextItem, DispatchEnvelope
+
+    scope = {**SCOPE, "label": "Sat 14:00" + chr(0x2013) + "17:00", "subject": "Tennis Saturday"}
+    envelope = DispatchEnvelope(
+        dispatch_id="d1",
+        goal="Draft invites",
+        completion_criteria=(),
+        context=(ContextItem("authorized_scope", json.dumps(scope)),),
+        tool_scope=("mail.send",),
+        budget=Budget(60),
+        deadline=None,
+        stop_conditions=(),
+        workspace=Path("."),
+    )
+    result = await DemoHarness(clock=lambda: datetime(2026, 10, 16, tzinfo=UTC)).run(envelope)
+    assert result.proposed_delta is not None
+    bodies = [command["args"]["body"] for command in result.proposed_delta["commands"]]
+    assert (
+        bodies[0] == "Hey Alex - up for tennis on Sat 14:00" + chr(0x2013) + "17:00? Let me know!"
+    )
+    assert all("T14:" not in body for body in bodies)

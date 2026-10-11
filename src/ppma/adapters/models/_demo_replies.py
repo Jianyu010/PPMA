@@ -65,25 +65,31 @@ def reply_actions(context: dict[str, Any], emit: Emitter, events: Events) -> Non
         body = payload.get("body", "").lower()
         key = f"reply:{thread}:{name}"  # one answer per invitee and thread
         if any(word in body for word in ["can't", "cannot", "sorry", "decline"]):
+            options = sorted(
+                {
+                    item["claim"]["data"]["object"]
+                    for item in context.get("memory", [])
+                    if item["category"] == "relation"
+                    and item["claim"]["data"].get("relation") == "tennis partner"
+                    and item["claim"]["data"]["object"].lower()
+                    not in {address.split("@")[0].lower() for address in scope["recipients"]}
+                }
+            )
+            suggestion = {
+                0: "Name a replacement.",
+                1: f"Try {' or '.join(options)}? (played you before)",
+            }.get(len(options), f"Try {' or '.join(options)}? (all played you before)")
+            if len(options) == 2:
+                suggestion = suggestion.replace("all played", "both played")
             emit(
-                key + ":replace",
+                # The remaining half-slot travels in PPMA's own effect key, not in the copy.
+                f"{key}:replace:{half_start.isoformat()}/{half_end.isoformat()}",
                 "megaentrance",
                 "ui.ask",
                 {
-                    "question": f"{name.title()} can't make it. Name a replacement for tennis "
-                    f"from {half_start.isoformat()} to {half_end.isoformat()}.",
-                    "options": sorted(
-                        {
-                            item["claim"]["data"]["object"]
-                            for item in context.get("memory", [])
-                            if item["category"] == "relation"
-                            and item["claim"]["data"].get("relation") == "tennis partner"
-                            and item["claim"]["data"]["object"].lower()
-                            not in {
-                                address.split("@")[0].lower() for address in scope["recipients"]
-                            }
-                        }
-                    ),
+                    "question": f"{name.title()} can't make it at {half_start:%H:%M}. "
+                    + suggestion,
+                    "options": options,
                     "allow_free_text": True,
                 },
                 "Ask before inviting a replacement to the remaining authorized slot",
