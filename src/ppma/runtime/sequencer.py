@@ -9,7 +9,9 @@ once. A ready batch is recorded only when the take is idle (no lane work, no unp
 no message has arrived for ``quiet`` wall seconds, so everything the apps send in answer to one
 step lands in one batch, after the work that caused it. The batch is recorded in a canonical
 order: each app's messages keep their arrival order (an app's outbox posts its messages one by
-one, so that order is causal), and apps interleave by ``(occurred_at, app)``.
+one, so that order is causal), and apps interleave by ``(occurred_at, app)``. Only a take busy
+for ``max_hold`` wall seconds (default 60 s; the history replay keeps it busy well past 5 s)
+forces a batch out early, with a warning, since that order is no longer deterministic.
 
 Serializing at the ingress, rather than running lanes with one worker, is what makes arrival order
 irrelevant: lanes already commit one trigger per space at a time (the Core's space lock), and
@@ -61,7 +63,7 @@ class InboundSequencer:
         idle: Callable[[], bool],
         *,
         quiet: float,
-        max_hold: float = 5.0,
+        max_hold: float = 60.0,
     ) -> None:
         self._ledger = ledger
         self._record = record
