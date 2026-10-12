@@ -14,6 +14,7 @@ Profiles:
 """
 
 import asyncio
+import itertools
 import tempfile
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -78,6 +79,7 @@ def _wire(
     guide: SuiteGuide | None = None,
     inference_fixtures: Path | None = None,
     epoch: datetime | None = None,
+    generation: int = 0,
 ) -> tuple[Runtime, EpistemicCore, Views]:
     """Wire one generation: real Core + Runtime over profile-specific ports and storage.
 
@@ -95,7 +97,7 @@ def _wire(
     else:
         ledger = InMemoryEventLedger(clock=clock)
         state = InMemoryStateStore(clock=clock)
-    ids: Callable[[], str] = SequentialIds(clock) if demo else new_ulid
+    ids: Callable[[], str] = SequentialIds(clock, generation=generation) if demo else new_ulid
     committer = Committer(ledger, state, clock=clock, observe=observer, ids=ids)
     gate = Gate(state)
     inference = DemoInference(clock=clock)
@@ -203,6 +205,9 @@ def _build_demo(
     inference_fixtures: Path | None,
     fixture_epoch: datetime,
 ) -> FastAPI:
+    # The first take of a process is generation 0; each reset builds the next (ids stay unique).
+    generations = itertools.count()
+
     def factory(epoch: str, clock: DemoClock, tap: DemoTap) -> Generation:
         def observe(observation: Observation) -> None:
             if not isinstance(observation, StateObserved) or observation.space != "_ppma":
@@ -221,6 +226,7 @@ def _build_demo(
             guide=guide,
             inference_fixtures=inference_fixtures,
             epoch=fixture_epoch,
+            generation=next(generations),
         )
         clock.bind(runtime.busy, lead_in=DEMO_INBOUND_QUIET)
         return Generation(

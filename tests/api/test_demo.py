@@ -379,3 +379,32 @@ async def test_manifest_startup_does_not_consume_directors_initial_history_rewin
         await _register(app, "megaentrance")
         response = await _post_clock(app, {"now": "2026-09-01T06:00:00Z"})
         assert response.status == 200
+
+
+@pytest.mark.anyio
+async def test_reset_takes_in_one_process_never_reuse_command_or_decision_ids(
+    tmp_path: Path,
+) -> None:
+    """A suite app that outlives a PPMA-only reset must not see a new command as a duplicate."""
+
+    async def one_take() -> set[str]:
+        await _register(app, "megaentrance")
+        await _ingest(app, DEMO, helpers.event(DEMO, "user.request", payload={"text": "remind me"}))
+        entries = await _wait_for(app, lambda page: any(e["kind"] == "command" for e in page))
+        await _settled(app)
+        entries = (await _ledger(app, limit=10000))["entries"]
+        return {
+            value
+            for entry in entries
+            if entry["kind"] in {"command", "decision"}
+            for value in (entry.get("command_id"), entry.get("decision_id"))
+            if value
+        }
+
+    async with running_demo(tmp_path) as app:
+        first = await one_take()
+        assert (await _reset(app)).status == 200
+        second = await one_take()
+    assert first
+    assert second
+    assert not first & second
