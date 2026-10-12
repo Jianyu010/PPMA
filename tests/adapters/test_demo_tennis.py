@@ -104,7 +104,8 @@ def test_this_weeks_saturday_tennis_pencils_in_next_saturday_without_asking() ->
     assert args["owner"] == "ppma"
     assert args["reminders"] == ["2026-10-24T13:30:00+00:00"]
     assert args["tags"] == []
-    assert rows[1][3]["title"].startswith("Info")
+    assert rows[1][3]["title"] == "Saturday's tennis pencilled in"
+    assert rows[1][3]["severity"] == "info"
 
 
 def test_no_proposal_for_last_weeks_or_a_future_session_or_a_booked_saturday() -> None:

@@ -72,6 +72,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - 2026-10-12 — **Demo take stability**: the Core never issues a command already past its deadline
   (in the demo: past a clock move's destination); the demo doorbell holds concurrent app messages
   and records each batch in a canonical order, so two takes record the same ledger.
+- 2026-10-13 — **Demo notification severity**: built-in demo `ui.notify` commands now set
+  `severity` explicitly rather than encoding it in the title. The S2 wake alert and the Friday
+  training watch are `warning`; routine reminders and info notices are `info`. Titles no longer
+  carry `Warning:`/`Info:` prefixes. The north contract is unchanged.
 - 2026-10-13 — **about_me hygiene (PPMA#85)**: the configured suite guide stays pipeline
   configuration/context (its load source recorded in the decision basis). Qualifying received mail
   is represented in the demo as a non-`about_me` `episode` item with `always_surface`, so it can

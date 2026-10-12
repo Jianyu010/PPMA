@@ -134,6 +134,48 @@ def test_short_quiet_report_cannot_resolve_five_day_watch() -> None:
     assert not any(op["op"] == "resolve" for op in interpret(context)["operations"])
 
 
+def test_a_completed_quiet_window_clears_the_watch_with_an_info_notice() -> None:
+    anomaly: dict[str, Any] = {
+        "event_id": "a1",
+        "occurred_at": "2026-10-15T02:14:00Z",
+        "payload": {"kind": "irregular_rhythm"},
+    }
+    until = "2026-10-20T10:00:00+00:00"
+    quiet: dict[str, Any] = {
+        "event_id": "q1",
+        "payload": {
+            "episodes": 0,
+            "kind": "irregular_rhythm",
+            "from": "2026-10-15T02:14:00Z",
+            "to": "2026-10-20T11:00:00Z",
+        },
+    }
+    context: dict[str, Any] = {
+        "clock": "2026-10-20T11:00:00Z",
+        "memory": [],
+        "hubs": [],
+        "state_records": [
+            {
+                "key": "commands/watch:a1:high",
+                "value": {"effect_key": "watch:a1:high", "args": {"until": until}},
+            }
+        ],
+    }
+    emitted: list[tuple[Any, ...]] = []
+    attention_actions(
+        context,
+        lambda *args, **kwargs: emitted.append(args),
+        lambda kind: {
+            "health.anomaly_detected": [anomaly],
+            "health.monitoring_completed": [quiet],
+        }.get(kind, []),
+        lambda *args: None,
+    )
+    notice = next(row[3] for row in emitted if row[2] == "ui.notify")
+    assert notice["title"] == "All clear"
+    assert notice["severity"] == "info"
+
+
 def test_named_contact_order_survives_history_order() -> None:
     import json
 

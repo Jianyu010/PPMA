@@ -173,6 +173,7 @@ def announce(emit: Emitter, accepted: list[tuple[datetime, datetime, str, str]])
                     "body": f"{sessions[0][0]:%A}'s set: "
                     + ", ".join(f"{who} {start:%H:%M}" for start, _, who, _ in sessions)
                     + ".",
+                    "severity": "info",
                 },
                 "Every session of the day is confirmed by its invitee",
             )
@@ -182,6 +183,10 @@ def announce(emit: Emitter, accepted: list[tuple[datetime, datetime, str, str]])
                 key,
                 "megaentrance",
                 "ui.notify",
-                {"title": "Tennis confirmed", "body": f"{start:%a %H:%M} confirmed with {who}."},
+                {
+                    "title": "Tennis confirmed",
+                    "body": f"{start:%a %H:%M} confirmed with {who}.",
+                    "severity": "info",
+                },
                 "Report the invitation acceptance without inventing a commitment",
             )

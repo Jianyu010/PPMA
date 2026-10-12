@@ -36,6 +36,8 @@ async def test_a_big_jump_runs_held_work_at_its_own_due_time(tmp_path: Path) -> 
         assert (await _post_clock(app, {"now": "2026-10-15T07:30:00Z"})).status == 200
         notify = await command(app, "ui.notify")
         ask = await command(app, "ui.ask")
+        assert notify["args"]["title"] == "Rhythm watch"
+        assert notify["args"]["severity"] == "warning"
         # Held work ran when its hold timer was due (07:00), not at the jump target.
         assert notify["at"] == "2026-10-15T07:00:00+00:00"
         assert notify["expires_at"] == "2026-10-15T08:00:00+00:00"
@@ -257,6 +259,8 @@ async def test_command_scores_are_attributed_to_the_builtin_decider(tmp_path: Pa
             app, event("megaentrance", "user.request", "2026-10-13T06:00:00Z", {"text": "Track"})
         )
         issued = await command(app, "ui.notify")
+        assert issued["args"]["title"] == "Request received"
+        assert issued["args"]["severity"] == "info"
         rows = await _wait_for(app, lambda rows: any(r["kind"] == "decision" for r in rows))
         basis = decision_of(rows, issued)["basis"]
         models = [item for item in basis if item["kind"] == "model"]
