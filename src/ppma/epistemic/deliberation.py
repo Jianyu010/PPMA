@@ -8,7 +8,7 @@ earlier, in the Runtime router.
 """
 
 from collections.abc import Awaitable, Callable, Mapping
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 import ppma_contracts.standard as standard
 from ppma.epistemic import records
@@ -26,6 +26,7 @@ from ppma.epistemic.triggers import (
     DispatchResultTrigger,
     EventTrigger,
     Profile,
+    SurfaceChangedTrigger,
     TimerTrigger,
     Trigger,
     UserMessageTrigger,
@@ -53,6 +54,14 @@ _TIMER = "timer"
 _CONVERSE = "converse"
 
 
+class ReasoningPipeline(Protocol):
+    """Optional intake/action collaborator, entered only through Deliberation.run."""
+
+    async def run(self, trigger: Trigger, profile: Profile) -> ActivationDecision | None:
+        """Propose a phase, or defer to the existing contract lifecycle handlers."""
+        ...
+
+
 class Deliberation:
     """The single reasoning entry point; returns one ``ActivationDecision`` per trigger."""
 
@@ -63,11 +72,13 @@ class Deliberation:
         gate: Gate,
         *,
         ids: Callable[[], str] = new_ulid,
+        pipeline: ReasoningPipeline | None = None,
     ) -> None:
         self._generator = generator
         self._state = state
         self._gate = gate
         self._ids = ids
+        self._pipeline = pipeline
 
     async def run(
         self,
@@ -76,6 +87,10 @@ class Deliberation:
         *,
         on_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> ActivationDecision:
+        if self._pipeline is not None:
+            proposal = await self._pipeline.run(trigger, profile)
+            if proposal is not None:
+                return proposal
         decision_id = self._ids()
         match trigger:
             case EventTrigger(message=message):
@@ -89,6 +104,12 @@ class Deliberation:
             ):
                 return await self._handle_dispatch_result(
                     space, dispatch_id, result, trigger_decision_id, decision_id
+                )
+            case SurfaceChangedTrigger():
+                return ActivationDecision(
+                    decision_id=decision_id,
+                    kind=DecisionKind.NOOP,
+                    rationale="No surface action pipeline configured",
                 )
 
     async def _handle_timer(

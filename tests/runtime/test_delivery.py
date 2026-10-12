@@ -86,3 +86,19 @@ async def test_stream_never_yields_internal_or_unknown_event_types() -> None:
     )
 
     assert [entry.message.id for entry in collected] == [sentinel.id]
+
+
+@pytest.mark.anyio
+async def test_closing_delivery_ends_idle_stream() -> None:
+    import asyncio
+
+    from ppma.adapters.storage.memory import InMemoryEventLedger
+    from ppma.runtime.delivery import Delivery
+
+    delivery = Delivery(InMemoryEventLedger())
+    iterator = delivery.stream("demo", "notes")
+    pending = asyncio.ensure_future(anext(iterator))
+    await asyncio.sleep(0)
+    delivery.close()
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.wait_for(pending, timeout=1)

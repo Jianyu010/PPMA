@@ -113,7 +113,8 @@ name = "Inv 5: vendor SDKs only under ppma.adapters"
 type = "forbidden"
 source_modules = [
     "ppma_contracts", "ppma.api", "ppma.runtime", "ppma.epistemic",
-    "ppma.agents", "ppma.persistence", "ppma.gateway", "ppma.bootstrap", "ppma.cli",
+    "ppma.agents", "ppma.persistence", "ppma.gateway", "ppma.memory",
+    "ppma.bootstrap", "ppma.cli",
 ]
 forbidden_modules = [
     "anthropic", "openai", "claude_agent_sdk", "typesafe",
@@ -125,15 +126,26 @@ name = "Inv 6: core components never import adapters (only bootstrap wires them)
 type = "forbidden"
 source_modules = [
     "ppma.api", "ppma.runtime", "ppma.epistemic", "ppma.agents",
-    "ppma.persistence", "ppma.gateway",
+    "ppma.persistence", "ppma.gateway", "ppma.memory",
 ]
 forbidden_modules = ["ppma.adapters"]
 
 [[tool.importlinter.contracts]]
-name = "Inv 4: agents never touch persistence or the Epistemic Core"
+name = "Inv 4: agents never touch persistence, the Epistemic Core or memory"
 type = "forbidden"
 source_modules = ["ppma.agents"]
-forbidden_modules = ["ppma.persistence", "ppma.epistemic"]
+forbidden_modules = ["ppma.persistence", "ppma.epistemic", "ppma.memory"]
+
+[[tool.importlinter.contracts]]
+name = "Memory is pure: never imports another ppma layer or a vendor SDK"
+type = "forbidden"
+source_modules = ["ppma.memory"]
+forbidden_modules = [
+    "ppma.api", "ppma.runtime", "ppma.epistemic", "ppma.agents",
+    "ppma.gateway", "ppma.persistence", "ppma.adapters", "ppma.bootstrap", "ppma.cli",
+    "anthropic", "openai", "claude_agent_sdk", "typesafe",
+    "mistralai", "cohere", "litellm", "langchain", "langchain_core", "ollama",
+]
 
 [[tool.importlinter.contracts]]
 name = "Inv 3: only epistemic.commit imports persistence write ports"
@@ -144,11 +156,11 @@ ignore_imports = ["ppma.epistemic.commit -> ppma.persistence.write"]
 unmatched_ignore_imports_alerting = "none"
 
 [[tool.importlinter.contracts]]
-name = "Layers: api > runtime > (epistemic | agents) > (gateway | persistence)"
+name = "Layers: api > runtime > (epistemic | agents) > (gateway | persistence | memory)"
 type = "layers"
 layers = [
     "ppma.api",
     "ppma.runtime",
     "ppma.epistemic | ppma.agents",
-    "ppma.gateway | ppma.persistence",
+    "ppma.gateway | ppma.persistence | ppma.memory",
 ]

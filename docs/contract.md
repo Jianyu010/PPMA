@@ -261,3 +261,85 @@ One line per module of `ppma_contracts`:
 | `errors` | `ErrorResponse` and the error-code constants. |
 | `http` | The declarative `Route` table (`ROUTES`, `ROUTES_BY_ID`). |
 | `catalog` | `SCHEMA_MODELS` — every model exported to JSON Schema. |
+
+## 11. Demo-only operational surface (NOT part of the contract)
+
+The `demo` profile (`ppma serve --profile demo`) mounts four routes under `/_demo` for the suite
+director and the PPMA stage. They are **outside the north contract**: not in the route table, not
+versioned, not part of the published spec, and they carry **no auth** (the demo runs behind a
+loopback proxy). The `fake` profile mounts none of them. Contract routes keep their auth.
+
+- `GET /_demo/clock` → `{now, epoch}`.
+- `POST /_demo/clock` → body exactly one of `{now: ISO-8601}` (jump) or
+  `{advance_seconds: number}` (forward step); returns `{now, epoch}`. Naive timestamps, negative
+  advances, both/neither fields are rejected `422`. A backward move is rejected `409` (see policy).
+- `POST /_demo/reset` → starts a fresh take (new clock, runtime, stores, core, views, lanes, expiry
+  and dispatch tasks, manifests cleared, memory and decisions cleared) and returns `{epoch, now}`.
+  Tests and rehearsals reset rather than rewind.
+- `GET /_demo/ledger?space=demo&after=0&limit=200` →
+  `{space, head, clock, epoch, entries}`. `head` is the highest cursor for the space; `limit` is
+  bounded `1..10000`; `after` is `>= 0`; `head` is reported even for an empty or truncated page.
+
+**Time policy.** The clock is UTC and freezes between director moves. Forward moves are always
+allowed. Exactly one initial rewind is allowed — from the deterministic default
+`2026-10-13T06:00:00Z` back to the history date — and only before any move, recorded activity or pending sleeper;
+after that, a backward move needs `POST /_demo/reset`. Virtual `sleep` wakes when a move reaches its
+target and removes itself on cancellation, so command-expiry and dispatch timers follow sim time.
+A move steps through due sleepers in deadline order: the clock stands at each sleeper's target
+while the work it woke runs to quiescence (bounded), then lands on the requested instant. The
+`POST` returns after that work. Before moving, a move lets the current instant finish: it waits
+until the take has been quiet for 0.1 s of wall time, so an event an app posted just before the
+move is recorded at the instant it was sent. While a move steps, the apps already live at its
+destination, so PPMA never issues a command whose `expires_at` is not after the destination; the
+decision records it as not issued instead (core-wide, a command already past its deadline at the
+decision's own time is never issued). A long jump therefore records the same ledger as several
+short moves, except for commands that would only ever have reached the apps expired.
+
+**Inbound order.** Apps answer commands concurrently, so in the demo profile accepted messages are
+held (the `POST` still answers `202` with `accepted`/`duplicates` at once) and recorded one at a
+time, each once the take is idle and inbound has been quiet for 0.1 s, so a message's processing
+always lands before the next message. The next message is the canonical first of those held: each
+app's messages keep their arrival order, and apps interleave by `(occurred_at, app)`. Two takes
+of one scenario therefore record the same ledger whatever order the apps' posts raced in. A held
+message is staged durably in the take's store before the `202`, so `accepted` still means kept: a
+failed record is retried, and a message staged when the process stopped is recovered by the next
+run over the same store (ledger dedupe on `id` makes the recovery idempotent).
+
+**Ledger.** A diagnostic, append-only tap of *actually committed* records (never authoritative
+state). Common fields are `cursor`, `at` (demo time) and `kind`; `cursor` is per space, strictly
+ascending, within a take. Reset clears the head to zero and restarts cursors; the fresh string
+`epoch` identifies each take, including across server restarts. Reset ends existing SSE streams
+and sends an empty SSE id to clear the resume cursor; clients reconnect to the new take.
+Finite requests are serialized with reset. Kinds and fields:
+
+- `event`: `message_id, type, source_app, occurred_at, payload`.
+- `outcome`: `message_id, command_id, command_type|null, source_app, status, path, result?`
+  (`auto`/`asked` is never invented; an unknown command type is `null`).
+- `decision`: `decision_id, trigger{kind,ref}, activation, rationale, basis[], command_ids[]`.
+  `trigger.kind` is `event` or `outcome` (ref: the message id), `timer` (`timer:<id>`),
+  `dispatch` (`dispatch:<id>`) or `surface` (`surface:<version>`, an action pass).
+- `command`: `command_id, decision_id, target, type, args, confidence (the emitted calibrated
+  value), expires_at`.
+- `memory`: `view, statement_id, op(added|updated|retired), text, confidence, origin, decision_id?`.
+- `dispatch`: `dispatch_id, decision_id, title, status, summary?`.
+
+- `timer`: `timer_id, name, due_at, status, decision_id?`, from committed scheduler records.
+
+Memory entries preserve intermediate updates and retirements. Timer entries describe committed
+intents rather than invented future decisions. Command-expiry tasks themselves are ephemeral.
+Manifest registration does not consume the one initial history rewind. For a continuous S1/S2
+run, initialize history once (`demo-fresh`), then advance chronologically; do not reload the S2
+history or rewind between scenes. Core clock semantics need no relaxation.
+
+The demo loads a UTF-8 Markdown guide (including frontmatter) from `--suite-guide` or
+`PPMA_SUITE_GUIDE`. It stores learnable, unpinned procedure data through commit. `--demo-epoch`
+(or `PPMA_DEMO_EPOCH`, date default 2026-10-13) must match the suite epoch configuration. It sets
+the initial demo clock to that date at 06:00 UTC and anchors readable fixtures' relative times.
+`--inference-fixtures` selects a complete author-written replay pack; missing or ambiguous calls
+fail explicitly, with no live-call fallback. Without a pack, the declared hand-written health
+inference and bounded draft/review harness fixtures are used. See `docs/fixtures.md`.
+
+`ui.*` commands target `megaentrance` and include their actual decision IDs for explanation.
+Model provenance is retained in intake operation records and decision bases. Demo scoring uses
+the calibrated fixture declaration agreed in #52, not empirical confidence learning. App-side
+mail confirmation remains required. The published north contract remains v0.1.0 unchanged.

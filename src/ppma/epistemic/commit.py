@@ -14,7 +14,9 @@ crash can lose a notification but never
 deliver a command whose decision is unrecorded.
 """
 
+import copy
 import hashlib
+import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -22,14 +24,29 @@ from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 from ppma.epistemic import records
-from ppma.epistemic.decisions import ActivationDecision, CommandDraft, DecisionKind, Delta
+from ppma.epistemic.decisions import (
+    ActivationDecision,
+    CommandDraft,
+    Delta,
+    StaleDecision,
+)
+from ppma.epistemic.observations import (
+    LedgerObserved,
+    Observation,
+    Observer,
+    StateObserved,
+    observed_changes,
+)
+from ppma.memory.hub import Hub
 from ppma.persistence.read import CommitProvenance, LedgerEntry, StateRecord
-from ppma.persistence.write import AppendResult, EventLedger, StateChange, StateStore
+from ppma.persistence.write import AppendResult, ConflictError, EventLedger, StateChange, StateStore
 from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
 from ppma_contracts.manifest import AppManifest
 from ppma_contracts.standard import PPMA_DISPATCH_UPDATED, PPMA_MEMORY_UPDATED
+
+logger = logging.getLogger(__name__)
 
 CONVERSE_TURN = "converse.turn"
 """Message type of a recorded converse turn (docs/contract.md §4)."""
@@ -104,40 +121,97 @@ class Committer:
         clock: Callable[[], datetime] = _utcnow,
         ids: Callable[[], str] = new_ulid,
         ppma_version: str = PPMA_VERSION,
+        observe: Observer | None = None,
     ) -> None:
         self._ledger = ledger
         self._state = state
         self._clock = clock
         self._ids = ids
         self._ppma_version = ppma_version
+        self._observe = observe
+
+    def _observed(self, observation: Observation) -> None:
+        """Hand ``observation`` to the configured observer, if any (diagnostic; never mutates)."""
+        if self._observe is not None:
+            try:
+                self._observe(copy.deepcopy(observation))
+            except Exception:
+                logger.exception("Diagnostic commit observer failed")
 
     async def record_inbound(self, message: Message) -> AppendResult:
         """Append an inbound app event to the ledger (dedupe is the ledger's responsibility).
 
         PPMA never feeds its own messages back through the ingress path, so a
-        ``source.app == "ppma"`` message is rejected.
+        ``source.app == "ppma"`` message is rejected. Only a newly recorded entry is observed.
         """
         if message.source.app == "ppma":
             raise ValueError("PPMA-originated messages do not enter through record_inbound")
-        return await self._ledger.append(message.space, message)
+        result = await self._ledger.append(message.space, message)
+        if not result.duplicate:
+            self._observed(LedgerObserved(entry=result.entry))
+        return result
+
+    # ------------------------------------------------------------ inbound stage (demo sequencer)
+    # Accepted messages the demo profile records later, in a canonical order, are staged here
+    # first, so ``accepted`` means durably kept (docs/contract.md §8). The stage is transport
+    # bookkeeping in ``SYSTEM_SPACE``, not take state: it is never observed (the ledger tap and
+    # the clock never see it) and never touches a user space's version.
+
+    async def hold_inbound(self, message: Message, arrival: int) -> bool:
+        """Durably stage an accepted ``message``; ``False`` if it is already staged."""
+        key = records.inbound_hold_key(message.space, message.id)
+        if await self._state.get(records.SYSTEM_SPACE, key) is not None:
+            return False
+        value = {"arrival": arrival, "message": message.model_dump(mode="json")}
+        await self._commit_stage(StateChange(key=key, value=value), f"hold:{message.id}")
+        return True
+
+    async def release_inbound(self, space: str, message_id: str) -> None:
+        """Drop a staged message once the ledger has recorded it (idempotent)."""
+        key = records.inbound_hold_key(space, message_id)
+        if await self._state.get(records.SYSTEM_SPACE, key) is not None:
+            await self._commit_stage(StateChange(key=key, value=None), f"release:{message_id}")
+
+    async def held_inbound(self) -> list[tuple[int, Message]]:
+        """Every staged message with its arrival number, in arrival order (for recovery)."""
+        staged = await self._state.list(records.SYSTEM_SPACE, prefix=records.INBOUND_HOLD_PREFIX)
+        held = [
+            (int(record.value["arrival"]), Message.model_validate(record.value["message"]))
+            for record in staged
+        ]
+        return sorted(held, key=lambda pair: pair[0])
+
+    async def _commit_stage(self, change: StateChange, trigger: str) -> None:
+        provenance = CommitProvenance(
+            actor="epistemic.commit", trigger=trigger, decision_id=None, basis=(), at=self._clock()
+        )
+        await self._state.commit(records.SYSTEM_SPACE, (change,), provenance)
 
     async def register_manifest(self, manifest: AppManifest) -> StateRecord:
         """Store an app manifest under ``records.manifest_key(app)`` in ``SYSTEM_SPACE``."""
+        change = StateChange(
+            key=records.manifest_key(manifest.app),
+            value=manifest.model_dump(mode="json"),
+        )
+        at = self._clock()
         result = await self._state.commit(
             records.SYSTEM_SPACE,
-            (
-                StateChange(
-                    key=records.manifest_key(manifest.app),
-                    value=manifest.model_dump(mode="json"),
-                ),
-            ),
+            (change,),
             CommitProvenance(
                 actor="epistemic.commit",
                 trigger=f"manifest:{manifest.app}",
                 decision_id=None,
                 basis=(),
-                at=self._clock(),
+                at=at,
             ),
+        )
+        self._observed(
+            StateObserved(
+                space=records.SYSTEM_SPACE,
+                version=result.version,
+                decision_id=None,
+                changes=observed_changes([(change.key, change.value)], at),
+            )
         )
         return result.records[0]
 
@@ -166,6 +240,7 @@ class Committer:
 
         changes: list[StateChange] = [_to_change(delta) for delta in decision.deltas]
         views = _touched_views(decision.deltas)
+        now = self._clock()
         for view in views:
             if any(delta.key == records.view_meta_key(view) for delta in decision.deltas):
                 continue
@@ -183,12 +258,11 @@ class Committer:
                 )
             )
         )
-        if decision.kind is DecisionKind.DISPATCH:
+        if decision.dispatch is not None:
             if dispatch_id is None:
-                raise ValueError("DISPATCH requires a dispatch_id")
+                raise ValueError("a dispatch request requires a dispatch_id")
             if requested_by is None:
-                raise ValueError("DISPATCH requires requested_by")
-            assert decision.dispatch is not None  # enforced by ActivationDecision.__post_init__
+                raise ValueError("a dispatch request requires requested_by")
             changes.append(
                 _to_change(
                     records.dispatch_delta(
@@ -198,19 +272,103 @@ class Committer:
                         decision_id=decision.decision_id,
                         requested_by=requested_by,
                         correlation_id=correlation_id,
-                        created_at=self._clock().isoformat(),
+                        created_at=now.isoformat(),
                     )
                 )
             )
 
+        if decision.dispatch is not None and dispatch_id is not None:
+            key = records.dispatch_key(dispatch_id)
+            for index, change in enumerate(changes):
+                if change.key == key and change.value is not None:
+                    changes[index] = StateChange(
+                        key=key,
+                        value={
+                            **change.value,
+                            "effect_key": decision.dispatch.effect_key,
+                            "hub_id": decision.dispatch.hub_id,
+                            "tool_scope": list(decision.dispatch.tool_scope),
+                            "context": [
+                                {"ref": item.ref, "content": item.content}
+                                for item in decision.dispatch.context
+                            ],
+                        },
+                    )
         provenance = CommitProvenance(
             actor="epistemic.commit",
             trigger=trigger,
             decision_id=decision.decision_id,
             basis=tuple(ref.ref for ref in decision.basis),
-            at=self._clock(),
+            at=now,
         )
-        result = await self._state.commit(space, changes, provenance)
+        for index, draft in enumerate(decision.commands):
+            command_id = _command_id(decision.decision_id, index)
+            changes.append(
+                StateChange(
+                    key=f"commands/{command_id}",
+                    value={
+                        "command_id": command_id,
+                        "decision_id": decision.decision_id,
+                        "issued_at": now.isoformat(),
+                        "confidence": draft.confidence,
+                        "calibrated": draft.calibrated,
+                        "rationale": draft.rationale,
+                        "target": draft.target,
+                        "type": draft.type,
+                        "args": dict(draft.args),
+                        "expires_at": draft.expires_at.isoformat() if draft.expires_at else None,
+                        "hub_id": draft.hub_id,
+                        "effect_key": draft.effect_key,
+                        "scored_by": draft.scored_by,
+                    },
+                )
+            )
+        if decision.dispatch is not None and decision.dispatch.hub_id and dispatch_id:
+            hub_key = f"surface/hubs/{decision.dispatch.hub_id}"
+            current = next(
+                (change.value for change in reversed(changes) if change.key == hub_key), None
+            )
+            if current is None:
+                hub_record = await self._state.get(space, hub_key)
+                current = hub_record.value if hub_record else None
+            if current is not None:
+                hub = Hub.model_validate(current).with_dispatch(dispatch_id)
+                changes = [change for change in changes if change.key != hub_key]
+                changes.append(StateChange(key=hub_key, value=hub.model_dump(mode="json")))
+        for draft_index, draft in enumerate(decision.commands):
+            if draft.hub_id is None:
+                continue
+            hub_key = f"surface/hubs/{draft.hub_id}"
+            current = next(
+                (change.value for change in reversed(changes) if change.key == hub_key), None
+            )
+            if current is None:
+                record = await self._state.get(space, hub_key)
+                current = record.value if record else None
+            if current is not None:
+                hub = Hub.model_validate(current).with_command(
+                    _command_id(decision.decision_id, draft_index)
+                )
+                changes = [change for change in changes if change.key != hub_key]
+                changes.append(StateChange(key=hub_key, value=hub.model_dump(mode="json")))
+        try:
+            result = await self._state.commit(
+                space, changes, provenance, expected_version=decision.expected_version
+            )
+        except ConflictError as exc:
+            raise StaleDecision(str(exc)) from exc
+        observed = observed_changes([(change.key, change.value) for change in changes], now)
+        self._observed(
+            StateObserved(
+                space=space,
+                version=result.version,
+                decision_id=decision.decision_id,
+                changes=observed,
+                command_ids=tuple(
+                    _command_id(decision.decision_id, i) for i in range(len(decision.commands))
+                ),
+            )
+        )
 
         source = Source(app="ppma", app_version=self._ppma_version)
         commands = [
@@ -313,7 +471,10 @@ class Committer:
             decision_id=decision_id,
             expires_at=draft.expires_at,
         )
-        return await self._ledger.append(space, message)
+        result = await self._ledger.append(space, message)
+        if not result.duplicate:
+            self._observed(LedgerObserved(entry=result.entry))
+        return result
 
     async def _append_event(
         self,
@@ -336,7 +497,10 @@ class Committer:
             correlation_id=correlation_id,
             payload=dict(payload),
         )
-        return await self._ledger.append(space, message)
+        result = await self._ledger.append(space, message)
+        if not result.duplicate:
+            self._observed(LedgerObserved(entry=result.entry))
+        return result
 
     async def update_dispatch(
         self,
@@ -359,6 +523,7 @@ class Committer:
         change = StateChange(
             key=records.dispatch_key(dispatch_id),
             value={
+                **value,
                 "title": value["title"],
                 "status": status.value,
                 "decision_id": value["decision_id"],
@@ -369,6 +534,7 @@ class Committer:
                 "created_at": value.get("created_at"),
             },
         )
+        at = self._clock()
         result = await self._state.commit(
             space,
             (change,),
@@ -377,8 +543,16 @@ class Committer:
                 trigger=f"dispatch:{dispatch_id}",
                 decision_id=None,
                 basis=(),
-                at=self._clock(),
+                at=at,
             ),
+        )
+        self._observed(
+            StateObserved(
+                space=space,
+                version=result.version,
+                decision_id=None,
+                changes=observed_changes([(change.key, change.value)], at),
+            )
         )
         source = Source(app="ppma", app_version=self._ppma_version)
         event = await self._append_event(

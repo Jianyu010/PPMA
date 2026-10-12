@@ -12,8 +12,13 @@ from pathlib import Path
 import anyio
 import pytest
 
+from ppma.adapters.models.fake import FakeDecider
+from ppma.agents.sandbox import Sandbox
 from ppma.epistemic.expiry import ExpiryPolicy
 from ppma.gateway.harness import DispatchEnvelope, DispatchResult
+from ppma.runtime.demo_clock import DemoClock
+from ppma.runtime.router import Router
+from ppma.runtime.service import Runtime
 from ppma_contracts.converse import ConverseDelta, ConverseDone, ConverseRequest
 from ppma_contracts.ingest import MessageBatch
 from ppma_contracts.manifest import AppManifest
@@ -228,6 +233,53 @@ async def test_stop_returns_promptly_while_a_dispatch_is_inflight(tmp_path: Path
     finally:
         with anyio.fail_after(2.0):
             await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_dispatch_budget_expires_when_virtual_time_advances(tmp_path: Path) -> None:
+    clock = DemoClock()
+    slow = _SlowHarness()
+    built = helpers.build_runtime(tmp_path, harness=slow)
+    runtime = Runtime(
+        built.core,
+        Router(FakeDecider()),
+        built.ledger,
+        slow,
+        Sandbox(tmp_path),
+        clock=clock.now,
+        sleep=clock.sleep,
+    )
+    await built.core.register_manifest(_manifest())
+    await runtime.start()
+    try:
+        stream = runtime.delivery.stream(_SPACE, "notes")
+        await runtime.doorbell.ingest(
+            _SPACE,
+            MessageBatch(
+                messages=[
+                    helpers.event(
+                        _SPACE,
+                        "user.request",
+                        payload={"text": "explore: topic"},
+                    )
+                ]
+            ),
+        )
+        await slow.started.wait()
+        # Let the timeout coroutine register its virtual waiter without advancing wall time.
+        await asyncio.sleep(0)
+        await clock.advance_seconds(301)
+        with anyio.fail_after(1):
+            entries = await helpers.collect_until(
+                stream,
+                lambda entry: (
+                    entry.message.type == PPMA_DISPATCH_UPDATED
+                    and entry.message.payload.get("status") == "failed"
+                ),
+            )
+        assert entries[-1].message.payload["status"] == "failed"
+    finally:
+        await runtime.stop()
 
 
 @pytest.mark.anyio

@@ -1,8 +1,11 @@
 """Tests for the dispatch worker (``ppma.agents.worker``)."""
 
 import asyncio
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+import pytest
 
 from ppma.agents.worker import run_dispatch
 from ppma.gateway.harness import (
@@ -111,6 +114,53 @@ def test_run_dispatch_harness_sleeping_past_budget_is_timed_out(tmp_path: Path) 
     envelope = _envelope(tmp_path, budget=Budget(max_wall_seconds=1))
     result = asyncio.run(run_dispatch(harness, envelope))
     assert result.outcome is DispatchOutcome.TIMED_OUT
+
+
+@pytest.mark.anyio
+async def test_dispatch_completion_cancels_its_timeout_waiter(tmp_path: Path) -> None:
+    timer_stopped = asyncio.Event()
+
+    async def sleep(seconds: float) -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            timer_stopped.set()
+
+    result = await run_dispatch(StubHarness(_result()), _envelope(tmp_path), sleep=sleep)
+    assert result.outcome is DispatchOutcome.COMPLETED
+    assert timer_stopped.is_set()
+
+
+@pytest.mark.anyio
+async def test_cancelling_dispatch_settles_harness_and_timer(tmp_path: Path) -> None:
+    timer_started = asyncio.Event()
+    timer_stopped = asyncio.Event()
+    harness_stopped = asyncio.Event()
+
+    async def sleep(seconds: float) -> None:
+        timer_started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            timer_stopped.set()
+
+    class BlockedHarness:
+        name = "blocked"
+
+        async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
+            try:
+                await asyncio.Event().wait()
+                raise AssertionError("unreachable")
+            finally:
+                harness_stopped.set()
+
+    task = asyncio.create_task(run_dispatch(BlockedHarness(), _envelope(tmp_path), sleep=sleep))
+    await timer_started.wait()
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
+    assert timer_stopped.is_set()
+    assert harness_stopped.is_set()
 
 
 def test_run_dispatch_harness_exception_becomes_failed(tmp_path: Path) -> None:

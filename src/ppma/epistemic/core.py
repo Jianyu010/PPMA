@@ -8,13 +8,14 @@ confidence and commits the resulting decision; the Runtime then executes only th
 The Core never imports or touches Runtime.
 """
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from ppma.epistemic.calibration import Calibrator
 from ppma.epistemic.commit import Applied, Committer
-from ppma.epistemic.decisions import ActivationDecision, DecisionKind
+from ppma.epistemic.decisions import ActivationDecision, DecisionKind, StaleDecision
 from ppma.epistemic.deliberation import Deliberation
 from ppma.epistemic.expiry import ExpiryPolicy
 from ppma.epistemic.gate import Gate
@@ -22,6 +23,7 @@ from ppma.epistemic.triggers import (
     DispatchResultTrigger,
     EventTrigger,
     Profile,
+    SurfaceChangedTrigger,
     TimerTrigger,
     Trigger,
     UserMessageTrigger,
@@ -67,7 +69,12 @@ class EpistemicCore:
         ids: Callable[[], str] = new_ulid,
         expiry: ExpiryPolicy | None = None,
         clock: Callable[[], datetime] = _utcnow,
+        horizon: Callable[[], datetime] | None = None,
     ) -> None:
+        """``horizon`` is the earliest instant an app can see a command issued now (default: the
+        clock). The demo clock reports a move's destination while it steps through due timers,
+        because the apps already live there.
+        """
         self._deliberation = deliberation
         self._gate = gate
         self._calibrator = calibrator
@@ -75,11 +82,25 @@ class EpistemicCore:
         self._ids = ids
         self._expiry = ExpiryPolicy() if expiry is None else expiry
         self._clock = clock
+        self._horizon = clock if horizon is None else horizon
+        self._space_locks: dict[str, asyncio.Lock] = {}
 
     async def ingest(self, message: Message) -> Ingested:
         """Record an inbound app event through the ledger (dedupe is the ledger's concern)."""
         result = await self._committer.record_inbound(message)
         return Ingested(entry=result.entry, duplicate=result.duplicate)
+
+    async def hold_inbound(self, message: Message, arrival: int) -> bool:
+        """Durably stage an accepted message before it is recorded; ``False`` if already staged."""
+        return await self._committer.hold_inbound(message, arrival)
+
+    async def release_inbound(self, space: str, message_id: str) -> None:
+        """Drop a staged message the ledger has recorded."""
+        await self._committer.release_inbound(space, message_id)
+
+    async def held_inbound(self) -> list[tuple[int, Message]]:
+        """Staged messages not yet released, in arrival order."""
+        return await self._committer.held_inbound()
 
     async def register_manifest(self, manifest: AppManifest) -> ManifestReceipt:
         """Store an app manifest and return its receipt (docs/contract.md §8)."""
@@ -89,6 +110,23 @@ class EpistemicCore:
         )
 
     async def handle(
+        self,
+        trigger: Trigger,
+        profile: Profile,
+        *,
+        on_delta: Callable[[str], Awaitable[None]] | None = None,
+    ) -> Handled:
+        """Serialize a space's phases; retry externally invalidated proposals."""
+        async with self._space_locks.setdefault(trigger.space, asyncio.Lock()):
+            for attempt in range(8):
+                try:
+                    return await self._handle_once(trigger, profile, on_delta=on_delta)
+                except StaleDecision:
+                    if attempt == 7:
+                        raise
+        raise AssertionError("unreachable")
+
+    async def _handle_once(
         self,
         trigger: Trigger,
         profile: Profile,
@@ -107,19 +145,29 @@ class EpistemicCore:
         if decision.commands:
             reasons = await self._gate.check_commands(space, decision.commands)
             if reasons:
-                kind = DecisionKind.UPDATE_STATE if decision.deltas else DecisionKind.NOOP
+                kind = (
+                    DecisionKind.DISPATCH
+                    if decision.dispatch is not None
+                    else DecisionKind.UPDATE_STATE
+                    if decision.deltas
+                    else DecisionKind.NOOP
+                )
                 decision = ActivationDecision(
                     decision_id=decision.decision_id,
                     kind=kind,
                     rationale=f"{decision.rationale} — not issued: {'; '.join(reasons)}",
                     basis=decision.basis,
                     deltas=decision.deltas,
+                    dispatch=decision.dispatch,
                     reply=decision.reply,
+                    expected_version=decision.expected_version,
                 )
 
-        decision = self._fill_expiries(decision)
+        decision = self._withhold_expired(self._fill_expiries(decision))
         confidences = [self._calibrator.calibrate(command) for command in decision.commands]
-        dispatch_id = self._ids() if decision.kind is DecisionKind.DISPATCH else None
+        dispatch_id = self._ids() if decision.dispatch is not None else None
+        if decision.dispatch is not None and decision.dispatch.return_to is not None:
+            requested_by = decision.dispatch.return_to
 
         applied = await self._committer.apply(
             space,
@@ -158,6 +206,33 @@ class EpistemicCore:
         )
         return replace(decision, commands=commands)
 
+    def _withhold_expired(self, decision: ActivationDecision) -> ActivationDecision:
+        """Drop commands already past their deadline; the decision records why (ADR-0011)."""
+        reasons = self._gate.expired(decision.commands, self._horizon())
+        if not any(reasons):
+            return decision
+        kept = tuple(
+            command
+            for command, reason in zip(decision.commands, reasons, strict=True)
+            if reason is None
+        )
+        kind = (
+            decision.kind
+            if kept
+            else DecisionKind.DISPATCH
+            if decision.dispatch is not None
+            else DecisionKind.UPDATE_STATE
+            if decision.deltas
+            else DecisionKind.NOOP
+        )
+        withheld = "; ".join(reason for reason in reasons if reason is not None)
+        return replace(
+            decision,
+            kind=kind,
+            commands=kept,
+            rationale=f"{decision.rationale} — not issued: {withheld}",
+        )
+
     @staticmethod
     def _context(
         trigger: Trigger,
@@ -181,5 +256,7 @@ class EpistemicCore:
                 return space, None, None, None, f"dispatch:{dispatch_id}"
             case TimerTrigger(space=space, timer_id=timer_id):
                 return space, None, None, None, f"timer:{timer_id}"
+            case SurfaceChangedTrigger(space=space, version=version):
+                return space, None, None, None, f"surface:{version}"
             case _:
                 raise TypeError(f"unhandled trigger type: {type(trigger).__name__}")

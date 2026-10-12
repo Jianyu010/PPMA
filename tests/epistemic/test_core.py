@@ -7,7 +7,7 @@ of ``handle`` without any model call (fake adapters only).
 
 import itertools
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -17,10 +17,10 @@ from ppma.epistemic import records
 from ppma.epistemic.calibration import FixedCalibrator
 from ppma.epistemic.commit import Committer
 from ppma.epistemic.core import EpistemicCore, Handled, Ingested
-from ppma.epistemic.decisions import DecisionKind
+from ppma.epistemic.decisions import ActivationDecision, CommandDraft, DecisionKind
 from ppma.epistemic.deliberation import Deliberation
 from ppma.epistemic.gate import Gate
-from ppma.epistemic.triggers import BACKGROUND, EventTrigger, UserMessageTrigger
+from ppma.epistemic.triggers import BACKGROUND, EventTrigger, Profile, Trigger, UserMessageTrigger
 from ppma.epistemic.views import Views
 from ppma_contracts.converse import ConverseRequest
 from ppma_contracts.dispatches import DispatchStatus
@@ -194,3 +194,70 @@ async def test_handle_converse_turn_maps_turn_id_as_causation() -> None:
     assert len(turns) == 1
     assert turns[0].message.causation_id == "t-1"
     assert turns[0].message.correlation_id == "c-1"
+
+
+class _Proposes:
+    """A pipeline stub that proposes fixed commands for any trigger."""
+
+    def __init__(self, *commands: CommandDraft) -> None:
+        self._commands = commands
+
+    async def run(self, trigger: Trigger, profile: Profile) -> ActivationDecision | None:
+        del trigger, profile
+        return ActivationDecision(
+            "01JD" + "0" * 22,
+            DecisionKind.ISSUE_COMMAND,
+            "Remind the user",
+            commands=self._commands,
+        )
+
+
+def _draft(title: str, expires_at: datetime | None) -> CommandDraft:
+    args = {"title": title, "body": title}
+    return CommandDraft("notes", UI_NOTIFY, args, 0.9, True, title, expires_at)
+
+
+def _proposing(
+    *commands: CommandDraft, horizon: Callable[[], datetime] | None = None
+) -> EpistemicCore:
+    ledger = InMemoryEventLedger(clock=lambda: _NOW)
+    state = InMemoryStateStore(clock=lambda: _NOW)
+    committer = Committer(ledger, state, clock=lambda: _NOW, ids=_ids())
+    gate = Gate(state)
+    pipeline = _Proposes(*commands)
+    deliberation = Deliberation(FakeGenerator(), state, gate, ids=_ids(), pipeline=pipeline)
+    return EpistemicCore(
+        deliberation, gate, FixedCalibrator(), committer, clock=lambda: _NOW, horizon=horizon
+    )
+
+
+@pytest.mark.anyio
+async def test_a_command_already_past_its_deadline_is_withheld_not_issued() -> None:
+    late = _draft("late", _NOW)
+    fresh = _draft("fresh", _NOW + timedelta(minutes=5))
+    core = _proposing(late, fresh)
+    await core.register_manifest(_manifest())
+
+    handled = await core.handle(
+        EventTrigger(space=_SPACE, seq=1, message=_event("notes.page_saved")), BACKGROUND
+    )
+
+    assert [command.message.payload["title"] for command in handled.applied.commands] == ["fresh"]
+    assert "not issued: ui.notify for notes expired at 2026-10-09T12:00:00+00:00" in (
+        handled.decision.rationale
+    )
+
+
+@pytest.mark.anyio
+async def test_commands_an_app_could_only_see_after_their_deadline_leave_a_noop() -> None:
+    # A demo clock move: the app already lives at the move's destination, 2 h on.
+    core = _proposing(_draft("soon", None), horizon=lambda: _NOW + timedelta(hours=2))
+    await core.register_manifest(_manifest())
+
+    handled = await core.handle(
+        EventTrigger(space=_SPACE, seq=1, message=_event("notes.page_saved")), BACKGROUND
+    )
+
+    assert handled.decision.kind is DecisionKind.NOOP
+    assert handled.applied.commands == ()
+    assert "expired at 2026-10-09T13:00:00+00:00" in handled.decision.rationale

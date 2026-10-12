@@ -56,6 +56,22 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   inference fixtures at the south ports (no real JEV/LLM/VLM yet); the core defines the fixture
   format and replay, the suite writes the per-beat content. `ui.notify.severity` accepted
   (additive; needs `contracts-v0.2.0`). The owner is building PPMA#54 (demo profile).
+- 2026-10-12 — **Demo pipeline implemented (PPMA#54)**: demo profile uses typed memory intake,
+  consolidation, surface maintenance and action through Deliberation → gate → calibrated commit.
+  SQLite stores, committed attention/action timers and restart reconciliation, suite-guide config,
+  readable epoch-relative fixtures, bounded proposal-only dispatch review, and clock/reset/ledger
+  routes are implemented. `fake` remains the conformance backend. Health demo inference is an
+  explicitly attributed hand-written fixture substitute; no empirical confidence learning or real
+  model/harness calls are claimed. A server launch starts a fresh take; diagnostic tap and command
+  delivery/expiry recovery are not durable. Details: `docs/fixtures.md` and the integration plan.
+- 2026-10-12 — **Demo review fixes** (stacked on PR #70): clock moves step through deadlines in
+  order; demo ids are deterministic per take; a decision may issue commands and queue a dispatch;
+  action passes are attributed to the change they review; built-in fixtures report
+  `builtin:demo-health` and command scores are in the decision basis; ledger trigger kind
+  `surface`.
+- 2026-10-12 — **Demo take stability**: the Core never issues a command already past its deadline
+  (in the demo: past a clock move's destination); the demo doorbell holds concurrent app messages
+  and records each batch in a canonical order, so two takes record the same ledger.
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not

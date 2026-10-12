@@ -1,0 +1,425 @@
+"""Durable SQLite storage adapters (PPMA#54, ADR-0018 §6 restart recovery).
+
+Runs the backend-agnostic port suite from ``tests.persistence.kit`` against the SQLite adapters,
+then the SQLite-specific scenarios the ports alone do not cover: reopen durability, two instances
+racing one file, lock contention, cross-connection ``follow`` and cancellation/close safety.
+"""
+
+import asyncio
+import sqlite3
+import time
+from collections.abc import Callable, Coroutine
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ppma.adapters.storage.sqlite import (
+    SqliteEventLedger,
+    SqliteStateStore,
+    StorageClosedError,
+)
+from ppma.persistence.read import CommitProvenance, LedgerEntry, StateRecord
+from ppma.persistence.write import (
+    AppendResult,
+    ConflictError,
+    EventLedger,
+    StateChange,
+    StateStore,
+)
+from ppma_contracts.envelope import Kind, Message, Source
+from ppma_contracts.ids import new_ulid
+from tests.persistence import kit
+
+FIXED_TIME = datetime(2026, 10, 11, 12, 0, 0, tzinfo=UTC)
+
+
+def _message(space: str, etype: str = "notes.page_saved") -> Message:
+    return Message(
+        id=new_ulid(),
+        kind=Kind.EVENT,
+        type=etype,
+        space=space,
+        source=Source(app="notes", app_version="0.1.0"),
+        occurred_at=FIXED_TIME,
+        payload={"nested": {"x": 1}},
+    )
+
+
+def _provenance(trigger: str = "msg:test") -> CommitProvenance:
+    return CommitProvenance(
+        actor="epistemic.commit",
+        trigger=trigger,
+        decision_id=None,
+        basis=("msg:1", "memory/about_me/s1"),
+        at=FIXED_TIME,
+    )
+
+
+# ---------------------------------------------------------------- port kit
+
+
+async def _drive_ledger(check: Callable[[kit.LedgerFactory], Coroutine[Any, Any, None]]) -> None:
+    created: list[SqliteEventLedger] = []
+
+    def factory() -> EventLedger:
+        store = SqliteEventLedger()
+        created.append(store)
+        return store
+
+    try:
+        await check(factory)
+    finally:
+        for store in created:
+            await store.close()
+
+
+async def _drive_state(check: Callable[[kit.StateFactory], Coroutine[Any, Any, None]]) -> None:
+    created: list[SqliteStateStore] = []
+
+    def factory() -> StateStore:
+        store = SqliteStateStore()
+        created.append(store)
+        return store
+
+    try:
+        await check(factory)
+    finally:
+        for store in created:
+            await store.close()
+
+
+@pytest.mark.parametrize("check", kit.LEDGER_CHECKS, ids=[c.__name__ for c in kit.LEDGER_CHECKS])
+def test_kit_event_ledger(check: Callable[[kit.LedgerFactory], Coroutine[Any, Any, None]]) -> None:
+    asyncio.run(_drive_ledger(check))
+
+
+@pytest.mark.parametrize("check", kit.STATE_CHECKS, ids=[c.__name__ for c in kit.STATE_CHECKS])
+def test_kit_state_store(check: Callable[[kit.StateFactory], Coroutine[Any, Any, None]]) -> None:
+    asyncio.run(_drive_state(check))
+
+
+# ---------------------------------------------------------------- durability / reopen
+
+
+def test_reopen_preserves_records_versions_and_provenance(tmp_path: Path) -> None:
+    path = str(tmp_path / "ppma.db")
+
+    async def seed() -> None:
+        ledger = SqliteEventLedger(path)
+        state = SqliteStateStore(path)
+        space = "space1"
+        for _ in range(3):
+            await ledger.append(space, _message(space))
+        await state.commit(
+            space,
+            [StateChange(key="apps/calendar/manifest", value={"n": 1})],
+            _provenance(),
+        )
+        await state.commit(
+            space,
+            [StateChange(key="dispatches/j1", value={"n": 2})],
+            _provenance(trigger="dispatch:j1"),
+        )
+        await state.commit(
+            space, [StateChange(key="apps/calendar/manifest", value=None)], _provenance()
+        )
+        await ledger.close()
+        await state.close()
+
+    async def verify() -> tuple[
+        int, list[int], int, StateRecord | None, StateRecord | None, list[str]
+    ]:
+        ledger = SqliteEventLedger(path)
+        state = SqliteStateStore(path)
+        space = "space1"
+        head = await ledger.head(space)
+        seqs = [entry.seq for entry in await ledger.read(space, after=1, limit=10)]
+        version = await state.version(space)
+        manifest = await state.get(space, "apps/calendar/manifest")
+        dispatch = await state.get(space, "dispatches/j1")
+        keys = [record.key for record in await state.list(space)]
+        await ledger.close()
+        await state.close()
+        return head, seqs, version, manifest, dispatch, keys
+
+    asyncio.run(seed())
+    head, seqs, version, manifest, dispatch, keys = asyncio.run(verify())
+    assert head == 3
+    assert seqs == [2, 3]
+    assert version == 3
+    assert manifest is None
+    assert dispatch is not None
+    assert dispatch.provenance == _provenance(trigger="dispatch:j1")
+    assert keys == ["dispatches/j1"]
+
+
+def test_reopen_preserves_message_payload_and_cursor(tmp_path: Path) -> None:
+    path = str(tmp_path / "ppma.db")
+    space = "space1"
+
+    async def seed() -> Message:
+        ledger = SqliteEventLedger(path, clock=lambda: FIXED_TIME)
+        message = _message(space)
+        await ledger.append(space, message)
+        await ledger.close()
+        return message
+
+    async def verify(message: Message) -> LedgerEntry | None:
+        ledger = SqliteEventLedger(path)
+        try:
+            return await ledger.get(space, message.id)
+        finally:
+            await ledger.close()
+
+    message = asyncio.run(seed())
+    entry = asyncio.run(verify(message))
+    assert entry is not None
+    assert entry.recorded_at == FIXED_TIME
+    assert entry.message == message
+    assert entry.message.payload == {"nested": {"x": 1}}
+
+
+# ---------------------------------------------------------------- two instances, one file
+
+
+def test_two_instances_race_appends(tmp_path: Path) -> None:
+    path = str(tmp_path / "ppma.db")
+    space = "space1"
+
+    async def scenario() -> list[int]:
+        first = SqliteEventLedger(path)
+        second = SqliteEventLedger(path)
+        messages = [_message(space) for _ in range(50)]
+        results = await asyncio.gather(
+            *(first.append(space, message) for message in messages[:25]),
+            *(second.append(space, message) for message in messages[25:]),
+        )
+        assert all(not result.duplicate for result in results)
+        head = await first.head(space)
+        seqs = [entry.seq for entry in await first.read(space, after=0, limit=100)]
+        assert head == 50
+        await first.close()
+        await second.close()
+        return seqs
+
+    seqs = asyncio.run(scenario())
+    assert sorted(seqs) == list(range(1, 51))
+    assert len(set(seqs)) == 50
+
+
+def test_two_instances_race_state_commits(tmp_path: Path) -> None:
+    path = str(tmp_path / "ppma.db")
+    space = "space1"
+
+    async def commit(store: SqliteStateStore, key: str) -> tuple[str, int] | tuple[str, int, int]:
+        try:
+            result = await store.commit(
+                space,
+                [StateChange(key=key, value={"n": key})],
+                _provenance(),
+                expected_version=0,
+            )
+            return ("ok", result.version)
+        except ConflictError as conflict:
+            return ("conflict", conflict.expected, conflict.actual)
+
+    async def scenario() -> tuple[Any, Any, int, list[str]]:
+        first = SqliteStateStore(path)
+        second = SqliteStateStore(path)
+        outcomes = await asyncio.gather(commit(first, "a"), commit(second, "b"))
+        version = await first.version(space)
+        keys = [record.key for record in await first.list(space)]
+        await first.close()
+        await second.close()
+        return outcomes[0], outcomes[1], version, keys
+
+    first, second, version, keys = asyncio.run(scenario())
+    statuses = {first[0], second[0]}
+    assert statuses == {"ok", "conflict"}
+    conflict = first if first[0] == "conflict" else second
+    assert conflict[1] == 0
+    assert conflict[2] == 1
+    assert version == 1
+    assert keys in (["a"], ["b"])
+
+
+def test_lock_contention_waits_for_busy_timeout(tmp_path: Path) -> None:
+    path = str(tmp_path / "ppma.db")
+    space = "space1"
+
+    async def scenario() -> tuple[int, float]:
+        store = SqliteStateStore(path, busy_timeout=5.0)
+        holder = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        holder.execute("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        commit = asyncio.ensure_future(
+            store.commit(space, [StateChange(key="a", value={"n": 1})], _provenance())
+        )
+        await asyncio.sleep(0.2)
+        holder.execute("COMMIT")
+        result = await asyncio.wait_for(commit, timeout=5.0)
+        elapsed = time.monotonic() - started
+        holder.close()
+        await store.close()
+        return result.version, elapsed
+
+    version, elapsed = asyncio.run(scenario())
+    assert version == 1
+    assert elapsed >= 0.15
+
+
+# ---------------------------------------------------------------- follow across connections
+
+
+def test_follow_catches_other_connection_and_own_append(tmp_path: Path) -> None:
+    path = str(tmp_path / "ppma.db")
+    space = "space1"
+
+    async def scenario() -> tuple[int, int]:
+        reader = SqliteEventLedger(path, poll_interval=0.02)
+        writer = SqliteEventLedger(path)
+        stream = reader.follow(space)
+        first_pull: asyncio.Task[LedgerEntry] = asyncio.ensure_future(anext(stream))
+        await asyncio.sleep(0.05)
+        await writer.append(space, _message(space))
+        first = await asyncio.wait_for(first_pull, timeout=2.0)
+
+        second_pull: asyncio.Task[LedgerEntry] = asyncio.ensure_future(anext(stream))
+        await asyncio.sleep(0.02)
+        await reader.append(space, _message(space))
+        second = await asyncio.wait_for(second_pull, timeout=0.5)
+
+        await reader.close()
+        await writer.close()
+        return first.seq, second.seq
+
+    assert asyncio.run(scenario()) == (1, 2)
+
+
+# ---------------------------------------------------------------- cancellation / close
+
+
+def test_close_awaits_outstanding_append(tmp_path: Path) -> None:
+    path = str(tmp_path / "ppma.db")
+    space = "space1"
+
+    async def scenario() -> int:
+        ledger = SqliteEventLedger(path)
+        holder = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        holder.execute("BEGIN IMMEDIATE")
+        pending = asyncio.ensure_future(ledger.append(space, _message(space)))
+        await asyncio.sleep(0.1)
+        closing = asyncio.ensure_future(ledger.close())
+        await asyncio.sleep(0.05)
+        holder.execute("COMMIT")
+        holder.close()
+        result = await asyncio.wait_for(pending, timeout=5.0)
+        assert isinstance(result, AppendResult)
+        await asyncio.wait_for(closing, timeout=5.0)
+
+        reopened = SqliteEventLedger(path)
+        head = await reopened.head(space)
+        await reopened.close()
+        return head
+
+    assert asyncio.run(scenario()) == 1
+
+
+def test_close_rejects_new_operations_and_follow_cancels(tmp_path: Path) -> None:
+    path = str(tmp_path / "ppma.db")
+    space = "space1"
+
+    async def scenario() -> None:
+        ledger = SqliteEventLedger(path, poll_interval=0.02)
+        state = SqliteStateStore(path)
+        stream = ledger.follow(space)
+        follower: asyncio.Task[LedgerEntry] = asyncio.ensure_future(anext(stream))
+        await asyncio.sleep(0.05)
+        follower.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await follower
+
+        await ledger.close()
+        await state.close()
+        with pytest.raises(StorageClosedError):
+            await ledger.append(space, _message(space))
+        with pytest.raises(StorageClosedError):
+            await state.commit(space, [StateChange(key="a", value={"n": 1})], _provenance())
+
+    asyncio.run(scenario())
+
+
+def test_cancelled_append_leaves_consistent_state(tmp_path: Path) -> None:
+    path = str(tmp_path / "ppma.db")
+    space = "space1"
+
+    async def scenario() -> int:
+        ledger = SqliteEventLedger(path)
+        holder = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        holder.execute("BEGIN IMMEDIATE")
+        pending = asyncio.ensure_future(ledger.append(space, _message(space)))
+        await asyncio.sleep(0.1)
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        holder.execute("COMMIT")
+        holder.close()
+        await asyncio.sleep(0.2)
+        await asyncio.wait_for(ledger.close(), timeout=5.0)
+
+        reopened = SqliteEventLedger(path)
+        head = await reopened.head(space)
+        seqs = [entry.seq for entry in await reopened.read(space, after=0, limit=100)]
+        await reopened.close()
+        assert seqs == list(range(1, head + 1))
+        return head
+
+    head = asyncio.run(scenario())
+    assert head in (0, 1)
+
+
+def test_cancelled_close_still_finishes_cleanup(tmp_path: Path) -> None:
+    path = str(tmp_path / "ppma.db")
+
+    async def scenario() -> None:
+        ledger = SqliteEventLedger(path)
+        holder = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        holder.execute("BEGIN IMMEDIATE")
+        pending = asyncio.create_task(ledger.append("space1", _message("space1")))
+        await asyncio.sleep(0.05)
+        closing = asyncio.create_task(ledger.close())
+        await asyncio.sleep(0.05)
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+        holder.execute("COMMIT")
+        holder.close()
+        await pending
+        await asyncio.wait_for(ledger.close(), timeout=2.0)
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            ledger._conn.execute("SELECT 1")
+
+    asyncio.run(scenario())
+
+
+def test_naive_clock_is_rejected_without_writes() -> None:
+    naive = datetime(2026, 10, 11)
+
+    async def scenario() -> None:
+        ledger = SqliteEventLedger(clock=lambda: naive)
+        state = SqliteStateStore(clock=lambda: naive)
+        try:
+            with pytest.raises(ValueError, match="timezone-aware"):
+                await ledger.append("space1", _message("space1"))
+            with pytest.raises(ValueError, match="timezone-aware"):
+                await state.commit("space1", [StateChange(key="a", value={"n": 1})], _provenance())
+            assert await ledger.head("space1") == 0
+            assert await state.version("space1") == 0
+            assert await state.list("space1") == []
+        finally:
+            await ledger.close()
+            await state.close()
+
+    asyncio.run(scenario())

@@ -25,6 +25,15 @@ def manifest_key(app: str) -> str:
     return f"apps/{app}/manifest"
 
 
+INBOUND_HOLD_PREFIX = "inbound/held/"
+"""Prefix, in ``SYSTEM_SPACE``, of accepted inbound messages staged before they are recorded."""
+
+
+def inbound_hold_key(space: str, message_id: str) -> str:
+    """``inbound/held/<space>/<message id>`` in ``SYSTEM_SPACE``."""
+    return f"{INBOUND_HOLD_PREFIX}{space}/{message_id}"
+
+
 def memory_prefix(view: str) -> str:
     """Prefix of every record of one memory view."""
     return f"memory/{view}/"
@@ -62,7 +71,12 @@ def label_key(command_id: str) -> str:
 
 def view_of(key: str) -> str | None:
     """The memory view a key belongs to, or None for non-memory keys."""
-    if not key.startswith("memory/"):
+    parts = key.split("/")
+    if (
+        len(parts) < 3
+        or parts[0] != "memory"
+        or not (parts[2] == "meta" or (parts[2] == "statements" and len(parts) == 4))
+    ):
         return None
     view, _, _ = key.removeprefix("memory/").partition("/")
     return view or None

@@ -1,0 +1,257 @@
+"""Interpretation admission, consolidation and surface maintenance propose one atomic intake."""
+
+import json
+from collections.abc import Callable, Sequence
+from datetime import datetime
+from typing import Any
+
+from ppma.epistemic._pipeline_pending import Entry, appended, event_cause
+from ppma.epistemic._pipeline_plans import IntakePlan
+from ppma.epistemic._pipeline_surface import surface_deltas
+from ppma.epistemic.decisions import ActivationDecision, BasisRef, DecisionKind, Delta
+from ppma.epistemic.records import label_delta
+from ppma.epistemic.triggers import EventTrigger
+from ppma.gateway import Extractor
+from ppma.memory.categories import DEFAULT_REGISTRY
+from ppma.memory.hub import Hub
+from ppma.memory.item import Claim, MemoryItem
+from ppma.memory.observation import Observation
+from ppma.memory.operations import MemoryOperation, Observe, Promote
+from ppma.memory.reducer import apply_operations
+from ppma.memory.surface import DEFAULT_SURFACE_POLICIES
+from ppma.memory.types import Origin, Provenance, SourceRef, Tier
+from ppma_contracts.envelope import Message
+
+
+def admitted_operations(
+    plan: IntakePlan, message: Message, decision_id: str
+) -> tuple[MemoryOperation, ...]:
+    """Bind model proposals to a real source; a model cannot invent user authority."""
+    provenance = Provenance(
+        at=message.occurred_at, trigger=message.id, decision_id=decision_id, event_ids=(message.id,)
+    )
+    user = message.type in {"user.correction", "user.request"}
+    admitted: list[MemoryOperation] = []
+    for op in plan.operations:
+        updates: dict[str, Any] = {"provenance": provenance}
+        if hasattr(op, "observation"):
+            observation = op.observation
+            origin = observation.origin
+            if origin is Origin.USER and not user:
+                origin = Origin.INFERRED
+            if origin is Origin.GUIDE:
+                origin = Origin.INFERRED
+            if (
+                origin is Origin.APP_FACT
+                and observation.claim.data.get("source", message.source.app) != message.source.app
+            ):
+                origin = Origin.INFERRED
+            if origin is Origin.APP_FACT:
+                data = observation.claim.data
+                if any(
+                    key in message.payload and value != message.payload[key]
+                    for key, value in data.items()
+                ):
+                    origin = Origin.INFERRED
+                if "payload" in data and data["payload"] != dict(message.payload):
+                    origin = Origin.INFERRED
+            updates["observation"] = observation.model_copy(
+                update={
+                    "source": SourceRef(
+                        app=message.source.app,
+                        event_id=message.id,
+                        kind="user"
+                        if user
+                        else "outcome"
+                        if message.type == "command.outcome"
+                        else "event",
+                    ),
+                    "observed_at": message.occurred_at,
+                    "origin": origin,
+                    "assertion": user and observation.assertion,
+                    "request": message.type == "user.request",
+                }
+            )
+        if hasattr(op, "assertion"):
+            updates["assertion"] = user and op.assertion
+        admitted.append(op.model_copy(update=updates))
+    return tuple(admitted)
+
+
+async def intake(
+    extractor: Extractor,
+    clock: Callable[[], datetime],
+    ids: Callable[[], str],
+    guide: str,
+    guide_path: str,
+    context: dict[str, Any],
+    trigger: EventTrigger,
+    version: int,
+    pending: Sequence[Entry] = (),
+) -> ActivationDecision:
+    """Propose state only; effects require a later SurfaceChangedTrigger.
+
+    ``version`` is the space version read *before* ``context`` was built, so a write that the
+    context missed makes this proposal stale instead of silently committing over it. A surface
+    change is recorded as ``pending`` review attributed to this event (``_pipeline_pending``).
+    """
+    decision_id = ids()
+    context["event"] = trigger.message.model_dump(mode="json")
+    extraction = await extractor.extract(json.dumps(context), IntakePlan, task="memory.interpret")
+    operations = admitted_operations(extraction.value, trigger.message, decision_id)
+    items = tuple(MemoryItem.model_validate(value) for value in context["memory"])
+    if guide and not any(item.origin is Origin.GUIDE for item in items):
+        provenance = Provenance(
+            at=clock(),
+            trigger=trigger.message.id,
+            event_ids=(trigger.message.id,),
+            basis=(guide_path,),
+        )
+        guide_operation = Observe(
+            provenance=provenance,
+            observation=Observation(
+                category="procedure",
+                claim=Claim(
+                    text="Suite playbook loaded from configuration",
+                    data={
+                        "trigger": "suite events",
+                        "action": "consider cross-app tools",
+                        "scope": guide_path,
+                        "content": guide,
+                    },
+                ),
+                source=SourceRef(app="config", event_id=trigger.message.id),
+                observed_at=clock(),
+                origin=Origin.GUIDE,
+            ),
+        )
+        operations = (*operations, guide_operation)
+    reduction = apply_operations(items, operations, ids=ids)
+    promotions = tuple(
+        Promote(
+            item_id=item.item_id,
+            evidence=tuple(replica.replica_id for replica in item.replicas),
+            provenance=Provenance(at=clock(), trigger=trigger.message.id),
+        )
+        for item in reduction.items
+        if item.active
+        and item.tier is Tier.STM
+        and DEFAULT_REGISTRY.get(item.category).promotion.qualifies(
+            replicas=len(item.replicas),
+            distinct_days=len({replica.observed_at.date() for replica in item.replicas}),
+            confidence=item.confidence,
+        )
+    )
+    if promotions:
+        consolidated = apply_operations(reduction.items, promotions, ids=ids)
+        reduction = reduction.model_copy(
+            update={
+                "items": consolidated.items,
+                "applied": (*reduction.applied, *consolidated.applied),
+                "view_deltas": (*reduction.view_deltas, *consolidated.view_deltas),
+            }
+        )
+    prior = {item.item_id: item for item in items}
+    deltas = [
+        Delta(f"memory/items/{item.item_id}", item.model_dump(mode="json"))
+        for item in reduction.items
+        if prior.get(item.item_id) != item
+    ]
+    deltas.append(
+        Delta(
+            f"memory/operations/{decision_id}",
+            {
+                "event_id": trigger.message.id,
+                "operations": [op.model_dump(mode="json") for op in (*operations, *promotions)],
+                "model": {
+                    "adapter": extraction.provenance.adapter,
+                    "model": extraction.provenance.model,
+                    "at": extraction.provenance.at.isoformat(),
+                    "request_id": extraction.provenance.request_id,
+                },
+            },
+        )
+    )
+    commands = {
+        record["key"]: record["value"]
+        for record in context["state_records"]
+        if record["key"].startswith("commands/")
+    }
+    settled = commands.get(f"commands/{trigger.message.causation_id}", {})
+    deltas.extend(
+        surface_deltas(
+            context["hubs"],
+            reduction.view_deltas,
+            trigger.message,
+            decision_id,
+            ids,
+            settled.get("hub_id") if trigger.message.type == "command.outcome" else None,
+        )
+    )
+    if extraction.value.attention is not None:
+        attention = extraction.value.attention
+        relevant = {
+            item.item_id for item in reduction.items if item.has_replica(trigger.message.id)
+        }
+        for delta in list(deltas):
+            if delta.key.startswith("surface/hubs/") and delta.value:
+                hub = Hub.model_validate(delta.value)
+                if any(entry.item_id in relevant for entry in hub.items):
+                    hub = hub.model_copy(
+                        update={
+                            "i0": attention.importance,
+                            "t0": clock(),
+                            "hold_until": attention.hold_until,
+                        }
+                    ).with_crossings(clock(), DEFAULT_SURFACE_POLICIES.attention)
+                    deltas = [value for value in deltas if value.key != delta.key]
+                    deltas.append(Delta(delta.key, hub.model_dump(mode="json")))
+                    if attention.hold_until and attention.hold_until > clock():
+                        timer_id = f"hold:{hub.hub_id}"
+                        deltas.append(
+                            Delta(
+                                f"scheduler/timers/{timer_id}",
+                                {
+                                    "timer_id": timer_id,
+                                    "due_at": attention.hold_until.isoformat(),
+                                    "status": "pending",
+                                    "payload": {"kind": "hub_action", "hub_id": hub.hub_id},
+                                },
+                            )
+                        )
+    existing_hubs = {hub["hub_id"]: hub for hub in context["hubs"]}
+    changed_hubs = {delta.key for delta in deltas if delta.key.startswith("surface/hubs/")}
+    for hub_id in extraction.value.review_hubs:
+        key = f"surface/hubs/{hub_id}"
+        if hub_id in existing_hubs and key not in changed_hubs:
+            deltas.append(
+                Delta(key, {**existing_hubs[hub_id], "review_event_id": trigger.message.id})
+            )
+    message = trigger.message
+    surfaced = [delta.key for delta in deltas if delta.key.startswith("surface/hubs/")]
+    if surfaced:
+        deltas.append(appended(pending, message.id, event_cause(message), surfaced))
+    if message.type == "command.outcome" and message.causation_id:
+        deltas.append(
+            label_delta(
+                message.causation_id,
+                status=str(message.payload["status"]),
+                path=str(message.payload["path"]),
+                outcome_id=message.id,
+            )
+        )
+    return ActivationDecision(
+        decision_id,
+        DecisionKind.UPDATE_STATE if deltas else DecisionKind.NOOP,
+        extraction.value.rationale,
+        basis=(
+            BasisRef("event", message.id),
+            BasisRef(
+                "model",
+                extraction.provenance.adapter,
+                extraction.provenance.request_id or extraction.provenance.model,
+            ),
+        ),
+        deltas=tuple({delta.key: delta for delta in deltas}.values()),
+        expected_version=version,
+    )

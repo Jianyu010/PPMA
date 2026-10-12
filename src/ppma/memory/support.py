@@ -1,0 +1,224 @@
+"""Shared reducer support: result models, evidence/authority rules and item builders.
+
+Used by ``memory.reducer`` and ``memory.verbs``; holds no entry point and performs no I/O.
+"""
+
+from collections.abc import Callable, Sequence
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+from ppma.memory.categories import CategorySpec
+from ppma.memory.item import Claim, MemoryItem, Replica
+from ppma.memory.observation import Observation
+from ppma.memory.operations import MemoryOperation
+from ppma.memory.policies import PromotionEvidence, SupportEstimator
+from ppma.memory.types import Origin, Provenance, Tier
+from ppma_contracts.ids import new_ulid
+
+IdFactory = Callable[[], str]
+DEFAULT_IDS: IdFactory = new_ulid
+
+
+class AppliedOperation(BaseModel):
+    """One operation's effect: the requested verb, the verb actually applied, and its items."""
+
+    model_config = ConfigDict(frozen=True)
+
+    index: int
+    requested_op: str
+    effective_op: str
+    item_ids: tuple[str, ...]
+    note: str | None = None
+
+
+class ViewDelta(BaseModel):
+    """One memory change, enough for integration to derive a memory-view delta (ADR-0016 §7)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    item_id: str
+    category: str
+    identity_key: str
+    op: Literal["added", "updated", "retired"]
+    text: str
+    confidence: float
+    origin: Origin
+    pinned: bool
+    tier: Tier
+    contested: bool = False
+    always_surface: bool = False
+    goal_linked: bool = False
+    links: tuple[str, ...] = ()
+    superseded_by: str | None = None
+
+
+class ReductionResult(BaseModel):
+    """The new items, the applied-operation history and the view deltas (ADR-0016)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    items: tuple[MemoryItem, ...]
+    applied: tuple[AppliedOperation, ...]
+    view_deltas: tuple[ViewDelta, ...]
+
+
+def applied(
+    index: int,
+    requested_op: str,
+    effective_op: str,
+    item_ids: tuple[str, ...] = (),
+    note: str | None = None,
+) -> AppliedOperation:
+    """Build one applied-operation record (keyword helper for the verb handlers)."""
+    return AppliedOperation(
+        index=index,
+        requested_op=requested_op,
+        effective_op=effective_op,
+        item_ids=item_ids,
+        note=note,
+    )
+
+
+Working = dict[str, MemoryItem]
+"""The mutable item map a reduction works on."""
+Hints = dict[str, bool]
+"""Per-item surface hints (``always_surface`` for a user request)."""
+Outcome = tuple[list[AppliedOperation], Hints]
+"""What a verb handler returns: applied records plus hints."""
+
+
+def supports(replicas: Sequence[Replica]) -> int:
+    return sum(1 for r in replicas if r.supports)
+
+
+def contrary(replicas: Sequence[Replica]) -> int:
+    return sum(1 for r in replicas if not r.supports)
+
+
+def distinct_days(replicas: Sequence[Replica]) -> int:
+    return len({r.observed_at.date() for r in replicas})
+
+
+def confidence(spec: CategorySpec, replicas: Sequence[Replica], est: SupportEstimator) -> float:
+    return est.confidence(supports=supports(replicas), contrary=contrary(replicas))
+
+
+def user_authority(observation: Observation) -> bool:
+    """An eligible explicit user assertion; the only pin-changing authority besides identity."""
+    return observation.origin is Origin.USER and observation.assertion
+
+
+def authoritative_source(spec: CategorySpec, item: MemoryItem) -> str | None:
+    """The app known to own this item's identity (identity field, or its creating source)."""
+    field = spec.authority.identity_source_field
+    if field is not None:
+        raw = item.claim.data.get(field)
+        if raw not in (None, ""):
+            return str(raw)
+    if item.replicas:
+        return item.replicas[0].source.app
+    return None
+
+
+def field_owner(spec: CategorySpec, claim: Claim) -> str | None:
+    """The source named by the identity-bound field of a *new* claim, if any."""
+    field = spec.authority.identity_source_field
+    if field is None:
+        return None
+    raw = claim.data.get(field)
+    return None if raw in (None, "") else str(raw)
+
+
+def is_verified(spec: CategorySpec, item: MemoryItem, observation: Observation) -> bool:
+    """True when this conflicting value may replace or supersede the item (ADR-0016 §3)."""
+    if user_authority(observation) and spec.authority.user_assertion_verifies:
+        return True
+    owner = authoritative_source(spec, item)
+    return (
+        owner is not None
+        and observation.source.app == owner
+        and observation.origin is (Origin.APP_FACT)
+    )
+
+
+def authority_trusted(spec: CategorySpec, observation: Observation) -> bool:
+    """True when a *new* observation is authoritative enough to promote on arrival."""
+    if user_authority(observation):
+        return True
+    owner = field_owner(spec, observation.claim)
+    return (
+        owner is not None
+        and observation.origin is Origin.APP_FACT
+        and (observation.source.app == owner)
+    )
+
+
+def replica(observation: Observation, ids: IdFactory) -> Replica:
+    return Replica(
+        replica_id=ids(),
+        event_id=observation.source.event_id,
+        source=observation.source,
+        observed_at=observation.observed_at,
+        claim=observation.claim,
+        confidence=observation.confidence,
+        origin=observation.origin,
+        created_at=observation.observed_at,
+    )
+
+
+def new_item(
+    spec: CategorySpec,
+    observation: Observation,
+    rep: Replica,
+    *,
+    tier: Tier,
+    pinned: bool,
+    conf: float,
+    provenance: Provenance,
+    ids: IdFactory,
+) -> MemoryItem:
+    identity = spec.identity_parts(observation.claim)
+    return MemoryItem(
+        item_id=ids(),
+        category=spec.name,
+        identity_key=CategorySpec.identity_key_from_parts(identity),
+        identity=identity,
+        claim=observation.claim,
+        replicas=(rep,),
+        confidence=conf,
+        tier=tier,
+        pinned=pinned,
+        origin=observation.origin,
+        created_at=observation.observed_at,
+        last_reinforced_at=observation.observed_at,
+        provenance=provenance,
+    )
+
+
+def attach(item: MemoryItem, rep: Replica, spec: CategorySpec, est: SupportEstimator) -> MemoryItem:
+    """Add evidence once; pinned items never change confidence (ADR-0016 §3)."""
+    if item.has_replica(rep.event_id):
+        return item
+    updated = item.with_replica(rep, rep.observed_at)
+    if item.pinned:
+        return updated.with_confidence(1.0)
+    return updated.with_confidence(confidence(spec, updated.replicas, est))
+
+
+def promote_item(item: MemoryItem, spec: CategorySpec, authority: str | None) -> MemoryItem:
+    evidence = PromotionEvidence(
+        policy=f"{spec.name}/promote",
+        replica_ids=tuple(r.replica_id for r in item.replicas),
+        distinct_days=distinct_days(item.replicas),
+        supports=supports(item.replicas),
+        contrary=contrary(item.replicas),
+        authority=authority,
+    )
+    return item.model_copy(update={"tier": Tier.LTM, "promotion_evidence": evidence})
+
+
+def rejected(index: int, operation: MemoryOperation, note: str) -> AppliedOperation:
+    return applied(
+        index=index, requested_op=operation.op, effective_op="rejected", item_ids=(), note=note
+    )
