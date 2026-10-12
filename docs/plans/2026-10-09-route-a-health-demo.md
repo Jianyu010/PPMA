@@ -389,12 +389,12 @@ Same sync rule as the whole file (top). Last reconciled: 2026-10-12.
 - [x] History imports keep each observation's own time (#44)
 - [x] S1 and S2 as one consecutive take: `scenario=s1+s2`, `after:`, `from=` fast-forwards (#45)
 - [x] PPMA stage shows `surface`-trigger decisions; fake ledger on the consecutive timeline (#46)
-- [ ] `demo-up` starts PPMA's demo profile with the epoch and suite guide; deterministic app ids
-      (suite #48, in review)
-- [ ] Bump the `ppma-contracts` pin to `contracts-v0.2.0`; the feed renders `ui.notify.severity`
-      (in progress)
-- [ ] S1 lunch numbers tuned in the seeded world (gap ≈ 2,300 kcal ≈ 3 h, 70 kg in mid-Feb);
-      the apps computed 960 kcal and May 2027 on seed 7 (in progress)
+- [x] `demo-up` starts PPMA's demo profile with the epoch and suite guide; deterministic app ids
+      (#48)
+- [x] Bump the `ppma-contracts` pin to `contracts-v0.2.0`; the feed renders `ui.notify.severity`
+      (#55)
+- [x] S1 lunch numbers tuned in the seeded world: gap 2,300 kcal, 176 min of running, 70 kg on
+      2027-02-13 (#61)
 - [ ] PPMA stage polish: tokens cross the memory text; app cards are small for video (last step,
       likely another person, #71)
 - [x] S1 beat 5 in `scenarios/s1.yaml` is the presenter's upload (the director only sets the clock)
@@ -416,8 +416,8 @@ PPMA#70/#75/#76). The suite's own pack stays a draft (suite #40) and is not need
 - [x] S1 and S2 play end to end on `--profile fake` (world side only; the core accepts every event)
 - [x] S1 and S2 against `--profile demo`, compared beat by beat with the PPMA columns: matches
       (2026-10-12; PPMA#70, #74–#76)
-- [ ] Stable takes on the fixtures (§9 ledger diff): two fresh S1+S2 takes give byte-identical
-      ledgers (2,066 entries) with suite #48 (in review)
+- [x] Stable takes (§9 ledger diff): two fresh S1+S2 takes on both mains give byte-identical
+      ledgers, ids included (2,111 entries, 2026-10-12; PPMA#76, suite #48)
 - [ ] Record (presenter beats may be recorded offline and edited in; presenter: the owner or the
       supervisor), edit, voice-over; deliver Fri 2026-10-16
 
