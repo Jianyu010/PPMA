@@ -11,8 +11,9 @@ until everything the previous one caused has settled. Ledger order is therefore 
 processing, next message, whatever the wall-clock gaps between the apps' posts were. The next
 message is the canonical first of those held: each app's messages keep their arrival order (an
 app's outbox posts its messages one by one, so that order is causal), and apps interleave by
-``(occurred_at, app)``. Only a take busy for ``max_hold`` wall seconds (default 60 s) forces a
-message out early, with a warning, since that order is no longer deterministic.
+``(occurred_at, app)``. Only a message held for ``max_hold`` wall seconds (default 60 s) without a
+quiet, idle take (busy lanes or continuous inbound traffic) is forced out early, with a warning,
+since that order is no longer deterministic.
 
 Serializing at the ingress, rather than running lanes with one worker, is what makes arrival order
 irrelevant: lanes already commit one trigger per space at a time (the Core's space lock), and
@@ -61,6 +62,8 @@ class InboundStage(Protocol):
 class _Held:
     space: str
     message: Message
+    since: float
+    """Loop time it was staged or recovered; its hold deadline is ``since + max_hold``."""
 
 
 def canonical(batch: Sequence[_Held]) -> list[_Held]:
@@ -113,7 +116,7 @@ class InboundSequencer:
                 await self._stage.release_inbound(message.space, message.id)
                 continue
             self._reserved.add(message.id)
-            self._held.append(_Held(message.space, message))
+            self._held.append(_Held(message.space, message, asyncio.get_running_loop().time()))
         if self._held:
             self._last = asyncio.get_running_loop().time()
             self._arrived.set()
@@ -149,8 +152,8 @@ class InboundSequencer:
         if not fresh:
             self._reserved.discard(message.id)
             return False
-        self._held.append(_Held(space, message))
         self._last = asyncio.get_running_loop().time()
+        self._held.append(_Held(space, message, self._last))
         self._arrived.set()
         return True
 
@@ -158,16 +161,23 @@ class InboundSequencer:
         loop = asyncio.get_running_loop()
         while True:
             await self._arrived.wait()
-            first = loop.time()
+            if not self._held:
+                self._arrived.clear()
+                continue
             while True:
                 await asyncio.sleep(min(self._quiet / 4, 0.005))
                 now = loop.time()
+                # The hold deadline comes first: continuous inbound traffic never leaves a quiet
+                # window, and must not hold the oldest message past ``max_hold`` either.
+                oldest = min(held.since for held in self._held)
+                if now - oldest >= self._max_hold:
+                    logger.warning(
+                        "inbound message held %.1fs without a quiet, idle take", now - oldest
+                    )
+                    break
                 if now - self._last < self._quiet:
                     continue
                 if self._idle():
-                    break
-                if now - first >= self._max_hold:
-                    logger.warning("inbound message held %.1fs without an idle take", now - first)
                     break
             held = canonical(self._held)[0]
             self._held.remove(held)

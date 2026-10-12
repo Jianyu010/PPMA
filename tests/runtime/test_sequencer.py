@@ -214,3 +214,27 @@ async def test_messages_staged_before_a_stop_are_recovered_by_the_next_sequencer
         await recovered.stop()
     assert recorded == [2, 1]  # canonical order: calendar < health at the same instant
     assert stage.held == {}
+
+
+@pytest.mark.anyio
+async def test_max_hold_is_enforced_under_continuous_inbound_traffic() -> None:
+    recorded: list[int] = []
+
+    async def record(space: str, message: Message) -> bool:
+        recorded.append(int(message.payload["n"]))
+        return True
+
+    sequencer = InboundSequencer(
+        InMemoryEventLedger(), _Stage(), record, lambda: True, quiet=0.05, max_hold=0.15
+    )
+    await sequencer.start()
+    try:
+        # A new message every 10 ms never leaves a 50 ms quiet window.
+        for number in range(40):
+            assert await sequencer.admit("demo", _message(number, "notes"))
+            await anyio.sleep(0.01)
+            if recorded:
+                break
+        assert recorded, "max_hold must force a message out while traffic never pauses"
+    finally:
+        await sequencer.stop()
