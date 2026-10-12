@@ -7,6 +7,7 @@ from typing import Any
 
 from ppma.adapters.models._demo_attention import Emitter, Events, Results
 from ppma.adapters.models._demo_copy import slot
+from ppma.adapters.models._demo_tennis import partners
 
 
 def mail_actions(
@@ -153,14 +154,8 @@ def mail_actions(
                         "The calendar has a free weekend slot for reversible tennis suggestions",
                     )
             if options:
-                partners = sorted(
-                    {
-                        item["claim"]["data"]["object"]
-                        for item in context["memory"]
-                        if item["category"] == "relation"
-                        and item["claim"]["data"].get("relation") == "tennis partner"
-                    }
-                )
+                # The 3 h block is two 90-minute singles: suggest one partner per match.
+                suggested = [name for name, _ in partners(events, now)][:2]
                 emit(
                     "tennis-ask:" + weekend.date().isoformat(),
                     "megaentrance",
@@ -170,7 +165,7 @@ def mail_actions(
                             "Evenings are filling up. Swap the lost runs for 3 h of tennis "
                             "singles? Pick a slot and who to invite. Suggested: "
                         )
-                        + ", ".join(partners),
+                        + ", ".join(suggested),
                         "options": options,
                         "allow_free_text": True,
                     },

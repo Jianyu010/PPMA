@@ -203,3 +203,31 @@ def test_a_confirmed_saturday_withdraws_sunday_and_a_full_set_is_announced_once(
     assert deletes == ["sun"]
     notes = [row[3]["body"] for row in rows if row[2] == "ui.notify"]
     assert notes == ["Saturday's set: Alex 14:00, Sam 15:30."]
+
+
+def test_a_decline_suggests_remembered_partners_in_the_plans_words() -> None:
+    from tests.adapters.test_demo_tennis import HISTORY
+
+    rows: list[tuple[Any, ...]] = []
+    history = {
+        "mail.received": [
+            mail(
+                "j1",
+                "jordan@example.com",
+                "Sorry, can't this weekend",
+                "tennis-sat",
+                "2026-10-16T10:00:00+00:00",
+            )
+        ],
+        "mail.sent": [
+            sent("alex@example.com", "tennis-sat", "2026-10-16T09:55:00+00:00"),
+            sent("jordan@example.com", "tennis-sat", "2026-10-16T09:55:00+00:00"),
+        ],
+        "workout.session_recorded": HISTORY,
+    }
+    reply_actions(context(SCOPE), lambda *a, **k: rows.append(a), lambda k: history.get(k, []))
+    ask = next(row for row in rows if row[2] == "ui.ask")
+    assert ask[3]["question"] == (
+        "Jordan can't make 15:30. Try Sam or Priya? (both played you this autumn)"
+    )
+    assert ask[3]["options"] == ["Sam", "Priya"]

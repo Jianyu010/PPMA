@@ -1,10 +1,49 @@
-"""Weekly tennis fixture: the user's remembered tennis slot proposes next week's session."""
+"""Weekly tennis fixture: the user's remembered tennis slot proposes next week's session.
 
+Also the remembered partners: who played the user, ranked from the session history.
+"""
+
+from collections.abc import Iterable, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
 from ppma.adapters.models._demo_attention import Emitter, Events
 from ppma.adapters.models._demo_copy import slot
+
+
+_SEASONS = ("winter", "spring", "summer", "autumn")
+
+
+def partners(
+    events: Events, now: datetime, *, exclude: Iterable[str] = ()
+) -> list[tuple[str, datetime]]:
+    """Who played the user (sessions up to ``now``), with the last game against each.
+
+    Ranked by games played, then by the longest-standing partner (earliest first game), so a
+    regular comes before a one-off and an old one-off before a new one.
+    """
+    skip = {name.lower() for name in exclude}
+    games: dict[str, list[datetime]] = {}
+    for event in events("workout.session_recorded"):
+        payload = event["payload"]
+        partner = payload.get("partner")
+        start = datetime.fromisoformat(payload["start"])
+        if payload.get("kind") == "tennis" and partner and start <= now:
+            if partner.lower() not in skip:
+                games.setdefault(partner, []).append(start)
+    ranked = sorted(games, key=lambda name: (-len(games[name]), min(games[name]), name))
+    return [(name, max(games[name])) for name in ranked]
+
+
+def played_line(last_games: Sequence[datetime], now: datetime) -> str:
+    """``both played you this autumn`` when every last game falls in the current season."""
+    season = _SEASONS[now.month % 12 // 3]
+    recent = all(
+        _SEASONS[at.month % 12 // 3] == season and now - at < timedelta(days=92)
+        for at in last_games
+    )
+    who = {1: "", 2: "both "}.get(len(last_games), "all ")
+    return f"{who}played you " + (f"this {season}" if recent else "before")
 
 
 def weekly_tennis(context: dict[str, Any], emit: Emitter, events: Events) -> None:
