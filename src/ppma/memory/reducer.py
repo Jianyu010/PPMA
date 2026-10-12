@@ -1,7 +1,9 @@
 """The memory reducer entry point: apply operations purely and atomically.
 
-``apply_operations`` is the single place that turns proposed verbs into new items. Reference
-validation runs before anything is applied, so an invalid batch raises and changes nothing.
+``apply_operations`` is the single place that turns proposed verbs into new items. The batch is
+applied to a private working copy, and each referencing operation is validated against that copy
+as it stands when the operation runs (so a ``Resolve`` after a ``Supersede`` of the same item in
+one batch is refused). Any raise discards the copy, so an invalid batch changes nothing.
 """
 
 from collections.abc import Sequence
@@ -55,11 +57,10 @@ def apply_operations(
     """
     working: dict[str, MemoryItem] = {item.item_id: item for item in items}
     initial = dict(working)
-    _validate(working, operations)
-
     applied: list[AppliedOperation] = []
     hints: dict[str, bool] = {}
     for index, operation in enumerate(operations):
+        _validate(working, operation)
         entries, new_hints = _dispatch(working, operation, index, categories, estimator, ids, hints)
         applied.extend(entries)
         hints.update(new_hints)
@@ -71,21 +72,21 @@ def apply_operations(
     )
 
 
-def _validate(working: dict[str, MemoryItem], operations: Sequence[MemoryOperation]) -> None:
-    for operation in operations:
-        if isinstance(operation, Observe):
-            continue
-        if not isinstance(operation, _REFERENCING):
-            raise InvalidOperationError(f"unsupported operation: {operation!r}")
-        targets = [operation.item_id]
-        if isinstance(operation, LinkOp):
-            targets.append(operation.target_id)
-        for target in targets:
-            item = working.get(target)
-            if item is None:
-                raise UnknownItemError(f"unknown item: {target!r}")
-            if not item.active:
-                raise InactiveItemError(f"item is not active: {target!r}")
+def _validate(working: dict[str, MemoryItem], operation: MemoryOperation) -> None:
+    """Check ``operation``'s references against the working state the batch has reached."""
+    if isinstance(operation, Observe):
+        return
+    if not isinstance(operation, _REFERENCING):
+        raise InvalidOperationError(f"unsupported operation: {operation!r}")
+    targets = [operation.item_id]
+    if isinstance(operation, LinkOp):
+        targets.append(operation.target_id)
+    for target in targets:
+        item = working.get(target)
+        if item is None:
+            raise UnknownItemError(f"unknown item: {target!r}")
+        if not item.active:
+            raise InactiveItemError(f"item is not active: {target!r}")
 
 
 def _dispatch(

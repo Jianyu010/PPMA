@@ -20,6 +20,7 @@ from ppma.memory import (
     Reinforce,
     Replace,
     Resolve,
+    Supersede,
     UnknownItemError,
     apply_operations,
 )
@@ -629,3 +630,19 @@ def test_replica_dates_count_distinct_days_for_promotion_evidence() -> None:
     )
     (item,) = result.items
     assert len({r.observed_at.date() for r in item.replicas}) == 2
+
+
+def test_a_reference_retired_earlier_in_the_same_batch_is_refused_atomically() -> None:
+    first = run((), (_fact(),))
+    old = first.items[0]
+    ops = (
+        Supersede(
+            item_id=old.item_id,
+            observation=_fact(event_id="e2", value=77.0, when=at(1)).observation,
+            provenance=prov(at(1)),
+        ),
+        Resolve(item_id=old.item_id, reason="cleared", evidence=("e3",), provenance=prov(at(2))),
+    )
+    with pytest.raises(InactiveItemError):
+        run(first.items, ops)
+    assert first.items[0].lifecycle is Lifecycle.ACTIVE
