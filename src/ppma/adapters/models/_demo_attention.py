@@ -1,5 +1,6 @@
 """Health attention inference fixtures; a quiet window resolves only on app evidence."""
 
+import json
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
@@ -38,8 +39,8 @@ def attention_actions(
             {
                 "title": "All clear",
                 "body": (
-                    "The health app reports no further episodes during the monitoring window. "
-                    "Monitoring back to normal."
+                    "Monitoring back to normal: the health app reports no further episodes "
+                    "during the monitoring window. Talk to a doctor if symptoms return."
                 ),
             },
             "Resolve on app evidence, while retaining the episode's history",
@@ -68,7 +69,7 @@ def attention_actions(
             "title": "Warning: rhythm watch",
             "body": (
                 "Health reported an unusual rhythm pattern overnight. Consider how you feel; "
-                "this is a watch, not a diagnosis."
+                "this is a watch, not a diagnosis. If you feel unwell, talk to a doctor."
             ),
         },
         "Deliver an important non-critical observation at the learned wake hour",
@@ -158,10 +159,19 @@ def attention_actions(
         )
     dispatch = None
     if review_key not in existing and now <= until:
-        data = [
+        vitals = events("health.vitals_recorded")
+        resting = [event for event in vitals if event["payload"].get("kind") == "heart_rate"]
+        # The app's observations since the episode, plus its latest resting heart rate (once:
+        # a heart rate recorded since the episode is already among them).
+        since = [
             event
-            for event in events("health.vitals_recorded")
+            for event in vitals + events("health.anomaly_detected")
             if datetime.fromisoformat(event["occurred_at"]) >= at
+        ]
+        data = since + [
+            event
+            for event in resting[-1:]
+            if all(event["event_id"] != seen["event_id"] for seen in since)
         ]
         dispatch = {
             "title": "Review the health app's recent observations",
@@ -171,7 +181,19 @@ def attention_actions(
                 "No diagnosis or external effect",
             ],
             "context": [
-                {"ref": event["event_id"], "content": str(event["payload"])} for event in data
+                {
+                    "ref": "watch",
+                    "content": json.dumps({"since": at.isoformat(), "until": now.isoformat()}),
+                },
+                *(
+                    {
+                        "ref": event["event_id"],
+                        "content": json.dumps(
+                            {key: event[key] for key in ("type", "occurred_at", "payload")}
+                        ),
+                    }
+                    for event in data
+                ),
             ],
             "tool_scope": [],
             "return_to": "megaentrance",

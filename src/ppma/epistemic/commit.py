@@ -151,6 +151,42 @@ class Committer:
             self._observed(LedgerObserved(entry=result.entry))
         return result
 
+    # ------------------------------------------------------------ inbound stage (demo sequencer)
+    # Accepted messages the demo profile records later, in a canonical order, are staged here
+    # first, so ``accepted`` means durably kept (docs/contract.md §8). The stage is transport
+    # bookkeeping in ``SYSTEM_SPACE``, not take state: it is never observed (the ledger tap and
+    # the clock never see it) and never touches a user space's version.
+
+    async def hold_inbound(self, message: Message, arrival: int) -> bool:
+        """Durably stage an accepted ``message``; ``False`` if it is already staged."""
+        key = records.inbound_hold_key(message.space, message.id)
+        if await self._state.get(records.SYSTEM_SPACE, key) is not None:
+            return False
+        value = {"arrival": arrival, "message": message.model_dump(mode="json")}
+        await self._commit_stage(StateChange(key=key, value=value), f"hold:{message.id}")
+        return True
+
+    async def release_inbound(self, space: str, message_id: str) -> None:
+        """Drop a staged message once the ledger has recorded it (idempotent)."""
+        key = records.inbound_hold_key(space, message_id)
+        if await self._state.get(records.SYSTEM_SPACE, key) is not None:
+            await self._commit_stage(StateChange(key=key, value=None), f"release:{message_id}")
+
+    async def held_inbound(self) -> list[tuple[int, Message]]:
+        """Every staged message with its arrival number, in arrival order (for recovery)."""
+        staged = await self._state.list(records.SYSTEM_SPACE, prefix=records.INBOUND_HOLD_PREFIX)
+        held = [
+            (int(record.value["arrival"]), Message.model_validate(record.value["message"]))
+            for record in staged
+        ]
+        return sorted(held, key=lambda pair: pair[0])
+
+    async def _commit_stage(self, change: StateChange, trigger: str) -> None:
+        provenance = CommitProvenance(
+            actor="epistemic.commit", trigger=trigger, decision_id=None, basis=(), at=self._clock()
+        )
+        await self._state.commit(records.SYSTEM_SPACE, (change,), provenance)
+
     async def register_manifest(self, manifest: AppManifest) -> StateRecord:
         """Store an app manifest under ``records.manifest_key(app)`` in ``SYSTEM_SPACE``."""
         change = StateChange(

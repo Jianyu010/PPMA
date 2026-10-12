@@ -3,10 +3,12 @@
 Outgoing commands are checked against the target app's manifest (stored globally in the reserved
 space) and against the contract's standard command types. Dispatch results are proposals
 (AGENTS.md invariant 4): only a completed dispatch whose artifact paths stay inside the workspace is
-accepted.
+accepted. A command whose deadline has already passed when an app could first see it is never
+issued (ADR-0011: an expired command can only ever be answered ``expired``).
 """
 
 from collections.abc import Sequence
+from datetime import datetime
 
 from pydantic import ValidationError
 
@@ -51,6 +53,17 @@ class Gate:
         if app.tool(command.type) is None:
             return [f"app '{command.target}' does not declare tool '{command.type}'"]
         return []
+
+    @staticmethod
+    def expired(commands: Sequence[CommandDraft], at: datetime) -> list[str | None]:
+        """Per command, why it is already past its deadline at ``at`` (``None`` if it is not)."""
+        return [
+            f"{command.type} for {command.target} expired at {command.expires_at.isoformat()}"
+            f" (now {at.isoformat()})"
+            if command.expires_at is not None and command.expires_at <= at
+            else None
+            for command in commands
+        ]
 
     def review_dispatch(self, result: DispatchResult) -> list[str]:
         reasons: list[str] = []

@@ -32,8 +32,8 @@ async def test_a_big_jump_runs_held_work_at_its_own_due_time(tmp_path: Path) -> 
             ),
         )
         await _wait_for(app, lambda rows: any(row["kind"] == "timer" for row in rows))
-        # One move past the wake hour, the ask deadline and its expiry grace.
-        assert (await _post_clock(app, {"now": "2026-10-16T12:00:00Z"})).status == 200
+        # One move past the wake hour, landing while the notify and ask can still be seen.
+        assert (await _post_clock(app, {"now": "2026-10-15T07:30:00Z"})).status == 200
         notify = await command(app, "ui.notify")
         ask = await command(app, "ui.ask")
         # Held work ran when its hold timer was due (07:00), not at the jump target.
@@ -41,6 +41,8 @@ async def test_a_big_jump_runs_held_work_at_its_own_due_time(tmp_path: Path) -> 
         assert notify["expires_at"] == "2026-10-15T08:00:00+00:00"
         assert ask["at"] == "2026-10-15T07:00:00+00:00"
         ref = "expiry:" + ask["command_id"]
+        # Then one move past the ask deadline and its expiry grace.
+        assert (await _post_clock(app, {"now": "2026-10-16T12:00:00Z"})).status == 200
 
         def silence(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
             return next(
@@ -56,6 +58,39 @@ async def test_a_big_jump_runs_held_work_at_its_own_due_time(tmp_path: Path) -> 
         assert expired is not None
         # PPMA's own expiry for the ask ran at its deadline plus grace.
         assert expired["at"] == "2026-10-15T10:01:00+00:00"
+
+
+@pytest.mark.anyio
+async def test_a_jump_past_held_works_deadlines_withholds_it_instead_of_sending_it_stale(
+    tmp_path: Path,
+) -> None:
+    async with running_demo(tmp_path) as app:
+        await register(app)
+        assert (await _post_clock(app, {"now": "2026-10-15T02:14:00Z"})).status == 200
+        await send(
+            app,
+            event(
+                "health",
+                "health.anomaly_detected",
+                "2026-10-15T02:14:00Z",
+                {"kind": "irregular_rhythm", "severity": "warning", "episodes": []},
+            ),
+        )
+        await _wait_for(app, lambda rows: any(row["kind"] == "timer" for row in rows))
+        # The apps land on the 16th: a 07:00 notify (08:00) and ask (10:00) would arrive expired.
+        assert (await _post_clock(app, {"now": "2026-10-16T12:00:00Z"})).status == 200
+        rows = await _wait_for(
+            app,
+            lambda rows: any(
+                row["kind"] == "decision" and "not issued" in row["rationale"] for row in rows
+            ),
+        )
+        held = next(
+            row for row in rows if row["kind"] == "decision" and "not issued" in row["rationale"]
+        )
+        assert held["at"] == "2026-10-15T07:00:00+00:00"
+        assert "ui.ask for megaentrance expired at 2026-10-15T10:00:00+00:00" in held["rationale"]
+        assert not [row for row in rows if row["kind"] == "command" and row["type"] == "ui.ask"]
 
 
 async def ignored_watch_ask(app: Any) -> dict[str, Any]:

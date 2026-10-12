@@ -32,6 +32,7 @@ def test_reply_needs_authorized_recipient_and_replacement_reuses_exact_half_slot
                 "from": name + "@friends.example",
                 "subject": "Re: tennis Saturday",
                 "body": body,
+                "thread_id": "tennis-sat",
             },
         }
         for name, body in [
@@ -40,17 +41,25 @@ def test_reply_needs_authorized_recipient_and_replacement_reuses_exact_half_slot
             ("stranger", "Yes, see you"),
         ]
     ]
+    invites = [
+        {
+            "occurred_at": "2026-10-16T09:55:00Z",
+            "payload": {"to": [name + "@example.com"], "thread_id": "tennis-sat"},
+        }
+        for name in ["alex", "jordan", "stranger"]
+    ]
     reply_actions(
         context,
         lambda *args, **kwargs: emitted.append(args),
-        lambda kind: replies if kind == "mail.received" else [],
+        lambda kind: {"mail.received": replies, "mail.sent": invites}.get(kind, []),
     )
     assert len(emitted) == 3
     confirm = next(row for row in emitted if row[2] == "calendar.add_block")
     assert confirm[3]["start"] == scope["slot"]["start"]
     assert confirm[3]["end"] == "2026-10-17T15:30:00+00:00"
     ask = next(row for row in emitted if row[2] == "ui.ask")
-    assert "2026-10-17T15:30:00+00:00" in ask[3]["question"]
+    assert ask[3]["question"].startswith("Jordan can't make 15:30.")
+    assert "T15:" not in ask[3]["question"]
     issued: list[dict[str, Any]] = [
         {"command_id": "ask1", "type": "ui.ask", "effect_key": ask[0], "args": ask[3]}
     ]
@@ -191,7 +200,8 @@ def test_morning_reminder_spread_excludes_evening_runs() -> None:
             },
         },
     ]
-    for start in ["2026-10-01T06:55:00Z", "2026-10-02T07:05:00Z", "2026-10-03T19:00:00Z"]:
+    starts = ["2026-09-30T06:55:00Z", "2026-10-01T07:05:00Z", "2026-10-02T07:00:00Z"]
+    for start in [*starts, "2026-10-05T07:00:00Z", "2026-10-03T19:00:00Z"]:
         memory.append(
             {
                 "category": "episode",

@@ -69,6 +69,9 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   action passes are attributed to the change they review; built-in fixtures report
   `builtin:demo-health` and command scores are in the decision basis; ledger trigger kind
   `surface`.
+- 2026-10-12 — **Demo take stability**: the Core never issues a command already past its deadline
+  (in the demo: past a clock move's destination); the demo doorbell holds concurrent app messages
+  and records each batch in a canonical order, so two takes record the same ledger.
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not
