@@ -290,3 +290,49 @@ def test_unrelated_item_does_not_rearm_existing_hub_timers() -> None:
     retained = next(value for value in result.hubs if value.hub_id == existing.hub_id)
     assert retained == existing
     assert all(intent.hub_id != existing.hub_id for intent in result.timer_intents)
+
+
+def test_a_replaced_claim_refreshes_the_summary_without_a_bump() -> None:
+    existing = hub(summary="runs Mon-Sat ~07:00", items=(hitem("m1"),))
+    result = maintain_surface(
+        (existing,),
+        (change(delta(op="updated", text="runs Mon-Fri ~06:30")),),
+        at=at(1),
+        policies=policies(),
+        ids=_IDS,
+    )
+    assert result.hubs[0].summary == "runs Mon-Fri ~06:30"
+    assert result.hubs[0].i0 == existing.i0
+    assert "bump" not in [op.kind for op in result.operations]
+
+
+def test_an_attached_item_that_becomes_contested_changes_role() -> None:
+    existing = hub(items=(hitem("m1"),))
+    contested = maintain_surface(
+        (existing,),
+        (change(delta(op="updated", contested=True)),),
+        at=at(1),
+        policies=policies(),
+        ids=_IDS,
+    )
+    assert contested.hubs[0].items[0].role is HubItemRole.CONTESTED
+    settled = maintain_surface(
+        contested.hubs,
+        (change(delta(op="updated", contested=False)),),
+        at=at(2),
+        policies=policies(),
+        ids=_IDS,
+    )
+    assert settled.hubs[0].items[0].role is HubItemRole.SUBJECT
+
+
+def test_an_update_to_a_secondary_item_keeps_the_hub_summary() -> None:
+    existing = hub(summary="70 kg by Dec 31", items=(hitem("g1"), hitem("m2")))
+    result = maintain_surface(
+        (existing,),
+        (change(delta(item_id="m2", op="updated", text="1650 kcal")),),
+        at=at(1),
+        policies=policies(),
+        ids=_IDS,
+    )
+    assert result.hubs[0].summary == "70 kg by Dec 31"
