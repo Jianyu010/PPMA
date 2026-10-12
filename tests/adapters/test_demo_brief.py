@@ -44,7 +44,7 @@ RESTING = {
 }
 
 
-def review_dispatch() -> dict[str, Any]:
+def review_dispatch(vitals: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     context: dict[str, Any] = {
         "clock": "2026-10-22T10:00:00+00:00",
         "memory": [],
@@ -58,7 +58,7 @@ def review_dispatch() -> dict[str, Any]:
     }
     history: dict[str, list[dict[str, Any]]] = {
         "health.anomaly_detected": [ANOMALY],
-        "health.vitals_recorded": [RESTING, HRV],
+        "health.vitals_recorded": [RESTING, HRV] if vitals is None else vitals,
         "command.outcome": [
             {"causation_id": "ask", "payload": {"status": "expired", "path": "asked"}}
         ],
@@ -91,3 +91,18 @@ async def test_the_review_brief_is_a_sentence_over_the_reported_data() -> None:
     assert "talk to a doctor" in rest.lower()
     assert "{" not in result.report
     json.dumps(result.report)
+
+
+def test_a_heart_rate_recorded_after_the_episode_is_reviewed_once() -> None:
+    latest = {
+        **RESTING,
+        "event_id": "v2",
+        "occurred_at": "2026-10-22T06:00:00+00:00",
+        "payload": {
+            "kind": "heart_rate",
+            "values": [{"measured_at": "2026-10-22T05:55:00Z", "value": 61.0}],
+        },
+    }
+    refs = [item["ref"] for item in review_dispatch([RESTING, HRV, latest])["context"]]
+    assert refs.count("v2") == 1
+    assert len(refs) == len(set(refs))

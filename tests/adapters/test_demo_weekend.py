@@ -100,3 +100,19 @@ def test_a_later_week_without_displaced_runs_proposes_no_tennis() -> None:
         rows = run(clock)
         assert not [args for args, _ in rows if args[0].startswith(("tennis", "tennis-slots"))]
         assert not [args for args, _ in rows if args[2] in {"ui.ask", "calendar.find_free_slots"}]
+
+
+def test_delayed_processing_offers_only_slots_that_have_not_started() -> None:
+    rows = run("2026-10-17T15:00:00+00:00")
+    ask = next((args, kwargs) for args, kwargs in rows if args[2] == "ui.ask")
+    assert ask[0][3]["options"] == ["Sun 15:00"]
+    assert ask[1]["expires"].isoformat() == "2026-10-18T15:00:00+00:00"
+    blocks = [args[3]["start"] for args, _ in rows if args[2] == "calendar.add_block"]
+    assert "2026-10-17T14:00:00+00:00" not in blocks
+
+
+def test_no_ask_when_every_offered_slot_has_already_started() -> None:
+    for clock in ["2026-10-18T15:00:00+00:00", "2026-10-18T16:00:00+00:00"]:
+        rows = run(clock)
+        assert not [args for args, _ in rows if args[2] == "ui.ask"]
+        assert not [args for args, _ in rows if args[0].startswith("tennis:")]

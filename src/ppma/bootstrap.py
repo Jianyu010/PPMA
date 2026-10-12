@@ -13,11 +13,14 @@ Profiles:
   bounded proposal-only dispatches, and demo operational routes (PPMA#54).
 """
 
+import asyncio
+import itertools
 import tempfile
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI
 
@@ -56,6 +59,9 @@ from ppma_contracts.ids import new_ulid
 
 _PROFILES = ("fake", "demo")
 
+DEMO_INBOUND_QUIET = 0.1
+"""Wall seconds of inbound silence that close a demo batch and precede a clock move (plan §9)."""
+
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
@@ -65,12 +71,15 @@ def _wire(
     sandbox_root: Path,
     *,
     clock: Callable[[], datetime] = _utcnow,
+    horizon: Callable[[], datetime] | None = None,
+    parked: Callable[[asyncio.Task[Any]], bool] | None = None,
     sleep: Sleeper = default_sleep,
     observer: Observer | None = None,
     demo: bool = False,
     guide: SuiteGuide | None = None,
     inference_fixtures: Path | None = None,
     epoch: datetime | None = None,
+    generation: int = 0,
 ) -> tuple[Runtime, EpistemicCore, Views]:
     """Wire one generation: real Core + Runtime over profile-specific ports and storage.
 
@@ -88,7 +97,7 @@ def _wire(
     else:
         ledger = InMemoryEventLedger(clock=clock)
         state = InMemoryStateStore(clock=clock)
-    ids: Callable[[], str] = SequentialIds(clock) if demo else new_ulid
+    ids: Callable[[], str] = SequentialIds(clock, generation=generation) if demo else new_ulid
     committer = Committer(ledger, state, clock=clock, observe=observer, ids=ids)
     gate = Gate(state)
     inference = DemoInference(clock=clock)
@@ -157,6 +166,7 @@ def _wire(
         ids=ids,
         expiry=ExpiryPolicy(),
         clock=clock,
+        horizon=horizon,
     )
     router = Router(decider if demo else FakeDecider(clock=clock))
     runtime = Runtime(
@@ -169,6 +179,8 @@ def _wire(
         sleep=sleep,
         state=state if demo else None,
         close=close,
+        inbound_quiet=DEMO_INBOUND_QUIET if demo else None,
+        parked=parked or (lambda task: False),
     )
     return runtime, core, Views(state)
 
@@ -193,6 +205,9 @@ def _build_demo(
     inference_fixtures: Path | None,
     fixture_epoch: datetime,
 ) -> FastAPI:
+    # The first take of a process is generation 0; each reset builds the next (ids stay unique).
+    generations = itertools.count()
+
     def factory(epoch: str, clock: DemoClock, tap: DemoTap) -> Generation:
         def observe(observation: Observation) -> None:
             if not isinstance(observation, StateObserved) or observation.space != "_ppma":
@@ -203,14 +218,17 @@ def _build_demo(
         runtime, core, views = _wire(
             sandbox_root / epoch,
             clock=clock.now,
+            horizon=clock.horizon,
+            parked=clock.parked,
             sleep=clock.sleep,
             observer=observe,
             demo=True,
             guide=guide,
             inference_fixtures=inference_fixtures,
             epoch=fixture_epoch,
+            generation=next(generations),
         )
-        clock.bind(runtime.busy)
+        clock.bind(runtime.busy, lead_in=DEMO_INBOUND_QUIET)
         return Generation(
             epoch=epoch, clock=clock, runtime=runtime, core=core, views=views, tap=tap
         )

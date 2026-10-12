@@ -3,7 +3,7 @@
 from typing import Any
 
 from ppma.adapters.models._demo_intake import interpret
-from ppma.adapters.models._demo_tennis import weekly_tennis
+from ppma.adapters.models._demo_tennis import partners, played_line, weekly_tennis
 
 
 def session(event_id: str, start: str, end: str, partner: str) -> dict[str, Any]:
@@ -74,11 +74,19 @@ PLAYED = [
 OLD = [session("o", "2026-10-10T14:00:00+00:00", "2026-10-10T15:30:00+00:00", "Priya")]
 
 
-def proposals(clock: str, played: list[dict[str, Any]], blocks: list[dict[str, Any]]) -> list[Any]:
+SESSION_CAUSE = {"type": "workout.session_recorded", "source_app": "workout", "event_id": "b"}
+
+
+def proposals(
+    clock: str,
+    played: list[dict[str, Any]],
+    blocks: list[dict[str, Any]],
+    cause: dict[str, Any] = SESSION_CAUSE,
+) -> list[Any]:
     rows: list[Any] = []
     history = {"workout.session_recorded": played, "calendar.event_added": blocks}
     weekly_tennis(
-        {"clock": clock, "memory": [PATTERN]},
+        {"clock": clock, "memory": [PATTERN], "trigger": cause},
         lambda *args, **kwargs: rows.append(args),
         lambda kind: history.get(kind, []),
     )
@@ -114,3 +122,42 @@ def test_no_proposal_for_last_weeks_or_a_future_session_or_a_booked_saturday() -
         },
     }
     assert proposals("2026-10-17T17:00:00+00:00", PLAYED, [booked]) == []
+
+
+def test_only_a_reported_session_proposes_never_a_later_timer_review() -> None:
+    timer = {"kind": "timer", "timer_id": "watch:training", "hub_id": "h"}
+    assert proposals("2026-10-17T22:00:00+00:00", PLAYED, [], timer) == []
+    assert proposals("2026-10-17T22:00:00+00:00", PLAYED, [], {"kind": "surface"}) == []
+
+
+def test_no_proposal_for_a_week_already_past_at_decision_time() -> None:
+    # A review running a week late (history replay, a long clock jump) must not book the past.
+    assert proposals("2026-10-24T15:00:00+00:00", PLAYED, []) == []
+
+
+HISTORY = [
+    session("h1", "2026-09-12T14:00:00+00:00", "2026-09-12T15:30:00+00:00", "Alex"),
+    session("h2", "2026-09-19T14:00:00+00:00", "2026-09-19T15:30:00+00:00", "Alex"),
+    session("h3", "2026-09-26T14:00:00+00:00", "2026-09-26T15:30:00+00:00", "Alex"),
+    session("h4", "2026-10-03T14:00:00+00:00", "2026-10-03T15:30:00+00:00", "Sam"),
+    session("h5", "2026-10-10T14:00:00+00:00", "2026-10-10T15:30:00+00:00", "Priya"),
+]
+
+
+def test_partners_rank_by_games_then_by_how_long_they_have_played_the_user() -> None:
+    from datetime import datetime
+
+    def events(kind: str) -> list[dict[str, Any]]:
+        return HISTORY if kind == "workout.session_recorded" else []
+
+    now = datetime.fromisoformat("2026-10-13T15:10:00+00:00")
+    assert [name for name, _ in partners(events, now)] == ["Alex", "Sam", "Priya"]
+    rest = partners(events, now, exclude=("alex", "Jordan"))
+    assert [name for name, _ in rest] == ["Sam", "Priya"]
+    assert played_line([last for _, last in rest], now) == "both played you this autumn"
+    assert played_line([last for _, last in rest[:1]], now) == "played you this autumn"
+    spring = datetime.fromisoformat("2026-04-01T00:00:00+00:00")
+    assert played_line([spring], now) == "played you before"
+    # A session reported for later than now is not yet a game played.
+    early = datetime.fromisoformat("2026-09-12T14:00:00+00:00")
+    assert [name for name, _ in partners(events, early)] == ["Alex"]

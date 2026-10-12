@@ -48,6 +48,12 @@ def test_a_timer_processed_after_the_run_started_still_warns_at_its_due_time() -
     assert "easy run" in notes[0][3]["body"]
 
 
+def test_a_pass_hours_after_the_timer_does_not_warn_about_a_run_long_gone() -> None:
+    # Sat 06:30 fired inside a clock jump; the next review (10:00, 13:30) must not resend it.
+    rows = run("2026-10-23T10:00:00+00:00", [fired("2026-10-23T06:30:00+00:00")], [RUN])
+    assert not [row for row in rows if row[2] == "ui.notify"]
+
+
 def test_no_warning_without_a_fired_timer() -> None:
     rows = run("2026-10-22T07:00:00+00:00", [], [RUN])
     assert not [row for row in rows if row[2] == "ui.notify"]
