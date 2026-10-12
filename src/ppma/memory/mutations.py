@@ -31,6 +31,7 @@ from ppma.memory.support import (
     promote_item,
     rejected,
     replica,
+    surfaces,
     user_authority,
 )
 from ppma.memory.types import Lifecycle, LinkRelation, Tier
@@ -55,7 +56,7 @@ def reinforce(
     rep = replica(obs, ids).model_copy(update={"supports": equivalent})
     updated = attach(item, rep, spec, est)
     working[item.item_id] = updated
-    hints[item.item_id] = hints.get(item.item_id, False) or obs.request
+    hints[item.item_id] = hints.get(item.item_id, False) or surfaces(obs)
     note = (
         "duplicate event" if updated is item else (None if equivalent else "statistical data point")
     )
@@ -80,7 +81,7 @@ def replace(
         return contradict(working, item, obs, spec, est, op, index, hints, ids)
     updated = attach(item.with_claim(obs.claim, obs.observed_at), replica(obs, ids), spec, est)
     working[item.item_id] = updated
-    hints[item.item_id] = hints.get(item.item_id, False) or obs.request
+    hints[item.item_id] = hints.get(item.item_id, False) or surfaces(obs)
     return [applied(index, "replace", "replace", (item.item_id,), None)], hints
 
 

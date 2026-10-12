@@ -26,4 +26,11 @@ class Observation(BaseModel):
     """An explicit user assertion or correction. Honored only when ``origin`` is ``user``."""
     request: bool = False
     """A user request: its item always surfaces, bypassing the spawn policy (ADR-0019 §4)."""
+    always_surface: bool = False
+    """The admitted item's surface hint; it does not change its memory category semantics.
+
+    Like ``request``, it bypasses the spawn policy. The category still determines the committed
+    memory item and whether it appears in a user-facing view. Demo mail uses an ``episode`` item;
+    whether such occurrences belong in memory is tracked in PPMA#122.
+    """
     resources: tuple[str, ...] = ()

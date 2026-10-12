@@ -76,6 +76,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `severity` explicitly rather than encoding it in the title. The S2 wake alert and the Friday
   training watch are `warning`; routine reminders and info notices are `info`. Titles no longer
   carry `Warning:`/`Info:` prefixes. The north contract is unchanged.
+- 2026-10-13 — **about_me hygiene (PPMA#85)**: the configured suite guide stays pipeline
+  configuration/context (its load source recorded in the decision basis). Qualifying received mail
+  is represented in the demo as a non-`about_me` `episode` item with `always_surface`, so it can
+  drive the mail/action flow without rendering its raw text in the user view. Whether actionable
+  event occurrences should be memory items is tracked in #122.
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not

@@ -17,6 +17,7 @@ def interpret(context: dict[str, Any]) -> dict[str, Any]:
         *,
         origin: str = "app_fact",
         assertion: bool = False,
+        always_surface: bool = False,
     ) -> None:
         operations.append(
             {
@@ -29,6 +30,7 @@ def interpret(context: dict[str, Any]) -> dict[str, Any]:
                     "observed_at": at,
                     "origin": origin,
                     "assertion": assertion,
+                    "always_surface": always_surface,
                 },
             }
         )
@@ -52,15 +54,13 @@ def interpret(context: dict[str, Any]) -> dict[str, Any]:
         or "tennis" in payload.get("subject", "").lower()
         or "confirmed" in payload.get("body", "").lower()
     ):
+        # A qualifying mail is admitted as an episode to trigger the mail/action logic, but its
+        # raw text stays out of about_me (PPMA#85; architecture review tracked in #122).
         observe(
-            "fact",
+            "episode",
             payload.get("subject", "Mail") + ": " + payload.get("body", ""),
-            {
-                **data,
-                "subject": "user",
-                "predicate": "mail thread",
-                "scope": payload.get("thread_id", event_id),
-            },
+            data,
+            always_surface=True,
         )
     elif type_ == "health.anomaly_detected":
         observe(

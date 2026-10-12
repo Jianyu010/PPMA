@@ -83,9 +83,18 @@ def applied(
 Working = dict[str, MemoryItem]
 """The mutable item map a reduction works on."""
 Hints = dict[str, bool]
-"""Per-item surface hints (``always_surface`` for a user request)."""
+"""Per-item surface hints for user requests or explicitly actionable occurrences."""
 Outcome = tuple[list[AppliedOperation], Hints]
 """What a verb handler returns: applied records plus hints."""
+
+
+def surfaces(observation: Observation) -> bool:
+    """True when the observation's item must surface regardless of the spawn policy.
+
+    A user request or actionable occurrence (``always_surface``) bypasses the spawn threshold.
+    The item remains in its memory category; this hint changes surface eligibility only.
+    """
+    return observation.request or observation.always_surface
 
 
 def supports(replicas: Sequence[Replica]) -> int:
