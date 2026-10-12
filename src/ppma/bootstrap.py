@@ -65,6 +65,7 @@ def _wire(
     sandbox_root: Path,
     *,
     clock: Callable[[], datetime] = _utcnow,
+    horizon: Callable[[], datetime] | None = None,
     sleep: Sleeper = default_sleep,
     observer: Observer | None = None,
     demo: bool = False,
@@ -157,6 +158,7 @@ def _wire(
         ids=ids,
         expiry=ExpiryPolicy(),
         clock=clock,
+        horizon=horizon,
     )
     router = Router(decider if demo else FakeDecider(clock=clock))
     runtime = Runtime(
@@ -203,6 +205,7 @@ def _build_demo(
         runtime, core, views = _wire(
             sandbox_root / epoch,
             clock=clock.now,
+            horizon=clock.horizon,
             sleep=clock.sleep,
             observer=observe,
             demo=True,

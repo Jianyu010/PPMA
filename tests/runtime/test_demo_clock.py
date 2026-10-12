@@ -174,3 +174,22 @@ async def test_work_scheduled_by_a_woken_waiter_fires_within_the_same_move() -> 
     await clock.advance_seconds(48 * 3600)
     await task
     assert seen == [DEFAULT_DEMO_START + timedelta(hours=12 * step) for step in (1, 2, 3)]
+
+
+@pytest.mark.anyio
+async def test_work_woken_inside_a_move_sees_the_moves_destination_as_its_horizon() -> None:
+    clock = DemoClock()
+    seen: list[tuple[datetime, datetime]] = []
+
+    async def waiter() -> None:
+        await clock.sleep(3600)
+        seen.append((clock.now(), clock.horizon()))
+
+    task = asyncio.create_task(waiter())
+    await _settle()
+    assert clock.horizon() == clock.now()
+    await clock.advance_seconds(5 * 3600)
+    await task
+    start = DEFAULT_DEMO_START
+    assert seen == [(start + timedelta(hours=1), start + timedelta(hours=5))]
+    assert clock.horizon() == clock.now() == start + timedelta(hours=5)

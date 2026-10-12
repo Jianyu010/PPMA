@@ -19,6 +19,9 @@ the woken work run until the take is quiescent (bounded), before waking the next
 lands on the final target. Work woken at 07:00 therefore runs at 07:00 even when one move jumps a
 day, and timers it schedules within the move fire in order too. Cancellation removes the waiter,
 so a cancelled expiry or dispatch task never leaves a stale sleeper behind. Moves are serialized.
+
+While a move steps, the apps already live at its destination: ``horizon()`` reports it, so the
+Core never issues a command an app could only see after its deadline.
 """
 
 import asyncio
@@ -72,6 +75,7 @@ class DemoClock:
         self._sequence = 0
         self._moved = False
         self._busy: Busy = lambda parked: False
+        self._destination: datetime | None = None
         self._settle_timeout = settle_timeout
         self._lock = asyncio.Lock()
 
@@ -86,6 +90,10 @@ class DemoClock:
     def now(self) -> datetime:
         """The current sim instant (timezone-aware UTC)."""
         return self._now
+
+    def horizon(self) -> datetime:
+        """The earliest sim instant an app can see what PPMA does now: a move's destination."""
+        return self._now if self._destination is None else max(self._now, self._destination)
 
     def parked(self, task: "asyncio.Task[Any]") -> bool:
         """Whether ``task`` is waiting on this clock (so it is idle until a move wakes it)."""
@@ -135,6 +143,13 @@ class DemoClock:
 
     async def _step_to(self, target: datetime) -> None:
         """Wake due waiters one at a time in ``(target, sequence)`` order, then land on target."""
+        self._destination = target
+        try:
+            await self._wake_until(target)
+        finally:
+            self._destination = None
+
+    async def _wake_until(self, target: datetime) -> None:
         while True:
             due = [waiter for waiter in self._waiters if waiter.target <= target]
             if not due:

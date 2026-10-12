@@ -69,7 +69,12 @@ class EpistemicCore:
         ids: Callable[[], str] = new_ulid,
         expiry: ExpiryPolicy | None = None,
         clock: Callable[[], datetime] = _utcnow,
+        horizon: Callable[[], datetime] | None = None,
     ) -> None:
+        """``horizon`` is the earliest instant an app can see a command issued now (default: the
+        clock). The demo clock reports a move's destination while it steps through due timers,
+        because the apps already live there.
+        """
         self._deliberation = deliberation
         self._gate = gate
         self._calibrator = calibrator
@@ -77,6 +82,7 @@ class EpistemicCore:
         self._ids = ids
         self._expiry = ExpiryPolicy() if expiry is None else expiry
         self._clock = clock
+        self._horizon = clock if horizon is None else horizon
         self._space_locks: dict[str, asyncio.Lock] = {}
 
     async def ingest(self, message: Message) -> Ingested:
@@ -145,7 +151,7 @@ class EpistemicCore:
                     expected_version=decision.expected_version,
                 )
 
-        decision = self._fill_expiries(decision)
+        decision = self._withhold_expired(self._fill_expiries(decision))
         confidences = [self._calibrator.calibrate(command) for command in decision.commands]
         dispatch_id = self._ids() if decision.dispatch is not None else None
         if decision.dispatch is not None and decision.dispatch.return_to is not None:
@@ -187,6 +193,33 @@ class EpistemicCore:
             for draft in decision.commands
         )
         return replace(decision, commands=commands)
+
+    def _withhold_expired(self, decision: ActivationDecision) -> ActivationDecision:
+        """Drop commands already past their deadline; the decision records why (ADR-0011)."""
+        reasons = self._gate.expired(decision.commands, self._horizon())
+        if not any(reasons):
+            return decision
+        kept = tuple(
+            command
+            for command, reason in zip(decision.commands, reasons, strict=True)
+            if reason is None
+        )
+        kind = (
+            decision.kind
+            if kept
+            else DecisionKind.DISPATCH
+            if decision.dispatch is not None
+            else DecisionKind.UPDATE_STATE
+            if decision.deltas
+            else DecisionKind.NOOP
+        )
+        withheld = "; ".join(reason for reason in reasons if reason is not None)
+        return replace(
+            decision,
+            kind=kind,
+            commands=kept,
+            rationale=f"{decision.rationale} — not issued: {withheld}",
+        )
 
     @staticmethod
     def _context(
