@@ -229,6 +229,11 @@ non-breaking (§6 rules). It needs a CHANGELOG entry, a `docs/contract.md` updat
 
 Sim clock on screen. *Italics* are on-screen copy drafts; the final wording is a UI task.
 
+S1 and S2 are two moments of one user's timeline, played in **one continuous take** on one stack
+(owner decision, 2026-10-11): `make demo-fresh`, then `make director scenario=s1+s2`. Absolute
+dates are labels; only relative times and weekdays matter, and one edit in the suite's
+`scenarios/epoch.toml` moves the whole timeline.
+
 | # | World (director) | PPMA (decision → commands) | Shows |
 |---|---|---|---|
 | 1 | Import 6 weeks of history, replayed fast (about 30 s) | Memory statements appear live: *runs Mon–Sat ~07:00 (inferred)*, *plays tennis, usually with Alex* | memory forms from events |
@@ -250,8 +255,14 @@ That makes "confirmed with X / declined, try Y" natural.
 
 ## 7. Scenario 2: no explicit input at all
 
+S2 starts from S1's end state, the Saturday after S1's last beat. It has no history import or
+stated preference of its own and is never played alone (`after: s1`). Its week is the one after
+S1's, so the weekdays below are unchanged. S2 is the "zero user input" moment: anything an app
+doesn't report comes from PPMA itself.
+
 | # | World | PPMA | Shows |
 |---|---|---|---|
+| 0 | Sat 17:00: the workout app reports S1's tennis (Alex 14:00–15:30, Sam 15:30–17:00) | from the tennis pattern in memory, PPMA pencils in next Saturday on its own: `calendar.add_block` "Tennis" 14:00–15:30 tentative, owner ppma, reminder 13:30 · `ui.notify` info. No ask, no invite (zero input; `mail.send` always asks) | proactive, from memory |
 | 1 | Thu 02:14 `health.anomaly_detected`: the health app flags irregular-rhythm episodes during sleep | importance := 1.0 · memory: *watching an unusual heart-rhythm signal since Thu* · **holds the notification until 07:00**, the user's usual wake time (a sleep pattern mined from `health.vitals_recorded{kind: sleep}`), because it isn't critical enough to wake the user | judgement about *when* |
 | 2 | 07:00 | `ui.notify` severity warning + `ui.ask` *"Feeling OK? [I'm fine] [Log symptoms] [Talk to a doctor]"*, expires 10:00 · `calendar.update_block` all upcoming training tagged **⚠ watch** (not cancelled) | risk carried in memory |
 | 3 | User ignores it | 10:00 outcome `expired/asked` = **ignored** (ADR-0011): PPMA can't confirm the user is fine, so importance goes up | silence is a signal |
@@ -322,7 +333,7 @@ Status 2026-10-11: built, reviewed and merged (PR numbers below).
 
 The development roadmap, at checkbox level, for **both** the core and the suite. Tick a box only
 when the work is merged on `main` (cite the PR); in-flight work stays unticked with its status.
-Same sync rule as the whole file (top). Last reconciled: 2026-10-11.
+Same sync rule as the whole file (top). Last reconciled: 2026-10-12.
 
 **PPMA core** (`Jianyu010/PPMA`; the suite raises needs as issues, PPMA#54)
 
@@ -331,20 +342,21 @@ Same sync rule as the whole file (top). Last reconciled: 2026-10-11.
 - [x] Silence and ingress (ADR-0011): `expires_at`, command-expiry timers, `check_inbound`
 - [x] ADR-0016–0020 accepted (memory model, decomposition, surface, intake/action, chat agents),
       incl. the `goal` category clarification (#55–#58; accepted 2026-10-11, #71)
-- [ ] Demo clock + virtual sleep, `/_demo/clock` (§8 core 1; PPMA#54 need 2)
-- [ ] Scheduler: general `TimerTrigger` (wake-time delivery, threshold crossings, hub action
-      timers); today only command-expiry timers exist (§8 core 2)
-- [ ] Memory and playbook (ADR-0013, 0016–0019): items and hubs, categories incl. `goal`, the
+- [x] Demo clock + virtual sleep, `/_demo/clock`; one initial rewind, moves step through
+      deadlines in order (#70, #74)
+- [x] Scheduler: general `TimerTrigger` (wake-time delivery, threshold crossings, hub action
+      timers) (#70, #74)
+- [x] Memory and playbook (ADR-0013, 0016–0019): items and hubs, categories incl. `goal`, the
       surface, intake/action split, suite-guide loading, pattern beliefs, importance and decay
-      (§8 core 3)
-- [ ] Fixture-backed south ports for the demo: the fixture format and replay at `decide`,
-      `extract`, `generate`, `perceive` and `Harness` (core side of the inference-asset split, #71)
-- [ ] `demo` profile + `/_demo/reset` + `/_demo/ledger` in the proposed shape incl. `epoch`
-      (§8 core 5; PPMA#54); today `--profile fake` is the only profile
-- [ ] Consume the suite's new facts: goal events, `over_target`, the calendar preference
-      (`user.correction`), sleep wake time (PPMA#54 comment, 2026-10-11)
-- [ ] `ui.notify.severity` in the contract (accepted, #71): models, `docs/contract.md`, CHANGELOG,
-      `make contracts`, release `contracts-v0.2.0`
+      (#70, #74)
+- [x] Fixture-backed south ports: the readable fixture format (`docs/fixtures.md`) and replay at
+      every port. The demo runs on the core's built-in demo inference (`builtin:demo-health`,
+      a hand-written stand-in for the models, retired by the next phase) (#70, #75, #76)
+- [x] `demo` profile + `/_demo/reset` + `/_demo/ledger` incl. `epoch` and trigger kind `surface`;
+      deterministic per-take ids; app messages recorded in one canonical order (#70, #74, #76)
+- [x] Consume the suite's new facts: goal events, `over_target`, the calendar preference
+      (`user.correction`), sleep wake time (#70)
+- [x] `ui.notify.severity` in the contract; `contracts-v0.2.0` released 2026-10-12 (#73)
 - [ ] After the demo: outcome-based calibration (PPMA#52), category trace (PPMA#53), README
       (PPMA#60)
 
@@ -367,13 +379,22 @@ Same sync rule as the whole file (top). Last reconciled: 2026-10-11.
 - [x] Live panel with fake ledger (#22)
 - [x] PPMA stage: full-screen live diagram, active/passive inputs, director beat captions (§2;
       #37)
-- [ ] Split installation from activation: installing (deps, UI build, world data) starts nothing;
-      starting never installs or builds (#71)
-- [ ] Freeze time: every simulated action happens at sim time (a beat's `at` is the clock before
-      its actions; nothing reads wall time in demo mode), with one place to move the timeline (#71)
-- [ ] Minimal API set: every field the scenarios must show is accepted and exposed by its app
-      (functional only; grows with the apps) (#71)
+- [x] Split installation from activation: `make install` starts nothing; `make demo-up` never
+      installs, builds or syncs; `make status` (#41)
+- [x] Freeze time: every simulated action happens at sim time (a beat's `at` is the clock before
+      its actions; nothing reads wall time in demo mode), with one place to move the timeline:
+      `scenarios/epoch.toml` and `@today`/`@date`/`@ics` tokens (#43, #47)
+- [x] Minimal API set: every field the scenarios must show is accepted and exposed by its app
+      (functional only; grows with the apps) (#42)
+- [x] History imports keep each observation's own time (#44)
+- [x] S1 and S2 as one consecutive take: `scenario=s1+s2`, `after:`, `from=` fast-forwards (#45)
+- [x] PPMA stage shows `surface`-trigger decisions; fake ledger on the consecutive timeline (#46)
+- [ ] `demo-up` starts PPMA's demo profile with the epoch and suite guide; deterministic app ids
+      (suite #48, in review)
 - [ ] Bump the `ppma-contracts` pin to `contracts-v0.2.0`; the feed renders `ui.notify.severity`
+      (in progress)
+- [ ] S1 lunch numbers tuned in the seeded world (gap ≈ 2,300 kcal ≈ 3 h, 70 kg in mid-Feb);
+      the apps computed 960 kcal and May 2027 on seed 7 (in progress)
 - [ ] PPMA stage polish: tokens cross the memory text; app cards are small for video (last step,
       likely another person, #71)
 - [x] S1 beat 5 in `scenarios/s1.yaml` is the presenter's upload (the director only sets the clock)
@@ -381,6 +402,9 @@ Same sync rule as the whole file (top). Last reconciled: 2026-10-11.
 
 **Inference assets** (split, #71: the core defines the fixture format and replay, the suite writes
 the per-beat content)
+
+For the demo these are covered by the core's built-in demo inference (`builtin:demo-health`,
+PPMA#70/#75/#76). The suite's own pack stays a draft (suite #40) and is not needed for the video.
 
 - [ ] `decide` fixtures for every S1/S2 command, calibrated against the §4 thresholds
 - [ ] `extract` fixtures: beat 8 dinner mail, beat 12 replies
@@ -390,8 +414,10 @@ the per-beat content)
 **Integration and recording**
 
 - [x] S1 and S2 play end to end on `--profile fake` (world side only; the core accepts every event)
-- [ ] S1 and S2 against `--profile demo`, compared beat by beat with the PPMA columns
-- [ ] Stable takes on the fixtures (§9 ledger diff)
+- [x] S1 and S2 against `--profile demo`, compared beat by beat with the PPMA columns: matches
+      (2026-10-12; PPMA#70, #74–#76)
+- [ ] Stable takes on the fixtures (§9 ledger diff): two fresh S1+S2 takes give byte-identical
+      ledgers (2,066 entries) with suite #48 (in review)
 - [ ] Record (presenter beats may be recorded offline and edited in; presenter: the owner or the
       supervisor), edit, voice-over; deliver Fri 2026-10-16
 
@@ -443,28 +469,30 @@ Once, before the first take:
 - [ ] Where PPMA runs (§2): fixture takes on the MacBook (`PPMA_DIR=…`); live runs on the HP laptop
       (`PPMA_HOST=jump@hp-laptop`, checkout in `PPMA_REMOTE_DIR`, default `~/software/PPMA`). Below,
       `<ppma>` stands for whichever of the two applies.
-- [ ] Suite at `main`: `uv sync`, `pnpm install`, `make world` (seed 7, today 2026-10-13).
+- [ ] Suite at `main`: `make install` once (deps, every UI build, `data/world`; starts nothing).
 - [ ] Photos: `data/test-photos/` (suite #21 merged); S1's lunch is `double_cheeseburger_fries_shake.jpg`,
       canned at 1,650 kcal.
-- [ ] Ports 8001–8005, 8080, 8090, 8099 and 8765 are free (`make demo-up` refuses otherwise), then
-      `make demo-up <ppma> PPMA_PROFILE=demo` once (it builds the UIs).
+- [ ] Ports 8001–8005, 8080, 8090, 8099 and 8765 are free (`make demo-up` refuses otherwise;
+      `make status` shows what runs).
 - [ ] Screen at 1920×1080: the PPMA stage (`:8090`) full screen (§2), the diet app at hand for
       beat 5's upload; system notifications off; the honesty line ready as the first frame (§1).
 
 Each take:
 
-1. `make demo-reset <ppma> PPMA_PROFILE=demo`: fresh app state and a fresh PPMA. The panel
-   empties and its clock resets.
-2. `make director scenario=s1`, one keypress per beat. Presenter input only at beats 5 (upload the
-   lunch photo in the diet app), 10 (pick Sat, type "Alex, Jordan", **Invite**), 11 (**Send** both
-   drafts in mail) and 13 (tap Sam, **Send**). These may be recorded offline and edited in.
-3. At each beat, compare the stage with §6's PPMA column. A core-side mismatch is a PPMA issue,
-   a suite-side one a suite PR; never patch it in the scenario.
-4. `make demo-reset …`, then `make director scenario=s2`. No presenter input: at beat 3, doing
-   nothing *is* the action.
+1. `make demo-fresh <ppma> PPMA_PROFILE=demo`: fresh app state, a fresh PPMA, the clock at the
+   history instant and the history loaded. The panel empties and its clock resets.
+2. `make director scenario=s1+s2`, one keypress per beat (S1 then S2 in one take; `from=s2:night`
+   fast-forwards, it never skips). Presenter input only in S1, at beats 5 (upload the lunch photo
+   in the diet app), 10 (pick Sat, type "Alex, Jordan", **Invite**), 11 (**Send** both drafts in
+   mail) and 13 (tap Sam, **Send**). These may be recorded offline and edited in. S2 has none: at
+   its beat 3, doing nothing *is* the action.
+3. At each beat, compare the stage with §6's and §7's PPMA columns. A core-side mismatch is a PPMA
+   issue, a suite-side one a suite PR; never patch it in the scenario.
+4. The demo clock never moves backwards once a take has activity: every new take starts with
+   `make demo-fresh`.
 5. A take is **stable** when two runs in a row produce the same ledger:
-   `curl -s 'http://127.0.0.1:8765/_demo/ledger?space=demo&limit=10000' | jq -c '.entries[] |
-   {kind, type, target, confidence, status, path}' > take-N.jsonl`, then `diff` the two files.
+   `curl -s 'http://127.0.0.1:8765/_demo/ledger?space=demo&limit=10000' | jq -c '.entries[]' >
+   take-N.jsonl`, then `diff` the two files (identical, ids included, since 2026-10-12).
 6. After the session: `make demo-down`. Logs are in `.data/logs/`. Stage files by explicit path,
    never `git add -A` (live runs write into the tree).
 
