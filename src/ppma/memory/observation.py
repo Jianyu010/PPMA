@@ -27,9 +27,10 @@ class Observation(BaseModel):
     request: bool = False
     """A user request: its item always surfaces, bypassing the spawn policy (ADR-0019 §4)."""
     always_surface: bool = False
-    """An actionable occurrence (e.g. a received mail) surfaces without becoming a belief.
+    """The admitted item's surface hint; it does not change its memory category semantics.
 
-    Like ``request``, it bypasses the spawn policy; unlike a belief category it may be rendered
-    only on the surface, never as a user-facing memory statement (ADR-0016 §7, ADR-0018 §4).
+    Like ``request``, it bypasses the spawn policy. The category still determines the committed
+    memory item and whether it appears in a user-facing view. Demo mail uses an ``episode`` item;
+    whether such occurrences belong in memory is tracked in PPMA#122.
     """
     resources: tuple[str, ...] = ()

@@ -54,8 +54,8 @@ def interpret(context: dict[str, Any]) -> dict[str, Any]:
         or "tennis" in payload.get("subject", "").lower()
         or "confirmed" in payload.get("body", "").lower()
     ):
-        # A received mail is an event occurrence, not a user belief: it surfaces to trigger the
-        # mail/action logic but is never rendered as an about_me statement (PPMA#85).
+        # A qualifying mail is admitted as an episode to trigger the mail/action logic, but its
+        # raw text stays out of about_me (PPMA#85; architecture review tracked in #122).
         observe(
             "episode",
             payload.get("subject", "Mail") + ": " + payload.get("body", ""),

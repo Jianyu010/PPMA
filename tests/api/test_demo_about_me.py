@@ -1,9 +1,8 @@
-"""PPMA#85: a suite guide and received mail never become about_me beliefs.
+"""PPMA#85: guide and raw mail text stay out of the about_me view.
 
-The configured guide stays pipeline configuration/context and is preserved as a non-memory
-trace (the decision basis); a received mail stays an event occurrence that still drives the
-mail/action logic. Neither is rendered as an ``about_me`` statement, and the mail event
-remains in the ledger.
+The guide stays pipeline configuration/context and is preserved as a non-memory trace (the
+decision basis). Qualifying mail is admitted as an ``episode`` item to drive mail/action logic,
+while the ledger retains the source event and the raw mail text stays out of ``about_me``.
 """
 
 from pathlib import Path
