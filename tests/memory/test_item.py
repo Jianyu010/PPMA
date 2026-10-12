@@ -9,7 +9,7 @@ def _item(**overrides: object) -> MemoryItem:
     base: dict[str, object] = dict(
         item_id="i1",
         category="fact",
-        identity_key="subject=user|predicate=weight",
+        identity_key='{"predicate":"weight","subject":"user"}',
         identity={"subject": "user", "predicate": "weight"},
         claim=Claim(text="78.4 kg", data={"subject": "user", "predicate": "weight", "value": 78.4}),
         replicas=(),
