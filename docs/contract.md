@@ -343,3 +343,8 @@ inference and bounded draft/review harness fixtures are used. See `docs/fixtures
 Model provenance is retained in intake operation records and decision bases. Demo scoring uses
 the calibrated fixture declaration agreed in #52, not empirical confidence learning. App-side
 mail confirmation remains required. The published north contract remains v0.1.0 unchanged.
+
+Built-in demo inference sets `ui.notify.severity` explicitly instead of encoding it in the title:
+the S2 wake alert and the Friday training watch are `warning`; routine reminders and info notices
+are `info`. Titles therefore carry no `Warning:`/`Info:` prefix. This is demo copy only; the
+`ui.notify` contract shape in §4 and its severity meanings are unchanged.
