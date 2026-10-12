@@ -1,5 +1,6 @@
 """Unit tests for ``ppma.runtime.sequencer`` — held inbound, recorded in a canonical order."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import anyio
@@ -81,3 +82,34 @@ async def test_a_duplicate_of_a_held_or_recorded_message_is_reported() -> None:
     held = _message(2, "notes")
     assert await sequencer.admit("demo", held)
     assert not await sequencer.admit("demo", held)
+
+
+@pytest.mark.anyio
+async def test_each_message_is_recorded_only_after_the_previous_ones_work_settled() -> None:
+    log: list[str] = []
+    working = [False]
+
+    async def work(number: int) -> None:
+        await anyio.sleep(0.03)
+        log.append(f"done {number}")
+        working[0] = False
+
+    async def record(space: str, message: Message) -> bool:
+        number = int(message.payload["n"])
+        log.append(f"record {number}")
+        working[0] = True
+        tasks.append(asyncio.create_task(work(number)))
+        return True
+
+    tasks: list[asyncio.Task[None]] = []
+    sequencer = InboundSequencer(InMemoryEventLedger(), record, lambda: not working[0], quiet=0.01)
+    sequencer.start()
+    try:
+        for number in (1, 2, 3):
+            assert await sequencer.admit("demo", _message(number, "calendar"))
+        with anyio.fail_after(1):
+            while sequencer.busy or working[0]:
+                await anyio.sleep(0.01)
+    finally:
+        await sequencer.stop()
+    assert log == ["record 1", "done 1", "record 2", "done 2", "record 3", "done 3"]

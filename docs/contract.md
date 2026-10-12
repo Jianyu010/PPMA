@@ -296,8 +296,9 @@ decision's own time is never issued). A long jump therefore records the same led
 short moves, except for commands that would only ever have reached the apps expired.
 
 **Inbound order.** Apps answer commands concurrently, so in the demo profile accepted messages are
-held (the `POST` still answers `202` with `accepted`/`duplicates` at once) and recorded once the
-take is idle and inbound has been quiet for 0.1 s. A batch is recorded in a canonical order: each
+held (the `POST` still answers `202` with `accepted`/`duplicates` at once) and recorded one at a
+time, each once the take is idle and inbound has been quiet for 0.1 s, so a message's processing
+always lands before the next message. The next message is the canonical first of those held: each
 app's messages keep their arrival order, and apps interleave by `(occurred_at, app)`. Two takes
 of one scenario therefore record the same ledger whatever order the apps' posts raced in.
 

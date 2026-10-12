@@ -5,13 +5,14 @@ the order their posts reach the doorbell, and with it the ledger order and every
 ref after it, depends on scheduling. Two takes of the same scenario would then differ.
 
 For the demo profile the doorbell admits accepted messages here instead of recording them at
-once. A ready batch is recorded only when the take is idle (no lane work, no unparked task) and
-no message has arrived for ``quiet`` wall seconds, so everything the apps send in answer to one
-step lands in one batch, after the work that caused it. The batch is recorded in a canonical
-order: each app's messages keep their arrival order (an app's outbox posts its messages one by
-one, so that order is causal), and apps interleave by ``(occurred_at, app)``. Only a take busy
-for ``max_hold`` wall seconds (default 60 s; the history replay keeps it busy well past 5 s)
-forces a batch out early, with a warning, since that order is no longer deterministic.
+once. The sequencer records **one message at a time**, and only when the take is idle (no lane
+work, no unparked task) and no message has arrived for ``quiet`` wall seconds; the next one waits
+until everything the previous one caused has settled. Ledger order is therefore message, its
+processing, next message, whatever the wall-clock gaps between the apps' posts were. The next
+message is the canonical first of those held: each app's messages keep their arrival order (an
+app's outbox posts its messages one by one, so that order is causal), and apps interleave by
+``(occurred_at, app)``. Only a take busy for ``max_hold`` wall seconds (default 60 s) forces a
+message out early, with a warning, since that order is no longer deterministic.
 
 Serializing at the ingress, rather than running lanes with one worker, is what makes arrival order
 irrelevant: lanes already commit one trigger per space at a time (the Core's space lock), and
@@ -54,7 +55,7 @@ def canonical(batch: Sequence[_Held]) -> list[_Held]:
 
 
 class InboundSequencer:
-    """Holds admitted messages and records each ready batch in canonical order."""
+    """Holds admitted messages and records them one per idle take, in canonical order."""
 
     def __init__(
         self,
@@ -110,23 +111,23 @@ class InboundSequencer:
             await self._arrived.wait()
             first = loop.time()
             while True:
-                await asyncio.sleep(self._quiet / 4)
+                await asyncio.sleep(min(self._quiet / 4, 0.005))
                 now = loop.time()
                 if now - self._last < self._quiet:
                     continue
                 if self._idle():
                     break
                 if now - first >= self._max_hold:
-                    logger.warning("inbound batch held %.1fs without an idle take", now - first)
+                    logger.warning("inbound message held %.1fs without an idle take", now - first)
                     break
-            self._arrived.clear()
-            batch, self._held = self._held, []
+            held = canonical(self._held)[0]
+            self._held.remove(held)
+            if not self._held:
+                self._arrived.clear()
             self._recording = True
             try:
-                for held in canonical(batch):
-                    try:
-                        await self._record(held.space, held.message)
-                    except Exception:
-                        logger.exception("recording inbound message %s failed", held.message.id)
+                await self._record(held.space, held.message)
+            except Exception:
+                logger.exception("recording inbound message %s failed", held.message.id)
             finally:
                 self._recording = False
