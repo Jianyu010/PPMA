@@ -133,6 +133,10 @@ def mail_actions(
                     end = preferred + timedelta(hours=3)
                     if preferred < start or end > boundary:
                         continue
+                    # Delayed processing: a slot already under way can no longer be offered,
+                    # and offering it would make the ask expire on arrival.
+                    if preferred <= now:
+                        continue
                     label = preferred.strftime("%a %H:%M")
                     if label in options:
                         continue
@@ -170,7 +174,8 @@ def mail_actions(
                         "allow_free_text": True,
                     },
                     "Ask before inviting anyone or confirming a commitment",
-                    # Open until the earliest offered slot starts, never past it.
+                    # Open until the earliest offered slot starts, never past it; every
+                    # offered slot is still in the future, so the ask never arrives expired.
                     expires=min(starts),
                 )
     from ppma.adapters.models._demo_replies import reply_actions
