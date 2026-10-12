@@ -124,6 +124,17 @@ def test_no_proposal_for_last_weeks_or_a_future_session_or_a_booked_saturday() -
     assert proposals("2026-10-17T17:00:00+00:00", PLAYED, [booked]) == []
 
 
+def test_only_a_reported_session_proposes_never_a_later_timer_review() -> None:
+    timer = {"kind": "timer", "timer_id": "watch:training", "hub_id": "h"}
+    assert proposals("2026-10-17T22:00:00+00:00", PLAYED, [], timer) == []
+    assert proposals("2026-10-17T22:00:00+00:00", PLAYED, [], {"kind": "surface"}) == []
+
+
+def test_no_proposal_for_a_week_already_past_at_decision_time() -> None:
+    # A review running a week late (history replay, a long clock jump) must not book the past.
+    assert proposals("2026-10-24T15:00:00+00:00", PLAYED, []) == []
+
+
 HISTORY = [
     session("h1", "2026-09-12T14:00:00+00:00", "2026-09-12T15:30:00+00:00", "Alex"),
     session("h2", "2026-09-19T14:00:00+00:00", "2026-09-19T15:30:00+00:00", "Alex"),

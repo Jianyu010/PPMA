@@ -5,6 +5,9 @@ from typing import Any
 
 from ppma.adapters.models._demo_attention import Emitter, Events
 
+FRESH = timedelta(hours=1)
+"""A pre-training note is stale once its own hour has passed (a ``ui.notify``'s lifetime)."""
+
 
 def training_actions(
     context: dict[str, Any],
@@ -90,7 +93,7 @@ def training_actions(
                     "payload": {"purpose": "pre-training review"},
                 }
             )
-        elif at is not None and at <= start:
+        elif at is not None and at <= start and now < at + FRESH:
             importance = (
                 float(hub["i0"])
                 * 2 ** (-(at - datetime.fromisoformat(hub["t0"])).total_seconds() / (36 * 3600))

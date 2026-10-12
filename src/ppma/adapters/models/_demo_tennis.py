@@ -10,7 +10,6 @@ from typing import Any
 from ppma.adapters.models._demo_attention import Emitter, Events
 from ppma.adapters.models._demo_copy import slot
 
-
 _SEASONS = ("winter", "spring", "summer", "autumn")
 
 
@@ -28,9 +27,13 @@ def partners(
         payload = event["payload"]
         partner = payload.get("partner")
         start = datetime.fromisoformat(payload["start"])
-        if payload.get("kind") == "tennis" and partner and start <= now:
-            if partner.lower() not in skip:
-                games.setdefault(partner, []).append(start)
+        if (
+            payload.get("kind") == "tennis"
+            and partner
+            and start <= now
+            and partner.lower() not in skip
+        ):
+            games.setdefault(partner, []).append(start)
     ranked = sorted(games, key=lambda name: (-len(games[name]), min(games[name]), name))
     return [(name, max(games[name])) for name in ranked]
 
@@ -50,8 +53,11 @@ def weekly_tennis(context: dict[str, Any], emit: Emitter, events: Events) -> Non
     """Pencil in next week's usual tennis once this week's session has been reported.
 
     No ask and no invite: a tentative PPMA-owned block is reversible, and nothing leaves the
-    user's world.
+    user's world. Only the review of a reported session proposes (S2 ``weekend``); a later timer
+    review never does, and a week already past at decision time is never booked.
     """
+    if context.get("trigger", {}).get("type") != "workout.session_recorded":
+        return
     now = datetime.fromisoformat(context["clock"])
     monday = (now - timedelta(days=now.weekday())).replace(
         hour=0, minute=0, second=0, microsecond=0
@@ -83,6 +89,8 @@ def weekly_tennis(context: dict[str, Any], emit: Emitter, events: Events) -> Non
         if not played:
             continue
         start = played[-1] + timedelta(days=7)
+        if start <= now:
+            continue
         if any(
             "tennis" in block["title"].lower()
             and datetime.fromisoformat(block["start"]).date() == start.date()
