@@ -72,6 +72,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - 2026-10-12 — **Demo take stability**: the Core never issues a command already past its deadline
   (in the demo: past a clock move's destination); the demo doorbell holds concurrent app messages
   and records each batch in a canonical order, so two takes record the same ledger.
+- 2026-10-12 — **about_me hygiene (PPMA#85)**: the configured suite guide stays pipeline
+  configuration/context (its load source recorded in the decision basis), and received mail stays
+  an event occurrence that drives the mail/action logic; neither is committed as an `about_me`
+  statement. A new `always_surface` observation hint lets an occurrence surface without becoming a
+  belief.
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not

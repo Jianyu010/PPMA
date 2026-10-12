@@ -17,6 +17,7 @@ def interpret(context: dict[str, Any]) -> dict[str, Any]:
         *,
         origin: str = "app_fact",
         assertion: bool = False,
+        always_surface: bool = False,
     ) -> None:
         operations.append(
             {
@@ -29,6 +30,7 @@ def interpret(context: dict[str, Any]) -> dict[str, Any]:
                     "observed_at": at,
                     "origin": origin,
                     "assertion": assertion,
+                    "always_surface": always_surface,
                 },
             }
         )
@@ -52,15 +54,13 @@ def interpret(context: dict[str, Any]) -> dict[str, Any]:
         or "tennis" in payload.get("subject", "").lower()
         or "confirmed" in payload.get("body", "").lower()
     ):
+        # A received mail is an event occurrence, not a user belief: it surfaces to trigger the
+        # mail/action logic but is never rendered as an about_me statement (PPMA#85).
         observe(
-            "fact",
+            "episode",
             payload.get("subject", "Mail") + ": " + payload.get("body", ""),
-            {
-                **data,
-                "subject": "user",
-                "predicate": "mail thread",
-                "scope": payload.get("thread_id", event_id),
-            },
+            data,
+            always_surface=True,
         )
     elif type_ == "health.anomaly_detected":
         observe(

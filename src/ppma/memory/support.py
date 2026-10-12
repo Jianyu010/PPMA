@@ -88,6 +88,16 @@ Outcome = tuple[list[AppliedOperation], Hints]
 """What a verb handler returns: applied records plus hints."""
 
 
+def surfaces(observation: Observation) -> bool:
+    """True when the observation's item must surface regardless of the spawn policy.
+
+    A user request, or an actionable occurrence such as a received mail (``always_surface``):
+    either way the item bypasses the spawn threshold, but only belief categories render as a
+    user-facing memory statement.
+    """
+    return observation.request or observation.always_surface
+
+
 def supports(replicas: Sequence[Replica]) -> int:
     return sum(1 for r in replicas if r.supports)
 

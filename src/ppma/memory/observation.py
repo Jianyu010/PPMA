@@ -26,4 +26,10 @@ class Observation(BaseModel):
     """An explicit user assertion or correction. Honored only when ``origin`` is ``user``."""
     request: bool = False
     """A user request: its item always surfaces, bypassing the spawn policy (ADR-0019 §4)."""
+    always_surface: bool = False
+    """An actionable occurrence (e.g. a received mail) surfaces without becoming a belief.
+
+    Like ``request``, it bypasses the spawn policy; unlike a belief category it may be rendered
+    only on the surface, never as a user-facing memory statement (ADR-0016 §7, ADR-0018 §4).
+    """
     resources: tuple[str, ...] = ()

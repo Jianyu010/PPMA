@@ -14,9 +14,8 @@ from ppma.epistemic.triggers import EventTrigger
 from ppma.gateway import Extractor
 from ppma.memory.categories import DEFAULT_REGISTRY
 from ppma.memory.hub import Hub
-from ppma.memory.item import Claim, MemoryItem
-from ppma.memory.observation import Observation
-from ppma.memory.operations import MemoryOperation, Observe, Promote
+from ppma.memory.item import MemoryItem
+from ppma.memory.operations import MemoryOperation, Promote
 from ppma.memory.reducer import apply_operations
 from ppma.memory.surface import DEFAULT_SURFACE_POLICIES
 from ppma.memory.types import Origin, Provenance, SourceRef, Tier
@@ -100,32 +99,9 @@ async def intake(
     extraction = await extractor.extract(json.dumps(context), IntakePlan, task="memory.interpret")
     operations = admitted_operations(extraction.value, trigger.message, decision_id)
     items = tuple(MemoryItem.model_validate(value) for value in context["memory"])
-    if guide and not any(item.origin is Origin.GUIDE for item in items):
-        provenance = Provenance(
-            at=clock(),
-            trigger=trigger.message.id,
-            event_ids=(trigger.message.id,),
-            basis=(guide_path,),
-        )
-        guide_operation = Observe(
-            provenance=provenance,
-            observation=Observation(
-                category="procedure",
-                claim=Claim(
-                    text="Suite playbook loaded from configuration",
-                    data={
-                        "trigger": "suite events",
-                        "action": "consider cross-app tools",
-                        "scope": guide_path,
-                        "content": guide,
-                    },
-                ),
-                source=SourceRef(app="config", event_id=trigger.message.id),
-                observed_at=clock(),
-                origin=Origin.GUIDE,
-            ),
-        )
-        operations = (*operations, guide_operation)
+    # The configured suite guide stays pipeline configuration/context (``context["guide"]``); it is
+    # never admitted as a memory item or an about_me statement. Its load source is preserved as a
+    # non-memory trace in the decision basis below (PPMA#85).
     reduction = apply_operations(items, operations, ids=ids)
     promotions = tuple(
         Promote(
@@ -246,6 +222,7 @@ async def intake(
         extraction.value.rationale,
         basis=(
             BasisRef("event", message.id),
+            *((BasisRef("config", guide_path),) if guide else ()),
             BasisRef(
                 "model",
                 extraction.provenance.adapter,

@@ -332,7 +332,10 @@ run, initialize history once (`demo-fresh`), then advance chronologically; do no
 history or rewind between scenes. Core clock semantics need no relaxation.
 
 The demo loads a UTF-8 Markdown guide (including frontmatter) from `--suite-guide` or
-`PPMA_SUITE_GUIDE`. It stores learnable, unpinned procedure data through commit. `--demo-epoch`
+`PPMA_SUITE_GUIDE` and passes it to the pipeline as configuration/context; its load source is
+recorded in the decision basis, and it is never committed as a memory item or `about_me` statement.
+A received mail stays an event occurrence that drives the mail/action logic without becoming a
+belief. `--demo-epoch`
 (or `PPMA_DEMO_EPOCH`, date default 2026-10-13) must match the suite epoch configuration. It sets
 the initial demo clock to that date at 06:00 UTC and anchors readable fixtures' relative times.
 `--inference-fixtures` selects a complete author-written replay pack; missing or ambiguous calls

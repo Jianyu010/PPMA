@@ -22,6 +22,7 @@ from ppma.memory.support import (
     new_item,
     promote_item,
     replica,
+    surfaces,
     user_authority,
 )
 from ppma.memory.types import Lifecycle, LinkRelation, Tier
@@ -54,7 +55,7 @@ def observe(
     if match is not None:
         updated = attach(match, rep, spec, est)
         working[match.item_id] = updated
-        hints[match.item_id] = hints.get(match.item_id, False) or obs.request
+        hints[match.item_id] = hints.get(match.item_id, False) or surfaces(obs)
         note = "duplicate event" if updated is match else None
         return [applied(index, "observe", "reinforce", (match.item_id,), note)], hints
 
@@ -65,7 +66,7 @@ def observe(
         contrary_rep = rep.model_copy(update={"supports": False})
         updated = attach(current, contrary_rep, spec, est)
         working[current.item_id] = updated
-        hints[current.item_id] = hints.get(current.item_id, False) or obs.request
+        hints[current.item_id] = hints.get(current.item_id, False) or surfaces(obs)
         return [
             applied(index, "observe", "observe", (current.item_id,), "statistical data point")
         ], hints
@@ -73,7 +74,7 @@ def observe(
         if current.tier is Tier.STM:
             updated = attach(current.with_claim(obs.claim, obs.observed_at), rep, spec, est)
             working[current.item_id] = updated
-            hints[current.item_id] = hints.get(current.item_id, False) or obs.request
+            hints[current.item_id] = hints.get(current.item_id, False) or surfaces(obs)
             return [applied(index, "observe", "replace", (current.item_id,), None)], hints
         return supersede(working, current, obs, spec, est, op, index, hints, ids)
     return contradict(working, current, obs, spec, est, op, index, hints, ids)
@@ -103,7 +104,7 @@ def _create(
             ids=ids,
         )
         working[item.item_id] = item
-        hints[item.item_id] = obs.request
+        hints[item.item_id] = surfaces(obs)
         return [applied(index, "observe", "observe", (item.item_id,), None)], hints
 
     item = new_item(
@@ -132,7 +133,7 @@ def _create(
     if spec.promotion.authority_promotes and authority_trusted(spec, obs):
         working[item.item_id] = promote_item(working[item.item_id], spec, obs.source.app)
         entries.append(applied(index, "observe", "promote", (item.item_id,), "authority-bound"))
-    hints[item.item_id] = obs.request
+    hints[item.item_id] = surfaces(obs)
     return entries, hints
 
 
@@ -165,8 +166,8 @@ def contradict(
     working[rival.item_id] = working[rival.item_id].with_link(
         Link(relation=LinkRelation.CONTRADICTS, target_id=current.item_id)
     )
-    hints[current.item_id] = hints.get(current.item_id, False) or obs.request
-    hints[rival.item_id] = obs.request
+    hints[current.item_id] = hints.get(current.item_id, False) or surfaces(obs)
+    hints[rival.item_id] = surfaces(obs)
     return [applied(index, op.op, "contradict", (current.item_id, rival.item_id))], hints
 
 
@@ -197,5 +198,5 @@ def supersede(
     working[current.item_id] = current.transition(
         Lifecycle.SUPERSEDED, superseded_by=successor.item_id
     )
-    hints[successor.item_id] = obs.request
+    hints[successor.item_id] = surfaces(obs)
     return [applied(index, op.op, "supersede", (successor.item_id, current.item_id))], hints

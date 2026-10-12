@@ -104,9 +104,11 @@ pending links. Memory support estimates never become command confidence.
 
 Domain reasoning is a declared hand-written south-port fixture adapter (`adapters.models.demo`),
 replaceable with a complete readable replay pack (`docs/fixtures.md`) or a provider. Guide Markdown
-is admitted as an unpinned procedure with a configuration source. App quantities remain app facts;
-user assertions are pinned. Bounded harness results are proposals; scoped effects are reviewed
-against accepted recipients, slots, tool scope and effect counts before issuance.
+is supplied to the pipeline as configuration/context; its load source is preserved in the decision
+basis and it is never admitted as a memory item or an `about_me` statement. A received mail stays an
+event occurrence that drives the mail/action logic but is not rendered as a belief. App quantities
+remain app facts; user assertions are pinned. Bounded harness results are proposals; scoped effects
+are reviewed against accepted recipients, slots, tool scope and effect counts before issuance.
 
 SQLite stores retain immutable events and versioned state with atomic optimistic commits. A shared
 `DemoClock` drives deadlines, scheduled action and dispatch budgets. `DemoTap` observes committed
