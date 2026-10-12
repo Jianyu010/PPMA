@@ -90,6 +90,18 @@ class EpistemicCore:
         result = await self._committer.record_inbound(message)
         return Ingested(entry=result.entry, duplicate=result.duplicate)
 
+    async def hold_inbound(self, message: Message, arrival: int) -> bool:
+        """Durably stage an accepted message before it is recorded; ``False`` if already staged."""
+        return await self._committer.hold_inbound(message, arrival)
+
+    async def release_inbound(self, space: str, message_id: str) -> None:
+        """Drop a staged message the ledger has recorded."""
+        await self._committer.release_inbound(space, message_id)
+
+    async def held_inbound(self) -> list[tuple[int, Message]]:
+        """Staged messages not yet released, in arrival order."""
+        return await self._committer.held_inbound()
+
     async def register_manifest(self, manifest: AppManifest) -> ManifestReceipt:
         """Store an app manifest and return its receipt (docs/contract.md §8)."""
         record = await self._committer.register_manifest(manifest)

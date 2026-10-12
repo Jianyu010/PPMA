@@ -17,6 +17,15 @@ message out early, with a warning, since that order is no longer deterministic.
 Serializing at the ingress, rather than running lanes with one worker, is what makes arrival order
 irrelevant: lanes already commit one trigger per space at a time (the Core's space lock), and
 their order follows the order messages were recorded.
+
+Durability: ``202 accepted`` must mean the message is kept (docs/contract.md §8), yet appending it
+to the ledger on arrival would give it an arrival-ordered ledger seq. So ``admit`` first stages
+the message durably in the take's store (the Core's inbound stage, ``SYSTEM_SPACE``, unobserved:
+no ledger entry, no tap row, no space version), and only then answers. The ledger append, which
+assigns the seq, still happens at the canonical step; the stage entry is released after it. A
+failed record keeps the message staged and retries it; a stop or crash before the flush leaves it
+staged, and the next sequencer over the same store recovers it (dedupe on the ledger makes a
+record-then-crash-before-release harmless).
 """
 
 import asyncio
@@ -24,6 +33,7 @@ import logging
 from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from typing import Protocol
 
 from ppma.persistence.read import EventLedgerReader
 from ppma_contracts.envelope import Message
@@ -32,6 +42,19 @@ logger = logging.getLogger(__name__)
 
 Record = Callable[[str, Message], Awaitable[object]]
 """Records one message in a space and routes it (the doorbell's immediate path)."""
+
+RECORD_ATTEMPTS = 3
+"""Attempts to record a staged message before leaving it staged for recovery."""
+
+
+class InboundStage(Protocol):
+    """Durable staging for accepted, not yet recorded messages (the Core implements it)."""
+
+    async def hold_inbound(self, message: Message, arrival: int) -> bool: ...
+
+    async def release_inbound(self, space: str, message_id: str) -> None: ...
+
+    async def held_inbound(self) -> list[tuple[int, Message]]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,11 +78,12 @@ def canonical(batch: Sequence[_Held]) -> list[_Held]:
 
 
 class InboundSequencer:
-    """Holds admitted messages and records them one per idle take, in canonical order."""
+    """Stages admitted messages durably and records them one per idle take, in canonical order."""
 
     def __init__(
         self,
         ledger: EventLedgerReader,
+        stage: InboundStage,
         record: Record,
         idle: Callable[[], bool],
         *,
@@ -67,22 +91,36 @@ class InboundSequencer:
         max_hold: float = 60.0,
     ) -> None:
         self._ledger = ledger
+        self._stage = stage
         self._record = record
         self._idle = idle
         self._quiet = quiet
         self._max_hold = max_hold
         self._held: list[_Held] = []
+        self._reserved: set[str] = set()
+        self._failures: dict[str, int] = {}
+        self._arrivals = 0
         self._last = float("-inf")
         self._arrived = asyncio.Event()
         self._recording = False
         self._task: asyncio.Task[None] | None = None
 
-    def start(self) -> None:
-        """Start the flushing task."""
+    async def start(self) -> None:
+        """Recover messages a previous run staged but never recorded, then start flushing."""
+        for arrival, message in await self._stage.held_inbound():
+            self._arrivals = max(self._arrivals, arrival + 1)
+            if await self._ledger.get(message.space, message.id) is not None:
+                await self._stage.release_inbound(message.space, message.id)
+                continue
+            self._reserved.add(message.id)
+            self._held.append(_Held(message.space, message))
+        if self._held:
+            self._last = asyncio.get_running_loop().time()
+            self._arrived.set()
         self._task = asyncio.create_task(self._run(), name="inbound-sequencer")
 
     async def stop(self) -> None:
-        """Stop flushing; held messages belong to the take being discarded."""
+        """Stop flushing; staged messages stay staged in the store of the take being stopped."""
         if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
@@ -95,10 +133,21 @@ class InboundSequencer:
         return bool(self._held) or self._recording or recent
 
     async def admit(self, space: str, message: Message) -> bool:
-        """Hold ``message`` for the next batch; ``False`` if it is a duplicate."""
-        if any(held.message.id == message.id for held in self._held):
+        """Stage ``message`` durably for the next batch; ``False`` if it is a duplicate."""
+        if message.id in self._reserved:
             return False
-        if await self._ledger.get(space, message.id) is not None:
+        self._reserved.add(message.id)
+        arrival = self._arrivals
+        self._arrivals += 1
+        try:
+            fresh = await self._ledger.get(space, message.id) is None and (
+                await self._stage.hold_inbound(message, arrival)
+            )
+        except BaseException:
+            self._reserved.discard(message.id)
+            raise
+        if not fresh:
+            self._reserved.discard(message.id)
             return False
         self._held.append(_Held(space, message))
         self._last = asyncio.get_running_loop().time()
@@ -122,12 +171,31 @@ class InboundSequencer:
                     break
             held = canonical(self._held)[0]
             self._held.remove(held)
-            if not self._held:
-                self._arrived.clear()
             self._recording = True
             try:
-                await self._record(held.space, held.message)
-            except Exception:
-                logger.exception("recording inbound message %s failed", held.message.id)
+                await self._flush(held)
             finally:
                 self._recording = False
+                if not self._held:
+                    self._arrived.clear()
+
+    async def _flush(self, held: _Held) -> None:
+        """Record one staged message, then release it; on failure keep it staged and retry."""
+        message = held.message
+        try:
+            await self._record(held.space, message)
+            await self._stage.release_inbound(held.space, message.id)
+        except Exception:
+            failures = self._failures.get(message.id, 0) + 1
+            if failures < RECORD_ATTEMPTS:
+                self._failures[message.id] = failures
+                logger.exception("recording inbound message %s failed; retrying", message.id)
+                self._held.insert(0, held)  # still first of its app: canonical order holds
+                return
+            logger.exception(
+                "recording inbound message %s failed %d times; it stays staged for recovery",
+                message.id,
+                failures,
+            )
+        self._failures.pop(message.id, None)
+        self._reserved.discard(message.id)

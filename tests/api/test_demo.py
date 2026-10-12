@@ -408,3 +408,24 @@ async def test_reset_takes_in_one_process_never_reuse_command_or_decision_ids(
     assert first
     assert second
     assert not first & second
+
+
+@pytest.mark.anyio
+async def test_an_accepted_message_is_durably_staged_before_202_and_recorded_later(
+    tmp_path: Path,
+) -> None:
+    """``accepted`` implies kept: the message is in the take's store before it is in the ledger."""
+    async with running_demo(tmp_path) as app:
+        await _register(app, "notes")
+        message = helpers.event(DEMO, "notes.ping", payload={"i": 1})
+        response = await _ingest(app, DEMO, message)
+        assert response.status == 202
+        assert response.json()["accepted"] == [message.id]
+        core = app.state.demo.current.core
+        assert [held.id for _, held in await core.held_inbound()] == [message.id]
+        await _settled(app)
+        assert await core.held_inbound() == []
+        entries = (await _ledger(app, limit=10000))["entries"]
+        assert [entry["message_id"] for entry in entries if entry["kind"] == "event"] == [
+            message.id
+        ]

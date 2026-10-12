@@ -300,7 +300,10 @@ held (the `POST` still answers `202` with `accepted`/`duplicates` at once) and r
 time, each once the take is idle and inbound has been quiet for 0.1 s, so a message's processing
 always lands before the next message. The next message is the canonical first of those held: each
 app's messages keep their arrival order, and apps interleave by `(occurred_at, app)`. Two takes
-of one scenario therefore record the same ledger whatever order the apps' posts raced in.
+of one scenario therefore record the same ledger whatever order the apps' posts raced in. A held
+message is staged durably in the take's store before the `202`, so `accepted` still means kept: a
+failed record is retried, and a message staged when the process stopped is recovered by the next
+run over the same store (ledger dedupe on `id` makes the recovery idempotent).
 
 **Ledger.** A diagnostic, append-only tap of *actually committed* records (never authoritative
 state). Common fields are `cursor`, `at` (demo time) and `kind`; `cursor` is per space, strictly

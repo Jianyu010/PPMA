@@ -119,6 +119,7 @@ class Runtime:
         self._sequencer = (
             InboundSequencer(
                 ledger,
+                core,
                 self.doorbell.record,
                 lambda: not self._working(parked),
                 quiet=inbound_quiet,
@@ -134,7 +135,7 @@ class Runtime:
         for lane in self._lanes.values():
             await lane.start()
         if self._sequencer is not None:
-            self._sequencer.start()
+            await self._sequencer.start()
         if self._scheduler is not None and self._state is not None:
             for space in self._recovery_spaces:
                 await self._scheduler.refresh(space)

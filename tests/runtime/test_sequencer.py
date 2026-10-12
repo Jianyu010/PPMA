@@ -13,6 +13,25 @@ from ppma_contracts.envelope import Kind, Message, Source
 _T = datetime(2026, 10, 13, 12, 40, tzinfo=UTC)
 
 
+class _Stage:
+    """A durable inbound stage stand-in: outlives any one sequencer, like the take's store."""
+
+    def __init__(self) -> None:
+        self.held: dict[str, tuple[int, Message]] = {}
+
+    async def hold_inbound(self, message: Message, arrival: int) -> bool:
+        if message.id in self.held:
+            return False
+        self.held[message.id] = (arrival, message)
+        return True
+
+    async def release_inbound(self, space: str, message_id: str) -> None:
+        self.held.pop(message_id, None)
+
+    async def held_inbound(self) -> list[tuple[int, Message]]:
+        return sorted(self.held.values(), key=lambda pair: pair[0])
+
+
 def _message(number: int, app: str, minutes: int = 0) -> Message:
     return Message(
         id=f"01JX{number:022d}",
@@ -33,9 +52,9 @@ async def _play(arrivals: list[Message], idle: list[bool]) -> list[int]:
         return True
 
     sequencer = InboundSequencer(
-        InMemoryEventLedger(), record, lambda: idle[0], quiet=0.02, max_hold=1.0
+        InMemoryEventLedger(), _Stage(), record, lambda: idle[0], quiet=0.02, max_hold=1.0
     )
-    sequencer.start()
+    await sequencer.start()
     try:
         for message in arrivals:
             assert await sequencer.admit("demo", message)
@@ -77,7 +96,7 @@ async def test_a_duplicate_of_a_held_or_recorded_message_is_reported() -> None:
     async def record(space: str, message: Message) -> bool:
         return True
 
-    sequencer = InboundSequencer(ledger, record, lambda: True, quiet=0.02)
+    sequencer = InboundSequencer(ledger, _Stage(), record, lambda: True, quiet=0.02)
     assert not await sequencer.admit("demo", recorded)
     held = _message(2, "notes")
     assert await sequencer.admit("demo", held)
@@ -102,8 +121,10 @@ async def test_each_message_is_recorded_only_after_the_previous_ones_work_settle
         return True
 
     tasks: list[asyncio.Task[None]] = []
-    sequencer = InboundSequencer(InMemoryEventLedger(), record, lambda: not working[0], quiet=0.01)
-    sequencer.start()
+    sequencer = InboundSequencer(
+        InMemoryEventLedger(), _Stage(), record, lambda: not working[0], quiet=0.01
+    )
+    await sequencer.start()
     try:
         for number in (1, 2, 3):
             assert await sequencer.admit("demo", _message(number, "calendar"))
@@ -113,3 +134,83 @@ async def test_each_message_is_recorded_only_after_the_previous_ones_work_settle
     finally:
         await sequencer.stop()
     assert log == ["record 1", "done 1", "record 2", "done 2", "record 3", "done 3"]
+
+
+async def _drain(sequencer: InboundSequencer) -> None:
+    with anyio.fail_after(2):
+        while sequencer.busy:
+            await anyio.sleep(0.01)
+
+
+@pytest.mark.anyio
+async def test_an_accepted_message_is_staged_durably_before_admit_returns() -> None:
+    stage = _Stage()
+    ledger = InMemoryEventLedger()
+
+    async def record(space: str, message: Message) -> bool:
+        return not (await ledger.append(space, message)).duplicate
+
+    sequencer = InboundSequencer(ledger, stage, record, lambda: True, quiet=0.02)
+    await sequencer.start()
+    try:
+        message = _message(1, "notes")
+        assert await sequencer.admit("demo", message)
+        assert message.id in stage.held  # accepted => durably staged, not just in memory
+        await _drain(sequencer)
+    finally:
+        await sequencer.stop()
+    assert await ledger.get("demo", message.id) is not None
+    assert stage.held == {}  # released once recorded
+
+
+@pytest.mark.anyio
+async def test_a_failed_record_keeps_the_message_and_retries_it() -> None:
+    stage = _Stage()
+    attempts: list[int] = []
+
+    async def record(space: str, message: Message) -> bool:
+        attempts.append(int(message.payload["n"]))
+        if len(attempts) == 1:
+            raise RuntimeError("store hiccup")
+        return True
+
+    sequencer = InboundSequencer(InMemoryEventLedger(), stage, record, lambda: True, quiet=0.02)
+    await sequencer.start()
+    try:
+        assert await sequencer.admit("demo", _message(1, "notes"))
+        await _drain(sequencer)
+    finally:
+        await sequencer.stop()
+    assert attempts == [1, 1]
+    assert stage.held == {}
+
+
+@pytest.mark.anyio
+async def test_messages_staged_before_a_stop_are_recovered_by_the_next_sequencer() -> None:
+    stage = _Stage()
+    ledger = InMemoryEventLedger()
+    recorded: list[int] = []
+
+    async def record(space: str, message: Message) -> bool:
+        recorded.append(int(message.payload["n"]))
+        return not (await ledger.append(space, message)).duplicate
+
+    busy = InboundSequencer(ledger, stage, record, lambda: False, quiet=0.02, max_hold=60)
+    await busy.start()
+    for number, app in ((1, "health"), (2, "calendar")):
+        assert await busy.admit("demo", _message(number, app))
+    await busy.stop()  # crash or stop before the flush
+    assert recorded == []
+
+    recovered = InboundSequencer(ledger, stage, record, lambda: True, quiet=0.02)
+    await recovered.start()
+    try:
+        with anyio.fail_after(2):
+            while len(recorded) < 2:
+                await anyio.sleep(0.01)
+        assert not await recovered.admit("demo", _message(1, "health"))
+        await _drain(recovered)
+    finally:
+        await recovered.stop()
+    assert recorded == [2, 1]  # canonical order: calendar < health at the same instant
+    assert stage.held == {}
