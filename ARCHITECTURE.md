@@ -106,7 +106,10 @@ Domain reasoning is a declared hand-written south-port fixture adapter (`adapter
 replaceable with a complete readable replay pack (`docs/fixtures.md`) or a provider. Guide Markdown
 is admitted as an unpinned procedure with a configuration source. App quantities remain app facts;
 user assertions are pinned. Bounded harness results are proposals; scoped effects are reviewed
-against accepted recipients, slots, tool scope and effect counts before issuance.
+against accepted recipients, slots, tool scope and effect counts before issuance. Built-in demo
+`ui.notify` copies carry severity in its own field instead of the title: the S2 wake alert and the
+Friday training watch are `warning`; routine reminders and info notices are `info`. Titles therefore
+carry no `Warning:`/`Info:` prefix, and the `ui.notify` contract shape is unchanged.
 
 SQLite stores retain immutable events and versioned state with atomic optimistic commits. A shared
 `DemoClock` drives deadlines, scheduled action and dispatch budgets. `DemoTap` observes committed

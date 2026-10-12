@@ -100,20 +100,20 @@ def training_actions(
                 if hub
                 else 0
             )
-            severity = "Warning" if importance >= 0.4 else "Info"
+            severity = "warning" if importance >= 0.4 else "info"
             body = (
                 "Consider an easy run; stop and talk to a doctor if you feel unwell."
                 if sport == "run"
                 else "Consider rally pace; stop if dizzy, and talk to a doctor if it persists."
             )
             quiet = (at - since).days  # the watch starts at the reported episode
-            if severity == "Info" and quiet >= 3:
+            if severity == "info" and quiet >= 3:
                 body = f"Rhythm normal {quiet} days, watching quietly. " + body
             emit(
                 effect,
                 "megaentrance",
                 "ui.notify",
-                {"title": severity + ": training watch", "body": body},
+                {"title": "training watch", "body": body, "severity": severity},
                 "Adapt a pre-training suggestion to decaying attention; do not cancel training",
             )
     return timers

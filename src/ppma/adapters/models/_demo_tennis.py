@@ -118,11 +118,12 @@ def weekly_tennis(context: dict[str, Any], emit: Emitter, events: Events) -> Non
             "megaentrance",
             "ui.notify",
             {
-                "title": f"Info: {start:%A}'s tennis pencilled in",
+                "title": f"{start:%A}'s tennis pencilled in",
                 "body": (
                     f"You played tennis this {start:%A}, as most weeks. I pencilled in "
                     f"{slot(start, end)} next week (tentative); nobody is invited yet."
                 ),
+                "severity": "info",
             },
             "Tell the user about the reversible proposal; no ask, no invitation",
         )

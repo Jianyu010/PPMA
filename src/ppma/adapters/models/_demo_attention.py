@@ -42,6 +42,7 @@ def attention_actions(
                     "Monitoring back to normal: the health app reports no further episodes "
                     "during the monitoring window. Talk to a doctor if symptoms return."
                 ),
+                "severity": "info",
             },
             "Resolve on app evidence, while retaining the episode's history",
         )
@@ -66,11 +67,12 @@ def attention_actions(
         "megaentrance",
         "ui.notify",
         {
-            "title": "Warning: rhythm watch",
+            "title": "Rhythm watch",
             "body": (
                 "Health reported an unusual rhythm pattern overnight. Consider how you feel; "
                 "this is a watch, not a diagnosis. If you feel unwell, talk to a doctor."
             ),
+            "severity": "warning",
         },
         "Deliver an important non-critical observation at the learned wake hour",
     )
