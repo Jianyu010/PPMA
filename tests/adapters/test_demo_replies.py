@@ -149,3 +149,57 @@ async def test_invite_drafts_name_the_slot_in_human_time() -> None:
         bodies[0] == "Hey Alex - up for tennis on Sat 14:00" + chr(0x2013) + "17:00? Let me know!"
     )
     assert all("T14:" not in body for body in bodies)
+
+
+def test_a_confirmed_saturday_withdraws_sunday_and_a_full_set_is_announced_once() -> None:
+    replacement = {
+        "recipients": ["sam@example.com"],
+        "slot": {"start": "2026-10-17T15:30:00+00:00", "end": "2026-10-17T17:00:00+00:00"},
+        "thread_id": "tennis-sat-sam",
+    }
+
+    def tentative(event_id: str, start: str, end: str) -> dict[str, Any]:
+        return {
+            "occurred_at": "2026-10-13T15:10:00+00:00",
+            "payload": {
+                "event_id": event_id,
+                "title": "Tennis singles",
+                "owner": "ppma",
+                "status": "tentative",
+                "start": start,
+                "end": end,
+            },
+        }
+
+    history: dict[str, list[dict[str, Any]]] = {
+        "calendar.event_added": [
+            tentative("sat", "2026-10-17T14:00:00+00:00", "2026-10-17T17:00:00+00:00"),
+            tentative("sun", "2026-10-18T15:00:00+00:00", "2026-10-18T18:00:00+00:00"),
+        ],
+        "mail.sent": [
+            sent("alex@example.com", "tennis-sat", "2026-10-16T09:55:00+00:00"),
+            sent("jordan@example.com", "tennis-sat", "2026-10-16T09:55:00+00:00"),
+            sent("sam@example.com", "tennis-sat-sam", "2026-10-16T10:20:00+00:00"),
+        ],
+        "mail.received": [
+            mail("a", "alex@friends.example", "2pm works!", "tennis-sat", "2026-10-16T10:00:00Z"),
+            mail("j", "jordan@friends.example", "Sorry, can't", "tennis-sat", "2026-10-16T10:00Z"),
+            mail(
+                "s",
+                "sam@friends.example",
+                "15:30 is perfect",
+                "tennis-sat-sam",
+                "2026-10-16T10:30Z",
+            ),
+        ],
+    }
+    rows: list[tuple[Any, ...]] = []
+    reply_actions(
+        context(SCOPE, replacement),
+        lambda *args, **kwargs: rows.append(args),
+        lambda kind: history.get(kind, []),
+    )
+    deletes = [row[3]["event_id"] for row in rows if row[2] == "calendar.delete_block"]
+    assert deletes == ["sun"]
+    notes = [row[3]["body"] for row in rows if row[2] == "ui.notify"]
+    assert notes == ["Saturday's set: Alex 14:00, Sam 15:30."]

@@ -2,6 +2,7 @@
 
 import json
 from datetime import datetime, timedelta
+from itertools import pairwise
 from typing import Any
 
 from ppma.adapters.models._demo_attention import Emitter, Events
@@ -34,6 +35,8 @@ def reply_actions(context: dict[str, Any], emit: Emitter, events: Events) -> Non
                     datetime.fromisoformat(event["occurred_at"]),
                 )
             )
+    accepted: list[tuple[datetime, datetime, str, str]] = []
+    withdrawn: set[str] = set()
     for event in events("mail.received"):
         payload = event["payload"]
         if "tennis" not in payload.get("subject", "").lower():
@@ -134,13 +137,56 @@ def reply_actions(context: dict[str, Any], emit: Emitter, events: Events) -> Non
                     args,
                     "A scoped replacement accepted the remaining tennis session",
                 )
+            for other in blocks.values():
+                start = datetime.fromisoformat(other["start"])
+                if (
+                    other["owner"] == "ppma"
+                    and other["title"] == "Tennis singles"
+                    and other.get("status") == "tentative"
+                    and start.date() != half_start.date()
+                    and abs(start - half_start) < timedelta(days=7)
+                    and other["event_id"] not in withdrawn
+                ):
+                    withdrawn.add(other["event_id"])
+                    emit(
+                        "tennis-unpicked:" + other["event_id"],
+                        "calendar",
+                        "calendar.delete_block",
+                        {"event_id": other["event_id"]},
+                        "Another day is confirmed; withdraw PPMA's unpicked tentative option",
+                    )
+            accepted.append((half_start, half_end, name.title(), key + ":notify"))
+    announce(emit, accepted)
+
+
+def announce(emit: Emitter, accepted: list[tuple[datetime, datetime, str, str]]) -> None:
+    """Confirm each acceptance; once back-to-back sessions fill a day, announce the set."""
+    days: dict[Any, list[tuple[datetime, datetime, str, str]]] = {}
+    for entry in sorted(accepted):
+        days.setdefault(entry[0].date(), []).append(entry)
+    for sessions in days.values():
+        full = len(sessions) >= 2 and all(
+            before[1] == after[0] for before, after in pairwise(sessions)
+        )
+        if full:
             emit(
-                key + ":notify",
+                "tennis-set:" + sessions[0][0].date().isoformat(),
                 "megaentrance",
                 "ui.notify",
                 {
                     "title": "Tennis confirmed",
-                    "body": f"{half_start:%a %H:%M} confirmed with {name.title()}.",
+                    "body": f"{sessions[0][0]:%A}'s set: "
+                    + ", ".join(f"{who} {start:%H:%M}" for start, _, who, _ in sessions)
+                    + ".",
                 },
+                "Every session of the day is confirmed by its invitee",
+            )
+            continue
+        for start, _, who, key in sessions:
+            emit(
+                key,
+                "megaentrance",
+                "ui.notify",
+                {"title": "Tennis confirmed", "body": f"{start:%a %H:%M} confirmed with {who}."},
                 "Report the invitation acceptance without inventing a commitment",
             )
