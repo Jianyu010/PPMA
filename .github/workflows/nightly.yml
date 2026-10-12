@@ -1,0 +1,133 @@
+# Tier 5 of the layered CI (ADR-0021): is the current main sound? Reproduce with `make nightly`.
+#
+# - check: tier 1 (`make check`) on main, reusing ci.yml.
+# - scenarios (matrix): full S1+S2 takes on `--profile demo` (no model calls), several takes each,
+#   compared with ci/golden/:
+#     pinned — PPMA main with the suite at ci/suite.ref (what the gate tests);
+#     main   — PPMA main with suite main (catches suite changes before ci/suite.ref is bumped).
+#   Takes must reproduce the same trace; full-ledger differences are reported, not failed (known:
+#   app reports race the director's clock moves).
+# - report: one `nightly-failure` issue, opened or updated on failure, closed on green
+#   (scripts/ci_nightly.py).
+# Live-model runs join here once real adapters exist (#79, #89-#91), as their own job with a budget.
+name: Nightly
+
+on:
+  schedule:
+    - cron: "0 18 * * *" # every night, 02:00 Asia/Shanghai: 2 takes per pairing
+    - cron: "0 20 * * 6" # weekly, Sunday 04:00 Asia/Shanghai: 5 takes per pairing
+  workflow_dispatch:
+    inputs:
+      repeat:
+        description: takes per pairing
+        default: "2"
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  check:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  scenarios:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [pinned, main]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: ppma
+          persist-credentials: false
+
+      - name: Resolve the suite commit and the number of takes
+        id: plan
+        run: |
+          if [ "${{ matrix.suite }}" = pinned ]; then
+            echo "ref=$(tr -d '[:space:]' < ppma/ci/suite.ref)" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=main" >> "$GITHUB_OUTPUT"
+          fi
+          repeat="${{ github.event.inputs.repeat }}"
+          if [ "${{ github.event.schedule }}" = "0 20 * * 6" ]; then repeat=5; fi
+          echo "repeat=${repeat:-2}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        with:
+          repository: ThinkFlowLab/ppma-health-suite
+          ref: ${{ steps.plan.outputs.ref }}
+          path: suite
+          ssh-key: ${{ secrets.SUITE_DEPLOY_KEY }}
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/uv.lock"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: suite/pnpm-lock.yaml
+
+      - name: Let the suite's uv sync read PPMA with the job token
+        env:
+          TOKEN: ${{ github.token }}
+        run: git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "ssh://git@github.com/"
+
+      - name: Install the suite against PPMA main (make install)
+        run: >-
+          make -C suite install PPMA_DIR="$GITHUB_WORKSPACE/ppma"
+          UV_SYNC="uv sync --locked" PNPM_INSTALL="pnpm install --frozen-lockfile"
+
+      - name: Scenario takes (make scenarios repeat=${{ steps.plan.outputs.repeat }})
+        run: make -C ppma scenarios SUITE_DIR="$GITHUB_WORKSPACE/suite" repeat=${{ steps.plan.outputs.repeat }}
+
+      - name: Upload takes
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: scenarios-${{ matrix.suite }}
+          path: suite/.data/ci/scenarios
+          retention-days: 30
+
+  report:
+    needs: [check, scenarios]
+    if: ${{ always() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci_nightly.py
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@v7
+        with:
+          path: artifacts
+          pattern: scenarios-*
+        continue-on-error: true
+
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci_nightly.py --needs "$NEEDS" --summaries artifacts

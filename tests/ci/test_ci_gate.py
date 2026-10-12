@@ -1,0 +1,137 @@
+"""The `ready` label and merge gate rules (scripts/ci_gate.py, ADR-0021 tiers 2 and 4)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from scripts.ci_gate import LABEL, GitHub, finish, guard, ready_problems, tier1_problems
+
+GREEN = [
+    {"name": "check", "status": "completed", "conclusion": "success", "started_at": "1"},
+    {"name": "hygiene", "status": "completed", "conclusion": "success", "started_at": "1"},
+]
+REQUIRED = ["check", "hygiene"]
+
+
+class FakeGitHub(GitHub):
+    """Records every call; answers from canned state."""
+
+    def __init__(self, role: str = "admin", pull: dict[str, Any] | None = None) -> None:
+        super().__init__("o/r", "t")
+        self.calls: list[tuple[str, str, Any]] = []
+        self._role = role
+        self._pull = pull or {"draft": False, "mergeable": True}
+        self.runs: list[dict[str, Any]] = list(GREEN)
+
+    def call(self, method: str, path: str, body: Any = None) -> Any:
+        self.calls.append((method, path, body))
+        if method == "GET" and path.startswith("/collaborators/"):
+            return {"role_name": self._role}
+        if method == "GET" and path.startswith("/pulls/"):
+            return self._pull
+        if method == "GET" and "/check-runs" in path:
+            return {"check_runs": self.runs}
+        return None
+
+    def statuses(self) -> list[tuple[str, str]]:
+        return [(p, b["state"]) for m, p, b in self.calls if p.startswith("/statuses/")]
+
+    def removed(self) -> bool:
+        return any(m == "DELETE" and p.endswith(f"/labels/{LABEL}") for m, p, _ in self.calls)
+
+    def comments(self) -> list[str]:
+        return [b["body"] for m, p, b in self.calls if p.endswith("/comments")]
+
+
+def _event(action: str, label: str | None = LABEL, labels: tuple[str, ...] = ()) -> dict[str, Any]:
+    event: dict[str, Any] = {
+        "action": action,
+        "sender": {"login": "someone"},
+        "pull_request": {
+            "number": 7,
+            "head": {"sha": "abc1234def"},
+            "labels": [{"name": n} for n in labels],
+        },
+    }
+    if label is not None:
+        event["label"] = {"name": label}
+    return event
+
+
+def test_a_maintainer_on_a_green_pr_starts_the_scenario_gate() -> None:
+    gh = FakeGitHub()
+    assert guard(gh, _event("labeled", labels=(LABEL,)), REQUIRED, "run") is True
+    assert gh.statuses() == [("/statuses/abc1234def", "pending")]
+    assert not gh.removed()
+
+
+def test_a_writer_cannot_add_ready() -> None:
+    gh = FakeGitHub(role="write")
+    assert guard(gh, _event("labeled", labels=(LABEL,)), REQUIRED, "run") is False
+    assert gh.removed()
+    assert "only a maintainer" in gh.comments()[0]
+    assert gh.statuses() == [("/statuses/abc1234def", "failure")]
+
+
+def test_ready_before_tier1_is_green_is_undone() -> None:
+    gh = FakeGitHub()
+    gh.runs = [GREEN[0], {**GREEN[1], "status": "in_progress", "conclusion": None}]
+    assert guard(gh, _event("labeled", labels=(LABEL,)), REQUIRED, "run") is False
+    assert gh.removed()
+    assert "`hygiene` is still in_progress" in gh.comments()[0]
+
+
+def test_a_conflicting_or_draft_pr_is_refused() -> None:
+    problems = ready_problems("admin", {"draft": True, "mergeable": False}, GREEN, REQUIRED)
+    assert any("draft" in p for p in problems)
+    assert any("conflicts" in p for p in problems)
+
+
+def test_new_commits_drop_ready_and_reset_the_gate() -> None:
+    gh = FakeGitHub()
+    assert guard(gh, _event("synchronize", label=None, labels=(LABEL,)), REQUIRED, "run") is False
+    assert gh.removed()
+    assert "New commits since `ready`" in gh.comments()[0]
+    assert gh.statuses() == [("/statuses/abc1234def", "pending")]
+
+
+def test_new_commits_without_ready_only_reset_the_gate() -> None:
+    gh = FakeGitHub()
+    guard(gh, _event("synchronize", label=None), REQUIRED, "run")
+    assert not gh.removed()
+    assert gh.comments() == []
+
+
+def test_other_labels_are_ignored_and_removing_ready_fails_the_gate() -> None:
+    gh = FakeGitHub()
+    assert guard(gh, _event("labeled", label="bug"), REQUIRED, "run") is False
+    assert gh.calls == []
+    guard(gh, _event("unlabeled"), REQUIRED, "run")
+    assert gh.statuses() == [("/statuses/abc1234def", "failure")]
+
+
+def test_tier1_uses_the_latest_run_of_each_check() -> None:
+    old = {**GREEN[0], "conclusion": "failure", "started_at": "0"}
+    assert tier1_problems([old, *GREEN], REQUIRED) == []
+    assert tier1_problems([GREEN[0]], REQUIRED) == ["`hygiene` has not run on this commit"]
+
+
+def test_finish_posts_success_only_for_the_current_head_with_ready() -> None:
+    pr = {"head": {"sha": "abc1234def"}, "labels": [{"name": LABEL}]}
+    gh = FakeGitHub(pull=pr)
+    finish(gh, 7, "abc1234def", "success", "run")
+    assert gh.statuses()[-1] == ("/statuses/abc1234def", "success")
+
+    gh = FakeGitHub(pull={**pr, "labels": []})
+    finish(gh, 7, "abc1234def", "success", "run")
+    assert gh.statuses()[-1] == ("/statuses/abc1234def", "failure")
+
+    gh = FakeGitHub(pull={**pr, "head": {"sha": "newer"}})
+    finish(gh, 7, "abc1234def", "success", "run")
+    assert gh.statuses() == []
+
+
+def test_finish_reports_a_failed_scenario_gate() -> None:
+    gh = FakeGitHub(pull={"head": {"sha": "abc1234def"}, "labels": [{"name": LABEL}]})
+    finish(gh, 7, "abc1234def", "failure", "run")
+    assert gh.statuses() == [("/statuses/abc1234def", "failure")]

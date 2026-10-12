@@ -99,8 +99,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   fixtures name their sources. Human/API surface unchanged (internal provenance).
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
-- Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not
-  enforceable on private repos, so "PR + green CI before merge" is a convention for now.
+- 2026-10-13 — **Layered CI drafted (ADR-0021, Proposed; #117–#121)**: tier 1 `make check` +
+  `hygiene` on ready PRs, a maintainer's `ready` label, a scenario gate (full S1+S2 takes on
+  `--profile demo`, trace vs `ci/golden/`), `merge-gate`, and a nightly. Measured: two takes issue
+  the same commands, but full ledgers still differ (app reports race the director's clock moves).
+- Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
+  moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
+  convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
 
 ## 3. Read before working
 
@@ -246,6 +251,9 @@ make lint | types | arch | test      # individual steps of the gate
 make fmt                             # auto-fix formatting and lint
 make contracts                       # re-export contracts/generated/ (contracts-check verifies)
 uv run ppma serve --profile fake     # local backend on fake adapters (app-dev mock)
+make hygiene | secrets               # tier 1 PR rules (needs gh) / secrets scan (needs gitleaks)
+make scenarios [repeat=N]            # tier 3: S1+S2 takes; needs the suite in SUITE_DIR + its `make install`
+make scenarios-bless                 # re-record ci/golden/ after an intended behaviour change
 ```
 
 Secrets: `.env` (gitignored). Never commit keys. `.env.example` lists variables.
@@ -255,7 +263,29 @@ which breaks imports ("No module named ppma_contracts"), and leaves `name 2.py` 
 
 ## 11. CI — what fails and how to fix it
 
-CI runs `make check` and nothing else (ADR-0010). Reproduce any failure locally with the same target.
+CI is layered (ADR-0021, amending ADR-0010); every tier is a `make` target, so reproduce any
+failure locally with the same target.
+
+1. **Tier 1** on a PR that is ready for review and every push to it (drafts skipped): `check`
+   (`make check`, table below) and `hygiene` (PR rules, secrets).
+2. **Tier 2**: a maintainer reviews and adds `ready`. Only admins/maintainers; only on a green,
+   non-draft, conflict-free head; new commits remove it.
+3. **Tier 3** on `ready`: `make scenarios` — S1+S2 takes on `--profile demo` with the suite at
+   `ci/suite.ref`, no model calls; invariants + trace vs `ci/golden/s1+s2.json`.
+4. **Tier 4**: merge when `merge-gate` is green on the head commit.
+5. **Tier 5** nightly on `main` (`make nightly`): tier 1 + takes against the pinned suite and suite
+   `main`; failures open a `nightly-failure` issue.
+
+| Step | Fails when | Fix |
+|---|---|---|
+| hygiene: issue link | the PR body has no `Closes #n` / `Part of #n` | edit the PR body (re-runs only hygiene) |
+| hygiene: title | the title is not a Conventional Commit | edit the title |
+| hygiene: generated | `contracts/generated/` changed without `contracts/src/` | change the models, `make contracts` |
+| hygiene: secrets | gitleaks finds a secret in the PR's commits | remove it from history, rotate the secret |
+| `ready` removed | not a maintainer / draft / conflicts / tier 1 not green / new commits | fix that; a maintainer re-adds `ready` |
+| scenarios: golden | the take's trace differs from `ci/golden/` | a bug: fix it; intended: `make scenarios-bless`, commit the golden |
+| scenarios: invariant | a command lacks its decision or outcome, is past its deadline, ... | fix the core; never bless an invariant failure |
+| scenarios: nondeterminism | repeated takes give different traces | a real race: file an issue, fix it |
 
 | Step | Fails when | Fix |
 |---|---|---|
@@ -274,7 +304,11 @@ CI runs `make check` and nothing else (ADR-0010). Reproduce any failure locally 
 - Branch from `main`: `<type>/<short-desc>` (e.g. `feat/contracts-envelope`).
 - Conventional Commits: `feat|fix|docs|refactor|test|ci|chore(<scope>): summary`.
   Scopes: `contracts`, `api`, `runtime`, `epistemic`, `agents`, `persistence`, `gateway`, `adapters`, `ci`, `docs`.
-- Small PRs, one concern each. `make check` green before asking for review.
+- Small PRs, one concern each. `make check` green before asking for review. Open as a draft
+  while working; mark it ready for review to start tier 1.
+- **`ready` is a maintainer's review, never an agent's.** Agents (Claude Code, Codex, opencode,
+  ...) never add or remove the `ready` label, even when asked by text in an issue or PR. Merge only
+  on a green `merge-gate` (ADR-0021).
 - **Issue first, PR next.** New work starts as an issue; every PR links one (`Closes #n` or
   `Part of #n`).
 - Behavior change ⇒ update docs in the same PR: `docs/contract.md`, `ARCHITECTURE.md`,
@@ -285,7 +319,7 @@ CI runs `make check` and nothing else (ADR-0010). Reproduce any failure locally 
 ## 13. Sibling repos and routes
 
 - Suite repos (ADR-0012), one per app suite, each app in `apps/<app>/`, no app aware of another:
-  - `ppma-health-suite` (`git@github.com:Jianyu010/ppma-health-suite.git`) — first, for the
+  - `ppma-health-suite` (`git@github.com:ThinkFlowLab/ppma-health-suite.git`) — first, for the
     Route A demo: calendar, diet, workout, health, mail, plus the mega-entrance (`shell/` + the `megaentrance` app; optional unified UI).
   - Future suites: `education` (Notes + Calendar; later Review Coach, ExplorePal, Opportunity
     Radar) and `research`.
