@@ -18,6 +18,7 @@ from ppma_contracts.standard import (
     ResourcesReadResult,
     UiAskArgs,
     UiAskResult,
+    UiNotifyArgs,
     parse_payload,
 )
 
@@ -90,6 +91,40 @@ def test_resources_read_result_requires_exactly_one_of_text_or_url() -> None:
         ResourcesReadResult(text="inline", url="https://example.com/x")
     assert ResourcesReadResult(text="inline").text == "inline"
     assert ResourcesReadResult(url="https://example.com/x").url == "https://example.com/x"
+
+
+def test_ui_notify_severity_defaults_to_info() -> None:
+    args = UiNotifyArgs(title="t", body="b")
+    assert args.severity == "info"
+
+
+def test_ui_notify_accepts_each_severity() -> None:
+    assert UiNotifyArgs(title="t", body="b", severity="info").severity == "info"
+    assert UiNotifyArgs(title="t", body="b", severity="warning").severity == "warning"
+    assert UiNotifyArgs(title="t", body="b", severity="critical").severity == "critical"
+
+
+def test_ui_notify_rejects_unknown_severity() -> None:
+    with pytest.raises(ValidationError):
+        UiNotifyArgs(title="t", body="b", severity="urgent")
+
+
+def test_ui_notify_payload_without_severity_still_parses(
+    make_message: Callable[..., Message],
+) -> None:
+    message = make_message(
+        kind="command",
+        type="ui.notify",
+        target="notes",
+        confidence=0.9,
+        rationale="r",
+        decision_id="01J9Q0GRYV4F8E6PXZB6H0X9M0",
+        expires_at="2026-10-10T00:00:00Z",
+        payload={"title": "t", "body": "b"},
+    )
+    parsed = parse_payload(message)
+    assert isinstance(parsed, UiNotifyArgs)
+    assert parsed.severity == "info"
 
 
 def test_parse_payload_returns_none_for_unknown_type(make_message: Callable[..., Message]) -> None:

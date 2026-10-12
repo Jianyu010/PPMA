@@ -13,9 +13,11 @@ from ppma_contracts.ingest import MessageBatch
 from ppma_contracts.memory import MemoryView, StatementOrigin
 from ppma_contracts.standard import (
     PPMA_MEMORY_UPDATED,
+    UI_NOTIFY,
     USER_CORRECTION,
     USER_REQUEST,
     MemoryUpdatedPayload,
+    UiNotifyArgs,
 )
 
 
@@ -79,3 +81,32 @@ def test_commands_are_complete_and_explainable(client: ConformanceClient, space:
         explanation = client.explain_decision(space, command.decision_id)
         assert explanation.status_code == 200
         Explanation.model_validate_json(explanation.text)
+
+
+def test_ui_notify_carries_a_valid_severity(client: ConformanceClient, space: str) -> None:
+    """``ui.notify`` may carry ``severity``; a backend must emit one of the contract's values.
+
+    ``ui.notify`` is PPMA -> App, so the suite can only observe what the backend emits, never
+    round-trip an app-supplied severity. The payload must still parse as ``UiNotifyArgs`` (which
+    defaults a missing ``severity`` to ``info``) and any present value must be one of the three.
+    """
+    manifest = conformance_manifest()
+    assert client.put_manifest(manifest.app, manifest).status_code == 200
+
+    request = make_event(space, USER_REQUEST, payload={"text": "please notify me"})
+    assert client.post_messages(space, MessageBatch(messages=[request])).status_code == 202
+
+    notify: Message | None = None
+    try:
+        with stream_messages(client, space, app="conformance") as events:
+            for _sse, message in events:
+                if message.type == UI_NOTIFY:
+                    notify = message
+                    break
+    except httpx.TimeoutException:
+        pass
+    if notify is None:
+        pytest.skip("backend issued no ui.notify within timeout")
+
+    args = UiNotifyArgs.model_validate(notify.payload)
+    assert args.severity in {"info", "warning", "critical"}

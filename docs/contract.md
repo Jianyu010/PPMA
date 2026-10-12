@@ -94,7 +94,7 @@ These are reserved and defined by the contract:
 
 | type | args | notes |
 |---|---|---|
-| `ui.notify` | `{title, body, link?}` | |
+| `ui.notify` | `{title, body, link?, severity?}` | `severity ∈ info\|warning\|critical`, default `info`. PPMA maps its priority bands: high → `warning`, medium/low → `info`; `critical` is reserved for an app's own anomaly severity. Consumers that ignore the field keep working (tolerant reader, §3). |
 | `ui.ask` | `{question, options?, allow_free_text}` | Answer comes back in `command.outcome.result`. |
 | `ui.deliver_brief` | `{title, body_markdown, resources?}` | Dispatch results, digests. |
 | `resources.read` | `{uri}` | Effect `none`, never asked. `result` = inline text or a short-lived URL. |

@@ -1,5 +1,5 @@
 {
-  "description": "Arguments of the standard ``ui.notify`` command.",
+  "description": "Arguments of the standard ``ui.notify`` command.\n\n``severity`` is optional and defaults to ``info`` so existing producers stay valid\n(tolerant reader). PPMA maps its priority bands: high -> ``warning``, medium/low ->\n``info``; ``critical`` is reserved for an app's own anomaly severity.",
   "properties": {
     "body": {
       "title": "Body",
@@ -16,6 +16,17 @@
       ],
       "default": null,
       "title": "Link"
+    },
+    "severity": {
+      "default": "info",
+      "description": "Display severity. PPMA maps high priority to 'warning' and medium/low to 'info'; 'critical' is reserved for an app's own anomaly severity.",
+      "enum": [
+        "info",
+        "warning",
+        "critical"
+      ],
+      "title": "Severity",
+      "type": "string"
     },
     "title": {
       "minLength": 1,
