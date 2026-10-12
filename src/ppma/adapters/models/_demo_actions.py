@@ -84,6 +84,7 @@ def propose(context: dict[str, Any]) -> dict[str, Any]:
             {
                 "title": "Request received",
                 "body": event["payload"]["text"],
+                "severity": "info",
             },
             "A user request always surfaces",
         )
@@ -250,6 +251,7 @@ def propose(context: dict[str, Any]) -> dict[str, Any]:
                             {
                                 "title": "This week is drifting",
                                 "body": drifting(meals, now, balance, duration, len(chosen)),
+                                "severity": "info",
                             },
                             "Explain the cross-app plan using the apps' own numbers",
                         )

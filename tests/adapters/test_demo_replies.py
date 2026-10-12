@@ -203,6 +203,7 @@ def test_a_confirmed_saturday_withdraws_sunday_and_a_full_set_is_announced_once(
     assert deletes == ["sun"]
     notes = [row[3]["body"] for row in rows if row[2] == "ui.notify"]
     assert notes == ["Saturday's set: Alex 14:00, Sam 15:30."]
+    assert all(row[3]["severity"] == "info" for row in rows if row[2] == "ui.notify")
 
 
 def test_a_decline_suggests_remembered_partners_in_the_plans_words() -> None:

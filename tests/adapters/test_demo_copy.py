@@ -124,6 +124,7 @@ def test_the_lunch_notice_names_the_third_meal_and_the_apps_numbers() -> None:
     )
     notice = next(c for c in plan["commands"] if c["type"] == "ui.notify")["args"]
     assert notice["title"] == "This week is drifting"
+    assert notice["severity"] == "info"
     assert notice["body"] == (
         "Today's lunch is your 3rd over-budget meal; you're ~960 kcal behind, "
         "about 74 min of running. I pencilled in 3 evening runs."

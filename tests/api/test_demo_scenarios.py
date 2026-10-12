@@ -150,6 +150,7 @@ async def test_third_reported_over_target_meal_queries_apps_before_recovery(tmp_
         )
         notification = await command(app, "ui.notify")
         assert notification["target"] == "megaentrance"
+        assert notification["args"]["severity"] == "info"
         assert "~2,250 kcal behind, about 3 h of running" in notification["args"]["body"]
         entries = await _wait_for(
             app,
