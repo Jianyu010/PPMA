@@ -20,8 +20,11 @@ lands on the final target. Work woken at 07:00 therefore runs at 07:00 even when
 day, and timers it schedules within the move fire in order too. Cancellation removes the waiter,
 so a cancelled expiry or dispatch task never leaves a stale sleeper behind. Moves are serialized.
 
-While a move steps, the apps already live at its destination: ``horizon()`` reports it, so the
-Core never issues a command an app could only see after its deadline.
+Before it moves, a move lets the current instant's work finish: it waits until the take has been
+quiet for ``lead_in`` wall seconds (bounded), so an app's event posted just before the move is
+recorded at the instant it was sent, not somewhere inside the jump. While a move steps, the apps
+already live at its destination: ``horizon()`` reports it, so the Core never issues a command an
+app could only see after its deadline.
 """
 
 import asyncio
@@ -75,6 +78,7 @@ class DemoClock:
         self._sequence = 0
         self._moved = False
         self._busy: Busy = lambda parked: False
+        self._lead_in = 0.0
         self._destination: datetime | None = None
         self._settle_timeout = settle_timeout
         self._lock = asyncio.Lock()
@@ -83,9 +87,13 @@ class DemoClock:
         """Disallow initial rewind once a take has recorded activity."""
         self._moved = True
 
-    def bind(self, busy: Busy) -> None:
-        """Report the take's outstanding work, so a move waits for woken work to finish."""
+    def bind(self, busy: Busy, *, lead_in: float = 0.0) -> None:
+        """Report the take's outstanding work, so a move waits for woken work to finish.
+
+        ``lead_in`` is how long (wall seconds) the take must be quiet before a move starts.
+        """
         self._busy = busy
+        self._lead_in = lead_in
 
     def now(self) -> datetime:
         """The current sim instant (timezone-aware UTC)."""
@@ -121,6 +129,7 @@ class DemoClock:
         async with self._lock:
             if target == self._now:
                 return
+            await self._settle(None, hold=self._lead_in)  # the current instant's work first
             if target < self._now and (self._moved or self._waiters):
                 raise ClockRewindError(
                     "demo clock cannot move backwards once a take has activity; reset instead"
@@ -138,6 +147,7 @@ class DemoClock:
         if seconds == 0:
             return
         async with self._lock:
+            await self._settle(None, hold=self._lead_in)  # the current instant's work first
             self._moved = True
             await self._step_to(self._now + timedelta(seconds=seconds))
 
@@ -162,20 +172,27 @@ class DemoClock:
             await self._settle(waiter.task)
         self._now = target
 
-    async def _settle(self, woken: "asyncio.Task[Any] | None") -> None:
-        """Yield until the woken task and the take's work are done or parked (bounded)."""
+    async def _settle(self, woken: "asyncio.Task[Any] | None", *, hold: float = 0.0) -> None:
+        """Yield until the woken task and the take's work are done or parked (bounded).
+
+        With ``hold``, the take must also stay quiet for that many wall seconds.
+        """
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self._settle_timeout
         quiet = 0
-        while quiet < 3:
+        since = loop.time()
+        while quiet < 3 or loop.time() - since < hold:
             await asyncio.sleep(0)
             busy = (
                 woken is not None and not woken.done() and not self.parked(woken)
             ) or self._busy(self.parked)
             if not busy:
                 quiet += 1
+                if hold and quiet >= 3:
+                    await asyncio.sleep(0.002)
                 continue
             quiet = 0
+            since = loop.time()
             if loop.time() >= deadline:
                 logger.warning("demo clock step at %s did not settle; continuing", self._now)
                 return

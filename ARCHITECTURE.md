@@ -74,7 +74,9 @@ The persistent, doorbell-triggered daemon.
 - **Doorbell & ingress** — validates app event batches before recording (ledger sequence, dedupe on
   `id`), enforces ingress rules (`check_inbound`) before anything is recorded (ADR-0011), then routes
   new events to lanes. Internal timers and dispatch results enter lanes as typed triggers; they do not
-  pass the app-message doorbell.
+  pass the app-message doorbell. In the demo profile an inbound sequencer (`runtime/sequencer.py`)
+  holds accepted messages until the take is idle and records each batch in a canonical order, so
+  concurrent app answers cannot reorder the ledger between takes.
 - **System-1 router** — fast, cheap classification and gating (`decide` port; JEV-class models fit
   here). Most events short-circuit to NOOP or a trivial update. `user.*` events are never triaged away:
   a user is waiting, so they go to the `interactive` lane.

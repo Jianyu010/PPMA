@@ -37,6 +37,7 @@ from ppma.runtime.doorbell import Doorbell
 from ppma.runtime.lanes import Lane, LaneItem, Lanes
 from ppma.runtime.router import Router
 from ppma.runtime.scheduler import Scheduler
+from ppma.runtime.sequencer import InboundSequencer
 from ppma_contracts.converse import (
     ConverseDelta,
     ConverseDone,
@@ -84,6 +85,8 @@ class Runtime:
         state: StateReader | None = None,
         recovery_spaces: tuple[str, ...] = ("demo",),
         close: tuple[Callable[[], Awaitable[None]], ...] = (),
+        inbound_quiet: float | None = None,
+        parked: Callable[[asyncio.Task[Any]], bool] = lambda task: False,
     ) -> None:
         self._core = core
         self._router = router
@@ -112,12 +115,26 @@ class Runtime:
         )
         self.doorbell = Doorbell(core, router, lanes)
         self.delivery = Delivery(ledger)
+        # Demo profile: record concurrent app messages in a deterministic order (plan §9).
+        self._sequencer = (
+            InboundSequencer(
+                ledger,
+                self.doorbell.record,
+                lambda: not self._working(parked),
+                quiet=inbound_quiet,
+            )
+            if inbound_quiet is not None
+            else None
+        )
+        self.doorbell.sequencer = self._sequencer
 
     async def start(self) -> None:
         """Start every lane's worker pool."""
         self.delivery.open()
         for lane in self._lanes.values():
             await lane.start()
+        if self._sequencer is not None:
+            self._sequencer.start()
         if self._scheduler is not None and self._state is not None:
             for space in self._recovery_spaces:
                 await self._scheduler.refresh(space)
@@ -135,6 +152,11 @@ class Runtime:
                     )
 
     def busy(self, parked: Callable[[asyncio.Task[Any]], bool]) -> bool:
+        """Whether inbound is held, or lane work or a tracked task is outstanding and unparked."""
+        held = self._sequencer is not None and self._sequencer.busy
+        return held or self._working(parked)
+
+    def _working(self, parked: Callable[[asyncio.Task[Any]], bool]) -> bool:
         """Whether lane work or a tracked task is outstanding and not parked on the clock."""
         tasks = (*self._tasks, *(self._scheduler.tasks() if self._scheduler else ()))
         return any(lane.busy for lane in self._lanes.values()) or any(
@@ -144,6 +166,8 @@ class Runtime:
     async def stop(self) -> None:
         """Stop every lane's worker pool, then cancel and await any outstanding dispatch tasks."""
         self.delivery.close()
+        if self._sequencer is not None:
+            await self._sequencer.stop()
         if self._scheduler is not None:
             await self._scheduler.stop()
         for lane in self._lanes.values():

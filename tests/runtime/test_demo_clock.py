@@ -193,3 +193,16 @@ async def test_work_woken_inside_a_move_sees_the_moves_destination_as_its_horizo
     start = DEFAULT_DEMO_START
     assert seen == [(start + timedelta(hours=1), start + timedelta(hours=5))]
     assert clock.horizon() == clock.now() == start + timedelta(hours=5)
+
+
+@pytest.mark.anyio
+async def test_a_move_first_lets_the_current_instants_work_finish() -> None:
+    clock = DemoClock()
+    pending = [True]
+    clock.bind(lambda parked: pending[0], lead_in=0.02)
+    moved = asyncio.create_task(clock.advance_seconds(3600))
+    await anyio.sleep(0.05)
+    assert clock.now() == DEFAULT_DEMO_START  # held while the take is busy
+    pending[0] = False
+    await moved
+    assert clock.now() == DEFAULT_DEMO_START + timedelta(hours=1)

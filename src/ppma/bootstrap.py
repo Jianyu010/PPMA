@@ -13,11 +13,13 @@ Profiles:
   bounded proposal-only dispatches, and demo operational routes (PPMA#54).
 """
 
+import asyncio
 import tempfile
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI
 
@@ -56,6 +58,9 @@ from ppma_contracts.ids import new_ulid
 
 _PROFILES = ("fake", "demo")
 
+DEMO_INBOUND_QUIET = 0.1
+"""Wall seconds of inbound silence that close a demo batch and precede a clock move (plan §9)."""
+
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
@@ -66,6 +71,7 @@ def _wire(
     *,
     clock: Callable[[], datetime] = _utcnow,
     horizon: Callable[[], datetime] | None = None,
+    parked: Callable[[asyncio.Task[Any]], bool] | None = None,
     sleep: Sleeper = default_sleep,
     observer: Observer | None = None,
     demo: bool = False,
@@ -171,6 +177,8 @@ def _wire(
         sleep=sleep,
         state=state if demo else None,
         close=close,
+        inbound_quiet=DEMO_INBOUND_QUIET if demo else None,
+        parked=parked or (lambda task: False),
     )
     return runtime, core, Views(state)
 
@@ -206,6 +214,7 @@ def _build_demo(
             sandbox_root / epoch,
             clock=clock.now,
             horizon=clock.horizon,
+            parked=clock.parked,
             sleep=clock.sleep,
             observer=observe,
             demo=True,
@@ -213,7 +222,7 @@ def _build_demo(
             inference_fixtures=inference_fixtures,
             epoch=fixture_epoch,
         )
-        clock.bind(runtime.busy)
+        clock.bind(runtime.busy, lead_in=DEMO_INBOUND_QUIET)
         return Generation(
             epoch=epoch, clock=clock, runtime=runtime, core=core, views=views, tap=tap
         )
