@@ -1,3 +1,5 @@
+Closes #<!-- issue number: issue first, PR next (AGENTS.md §12) -->
+
 ## What and why
 
 <!-- One concern per PR. Link the spec/plan/ADR if there is one. -->

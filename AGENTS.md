@@ -249,6 +249,8 @@ CI runs `make check` and nothing else (ADR-0010). Reproduce any failure locally 
 - Conventional Commits: `feat|fix|docs|refactor|test|ci|chore(<scope>): summary`.
   Scopes: `contracts`, `api`, `runtime`, `epistemic`, `agents`, `persistence`, `gateway`, `adapters`, `ci`, `docs`.
 - Small PRs, one concern each. `make check` green before asking for review.
+- **Issue first, PR next.** New work starts as an issue; every PR links one (`Closes #n` or
+  `Part of #n`).
 - Behavior change ⇒ update docs in the same PR: `docs/contract.md`, `ARCHITECTURE.md`,
   §2 Status here.
 - **Decisions:** anything that changes an invariant, a boundary, the contract's shape, or the stack
