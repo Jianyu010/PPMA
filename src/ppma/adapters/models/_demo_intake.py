@@ -44,9 +44,9 @@ def interpret(context: dict[str, Any]) -> dict[str, Any]:
     }
     if type_ in {"health.goal_set", "diet.target_set", "workout.plan_set"}:
         identifier = payload.get("goal_id") or payload.get("target_id") or payload.get("plan_id")
-        observe(
-            "goal", f"{source} goal: {payload}", {**data, "owner": "user", "goal_id": identifier}
-        )
+        from ppma.adapters.models._demo_copy import goal
+
+        observe("goal", goal(type_, payload), {**data, "owner": "user", "goal_id": identifier})
     elif type_ == "mail.received" and (
         payload.get("invite")
         or "tennis" in payload.get("subject", "").lower()
@@ -129,6 +129,26 @@ def interpret(context: dict[str, Any]) -> dict[str, Any]:
                 },
                 origin="inferred",
             )
+    if (
+        type_ == "workout.session_recorded"
+        and payload.get("kind") == "tennis"
+        and {"start", "end"} <= payload.keys()
+    ):
+        start, end = (datetime.fromisoformat(payload[field]) for field in ("start", "end"))
+        observe(
+            "pattern",
+            f"Plays tennis on {start:%A}s at {start:%H:%M}",
+            {
+                "subject": "user",
+                "behaviour": "tennis",
+                "context": f"{start:%a %H:%M}",
+                "weekday": start.weekday(),
+                "hour": start.hour,
+                "minute": start.minute,
+                "minutes": int((end - start).total_seconds() // 60),
+            },
+            origin="inferred",
+        )
     if type_ == "workout.session_recorded" and payload.get("partner"):
         partner = payload["partner"]
         observe(

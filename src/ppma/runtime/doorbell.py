@@ -4,13 +4,17 @@ Every inbound message enters here. The whole batch is validated first so a rejec
 nothing (docs/contract.md §8): a ``kind: command`` message, a space disagreement, or any message
 failing the contract's ingress rules raises ``IngestRejected`` with the matching error code.
 Accepted messages are recorded through the Core (dedupe on id); non-duplicates are then routed and
-submitted to a lane fire-and-forget, so the doorbell never awaits a decision.
+submitted to a lane fire-and-forget, so the doorbell never awaits a decision. With a sequencer
+(demo profile), accepted messages are held and recorded later in a deterministic order instead.
 """
+
+from typing import Protocol
 
 from ppma.epistemic.core import EpistemicCore
 from ppma.epistemic.triggers import EventTrigger
 from ppma.runtime.lanes import LaneItem, Lanes
 from ppma.runtime.router import Router
+from ppma_contracts.envelope import Message
 from ppma_contracts.errors import COMMANDS_NOT_ACCEPTED, SPACE_MISMATCH, VALIDATION
 from ppma_contracts.ingest import IngestResult, MessageBatch
 from ppma_contracts.standard import check_inbound
@@ -26,6 +30,12 @@ class IngestRejected(Exception):
         super().__init__(f"{code}: {detail}")
 
 
+class Admits(Protocol):
+    """Holds an accepted message for later recording; ``False`` marks a duplicate."""
+
+    async def admit(self, space: str, message: Message) -> bool: ...
+
+
 class Doorbell:
     """Validates, records and routes inbound messages (docs/contract.md §8)."""
 
@@ -33,6 +43,7 @@ class Doorbell:
         self._core = core
         self._router = router
         self._lanes = lanes
+        self.sequencer: Admits | None = None
 
     async def ingest(self, space: str, batch: MessageBatch) -> IngestResult:
         command_ids = [message.id for message in batch.messages if message.is_command]
@@ -63,16 +74,21 @@ class Doorbell:
         accepted: list[str] = []
         duplicates: list[str] = []
         for message in batch.messages:
-            result = await self._core.ingest(message)
-            if result.duplicate:
-                duplicates.append(message.id)
-                continue
-            accepted.append(message.id)
-            lane_name = await self._router.route(message)
-            if lane_name is not None:
-                self._lanes[lane_name].submit_detached(
-                    LaneItem(
-                        trigger=EventTrigger(space=space, seq=result.entry.seq, message=message)
-                    )
-                )
+            if self.sequencer is not None:
+                fresh = await self.sequencer.admit(space, message)
+            else:
+                fresh = await self.record(space, message)
+            (accepted if fresh else duplicates).append(message.id)
         return IngestResult(accepted=accepted, duplicates=duplicates)
+
+    async def record(self, space: str, message: Message) -> bool:
+        """Record one accepted message and route it to a lane; ``False`` if it is a duplicate."""
+        result = await self._core.ingest(message)
+        if result.duplicate:
+            return False
+        lane_name = await self._router.route(message)
+        if lane_name is not None:
+            self._lanes[lane_name].submit_detached(
+                LaneItem(trigger=EventTrigger(space=space, seq=result.entry.seq, message=message))
+            )
+        return True

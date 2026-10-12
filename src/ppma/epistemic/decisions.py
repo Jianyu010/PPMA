@@ -14,6 +14,7 @@ from enum import StrEnum
 from typing import Any
 
 from ppma.gateway.harness import Budget, ContextItem
+from ppma.gateway.types import ModelProvenance
 
 
 class StaleDecision(Exception):
@@ -67,6 +68,8 @@ class CommandDraft:
     expires_at: datetime | None = None
     hub_id: str | None = None
     effect_key: str | None = None
+    scored_by: str | None = None
+    """The adapter whose ``decide`` produced ``confidence`` (invariant 9), when one did."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,8 +94,9 @@ class ActivationDecision:
     """The single, typed outcome of handling one trigger.
 
     Field use by kind: NOOP — none; UPDATE_STATE — ``deltas``; ISSUE_COMMAND — ``commands``
-    (and optionally ``deltas`` the commands depend on); DISPATCH — ``dispatch`` (and optionally
-    ``deltas``). Every decision has an id, a one-line rationale and its basis (invariant 9).
+    (and optionally ``deltas`` the commands depend on, and a ``dispatch`` queued by the same
+    decision); DISPATCH — ``dispatch`` (and optionally ``deltas``). Every decision has an id, a
+    one-line rationale and its basis (invariant 9).
     ``reply`` is the composed answer to a converse turn; any kind may carry one.
     """
 
@@ -117,5 +121,15 @@ class ActivationDecision:
             raise ValueError("DISPATCH needs a dispatch request")
         if self.kind is not DecisionKind.ISSUE_COMMAND and self.commands:
             raise ValueError("only ISSUE_COMMAND carries commands")
-        if self.kind is not DecisionKind.DISPATCH and self.dispatch is not None:
-            raise ValueError("only DISPATCH carries a dispatch request")
+        if self.dispatch is not None and self.kind not in (
+            DecisionKind.DISPATCH,
+            DecisionKind.ISSUE_COMMAND,
+        ):
+            raise ValueError("only DISPATCH or ISSUE_COMMAND carries a dispatch request")
+
+
+def scored_basis(task: str, provenance: ModelProvenance) -> BasisRef:
+    """The basis entry attributing a command's confidence to the ``decide`` call that scored it."""
+    return BasisRef(
+        "model", provenance.adapter, f"{task}: {provenance.request_id or provenance.model}"
+    )

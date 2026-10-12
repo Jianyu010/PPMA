@@ -90,6 +90,10 @@ class Scheduler:
                     task.add_done_callback(self._retrieve)
                     self._armed[identity] = _Armed(record.version, task)
 
+    def tasks(self) -> tuple[asyncio.Task[None], ...]:
+        """Every armed sleeper task (some may be done until the next refresh)."""
+        return tuple(armed.task for armed in self._armed.values())
+
     @staticmethod
     def _retrieve(task: asyncio.Task[None]) -> None:
         if not task.cancelled() and (error := task.exception()) is not None:
@@ -98,13 +102,15 @@ class Scheduler:
     async def _fire(self, record: StateRecord) -> None:
         timer = ScheduledTimer.model_validate(record.value)
         delay = (timer.due_at - self._clock()).total_seconds()
+        fired_at = self._clock()
         if delay > 0:
             await self._sleep(delay)
+            fired_at = timer.due_at  # its logical due time; an overdue recovery fires "now"
         current = await self._state.get(record.space, record.key)
         if self._stopped or current is None or current.version != record.version:
             return
         payload = {**timer.payload, "timer_key": record.key, "timer_version": record.version}
-        self._submit(TimerTrigger(record.space, timer.timer_id, self._clock(), payload))
+        self._submit(TimerTrigger(record.space, timer.timer_id, fired_at, payload))
 
     async def stop(self) -> None:
         """Cancel and await every sleeper; persisted intents remain available for recovery."""

@@ -50,10 +50,10 @@ async def test_schedules_committed_timer_once_at_virtual_deadline() -> None:
     scheduler = Scheduler(state, clock=clock.now, sleep=clock.sleep, submit=fired.append)
     await scheduler.refresh("demo")
     await settle()
-    clock.advance_seconds(3599)
+    await clock.advance_seconds(3599)
     await settle()
     assert fired == []
-    clock.advance_seconds(1)
+    await clock.advance_seconds(1)
     await settle()
     assert len(fired) == 1
     assert isinstance(fired[0], TimerTrigger)
@@ -75,13 +75,13 @@ async def test_updated_timer_cancels_stale_deadline_and_recovers_after_restart()
     await settle()
     await save(state, NOW + timedelta(hours=2))
     await scheduler.refresh("demo")
-    clock.advance_seconds(3600)
+    await clock.advance_seconds(3600)
     await settle()
     assert fired == []
     await scheduler.stop()
     restarted = Scheduler(state, clock=clock.now, sleep=clock.sleep, submit=fired.append)
     await restarted.refresh("demo")
-    clock.advance_seconds(3600)
+    await clock.advance_seconds(3600)
     await settle()
     assert len(fired) == 1
     assert fired[0].payload["timer_version"] == 2
@@ -125,3 +125,41 @@ async def test_overdue_timer_recovers_from_reopened_sqlite(tmp_path: Path) -> No
     finally:
         await scheduler.stop()
         await reopened.close()
+
+
+@pytest.mark.anyio
+async def test_a_day_jump_fires_hourly_timers_in_order_with_their_own_due_times() -> None:
+    clock, state = DemoClock(start=NOW), InMemoryStateStore()
+    fired: list[tuple[TimerTrigger, datetime]] = []
+    order = [7, 2, 11, 0, 5, 9, 1, 10, 3, 8, 4, 6]  # committed out of deadline order
+    await state.commit(
+        "demo",
+        tuple(
+            StateChange(
+                key=f"scheduler/timers/t{index:02d}",
+                value={
+                    "timer_id": f"t{index:02d}",
+                    "due_at": (NOW + timedelta(hours=index + 1)).isoformat(),
+                    "status": "pending",
+                    "payload": {"kind": "hub_action", "hub_id": "h1"},
+                },
+            )
+            for index in order
+        ),
+        CommitProvenance(actor="test", trigger="test", decision_id=None, basis=(), at=NOW),
+    )
+    scheduler = Scheduler(
+        state,
+        clock=clock.now,
+        sleep=clock.sleep,
+        submit=lambda trigger: fired.append((trigger, clock.now())),
+    )
+    await scheduler.refresh("demo")
+    await settle()
+    await clock.advance_seconds(24 * 3600)
+    await settle()
+    assert [trigger.timer_id for trigger, _ in fired] == [f"t{index:02d}" for index in range(12)]
+    for index, (trigger, submitted_at) in enumerate(fired):
+        assert trigger.fired_at == NOW + timedelta(hours=index + 1)
+        assert submitted_at == trigger.fired_at
+    await scheduler.stop()

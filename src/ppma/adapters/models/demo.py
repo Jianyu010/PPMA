@@ -23,6 +23,9 @@ from ppma.gateway import (
     Usage,
 )
 
+BUILTIN_DEMO = "builtin:demo-health"
+"""Provenance label of PPMA's built-in hand-written health inference (not a suite-authored pack)."""
+
 
 class DemoInference:
     """Extractor, generator and calibrated fixture decider wired at the south boundary."""
@@ -31,9 +34,7 @@ class DemoInference:
         self._clock = clock
 
     def _provenance(self) -> ModelProvenance:
-        return ModelProvenance(
-            adapter="fixture:health-suite", model="hand-written", at=self._clock()
-        )
+        return ModelProvenance(adapter=BUILTIN_DEMO, model="hand-written", at=self._clock())
 
     async def extract[T: BaseModel](
         self, content: str, schema: type[T], *, task: str

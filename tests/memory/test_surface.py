@@ -214,6 +214,27 @@ def test_ignored_ask_bumps_attention_but_app_silence_does_not() -> None:
     assert "bump" not in [op.kind for op in quiet.operations]
 
 
+def test_ignored_ask_already_unlinked_by_expiry_bumps_its_recorded_hub() -> None:
+    existing = hub(i0=0.5)  # PPMA's own no_outcome expiry already removed the link
+    unlinked = maintain_surface(
+        (existing,),
+        (AttentionSignal(command_id="c1", effect="ignored"),),
+        at=T0,
+        policies=policies(),
+        ids=_IDS,
+    )
+    assert "bump" not in [op.kind for op in unlinked.operations]
+    recorded = maintain_surface(
+        (existing,),
+        (AttentionSignal(command_id="c1", effect="ignored", hub_id=existing.hub_id),),
+        at=T0,
+        policies=policies(),
+        ids=_IDS,
+    )
+    assert "bump" in [op.kind for op in recorded.operations]
+    assert recorded.hubs[0].i0 == pytest.approx(0.7)
+
+
 def test_resolve_floor_crossing_retires_attention_not_memory() -> None:
     existing = hub(i0=0.1, items=(hitem("m1", HubItemRole.SUBJECT, "k1"),))
     result = maintain_surface((existing,), (AttentionTick(),), at=T0, policies=policies(), ids=_IDS)
@@ -269,3 +290,49 @@ def test_unrelated_item_does_not_rearm_existing_hub_timers() -> None:
     retained = next(value for value in result.hubs if value.hub_id == existing.hub_id)
     assert retained == existing
     assert all(intent.hub_id != existing.hub_id for intent in result.timer_intents)
+
+
+def test_a_replaced_claim_refreshes_the_summary_without_a_bump() -> None:
+    existing = hub(summary="runs Mon-Sat ~07:00", items=(hitem("m1"),))
+    result = maintain_surface(
+        (existing,),
+        (change(delta(op="updated", text="runs Mon-Fri ~06:30")),),
+        at=at(1),
+        policies=policies(),
+        ids=_IDS,
+    )
+    assert result.hubs[0].summary == "runs Mon-Fri ~06:30"
+    assert result.hubs[0].i0 == existing.i0
+    assert "bump" not in [op.kind for op in result.operations]
+
+
+def test_an_attached_item_that_becomes_contested_changes_role() -> None:
+    existing = hub(items=(hitem("m1"),))
+    contested = maintain_surface(
+        (existing,),
+        (change(delta(op="updated", contested=True)),),
+        at=at(1),
+        policies=policies(),
+        ids=_IDS,
+    )
+    assert contested.hubs[0].items[0].role is HubItemRole.CONTESTED
+    settled = maintain_surface(
+        contested.hubs,
+        (change(delta(op="updated", contested=False)),),
+        at=at(2),
+        policies=policies(),
+        ids=_IDS,
+    )
+    assert settled.hubs[0].items[0].role is HubItemRole.SUBJECT
+
+
+def test_an_update_to_a_secondary_item_keeps_the_hub_summary() -> None:
+    existing = hub(summary="70 kg by Dec 31", items=(hitem("g1"), hitem("m2")))
+    result = maintain_surface(
+        (existing,),
+        (change(delta(item_id="m2", op="updated", text="1650 kcal")),),
+        at=at(1),
+        policies=policies(),
+        ids=_IDS,
+    )
+    assert result.hubs[0].summary == "70 kg by Dec 31"

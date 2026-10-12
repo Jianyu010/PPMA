@@ -198,7 +198,8 @@ class FixtureStore(CassetteStore):
             raise ReplayMiss(f"no {port} fixture for task {task!r}, trigger {trigger!r}")
         if len(found) > 1:
             raise ReplayConflict(f"ambiguous fixtures: {[fixture.id for fixture in found]}")
-        if not epoch_value and "@today" in canonical_json(found[0].model_dump(mode="json")):
+        authored = canonical_json(found[0].model_dump(mode="json"))
+        if not epoch_value and ("@today" in authored or "@date(today" in authored):
             raise CassetteError("relative fixtures require an explicit epoch")
         return found[0].record(context)
 

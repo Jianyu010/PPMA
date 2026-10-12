@@ -74,7 +74,10 @@ The persistent, doorbell-triggered daemon.
 - **Doorbell & ingress** — validates app event batches before recording (ledger sequence, dedupe on
   `id`), enforces ingress rules (`check_inbound`) before anything is recorded (ADR-0011), then routes
   new events to lanes. Internal timers and dispatch results enter lanes as typed triggers; they do not
-  pass the app-message doorbell.
+  pass the app-message doorbell. In the demo profile an inbound sequencer (`runtime/sequencer.py`)
+  stages accepted messages durably (the Core's inbound stage, before the `202`) and records them
+  one per idle take, in a canonical order, so concurrent app answers cannot reorder the ledger
+  between takes.
 - **System-1 router** — fast, cheap classification and gating (`decide` port; JEV-class models fit
   here). Most events short-circuit to NOOP or a trivial update. `user.*` events are never triaged away:
   a user is waiting, so they go to the `interactive` lane.
@@ -93,8 +96,10 @@ Runtime executes routing and lifecycle. It never decides domain truth or commits
 through the single `Deliberation.run` path. Intake admits source-bound observations, applies the
 pure memory kernel, consolidates eligible items and maintains surface pointers in one versioned
 commit. A committed surface change triggers action; proposals pass the manifest gate and calibrated
-command scoring before commit. Action cursors coalesce queued reviews against the state actually
-read. Commands and dispatches link only to accepted hubs. Outcome and expiry bookkeeping releases
+command scoring before commit. Each surface change is committed as a pending review attributed
+to the event (or hub action timer) that caused it; an action pass reviews the changes its trigger
+names, presents that cause as its trigger and removes them in its own commit, so a later intake
+cannot re-attribute it and the version cursor never skips an unreviewed cause. Commands and dispatches link only to accepted hubs. Outcome and expiry bookkeeping releases
 pending links. Memory support estimates never become command confidence.
 
 Domain reasoning is a declared hand-written south-port fixture adapter (`adapters.models.demo`),
@@ -139,12 +144,12 @@ Built today: fake-rule Deliberation, gate, commit, views, calibration, expiry. P
 |---|---|
 | `NOOP` | nothing to do; the surface did not move enough to act |
 | `UPDATE_STATE` | intake committed a delta; apps get `ppma.memory_updated` if a view changed |
-| `ISSUE_COMMAND` | Runtime delivers a command (app tool or `ui.*`) with calibrated confidence |
+| `ISSUE_COMMAND` | Runtime delivers a command (app tool or `ui.*`) with calibrated confidence; a dispatch proposed with it is queued by the same decision |
 | `DISPATCH` | Runtime queues a bounded dispatch; its result returns through intake for review |
 
 ### 03 Agent Module — `src/ppma/agents/` (Built)
 
-Bounded, goal-oriented execution launched only on `DISPATCH`.
+Bounded, goal-oriented execution launched only by a decision that carries a dispatch request.
 
 - **Dispatch envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline,
   stop conditions. Assembled by the Runtime from the Core's decision. Agents get context as data in the

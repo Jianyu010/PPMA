@@ -6,6 +6,8 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from ppma.adapters.models._demo_attention import Emitter, Events, Results
+from ppma.adapters.models._demo_copy import slot
+from ppma.adapters.models._demo_tennis import partners
 
 
 def mail_actions(
@@ -23,6 +25,7 @@ def mail_actions(
     for type_ in ["calendar.event_added", "calendar.event_updated"]:
         for event in events(type_):
             blocks[event["payload"]["event_id"]] = event["payload"]
+    every = dict(blocks)  # removed blocks too: what a meeting displaced
     for event in events("calendar.event_removed"):
         blocks.pop(event["payload"]["event_id"], None)
     preference = any(
@@ -86,11 +89,21 @@ def mail_actions(
                             },
                             "The user's pinned rule prioritizes meetings over PPMA suggestions",
                         )
+    weekend = monday + timedelta(days=5)
+
+    def this_week(value: str | None) -> bool:
+        return value is not None and monday <= datetime.fromisoformat(value) < weekend + timedelta(
+            2
+        )
+
+    # Only this week's runs displaced by this week's meetings make the evenings "fill up".
     displaced = [
-        command for command in issued if str(command.get("effect_key", "")).startswith("move:")
+        command
+        for command in issued
+        if str(command.get("effect_key", "")).startswith("move:")
+        and this_week(every.get(command["effect_key"].removeprefix("move:"), {}).get("start"))
     ]
-    if displaced and len(meetings) >= 2:
-        weekend = monday + timedelta(days=5)
+    if displaced and sum(this_week(meeting["start"]) for meeting in meetings) >= 2:
         key = "tennis-slots:" + weekend.date().isoformat()
         emit(
             key,
@@ -106,6 +119,7 @@ def mail_actions(
         availability = result("calendar.find_free_slots", key)
         if availability:
             options = []
+            starts: list[datetime] = []
             for slot in availability.get("slots", []):
                 start = datetime.fromisoformat(slot["start"])
                 boundary = datetime.fromisoformat(slot["end"])
@@ -119,10 +133,15 @@ def mail_actions(
                     end = preferred + timedelta(hours=3)
                     if preferred < start or end > boundary:
                         continue
+                    # Delayed processing: a slot already under way can no longer be offered,
+                    # and offering it would make the ask expire on arrival.
+                    if preferred <= now:
+                        continue
                     label = preferred.strftime("%a %H:%M")
                     if label in options:
                         continue
                     options.append(label)
+                    starts.append(preferred)
                     emit(
                         "tennis:" + preferred.date().isoformat(),
                         "calendar",
@@ -139,28 +158,25 @@ def mail_actions(
                         "The calendar has a free weekend slot for reversible tennis suggestions",
                     )
             if options:
-                partners = sorted(
-                    {
-                        item["claim"]["data"]["object"]
-                        for item in context["memory"]
-                        if item["category"] == "relation"
-                        and item["claim"]["data"].get("relation") == "tennis partner"
-                    }
-                )
+                # The 3 h block is two 90-minute singles: suggest one partner per match.
+                suggested = [name for name, _ in partners(events, now)][:2]
                 emit(
                     "tennis-ask:" + weekend.date().isoformat(),
                     "megaentrance",
                     "ui.ask",
                     {
                         "question": (
-                            "Evenings are filling up. Pick a tennis slot and name who to invite. "
-                            "Suggested partners: "
+                            "Evenings are filling up. Swap the lost runs for 3 h of tennis "
+                            "singles? Pick a slot and who to invite. Suggested: "
                         )
-                        + ", ".join(partners),
+                        + ", ".join(suggested),
                         "options": options,
                         "allow_free_text": True,
                     },
                     "Ask before inviting anyone or confirming a commitment",
+                    # Open until the earliest offered slot starts, never past it; every
+                    # offered slot is still in the future, so the ask never arrives expired.
+                    expires=min(starts),
                 )
     from ppma.adapters.models._demo_replies import reply_actions
 
@@ -207,14 +223,19 @@ def invitation_dispatch(
         contacts.sort(key=lambda address: answer.lower().index(address.split("@")[0].lower()))
         if not contacts:
             continue
-        candidates = [
-            block
-            for block in blocks.values()
-            if block["owner"] == "ppma" and block["title"] == "Tennis singles"
-        ]
-        replacement = re.search(r"from (\S+) to (\S+)\.", ask["args"]["question"])
+        candidates = sorted(
+            (
+                block
+                for block in blocks.values()
+                if block["owner"] == "ppma" and block["title"] == "Tennis singles"
+            ),
+            key=lambda block: datetime.fromisoformat(block["start"]),
+        )
+        _, marker, half = str(ask.get("effect_key", "")).partition(":replace:")
+        replacement = bool(marker)
         if replacement:
-            candidates = [{"start": replacement[1], "end": replacement[2]}]
+            start, end = half.split("/")
+            candidates = [{"start": start, "end": end}]
         elif "sat" in answer.lower():
             candidates = [
                 block
@@ -228,17 +249,31 @@ def invitation_dispatch(
                 if datetime.fromisoformat(block["start"]).weekday() == 6
             ]
         else:
+            # The index names one of the ask's offered labels, not a position in report order.
             index = (payload.get("result") or {}).get("option_index")
-            if index is None or index >= len(candidates):
+            offered = ask["args"].get("options") or []
+            if index is None or not 0 <= index < len(offered):
                 continue
-            candidates = [candidates[index]]
+            candidates = [
+                block
+                for block in candidates
+                if datetime.fromisoformat(block["start"]).strftime("%a %H:%M") == offered[index]
+            ]
         if len(candidates) != 1:
             continue
         selected = candidates[0]
+        day = datetime.fromisoformat(selected["start"])
+        label = slot(day, datetime.fromisoformat(selected["end"]))
+        # One thread per invitation; a replacement invite starts its own.
+        thread = f"tennis-{day:%a}".lower()
+        if replacement:
+            thread += "-" + "-".join(address.split("@")[0].lower() for address in contacts)
         scope: dict[str, Any] = {
             "recipients": contacts,
             "slot": {"start": selected["start"], "end": selected["end"]},
-            "subject": "Tennis " + datetime.fromisoformat(selected["start"]).strftime("%A"),
+            "subject": "Tennis " + day.strftime("%A"),
+            "thread_id": thread,
+            "label": label,
             "tone": [event["payload"]["body"] for event in events("mail.sent")][-3:],
         }
         scope["max_commands"] = len(contacts)
@@ -249,7 +284,8 @@ def invitation_dispatch(
             {"path": "commands.*.args.to", "one_of": contacts},
             {"path": "commands.*.slot", "equals": scope["slot"]},
             {"path": "commands.*.args.subject", "equals": scope["subject"]},
-            {"path": "commands.*.args.body", "contains": [selected["start"], selected["end"]]},
+            {"path": "commands.*.args.thread_id", "equals": thread},
+            {"path": "commands.*.args.body", "contains": [label]},
         ]
         return {
             "title": "Draft tennis invitations",

@@ -11,6 +11,7 @@ only — it never decides domain truth and never commits state.
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from ppma.agents.sandbox import Sandbox
 from ppma.epistemic.commit import CONVERSE_TURN
@@ -20,6 +21,7 @@ from ppma.epistemic.triggers import (
     BACKGROUND,
     DISPATCHES,
     INTERACTIVE,
+    EventTrigger,
     Profile,
     SurfaceChangedTrigger,
     TimerTrigger,
@@ -35,6 +37,7 @@ from ppma.runtime.doorbell import Doorbell
 from ppma.runtime.lanes import Lane, LaneItem, Lanes
 from ppma.runtime.router import Router
 from ppma.runtime.scheduler import Scheduler
+from ppma.runtime.sequencer import InboundSequencer
 from ppma_contracts.converse import (
     ConverseDelta,
     ConverseDone,
@@ -50,6 +53,15 @@ _UNKNOWN_APP_VERSION = "0.0.0"
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+def _causes(trigger: Trigger) -> tuple[str, ...]:
+    """The cause ids under which intake recorded a trigger's surface change for review."""
+    if isinstance(trigger, EventTrigger):
+        return (trigger.message.id,)
+    if isinstance(trigger, TimerTrigger):
+        return (f"timer:{trigger.timer_id}",)
+    return ()
 
 
 class Runtime:
@@ -73,6 +85,8 @@ class Runtime:
         state: StateReader | None = None,
         recovery_spaces: tuple[str, ...] = ("demo",),
         close: tuple[Callable[[], Awaitable[None]], ...] = (),
+        inbound_quiet: float | None = None,
+        parked: Callable[[asyncio.Task[Any]], bool] = lambda task: False,
     ) -> None:
         self._core = core
         self._router = router
@@ -101,12 +115,27 @@ class Runtime:
         )
         self.doorbell = Doorbell(core, router, lanes)
         self.delivery = Delivery(ledger)
+        # Demo profile: record concurrent app messages in a deterministic order (plan §9).
+        self._sequencer = (
+            InboundSequencer(
+                ledger,
+                core,
+                self.doorbell.record,
+                lambda: not self._working(parked),
+                quiet=inbound_quiet,
+            )
+            if inbound_quiet is not None
+            else None
+        )
+        self.doorbell.sequencer = self._sequencer
 
     async def start(self) -> None:
         """Start every lane's worker pool."""
         self.delivery.open()
         for lane in self._lanes.values():
             await lane.start()
+        if self._sequencer is not None:
+            await self._sequencer.start()
         if self._scheduler is not None and self._state is not None:
             for space in self._recovery_spaces:
                 await self._scheduler.refresh(space)
@@ -123,9 +152,23 @@ class Runtime:
                         )
                     )
 
+    def busy(self, parked: Callable[[asyncio.Task[Any]], bool]) -> bool:
+        """Whether inbound is held, or lane work or a tracked task is outstanding and unparked."""
+        held = self._sequencer is not None and self._sequencer.busy
+        return held or self._working(parked)
+
+    def _working(self, parked: Callable[[asyncio.Task[Any]], bool]) -> bool:
+        """Whether lane work or a tracked task is outstanding and not parked on the clock."""
+        tasks = (*self._tasks, *(self._scheduler.tasks() if self._scheduler else ()))
+        return any(lane.busy for lane in self._lanes.values()) or any(
+            not task.done() and not parked(task) for task in tasks
+        )
+
     async def stop(self) -> None:
         """Stop every lane's worker pool, then cancel and await any outstanding dispatch tasks."""
         self.delivery.close()
+        if self._sequencer is not None:
+            await self._sequencer.stop()
         if self._scheduler is not None:
             await self._scheduler.stop()
         for lane in self._lanes.values():
@@ -145,7 +188,7 @@ class Runtime:
         on_delta: Callable[[str], Awaitable[None]] | None,
     ) -> Handled:
         handled = await self._core.handle(trigger, profile, on_delta=on_delta)
-        if handled.decision.kind is DecisionKind.DISPATCH and handled.dispatch_id is not None:
+        if handled.decision.dispatch is not None and handled.dispatch_id is not None:
             task = asyncio.create_task(
                 self._dispatches.start_dispatch(
                     trigger.space, handled.decision, handled.dispatch_id
@@ -166,6 +209,7 @@ class Runtime:
                     isinstance(trigger, TimerTrigger)
                     and trigger.payload.get("timer_key")
                     and trigger.payload.get("kind") == "hub_action"
+                    and handled.decision.kind is not DecisionKind.NOOP  # a stale timer is NOOP
                 ):
                     changed = (*changed, str(trigger.payload["timer_key"]))
                 if changed:
@@ -177,6 +221,7 @@ class Runtime:
                                 changed,
                                 self._clock(),
                                 handled.applied.version,
+                                _causes(trigger),
                             )
                         )
                     )

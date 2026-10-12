@@ -3,6 +3,8 @@
 from datetime import datetime, timedelta
 from typing import Any
 
+from ppma.adapters.models._demo_copy import drifting
+
 
 def propose(context: dict[str, Any]) -> dict[str, Any]:
     now = datetime.fromisoformat(context["clock"])
@@ -116,6 +118,8 @@ def propose(context: dict[str, Any]) -> dict[str, Any]:
                 if abs(value.hour * 60 + value.minute - start.hour * 60 - start.minute) <= 30
             ]
             lead = max(5, ((max(offsets) - min(offsets) + 9) // 5) * 5) if offsets else 15
+            # Settled only once two full plan weeks of runs are in; an earlier spread still moves.
+            settled = len(offsets) >= 2 * len(running.get("weekdays", []))
             days = {
                 "mon": "MO",
                 "tue": "TU",
@@ -126,7 +130,7 @@ def propose(context: dict[str, Any]) -> dict[str, Any]:
                 "sun": "SU",
             }
             weekdays = [days[day] for day in running.get("weekdays", [])]
-            if weekdays:
+            if weekdays and settled:
                 emit(
                     "usual-running-plan",
                     "calendar",
@@ -144,6 +148,9 @@ def propose(context: dict[str, Any]) -> dict[str, Any]:
                     "Repeated morning runs support the app's reported weekly plan",
                 )
 
+    from ppma.adapters.models._demo_tennis import weekly_tennis
+
+    weekly_tennis(context, emit, events)
     monday = (now - timedelta(days=now.weekday())).replace(
         hour=0, minute=0, second=0, microsecond=0
     )
@@ -241,12 +248,8 @@ def propose(context: dict[str, Any]) -> dict[str, Any]:
                             "megaentrance",
                             "ui.notify",
                             {
-                                "title": "Recovery suggestions",
-                                "body": (
-                                    f"The apps report a {balance['gap']} kcal gap and "
-                                    f"about {duration['minutes']} minutes of running. "
-                                    f"I pencilled in {len(chosen)} available evening runs."
-                                ),
+                                "title": "This week is drifting",
+                                "body": drifting(meals, now, balance, duration, len(chosen)),
                             },
                             "Explain the cross-app plan using the apps' own numbers",
                         )

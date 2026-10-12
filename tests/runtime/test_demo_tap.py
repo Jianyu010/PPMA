@@ -278,3 +278,27 @@ def test_timer_entries_describe_only_committed_intents() -> None:
     )
     _, page = tap.snapshot(_SPACE, after=0, limit=10)
     assert page[-1]["status"] == "completed"
+
+
+def test_decision_trigger_kinds_name_their_source() -> None:
+    tap = DemoTap(CursorPool())
+    refs = {
+        "surface:7": "surface",
+        "timer:expiry:c1": "timer",
+        "dispatch:d1": "dispatch",
+        "m1": "event",
+    }
+    for ref in refs:
+        decision_id = new_ulid()
+        tap.observe(
+            _state(
+                _SPACE,
+                decision_id,
+                (
+                    f"decisions/{decision_id}",
+                    {"kind": "noop", "rationale": "r", "basis": [], "trigger": ref},
+                ),
+            )
+        )
+    _, page = tap.snapshot(_SPACE, after=0, limit=10)
+    assert {entry["trigger"]["ref"]: entry["trigger"]["kind"] for entry in page} == refs

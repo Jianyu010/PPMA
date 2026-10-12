@@ -59,10 +59,10 @@ async def set_clock(body: ClockPatch, request: Request) -> dict[str, Any]:
     generation = _controller(request).current
     try:
         if body.now is not None:
-            generation.clock.set(datetime.fromisoformat(body.now))
+            await generation.clock.set(datetime.fromisoformat(body.now))
         else:
             assert body.advance_seconds is not None
-            generation.clock.advance_seconds(body.advance_seconds)
+            await generation.clock.advance_seconds(body.advance_seconds)
     except ClockRewindError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (ValueError, OverflowError) as exc:

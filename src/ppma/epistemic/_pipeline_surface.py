@@ -25,8 +25,13 @@ def surface_deltas(
     message: Message,
     decision_id: str,
     ids: Callable[[], str],
+    command_hub: str | None = None,
 ) -> list[Delta]:
-    """Maintain pointers and lifecycle; do not reinterpret any item's claim."""
+    """Maintain pointers and lifecycle; do not reinterpret any item's claim.
+
+    ``command_hub`` is the hub recorded on the command an outcome settles. PPMA's own expiry may
+    already have unlinked an ask, yet the app's later ``expired``/``asked`` still bumps that hub.
+    """
     del decision_id
     hubs = tuple(Hub.model_validate(value) for value in values)
     events: list[SurfaceChange] = [ItemDeltaChange(delta=change) for change in changes]
@@ -34,9 +39,17 @@ def surface_deltas(
         status = str(message.payload["status"])
         if status == "expired" and message.payload.get("path") == "asked":
             # The command must remain linked until its attention effect has been applied.
-            events.append(AttentionSignal(command_id=message.causation_id, effect="ignored"))
+            events.append(
+                AttentionSignal(
+                    command_id=message.causation_id, effect="ignored", hub_id=command_hub
+                )
+            )
         elif status == "dismissed":
-            events.append(AttentionSignal(command_id=message.causation_id, effect="dismissed"))
+            events.append(
+                AttentionSignal(
+                    command_id=message.causation_id, effect="dismissed", hub_id=command_hub
+                )
+            )
         events.append(CommandSettled(command_id=message.causation_id, status=status))
     reduced = maintain_surface(
         hubs,

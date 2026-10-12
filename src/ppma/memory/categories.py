@@ -5,6 +5,7 @@ policies. Nothing here names an app, suite or domain: identity fields are suppli
 claim data. Adding a category is a maintainer action (ADR-0017 §4), registered in ``bootstrap``.
 """
 
+import json
 from collections.abc import Mapping
 from datetime import timedelta
 from typing import Protocol
@@ -108,8 +109,12 @@ class CategorySpec(BaseModel):
 
     @staticmethod
     def identity_key_from_parts(parts: Mapping[str, str]) -> str:
-        """Canonicalise identity parts so wording changes never create a duplicate identity."""
-        return "|".join(f"{key}={value}" for key, value in parts.items())
+        """Canonicalise identity parts so wording changes never create a duplicate identity.
+
+        Canonical JSON (sorted keys, no whitespace) escapes every component, so values containing
+        separators such as ``|`` or ``=`` can never make two different identities collide.
+        """
+        return json.dumps(dict(parts), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
     def is_statistical(self, origin: Origin) -> bool:
         """True when a contrary observation is a data point, not a contradiction (ADR-0016 §3)."""

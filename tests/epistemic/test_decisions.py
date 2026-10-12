@@ -39,6 +39,7 @@ def _decision(kind: DecisionKind, **fields: object) -> ActivationDecision:
         (DecisionKind.ISSUE_COMMAND, {"commands": (_COMMAND,)}),
         (DecisionKind.ISSUE_COMMAND, {"commands": (_COMMAND,), "deltas": (_DELTA,)}),
         (DecisionKind.DISPATCH, {"dispatch": _DISPATCH}),
+        (DecisionKind.ISSUE_COMMAND, {"commands": (_COMMAND,), "dispatch": _DISPATCH}),
     ],
 )
 def test_well_formed_decisions_are_accepted(kind: DecisionKind, fields: dict[str, object]) -> None:

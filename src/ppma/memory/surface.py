@@ -122,7 +122,9 @@ def maintain_surface(
                 updated = hub.without_dispatch(change.dispatch_id)
                 work[hub.hub_id] = _maybe_resolve(updated, ops, "dispatch_settled")
         elif isinstance(change, AttentionSignal):
-            hub = _find_by_command(work, change.command_id)
+            hub = _find_by_command(work, change.command_id) or (
+                work.get(change.hub_id) if change.hub_id else None
+            )
             if hub is not None and change.effect in ("ignored", "dismissed"):
                 work[hub.hub_id] = hub.with_bump(
                     policies.attention.bump_ignored_ask, at, policies.attention
@@ -185,7 +187,9 @@ def _apply_item_delta(
 
     if hub is not None:
         if any(entry.item_id == delta.item_id for entry in hub.items):
-            return  # repeat support: never bump
+            # Repeat support never bumps, but the hub must follow the item's current claim.
+            work[hub.hub_id] = _refresh_attached(hub, delta)
+            return
         role = HubItemRole.CONTESTED if delta.contested else HubItemRole.SUBJECT
         attached = hub.with_item(delta.item_id, role, identity_key=delta.identity_key)
         ops.append(
@@ -224,6 +228,29 @@ def _apply_item_delta(
             identity_key=delta.identity_key,
         )
     )
+
+
+def _refresh_attached(hub: Hub, delta: ViewDelta) -> Hub:
+    """Follow an attached item's update: its contested role, and the summary it spawned.
+
+    A replaced claim keeps its item id, so the hub's summary (taken from its first item at spawn)
+    follows that item's text; a subject that became contested (or settled) switches role. Other
+    roles (supporting, goal) are the attacher's choice and are left alone.
+    """
+    entries = []
+    for entry in hub.items:
+        if entry.item_id == delta.item_id and entry.role in _CONTEST_ROLES:
+            role = HubItemRole.CONTESTED if delta.contested else HubItemRole.SUBJECT
+            entry = entry.model_copy(update={"role": role})
+        entries.append(entry)
+    update: dict[str, object] = {"items": tuple(entries)}
+    if hub.items and hub.items[0].item_id == delta.item_id:
+        update["summary"] = delta.text
+    refreshed = hub.model_copy(update=update)
+    return hub if refreshed == hub else refreshed
+
+
+_CONTEST_ROLES = frozenset({HubItemRole.SUBJECT, HubItemRole.CONTESTED})
 
 
 def _maybe_resolve(hub: Hub, ops: list[SurfaceOperation], reason: str) -> Hub:

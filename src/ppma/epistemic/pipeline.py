@@ -12,6 +12,7 @@ from typing import Any
 
 from ppma.epistemic._pipeline_intake import admitted_operations as admitted_operations
 from ppma.epistemic._pipeline_intake import intake
+from ppma.epistemic._pipeline_pending import event_cause, pending_entries, take
 from ppma.epistemic._pipeline_plans import ActionPlan as ActionPlan
 from ppma.epistemic._pipeline_plans import IntakePlan as IntakePlan
 from ppma.epistemic._pipeline_timers import expiry, scheduled
@@ -22,6 +23,7 @@ from ppma.epistemic.decisions import (
     DecisionKind,
     Delta,
     DispatchRequest,
+    scored_basis,
 )
 from ppma.epistemic.triggers import (
     COMMAND_EXPIRY,
@@ -71,7 +73,7 @@ class Pipeline:
         self._guide_path = guide_path
         self._ids = ids
 
-    async def _context(self, space: str) -> dict[str, Any]:
+    async def _context(self, space: str, trigger: dict[str, Any]) -> dict[str, Any]:
         records = await self._state.list(space)
         manifests = await self._state.list("_ppma", prefix="apps/")
         return {
@@ -83,11 +85,7 @@ class Pipeline:
                 if r.key.startswith(("commands/", "dispatches/", "scheduler/", "calibration/"))
             ],
             "manifests": [dict(r.value) for r in manifests],
-            "trigger": (
-                dict(record.value)
-                if (record := await self._state.get(space, "intake/latest_event")) is not None
-                else {"kind": "surface"}
-            ),
+            "trigger": trigger,
             "guide": self._guide,
             "clock": self._clock().isoformat(),
         }
@@ -112,25 +110,31 @@ class Pipeline:
         return None
 
     async def _intake(self, trigger: EventTrigger) -> ActivationDecision:
+        version = await self._state.version(trigger.space)
         return await intake(
-            self._state,
             self._extractor,
             self._clock,
             self._ids,
             self._guide,
             self._guide_path,
-            await self._context(trigger.space),
+            await self._context(trigger.space, event_cause(trigger.message)),
             trigger,
+            version,
+            await pending_entries(self._state, trigger.space),
         )
 
     async def _action(self, trigger: SurfaceChangedTrigger) -> ActivationDecision:
         decision_id = self._ids()
         version = await self._state.version(trigger.space)
         cursor = await self._state.get(trigger.space, ACTION_CURSOR)
-        if cursor is not None and int(cursor.value["version"]) >= trigger.version:
+        selected, reviewed = take(await pending_entries(self._state, trigger.space), trigger.causes)
+        if not selected and cursor is not None and int(cursor.value["version"]) >= trigger.version:
             return ActivationDecision(decision_id, DecisionKind.NOOP, "Surface already reviewed")
-        context = await self._context(trigger.space)
-        context["diff"] = list(trigger.diff)
+        # The context's trigger is the change under review, never whatever intake ran last.
+        cause = dict(selected[-1]["cause"]) if selected else {"kind": "surface"}
+        diff = list(dict.fromkeys([*trigger.diff, *(k for e in selected for k in e["diff"])]))
+        context = await self._context(trigger.space, cause)
+        context["diff"] = diff
         generation = await self._generator.generate(
             GenerateRequest(
                 messages=(ChatMessage("user", json.dumps(context)),), task="surface.action"
@@ -140,6 +144,7 @@ class Pipeline:
             await self._extractor.extract(generation.text, ActionPlan, task="surface.action_plan")
         ).value
         commands: list[CommandDraft] = []
+        scores: list[BasisRef] = []
         for candidate in plan.commands:
             choice = await self._decider.decide(
                 DecideRequest(
@@ -165,10 +170,13 @@ class Pipeline:
                     candidate.expires_at,
                     candidate.hub_id,
                     candidate.effect_key,
+                    choice.provenance.adapter,
                 )
             )
+            scores.append(scored_basis("surface.command", choice.provenance))
         deltas = (
             Delta(ACTION_CURSOR, {"version": version, "at": self._clock().isoformat()}),
+            *((reviewed,) if reviewed is not None else ()),
             *(
                 Delta(
                     f"scheduler/timers/{timer.timer_id}",
@@ -183,44 +191,30 @@ class Pipeline:
             ),
         )
         basis = (
-            *tuple(BasisRef("state", key) for key in trigger.diff),
+            *(
+                BasisRef("timer", cause_id.removeprefix("timer:"))
+                if cause_id.startswith("timer:")
+                else BasisRef("event", cause_id)
+                for cause_id in dict.fromkeys(entry["cause_id"] for entry in selected)
+            ),
+            *tuple(BasisRef("state", key) for key in diff),
             BasisRef(
                 "model",
                 generation.provenance.adapter,
                 generation.provenance.request_id or generation.provenance.model,
             ),
+            *dict.fromkeys(scores),
         )
-        if commands:
+        dispatch = _dispatch_request(plan)
+        if commands or dispatch is not None:
+            # Commands and a dispatch proposed together are one decision; neither is dropped.
             return ActivationDecision(
                 decision_id,
-                DecisionKind.ISSUE_COMMAND,
+                DecisionKind.ISSUE_COMMAND if commands else DecisionKind.DISPATCH,
                 plan.rationale,
                 basis=basis,
                 deltas=deltas,
                 commands=tuple(commands),
-                expected_version=version,
-            )
-        if plan.dispatch:
-            proposal = plan.dispatch
-            dispatch = DispatchRequest(
-                proposal.title,
-                proposal.goal,
-                tuple(proposal.completion_criteria),
-                tuple(ContextItem(item.ref, item.content) for item in proposal.context),
-                Budget(proposal.max_wall_seconds),
-                tuple(proposal.tool_scope),
-                tuple(proposal.stop_conditions),
-                proposal.deadline,
-                proposal.return_to,
-                proposal.effect_key,
-                proposal.hub_id,
-            )
-            return ActivationDecision(
-                decision_id,
-                DecisionKind.DISPATCH,
-                plan.rationale,
-                basis=basis,
-                deltas=deltas,
                 dispatch=dispatch,
                 expected_version=version,
             )
@@ -238,3 +232,23 @@ class Pipeline:
 
     async def _expire(self, trigger: TimerTrigger) -> ActivationDecision:
         return await expiry(self._state, trigger, self._ids)
+
+
+def _dispatch_request(plan: ActionPlan) -> DispatchRequest | None:
+    """The plan's proposed dispatch as a request, if any."""
+    proposal = plan.dispatch
+    if proposal is None:
+        return None
+    return DispatchRequest(
+        proposal.title,
+        proposal.goal,
+        tuple(proposal.completion_criteria),
+        tuple(ContextItem(item.ref, item.content) for item in proposal.context),
+        Budget(proposal.max_wall_seconds),
+        tuple(proposal.tool_scope),
+        tuple(proposal.stop_conditions),
+        proposal.deadline,
+        proposal.return_to,
+        proposal.effect_key,
+        proposal.hub_id,
+    )

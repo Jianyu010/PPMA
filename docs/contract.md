@@ -285,6 +285,25 @@ allowed. Exactly one initial rewind is allowed — from the deterministic defaul
 `2026-10-13T06:00:00Z` back to the history date — and only before any move, recorded activity or pending sleeper;
 after that, a backward move needs `POST /_demo/reset`. Virtual `sleep` wakes when a move reaches its
 target and removes itself on cancellation, so command-expiry and dispatch timers follow sim time.
+A move steps through due sleepers in deadline order: the clock stands at each sleeper's target
+while the work it woke runs to quiescence (bounded), then lands on the requested instant. The
+`POST` returns after that work. Before moving, a move lets the current instant finish: it waits
+until the take has been quiet for 0.1 s of wall time, so an event an app posted just before the
+move is recorded at the instant it was sent. While a move steps, the apps already live at its
+destination, so PPMA never issues a command whose `expires_at` is not after the destination; the
+decision records it as not issued instead (core-wide, a command already past its deadline at the
+decision's own time is never issued). A long jump therefore records the same ledger as several
+short moves, except for commands that would only ever have reached the apps expired.
+
+**Inbound order.** Apps answer commands concurrently, so in the demo profile accepted messages are
+held (the `POST` still answers `202` with `accepted`/`duplicates` at once) and recorded one at a
+time, each once the take is idle and inbound has been quiet for 0.1 s, so a message's processing
+always lands before the next message. The next message is the canonical first of those held: each
+app's messages keep their arrival order, and apps interleave by `(occurred_at, app)`. Two takes
+of one scenario therefore record the same ledger whatever order the apps' posts raced in. A held
+message is staged durably in the take's store before the `202`, so `accepted` still means kept: a
+failed record is retried, and a message staged when the process stopped is recovered by the next
+run over the same store (ledger dedupe on `id` makes the recovery idempotent).
 
 **Ledger.** A diagnostic, append-only tap of *actually committed* records (never authoritative
 state). Common fields are `cursor`, `at` (demo time) and `kind`; `cursor` is per space, strictly
@@ -297,6 +316,8 @@ Finite requests are serialized with reset. Kinds and fields:
 - `outcome`: `message_id, command_id, command_type|null, source_app, status, path, result?`
   (`auto`/`asked` is never invented; an unknown command type is `null`).
 - `decision`: `decision_id, trigger{kind,ref}, activation, rationale, basis[], command_ids[]`.
+  `trigger.kind` is `event` or `outcome` (ref: the message id), `timer` (`timer:<id>`),
+  `dispatch` (`dispatch:<id>`) or `surface` (`surface:<version>`, an action pass).
 - `command`: `command_id, decision_id, target, type, args, confidence (the emitted calibrated
   value), expires_at`.
 - `memory`: `view, statement_id, op(added|updated|retired), text, confidence, origin, decision_id?`.

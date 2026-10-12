@@ -9,7 +9,14 @@ from pydantic import ValidationError
 
 from ppma.epistemic._dispatch_scope import check_scope
 from ppma.epistemic._pipeline_plans import ToolCandidate
-from ppma.epistemic.decisions import ActivationDecision, BasisRef, CommandDraft, DecisionKind, Delta
+from ppma.epistemic.decisions import (
+    ActivationDecision,
+    BasisRef,
+    CommandDraft,
+    DecisionKind,
+    Delta,
+    scored_basis,
+)
 from ppma.epistemic.gate import Gate
 from ppma.epistemic.triggers import DispatchResultTrigger
 from ppma.gateway import Decider, DecideRequest
@@ -44,6 +51,7 @@ async def review_dispatch(
     result = trigger.result
     reasons = Gate(state).review_dispatch(result)
     commands: list[CommandDraft] = []
+    scores: list[BasisRef] = []
     if result.proposed_delta is not None:
         try:
             scopes = [
@@ -89,8 +97,10 @@ async def review_dispatch(
                             choice.probabilities["issue"],
                             choice.calibrated,
                             candidate.rationale,
+                            scored_by=choice.provenance.adapter,
                         )
                     )
+                    scores.append(scored_basis("surface.command", choice.provenance))
     status = "failed" if reasons else "completed"
     delta = Delta(
         record.key,
@@ -141,13 +151,15 @@ async def review_dispatch(
                 "Deliver the accepted report",
                 hub_id=str(hub_id) if hub_id else None,
                 effect_key="brief:" + trigger.dispatch_id,
+                scored_by=choice.provenance.adapter,
             )
         )
+        scores.append(scored_basis("surface.command", choice.provenance))
     return ActivationDecision(
         decision_id,
         DecisionKind.ISSUE_COMMAND if commands else DecisionKind.UPDATE_STATE,
         "Accept the reviewed dispatch result",
-        basis=basis,
+        basis=(*basis, *dict.fromkeys(scores)),
         deltas=tuple(deltas),
         commands=tuple(commands),
         expected_version=version,

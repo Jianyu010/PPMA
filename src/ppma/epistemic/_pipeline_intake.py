@@ -1,10 +1,11 @@
 """Interpretation admission, consolidation and surface maintenance propose one atomic intake."""
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import Any
 
+from ppma.epistemic._pipeline_pending import Entry, appended, event_cause
 from ppma.epistemic._pipeline_plans import IntakePlan
 from ppma.epistemic._pipeline_surface import surface_deltas
 from ppma.epistemic.decisions import ActivationDecision, BasisRef, DecisionKind, Delta
@@ -19,7 +20,6 @@ from ppma.memory.operations import MemoryOperation, Observe, Promote
 from ppma.memory.reducer import apply_operations
 from ppma.memory.surface import DEFAULT_SURFACE_POLICIES
 from ppma.memory.types import Origin, Provenance, SourceRef, Tier
-from ppma.persistence.read import StateReader
 from ppma_contracts.envelope import Message
 
 
@@ -79,7 +79,6 @@ def admitted_operations(
 
 
 async def intake(
-    state: StateReader,
     extractor: Extractor,
     clock: Callable[[], datetime],
     ids: Callable[[], str],
@@ -87,11 +86,16 @@ async def intake(
     guide_path: str,
     context: dict[str, Any],
     trigger: EventTrigger,
+    version: int,
+    pending: Sequence[Entry] = (),
 ) -> ActivationDecision:
-    """Propose state only; effects require a later SurfaceChangedTrigger."""
+    """Propose state only; effects require a later SurfaceChangedTrigger.
 
+    ``version`` is the space version read *before* ``context`` was built, so a write that the
+    context missed makes this proposal stale instead of silently committing over it. A surface
+    change is recorded as ``pending`` review attributed to this event (``_pipeline_pending``).
+    """
     decision_id = ids()
-    version = await state.version(trigger.space)
     context["event"] = trigger.message.model_dump(mode="json")
     extraction = await extractor.extract(json.dumps(context), IntakePlan, task="memory.interpret")
     operations = admitted_operations(extraction.value, trigger.message, decision_id)
@@ -168,8 +172,21 @@ async def intake(
             },
         )
     )
+    commands = {
+        record["key"]: record["value"]
+        for record in context["state_records"]
+        if record["key"].startswith("commands/")
+    }
+    settled = commands.get(f"commands/{trigger.message.causation_id}", {})
     deltas.extend(
-        surface_deltas(context["hubs"], reduction.view_deltas, trigger.message, decision_id, ids)
+        surface_deltas(
+            context["hubs"],
+            reduction.view_deltas,
+            trigger.message,
+            decision_id,
+            ids,
+            settled.get("hub_id") if trigger.message.type == "command.outcome" else None,
+        )
     )
     if extraction.value.attention is not None:
         attention = extraction.value.attention
@@ -211,12 +228,9 @@ async def intake(
                 Delta(key, {**existing_hubs[hub_id], "review_event_id": trigger.message.id})
             )
     message = trigger.message
-    deltas.append(
-        Delta(
-            "intake/latest_event",
-            {"type": message.type, "source_app": message.source.app, "event_id": message.id},
-        )
-    )
+    surfaced = [delta.key for delta in deltas if delta.key.startswith("surface/hubs/")]
+    if surfaced:
+        deltas.append(appended(pending, message.id, event_cause(message), surfaced))
     if message.type == "command.outcome" and message.causation_id:
         deltas.append(
             label_delta(

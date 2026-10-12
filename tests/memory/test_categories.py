@@ -94,5 +94,21 @@ def test_a_custom_spec_can_be_registered_without_touching_the_defaults() -> None
         authority=Authority(identity_source_field="source"),
         promotion=PromotionPolicy(min_replicas=1),
     )
-    assert spec.identity_key(Claim(text="x", data={"person": "user"})) == "person=user"
+    assert spec.identity_key(Claim(text="x", data={"person": "user"})) == '{"person":"user"}'
     assert BetaSupportEstimator().confidence(supports=1, contrary=0) > 0.5
+
+
+def test_identity_components_containing_separators_never_collide() -> None:
+    spec = DEFAULT_REGISTRY.get("fact")
+    one = {"subject": "a|predicate=b", "predicate": "c", "scope": "s"}
+    two = {"subject": "a", "predicate": "b|predicate=c", "scope": "s"}
+    assert spec.identity_key(Claim(text="x", data=one)) != spec.identity_key(
+        Claim(text="x", data=two)
+    )
+
+
+def test_identity_key_is_canonical_json_of_the_parts() -> None:
+    spec = DEFAULT_REGISTRY.get("fact")
+    data = {"subject": "user", "predicate": "weight", "scope": "global"}
+    key = spec.identity_key(Claim(text="x", data=data))
+    assert key == '{"predicate":"weight","scope":"global","subject":"user"}'

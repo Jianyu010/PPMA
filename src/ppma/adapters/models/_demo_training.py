@@ -5,6 +5,9 @@ from typing import Any
 
 from ppma.adapters.models._demo_attention import Emitter, Events
 
+FRESH = timedelta(hours=1)
+"""A pre-training note is stale once its own hour has passed (a ``ui.notify``'s lifetime)."""
+
 
 def training_actions(
     context: dict[str, Any],
@@ -30,6 +33,8 @@ def training_actions(
             word in block["title"].lower() for word in ["run", "tennis", "training"]
         ):
             continue
+        if not block.get("rrule") and datetime.fromisoformat(block["start"]) < now:
+            continue  # the watch carries only upcoming training
         tags = sorted(set(block.get("tags", [])) | {"watch"})
         emit(
             key + ":tag:" + block["event_id"],
@@ -60,6 +65,14 @@ def training_actions(
         start = datetime.fromisoformat(event["payload"]["start"])
         if now <= start <= until and event["payload"]["kind"] in {"run", "tennis"}:
             sessions.append((event["event_id"], start, event["payload"]["kind"]))
+    # A pre-training timer reacts at its own due time, not when its pass is processed.
+    fired = {
+        record["value"]["timer_id"]: datetime.fromisoformat(record["value"]["fired_at"])
+        for record in context["state_records"]
+        if record["key"].startswith("scheduler/timers/")
+        and record["value"].get("status") == "completed"
+        and record["value"].get("fired_at")
+    }
     timers = []
     used = set()
     for _identifier, start, sport in sessions:
@@ -70,7 +83,8 @@ def training_actions(
         if effect in used:
             continue
         used.add(effect)
-        if due > now:
+        at = fired.get(effect)
+        if at is None and due > now:
             timers.append(
                 {
                     "timer_id": effect,
@@ -79,21 +93,22 @@ def training_actions(
                     "payload": {"purpose": "pre-training review"},
                 }
             )
-        elif now <= start:
+        elif at is not None and at <= start and now < at + FRESH:
             importance = (
                 float(hub["i0"])
-                * 2 ** (-(now - datetime.fromisoformat(hub["t0"])).total_seconds() / (36 * 3600))
+                * 2 ** (-(at - datetime.fromisoformat(hub["t0"])).total_seconds() / (36 * 3600))
                 if hub
                 else 0
             )
             severity = "Warning" if importance >= 0.4 else "Info"
             body = (
-                "Consider an easy run; stop if you feel unwell."
+                "Consider an easy run; stop and talk to a doctor if you feel unwell."
                 if sport == "run"
-                else "Consider rally pace; stop if dizzy."
+                else "Consider rally pace; stop if dizzy, and talk to a doctor if it persists."
             )
-            if importance < 0.15:
-                body = "No new episode reported; watching quietly. " + body
+            quiet = (at - since).days  # the watch starts at the reported episode
+            if severity == "Info" and quiet >= 3:
+                body = f"Rhythm normal {quiet} days, watching quietly. " + body
             emit(
                 effect,
                 "megaentrance",
