@@ -161,12 +161,18 @@ def attention_actions(
     if review_key not in existing and now <= until:
         vitals = events("health.vitals_recorded")
         resting = [event for event in vitals if event["payload"].get("kind") == "heart_rate"]
-        # The app's observations since the episode, plus its latest resting heart rate.
-        data = [
+        # The app's observations since the episode, plus its latest resting heart rate (once:
+        # a heart rate recorded since the episode is already among them).
+        since = [
             event
             for event in vitals + events("health.anomaly_detected")
             if datetime.fromisoformat(event["occurred_at"]) >= at
-        ] + resting[-1:]
+        ]
+        data = since + [
+            event
+            for event in resting[-1:]
+            if all(event["event_id"] != seen["event_id"] for seen in since)
+        ]
         dispatch = {
             "title": "Review the health app's recent observations",
             "goal": "Summarize the reported observations without diagnosis",
