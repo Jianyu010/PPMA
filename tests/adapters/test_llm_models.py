@@ -6,6 +6,7 @@ real.
 
 import asyncio
 import email.message
+import json
 import os
 import urllib.error
 from collections.abc import AsyncIterator
@@ -163,6 +164,33 @@ def test_decide_raises_after_two_bad_values() -> None:
 
     with pytest.raises(LLMError, match="decide task=t"):
         asyncio.run(inference.decide(DecideRequest("s", "q", ("a", "b"), "t")))
+
+
+@pytest.mark.parametrize("raw", [" Attend ", "ATTEND", "'attend'"])
+def test_decide_maps_a_near_miss_answer_to_the_option(raw: str) -> None:
+    content = json.dumps({"value": raw, "probabilities": {}})
+    transport = FakeTransport([_response(content)])
+    inference = LLMInference(_client(transport), clock=_fixed_clock)
+
+    decision = asyncio.run(
+        inference.decide(DecideRequest("s", "q", ("ignore", "attend"), "runtime.triage"))
+    )
+
+    assert decision.value == "attend"
+    assert len(transport.calls) == 1  # matched on the first answer; no retry
+
+
+def test_decide_normalises_near_miss_probability_keys() -> None:
+    content = json.dumps({"value": " AttEnd ", "probabilities": {"IGNORE": 1, "`attend`": 3}})
+    transport = FakeTransport([_response(content)])
+    inference = LLMInference(_client(transport), clock=_fixed_clock)
+
+    decision = asyncio.run(
+        inference.decide(DecideRequest("s", "q", ("ignore", "attend"), "runtime.triage"))
+    )
+
+    assert decision.value == "attend"
+    assert decision.probabilities == {"ignore": 0.25, "attend": 0.75}
 
 
 # ----------------------------------------------------------------- generate
