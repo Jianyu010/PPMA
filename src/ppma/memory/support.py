@@ -207,6 +207,14 @@ def new_item(
 ) -> MemoryItem:
     authoritative = app_authority(spec, observation)
     identity = spec.identity_parts(observation.claim)
+    # ``Origin.APP`` is derived from a verified authority, never inherited from an observation that
+    # merely claims it (ADR-0016 §3): an unverified app origin falls back to a plain app fact.
+    if authoritative:
+        origin = Origin.APP
+    elif observation.origin is Origin.APP:
+        origin = Origin.APP_FACT
+    else:
+        origin = observation.origin
     return MemoryItem(
         item_id=ids(),
         category=spec.name,
@@ -217,7 +225,7 @@ def new_item(
         confidence=AUTHORITY_CONFIDENCE if authoritative else conf,
         tier=tier,
         pinned=pinned,
-        origin=Origin.APP if authoritative else observation.origin,
+        origin=origin,
         created_at=observation.observed_at,
         last_reinforced_at=observation.observed_at,
         provenance=provenance,

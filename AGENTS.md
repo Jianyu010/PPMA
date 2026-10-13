@@ -89,8 +89,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   its authoritative app (the `goal` category's identity source, e.g. `health.goal_set`,
   `diet.target_set`, `workout.plan_set`) is a memory item with origin `app` and the source's
   authority in its confidence, not an observation count. The wire `StatementOrigin` gains `app`
-  (additive, `contracts/CHANGELOG.md` Unreleased); `about_me` renders those as "from the apps" and
-  inferred patterns keep their growing count confidence.
+   (additive, `contracts/CHANGELOG.md` Unreleased); `about_me` renders those as "from the apps" and
+   inferred patterns keep their growing count confidence.
+- 2026-10-13 — **`app` origin is derived, never extractor-supplied (PPMA#139)**: admission turns a
+  proposed `origin: app` into `app_fact` and re-authenticates it against the reporting app, so a
+  model cannot forge an authoritative app record for a user event, an inference or a mismatched
+  source app. `Origin.APP` is set only from a verified `app_authority`; the reducer never preserves
+  an unverified `app` origin. Genuine owner-app reports still render as `app`.
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not

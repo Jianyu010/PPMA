@@ -135,6 +135,14 @@ def test_inferred_goal_keeps_the_count_based_confidence() -> None:
     assert item.confidence == pytest.approx(2 / 3)
 
 
+def test_a_raw_app_origin_without_verified_authority_is_not_preserved() -> None:
+    # ``Origin.APP`` is derived from a verified app report, never read from an observation.
+    result = run((), (_goal(origin=Origin.APP),))
+    (item,) = result.items
+    assert item.origin is Origin.APP_FACT
+    assert item.confidence == pytest.approx(2 / 3)
+
+
 def test_reinforced_app_goal_keeps_its_authority_confidence() -> None:
     first = run((), (_goal(),))
     result = run(first.items, (_goal(event_id="e2", when=at(1)),))

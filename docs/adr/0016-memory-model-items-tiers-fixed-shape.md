@@ -64,8 +64,12 @@ same thing differently across contracts, which needed fuzzy matching to repair.
    still records `observe` into STM. For a goal reported by its authoritative app with a stable
    source identity, the goal category's promotion policy passes immediately: record `promote`
    into unpinned LTM in the same transaction. Authority is the recorded promotion evidence,
-   not an exception to the lifecycle verbs. Inferred goals remain STM until their own
-   evidence-based promotion policy passes; an explicit user assertion instead creates pinned LTM.
+   not an exception to the lifecycle verbs. The `app` origin is *derived* from that verified
+   authority at admission, never accepted from extractor output: an observation proposing `app`
+   is admitted as a plain `app_fact` and re-authenticated against the reporting app, so a model
+   cannot forge an authoritative record for a user event, an inference or a mismatched source.
+   Inferred goals remain STM until their own evidence-based promotion policy passes; an explicit
+   user assertion instead creates pinned LTM.
 
    **Contradictions** follow one rule in both tiers, with no confidence threshold. A
    *single-valued* claim (a fact, commitment, relation, decision or user-stated preference) has
