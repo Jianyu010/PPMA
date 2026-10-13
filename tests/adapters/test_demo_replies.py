@@ -126,7 +126,12 @@ def test_a_replacement_invite_gets_its_own_thread() -> None:
             "label": "Sat 15:30" + chr(0x2013) + "17:00",
         }
     ]
-    assert {"path": "commands.*.args.body", "contains": ["Sat"]} in scope["rules"]
+    assert {
+        "path": "commands.*",
+        "by": "args.to",
+        "text": "args.body",
+        "contains": {"sam@example.com": ["Sat 15:30" + chr(0x2013) + "17:00"]},
+    } in scope["rules"]
 
 
 @pytest.mark.anyio

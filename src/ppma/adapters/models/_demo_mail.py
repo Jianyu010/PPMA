@@ -296,6 +296,12 @@ def invitation_dispatch(
         }
         scope["max_commands"] = len(contacts)
         scope["unique_paths"] = ["commands.*.args.to"]
+        # Each recipient must name their own match: the correlated rule pairs a command's
+        # ``args.to`` with the one label its invitee was assigned, so a swapped or omitted time
+        # fails the scope gate even if the decider would approve it.
+        labels_by_recipient = {
+            address: [matches[index]["label"]] for index, address in enumerate(contacts)
+        }
         scope["rules"] = [
             {"path": "commands.*.target", "equals": "mail"},
             {"path": "commands.*.type", "equals": "mail.send"},
@@ -303,7 +309,12 @@ def invitation_dispatch(
             {"path": "commands.*.slot", "equals": scope["slot"]},
             {"path": "commands.*.args.subject", "equals": scope["subject"]},
             {"path": "commands.*.args.thread_id", "equals": thread},
-            {"path": "commands.*.args.body", "contains": [day.strftime("%a")]},
+            {
+                "path": "commands.*",
+                "by": "args.to",
+                "text": "args.body",
+                "contains": labels_by_recipient,
+            },
         ]
         return {
             "title": "Draft tennis invitations",
