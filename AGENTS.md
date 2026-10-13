@@ -15,7 +15,7 @@ are proposals until PPMA's Epistemic Core accepts them. Memory is the means; man
 Naming: older docs say "Persistent Proactive Memory Architecture" (arch doc, Wavefront deck) or
 "Proactive Project Manager Agent" (v13 deck). Same project; renamed 2026-10-08. Don't flag it.
 
-This repo contains the PPMA core and the **north contract** that apps build against. Apps live in
+This repo contains PPMA itself (`src/ppma`) and the **north contract** that apps build against. Apps live in
 separate repos, one repo per app suite; apps in a suite are independent (ADR-0001, ADR-0012). PPMA works at the *harness level*: it uses external models (LLMs,
 JEV-class System-1 models, vision models) through swappable adapters and depends on none of them.
 
@@ -53,7 +53,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - 2026-10-11 — ARCHITECTURE.md rewritten for ADR-0016–0020 (Proposed): memory items, surface,
   intake/action, goals, chat via agents.
 - 2026-10-11 — **Decisions (#71):** ADR-0016–0020 accepted. The demo runs on hand-written
-  inference fixtures at the south ports (no real JEV/LLM/VLM yet); the core defines the fixture
+  inference fixtures at the south ports (no real JEV/LLM/VLM yet); PPMA defines the fixture
   format and replay, the suite writes the per-beat content. `ui.notify.severity` accepted
   (additive; needs `contracts-v0.2.0`). The owner is building PPMA#54 (demo profile).
 - 2026-10-12 — **Demo pipeline implemented (PPMA#54)**: demo profile uses typed memory intake,
@@ -341,7 +341,7 @@ failure locally with the same target.
 | hygiene: secrets | gitleaks finds a secret in the PR's commits | remove it from history, rotate the secret |
 | `ready` removed | not a maintainer / draft / conflicts (or not computed yet) / tier 1 not green / new commits / title, body or base edited | fix that; a maintainer re-adds `ready` |
 | scenarios: golden | the take's trace differs from `ci/golden/` | a bug: fix it; intended: `make scenarios-bless`, commit the golden |
-| scenarios: invariant | a command lacks its decision or outcome, is past its deadline, ... | fix the core; never bless an invariant failure |
+| scenarios: invariant | a command lacks its decision or outcome, is past its deadline, ... | fix PPMA; never bless an invariant failure |
 | scenarios: nondeterminism | repeated takes give different traces | a real race: file an issue, fix it |
 
 | Step | Fails when | Fix |
@@ -383,7 +383,7 @@ failure locally with the same target.
   Suites depend on `ppma-contracts` only (pinned git tag) and develop against
   `ppma serve --profile fake`.
 - **Route A** (fast demos on existing harnesses + LLM APIs, possibly on Orbit, our internal
-  workspace) and **Route B** (PPMA-owned core with System-1 + memory-native models) serve the same
+  workspace) and **Route B** (PPMA on engines we own: System-1 + memory-native models) serve the same
   contract. The conformance suite decides whether a backend qualifies.
 - Orbit integration is **postponed until after the demo** (2026-10-10) — do not design around
   Orbit internals.
@@ -392,7 +392,9 @@ failure locally with the same target.
 
 | Term | Meaning |
 |---|---|
-| space | one living memory (v0: one per user); scope of every message |
+| space | one living memory (v0: one per user); scope of every message. Not a component name |
+| core | the **Epistemic Core** (`ppma.core` after #186), never PPMA as a whole |
+| PPMA core | product metaphor only: PPMA as the second brain at the core of a user's services; not a component |
 | event | a fact, past tense; may be ignored; dedupe-safe |
 | command | an intent targeted at one app; must get a `command.outcome`; executed at most once |
 | outcome | `command.outcome` event: executed/rejected/modified/expired/failed + auto/asked |

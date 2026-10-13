@@ -1,7 +1,7 @@
 """HTTP binding of the contract: a declarative route table (docs/contract.md §8).
 
-The export script builds ``openapi.json`` from ``ROUTES``; the core API mounts its handlers onto
-the same table (by ``operation_id``), so the published spec cannot drift from the server
+The export script builds ``openapi.json`` from ``ROUTES``; PPMA's API mounts its handlers onto the
+same table (by ``operation_id``), so the published spec cannot drift from the server
 (ADR-0003). Each route declares its request/response models, stream frame type, error status
 codes and auth requirement; a server can mount handlers mechanically from this data.
 """

@@ -12,7 +12,7 @@ PPMA_BASE_URL=http://localhost:8000 uv run pytest --pyargs ppma_conformance.suit
 ```
 
 The suite is skipped cleanly when `PPMA_BASE_URL` is unset (so it never slows down `make check`,
-which only collects `conformance/tests/` — the self-tests — plus the core `tests/`).
+which only collects `conformance/tests/` — the self-tests — plus PPMA's `tests/`).
 
 ## Environment
 

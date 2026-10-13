@@ -5,6 +5,10 @@ level (§2), then each component (§3), memory, surface, action, boundaries, inv
 Built vs planned is marked per component. It descends from `docs/vision/ppma-architecture-zh.md`
 (2025-09-25, now historical). Where this file and an accepted ADR disagree, the ADR wins.
 
+**"Core" means the Epistemic Core** (`ppma.core` after #186). "PPMA core" is not a component: it is
+the product metaphor, PPMA as the second brain at the core of a user's services. The picture's big
+box is simply "PPMA".
+
 **Names (decided 2026-10-13, #173).** Some component names and boundaries were decided by the owner
 before their ADRs are written. They are marked *ADR pending* with their issue. Until the code is
 renamed, each component lists the packages it lives in today.
@@ -34,7 +38,7 @@ Python Protocol implemented by a module and registered in `bootstrap`.
 
 ![PPMA system map](docs/architecture/system-map.svg)
 
-The picture is component level only. Outside parties point at the core as a whole; where they sit
+The picture is component level only. Outside parties point at PPMA as a whole; where they sit
 hints at the component or port closest to them.
 
 ### 2.1 The four directions
@@ -63,7 +67,7 @@ door will be the second. The south and east ports stay internal and unversioned.
 | **HyperAgent** | PPMA's one formatted interface to every AI entity: model vendors (south) and third-party agents (east) | `gateway/` (ports) + `adapters/models/` + `adapters/harnesses/` | Ports and first adapters built; tracker #162, ADR pending (#153) |
 | **Common** | Types that cross a component boundary, Protocols, domain-free utilities; does no work | spread across components today | Planned (#152) |
 
-Also in this repo, outside the core: `contracts/` (the published north contract), `conformance/`
+Also in this repo, outside `src/ppma`: `contracts/` (the published north contract), `conformance/`
 (black-box contract tests against any backend URL), and the planned `bridge/` package
 (`ppma-bridge`: connectors, the inbox, the vault; imports only `ppma_contracts`, #137).
 
@@ -561,7 +565,7 @@ Apps are the domain specialists; PPMA has no domain modules (ADR-0013). Domain c
 and is exposed as event facts or `effect: none` query tools. The cross-app **playbook** — beliefs about
 how plugged-in apps relate and when to poke which tool — is memory (`procedure` items): always learnable,
 never pinned, carrying provenance and morphing with outcomes. It is seeded by an optional suite **guide**
-(data, not code) or by scanning manifests; a suite can seed it but never ships code into the core. When
+(data, not code) or by scanning manifests; a suite can seed it but never ships code into PPMA. When
 PPMA wants raw evidence an app never emitted, it records the miss instead of failing silently.
 
 ## 9. Data flow examples
@@ -600,7 +604,7 @@ PPMA wants raw evidence an app never emitted, it records the miss instead of fai
 
 Apps are built against the north contract from day one, so the engine can be swapped underneath. Route A:
 fast demos using existing harnesses + LLM APIs, possibly on Orbit (integration postponed until after the
-demo). Route B: the PPMA-owned core with System-1 (JEV-class) models + LLMs + memory-native models. The
+demo). Route B: PPMA on engines we own: System-1 (JEV-class) models + LLMs + memory-native models. The
 conformance suite is the referee: any backend that passes it can serve the apps. The first Route A target
 is the health suite demo (`docs/plans/2026-10-09-route-a-health-demo.md`).
 
