@@ -214,3 +214,36 @@ async def test_record_batch_of_one_is_not_tagged_as_a_batch(tmp_path: Path) -> N
     assert isinstance(trigger, EventTrigger)
     assert trigger.message.id == message.id
     assert trigger.batch == ()
+
+
+class _LedgerWatchingCapture(_Capture):
+    """A lane stand-in that notes how much of the batch is in the ledger at each submit."""
+
+    def __init__(self, built: helpers.Built) -> None:
+        super().__init__()
+        self._built = built
+        self.recorded_at_submit: list[int] = []
+
+    def submit_detached(self, item: LaneItem) -> None:
+        super().submit_detached(item)
+        self.recorded_at_submit.append(len(self._built.ledger._entries.get(_SPACE, [])))
+
+
+@pytest.mark.anyio
+async def test_record_batch_records_the_whole_batch_before_any_member_is_submitted(
+    tmp_path: Path,
+) -> None:
+    # A replay answers at once, so a member submitted early could commit its decision between
+    # later ingests and change the ledger order between record and replay (PPMA#168).
+    built = helpers.build_runtime(tmp_path)
+    lane = _LedgerWatchingCapture(built)
+    doorbell = _batching_doorbell(built, lane)
+    messages = [
+        helpers.event(_SPACE, "notes.page_saved"),
+        helpers.event(_SPACE, "calendar.event_created"),
+        helpers.event(_SPACE, "diet.meal_logged"),
+    ]
+
+    await doorbell.record_batch(_SPACE, messages)
+
+    assert lane.recorded_at_submit == [3, 3, 3]
