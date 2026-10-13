@@ -76,6 +76,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `severity` explicitly rather than encoding it in the title. The S2 wake alert and the Friday
   training watch are `warning`; routine reminders and info notices are `info`. Titles no longer
   carry `Warning:`/`Info:` prefixes. The north contract is unchanged.
+- 2026-10-13 — **Bounded context (PPMA#112)**: every model question gets a bounded, relevant
+  context from `epistemic._context_select` under a per-task character budget, recorded in the
+  decision basis. Selection rule and budgets: `docs/specs/core-epistemic.md`. The built-in/replay
+  demo inference scans the whole history, so it keeps the full context behind the named
+  `bounded_context` switch; a real-inference wiring uses the bounded default.
 - 2026-10-13 — **about_me hygiene (PPMA#85)**: the configured suite guide stays pipeline
   configuration/context (its load source recorded in the decision basis). Qualifying received mail
   is represented in the demo as a non-`about_me` `episode` item with `always_surface`, so it can
