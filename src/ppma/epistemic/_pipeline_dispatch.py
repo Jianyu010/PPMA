@@ -102,6 +102,11 @@ async def review_dispatch(
                     )
                     scores.append(scored_basis("surface.command", choice.provenance))
     finding = result.report.split("\n", 1)[0]
+    quiet_recheck = not result.report.strip() and any(
+        item.get("ref") == "brief" and item.get("content") == "quiet"
+        for item in record.value.get("context", [])
+        if isinstance(item, dict)
+    )
     status = "failed" if reasons else "completed"
     delta = Delta(
         record.key,
@@ -132,8 +137,9 @@ async def review_dispatch(
             deltas=tuple(deltas),
             expected_version=version,
         )
-    if not finding:
-        # A re-check that found nothing new updates memory quietly; nothing reaches the feed.
+    if quiet_recheck and not commands:
+        # The demo marks a same-finding re-check quiet: it updates memory without reaching the
+        # feed. Accepted commands are never dropped — they outrank the quiet marker.
         return ActivationDecision(
             decision_id,
             DecisionKind.UPDATE_STATE,
@@ -142,32 +148,33 @@ async def review_dispatch(
             deltas=tuple(deltas),
             expected_version=version,
         )
-    args: dict[str, Any] = UiDeliverBriefArgs(
-        title=record.value["title"], body_markdown=result.report
-    ).model_dump(mode="json")
-    choice = await decider.decide(
-        DecideRequest(
-            state=json.dumps({"candidate": args}),
-            question="Is this report correct to deliver?",
-            options=("issue", "withhold"),
-            task="surface.command",
-        )
-    )
-    if choice.value == "issue":
-        commands.append(
-            CommandDraft(
-                str(record.value["requested_by"]),
-                "ui.deliver_brief",
-                args,
-                choice.probabilities["issue"],
-                choice.calibrated,
-                "Deliver the accepted report",
-                hub_id=str(hub_id) if hub_id else None,
-                effect_key="brief:" + trigger.dispatch_id,
-                scored_by=choice.provenance.adapter,
+    if finding:
+        args: dict[str, Any] = UiDeliverBriefArgs(
+            title=record.value["title"], body_markdown=result.report
+        ).model_dump(mode="json")
+        choice = await decider.decide(
+            DecideRequest(
+                state=json.dumps({"candidate": args}),
+                question="Is this report correct to deliver?",
+                options=("issue", "withhold"),
+                task="surface.command",
             )
         )
-        scores.append(scored_basis("surface.command", choice.provenance))
+        if choice.value == "issue":
+            commands.append(
+                CommandDraft(
+                    str(record.value["requested_by"]),
+                    "ui.deliver_brief",
+                    args,
+                    choice.probabilities["issue"],
+                    choice.calibrated,
+                    "Deliver the accepted report",
+                    hub_id=str(hub_id) if hub_id else None,
+                    effect_key="brief:" + trigger.dispatch_id,
+                    scored_by=choice.provenance.adapter,
+                )
+            )
+            scores.append(scored_basis("surface.command", choice.provenance))
     return ActivationDecision(
         decision_id,
         DecisionKind.ISSUE_COMMAND if commands else DecisionKind.UPDATE_STATE,
