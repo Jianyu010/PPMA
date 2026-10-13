@@ -8,7 +8,8 @@ Failure semantics (PPMA#109): the lane's handler is retried with bounded exponen
 it raises a **transient** south-port failure (``TransientInferenceError``; timeouts, 429s, dropped
 connections). Backoff waits on wall time (``retry_sleep``, ``asyncio.sleep`` by default), never the
 domain/demo clock: the demo clock only advances when the director moves it, so parking a retry on
-it would strand the lane. Any other failure is **permanent**. Once
+it would strand the lane. An attempt that has already forwarded a reply delta is never retried —
+streaming a prefix twice would corrupt the client's reply. Any other failure is **permanent**. Once
 retries are exhausted the lane reports the failure to its ``on_failure`` handler — the Runtime
 records it through the Core — and settles the item's future with the exception. A trigger failure
 is therefore never a silent drop.
@@ -136,13 +137,27 @@ class Lane:
         self._pending.clear()
 
     async def _attempt(self, item: LaneItem) -> Handled:
-        """Run the handler, retrying a transient failure with bounded exponential backoff."""
+        """Run the handler, retrying a transient failure with bounded exponential backoff.
+
+        An attempt that has already forwarded a reply delta via ``item.on_delta`` is never retried:
+        replaying the stream from the start would forward the prefix twice and corrupt the client's
+        reply. Such a failure is treated as final and reported like any other exhausted failure.
+        """
         attempt = 1
         while True:
+            emitted = False
+
+            async def on_delta(chunk: str) -> None:
+                nonlocal emitted
+                emitted = True
+                if item.on_delta is not None:
+                    await item.on_delta(chunk)
+
+            callback = on_delta if item.on_delta is not None else None
             try:
-                return await self._handler(item.trigger, self._profile, item.on_delta)
+                return await self._handler(item.trigger, self._profile, callback)
             except Exception as exc:
-                if not is_transient(exc) or attempt >= self._retry.max_attempts:
+                if emitted or not is_transient(exc) or attempt >= self._retry.max_attempts:
                     raise
                 delay = self._retry.delay(attempt)
                 logger.warning(

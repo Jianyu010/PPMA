@@ -40,6 +40,7 @@ from ppma.runtime.demo_tap import CursorPool, DemoTap
 from ppma.runtime.lanes import LaneItem, RetryPolicy
 from ppma.runtime.router import Router
 from ppma.runtime.service import Runtime
+from ppma_contracts.converse import ConverseDelta, ConverseError, ConverseRequest
 from ppma_contracts.ingest import MessageBatch
 from tests.runtime import helpers
 
@@ -66,6 +67,25 @@ class FlakyGenerator:
 
     def stream(self, request: GenerateRequest) -> AsyncIterator[str]:
         raise NotImplementedError
+
+
+class StreamThenFailGenerator:
+    """Streams one chunk, then raises a transient failure (PPMA#140)."""
+
+    def __init__(self) -> None:
+        self.streams = 0
+
+    async def generate(self, request: GenerateRequest) -> Generation:
+        raise AssertionError("converse must stream under the interactive profile")
+
+    def stream(self, request: GenerateRequest) -> AsyncIterator[str]:
+        self.streams += 1
+        return _prefix_then_fail()
+
+
+async def _prefix_then_fail() -> AsyncIterator[str]:
+    yield "partial "
+    raise TransientInferenceError("stream dropped")
 
 
 def _build(
@@ -143,6 +163,35 @@ async def test_transient_retry_uses_wall_time_not_the_domain_clock(tmp_path: Pat
                 await anyio.sleep(0.01)
         assert generator.calls == 2
         assert retry_delays == [0.0]
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_converse_does_not_retry_after_a_delta_was_forwarded(tmp_path: Path) -> None:
+    generator = StreamThenFailGenerator()
+    ledger = InMemoryEventLedger()
+    state = InMemoryStateStore()
+    committer = Committer(ledger, state)
+    gate = Gate(state)
+    core = EpistemicCore(Deliberation(generator, state, gate), gate, FixedCalibrator(), committer)
+    runtime = Runtime(
+        core,
+        Router(FakeDecider()),
+        ledger,
+        FakeHarness(),
+        Sandbox(tmp_path),
+        retry=RetryPolicy(base_delay=0.0),
+    )
+    await runtime.start()
+    try:
+        frames = [
+            frame async for frame in runtime.converse("s1", ConverseRequest(app="notes", text="hi"))
+        ]
+        deltas = [frame for frame in frames if isinstance(frame, ConverseDelta)]
+        assert "".join(delta.text for delta in deltas) == "partial "
+        assert generator.streams == 1
+        assert isinstance(frames[-1], ConverseError)
     finally:
         await runtime.stop()
 
