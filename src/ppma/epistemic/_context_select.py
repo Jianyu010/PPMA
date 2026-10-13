@@ -24,7 +24,7 @@ from typing import Any
 # Character budgets of the JSON sent to the model, per task. One place to change (docs/specs/
 # core-epistemic.md). They cap a single question's context well below a typical model window.
 BUDGETS: dict[str, int] = {
-    "memory.interpret": 16_000,
+    "memory.interpret": 32_000,
     "surface.action": 24_000,
     "surface.command": 16_000,
     "surface.action_plan": 8_000,
@@ -34,6 +34,13 @@ DEFAULT_BUDGET = 16_000
 GUIDE_CHARS = 24_000
 """Cap on the suite guide sent with a bounded question. The guide is the model's playbook
 (ADR-0022 §3), so it is sent whole, outside the task budget, up to this cap (PPMA#191)."""
+
+REPLICA_KEEP = 3
+"""Newest replicas kept per memory item in a bounded question (PPMA#209).
+
+A pattern item can carry every observation it ever accumulated (18-20 KB), crowding out this
+week's relevant memory. The sent copy keeps the newest ``REPLICA_KEEP`` replicas and summarises
+the rest as a count and the oldest time; the stored item is never touched."""
 
 IDENTITY_CATEGORIES = frozenset({"goal", "preference", "pattern", "relation", "procedure"})
 """Stable identity items kept regardless of hub: aims, rules and learned habits."""
@@ -124,16 +131,19 @@ def select_context(context: dict[str, Any], task: str, *, reserve: int = 0) -> S
             elements.append((_MANIFEST, app, "manifests", manifest))
         elif app in sources:
             elements.append((_INTAKE_MANIFEST, app, "manifests", manifest))
-    for item in sorted(context.get("memory", ()), key=lambda item: str(item.get("item_id", ""))):
+    # Rank on the original items, but place trimmed copies in the question (PPMA#209): a replica's
+    # source can matter for ranking even when that replica is dropped from the sent copy.
+    memory = [(item, _trim_replicas(item)) for item in context.get("memory", ())]
+    for original, item in sorted(memory, key=lambda pair: str(pair[0].get("item_id", ""))):
         item_id = str(item.get("item_id", ""))
         if item_id in attached:
             elements.append((_ATTACHED, item_id, "memory", item))
-        elif intake and _item_apps(item) & sources:
-            elements.append((_INTAKE_RELATED, _recency_key(item) + item_id, "memory", item))
+        elif intake and _item_apps(original) & sources:
+            elements.append((_INTAKE_RELATED, _recency_key(original) + item_id, "memory", item))
         elif item.get("category") in IDENTITY_CATEGORIES:
             elements.append((_IDENTITY, item_id, "memory", item))
         elif item.get("category") in FACT_CATEGORIES:
-            elements.append((_RECENT, _recency_key(item), "memory", item))
+            elements.append((_RECENT, _recency_key(original), "memory", item))
 
     selected: dict[str, Any] = {
         key: copy.deepcopy(context[key]) for key in ("trigger", "clock") if key in context
@@ -163,6 +173,42 @@ def select_context(context: dict[str, Any], task: str, *, reserve: int = 0) -> S
         chars=bounded_chars,
         truncated=truncated,
     )
+
+
+def _trim_replicas(item: dict[str, Any]) -> dict[str, Any]:
+    """A copy of ``item`` keeping only its newest ``REPLICA_KEEP`` replicas (PPMA#209).
+
+    Pure and deterministic: the stored item is never mutated. Replicas are ordered by
+    ``observed_at`` descending, ties broken by ``replica_id`` ascending. When any replica was
+    dropped the copy also gains ``replica_count`` (the original count) and ``first_observed_at``
+    (the oldest replica's ``observed_at``), so the model can weigh the claim for the evidence it
+    no longer sees. An item with ``REPLICA_KEEP`` or fewer replicas is returned unchanged.
+    """
+    replicas = item.get("replicas")
+    if not isinstance(replicas, list) or len(replicas) <= REPLICA_KEEP:
+        return item
+    ordered = sorted(replicas, key=_replica_id)
+    ordered.sort(key=lambda replica: _replica_observed_at(replica) or "", reverse=True)
+    trimmed = copy.deepcopy(item)
+    trimmed["replicas"] = ordered[:REPLICA_KEEP]
+    trimmed["replica_count"] = len(replicas)
+    stamps = [stamp for stamp in map(_replica_observed_at, replicas) if stamp is not None]
+    trimmed["first_observed_at"] = min(stamps) if stamps else None
+    return trimmed
+
+
+def _replica_observed_at(replica: Any) -> str | None:
+    """A replica's ``observed_at`` string, or ``None`` when it is missing or not a string."""
+    if isinstance(replica, dict):
+        value = replica.get("observed_at")
+        if isinstance(value, str):
+            return value
+    return None
+
+
+def _replica_id(replica: Any) -> str:
+    """A replica's ``replica_id`` string (empty when absent), for deterministic tie-breaking."""
+    return str(replica.get("replica_id", "")) if isinstance(replica, dict) else ""
 
 
 def _size(context: dict[str, Any]) -> int:

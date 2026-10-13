@@ -1,6 +1,7 @@
 """Bounded, relevant context selection per model question (PPMA#112)."""
 
 import json
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ppma.epistemic._context_select import (
@@ -188,6 +189,86 @@ def _replica(app: str, observed_at: str) -> dict[str, Any]:
     return {"event_id": f"{app}-{observed_at}", "source": {"app": app}, "observed_at": observed_at}
 
 
+def _stamp(days_ago: int, hour: int = 6) -> str:
+    base = datetime(2026, 10, 13, hour, tzinfo=UTC)
+    return (base - timedelta(days=days_ago)).isoformat()
+
+
+def _minimal_context(memory: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "memory": memory,
+        "hubs": [],
+        "state_records": [],
+        "manifests": [],
+        "trigger": {},
+        "clock": _stamp(0),
+        "guide": "",
+    }
+
+
+def test_a_bounded_question_trims_old_replicas() -> None:
+    replicas = [
+        {
+            "replica_id": f"r-{index:02d}",
+            "event_id": f"e-{index:02d}",
+            "source": {"app": "diet"},
+            "observed_at": f"2026-10-{index + 1:02d}T06:00:00+00:00",
+        }
+        for index in range(10)
+    ]
+    large = item("pattern-large", "pattern", note="habit")
+    large["replicas"] = replicas
+    small = item("pattern-small", "pattern", note="habit")
+    small["replicas"] = [
+        _replica("diet", "2026-10-01T06:00:00+00:00"),
+        _replica("diet", "2026-10-02T06:00:00+00:00"),
+    ]
+    context = _minimal_context([large, small])
+
+    chosen = select_context(context, "memory.interpret")
+
+    sent = {entry["item_id"]: entry for entry in chosen.context["memory"]}
+    trimmed = sent["pattern-large"]
+    assert [replica["observed_at"] for replica in trimmed["replicas"]] == [
+        "2026-10-10T06:00:00+00:00",
+        "2026-10-09T06:00:00+00:00",
+        "2026-10-08T06:00:00+00:00",
+    ]
+    assert trimmed["replica_count"] == 10
+    assert trimmed["first_observed_at"] == "2026-10-01T06:00:00+00:00"
+    # Three or fewer replicas: byte-identical, no summary fields.
+    assert sent["pattern-small"] == small
+    assert "replica_count" not in sent["pattern-small"]
+    # Pure: the stored item and the input context are untouched.
+    assert len(large["replicas"]) == 10
+    assert "replica_count" not in large
+    assert json.dumps(context["memory"]) == json.dumps([large, small])
+
+
+def test_replica_trimming_breaks_ties_by_replica_id() -> None:
+    entry = item("pattern", "pattern")
+    entry["replicas"] = [
+        {"replica_id": value, "source": {"app": "diet"}, "observed_at": "2026-10-10T06:00:00+00:00"}
+        for value in ("c", "a", "b", "d")
+    ]
+    chosen = select_context(_minimal_context([entry]), "memory.interpret")
+    assert [replica["replica_id"] for replica in chosen.context["memory"][0]["replicas"]] == [
+        "a",
+        "b",
+        "c",
+    ]
+
+
+def test_full_context_keeps_every_replica() -> None:
+    entry = item("pattern", "pattern")
+    entry["replicas"] = [
+        _replica("diet", f"2026-10-{day:02d}T06:00:00+00:00") for day in range(1, 11)
+    ]
+    chosen = full_context(_minimal_context([entry]), "memory.interpret")
+    assert len(chosen.context["memory"][0]["replicas"]) == 10
+    assert "replica_count" not in chosen.context["memory"][0]
+
+
 def test_the_lunch_question_sees_mondays_over_target_meals() -> None:
     # Rehearsal 3 (PPMA#197): six apps' manifests filled the intake budget, so the model saw 4
     # memory items and could not count this week's over-target meals. Memory about the incoming
@@ -229,3 +310,64 @@ def test_the_lunch_question_sees_mondays_over_target_meals() -> None:
     # Other tasks still see every manifest they can fit (they choose tools).
     action = select_context(context, "surface.action")
     assert len(action.context["manifests"]) > 1
+
+
+def test_intake_context_keeps_this_weeks_over_target_meals() -> None:
+    # Rehearsal case (PPMA#209): two pattern items, each carrying ~60 replicas, were attached to
+    # hubs (priority 15), so they filled the 16 KB intake budget before the incoming meal's own
+    # diet items (priority 17) and the day before's two over-target meals were dropped. The
+    # pattern ids sort first so the untrimmed items win the budget under the old selector; see the
+    # commit body — this test fails against the pre-PPMA#209 code (16 KB, no trimming).
+
+    def attached(item_id: str, category: str, replicas: list[dict[str, Any]]) -> dict[str, Any]:
+        entry = item(item_id, category, note="aim " * 100)
+        entry["replicas"] = replicas
+        return entry
+
+    pattern_replicas = [_replica("diet", _stamp(60 - step, 7)) for step in range(60)]
+    attached_items = [
+        attached("00-pattern-0", "pattern", pattern_replicas),
+        attached("00-pattern-1", "pattern", pattern_replicas),
+        attached("zz-goal-0", "goal", [_replica("health", _stamp(20))]),
+        attached("zz-goal-1", "goal", [_replica("health", _stamp(21))]),
+        attached("zz-goal-2", "goal", [_replica("health", _stamp(22))]),
+        attached("zz-mail", "episode", [_replica("mail", _stamp(3))]),
+        attached("zz-pref", "preference", [_replica("health", _stamp(10))]),
+        attached("zz-health", "episode", [_replica("health", _stamp(5))]),
+    ]
+    hubs = []
+    for index, entry in enumerate(attached_items):
+        hub_entry = hub(f"hub-{index}", [entry["item_id"]])
+        hub_entry["summary"] = "hub " * 120
+        hubs.append(hub_entry)
+
+    diet_episodes = []
+    for index in range(150):
+        entry = item(f"diet-{index:03d}", "episode", note="meal " * 250)
+        entry["claim"]["data"]["over_target"] = index < 2
+        entry["replicas"] = [_replica("diet", _stamp(1 if index < 2 else 2 + index % 42, 8))]
+        diet_episodes.append(entry)
+
+    manifests = [
+        {
+            "app": app,
+            "tools": [{"name": f"{app}.tool", "schema": "s" * (2500 if app == "diet" else 400)}],
+        }
+        for app in ("calendar", "diet", "health", "mail", "workout", "megaentrance")
+    ]
+    context = {
+        "memory": attached_items + diet_episodes,
+        "hubs": hubs,
+        "state_records": [],
+        "manifests": manifests,
+        "trigger": {"kind": "event", "type": "diet.meal_logged", "event_id": "lunch"},
+        "event": {"id": "lunch", "type": "diet.meal_logged", "source": {"app": "diet"}},
+        "guide": "",
+        "clock": _stamp(0, 12),
+    }
+
+    chosen = select_context(context, "memory.interpret")
+
+    ids = {entry["item_id"] for entry in chosen.context["memory"]}
+    assert {"diet-000", "diet-001"} <= ids
+    assert chosen.chars <= BUDGETS["memory.interpret"]
