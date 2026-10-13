@@ -64,11 +64,25 @@ Characters of the JSON sent to the model, per task (`BUDGETS`):
 
 | Task | Budget (chars) |
 |---|---|
-| `memory.interpret` | 16 000 |
+| `memory.interpret` | 32 000 |
 | `surface.action` | 24 000 |
 | `surface.command` | 16 000 |
 | `surface.action_plan` | 8 000 |
 | `dispatch.review` | 8 000 |
+
+### Replica trimming (PPMA#209)
+
+A memory item sent in a bounded question carries at most its newest three replicas
+(`REPLICA_KEEP`), ordered by `observed_at` descending and `replica_id` ascending. A pattern item
+otherwise carries every replica it accumulated, so one item alone can reach 18–20 KB and crowd out
+this week's relevant memory; the intake budget could fit only about four items after hubs and the
+manifest, and dropped the day before's over-target meals. When replicas are dropped the sent copy
+gains `replica_count` (the original count) and `first_observed_at` (the oldest replica's time), so
+the model still knows how much evidence the claim rests on. Trimming is pure — the stored item is
+never mutated — and deterministic, and it applies only to a bounded question: `full_context` (the
+hand-written fixture inference that scans whole items) and the stored memory keep every replica.
+Ranking still uses the original item, so a dropped replica's source can still decide the order.
+
 
 ## Measurement (demo take, 2026-10-13)
 
