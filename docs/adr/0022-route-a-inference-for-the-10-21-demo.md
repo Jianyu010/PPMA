@@ -17,10 +17,9 @@ records the decisions so the build and the showing follow them.
 ### 1. Engine (PPMA#78)
 One **OpenAI-compatible chat-completions adapter** answers every PPMA model question: `extract`,
 `generate`, `decide` and the `Harness` (one bounded model call per dispatch). The model is
-configurable; the default is `DeepSeek-V4.1-Flash` on the csi gateway. PPMA runs on the owner's
-Mac and reaches the gateway through a loopback relay on hp-laptop (`~/bin/csi-relay`,
-127.0.0.1:18081, which adds the API key) over an ssh port forward; the base URL is
-`http://127.0.0.1:18081/v1` with no key.
+configurable; the default is `DeepSeek-V4.1-Flash` on an OpenAI-compatible gateway. The
+endpoint is reached through a configurable base URL (`PPMA_LLM_BASE_URL`); how it is reached and
+where the API key lives is deployment configuration.
 
 This is **one adapter behind the existing ports, with no port-shape change (ADR-0008)**. The
 agent-CLI variant in #78's original text is **not** used for 10-21.
@@ -28,8 +27,8 @@ agent-CLI variant in #78's original text is **not** used for 10-21.
 *Why:* one adapter is days of work, four engine adapters are not; the ports were built exactly so
 the engine can be swapped (ADR-0008).
 
-*Consequences:* swapping the engine is one adapter plus config, no core change. The relay and ssh
-forward are presentation infrastructure, not PPMA. No agent-SDK dependency is needed now.
+*Consequences:* swapping the engine is one adapter plus config, no core change. Network reachability
+is deployment configuration, not PPMA (failure handling: #200). No agent-SDK dependency is needed now.
 
 ### 2. What the model chooses (PPMA#107, option a)
 The model **proposes** (the intake plan; the action plan with its commands or dispatch). The Core

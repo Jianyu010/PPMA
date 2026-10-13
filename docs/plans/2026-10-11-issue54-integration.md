@@ -5,11 +5,11 @@ calibration and commit path; the demo profile is review-ready. Inference may use
 identified hand-written south-port fixtures, as allowed by the existing demo plan. Director
 beats never issue PPMA commands.
 
-1. Memory kernel and surface policies (isolated hp-laptop workstream): ADR-0016–0019 types,
+1. Memory kernel and surface policies (isolated workstream): ADR-0016–0019 types,
    lifecycle verbs, authority, pins, contradictions, lazy attention and timer intents.
-2. South-port record/replay adapters (isolated hp-laptop workstream): requests and results,
+2. South-port record/replay adapters (isolated workstream): requests and results,
    provenance, calibrated flags, deterministic cassette lookup and replayed dispatch artifacts.
-3. Durable SQLite adapters (isolated hp-laptop workstream): existing storage ports, optimistic
+3. Durable SQLite adapters (isolated workstream): existing storage ports, optimistic
    state commits, restart/replay, asynchronous I/O.
 4. Root integration: generic typed intake/action plans inside Deliberation.run; memory reducer
    and surface maintenance; version-checked commit; SurfaceChangedTrigger and action cursor;
