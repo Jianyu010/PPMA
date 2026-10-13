@@ -4,6 +4,9 @@ Semver. While on 0.x, a breaking change bumps the minor version. Consumers must 
 fields and message types (tolerant reader), so additive changes are non-breaking.
 
 ## Unreleased
+- `StatementOrigin` gains `app`: a memory statement an app reports as its own authoritative record
+  (e.g. a goal its owner app holds). Additive and non-breaking (tolerant reader); `user` and
+  `inferred` keep their meaning. PPMA#87.
 
 ## 0.2.0 — 2026-10-11
 - `ui.notify` gains an optional `severity: info|warning|critical` (default `info`). Additive and

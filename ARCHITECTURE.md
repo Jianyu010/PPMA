@@ -124,7 +124,8 @@ state; `GET /_demo/status` reports idle / working / waiting from it. It is read-
 and changes no ledger entry. Reset swaps disjoint generations and clears stream resume IDs.
 Every launch starts a fresh take; tap, stream delivery and command-expiry tasks are ephemeral.
 Restarted schedulers can reconcile persisted timer records, but the demo CLI does not resume a
-previous take automatically. Real model calls and learned calibration remain post-demo work.
+previous take automatically. For the Wed 2026-10-21 demo the south-port inference runs on real model
+calls, recorded and replayed (ADR-0022); learned calibration remains post-demo work.
 
 ### 02 Epistemic Core — `src/ppma/epistemic/` (built for demo; production inference planned)
 
@@ -248,7 +249,11 @@ Three levels, raw to meaning:
 `claim` (typed payload per the category schema, plus rendered text); `replicas[]`; `confidence`
 (computed from evidence, not a raw model number); `tier`; `lifecycle` (`active` | `superseded` |
 `resolved` | `deactivated`); `supersedes` / `superseded_by`; `links[]`; `pinned`; `origin`
-(`user` | `app_fact` | `inferred` | `guide`). Importance is not on the item; attention belongs to the
+(`user` | `app` | `app_fact` | `inferred` | `guide`). An `app` origin marks the app's own
+authoritative record (a goal its owner app reported); it carries the source's authority rather than
+an observation count. It is derived from that verified authority at admission, never read from
+extractor output: a proposed `app` origin is admitted as `app_fact` and re-authenticated against the
+reporting app. Importance is not on the item; attention belongs to the
 surface.
 
 **Two tiers**, defined by how they change:

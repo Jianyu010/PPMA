@@ -15,8 +15,22 @@ from ppma.memory.surface_types import (
     ItemDeltaChange,
     SurfaceChange,
 )
+from ppma.memory.types import Origin
 from ppma_contracts.envelope import Message
 from ppma_contracts.memory import ABOUT_ME, StatementOrigin
+
+
+def _statement_origin(origin: Origin) -> StatementOrigin:
+    """Map an item's origin to the wire statement origin (ADR-0016 §7).
+
+    The user and the app's own authoritative record keep their identity; every other adopted
+    belief (an app fact that PPMA smoothed, an inference, a guide seed) renders as ``inferred``.
+    """
+    if origin is Origin.USER:
+        return StatementOrigin.USER
+    if origin is Origin.APP:
+        return StatementOrigin.APP
+    return StatementOrigin.INFERRED
 
 
 def surface_deltas(
@@ -94,9 +108,7 @@ def surface_deltas(
                     change.item_id,
                     text=change.text,
                     confidence=change.confidence,
-                    origin=StatementOrigin.USER
-                    if change.origin.value == "user"
-                    else StatementOrigin.INFERRED,
+                    origin=_statement_origin(change.origin),
                 )
             )
     # Several item changes can refer to the same resulting timer. A transaction has one value/key.

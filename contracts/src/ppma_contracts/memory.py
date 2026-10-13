@@ -14,9 +14,14 @@ from ppma_contracts.base import ContractModel, NonEmptyStr, Probability, UtcDate
 
 
 class StatementOrigin(StrEnum):
-    """Who asserted a memory statement: the user, or PPMA's inference (docs/contract.md §8)."""
+    """Who asserted a memory statement (docs/contract.md §8).
+
+    ``user`` is the user's own assertion; ``app`` is an app's authoritative record (a goal its
+    owner app reports); ``inferred`` is PPMA's adopted belief from any other source.
+    """
 
     USER = "user"
+    APP = "app"
     INFERRED = "inferred"
 
 
