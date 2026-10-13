@@ -1,7 +1,9 @@
 # Route A health demo: goal and plan
 
-Status: **goal fixed** 2026-10-11 (first draft 2026-10-09). Deliverable: an end-to-end demo video
-by **Fri 2026-10-16**. Progress: the checkbox tracker at the end of §8.
+Status: **goal fixed** 2026-10-11 (first draft 2026-10-09). **Changed 2026-10-13 (PPMA#82):** the
+demo is shown live, narrated, on **Wed 2026-10-21 afternoon**, with backups, and runs on **real LLM
+calls** at the south ports (rung 1, minimal; Goal). Progress: the checkbox tracker at the end of §8
+and the demo trackers PPMA#82 and suite #60.
 
 > **Sync rule.** This file exists in two byte-identical copies: `docs/plans/` in
 > `Jianyu010/PPMA` and in `Jianyu010/ppma-health-suite`. Change both in the same sitting (twin PRs;
@@ -19,17 +21,18 @@ whole goal; everything else in this plan serves these two scenarios.
 |---|---|---|
 | **The world** (the user, devices, inboxes) | Simulated: director, datagen, `/_sim/*`. Includes the user's **starting execution-policy thresholds**, seeded as already learned after weeks of use (§3, §4) | Unavoidable in any demo; it's input, not system |
 | **The system** (six apps + the core's whole pipeline: memory, calibration, gate, commands, outcomes) | **Real code paths, nothing scripted** | This is what the video claims |
-| **Inference** (LLM / JEV / vision outputs at the south ports) | **Hand-written fixtures** for the demo (decided 2026-10-11, PPMA#71): fixed backends behind the real ports. Swapping them for inference services makes the demo the real thing (next phase) | Reproducible takes; the demo shows *"if it works, you get this"* |
+| **Inference** (LLM / JEV / vision outputs at the south ports) | **Real LLM calls** (changed 2026-10-13, PPMA#82): one LLM answers `extract`, `generate`, the `Harness` and, for now, `decide` (uncalibrated; the Core calibrates, PPMA#134). No System-1/System-2 split yet. Live runs are recorded and can be replayed. The hand-written fixtures (PPMA#71) stay as the fallback and the reference behaviour | Real inference makes the demo the real thing; recordings keep takes reproducible |
 
 The diet app's photo estimate is inference too: a real Qwen-VL estimator, or canned estimates for
 the demo photos.
 
-**Fallback ladder.** The suite is identical on every rung. **The demo runs on rung 2** (decided
-2026-10-11, PPMA#71): real LLM/VLM/JEV performance is uncertain, so the fixtures come first.
+**Fallback ladder.** The suite is identical on every rung. **The demo runs on rung 1, minimally**
+(changed 2026-10-13, PPMA#82; until then rung 2, PPMA#71). Rung 2 is the fallback and a backup take.
 
-1. **Next phase:** the core's real pipeline with real inference services swapped in behind the same
-   ports, and the core reliably reaching the fixture behaviour.
-2. **Demo:** the same pipeline, with hand-written inference fixtures at the south ports
+1. **Demo (from 2026-10-13):** the core's real pipeline with real inference swapped in behind the
+   same ports, and the core reliably reaching the fixture behaviour. Minimal for 10-21: one LLM for
+   every port, no System-1 split; dedicated engines (JEV `decide`, Qwen-VL `perceive`) come after.
+2. **Fallback:** the same pipeline, with hand-written inference fixtures at the south ports
    (`decide`, `extract`, `generate`, `perceive`) and fixed dispatch results at `Harness`. The core
    defines the fixture format and replay (PPMA#54); the suite writes the per-beat content.
 3. **Never:** scripted PPMA commands per beat. That would break the honesty line and the contract's
@@ -150,14 +153,16 @@ deterministic domain code in each app.
 | Invite drafts in the user's voice | dispatch | `Harness` |
 | Deep vitals analysis (S2) | dispatch | `Harness`, Claude Code on a stronger model |
 
-Every model call goes through the south ports. For the demo they serve **hand-written fixtures**:
-fixed backends that make every take deterministic (PPMA#71). Swapping them for real inference
-services, and making the core reliably reach the same behaviour, is the next phase.
+Every model call goes through the south ports. Until 2026-10-13 they served **hand-written
+fixtures**: fixed backends that make every take deterministic (PPMA#71). For the 2026-10-21 demo
+they call one LLM (PPMA#79/#89), recorded for replay; the fixtures stay as the fallback.
 
 **Confidence (decided 2026-10-11).** A command's emitted confidence is P(command correct as issued)
 (invariant 10). It comes from the JEV-class `decide` adapter, which emits calibrated confidence
 (`calibrated=True`). In the demo its outputs are hand-written fixtures; there is no real JEV model
 for now (Goal, fallback ladder; PPMA#71). The Calibrator passes calibrated values through unchanged, so invariant 10 holds.
+**Changed 2026-10-13:** on the LLM path `decide` is answered by the LLM with `calibrated=False`, and
+the Core's calibrator sets the emitted confidence (PPMA#134); the raw score never reaches an app.
 LLM self-reports stay `calibrated=False` and never reach an app. Belief support (runs on 34 of 36
 mornings gives a Beta posterior ≈ 0.92) is evidence for a belief, not a command's confidence, and is
 never passed through as one.
@@ -418,15 +423,24 @@ PPMA#70/#75/#76). The suite's own pack stays a draft (suite #40) and is not need
       (2026-10-12; PPMA#70, #74–#76)
 - [x] Stable takes (§9 ledger diff): two fresh S1+S2 takes on both mains give byte-identical
       ledgers, ids included (2,111 entries, 2026-10-12; PPMA#76, suite #48)
-- [ ] Record (presenter beats may be recorded offline and edited in; presenter: the owner or the
-      supervisor), edit, voice-over; deliver Fri 2026-10-16
+- [ ] Show live on Wed 2026-10-21 (narrated), with backups: a replayed recording of the LLM take
+      and a screen capture (suite #58)
 
-**Next phase: the real thing** (may start before the demo, PPMA#71)
+**Real Route A, minimal** (the 2026-10-21 demo, PPMA#82)
 
-- [ ] Swap the fixtures for inference services behind the same ports: JEV-class `decide`
-      (calibrated), DeepSeek `generate`/`extract`, Qwen-VL `perceive`, Claude Code harness (§8 core 4)
-- [ ] Make the core reliably reach the fixture behaviour with real inference (record/replay for
-      regression)
+- [ ] Decisions: engine (PPMA#78), what the Core decides (PPMA#107), where the reasoning lives
+      (PPMA#108; the suite guide as playbook, suite #120)
+- [ ] One LLM behind `extract`, `generate` and `Harness`, recorded and replayed (PPMA#79 or #89)
+- [ ] `decide` on the LLM, uncalibrated; the Core calibrates (PPMA#134)
+- [ ] Core rules independent of the adapter (PPMA#110); bounded context per question (PPMA#112)
+- [ ] S1+S2 on the LLM reach the fixture behaviour, beat by beat (rule list PPMA#106), or each
+      difference is explained
+
+**Next phase: the real thing** (after the demo)
+
+- [ ] Dedicated engines behind the same ports: JEV-class `decide` (calibrated; the System-1 split),
+      Qwen-VL `perceive`, a purpose-built harness (§8 core 4)
+- [ ] Retire the built-in demo inference (PPMA#96)
 
 **After the demo: product foundations** (postponed, PPMA#71: first attract interest so the project
 becomes official)
@@ -440,6 +454,14 @@ becomes official)
       publishing the TypeScript contracts package (ADR-0015) and the south ports
 
 ## 9. Schedule and scope
+
+**Revised 2026-10-13 (PPMA#82, suite #60).** S1+S2 on the fixtures ran end to end on 2026-10-12.
+Tue 10-13 – Wed 10-14: decisions (PPMA#78, #107, #108). Thu 10-15 – Fri 10-16: the LLM adapter and
+`decide` calibration; core rules and bounded context. Sat 10-17 – Mon 10-19: S1+S2 on the LLM,
+recorded, compared beat by beat; fixes. Tue 10-20 midday: freeze both mains; rehearsal and backups.
+Wed 10-21: buffer in the morning, the showing in the afternoon.
+
+The original schedule, kept for the record:
 
 | Day | PPMA | suite repo | Gate at end of day |
 |---|---|---|---|
@@ -464,7 +486,8 @@ learning, which is outside the video.
 
 Once, before the first take:
 
-- [ ] PPMA at the agreed commit with `--profile demo` and its fixtures (`/_demo/clock`,
+- [ ] PPMA at the agreed commit with `--profile demo` and its inference: the LLM, a recorded take
+      replayed, or the fixtures as the fallback (`/_demo/clock`,
       `/_demo/reset`, `/_demo/ledger` answer).
 - [ ] Where PPMA runs (§2): fixture takes on the MacBook (`PPMA_DIR=…`); live runs on the HP laptop
       (`PPMA_HOST=jump@hp-laptop`, checkout in `PPMA_REMOTE_DIR`, default `~/software/PPMA`). Below,
