@@ -39,6 +39,7 @@ class StubInference:
     def __init__(self) -> None:
         self.extract_content = ""
         self.generate_content = ""
+        self.decide_states: list[str] = []
 
     async def extract[T: BaseModel](
         self, content: str, schema: type[T], *, task: str
@@ -59,6 +60,7 @@ class StubInference:
         return chunks()
 
     async def decide(self, request: DecideRequest) -> Decision:
+        self.decide_states.append(request.state)
         share = 1.0 / len(request.options)
         return Decision(
             value=request.options[0],
@@ -119,6 +121,48 @@ async def test_action_sends_a_bounded_context_and_records_it() -> None:
     assert contexts
     assert contexts[0].ref.startswith("surface.action:")
     assert "full" not in contexts[0].ref
+
+
+class LargeCommandInference(StubInference):
+    """A generator proposing one command with an oversized args payload (PPMA#143)."""
+
+    async def generate(self, request: GenerateRequest) -> Generation:
+        self.generate_content = request.messages[-1].content
+        text = json.dumps(
+            {
+                "commands": [
+                    {
+                        "target": "mail",
+                        "type": "mail.send",
+                        "args": {"body": "x" * 12_000},
+                        "rationale": "send the tracked report",
+                    }
+                ],
+                "rationale": "stub",
+            }
+        )
+        return Generation(text=text, usage=Usage(), provenance=_prov())
+
+
+@pytest.mark.anyio
+async def test_command_question_reserves_room_for_the_candidate() -> None:
+    state = await state_with_records(200)
+    capture = LargeCommandInference()
+    pipe = Pipeline(state, capture, capture, capture, clock=lambda: NOW)
+    trigger = SurfaceChangedTrigger("demo", ("surface/hubs/h1",), NOW, 5)
+    decision = await pipe.run(trigger, BACKGROUND)
+    assert decision is not None
+    assert capture.decide_states
+    for sent in capture.decide_states:
+        assert len(sent) <= BUDGETS["surface.command"]
+    command_contexts = [
+        ref
+        for ref in decision.basis
+        if ref.kind == "context" and ref.ref.startswith("surface.command:")
+    ]
+    assert command_contexts
+    recorded = int(command_contexts[-1].ref.split("items/")[1].split(" ")[0])
+    assert recorded == len(capture.decide_states[0])
 
 
 @pytest.mark.anyio

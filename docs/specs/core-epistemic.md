@@ -52,6 +52,12 @@ break ties — replacing each with a visible `…[truncated N chars]` marker, an
 event to its identity. The returned selection never exceeds the budget, and the input context is
 never mutated (the fixed fields are copied first).
 
+The `surface.command` question merges the command candidate into the state only after selection.
+So each candidate is selected for with `select_context(context, "surface.command",
+reserve=len(candidate_json))`: the effective budget drops by the candidate's serialized size, the
+merged `DecideRequest.state` fits the budget, and the basis records the size actually sent (the
+selected context plus the candidate) via `Selected.sized`.
+
 ## Budgets
 
 Characters of the JSON sent to the model, per task (`BUDGETS`):

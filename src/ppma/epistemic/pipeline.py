@@ -80,6 +80,17 @@ class Pipeline:
         """Bound and record the context for one model question (PPMA#112)."""
         return select_context(context, task) if self._bounded else full_context(context, task)
 
+    def _command_question(self, context: dict[str, Any], candidate: dict[str, Any]) -> Selected:
+        """Bound the command question with room reserved for the serialized candidate (PPMA#143).
+
+        The candidate is merged into the state only after selection, so its characters are reserved
+        up front; otherwise an ordinary candidate would push the sent question past the budget.
+        """
+        if not self._bounded:
+            return full_context(context, "surface.command")
+        reserve = len(json.dumps(candidate, default=str)) + len(', "candidate": ')
+        return select_context(context, "surface.command", reserve=reserve)
+
     async def _context(self, space: str, trigger: dict[str, Any]) -> dict[str, Any]:
         records = await self._state.list(space)
         manifests = await self._state.list("_ppma", prefix="apps/")
@@ -144,7 +155,6 @@ class Pipeline:
         context = await self._context(trigger.space, cause)
         context["diff"] = diff
         action_question = self._question(context, "surface.action")
-        command_question = self._question(context, "surface.command")
         generation = await self._generator.generate(
             GenerateRequest(
                 messages=(ChatMessage("user", json.dumps(action_question.context)),),
@@ -156,12 +166,17 @@ class Pipeline:
         ).value
         commands: list[CommandDraft] = []
         scores: list[BasisRef] = []
+        command_notes: list[str] = []
         for candidate in plan.commands:
+            candidate_value = candidate.model_dump(mode="json")
+            command_question = self._command_question(context, candidate_value)
+            state = json.dumps(
+                {**command_question.context, "candidate": candidate_value}, default=str
+            )
+            command_notes.append(command_question.sized(len(state)).note())
             choice = await self._decider.decide(
                 DecideRequest(
-                    state=json.dumps(
-                        {**command_question.context, "candidate": candidate.model_dump(mode="json")}
-                    ),
+                    state=state,
                     question="Is this command correct as issued?",
                     options=("issue", "withhold"),
                     task="surface.command",
@@ -212,7 +227,7 @@ class Pipeline:
             ),
             *tuple(BasisRef("state", key) for key in diff),
             BasisRef("context", action_question.note()),
-            *((BasisRef("context", command_question.note()),) if plan.commands else ()),
+            *(BasisRef("context", note) for note in dict.fromkeys(command_notes)),
             BasisRef(
                 "model",
                 generation.provenance.adapter,

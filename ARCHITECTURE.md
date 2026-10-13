@@ -150,7 +150,8 @@ question gets a **bounded, relevant** subset of it from `_context_select` (trigg
 their items, state records, manifests, the guide), under a per-task character budget, with the
 selection recorded in the decision basis (PPMA#112, `docs/specs/core-epistemic.md`). Fixed fields
 are always kept; if they alone overflow, long strings are truncated with a visible marker rather
-than returning an oversized question (PPMA#143).
+than returning an oversized question. A payload merged after selection (the command candidate) is
+reserved up front, and the basis records the size actually sent (PPMA#143).
 
 **Activation Decisions** (typed, returned by the Core in its action phase, delivered by the Runtime):
 

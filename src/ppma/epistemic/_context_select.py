@@ -10,13 +10,14 @@ The rule: keep the trigger, the hubs the question touches, the memory items thos
 the stable identity items, a bounded tail of recent event-derived items, the manifests and the
 top of the guide; then, while over budget, drop the lowest-priority element. Fixed fields are
 always kept, so when they alone exceed the budget the selector deterministically truncates their
-longest strings with a visible marker instead of returning an oversized selection. It is pure and
+longest strings with a visible marker instead of returning an oversized selection. A caller may
+reserve room for a payload it will merge after selection (the command candidate). It is pure and
 deterministic, so the same space and trigger always send the same JSON.
 """
 
 import copy
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -71,6 +72,10 @@ class Selected:
         qualifier = "full" if self.full else ("truncated" if self.truncated else "bounded")
         return f"{self.task}:{self.items} items/{self.chars} chars {qualifier}"
 
+    def sized(self, chars: int) -> "Selected":
+        """A copy reporting the size actually sent, e.g. the context plus a reserved candidate."""
+        return replace(self, chars=chars)
+
 
 def full_context(context: dict[str, Any], task: str) -> Selected:
     """Wrap an unbounded context for a hand-written inference that scans the whole history."""
@@ -84,14 +89,17 @@ def full_context(context: dict[str, Any], task: str) -> Selected:
     )
 
 
-def select_context(context: dict[str, Any], task: str) -> Selected:
+def select_context(context: dict[str, Any], task: str, *, reserve: int = 0) -> Selected:
     """Return a bounded, relevant subset of ``context`` for ``task``.
 
     Selection is deterministic and pure: fixed fields (trigger, clock, and the intake event or the
     surface diff) are always kept; the rest is added in priority order until adding the next
-    element would exceed the task's budget.
+    element would exceed the task's budget. ``reserve`` shrinks the effective budget by the size of
+    a payload the caller will merge after selection (the command candidate, PPMA#143), so the
+    merged question still fits. When the fixed fields alone overflow the budget they are truncated
+    longest-string-first with a visible marker rather than returned oversized (PPMA#143).
     """
-    budget = BUDGETS.get(task, DEFAULT_BUDGET)
+    budget = max(BUDGETS.get(task, DEFAULT_BUDGET) - reserve, 0)
     focus = _focus_hubs(context, task)
     attached = {entry["item_id"] for hub in focus.values() for entry in hub.get("items", ())}
 
