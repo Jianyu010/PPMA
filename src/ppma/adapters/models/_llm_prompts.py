@@ -21,7 +21,10 @@ _TASK_FRAMES: dict[str, str] = {
         "You maintain PPMA's memory for one project. The JSON context holds the new fact in "
         "`event`/`trigger`, the committed memory items in `memory`, the surface hubs in `hubs`, "
         "the app manifests in `manifests`, the suite guide in `guide`, and the current time in "
-        "`clock`. Propose only the memory operations the event supports."
+        "`clock`. Propose only the memory operations the event supports. When the context holds "
+        "`events` (a batch), answer `plans` with exactly one entry per event in `events`, each "
+        "carrying that event's `event_id` and the operations for that event only; an event that "
+        "changes nothing still gets an entry with no operations."
     ),
     "surface.action": (
         "You review a committed surface change for one project. The JSON context holds the "
