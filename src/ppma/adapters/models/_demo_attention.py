@@ -178,12 +178,14 @@ def attention_actions(
         # The re-check still runs on every timer, but a brief only surfaces when its findings
         # changed: new observations or episodes. A same-finding run records its completion
         # quietly (the watch keeps decaying through those runs); the window ending is the
-        # separate all-clear above.
+        # separate all-clear above. Only a successfully reviewed run establishes the prior
+        # finding set: a failed, timed-out or rejected review must not make the next run quiet.
         reviewed = [
             record["value"]
             for record in context["state_records"]
             if record["key"].startswith("dispatches/")
             and str(record["value"].get("effect_key", "")).startswith(key + ":review:")
+            and record["value"].get("status") == "completed"
         ]
         reviewed_refs = {item["ref"] for record in reviewed for item in record.get("context", [])}
         changed = not reviewed or any(event["event_id"] not in reviewed_refs for event in data)

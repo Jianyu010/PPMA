@@ -48,6 +48,7 @@ def review_dispatch(
     vitals: list[dict[str, Any]] | None = None,
     *,
     reviewed_refs: list[str] | None = None,
+    reviewed_status: str = "completed",
     clock: str = "2026-10-22T10:00:00+00:00",
 ) -> dict[str, Any]:
     records: list[dict[str, Any]] = [
@@ -59,6 +60,7 @@ def review_dispatch(
                 "key": "dispatches/d0",
                 "value": {
                     "effect_key": "watch:a1:review:0",
+                    "status": reviewed_status,
                     "context": [{"ref": ref, "content": "{}"} for ref in reviewed_refs],
                 },
             }
@@ -117,6 +119,11 @@ LATER = "2026-10-22T22:00:00+00:00"
 def test_a_recheck_whose_findings_did_not_change_is_quiet() -> None:
     dispatch = review_dispatch(reviewed_refs=REVIEWED, clock=LATER)
     assert brief_flag(dispatch) == "quiet"
+
+
+def test_a_failed_earlier_review_does_not_suppress_the_next_recheck() -> None:
+    dispatch = review_dispatch(reviewed_refs=REVIEWED, reviewed_status="failed", clock=LATER)
+    assert brief_flag(dispatch) == "deliver"
 
 
 def test_a_new_observation_makes_the_recheck_deliver_again() -> None:
