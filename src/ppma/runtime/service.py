@@ -72,6 +72,8 @@ class Runtime:
 
     ``expiry_grace`` is added to each issued command's deadline before its expiry timer fires
     (ADR-0011); ``clock`` and ``sleep`` are injectable so tests can shorten the wait.
+    ``retry_sleep`` waits out a lane's transient-failure backoff on wall time, deliberately
+    separate from the domain/demo clock ``sleep`` (PPMA#140).
     """
 
     def __init__(
@@ -85,6 +87,7 @@ class Runtime:
         expiry_grace: timedelta = timedelta(seconds=60),
         clock: Callable[[], datetime] = _utcnow,
         sleep: Sleeper = default_sleep,
+        retry_sleep: Sleeper = default_sleep,
         state: StateReader | None = None,
         recovery_spaces: tuple[str, ...] = ("demo",),
         close: tuple[Callable[[], Awaitable[None]], ...] = (),
@@ -116,7 +119,7 @@ class Runtime:
                 self._handle,
                 on_failure=self._record_failure,
                 retry=retry,
-                sleeper=sleep,
+                retry_sleep=retry_sleep,
             ),
             BACKGROUND.name: Lane(
                 BACKGROUND.name,
@@ -125,7 +128,7 @@ class Runtime:
                 self._handle,
                 on_failure=self._record_failure,
                 retry=retry,
-                sleeper=sleep,
+                retry_sleep=retry_sleep,
             ),
             DISPATCHES.name: Lane(
                 DISPATCHES.name,
@@ -134,7 +137,7 @@ class Runtime:
                 self._handle,
                 on_failure=self._record_failure,
                 retry=retry,
-                sleeper=sleep,
+                retry_sleep=retry_sleep,
             ),
         }
         self._lanes: Lanes = lanes

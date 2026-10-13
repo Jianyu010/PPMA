@@ -6,9 +6,12 @@ in profile and concurrency; new kinds of work add a lane, never a new reasoning 
 
 Failure semantics (PPMA#109): the lane's handler is retried with bounded exponential backoff when
 it raises a **transient** south-port failure (``TransientInferenceError``; timeouts, 429s, dropped
-connections). Any other failure is **permanent**. Once retries are exhausted the lane reports the
-failure to its ``on_failure`` handler — the Runtime records it through the Core — and settles the
-item's future with the exception. A trigger failure is therefore never a silent drop.
+connections). Backoff waits on wall time (``retry_sleep``, ``asyncio.sleep`` by default), never the
+domain/demo clock: the demo clock only advances when the director moves it, so parking a retry on
+it would strand the lane. Any other failure is **permanent**. Once
+retries are exhausted the lane reports the failure to its ``on_failure`` handler — the Runtime
+records it through the Core — and settles the item's future with the exception. A trigger failure
+is therefore never a silent drop.
 """
 
 import asyncio
@@ -80,7 +83,7 @@ class Lane:
         *,
         on_failure: FailureHandler | None = None,
         retry: RetryPolicy = DEFAULT_RETRY,
-        sleeper: Sleeper = default_sleep,
+        retry_sleep: Sleeper = default_sleep,
     ) -> None:
         self._name = name
         self._profile = profile
@@ -88,7 +91,7 @@ class Lane:
         self._handler = handler
         self._on_failure = on_failure
         self._retry = retry
-        self._sleep = sleeper
+        self._sleep = retry_sleep
         self._queue: asyncio.Queue[tuple[LaneItem, asyncio.Future[Handled]]] = asyncio.Queue()
         self._workers: list[asyncio.Task[None]] = []
         self._pending: set[asyncio.Future[Handled]] = set()

@@ -84,7 +84,9 @@ The persistent, doorbell-triggered daemon.
 - **Lanes** — separate queues, each with its own concurrency and budget profile: `interactive`,
   `background`, `dispatches`. Queueing policy lives here, never in Deliberation (ADR-0009).
 - **Trigger failures** — a lane retries a *transient* south-port failure (`TransientInferenceError`:
-  timeout, 429, dropped connection) with bounded exponential backoff; any other exception
+  timeout, 429, dropped connection) with bounded exponential backoff measured on **wall time**
+  (`retry_sleep`), not the demo clock — the demo clock only advances when the director moves it, so
+  parking a retry on it would strand the lane; any other exception
   (validation, `ReplayMiss`) is *permanent*. Once retries are exhausted the Runtime records the
   failure through the Core (never a silent drop): a `ppma.trigger_failed` ledger event — rendered
   by the demo tap as kind `failure` with the trigger, reason and time — and a NOOP decision whose

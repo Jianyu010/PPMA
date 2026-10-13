@@ -5,6 +5,7 @@ classified exactly as in production: a ``TransientInferenceError`` is retried in
 other failure is recorded through ``epistemic.commit`` (never a silent drop).
 """
 
+import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -34,6 +35,7 @@ from ppma.gateway import (
 )
 from ppma.persistence.read import CommitProvenance
 from ppma.persistence.write import StateChange
+from ppma.runtime.activation import Sleeper, default_sleep
 from ppma.runtime.demo_tap import CursorPool, DemoTap
 from ppma.runtime.lanes import LaneItem, RetryPolicy
 from ppma.runtime.router import Router
@@ -72,6 +74,8 @@ def _build(
     generator: FlakyGenerator | None = None,
     observer: Observer | None = None,
     with_state: bool = False,
+    sleep: Sleeper = default_sleep,
+    retry_sleep: Sleeper = default_sleep,
 ) -> tuple[Runtime, InMemoryStateStore, Views]:
     ledger = InMemoryEventLedger()
     state = InMemoryStateStore()
@@ -87,6 +91,8 @@ def _build(
         Sandbox(tmp_path),
         state=state if with_state else None,
         retry=RetryPolicy(base_delay=0.0),
+        sleep=sleep,
+        retry_sleep=retry_sleep,
     )
     return runtime, state, Views(state)
 
@@ -108,6 +114,35 @@ async def test_transient_failure_is_retried_until_exactly_one_decision(tmp_path:
             await anyio.sleep(0.05)
         assert len(await state.list("s1", prefix="decisions/")) == 1
         assert generator.calls == 3
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_transient_retry_uses_wall_time_not_the_domain_clock(tmp_path: Path) -> None:
+    retry_delays: list[float] = []
+
+    async def frozen_domain_sleep(seconds: float) -> None:
+        await asyncio.Event().wait()
+
+    async def fast_retry_sleep(seconds: float) -> None:
+        retry_delays.append(seconds)
+
+    generator = FlakyGenerator(failures=1, error=TransientInferenceError("429 rate limited"))
+    runtime, state, _ = _build(
+        tmp_path,
+        generator=generator,
+        sleep=frozen_domain_sleep,
+        retry_sleep=fast_retry_sleep,
+    )
+    await runtime.start()
+    try:
+        await runtime.doorbell.ingest("s1", _batch("s1", "user.request", {"text": "remind me"}))
+        with anyio.fail_after(5.0):
+            while len(await state.list("s1", prefix="decisions/")) < 1:
+                await anyio.sleep(0.01)
+        assert generator.calls == 2
+        assert retry_delays == [0.0]
     finally:
         await runtime.stop()
 
