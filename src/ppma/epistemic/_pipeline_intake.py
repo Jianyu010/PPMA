@@ -18,8 +18,14 @@ from ppma.memory.categories import DEFAULT_REGISTRY
 from ppma.memory.hub import Hub
 from ppma.memory.item import Claim, MemoryItem
 from ppma.memory.observation import Observation
-from ppma.memory.operations import MemoryOperation, Observe, Promote, Supersede
-from ppma.memory.reducer import apply_operations
+from ppma.memory.operations import (
+    MemoryKernelError,
+    MemoryOperation,
+    Observe,
+    Promote,
+    Supersede,
+)
+from ppma.memory.reducer import ReductionResult, apply_operations
 from ppma.memory.surface import DEFAULT_SURFACE_POLICIES
 from ppma.memory.types import Origin, Provenance, SourceRef, Tier
 from ppma_contracts.envelope import Message
@@ -293,6 +299,36 @@ def _valid_operations(
     return tuple(kept), dropped
 
 
+def _reduce_tolerantly(
+    items: Sequence[MemoryItem],
+    operations: Sequence[MemoryOperation],
+    ids: Callable[[], str],
+) -> tuple[ReductionResult, tuple[MemoryOperation, ...], list[str]]:
+    """Reduce ``operations``, dropping only the model proposals the kernel rejects (PPMA#190).
+
+    A bad model proposal never fails the trigger. When the whole batch cannot reduce, each
+    operation is applied in turn to the state the kept ones leave, and the operations that raise a
+    ``MemoryKernelError`` are dropped with their reason; the valid rest reduces and commits. The
+    built-in inference proposes no such operation, so the reduction is unchanged.
+    """
+    try:
+        return apply_operations(items, operations, ids=ids), tuple(operations), []
+    except MemoryKernelError:
+        pass
+    kept: list[MemoryOperation] = []
+    dropped: list[str] = []
+    working: Sequence[MemoryItem] = items
+    for operation in operations:
+        try:
+            result = apply_operations(working, (operation,), ids=ids)
+        except MemoryKernelError as error:
+            dropped.append(f"dropped {operation.op}: {error}")
+            continue
+        working = result.items
+        kept.append(operation)
+    return apply_operations(items, kept, ids=ids), tuple(kept), dropped
+
+
 async def _batch_plan(
     extractor: Extractor, question: Selected, trigger: EventTrigger, cache: BatchCache
 ) -> tuple[IntakePlan, ModelProvenance, BasisRef]:
@@ -425,7 +461,8 @@ async def intake(
     # The configured suite guide stays pipeline configuration/context (``context["guide"]``); it is
     # never admitted as a memory item or an about_me statement. Its load source is preserved as a
     # non-memory trace in the decision basis below (PPMA#85).
-    reduction = apply_operations(items, operations, ids=ids)
+    reduction, operations, rejected = _reduce_tolerantly(items, operations, ids=ids)
+    dropped = [*dropped, *rejected]
     promotions = tuple(
         Promote(
             item_id=item.item_id,
