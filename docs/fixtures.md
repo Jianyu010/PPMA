@@ -101,7 +101,8 @@ Actual demo tasks and semantic inputs:
 An action-plan command (`ToolCandidate`) and dispatch (`DispatchCandidate`) accept an optional
 `sources` list naming the memory items the proposal relied on (PPMA#115). The Core resolves each id
 against the space's current memory and records one `{"kind": "memory", "ref": "<statement_id>"}`
-basis ref per distinct live item the decision actually issued, placed right after the `state` refs.
+basis ref per distinct live item of the commands it actually issues — after the Gate and the
+deadline filter, so a withheld command is never cited — placed right after the `state` refs.
 An id that is not a live statement in this space is dropped and never recorded; the command still
 issues. The ref is exactly the `statement_id` the same take's `/_demo/ledger` `memory` entries carry.
 

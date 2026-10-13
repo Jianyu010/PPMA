@@ -295,7 +295,8 @@ Retrieval **indexes replicas and returns items** (ADR-0016). The index stays der
 items it relied on; the Core records them as `memory` basis refs (the items' `statement_id`s) right
 after the `state` refs, so a command's provenance reaches item grain, not just the hub. Only ids
 that are live statements in the space are recorded; an unknown id is dropped and the command still
-issues (PPMA#115).
+issues. The refs are built only after the Core's final filtering (Gate, deadline), from the commands
+it actually issues, so a withheld command is never cited (PPMA#115).
 
 ## 5. Surface and attention
 

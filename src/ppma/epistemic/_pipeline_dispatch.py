@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from ppma.epistemic._dispatch_scope import check_scope
 from ppma.epistemic._pipeline_plans import ToolCandidate
-from ppma.epistemic._pipeline_sources import live_statement_ids, memory_basis
+from ppma.epistemic._pipeline_sources import live_sources, live_statement_ids
 from ppma.epistemic.decisions import (
     ActivationDecision,
     BasisRef,
@@ -53,7 +53,7 @@ async def review_dispatch(
     reasons = Gate(state).review_dispatch(result)
     commands: list[CommandDraft] = []
     scores: list[BasisRef] = []
-    sources: list[str] = []
+    live = await live_statement_ids(state, trigger.space)
     if result.proposed_delta is not None:
         try:
             scopes = [
@@ -104,10 +104,10 @@ async def review_dispatch(
                             choice.calibrated,
                             candidate.rationale,
                             scored_by=choice.provenance.adapter,
+                            sources=live_sources(candidate.sources, live),
                         )
                     )
                     scores.append(scored_basis("surface.command", choice.provenance))
-                    sources.extend(candidate.sources)
     status = "failed" if reasons else "completed"
     delta = Delta(
         record.key,
@@ -166,11 +166,7 @@ async def review_dispatch(
         decision_id,
         DecisionKind.ISSUE_COMMAND if commands else DecisionKind.UPDATE_STATE,
         "Accept the reviewed dispatch result",
-        basis=(
-            *basis,
-            *memory_basis(sources, await live_statement_ids(state, trigger.space)),
-            *dict.fromkeys(scores),
-        ),
+        basis=(*basis, *dict.fromkeys(scores)),
         deltas=tuple(deltas),
         commands=tuple(commands),
         expected_version=version,

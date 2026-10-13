@@ -88,8 +88,8 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - 2026-10-13 — **Item-grain command provenance (PPMA#115)**: an action plan's `ToolCandidate` and
   `DispatchCandidate` may name the memory items they relied on (`sources`). The Core resolves each
   against the space's live statements and records one `memory` basis ref (the item's `statement_id`)
-  per distinct source, right after the `state` refs; an unknown id is dropped and the command still
-  issues. Demo fixtures name their sources. Human/API surface unchanged (internal provenance).
+  per distinct source of the commands it actually issues (after the Gate and deadline filter),
+  right after the `state` refs; an unknown id is dropped and the command still issues. Demo fixtures name their sources. Human/API surface unchanged (internal provenance).
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not

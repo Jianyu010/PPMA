@@ -15,7 +15,7 @@ from ppma.epistemic._pipeline_intake import intake
 from ppma.epistemic._pipeline_pending import event_cause, pending_entries, take
 from ppma.epistemic._pipeline_plans import ActionPlan as ActionPlan
 from ppma.epistemic._pipeline_plans import IntakePlan as IntakePlan
-from ppma.epistemic._pipeline_sources import live_statement_ids, memory_basis
+from ppma.epistemic._pipeline_sources import live_sources, live_statement_ids
 from ppma.epistemic._pipeline_timers import expiry, scheduled
 from ppma.epistemic.decisions import (
     ActivationDecision,
@@ -146,7 +146,7 @@ class Pipeline:
         ).value
         commands: list[CommandDraft] = []
         scores: list[BasisRef] = []
-        sources: list[str] = []
+        live = await live_statement_ids(self._state, trigger.space)
         for candidate in plan.commands:
             choice = await self._decider.decide(
                 DecideRequest(
@@ -173,12 +173,10 @@ class Pipeline:
                     candidate.hub_id,
                     candidate.effect_key,
                     choice.provenance.adapter,
+                    live_sources(candidate.sources, live),
                 )
             )
             scores.append(scored_basis("surface.command", choice.provenance))
-            sources.extend(candidate.sources)
-        if plan.dispatch is not None:
-            sources.extend(plan.dispatch.sources)
         deltas = (
             Delta(ACTION_CURSOR, {"version": version, "at": self._clock().isoformat()}),
             *((reviewed,) if reviewed is not None else ()),
@@ -203,7 +201,6 @@ class Pipeline:
                 for cause_id in dict.fromkeys(entry["cause_id"] for entry in selected)
             ),
             *tuple(BasisRef("state", key) for key in diff),
-            *memory_basis(sources, await live_statement_ids(self._state, trigger.space)),
             BasisRef(
                 "model",
                 generation.provenance.adapter,
@@ -211,7 +208,7 @@ class Pipeline:
             ),
             *dict.fromkeys(scores),
         )
-        dispatch = _dispatch_request(plan)
+        dispatch = _dispatch_request(plan, live)
         if commands or dispatch is not None:
             # Commands and a dispatch proposed together are one decision; neither is dropped.
             return ActivationDecision(
@@ -240,7 +237,7 @@ class Pipeline:
         return await expiry(self._state, trigger, self._ids)
 
 
-def _dispatch_request(plan: ActionPlan) -> DispatchRequest | None:
+def _dispatch_request(plan: ActionPlan, live: set[str]) -> DispatchRequest | None:
     """The plan's proposed dispatch as a request, if any."""
     proposal = plan.dispatch
     if proposal is None:
@@ -257,4 +254,5 @@ def _dispatch_request(plan: ActionPlan) -> DispatchRequest | None:
         proposal.return_to,
         proposal.effect_key,
         proposal.hub_id,
+        live_sources(proposal.sources, live),
     )

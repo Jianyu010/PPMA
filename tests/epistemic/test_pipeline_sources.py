@@ -8,6 +8,8 @@ from pydantic import BaseModel
 
 from ppma.adapters.storage.memory import InMemoryStateStore
 from ppma.epistemic._pipeline_plans import ActionPlan, DispatchCandidate, ToolCandidate
+from ppma.epistemic._pipeline_sources import with_memory_basis
+from ppma.epistemic.decisions import ActivationDecision, BasisRef, CommandDraft, DecisionKind
 from ppma.epistemic.pipeline import Pipeline
 from ppma.epistemic.triggers import BACKGROUND, SurfaceChangedTrigger
 from ppma.gateway import (
@@ -93,7 +95,7 @@ async def run_action(state: InMemoryStateStore, plan: ActionPlan) -> Any:
 
 
 @pytest.mark.anyio
-async def test_memory_sources_become_basis_refs_right_after_the_state_refs() -> None:
+async def test_live_sources_ride_on_the_command_draft() -> None:
     state = await state_with_statement("item-1")
     plan = ActionPlan(
         commands=[
@@ -108,10 +110,9 @@ async def test_memory_sources_become_basis_refs_right_after_the_state_refs() -> 
     )
     decision = await run_action(state, plan)
     assert decision is not None
-    kinds = [ref.kind for ref in decision.basis]
-    assert kinds[:2] == ["state", "memory"]
-    assert [ref.ref for ref in decision.basis if ref.kind == "memory"] == ["item-1"]
-    assert len(decision.commands) == 1
+    assert decision.commands[0].sources == ("item-1",)
+    # The Core cites them after its final filtering (see `with_memory_basis`), not the pipeline.
+    assert not [ref for ref in decision.basis if ref.kind == "memory"]
 
 
 @pytest.mark.anyio
@@ -130,7 +131,7 @@ async def test_an_unknown_source_is_dropped_and_the_command_still_issues() -> No
     )
     decision = await run_action(state, plan)
     assert decision is not None
-    assert not [ref for ref in decision.basis if ref.kind == "memory"]
+    assert decision.commands[0].sources == ()
     assert len(decision.commands) == 1
 
 
@@ -148,4 +149,30 @@ async def test_a_dispatch_proposal_records_its_memory_sources() -> None:
     )
     decision = await run_action(state, plan)
     assert decision is not None
-    assert [ref.ref for ref in decision.basis if ref.kind == "memory"] == ["item-2"]
+    assert decision.dispatch is not None
+    assert decision.dispatch.sources == ("item-2",)
+
+
+def test_memory_refs_land_after_the_causes_and_state_refs() -> None:
+    draft = CommandDraft("calendar", "calendar.add_block", {}, 0.9, True, "r", sources=("a", "b"))
+    other = CommandDraft("mail", "mail.draft", {}, 0.9, True, "r", sources=("b", "c"))
+    decision = ActivationDecision(
+        "d1",
+        DecisionKind.ISSUE_COMMAND,
+        "why",
+        basis=(
+            BasisRef("event", "e1"),
+            BasisRef("state", "surface/hubs/h1"),
+            BasisRef("model", "stub"),
+        ),
+        commands=(draft, other),
+    )
+    cited = with_memory_basis(decision)
+    assert [(ref.kind, ref.ref) for ref in cited.basis] == [
+        ("event", "e1"),
+        ("state", "surface/hubs/h1"),
+        ("memory", "a"),
+        ("memory", "b"),
+        ("memory", "c"),
+        ("model", "stub"),
+    ]
