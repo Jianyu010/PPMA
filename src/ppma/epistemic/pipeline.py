@@ -157,7 +157,13 @@ class Pipeline:
                 draft, score = outcome
                 commands.append(draft)
                 scores.append(score)
-        for candidate in _request_acks(selected, commands, context):
+        # Which requests were already answered is read from state, not from the model's context
+        # (a bounded context, PPMA#112, may leave old commands out).
+        issued = {
+            record.value.get("effect_key")
+            for record in await self._state.list(trigger.space, prefix="commands/")
+        }
+        for candidate in _request_acks(selected, commands, context, issued):
             outcome = await self._score(candidate, context)
             if outcome is not None:
                 draft, score = outcome
@@ -288,7 +294,10 @@ def _request_hub(
 
 
 def _request_acks(
-    selected: Sequence[Entry], commands: Sequence[CommandDraft], context: dict[str, Any]
+    selected: Sequence[Entry],
+    commands: Sequence[CommandDraft],
+    context: dict[str, Any],
+    issued: set[Any],
 ) -> list[ToolCandidate]:
     """Core fallbacks for user requests that no user-facing command answers (ADR-0019 §4).
 
@@ -298,11 +307,6 @@ def _request_acks(
     command, ties back to the request's hub, and is keyed ``request:<event id>`` so the same
     request is never answered twice.
     """
-    issued = {
-        record["value"].get("effect_key")
-        for record in context["state_records"]
-        if record["key"].startswith("commands/")
-    }
     memory = context["memory"]
     hubs = context["hubs"]
     acks: list[ToolCandidate] = []
