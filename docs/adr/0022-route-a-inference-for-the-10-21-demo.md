@@ -68,7 +68,16 @@ enters production PPMA core. `_demo_*` remains for regression and as the fallbac
 basis and **never emitted**. The emitted confidence is a **declared per-command-type prior
 supplied by the suite** (`FixedCalibrator`) until outcome-based calibration (PPMA#52) replaces it.
 The prior values come from suite config (a TOML file), not from PPMA core code (ADR-0013). They
-are declared priors, not learned. Reworded guardrail 3 of #78:
+are declared priors, not learned.
+
+Each prior is the suite's **estimate of P(command correct as issued)** for that command type
+(invariant 10), with its basis written next to it: the kind of effect (a query, PPMA's own
+reversible block, a notice, an external send that needs consent) and how often such commands were
+accepted in the fixture and rehearsal takes. A prior is **never tuned to reach an auto/ask
+outcome**: whether a command runs automatically is the app's execution policy (its thresholds,
+ADR-0006), which is set separately. Before the take is recorded, the priors are checked against
+the rehearsal takes' outcomes (#134); a type the outcomes do not support gets a lower prior, so it
+asks, until outcome-based calibration (PPMA#52) replaces the priors. Reworded guardrail 3 of #78:
 
 > `decide` is answered by the model with `calibrated=False`; its score is recorded in the decision
 > basis and never emitted; the emitted confidence is a declared per-command-type prior supplied by
@@ -78,10 +87,11 @@ Options (b) outcome-based and (c) prior map plus outcomes are **considered**.
 
 *Why:* honest and simple; invariant 10 forbids passing a raw model self-report to apps.
 
-*Consequences:* the emitted confidence does not move with the situation: per command type, the
-declared value fixes whether the app auto-executes or asks. The suite chooses the values so each
-type takes the path plan §6/§7 show (e.g. PPMA's own reversible calendar blocks run
-automatically; `mail.send` always asks). Learning follows after the demo. The decision basis shows the raw
+*Consequences:* the emitted confidence does not move with the situation within a command type.
+If a type's declared prior and the app's threshold give a different path from plan §6/§7, the
+threshold (policy) or the prior's stated basis is revisited, never the prior alone to force the
+path. `mail.send` asks whatever its confidence (requires_confirmation). Learning follows after
+the demo. The decision basis shows the raw
 score, the calibrator and the result (invariant 9).
 
 ### 5. The showing replays a recorded take
