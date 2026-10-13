@@ -81,6 +81,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   is represented in the demo as a non-`about_me` `episode` item with `always_surface`, so it can
   drive the mail/action flow without rendering its raw text in the user view. Whether actionable
   event occurrences should be memory items is tracked in #122.
+- 2026-10-13 — **Plan changed: real Route A for Wed 2026-10-21** (trackers PPMA#82, suite #60).
+  The demo is shown live on 2026-10-21 and runs on real LLM calls at the south ports: one LLM for
+  `extract`, `generate`, `Harness` and, for now, `decide` (`calibrated=False`; the Core calibrates,
+  #134). No System-1/System-2 split yet. The fixture-backed demo inference stays the fallback.
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not
