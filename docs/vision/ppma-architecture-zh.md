@@ -1,5 +1,7 @@
 # PPMA Core Architecture — original (zh, text extraction)
 
+> **Historical (2025-09-25).** Superseded by `ARCHITECTURE.md` (whole-system map since 2026-10-13, #173). Domain packages were replaced by ADR-0013, memory became its own model (ADR-0016–0018), chat moved to agents (ADR-0020), the Agent Module became Missions, and the bridge and HyperAgent are new. Read it for history, not for current boundaries.
+
 > Machine-extracted text of `ppma-architecture.html` (diagram page, 2025-09-25). Kept verbatim for fidelity.
 > The maintained English architecture, updated with day-0 decisions, is `ARCHITECTURE.md`. Where they disagree, `ARCHITECTURE.md` + `docs/adr/` win.
 > Name note: this document says "Persistent Proactive Memory Architecture"; the current name (since 2026-10-08) is "Persistent Proactive Management Agent".

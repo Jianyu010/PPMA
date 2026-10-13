@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="550" viewBox="0 0 680 550" role="img" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title>PPMA system map</title>
+  <desc>PPMA core with API, Runtime, Epistemic Core, Missions, Common, Storage and HyperAgent. North: native apps and the ppma-bridge package in front of third-party apps. West: chat agents that read memory. East: third-party agents, next to Missions. South: storage backends next to Storage, model vendors next to HyperAgent. Outside arrows point at the core as a whole.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M2 1L8 5L2 9" fill="none" stroke="#5F5E5A" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      .h { font-size: 14px; font-weight: 600; fill: #2C2C2A; }
+      .s { font-size: 12px; fill: #5F5E5A; }
+      .t { font-size: 14px; fill: #2C2C2A; }
+      .ph { font-size: 14px; font-weight: 600; fill: #3C3489; }
+      .th { font-size: 14px; font-weight: 600; fill: #085041; }
+      .ts { font-size: 12px; fill: #0F6E56; }
+      .gray { fill: #F1EFE8; stroke: #888780; stroke-width: 0.75; }
+      .purple { fill: #EEEDFE; stroke: #534AB7; stroke-width: 0.75; }
+      .teal { fill: #E1F5EE; stroke: #0F6E56; stroke-width: 0.75; }
+      .arr { stroke: #5F5E5A; stroke-width: 1.25; fill: none; }
+      .c { text-anchor: middle; dominant-baseline: central; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="680" height="550" rx="12" fill="#FFFFFF"/>
+
+  <text class="h" x="530" y="104">North</text>
+  <text class="s" x="530" y="122">Apps</text>
+  <text class="h" x="40" y="150">West</text>
+  <text class="s" x="40" y="168">Consult memory</text>
+  <text class="h" x="530" y="236">East</text>
+  <text class="s" x="530" y="254">Delegated work</text>
+  <text class="h" x="40" y="468">South</text>
+  <text class="s" x="40" y="486">Engines, storage</text>
+
+  <rect class="gray" x="345" y="30" width="145" height="36" rx="4"/>
+  <text class="t c" x="417" y="48">Third-party apps</text>
+  <rect class="gray" x="190" y="86" width="145" height="50" rx="4"/>
+  <text class="h c" x="262" y="102">Native apps</text>
+  <text class="s c" x="262" y="121">App SDK</text>
+  <rect class="teal" x="345" y="86" width="145" height="50" rx="4"/>
+  <text class="th c" x="417" y="102">ppma-bridge</text>
+  <text class="ts c" x="417" y="121">Connectors, inbox</text>
+  <line class="arr" x1="417" y1="68" x2="417" y2="84" marker-start="url(#a)" marker-end="url(#a)"/>
+
+  <rect class="purple" x="170" y="160" width="340" height="256" rx="20"/>
+  <text class="ph" x="190" y="180">PPMA core</text>
+  <line class="arr" x1="262" y1="138" x2="262" y2="158" marker-start="url(#a)" marker-end="url(#a)"/>
+  <line class="arr" x1="417" y1="138" x2="417" y2="158" marker-start="url(#a)" marker-end="url(#a)"/>
+
+  <rect class="purple" x="190" y="192" width="300" height="36" rx="4"/>
+  <text class="ph c" x="340" y="210">API</text>
+  <rect class="purple" x="190" y="236" width="300" height="36" rx="4"/>
+  <text class="ph c" x="340" y="254">Runtime</text>
+  <rect class="purple" x="190" y="280" width="145" height="36" rx="4"/>
+  <text class="ph c" x="262" y="298">Epistemic Core</text>
+  <rect class="purple" x="345" y="280" width="145" height="36" rx="4"/>
+  <text class="ph c" x="417" y="298">Missions</text>
+  <rect class="gray" x="190" y="324" width="300" height="32" rx="4"/>
+  <text class="t c" x="340" y="340">Common: shared types and ports</text>
+  <rect class="teal" x="190" y="364" width="145" height="36" rx="4"/>
+  <text class="th c" x="262" y="382">Storage</text>
+  <rect class="teal" x="345" y="364" width="145" height="36" rx="4"/>
+  <text class="th c" x="417" y="382">HyperAgent</text>
+
+  <rect class="gray" x="40" y="182" width="110" height="56" rx="4"/>
+  <text class="h c" x="95" y="200">Chat agents</text>
+  <text class="s c" x="95" y="220">Read memory</text>
+  <line class="arr" x1="152" y1="210" x2="168" y2="210" marker-start="url(#a)" marker-end="url(#a)"/>
+
+  <rect class="gray" x="530" y="270" width="110" height="56" rx="4"/>
+  <text class="h c" x="585" y="289">Third-party</text>
+  <text class="h c" x="585" y="307">agents</text>
+  <line class="arr" x1="512" y1="298" x2="528" y2="298" marker-start="url(#a)" marker-end="url(#a)"/>
+
+  <rect class="gray" x="190" y="446" width="145" height="56" rx="4"/>
+  <text class="h c" x="262" y="464">Storage backends</text>
+  <text class="s c" x="262" y="484">SQLite, Mem0 index</text>
+  <rect class="gray" x="345" y="446" width="145" height="56" rx="4"/>
+  <text class="h c" x="417" y="464">Model vendors</text>
+  <text class="s c" x="417" y="484">LLM, VLM, JEV</text>
+  <line class="arr" x1="262" y1="418" x2="262" y2="444" marker-start="url(#a)" marker-end="url(#a)"/>
+  <line class="arr" x1="417" y1="418" x2="417" y2="444" marker-start="url(#a)" marker-end="url(#a)"/>
+
+  <text class="s" x="340" y="532" text-anchor="middle">Purple: PPMA core · Teal: thin translation layers we own · Gray: outside, or shared</text>
+</svg>
