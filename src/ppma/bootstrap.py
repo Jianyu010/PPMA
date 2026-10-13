@@ -15,7 +15,9 @@ Profiles:
 
 import asyncio
 import itertools
+import os
 import tempfile
+import tomllib
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, time, timedelta
@@ -24,13 +26,16 @@ from typing import Any
 
 from fastapi import FastAPI
 
+from ppma.adapters.cassette import CassetteStore
 from ppma.adapters.fixtures import FixtureStore, fixture_request
 from ppma.adapters.harnesses.demo import DemoHarness
 from ppma.adapters.harnesses.fake import FakeHarness
+from ppma.adapters.harnesses.llm import LLMHarness
 from ppma.adapters.harnesses.replay import ReplayHarness
 from ppma.adapters.models._demo_fixtures import semantic_key
 from ppma.adapters.models.demo import DemoInference
 from ppma.adapters.models.fake import FakeDecider, FakeGenerator
+from ppma.adapters.models.llm import LLMClient, LLMInference
 from ppma.adapters.models.replay import ReplayDecider, ReplayExtractor, ReplayGenerator
 from ppma.adapters.storage.memory import InMemoryEventLedger, InMemoryStateStore
 from ppma.adapters.storage.sqlite import SqliteEventLedger, SqliteStateStore
@@ -47,7 +52,12 @@ from ppma.epistemic.gate import Gate
 from ppma.epistemic.observations import Observation, Observer, StateObserved
 from ppma.epistemic.pipeline import Pipeline
 from ppma.epistemic.views import Views
-from ppma.gateway import Decider, Extractor, Generator, Harness
+from ppma.gateway import (
+    Decider,
+    Extractor,
+    Generator,
+    Harness,
+)
 from ppma.runtime.activation import Sleeper, default_sleep
 from ppma.runtime.demo import DemoController, Generation
 from ppma.runtime.demo_activity import DemoActivity
@@ -59,9 +69,67 @@ from ppma.runtime.service import Runtime
 from ppma_contracts.ids import new_ulid
 
 _PROFILES = ("fake", "demo")
+_INFERENCE_MODES = ("builtin", "llm", "record", "replay")
+
+DEFAULT_LLM_MODEL = "DeepSeek-V4.1-Flash"
+"""The default OpenAI-compatible model used at the south ports (shared facts §1)."""
+
+DEFAULT_LLM_TIMEOUT = 120.0
+"""Seconds before a chat-completions request is abandoned (``PPMA_LLM_TIMEOUT``)."""
 
 DEMO_INBOUND_QUIET = 0.1
 """Wall seconds of inbound silence that close a demo batch and precede a clock move (plan §9)."""
+
+
+def build_llm_client() -> LLMClient:
+    """Build the live LLM client from the environment; ``PPMA_LLM_BASE_URL`` is required.
+
+    Config: ``PPMA_LLM_BASE_URL`` (required), ``PPMA_LLM_API_KEY`` (optional),
+    ``PPMA_LLM_MODEL`` (default ``DeepSeek-V4.1-Flash``) and ``PPMA_LLM_TIMEOUT`` (seconds).
+    """
+    base_url = os.environ.get("PPMA_LLM_BASE_URL")
+    if not base_url:
+        raise ValueError("PPMA_LLM_BASE_URL is required for --inference llm/record")
+    return LLMClient(
+        base_url=base_url,
+        model=os.environ.get("PPMA_LLM_MODEL", DEFAULT_LLM_MODEL),
+        api_key=os.environ.get("PPMA_LLM_API_KEY") or None,
+        timeout=_llm_timeout(),
+    )
+
+
+def _llm_timeout() -> float:
+    raw = os.environ.get("PPMA_LLM_TIMEOUT")
+    if raw is None:
+        return DEFAULT_LLM_TIMEOUT
+    try:
+        return float(raw)
+    except ValueError as exc:
+        raise ValueError(f"PPMA_LLM_TIMEOUT must be a number of seconds, got {raw!r}") from exc
+
+
+def load_calibration(path: Path) -> FixedCalibrator:
+    """Load a TOML calibration: ``default = <float>`` and a ``[per_type]`` table (demo only).
+
+    Every value must lie in [0, 1] or startup fails (``FixedCalibrator`` enforces it).
+    """
+    try:
+        with path.open("rb") as handle:
+            document = tomllib.load(handle)
+    except OSError as exc:
+        raise ValueError(f"cannot read calibration file {path}: {exc}") from exc
+    default = document.get("default", 0.5)
+    per_type = document.get("per_type", {})
+    if isinstance(default, bool) or not isinstance(default, (int, float)):
+        raise ValueError("calibration `default` must be a number")
+    if not isinstance(per_type, dict):
+        raise ValueError("calibration `per_type` must be a table of numbers")
+    values: dict[str, float] = {}
+    for key, value in per_type.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"calibration value for {key!r} must be a number")
+        values[str(key)] = float(value)
+    return FixedCalibrator(default=float(default), per_type=values)
 
 
 def _utcnow() -> datetime:
@@ -81,6 +149,10 @@ def _wire(
     inference_fixtures: Path | None = None,
     epoch: datetime | None = None,
     generation: int = 0,
+    inference_mode: str = "builtin",
+    client: LLMClient | None = None,
+    cassette: CassetteStore | None = None,
+    calibrator: FixedCalibrator | None = None,
 ) -> tuple[Runtime, EpistemicCore, Views]:
     """Wire one generation: real Core + Runtime over profile-specific ports and storage.
 
@@ -106,7 +178,9 @@ def _wire(
     extractor: Extractor = inference
     generator: Generator = inference
     harness: Harness = DemoHarness(clock=clock) if demo else FakeHarness(clock=clock)
-    if demo and inference_fixtures is not None:
+    if demo and inference_mode in {"llm", "record", "replay"}:
+        decider, extractor, generator, harness = _llm_ports(clock, inference_mode, client, cassette)
+    elif demo and inference_mode == "builtin" and inference_fixtures is not None:
         fixtures = FixtureStore.open(inference_fixtures)
         decider = ReplayDecider(
             fixtures,
@@ -158,11 +232,16 @@ def _wire(
         if demo
         else None
     )
-    deliberation = Deliberation(FakeGenerator(clock=clock), state, gate, ids=ids, pipeline=pipeline)
+    deliberation_generator: Generator = (
+        generator
+        if demo and inference_mode in {"llm", "record", "replay"}
+        else FakeGenerator(clock=clock)
+    )
+    deliberation = Deliberation(deliberation_generator, state, gate, ids=ids, pipeline=pipeline)
     core = EpistemicCore(
         deliberation,
         gate,
-        FixedCalibrator(),
+        calibrator if calibrator is not None else FixedCalibrator(),
         committer,
         ids=ids,
         expiry=ExpiryPolicy(),
@@ -188,6 +267,43 @@ def _wire(
     return runtime, core, Views(state)
 
 
+def _llm_ports(
+    clock: Callable[[], datetime],
+    inference_mode: str,
+    client: LLMClient | None,
+    cassette: CassetteStore | None,
+) -> tuple[Decider, Extractor, Generator, Harness]:
+    """Wire the LLM ports for the ``llm``/``record``/``replay`` demo inference modes.
+
+    Recordings are keyed by the exact request content: the replay wrappers' default request keys
+    hash the port's semantic request fields (including the harness's completion criteria and stop
+    conditions) and exclude per-take runtime bindings. A take therefore replays when its inputs
+    (epoch, presenter inputs) match the recording. In ``replay`` mode no LLM client is constructed
+    and the cassette is the only source.
+    """
+    if inference_mode == "llm":
+        assert client is not None
+        inference = LLMInference(client, clock=clock)
+        return inference, inference, inference, LLMHarness(client, clock=clock)
+    if inference_mode == "record":
+        assert client is not None
+        assert cassette is not None
+        inference = LLMInference(client, clock=clock)
+        return (
+            ReplayDecider(cassette, inner=inference),
+            ReplayExtractor(cassette, inner=inference),
+            ReplayGenerator(cassette, inner=inference, source="llm", clock=clock),
+            ReplayHarness(cassette, inner=LLMHarness(client, clock=clock), clock=clock),
+        )
+    assert cassette is not None
+    return (
+        ReplayDecider(cassette),
+        ReplayExtractor(cassette),
+        ReplayGenerator(cassette),
+        ReplayHarness(cassette, clock=clock),
+    )
+
+
 def _build_fake(sandbox_root: Path) -> FastAPI:
     runtime, core, views = _wire(sandbox_root)
 
@@ -207,6 +323,10 @@ def _build_demo(
     guide: SuiteGuide | None,
     inference_fixtures: Path | None,
     fixture_epoch: datetime,
+    inference_mode: str = "builtin",
+    client: LLMClient | None = None,
+    cassette: CassetteStore | None = None,
+    calibrator: FixedCalibrator | None = None,
 ) -> FastAPI:
     # The first take of a process is generation 0; each reset builds the next (ids stay unique).
     generations = itertools.count()
@@ -230,6 +350,10 @@ def _build_demo(
             inference_fixtures=inference_fixtures,
             epoch=fixture_epoch,
             generation=next(generations),
+            inference_mode=inference_mode,
+            client=client,
+            cassette=cassette,
+            calibrator=calibrator,
         )
         clock.bind(runtime.busy, lead_in=DEMO_INBOUND_QUIET)
         activity = runtime.activity
@@ -272,26 +396,50 @@ def build(
     suite_guide: Path | None = None,
     inference_fixtures: Path | None = None,
     demo_epoch: date | None = None,
+    inference: str = "builtin",
+    cassette: Path | None = None,
+    calibration: Path | None = None,
 ) -> FastAPI:
     """Wire the requested profile into a ready-to-serve FastAPI app.
 
     ``sandbox_root`` defaults to a fresh temp directory; dispatch workspaces are created under it
-    on demand.
+    on demand. ``inference``/``cassette``/``calibration`` apply to the ``demo`` profile only;
+    ``fake`` is unchanged.
     """
     if profile not in _PROFILES:
         raise ValueError(f"unknown profile {profile!r}; known profiles: {', '.join(_PROFILES)}")
+    if inference not in _INFERENCE_MODES:
+        raise ValueError(f"unknown inference {inference!r}; known: {', '.join(_INFERENCE_MODES)}")
+    if inference != "builtin" and inference_fixtures is not None:
+        raise ValueError(
+            "hand-written inference fixtures cannot be combined with a live/replay mode"
+        )
+    if inference in {"record", "replay"} and cassette is None:
+        raise ValueError("record/replay inference requires a cassette path")
 
     if sandbox_root is None:
         sandbox_root = Path(tempfile.mkdtemp(prefix="ppma-sandbox-"))
     sandbox_root.mkdir(parents=True, exist_ok=True)
 
-    return (
-        _build_demo(
-            sandbox_root,
-            load_guide(suite_guide),
-            inference_fixtures,
-            datetime.combine(demo_epoch or date(2026, 10, 13), time(), UTC),
-        )
-        if profile == "demo"
-        else _build_fake(sandbox_root)
+    if profile != "demo":
+        return _build_fake(sandbox_root)
+
+    client = build_llm_client() if inference in {"llm", "record"} else None
+    store: CassetteStore | None = None
+    if inference == "record":
+        assert cassette is not None
+        store = CassetteStore.open(cassette, mode="record")
+    elif inference == "replay":
+        assert cassette is not None
+        store = CassetteStore.open(cassette, mode="replay")
+    calibrator = load_calibration(calibration) if calibration is not None else None
+    return _build_demo(
+        sandbox_root,
+        load_guide(suite_guide),
+        inference_fixtures,
+        datetime.combine(demo_epoch or date(2026, 10, 13), time(), UTC),
+        inference,
+        client,
+        store,
+        calibrator,
     )

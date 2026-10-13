@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -50,6 +51,15 @@ if TYPE_CHECKING:
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+_logger = logging.getLogger(__name__)
+
+
+def _miss(message: str) -> ReplayMiss:
+    """Log a replay miss loudly (never a secret) and return the error to raise."""
+    _logger.error("replay miss: task=dispatch.run")
+    return ReplayMiss(message)
 
 
 def harness_request_key(envelope: DispatchEnvelope) -> str:
@@ -215,7 +225,7 @@ class ReplayHarness:
 
         record = self._cassette.get("harness", key)
         if not isinstance(record, HarnessRecord):
-            raise ReplayMiss(f"no recorded harness run for goal {envelope.goal!r} (key {key})")
+            raise _miss(f"no recorded harness run for goal {envelope.goal!r} (key {key})")
         return await asyncio.to_thread(_materialize, envelope, record.response)
 
 

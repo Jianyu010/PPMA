@@ -22,6 +22,18 @@ def main(argv: list[str] | None = None) -> int:
         "--inference-fixtures", type=Path, help="Readable version-1 inference fixtures (demo only)."
     )
     serve.add_argument(
+        "--inference",
+        default="builtin",
+        choices=["builtin", "llm", "record", "replay"],
+        help="Demo inference: built-in fixtures, a live LLM, or a live LLM with record/replay.",
+    )
+    serve.add_argument(
+        "--cassette", type=Path, help="Cassette file to record into or replay from (demo only)."
+    )
+    serve.add_argument(
+        "--calibration", type=Path, help="Per-command-type calibrated confidence TOML (demo only)."
+    )
+    serve.add_argument(
         "--demo-epoch",
         type=date.fromisoformat,
         default=os.environ.get("PPMA_DEMO_EPOCH", "2026-10-13"),
@@ -29,11 +41,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     if args.command == "serve":
+        if args.inference != "builtin" and args.inference_fixtures is not None:
+            parser.error("--inference-fixtures is only valid with --inference builtin")
+        if args.inference in {"record", "replay"} and args.cassette is None:
+            parser.error("--cassette is required with --inference record or replay")
         app = build(
             args.profile,
             suite_guide=args.suite_guide,
             inference_fixtures=args.inference_fixtures,
             demo_epoch=args.demo_epoch,
+            inference=args.inference,
+            cassette=args.cassette,
+            calibration=args.calibration,
         )
         uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0

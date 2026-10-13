@@ -15,6 +15,7 @@ the provenance adapter with ``replay:`` (invariants 9, 10).
 from __future__ import annotations
 
 import hashlib
+import logging
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -55,6 +56,15 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from ppma.gateway import Decider, Extractor, Generator, Perceiver
+
+
+_logger = logging.getLogger(__name__)
+
+
+def _miss(task: str, message: str) -> ReplayMiss:
+    """Log a replay miss loudly (never a secret) and return the error to raise."""
+    _logger.error("replay miss: task=%s", task)
+    return ReplayMiss(message)
 
 
 def _utcnow() -> datetime:
@@ -144,16 +154,20 @@ class ReplayDecider:
         if self._cassette.mode == "replay":
             record = self._cassette.get("decide", key)
             if not isinstance(record, DecideRecord):
-                raise ReplayMiss(f"no recorded decide for task {request.task!r} (key {key})")
+                raise _miss(
+                    request.task, f"no recorded decide for task {request.task!r} (key {key})"
+                )
             payload = record.response
             if payload.value not in request.options:
-                raise ReplayMiss(
-                    f"recorded decision value {payload.value!r} is not among the requested options"
+                raise _miss(
+                    request.task,
+                    f"recorded decision value {payload.value!r} is not among the requested options",
                 )
             if set(payload.probabilities) != set(request.options):
-                raise ReplayMiss(
+                raise _miss(
+                    request.task,
                     f"recorded probabilities {sorted(payload.probabilities)} do not cover the "
-                    f"requested options {sorted(request.options)}"
+                    f"requested options {sorted(request.options)}",
                 )
             return Decision(
                 value=payload.value,
@@ -195,17 +209,18 @@ class ReplayExtractor:
         if self._cassette.mode == "replay":
             record = self._cassette.get("extract", key)
             if not isinstance(record, ExtractRecord):
-                raise ReplayMiss(f"no recorded extract for task {task!r} (key {key})")
+                raise _miss(task, f"no recorded extract for task {task!r} (key {key})")
             if record.schema_name != schema.__name__:
-                raise ReplayMiss(
+                raise _miss(
+                    task,
                     f"recorded extract schema {record.schema_name!r} does not match "
-                    f"{schema.__name__!r}"
+                    f"{schema.__name__!r}",
                 )
             try:
                 value = schema.model_validate(record.response.value)
             except ValidationError as exc:
-                raise ReplayMiss(
-                    f"recorded extract value is not valid for {schema.__name__}: {exc}"
+                raise _miss(
+                    task, f"recorded extract value is not valid for {schema.__name__}: {exc}"
                 ) from exc
             return Extraction(
                 value=value,
@@ -248,7 +263,7 @@ class ReplayPerceiver:
         if self._cassette.mode == "replay":
             record = self._cassette.get("perceive", key)
             if not isinstance(record, PerceiveRecord):
-                raise ReplayMiss(f"no recorded perceive for task {task!r} (key {key})")
+                raise _miss(task, f"no recorded perceive for task {task!r} (key {key})")
             return Perception(
                 text=record.response.text,
                 confidence=record.response.confidence,
@@ -296,7 +311,9 @@ class ReplayGenerator:
         if self._cassette.mode == "replay":
             record = self._cassette.get("generate", key)
             if not isinstance(record, GenerateRecord) or record.method != "generate":
-                raise ReplayMiss(f"no recorded generate for task {request.task!r} (key {key})")
+                raise _miss(
+                    request.task, f"no recorded generate for task {request.task!r} (key {key})"
+                )
             return self._replay_generation(record)
         assert self._inner is not None
         generation = await self._inner.generate(request)
@@ -319,7 +336,9 @@ class ReplayGenerator:
         if self._cassette.mode == "replay":
             record = self._cassette.get("generate", key)
             if not isinstance(record, GenerateRecord) or record.method != "stream":
-                raise ReplayMiss(f"no recorded stream for task {request.task!r} (key {key})")
+                raise _miss(
+                    request.task, f"no recorded stream for task {request.task!r} (key {key})"
+                )
             return _iter_chunks(tuple(record.chunks))
         assert self._inner is not None
         return self._record_stream(self._inner, request, key)
