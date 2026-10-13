@@ -371,3 +371,76 @@ def test_intake_context_keeps_this_weeks_over_target_meals() -> None:
     ids = {entry["item_id"] for entry in chosen.context["memory"]}
     assert {"diet-000", "diet-001"} <= ids
     assert chosen.chars <= BUDGETS["memory.interpret"]
+
+
+def test_action_context_keeps_every_manifest_and_the_goals() -> None:
+    # Real-model rehearsal (PPMA#213): at the old 24 KB budget a surface.action question filled with
+    # state records (scheduler timers and a command) and only part of the manifests (priority 30),
+    # so the identity items (priority 40) never fitted and the model saw no goal to weigh the action
+    # against. See the commit body — this test fails against the pre-PPMA#213 code (24 KB).
+
+    def item_chars(entry: dict[str, Any]) -> int:
+        return len(json.dumps(entry, default=str))
+
+    attached = item("over-target meals", "pattern", note="aim " * 380)
+    attached["replicas"] = [_replica("diet", _stamp(2))]
+    hubs = [hub("hub-00", [attached["item_id"]])]
+    hubs[0]["summary"] = "hub " * 120
+    for index in range(1, 11):
+        entry = hub(f"hub-{index:02d}", [])
+        entry["summary"] = "hub " * 120
+        hubs.append(entry)
+    assert all(500 <= item_chars(entry) <= 700 for entry in hubs)
+
+    state_records = [record(f"timers/timer-{index:02d}", index, "t" * 400) for index in range(19)]
+    state_records.append(record("commands/cmd-00", 19, "c" * 400))
+    assert 8_000 <= sum(map(item_chars, state_records)) <= 9_400
+
+    schema = {
+        "calendar": 5_300,
+        "health": 3_700,
+        "diet": 2_400,
+        "workout": 2_200,
+        "mail": 1_800,
+        "megaentrance": 20,
+    }
+    manifests = [
+        {"app": app, "tools": [{"name": f"{app}.tool", "schema": "s" * size}]}
+        for app, size in schema.items()
+    ]
+    assert 15_000 <= sum(map(item_chars, manifests)) <= 17_000
+
+    identity = [item(f"goal-{index}", "goal", note="aim " * 400) for index in range(3)]
+    for index in range(3):
+        entry = item(f"pattern-{index}", "pattern", note="habit " * 300)
+        entry["replicas"] = [_replica("diet", _stamp(30 - step, 7)) for step in range(10)]
+        identity.append(entry)
+    identity.append(item("preference-0", "preference", note="rule " * 400))
+    assert all(1_500 <= item_chars(entry) <= 2_500 for entry in identity[:3] + identity[6:])
+
+    episodes = [item(f"episode-{index:03d}", note="meal " * 100) for index in range(150)]
+
+    context = {
+        "memory": [attached, *identity, *episodes],
+        "hubs": hubs,
+        "state_records": state_records,
+        "manifests": manifests,
+        "trigger": {"kind": "surface_changed"},
+        "diff": ["surface/hubs/hub-00"],
+        "guide": "",
+        "clock": _stamp(0, 12),
+    }
+
+    chosen = select_context(context, "surface.action")
+
+    apps = {manifest["app"] for manifest in chosen.context["manifests"]}
+    assert apps == set(schema), apps
+    ids = {entry["item_id"] for entry in chosen.context["memory"]}
+    assert {f"goal-{index}" for index in range(3)} <= ids
+    # The pattern items are trimmed to their newest replicas and stay under 2,500 chars each.
+    sent = {entry["item_id"]: entry for entry in chosen.context["memory"]}
+    for index in range(3):
+        entry = sent[f"pattern-{index}"]
+        assert 1_500 <= item_chars(entry) <= 2_500, item_chars(entry)
+        assert entry["replica_count"] == 10
+    assert chosen.chars <= BUDGETS["surface.action"]
