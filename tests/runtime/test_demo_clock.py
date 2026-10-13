@@ -1,6 +1,7 @@
 """Unit tests for ``ppma.runtime.demo_clock`` — virtual time, waiters and the time policy."""
 
 import asyncio
+import logging
 from datetime import UTC, datetime, timedelta
 
 import anyio
@@ -205,4 +206,35 @@ async def test_a_move_first_lets_the_current_instants_work_finish() -> None:
     assert clock.now() == DEFAULT_DEMO_START  # held while the take is busy
     pending[0] = False
     await moved
+    assert clock.now() == DEFAULT_DEMO_START + timedelta(hours=1)
+
+
+@pytest.mark.anyio
+async def test_settle_timeout_bounds_a_busy_move_and_warns(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock = DemoClock(settle_timeout=0.1)
+    loop = asyncio.get_running_loop()
+    until = loop.time() + 0.3
+    clock.bind(lambda parked: loop.time() < until)
+    with caplog.at_level(logging.WARNING, logger="ppma.runtime.demo_clock"):
+        start = loop.time()
+        await clock.advance_seconds(3600)
+        elapsed = loop.time() - start
+    assert 0.08 <= elapsed < 0.35
+    assert clock.now() == DEFAULT_DEMO_START + timedelta(hours=1)
+    assert "did not settle within 0.1 s" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_settle_timeout_waits_for_slower_work() -> None:
+    clock = DemoClock(settle_timeout=5)
+    loop = asyncio.get_running_loop()
+    until = loop.time() + 0.3
+    clock.bind(lambda parked: loop.time() < until)
+    start = loop.time()
+    await clock.advance_seconds(3600)
+    elapsed = loop.time() - start
+    assert elapsed >= 0.3
+    assert elapsed < 1.5
     assert clock.now() == DEFAULT_DEMO_START + timedelta(hours=1)

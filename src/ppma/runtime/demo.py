@@ -20,7 +20,7 @@ from uuid import uuid4
 from ppma.epistemic.core import EpistemicCore
 from ppma.epistemic.views import Views
 from ppma.runtime.demo_activity import DemoActivity
-from ppma.runtime.demo_clock import DEFAULT_DEMO_START, DemoClock
+from ppma.runtime.demo_clock import DEFAULT_DEMO_START, SETTLE_TIMEOUT_S, DemoClock
 from ppma.runtime.demo_tap import CursorPool, DemoTap
 from ppma.runtime.service import Runtime
 
@@ -49,9 +49,16 @@ class DemoController:
     application lifespan calls :meth:`start`.
     """
 
-    def __init__(self, factory: GenerationFactory, *, start: datetime = DEFAULT_DEMO_START) -> None:
+    def __init__(
+        self,
+        factory: GenerationFactory,
+        *,
+        start: datetime = DEFAULT_DEMO_START,
+        settle_timeout: float = SETTLE_TIMEOUT_S,
+    ) -> None:
         self._factory = factory
         self._start = start
+        self._settle_timeout = settle_timeout
         self._lock = asyncio.Lock()
         self._generation = self._build()
         self._started = False
@@ -100,6 +107,6 @@ class DemoController:
             return generation
 
     def _build(self) -> Generation:
-        clock = DemoClock(start=self._start)
+        clock = DemoClock(start=self._start, settle_timeout=self._settle_timeout)
         tap = DemoTap(CursorPool())
         return self._factory(str(uuid4()), clock, tap)
