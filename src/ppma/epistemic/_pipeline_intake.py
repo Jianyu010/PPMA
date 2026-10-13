@@ -99,9 +99,22 @@ def _has_user_pin(operations: Sequence[MemoryOperation]) -> bool:
     return False
 
 
-def _has_observation(operations: Sequence[MemoryOperation]) -> bool:
-    """True when the plan observes something; a user request marks every observation to surface."""
-    return any(hasattr(operation, "observation") for operation in operations)
+def _observes_request(operations: Sequence[MemoryOperation], message_id: str) -> bool:
+    """True when the plan already observes this request as its own new item.
+
+    A ``user.request`` must move the surface (PPMA#141). A plan that carries this message id as an
+    ``occurrence_id``/``event_id`` already admits the request as a new item, so the core episode
+    would only duplicate it; any other observation (e.g. reinforcing an attached item) does not
+    surface the request, so the core episode is still added.
+    """
+    for operation in operations:
+        observation = getattr(operation, "observation", None)
+        if observation is None:
+            continue
+        data = observation.claim.data
+        if message_id in (str(data.get("occurrence_id") or ""), str(data.get("event_id") or "")):
+            return True
+    return False
 
 
 def _provenance(message: Message, decision_id: str) -> Provenance:
@@ -146,11 +159,12 @@ def user_correction_observation(message: Message) -> Observation:
 
 
 def user_request_observation(message: Message) -> Observation:
-    """The core's record of a user request when the adapter proposes no observation.
+    """The core's record of a user request as its own new item.
 
     ADR-0019 §4: a user request opens or joins a hub without consulting the spawn policy. The
     request is admitted as an ``episode`` with ``request`` set, so it always surfaces even if the
-    inference adapter answers nothing.
+    inference adapter answers nothing — or answers with an observation that does not move the
+    surface (PPMA#141).
     """
     payload = message.payload
     text = str(payload.get("text") or "User request")
@@ -205,8 +219,11 @@ async def intake(
                 provenance=_provenance(trigger.message, decision_id),
             ),
         )
-    elif trigger.message.type == "user.request" and not _has_observation(operations):
-        # A user is waiting: surface the request even if the adapter proposed nothing to observe.
+    elif trigger.message.type == "user.request" and not _observes_request(
+        operations, trigger.message.id
+    ):
+        # A user is waiting: always surface the request as its own new item, even when the adapter
+        # only reinforced something already attached (PPMA#141).
         operations = (
             *operations,
             Observe(

@@ -11,8 +11,14 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from ppma.adapters.storage.memory import InMemoryStateStore
+from ppma.adapters.storage.memory import InMemoryEventLedger, InMemoryStateStore
+from ppma.epistemic._pipeline_plans import IntakePlan
+from ppma.epistemic.calibration import FixedCalibrator
+from ppma.epistemic.commit import Committer
+from ppma.epistemic.core import EpistemicCore
 from ppma.epistemic.decisions import ActivationDecision, DecisionKind
+from ppma.epistemic.deliberation import Deliberation
+from ppma.epistemic.gate import Gate
 from ppma.epistemic.pipeline import CORE_REQUEST_FALLBACK, Pipeline
 from ppma.epistemic.triggers import BACKGROUND, EventTrigger, SurfaceChangedTrigger
 from ppma.gateway import (
@@ -24,9 +30,16 @@ from ppma.gateway import (
     ModelProvenance,
     Usage,
 )
+from ppma.memory.categories import DEFAULT_REGISTRY
+from ppma.memory.hub import Hub, HubItem
+from ppma.memory.item import Claim, MemoryItem
+from ppma.memory.observation import Observation
+from ppma.memory.operations import Observe
+from ppma.memory.types import Origin, Provenance, SourceRef, Tier
 from ppma.persistence.read import CommitProvenance
 from ppma.persistence.write import StateChange
 from ppma_contracts.envelope import Kind, Message, Source
+from ppma_contracts.manifest import AppManifest
 
 NOW = datetime(2026, 10, 13, 6, tzinfo=UTC)
 PROVENANCE = CommitProvenance(actor="test", trigger="test", decision_id=None, basis=(), at=NOW)
@@ -70,6 +83,38 @@ class IgnoringInference:
                 option: (0.9 if option == chosen else 0.1) for option in request.options
             },
             calibrated=True,
+            provenance=self._provenance(),
+        )
+
+
+class ReinforcingInference(IgnoringInference):
+    """An adapter that, for a user request, only reinforces an existing item it already knows."""
+
+    def __init__(self, claim: Claim) -> None:
+        self._claim = claim
+
+    async def extract[T: BaseModel](
+        self, content: str, schema: type[T], *, task: str
+    ) -> Extraction[T]:
+        if task != "memory.interpret":
+            return await super().extract(content, schema, task=task)
+        plan = IntakePlan(
+            operations=[
+                Observe(
+                    observation=Observation(
+                        category="preference",
+                        claim=self._claim,
+                        source=SourceRef(app="megaentrance", event_id="seed", kind="event"),
+                        observed_at=NOW,
+                    ),
+                    provenance=Provenance(at=NOW, trigger="seed"),
+                )
+            ]
+        )
+        return Extraction(
+            value=schema.model_validate(plan.model_dump()),
+            confidence=None,
+            calibrated=False,
             provenance=self._provenance(),
         )
 
@@ -165,6 +210,102 @@ async def test_intake_surfaces_a_user_request_the_adapter_ignores() -> None:
     pending = next(delta for delta in decision.deltas if delta.key == "surface/pending")
     assert pending.value is not None
     assert pending.value["entries"][0]["cause"]["type"] == "user.request"
+
+
+def _seeded_item(claim: Claim) -> MemoryItem:
+    spec = DEFAULT_REGISTRY.get("preference")
+    return MemoryItem(
+        item_id="pref-1",
+        category="preference",
+        identity_key=spec.identity_key(claim),
+        identity=spec.identity_parts(claim),
+        claim=claim,
+        confidence=0.5,
+        tier=Tier.STM,
+        origin=Origin.APP_FACT,
+        created_at=NOW,
+        last_reinforced_at=NOW,
+        provenance=Provenance(at=NOW, trigger="seed"),
+    )
+
+
+async def _seed_attached_preference(state: InMemoryStateStore, claim: Claim) -> None:
+    item = _seeded_item(claim)
+    hub = Hub(
+        hub_id="hub-1",
+        summary=claim.text,
+        items=(HubItem(item_id=item.item_id, identity_key=item.identity_key),),
+        i0=0.5,
+        t0=NOW,
+        provenance=Provenance(at=NOW, trigger="seed"),
+    )
+    await state.commit(
+        "demo",
+        (
+            StateChange(key=f"memory/items/{item.item_id}", value=item.model_dump(mode="json")),
+            StateChange(key="surface/hubs/hub-1", value=hub.model_dump(mode="json")),
+        ),
+        PROVENANCE,
+    )
+
+
+@pytest.mark.anyio
+async def test_intake_surfaces_a_request_that_only_reinforces_an_existing_item() -> None:
+    """A request must move the surface even when the adapter only reinforces an attached item."""
+    state = InMemoryStateStore(clock=lambda: NOW)
+    claim = Claim(
+        text="Prefers mornings",
+        data={"person": "user", "dimension": "wake", "context": "time", "value": "morning"},
+    )
+    await _seed_attached_preference(state, claim)
+    inference = ReinforcingInference(claim)
+    pipeline_ = Pipeline(state, inference, inference, inference, clock=lambda: NOW)
+    trigger = EventTrigger("demo", 1, message("user.request", {"text": "Remind me"}))
+
+    decision = await pipeline_.run(trigger, BACKGROUND)
+
+    assert decision is not None
+    hubs = [
+        delta
+        for delta in decision.deltas
+        if delta.key.startswith("surface/hubs/") and delta.value is not None
+    ]
+    assert hubs
+    pending = next(delta for delta in decision.deltas if delta.key == "surface/pending")
+    assert pending.value is not None
+    assert any(entry["cause"]["type"] == "user.request" for entry in pending.value["entries"])
+
+
+@pytest.mark.anyio
+async def test_a_request_that_only_reinforces_an_item_is_still_acknowledged() -> None:
+    state = InMemoryStateStore(clock=lambda: NOW)
+    claim = Claim(
+        text="Prefers mornings",
+        data={"person": "user", "dimension": "wake", "context": "time", "value": "morning"},
+    )
+    await _seed_attached_preference(state, claim)
+    ledger = InMemoryEventLedger(clock=lambda: NOW)
+    committer = Committer(ledger, state, clock=lambda: NOW)
+    gate = Gate(state)
+    inference = ReinforcingInference(claim)
+    pipeline_ = Pipeline(state, inference, inference, inference, clock=lambda: NOW)
+    deliberation = Deliberation(inference, state, gate, pipeline=pipeline_)
+    core = EpistemicCore(deliberation, gate, FixedCalibrator(), committer, clock=lambda: NOW)
+    await core.register_manifest(
+        AppManifest(app="megaentrance", version="0.1.0", display_name="Mega")
+    )
+    request = message("user.request", {"text": "Remind me"})
+    await core.handle(EventTrigger("demo", 1, request), BACKGROUND)
+
+    handled = await core.handle(
+        SurfaceChangedTrigger("demo", (), NOW, await state.version("demo"), (request.id,)),
+        BACKGROUND,
+    )
+
+    assert [command.message.type for command in handled.applied.commands] == ["ui.notify"]
+    assert handled.applied.commands[0].message.target == "megaentrance"
+    commands = await state.list("demo", prefix="commands/")
+    assert any(record.value.get("effect_key") == f"request:{request.id}" for record in commands)
 
 
 @pytest.mark.anyio
