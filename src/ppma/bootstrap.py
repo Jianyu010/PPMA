@@ -61,7 +61,7 @@ from ppma.gateway import (
 from ppma.runtime.activation import Sleeper, default_sleep
 from ppma.runtime.demo import DemoController, Generation
 from ppma.runtime.demo_activity import DemoActivity
-from ppma.runtime.demo_clock import DemoClock
+from ppma.runtime.demo_clock import LIVE_SETTLE_TIMEOUT_S, SETTLE_TIMEOUT_S, DemoClock
 from ppma.runtime.demo_ids import SequentialIds
 from ppma.runtime.demo_tap import DemoTap
 from ppma.runtime.router import Router
@@ -347,6 +347,7 @@ def _build_demo(
     client: LLMClient | None = None,
     cassette: CassetteStore | None = None,
     calibrator: FixedCalibrator | None = None,
+    settle_timeout: float = SETTLE_TIMEOUT_S,
 ) -> FastAPI:
     # The first take of a process is generation 0; each reset builds the next (ids stay unique).
     generations = itertools.count()
@@ -389,7 +390,9 @@ def _build_demo(
             activity=activity,
         )
 
-    controller = DemoController(factory, start=fixture_epoch + timedelta(hours=6))
+    controller = DemoController(
+        factory, start=fixture_epoch + timedelta(hours=6), settle_timeout=settle_timeout
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -420,12 +423,14 @@ def build(
     inference: str = "builtin",
     cassette: Path | None = None,
     calibration: Path | None = None,
+    settle_timeout: float | None = None,
 ) -> FastAPI:
     """Wire the requested profile into a ready-to-serve FastAPI app.
 
     ``sandbox_root`` defaults to a fresh temp directory; dispatch workspaces are created under it
     on demand. ``inference``/``cassette``/``calibration`` apply to the ``demo`` profile only;
-    ``fake`` is unchanged.
+    ``fake`` is unchanged. ``settle_timeout`` (demo only) bounds a clock move's settle wait; the
+    default is 5 s for ``builtin``/``replay`` and 600 s for ``llm``/``record``.
     """
     if profile not in _PROFILES:
         raise ValueError(f"unknown profile {profile!r}; known profiles: {', '.join(_PROFILES)}")
@@ -437,6 +442,12 @@ def build(
         )
     if inference in {"record", "replay"} and cassette is None:
         raise ValueError("record/replay inference requires a cassette path")
+    if settle_timeout is None:
+        settle_timeout = (
+            LIVE_SETTLE_TIMEOUT_S if inference in {"llm", "record"} else SETTLE_TIMEOUT_S
+        )
+    if settle_timeout <= 0:
+        raise ValueError(f"settle_timeout must be greater than 0 seconds, got {settle_timeout!r}")
 
     if sandbox_root is None:
         sandbox_root = Path(tempfile.mkdtemp(prefix="ppma-sandbox-"))
@@ -463,4 +474,5 @@ def build(
         client,
         store,
         calibrator,
+        settle_timeout,
     )

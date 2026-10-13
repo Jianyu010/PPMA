@@ -34,6 +34,15 @@ def main(argv: list[str] | None = None) -> int:
         "--calibration", type=Path, help="Per-command-type calibrated confidence TOML (demo only)."
     )
     serve.add_argument(
+        "--settle-timeout",
+        type=float,
+        default=None,
+        help=(
+            "Wall seconds a demo clock move waits for the work it woke (demo only; "
+            "default 5, or 600 with --inference llm|record)."
+        ),
+    )
+    serve.add_argument(
         "--demo-epoch",
         type=date.fromisoformat,
         default=os.environ.get("PPMA_DEMO_EPOCH", "2026-10-13"),
@@ -45,6 +54,8 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--inference-fixtures is only valid with --inference builtin")
         if args.inference in {"record", "replay"} and args.cassette is None:
             parser.error("--cassette is required with --inference record or replay")
+        if args.settle_timeout is not None and args.settle_timeout <= 0:
+            parser.error("--settle-timeout must be greater than 0")
         app = build(
             args.profile,
             suite_guide=args.suite_guide,
@@ -53,6 +64,7 @@ def main(argv: list[str] | None = None) -> int:
             inference=args.inference,
             cassette=args.cassette,
             calibration=args.calibration,
+            settle_timeout=args.settle_timeout,
         )
         uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0

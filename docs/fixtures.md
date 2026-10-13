@@ -137,6 +137,10 @@ cannot be combined with `--inference-fixtures`. Record and replay key each entry
 request content (the replay wrappers' default request keys), not by the fixture selectors, so a
 take replays when its inputs — the epoch and the presenter's inputs — match the recording.
 
+`--settle-timeout SECONDS` (float > 0, demo only) bounds how long a `/_demo/clock` move waits for
+the work it woke; the default is 5 s for `builtin`/`replay` and 600 s for `llm`/`record`, so a live
+take (one trigger is several model calls) is not cut short.
+
 The LLM client is a small OpenAI-compatible `POST {base_url}/chat/completions` built on the
 standard library only. Configuration comes from the environment (see `.env.example`):
 

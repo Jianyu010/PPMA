@@ -292,7 +292,8 @@ allowed. Exactly one initial rewind is allowed — from the deterministic defaul
 after that, a backward move needs `POST /_demo/reset`. Virtual `sleep` wakes when a move reaches its
 target and removes itself on cancellation, so command-expiry and dispatch timers follow sim time.
 A move steps through due sleepers in deadline order: the clock stands at each sleeper's target
-while the work it woke runs to quiescence (bounded), then lands on the requested instant. The
+while the work it woke runs to quiescence (bounded by `--settle-timeout`, default 5 s, 600 s with
+`--inference llm|record`), then lands on the requested instant. The
 `POST` returns after that work. Before moving, a move lets the current instant finish: it waits
 until the take has been quiet for 0.1 s of wall time, so an event an app posted just before the
 move is recorded at the instant it was sent. While a move steps, the apps already live at its

@@ -372,3 +372,74 @@ def test_demo_sends_bounded_context_exactly_on_the_llm_modes() -> None:
     assert demo_bounded_context("builtin") is False
     for mode in ("llm", "record", "replay"):
         assert demo_bounded_context(mode) is True
+
+
+# ----------------------------------------------------------------- settle timeout
+
+
+def _settle_timeout(app: Any) -> float:
+    return float(app.state.demo.current.clock.settle_timeout)
+
+
+def test_build_default_settle_timeout_per_inference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PPMA_LLM_BASE_URL", "http://127.0.0.1:1/v1")
+    builtin = build("demo", sandbox_root=tmp_path / "builtin")
+    assert _settle_timeout(builtin) == 5.0
+    replay = build(
+        "demo",
+        sandbox_root=tmp_path / "replay",
+        inference="replay",
+        cassette=tmp_path / "replay.json",
+    )
+    assert _settle_timeout(replay) == 5.0
+    llm = build("demo", sandbox_root=tmp_path / "llm", inference="llm")
+    assert _settle_timeout(llm) == 600.0
+    record = build(
+        "demo",
+        sandbox_root=tmp_path / "record",
+        inference="record",
+        cassette=tmp_path / "record.json",
+    )
+    assert _settle_timeout(record) == 600.0
+
+
+def test_build_explicit_settle_timeout_overrides_the_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PPMA_LLM_BASE_URL", "http://127.0.0.1:1/v1")
+    app = build("demo", sandbox_root=tmp_path, inference="llm", settle_timeout=12.5)
+    assert _settle_timeout(app) == 12.5
+
+
+@pytest.mark.parametrize("seconds", [0.0, -1.0])
+def test_build_rejects_a_non_positive_settle_timeout(tmp_path: Path, seconds: float) -> None:
+    with pytest.raises(ValueError, match="greater than 0"):
+        build("demo", sandbox_root=tmp_path, settle_timeout=seconds)
+
+
+def test_cli_settle_timeout_non_positive_exits_two() -> None:
+    with pytest.raises(SystemExit) as info:
+        main(["serve", "--profile", "demo", "--settle-timeout", "0"])
+    assert info.value.code == 2
+
+
+def test_cli_settle_timeout_threads_through(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_build(profile: str, **kwargs: Any) -> Any:
+        captured["profile"] = profile
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr("ppma.cli.build", fake_build)
+    monkeypatch.setattr("ppma.cli.uvicorn.run", lambda *args, **kwargs: None)
+
+    rc = main(["serve", "--profile", "demo", "--inference", "llm", "--settle-timeout", "42.5"])
+
+    assert rc == 0
+    assert captured["profile"] == "demo"
+    assert captured["settle_timeout"] == 42.5
