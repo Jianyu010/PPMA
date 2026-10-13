@@ -79,7 +79,10 @@ class FakeTransport:
 
 
 def _envelope(
-    *, dispatch_id: str = "dispatch-1", tool_scope: tuple[str, ...] = ("mail.send",)
+    *,
+    dispatch_id: str = "dispatch-1",
+    tool_scope: tuple[str, ...] = ("mail.send",),
+    max_tokens: int | None = None,
 ) -> DispatchEnvelope:
     return DispatchEnvelope(
         dispatch_id=dispatch_id,
@@ -87,7 +90,7 @@ def _envelope(
         completion_criteria=("draft prepared",),
         context=(ContextItem("authorized_scope", json.dumps(SCOPE)),),
         tool_scope=tool_scope,
-        budget=Budget(max_wall_seconds=60),
+        budget=Budget(max_wall_seconds=60, max_tokens=max_tokens),
         deadline=None,
         stop_conditions=("do not send outside scope",),
         workspace=Path("/tmp/does-not-matter"),
@@ -226,3 +229,29 @@ class _State:
 
     async def version(self, space: str) -> int:
         return self._record.version
+
+
+def test_harness_sends_no_token_cap_without_a_token_budget() -> None:
+    transport = FakeTransport([_response(VALID_ANSWER)])
+    asyncio.run(_harness(transport).run(_envelope()))
+
+    assert "max_tokens" not in transport.calls[0][2]
+
+
+def test_harness_caps_each_call_at_the_tokens_left_in_the_budget() -> None:
+    transport = FakeTransport([_response("not json"), _response(VALID_ANSWER)])
+    result = asyncio.run(_harness(transport).run(_envelope(max_tokens=500)))
+
+    assert result.outcome is DispatchOutcome.COMPLETED
+    assert transport.calls[0][2]["max_tokens"] == 500
+    # The first call used 3 + 5 tokens, so the retry may use at most 492.
+    assert transport.calls[1][2]["max_tokens"] == 492
+
+
+def test_harness_does_not_retry_once_the_token_budget_is_spent() -> None:
+    transport = FakeTransport([_response("not json"), _response(VALID_ANSWER)])
+    result = asyncio.run(_harness(transport).run(_envelope(max_tokens=8)))
+
+    assert len(transport.calls) == 1
+    assert result.outcome is DispatchOutcome.BUDGET_EXCEEDED
+    assert result.usage.input_tokens + result.usage.output_tokens == 8

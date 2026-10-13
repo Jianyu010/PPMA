@@ -77,10 +77,27 @@ class LLMHarness:
         completion = None
         answer = None
         usage = Usage()
+        budget_tokens = envelope.budget.max_tokens
         for attempt in (0, 1):
+            # Enforce the token budget before each call and cap the call's output to what is left.
+            remaining: int | None = None
+            if budget_tokens is not None:
+                remaining = budget_tokens - usage.input_tokens - usage.output_tokens
+                if remaining <= 0:
+                    return self._result(
+                        envelope,
+                        DispatchOutcome.BUDGET_EXCEEDED,
+                        f"token budget spent ({budget_tokens} tokens)",
+                        usage=usage,
+                        completion=completion,
+                    )
             try:
                 completion = await self._client.complete(
-                    "dispatch.run", messages, json_mode=True, timeout=timeout
+                    "dispatch.run",
+                    messages,
+                    json_mode=True,
+                    timeout=timeout,
+                    max_tokens=remaining,
                 )
                 usage = _add_usage(usage, completion.usage)
                 answer = _HarnessAnswer.model_validate_json(completion.text)
