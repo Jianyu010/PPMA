@@ -154,7 +154,12 @@ standard library only. Configuration comes from the environment (see `.env.examp
 - `PPMA_LLM_BASE_URL` — required for `llm`/`record`; a clear error if missing.
 - `PPMA_LLM_API_KEY` — optional; sent as `Authorization: Bearer <key>` only when set.
 - `PPMA_LLM_MODEL` — default `DeepSeek-V4.1-Flash`.
-- `PPMA_LLM_TIMEOUT` — seconds, default `120`.
+- `PPMA_LLM_TIMEOUT` — seconds, default `300`.
+
+Transport failures — timeouts, connection errors, HTTP 429 and 5xx — are classified as
+**transient**: the Runtime lane retries them with bounded backoff (PPMA#109). Every other failure
+(other HTTP 4xx, malformed JSON, an answer with no choices or text) is **permanent** and recorded
+as such.
 
 On the owner's Mac the gateway is reached through the loopback relay on hp-laptop; the Mac
 uses an ssh port forward, then PPMA's base URL has no key of its own:

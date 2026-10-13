@@ -89,7 +89,7 @@ def demo_bounded_context(inference_mode: str) -> bool:
 DEFAULT_LLM_MODEL = "DeepSeek-V4.1-Flash"
 """The default OpenAI-compatible model used at the south ports (shared facts §1)."""
 
-DEFAULT_LLM_TIMEOUT = 120.0
+DEFAULT_LLM_TIMEOUT = 300.0
 """Seconds before a chat-completions request is abandoned (``PPMA_LLM_TIMEOUT``)."""
 
 DEMO_INBOUND_QUIET = 0.1
