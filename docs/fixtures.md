@@ -141,6 +141,13 @@ take replays when its inputs — the epoch and the presenter's inputs — match 
 the work it woke; the default is 5 s for `builtin`/`replay` and 600 s for `llm`/`record`, so a live
 take (one trigger is several model calls) is not cut short.
 
+`--intake-batch-size N` (int >= 1, demo only) groups the sequencer's held events into batches of up
+to `N` of the same space; each batch makes one `memory.interpret` call over the bounded context plus
+all its events, and one action pass then reviews the surface changes the batch produced. It defaults
+to 1 for `builtin` (one event at a time, byte-identical to the fixture path) and 25 for
+`llm`/`record`/`replay`; `--intake-batch-size 1` restores per-event intake. `user.*` messages are
+always processed alone.
+
 The LLM client is a small OpenAI-compatible `POST {base_url}/chat/completions` built on the
 standard library only. Configuration comes from the environment (see `.env.example`):
 

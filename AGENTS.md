@@ -135,6 +135,15 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   even when `memory.interpret` proposes nothing; action adds a core fallback `ui.notify`
   acknowledgement when a `user.request` produced no user-facing command. The fallbacks are gated and
   calibrated like any command and never double-issue; the built-in demo path is unchanged.
+- 2026-10-13 — **Batch intake on the LLM path (PPMA#168)**: with `--intake-batch-size N` (demo
+  only; default 1 for `builtin`, 25 for `llm`/`record`/`replay`) the sequencer records up to `N`
+  same-space held events at once and tags each `EventTrigger` with the batch. Batched intake makes
+  one `memory.interpret` call over the bounded context plus all events (`BatchIntakePlan`), then runs
+  the unchanged per-event path (cached plans, a `batch` basis ref); one action pass reviews the
+  batch's surface changes (`_causes` names the whole batch). The bounded question also lists the
+  core category vocabulary, and an operation naming an unknown category or a non-active item is
+  dropped with the reason in the decision. `user.*` events stay unbatched; the built-in/fixture path
+  is byte-identical.
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - 2026-10-13 — **Layered CI drafted (ADR-0021, Proposed; #117–#121)**: tier 1 `make check` +
