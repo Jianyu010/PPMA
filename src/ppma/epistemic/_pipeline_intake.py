@@ -2,17 +2,18 @@
 
 import json
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from ppma.epistemic._context_select import full_context, select_context
+from ppma.epistemic._context_select import Selected, full_context, select_context
 from ppma.epistemic._pipeline_pending import Entry, appended, event_cause
-from ppma.epistemic._pipeline_plans import IntakePlan
+from ppma.epistemic._pipeline_plans import BatchIntakePlan, IntakePlan
 from ppma.epistemic._pipeline_surface import surface_deltas
 from ppma.epistemic.decisions import ActivationDecision, BasisRef, DecisionKind, Delta
 from ppma.epistemic.records import label_delta
 from ppma.epistemic.triggers import EventTrigger
-from ppma.gateway import Extractor
+from ppma.gateway import Extractor, ModelProvenance
 from ppma.memory.categories import DEFAULT_REGISTRY
 from ppma.memory.hub import Hub
 from ppma.memory.item import Claim, MemoryItem
@@ -243,6 +244,91 @@ def user_request_observation(message: Message) -> Observation:
     )
 
 
+@dataclass
+class BatchCache:
+    """Plans cached per sequencer batch, so one ``memory.interpret`` call answers every member.
+
+    ``plans`` maps ``(space, batch_key)`` to ``{event_id: IntakePlan}`` (``batch_key`` is the first
+    batch message's id); ``model`` keeps the shared extraction provenance for the decision basis.
+    A member whose plan (or whole entry) is gone recomputes, so a lane retry still works (PPMA#168).
+    """
+
+    plans: dict[tuple[str, str], dict[str, IntakePlan]] = field(default_factory=dict)
+    model: dict[tuple[str, str], ModelProvenance] = field(default_factory=dict)
+
+
+def _category_vocabulary() -> list[dict[str, Any]]:
+    """The domain-free memory-category vocabulary the model may name (PPMA#168)."""
+    return [
+        {"name": spec.name, "identity": list(spec.identity_fields)}
+        for spec in DEFAULT_REGISTRY.specs.values()
+    ]
+
+
+def _valid_operations(
+    operations: Sequence[MemoryOperation], items: Sequence[MemoryItem]
+) -> tuple[tuple[MemoryOperation, ...], list[str]]:
+    """Drop a model operation naming an unknown category or an item id that is not active.
+
+    The rehearsal crashed twice on a model-proposed ``calendar.event`` (PPMA#168); a bad proposal
+    is recorded as a reason instead, never an exception. The built-in inference proposes neither.
+    """
+    active = {item.item_id for item in items if item.active}
+    kept: list[MemoryOperation] = []
+    dropped: list[str] = []
+    for operation in operations:
+        observation = getattr(operation, "observation", None)
+        if observation is not None and observation.category not in DEFAULT_REGISTRY:
+            dropped.append(f"dropped {operation.op}: unknown category {observation.category!r}")
+            continue
+        item_id = getattr(operation, "item_id", None)
+        if isinstance(item_id, str) and item_id not in active:
+            dropped.append(f"dropped {operation.op}: unknown item id {item_id!r}")
+            continue
+        kept.append(operation)
+    return tuple(kept), dropped
+
+
+async def _batch_plan(
+    extractor: Extractor, question: Selected, trigger: EventTrigger, cache: BatchCache
+) -> tuple[IntakePlan, ModelProvenance, BasisRef]:
+    """Resolve this event's plan from the batch cache, or make the one shared extraction call."""
+    event_id = trigger.message.id
+    batch = trigger.batch
+    batch_key = batch[0].id
+    key = (trigger.space, batch_key)
+    index = next(i for i, message in enumerate(batch) if message.id == event_id)
+    ref = BasisRef("batch", f"{batch_key}:{index}/{len(batch)}")
+    cached = cache.plans.get(key)
+    model = cache.model.get(key)
+    if cached is not None and event_id in cached and model is not None:
+        cached_plan = cached.pop(event_id)
+        if not cached:
+            cache.plans.pop(key, None)
+            cache.model.pop(key, None)
+        return cached_plan, model, ref
+    question.context["events"] = [message.model_dump(mode="json") for message in batch]
+    extraction = await extractor.extract(
+        json.dumps(question.context), BatchIntakePlan, task="memory.interpret"
+    )
+    model = extraction.provenance
+    known = {message.id for message in batch}
+    fresh: dict[str, IntakePlan] = {}
+    for answer in extraction.value.plans:
+        if answer.event_id in known:
+            fresh[answer.event_id] = answer
+    cache.plans[key] = fresh
+    cache.model[key] = model
+    if event_id in fresh:
+        plan = fresh.pop(event_id)
+    else:
+        plan = IntakePlan(rationale="no plan for this event in its batch")
+    if not fresh:
+        cache.plans.pop(key, None)
+        cache.model.pop(key, None)
+    return plan, model, ref
+
+
 async def intake(
     extractor: Extractor,
     clock: Callable[[], datetime],
@@ -255,6 +341,7 @@ async def intake(
     pending: Sequence[Entry] = (),
     *,
     bounded: bool = True,
+    batch_cache: BatchCache | None = None,
 ) -> ActivationDecision:
     """Propose state only; effects require a later SurfaceChangedTrigger.
 
@@ -263,20 +350,35 @@ async def intake(
     change is recorded as ``pending`` review attributed to this event (``_pipeline_pending``).
 
     ``bounded`` selects a budgeted, relevant context for the model question (PPMA#112); the full
-    context still drives consolidation and surface maintenance below.
+    context still drives consolidation and surface maintenance below. A trigger carrying a
+    ``batch`` shares one ``memory.interpret`` call with its batch members via ``batch_cache``, then
+    runs the unchanged per-event path below (PPMA#168).
     """
     decision_id = ids()
     context["event"] = trigger.message.model_dump(mode="json")
-    question = (
-        select_context(context, "memory.interpret")
-        if bounded
-        else full_context(context, "memory.interpret")
-    )
-    extraction = await extractor.extract(
-        json.dumps(question.context), IntakePlan, task="memory.interpret"
-    )
-    operations = admitted_operations(extraction.value, trigger.message, decision_id)
+    if bounded:
+        # The category vocabulary is a fixed part of the question, so its characters are reserved
+        # before selection: the sent context (plus categories) stays inside the task budget.
+        categories = _category_vocabulary()
+        reserve = len(json.dumps(categories, default=str)) + len(', "categories": ')
+        question = select_context(context, "memory.interpret", reserve=reserve)
+        question.context["categories"] = categories
+    else:
+        question = full_context(context, "memory.interpret")
+    batch_ref: BasisRef | None = None
+    if trigger.batch:
+        plan, model, batch_ref = await _batch_plan(
+            extractor, question, trigger, batch_cache or BatchCache()
+        )
+    else:
+        extraction = await extractor.extract(
+            json.dumps(question.context), IntakePlan, task="memory.interpret"
+        )
+        plan, model = extraction.value, extraction.provenance
     items = tuple(MemoryItem.model_validate(value) for value in context["memory"])
+    operations, dropped = _valid_operations(
+        admitted_operations(plan, trigger.message, decision_id), items
+    )
     if trigger.message.type == "user.correction" and correction_target(trigger.message, items):
         # A correction that names a statement corrects THAT statement, whatever the adapter
         # proposed: the adapter's own pins for it are replaced by the core's supersede, so there
@@ -344,10 +446,10 @@ async def intake(
                 "event_id": trigger.message.id,
                 "operations": [op.model_dump(mode="json") for op in (*operations, *promotions)],
                 "model": {
-                    "adapter": extraction.provenance.adapter,
-                    "model": extraction.provenance.model,
-                    "at": extraction.provenance.at.isoformat(),
-                    "request_id": extraction.provenance.request_id,
+                    "adapter": model.adapter,
+                    "model": model.model,
+                    "at": model.at.isoformat(),
+                    "request_id": model.request_id,
                 },
             },
         )
@@ -368,8 +470,8 @@ async def intake(
             settled.get("hub_id") if trigger.message.type == "command.outcome" else None,
         )
     )
-    if extraction.value.attention is not None:
-        attention = extraction.value.attention
+    if plan.attention is not None:
+        attention = plan.attention
         relevant = {
             item.item_id for item in reduction.items if item.has_replica(trigger.message.id)
         }
@@ -401,7 +503,7 @@ async def intake(
                         )
     existing_hubs = {hub["hub_id"]: hub for hub in context["hubs"]}
     changed_hubs = {delta.key for delta in deltas if delta.key.startswith("surface/hubs/")}
-    for hub_id in extraction.value.review_hubs:
+    for hub_id in plan.review_hubs:
         key = f"surface/hubs/{hub_id}"
         if hub_id in existing_hubs and key not in changed_hubs:
             deltas.append(
@@ -420,19 +522,22 @@ async def intake(
                 outcome_id=message.id,
             )
         )
+    rationale = plan.rationale
+    if dropped:
+        rationale = f"{rationale} — {'; '.join(dropped)}"
     return ActivationDecision(
         decision_id,
         DecisionKind.UPDATE_STATE if deltas else DecisionKind.NOOP,
-        extraction.value.rationale,
+        rationale,
         basis=(
             BasisRef("event", message.id),
             *((BasisRef("config", guide_path),) if guide else ()),
-            BasisRef("context", question.note()),
             BasisRef(
-                "model",
-                extraction.provenance.adapter,
-                extraction.provenance.request_id or extraction.provenance.model,
+                "context",
+                question.sized(len(json.dumps(question.context, default=str))).note(),
             ),
+            *((batch_ref,) if batch_ref is not None else ()),
+            BasisRef("model", model.adapter, model.request_id or model.model),
         ),
         deltas=tuple({delta.key: delta for delta in deltas}.values()),
         expected_version=version,

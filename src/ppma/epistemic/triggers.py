@@ -17,11 +17,16 @@ from ppma_contracts.envelope import Message
 
 @dataclass(frozen=True, slots=True)
 class EventTrigger:
-    """A message already recorded in the ledger (app event, or a ``command.outcome``)."""
+    """A message already recorded in the ledger (app event, or a ``command.outcome``).
+
+    ``batch`` is the canonical-ordered messages of the sequencer batch this trigger was recorded
+    in (PPMA#168); empty means the trigger was not batched and intake runs one event at a time.
+    """
 
     space: str
     seq: int
     message: Message
+    batch: tuple[Message, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

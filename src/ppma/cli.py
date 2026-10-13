@@ -43,6 +43,15 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     serve.add_argument(
+        "--intake-batch-size",
+        type=int,
+        default=None,
+        help=(
+            "Events per memory.interpret call (demo only; default 1 for builtin, 25 for "
+            "llm|record|replay)."
+        ),
+    )
+    serve.add_argument(
         "--demo-epoch",
         type=date.fromisoformat,
         default=os.environ.get("PPMA_DEMO_EPOCH", "2026-10-13"),
@@ -56,6 +65,8 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--cassette is required with --inference record or replay")
         if args.settle_timeout is not None and args.settle_timeout <= 0:
             parser.error("--settle-timeout must be greater than 0")
+        if args.intake_batch_size is not None and args.intake_batch_size < 1:
+            parser.error("--intake-batch-size must be at least 1")
         app = build(
             args.profile,
             suite_guide=args.suite_guide,
@@ -65,6 +76,7 @@ def main(argv: list[str] | None = None) -> int:
             cassette=args.cassette,
             calibration=args.calibration,
             settle_timeout=args.settle_timeout,
+            intake_batch_size=args.intake_batch_size,
         )
         uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0

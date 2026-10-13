@@ -169,6 +169,7 @@ def _wire(
     cassette: CassetteStore | None = None,
     calibrator: FixedCalibrator | None = None,
     bounded_context: bool = True,
+    intake_batch_size: int = 1,
 ) -> tuple[Runtime, EpistemicCore, Views]:
     """Wire one generation: real Core + Runtime over profile-specific ports and storage.
 
@@ -288,6 +289,7 @@ def _wire(
         state=state if demo else None,
         close=close,
         inbound_quiet=DEMO_INBOUND_QUIET if demo else None,
+        intake_batch_size=intake_batch_size if demo else 1,
         parked=parked or (lambda task: False),
         activity=activity,
     )
@@ -355,6 +357,7 @@ def _build_demo(
     cassette: CassetteStore | None = None,
     calibrator: FixedCalibrator | None = None,
     settle_timeout: float = SETTLE_TIMEOUT_S,
+    intake_batch_size: int = 1,
 ) -> FastAPI:
     # The first take of a process is generation 0; each reset builds the next (ids stay unique).
     generations = itertools.count()
@@ -383,6 +386,7 @@ def _build_demo(
             cassette=cassette,
             calibrator=calibrator,
             bounded_context=demo_bounded_context(inference_mode),
+            intake_batch_size=intake_batch_size,
         )
         clock.bind(runtime.busy, lead_in=DEMO_INBOUND_QUIET)
         activity = runtime.activity
@@ -431,6 +435,7 @@ def build(
     cassette: Path | None = None,
     calibration: Path | None = None,
     settle_timeout: float | None = None,
+    intake_batch_size: int | None = None,
 ) -> FastAPI:
     """Wire the requested profile into a ready-to-serve FastAPI app.
 
@@ -438,6 +443,8 @@ def build(
     on demand. ``inference``/``cassette``/``calibration`` apply to the ``demo`` profile only;
     ``fake`` is unchanged. ``settle_timeout`` (demo only) bounds a clock move's settle wait; the
     default is 5 s for ``builtin``/``replay`` and 600 s for ``llm``/``record``.
+    ``intake_batch_size`` (demo only) groups held events into one ``memory.interpret`` call; it
+    defaults to 1 for the built-in fixtures and 25 for ``llm``/``record``/``replay`` (PPMA#168).
     """
     if profile not in _PROFILES:
         raise ValueError(f"unknown profile {profile!r}; known profiles: {', '.join(_PROFILES)}")
@@ -455,6 +462,12 @@ def build(
         )
     if settle_timeout <= 0:
         raise ValueError(f"settle_timeout must be greater than 0 seconds, got {settle_timeout!r}")
+    if intake_batch_size is None:
+        # The LLM path makes one memory.interpret call per batch (PPMA#168); the built-in
+        # fixtures scan the whole history and stay one event at a time.
+        intake_batch_size = 25 if inference in _LLM_MODES else 1
+    if intake_batch_size < 1:
+        raise ValueError(f"intake_batch_size must be at least 1, got {intake_batch_size!r}")
 
     if sandbox_root is None:
         sandbox_root = Path(tempfile.mkdtemp(prefix="ppma-sandbox-"))
@@ -482,4 +495,5 @@ def build(
         store,
         calibrator,
         settle_timeout,
+        intake_batch_size,
     )

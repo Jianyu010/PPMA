@@ -11,8 +11,8 @@ from datetime import datetime
 from typing import Any
 
 from ppma.epistemic._context_select import Selected, full_context, select_context
+from ppma.epistemic._pipeline_intake import BatchCache, intake
 from ppma.epistemic._pipeline_intake import admitted_operations as admitted_operations
-from ppma.epistemic._pipeline_intake import intake
 from ppma.epistemic._pipeline_pending import Entry, event_cause, pending_entries, take
 from ppma.epistemic._pipeline_plans import ActionPlan as ActionPlan
 from ppma.epistemic._pipeline_plans import IntakePlan as IntakePlan
@@ -82,6 +82,7 @@ class Pipeline:
         self._guide_path = guide_path
         self._ids = ids
         self._bounded = bounded_context
+        self._batch_cache = BatchCache()
 
     def _question(self, context: dict[str, Any], task: str) -> Selected:
         """Bound and record the context for one model question (PPMA#112)."""
@@ -147,6 +148,7 @@ class Pipeline:
             version,
             await pending_entries(self._state, trigger.space),
             bounded=self._bounded,
+            batch_cache=self._batch_cache,
         )
 
     async def _action(self, trigger: SurfaceChangedTrigger) -> ActivationDecision:

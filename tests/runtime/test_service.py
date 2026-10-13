@@ -15,10 +15,11 @@ import pytest
 from ppma.adapters.models.fake import FakeDecider
 from ppma.agents.sandbox import Sandbox
 from ppma.epistemic.expiry import ExpiryPolicy
+from ppma.epistemic.triggers import EventTrigger
 from ppma.gateway.harness import DispatchEnvelope, DispatchResult
 from ppma.runtime.demo_clock import DemoClock
 from ppma.runtime.router import Router
-from ppma.runtime.service import Runtime
+from ppma.runtime.service import Runtime, _causes
 from ppma_contracts.converse import ConverseDelta, ConverseDone, ConverseRequest
 from ppma_contracts.ingest import MessageBatch
 from ppma_contracts.manifest import AppManifest
@@ -328,3 +329,11 @@ async def test_unknown_event_type_is_recorded_but_triaged_to_none(tmp_path: Path
         assert list(await built.state.list(_SPACE, prefix="decisions/")) == []
     finally:
         await built.runtime.stop()
+
+
+def test_a_batched_event_trigger_causes_the_whole_batch() -> None:
+    messages = tuple(helpers.event(_SPACE, "notes.page_saved") for _ in range(3))
+    single = EventTrigger(_SPACE, 1, messages[0])
+    batched = EventTrigger(_SPACE, 1, messages[0], batch=messages)
+    assert _causes(single) == (messages[0].id,)
+    assert _causes(batched) == tuple(message.id for message in messages)

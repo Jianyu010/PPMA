@@ -24,6 +24,19 @@ class IntakePlan(BaseModel):
     review_hubs: list[str] = Field(default_factory=list)
 
 
+class EventIntakePlan(IntakePlan):
+    """One event's intake plan inside a batch answer; ``event_id`` binds it to its ledger event."""
+
+    event_id: str
+
+
+class BatchIntakePlan(BaseModel):
+    """One ``memory.interpret`` answer covering every event of a sequencer batch (PPMA#168)."""
+
+    model_config = ConfigDict(extra="forbid")
+    plans: list[EventIntakePlan] = Field(default_factory=list)
+
+
 class ToolCandidate(BaseModel):
     """One proposed effect; correctness is decided separately from belief support."""
 

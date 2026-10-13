@@ -457,6 +457,69 @@ def test_cli_settle_timeout_non_positive_exits_two() -> None:
     assert info.value.code == 2
 
 
+def _intake_batch_size(app: Any) -> int:
+    sequencer = app.state.demo.current.runtime._sequencer
+    assert sequencer is not None
+    return int(sequencer._batch_size)
+
+
+def test_build_default_intake_batch_size_per_inference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PPMA_LLM_BASE_URL", "http://127.0.0.1:1/v1")
+    assert _intake_batch_size(build("demo", sandbox_root=tmp_path / "builtin")) == 1
+    assert _intake_batch_size(build("demo", sandbox_root=tmp_path / "llm", inference="llm")) == 25
+
+
+def test_build_explicit_intake_batch_size_overrides_the_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PPMA_LLM_BASE_URL", "http://127.0.0.1:1/v1")
+    app = build("demo", sandbox_root=tmp_path, inference="llm", intake_batch_size=7)
+    assert _intake_batch_size(app) == 7
+
+
+@pytest.mark.parametrize("size", [0, -1])
+def test_build_rejects_a_non_positive_intake_batch_size(tmp_path: Path, size: int) -> None:
+    with pytest.raises(ValueError, match="at least 1"):
+        build("demo", sandbox_root=tmp_path, intake_batch_size=size)
+
+
+def test_cli_intake_batch_size_non_positive_exits_two() -> None:
+    with pytest.raises(SystemExit) as info:
+        main(["serve", "--profile", "demo", "--intake-batch-size", "0"])
+    assert info.value.code == 2
+
+
+def test_cli_intake_batch_size_threads_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_build(profile: str, **kwargs: Any) -> Any:
+        captured["profile"] = profile
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr("ppma.cli.build", fake_build)
+    monkeypatch.setattr("ppma.cli.uvicorn.run", lambda *args, **kwargs: None)
+
+    rc = main(
+        [
+            "serve",
+            "--profile",
+            "demo",
+            "--inference",
+            "record",
+            "--cassette",
+            "x",
+            "--intake-batch-size",
+            "9",
+        ]
+    )
+
+    assert rc == 0
+    assert captured["intake_batch_size"] == 9
+
+
 def test_cli_settle_timeout_threads_through(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

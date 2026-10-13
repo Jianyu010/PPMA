@@ -12,12 +12,14 @@ lost event visible is not a resend path but the failure recorded through the Cor
 `ppma.trigger_failed` ledger event and an explainable NOOP decision.
 """
 
+from collections.abc import Sequence
 from typing import Protocol
 
 from ppma.epistemic.core import EpistemicCore
-from ppma.epistemic.triggers import EventTrigger
+from ppma.epistemic.triggers import BACKGROUND, EventTrigger
 from ppma.runtime.lanes import LaneItem, Lanes
 from ppma.runtime.router import Router
+from ppma.runtime.sequencer import BatchRecordFailed
 from ppma_contracts.envelope import Message
 from ppma_contracts.errors import COMMANDS_NOT_ACCEPTED, SPACE_MISMATCH, VALIDATION
 from ppma_contracts.ingest import IngestResult, MessageBatch
@@ -96,3 +98,53 @@ class Doorbell:
                 LaneItem(trigger=EventTrigger(space=space, seq=result.entry.seq, message=message))
             )
         return True
+
+    async def record_batch(self, space: str, messages: Sequence[Message]) -> None:
+        """Record a canonical-ordered batch, then route and submit it (PPMA#168).
+
+        Every message is ingested through the Core in order (dedupe as today) **before** any lane
+        item is submitted, so the ledger holds the whole batch ahead of its first member's
+        processing and two takes record the same order whatever the model's latency (a replay
+        answers at once). Messages routed to the background lane share one batch tag: the batch's
+        recorded, background-routed messages in canonical order, so their intake and action run
+        once per batch. On a mid-batch failure the messages recorded so far are still submitted
+        (tagged with their own recorded batch) and ``BatchRecordFailed`` names them, so none is
+        stranded and the sequencer re-holds the rest.
+        """
+        lanes = {message.id: await self._router.route(message) for message in messages}
+        recorded: list[tuple[Message, int]] = []
+        try:
+            for message in messages:
+                result = await self._core.ingest(message)
+                if not result.duplicate:
+                    recorded.append((message, result.entry.seq))
+        except Exception as exc:
+            self._submit_batch(space, recorded, lanes)
+            raise BatchRecordFailed(tuple(message.id for message, _ in recorded), exc) from exc
+        self._submit_batch(space, recorded, lanes)
+
+    def _submit_batch(
+        self,
+        space: str,
+        recorded: Sequence[tuple[Message, int]],
+        lanes: dict[str, str | None],
+    ) -> None:
+        """Submit the recorded batch's lane items, background ones sharing one batch tag."""
+        background = tuple(
+            message for message, _ in recorded if lanes[message.id] == BACKGROUND.name
+        )
+        batch = background if len(background) > 1 else ()
+        for message, seq in recorded:
+            lane_name = lanes[message.id]
+            if lane_name is None:
+                continue
+            self._lanes[lane_name].submit_detached(
+                LaneItem(
+                    trigger=EventTrigger(
+                        space=space,
+                        seq=seq,
+                        message=message,
+                        batch=batch if lane_name == BACKGROUND.name else (),
+                    )
+                )
+            )
