@@ -8,10 +8,13 @@ a compact summary the caller records in the decision basis (invariant 9).
 
 The rule: keep the trigger, the hubs the question touches, the memory items those hubs attach,
 the stable identity items, a bounded tail of recent event-derived items, the manifests and the
-top of the guide; then, while over budget, drop the lowest-priority element. It is pure and
+top of the guide; then, while over budget, drop the lowest-priority element. Fixed fields are
+always kept, so when they alone exceed the budget the selector deterministically truncates their
+longest strings with a visible marker instead of returning an oversized selection. It is pure and
 deterministic, so the same space and trigger always send the same JSON.
 """
 
+import copy
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -45,6 +48,11 @@ _RECENT = 50
 _GUIDE = 60
 
 _FALLBACK_AT = datetime(1970, 1, 1, tzinfo=UTC)
+
+_MIN_SHRINK = 32
+"""Strings shorter than this are not worth truncating; the marker would not save characters."""
+_MARKER_RESERVE = 40
+"""Conservative room for a ``…[truncated N chars]`` marker when choosing how much to keep."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,10 +120,12 @@ def select_context(context: dict[str, Any], task: str) -> Selected:
     if guide:
         elements.append((_GUIDE, "", "guide", guide[:GUIDE_CHARS]))
 
-    selected: dict[str, Any] = {key: context[key] for key in ("trigger", "clock") if key in context}
+    selected: dict[str, Any] = {
+        key: copy.deepcopy(context[key]) for key in ("trigger", "clock") if key in context
+    }
     for key in ("event", "diff"):
         if key in context:
-            selected[key] = context[key]
+            selected[key] = copy.deepcopy(context[key])
     for section in ("memory", "hubs", "state_records", "manifests"):
         selected[section] = []
     selected["guide"] = ""
@@ -132,6 +142,7 @@ def select_context(context: dict[str, Any], task: str) -> Selected:
         if _size(selected) > budget:
             selected[section].pop()
             truncated = True
+    truncated = _bound_fixed(selected, budget) or truncated
     return Selected(
         context=selected,
         task=task,
@@ -144,6 +155,63 @@ def select_context(context: dict[str, Any], task: str) -> Selected:
 def _size(context: dict[str, Any]) -> int:
     """Characters of the JSON the pipeline actually sends (default ``json.dumps`` spacing)."""
     return len(json.dumps(context, default=str))
+
+
+def _bound_fixed(selected: dict[str, Any], budget: int) -> bool:
+    """Shrink oversized fixed fields until the selection fits ``budget`` (PPMA#143).
+
+    The trigger, the intake event and the action diff are always kept, so when they alone exceed
+    the budget the selector cannot drop them. It instead truncates their longest string leaves —
+    longest first, path order to break ties — with a visible ``…[truncated N chars]`` marker, and
+    finally reduces the event to its identity and clears the diff if the structure itself still
+    overflows. Deterministic; returns whether anything changed.
+    """
+    if _size(selected) <= budget:
+        return False
+    changed = False
+    leaves: list[tuple[str, Any, Any, str]] = []
+    for section in ("trigger", "event", "diff"):
+        if section in selected:
+            _leaves(selected[section], selected, section, section, leaves)
+    leaves.sort(key=lambda leaf: (-len(leaf[3]), leaf[0]))
+    for _path, container, key, value in leaves:
+        if _size(selected) <= budget:
+            break
+        if len(value) <= _MIN_SHRINK:
+            continue
+        keep = len(value) - (_size(selected) - budget) - _MARKER_RESERVE
+        keep = max(_MIN_SHRINK, keep)
+        if keep >= len(value):
+            continue
+        removed = len(value) - keep
+        container[key] = value[:keep] + f"…[truncated {removed} chars]"
+        changed = True
+    if _size(selected) > budget and isinstance(selected.get("event"), dict):
+        source = selected["event"]
+        identity = {
+            key: source[key]
+            for key in ("id", "type", "kind", "space", "source", "occurred_at", "causation_id")
+            if key in source
+        }
+        if _size(identity) < _size(source):
+            selected["event"] = identity
+            changed = True
+    if _size(selected) > budget and selected.get("diff"):
+        selected["diff"] = []
+        changed = True
+    return changed
+
+
+def _leaves(node: Any, container: Any, key: Any, path: str, out: list[Any]) -> None:
+    """Collect mutable string leaves under ``node`` (dict keys sorted) with their path."""
+    if isinstance(node, str):
+        out.append((path, container, key, node))
+    elif isinstance(node, dict):
+        for name in sorted(node):
+            _leaves(node[name], node, name, f"{path}/{name}", out)
+    elif isinstance(node, list):
+        for index, value in enumerate(node):
+            _leaves(value, node, index, f"{path}/{index}", out)
 
 
 def _focus_hubs(context: dict[str, Any], task: str) -> dict[str, dict[str, Any]]:

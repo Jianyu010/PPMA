@@ -46,6 +46,12 @@ dropped and the rest continue. Fixed fields are always kept: `trigger`, `clock`,
 The summary is one compact string, e.g. `memory.interpret:8 items/6210 chars bounded`; the
 qualifier is `full`, `bounded`, or `truncated`.
 
+Fixed fields cannot be dropped, so when the trigger, the intake event or the action diff alone
+exceed the budget the selector truncates their longest string leaves — longest first, path order to
+break ties — replacing each with a visible `…[truncated N chars]` marker, and finally reduces the
+event to its identity. The returned selection never exceeds the budget, and the input context is
+never mutated (the fixed fields are copied first).
+
 ## Budgets
 
 Characters of the JSON sent to the model, per task (`BUDGETS`):

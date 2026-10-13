@@ -137,3 +137,31 @@ def test_full_context_keeps_everything() -> None:
     assert chosen.context is context
     assert chosen.items == len(context["memory"])
     assert chosen.note().endswith("full")
+
+
+def test_oversized_fixed_fields_are_bounded_without_losing_identity() -> None:
+    context = large_context()
+    context["event"] = {
+        "id": "e-big",
+        "type": "mail.received",
+        "payload": {"subject": "hi", "body": "mail " * 10_000},
+    }
+    chosen = select_context(context, "memory.interpret")
+    assert chosen.chars <= BUDGETS["memory.interpret"]
+    assert chosen.truncated
+    event = chosen.context["event"]
+    assert event["id"] == "e-big"
+    assert event["type"] == "mail.received"
+    assert "[truncated" in event["payload"]["body"]
+
+
+def test_bounding_fixed_fields_does_not_mutate_the_input() -> None:
+    context = large_context()
+    context["event"] = {
+        "id": "e-big",
+        "type": "mail.received",
+        "payload": {"body": "mail " * 10_000},
+    }
+    before = json.dumps(context["event"])
+    select_context(context, "memory.interpret")
+    assert json.dumps(context["event"]) == before
