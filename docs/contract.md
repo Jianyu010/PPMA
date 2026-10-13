@@ -282,9 +282,11 @@ loopback proxy). The `fake` profile mounts none of them. Contract routes keep th
 - `GET /_demo/status?space=demo` →
   `{space, epoch, clock, state, current, waiting_for, head, recent}`. Diagnostic and read-only:
   `state` is `working` while a lane activity runs, else `waiting` while a command has no outcome
-  yet (and is unexpired) or a dispatch is still in flight, else `idle`; `current` is the newest
-  running activity (or `null`); `recent` is the last 20 activities oldest-first and `head` their
-  newest `seq` in this take. It never changes state and never adds a ledger entry.
+  yet (and is unexpired), a dispatch is still in flight, or a lane is backing off a transient
+  model-call failure, else `idle`; `current` is the newest running activity (or `null`); `recent` is
+  the last 20 activities oldest-first and `head` their newest `seq` in this take. A `waiting_for`
+  entry with `kind: retry` names the lane waiting out a transient failure (the exception class only,
+  never its message). It never changes state and never adds a ledger entry.
 
 **Time policy.** The clock is UTC and freezes between director moves. Forward moves are always
 allowed. Exactly one initial rewind is allowed — from the deterministic default

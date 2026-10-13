@@ -37,6 +37,7 @@ from ppma.gateway import (
 from ppma.persistence.read import CommitProvenance
 from ppma.persistence.write import StateChange
 from ppma.runtime.activation import Sleeper, default_sleep
+from ppma.runtime.demo_activity import DemoActivity
 from ppma.runtime.demo_tap import CursorPool, DemoTap
 from ppma.runtime.lanes import LaneItem, RetryPolicy
 from ppma.runtime.router import Router
@@ -98,6 +99,7 @@ def _build(
     with_state: bool = False,
     sleep: Sleeper = default_sleep,
     retry_sleep: Sleeper = default_sleep,
+    activity: DemoActivity | None = None,
 ) -> tuple[Runtime, InMemoryStateStore, Views]:
     ledger = InMemoryEventLedger()
     state = InMemoryStateStore()
@@ -115,6 +117,7 @@ def _build(
         retry=RetryPolicy(base_delay=0.0),
         sleep=sleep,
         retry_sleep=retry_sleep,
+        activity=activity,
     )
     return runtime, state, Views(state)
 
@@ -165,6 +168,41 @@ async def test_transient_retry_uses_wall_time_not_the_domain_clock(tmp_path: Pat
                 await anyio.sleep(0.01)
         assert generator.calls == 2
         assert retry_delays == [0.0]
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_demo_status_reports_a_lane_waiting_to_retry(tmp_path: Path) -> None:
+    # PPMA#202: between attempts no activity is current, so without the board's retry set the
+    # status would read idle while the interactive lane is parked on its backoff.
+    release = asyncio.Event()
+
+    async def hold(seconds: float) -> None:
+        await release.wait()
+
+    board = DemoActivity(sim_clock=lambda: _NOW, wall_clock=lambda: _NOW, state=None)
+    generator = FlakyGenerator(failures=1, error=TransientInferenceError("429 rate limited"))
+    runtime, _, _ = _build(tmp_path, generator=generator, retry_sleep=hold, activity=board)
+    await runtime.start()
+    try:
+        await runtime.doorbell.ingest("s1", _batch("s1", "user.request", {"text": "remind me"}))
+        with anyio.fail_after(5.0):
+            while (await board.snapshot("s1"))["state"] != "waiting":
+                await anyio.sleep(0.01)
+
+        waiting = await board.snapshot("s1")
+        retries = [wait for wait in waiting["waiting_for"] if wait["kind"] == "retry"]
+        assert len(retries) == 1
+        assert retries[0]["lane"] == "interactive"
+        assert retries[0]["summary"].endswith("TransientInferenceError")
+
+        release.set()
+        with anyio.fail_after(5.0):
+            while any(
+                wait["kind"] == "retry" for wait in (await board.snapshot("s1"))["waiting_for"]
+            ):
+                await anyio.sleep(0.01)
     finally:
         await runtime.stop()
 
