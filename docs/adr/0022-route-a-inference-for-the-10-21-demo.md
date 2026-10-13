@@ -2,8 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-10-13
-- Related: ADR-0006 (calibrated confidence), ADR-0008 (ports and adapters), ADR-0013 (no domain
-  modules), ADR-0016 (calibration layer)
+- Related: ADR-0006 (calibrated confidence), ADR-0008 (ports and adapters), ADR-0009 (one
+  Deliberation core), ADR-0013 (no domain modules)
 
 ## Context
 The demo moved to Wed 2026-10-21 and runs on real model calls at the south ports (rung 1,
@@ -78,8 +78,10 @@ Options (b) outcome-based and (c) prior map plus outcomes are **considered**.
 
 *Why:* honest and simple; invariant 10 forbids passing a raw model self-report to apps.
 
-*Consequences:* the score is flat across situations, so thresholds either always or never clear;
-on stage every command may ask. Learning follows after the demo. The decision basis shows the raw
+*Consequences:* the emitted confidence does not move with the situation: per command type, the
+declared value fixes whether the app auto-executes or asks. The suite chooses the values so each
+type takes the path plan §6/§7 show (e.g. PPMA's own reversible calendar blocks run
+automatically; `mail.send` always asks). Learning follows after the demo. The decision basis shows the raw
 score, the calibrator and the result (invariant 9).
 
 ### 5. The showing replays a recorded take
