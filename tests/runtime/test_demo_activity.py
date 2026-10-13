@@ -244,7 +244,9 @@ async def test_a_running_activity_outlives_the_history_window() -> None:
     assert running.seq in [entry["seq"] for entry in snapshot["recent"]]
 
     board.finish(running, _handled("d1"))
-    assert len((await board.snapshot(SPACE))["recent"]) == 2
+    # Once it ends, `recent` is again the newest `window` activities by seq (Codex review: the
+    # protected one must not have pushed a newer one out for good).
+    assert [entry["seq"] for entry in (await board.snapshot(SPACE))["recent"]] == [3, 4]
 
 
 class _SlowList(InMemoryStateStore):
@@ -279,3 +281,34 @@ async def test_a_snapshot_describes_one_instant() -> None:
     assert snapshot["current"] is None
     assert snapshot["state"] == "idle"
     assert [entry["seq"] for entry in ended] == [activity.seq]
+
+
+class _SettlesMidRead(InMemoryStateStore):
+    """Commits the command's outcome right after the first labels read (an outcome mid-read)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.armed = False
+
+    async def list(self, space: str, *, prefix: str = "") -> Sequence[StateRecord]:
+        records = await super().list(space, prefix=prefix)
+        if self.armed and prefix.startswith("calibration/labels/"):
+            self.armed = False
+            await _commit(
+                self, StateChange(key="calibration/labels/c1", value={"status": "executed"})
+            )
+        return records
+
+
+@pytest.mark.anyio
+async def test_waiting_for_never_reports_a_command_settled_during_the_read() -> None:
+    # Codex review on #131: the labels and commands reads must describe one state version.
+    state = _SettlesMidRead()
+    await _command(state, "c1")
+    board = _board(state)
+    state.armed = True
+
+    snapshot = await board.snapshot(SPACE)
+
+    assert snapshot["waiting_for"] == []
+    assert snapshot["state"] == "idle"

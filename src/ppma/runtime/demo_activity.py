@@ -42,6 +42,7 @@ _DISPATCHES = "dispatches/"
 _HUBS = "surface/hubs/"
 _IN_FLIGHT = (DispatchStatus.QUEUED, DispatchStatus.RUNNING, DispatchStatus.REVIEWING)
 _SUMMARY_LIMIT = 72
+_READ_ATTEMPTS = 5
 
 Snapshot = dict[str, Any]
 """The rendered ``/_demo/status`` body fields the board owns (state, current, waiting_for, …)."""
@@ -111,6 +112,7 @@ class DemoActivity:
         self._state = state
         self._window = window
         self._recent: dict[str, list[Activity]] = {}
+        self._running: dict[str, dict[int, Activity]] = {}
         self._heads: dict[str, int] = {}
 
     # ------------------------------------------------------------------ record
@@ -134,23 +136,13 @@ class DemoActivity:
             started_at=self._sim_clock(),
             started_wall=self._wall_clock(),
         )
+        # History is strictly the newest ``window`` by seq; running activities are tracked on
+        # their own, so one that runs long is still reported (and never pushes a newer one out).
         recent = self._recent.setdefault(space, [])
         recent.append(activity)
-        self._trim(recent)
+        del recent[: max(0, len(recent) - self._window)]
+        self._running.setdefault(space, {})[seq] = activity
         return activity
-
-    def _trim(self, recent: list[Activity]) -> None:
-        """Keep the last ``window`` activities, evicting only finished ones (oldest first).
-
-        An activity still running is never evicted, however many newer ones finish around it, so
-        ``current`` keeps reporting it until it ends (the list may briefly exceed the window).
-        """
-        excess = len(recent) - self._window
-        if excess <= 0:
-            return
-        evict = [activity for activity in recent if activity.ended_wall is not None][:excess]
-        for activity in evict:
-            recent.remove(activity)
 
     def finish(self, activity: Activity, handled: Handled | None) -> None:
         """Close ``activity``: stamp the wall end and, when it committed, its decision and kind."""
@@ -158,9 +150,9 @@ class DemoActivity:
         if handled is not None:
             activity.decision_id = handled.decision.decision_id
             activity.activation = handled.decision.kind.value
-        for recent in self._recent.values():
-            if activity in recent:
-                self._trim(recent)  # it may have been held past the window while it ran
+        for running in self._running.values():
+            if running.get(activity.seq) is activity:
+                del running[activity.seq]
                 break
 
     # ------------------------------------------------------------------ read
@@ -169,8 +161,11 @@ class DemoActivity:
         # Read the stores first; then render every in-memory field in one synchronous step, so
         # an activity starting or finishing during the read cannot split the snapshot.
         waiting_for = await self._waiting_for(space)
-        recent = self._recent.get(space, [])
-        running = [activity for activity in recent if activity.ended_wall is None]
+        running = list(self._running.get(space, {}).values())
+        # The window, plus any activity still running that has aged out of it (oldest first).
+        shown = {activity.seq: activity for activity in self._recent.get(space, [])}
+        shown.update({activity.seq: activity for activity in running})
+        recent = [shown[seq] for seq in sorted(shown)]
         current = max(running, key=lambda item: item.seq).render() if running else None
         state = "working" if current is not None else ("waiting" if waiting_for else "idle")
         return {
@@ -251,16 +246,30 @@ class DemoActivity:
 
     # ------------------------------------------------------------------ waits
     async def _waiting_for(self, space: str) -> list[Snapshot]:
-        """Commands with no outcome yet (unexpired) and dispatches still running, via read ports."""
+        """Commands with no outcome yet (unexpired) and dispatches still running, via read ports.
+
+        The labels, commands and dispatches are separate reads, so they are retried until the
+        space's state version did not move across them: the result describes one version (a
+        command settled mid-read is never reported as still waiting). Bounded; the last read
+        wins if commits keep landing.
+        """
         if self._state is None:
             return []
+        waits: list[Snapshot] = []
+        for _ in range(_READ_ATTEMPTS):
+            before = await self._state.version(space)
+            waits = await self._read_waits(self._state, space)
+            if await self._state.version(space) == before:
+                break
+        return waits
+
+    async def _read_waits(self, state: StateReader, space: str) -> list[Snapshot]:
         now = self._sim_clock()
         settled = {
-            record.key.removeprefix(_LABELS)
-            for record in await self._state.list(space, prefix=_LABELS)
+            record.key.removeprefix(_LABELS) for record in await state.list(space, prefix=_LABELS)
         }
         waits: list[Snapshot] = []
-        for record in await self._state.list(space, prefix=_COMMANDS):
+        for record in await state.list(space, prefix=_COMMANDS):
             command_id = record.key.removeprefix(_COMMANDS)
             if command_id in settled:
                 continue
@@ -278,7 +287,7 @@ class DemoActivity:
                 }
             )
         in_flight = {status.value for status in _IN_FLIGHT}
-        for record in await self._state.list(space, prefix=_DISPATCHES):
+        for record in await state.list(space, prefix=_DISPATCHES):
             if record.value.get("status") not in in_flight:
                 continue
             waits.append(
