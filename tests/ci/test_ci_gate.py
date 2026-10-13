@@ -213,8 +213,8 @@ def test_finish_fails_when_a_tier1_rerun_failed_after_ready() -> None:
 def test_a_failed_tier1_run_revokes_the_gate_and_others_do_not() -> None:
     gh = FakeGitHub()
     revoke(gh, "abc1234def", "PR hygiene", "failure", "run")
-    assert gh.statuses() == [("/statuses/abc1234def", "failure")]
+    revoke(gh, "abc1234def", "CI", "cancelled", "run")
+    assert gh.statuses() == [("/statuses/abc1234def", "failure")] * 2
     gh = FakeGitHub()
-    for conclusion in ("success", "skipped", "cancelled"):
-        revoke(gh, "abc1234def", "CI", conclusion, "run")
+    revoke(gh, "abc1234def", "CI", "success", "run")
     assert gh.calls == []

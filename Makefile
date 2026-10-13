@@ -48,6 +48,9 @@ scenarios-bless: ## Re-record ci/golden from a take (an intended behaviour chang
 	$(MAKE) -C "$(SUITE_DIR)" scenarios-bless PPMA_DIR="$(CURDIR)" GOLDEN="$(GOLDEN)"
 
 nightly: check ## Tier 5 locally: make check, then takes with the pinned suite and suite main [repeat=N]
+	@pin=$$(tr -d '[:space:]' < ci/suite.ref); at=$$(git -C "$(SUITE_DIR)" rev-parse HEAD 2>/dev/null); \
+	test "$$pin" = "$$at" || { echo "nightly: SUITE_DIR=$(SUITE_DIR) is at $${at:-?}, not ci/suite.ref $$pin \
+	(git -C $(SUITE_DIR) checkout $$pin; make install there)"; exit 1; }
 	@test -d "$(SUITE_MAIN_DIR)" || { echo "nightly: SUITE_MAIN_DIR=$(SUITE_MAIN_DIR) is missing: a second suite \
 	checkout at main (git -C $(SUITE_DIR) worktree add $(SUITE_MAIN_DIR) origin/main; make install there)"; exit 1; }
 	$(MAKE) scenarios repeat=$(or $(repeat),2)

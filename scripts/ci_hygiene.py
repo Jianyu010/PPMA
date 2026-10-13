@@ -40,7 +40,7 @@ ISSUE_LINK = re.compile(
     re.IGNORECASE,
 )
 TITLE = re.compile(
-    r"^(?:feat|fix|docs|refactor|test|ci|chore|perf|build|style|revert)"
+    r"^(?:feat|fix|docs|refactor|test|ci|chore)"
     r"(?:\([a-z0-9][a-z0-9,/._-]*\))?!?: \S.*$"
 )
 CI_SENSITIVE = (

@@ -26,7 +26,8 @@ tier-1 check still passes on it (a re-run may have failed meanwhile), and no oth
 same head.
 
 ``revoke`` (a tier-1 workflow run on a PR finished without success, ``workflow_run``) fails
-``merge-gate`` on that commit, so a re-run that fails after ``ready`` cannot leave the gate green.
+``merge-gate`` on that commit, so a re-run that fails or is cancelled after ``ready`` cannot leave
+the gate green.
 
 ``merge-gate`` is a commit status. Because a status belongs to one commit, a new push leaves the
 new head without a green ``merge-gate``, which is what makes it safe to require. For the same
@@ -248,7 +249,7 @@ def finish(
 
 def revoke(gh: GitHub, sha: str, workflow: str, conclusion: str, run_url: str) -> None:
     """Fail ``merge-gate`` on ``sha`` after a tier-1 workflow run there did not succeed."""
-    if conclusion in ("success", "skipped", "cancelled"):
+    if conclusion == "success":
         return
     gh.status(
         sha,

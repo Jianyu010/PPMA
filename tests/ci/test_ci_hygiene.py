@@ -39,7 +39,9 @@ def test_issue_links_are_recognised(tmp_path: Path, body: str) -> None:
     assert check(GOOD_TITLE, body, [], tmp_path).errors == []
 
 
-@pytest.mark.parametrize("title", ["Update stuff", "feat:missing space", "Feat(api): caps"])
+@pytest.mark.parametrize(
+    "title", ["Update stuff", "feat:missing space", "Feat(api): caps", "perf(api): x", "style: y"]
+)
 def test_a_non_conventional_title_fails(tmp_path: Path, title: str) -> None:
     assert any("Conventional Commit" in e for e in check(title, GOOD_BODY, [], tmp_path).errors)
 
