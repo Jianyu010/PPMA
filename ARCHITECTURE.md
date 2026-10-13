@@ -124,7 +124,8 @@ state; `GET /_demo/status` reports idle / working / waiting from it. It is read-
 and changes no ledger entry. Reset swaps disjoint generations and clears stream resume IDs.
 Every launch starts a fresh take; tap, stream delivery and command-expiry tasks are ephemeral.
 Restarted schedulers can reconcile persisted timer records, but the demo CLI does not resume a
-previous take automatically. Real model calls and learned calibration remain post-demo work.
+previous take automatically. Real model calls and learned calibration remain post-demo work. For the
+Wed 2026-10-21 demo the south-port inference runs on real model calls; see ADR-0022.
 
 ### 02 Epistemic Core — `src/ppma/epistemic/` (built for demo; production inference planned)
 
