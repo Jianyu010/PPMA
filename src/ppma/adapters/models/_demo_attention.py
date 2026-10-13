@@ -175,6 +175,18 @@ def attention_actions(
             for event in resting[-1:]
             if all(event["event_id"] != seen["event_id"] for seen in since)
         ]
+        # The re-check still runs on every timer, but a brief only surfaces when its findings
+        # changed: new observations or episodes. A same-finding run records its completion
+        # quietly (the watch keeps decaying through those runs); the window ending is the
+        # separate all-clear above.
+        reviewed = [
+            record["value"]
+            for record in context["state_records"]
+            if record["key"].startswith("dispatches/")
+            and str(record["value"].get("effect_key", "")).startswith(key + ":review:")
+        ]
+        reviewed_refs = {item["ref"] for record in reviewed for item in record.get("context", [])}
+        changed = not reviewed or any(event["event_id"] not in reviewed_refs for event in data)
         dispatch = {
             "title": "Review the health app's recent observations",
             "goal": "Summarize the reported observations without diagnosis",
@@ -187,6 +199,7 @@ def attention_actions(
                     "ref": "watch",
                     "content": json.dumps({"since": at.isoformat(), "until": now.isoformat()}),
                 },
+                {"ref": "brief", "content": "deliver" if changed else "quiet"},
                 *(
                     {
                         "ref": event["event_id"],

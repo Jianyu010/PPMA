@@ -54,7 +54,12 @@ class DemoHarness:
                 "Drafts prepared for the named contacts and selected slot. Review them in mail."
             )
         else:
-            report = _review(envelope)
+            # A re-check whose findings did not change reports nothing; the Core records its
+            # completion quietly instead of surfacing another brief.
+            quiet = any(
+                item.ref == "brief" and item.content == "quiet" for item in envelope.context
+            )
+            report = "" if quiet else _review(envelope)
         return DispatchResult(
             dispatch_id=envelope.dispatch_id,
             outcome=DispatchOutcome.COMPLETED,

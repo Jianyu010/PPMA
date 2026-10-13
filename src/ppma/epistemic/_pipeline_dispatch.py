@@ -101,13 +101,16 @@ async def review_dispatch(
                         )
                     )
                     scores.append(scored_basis("surface.command", choice.provenance))
+    finding = result.report.split("\n", 1)[0]
     status = "failed" if reasons else "completed"
     delta = Delta(
         record.key,
         {
             **record.value,
             "status": status,
-            "summary": "; ".join(reasons) if reasons else result.report.split("\n", 1)[0],
+            "summary": "; ".join(reasons)
+            if reasons
+            else (finding or "Re-check found no new findings"),
             "progress": 1.0,
             "reviewed_at": clock().isoformat(),
         },
@@ -125,6 +128,16 @@ async def review_dispatch(
             decision_id,
             DecisionKind.UPDATE_STATE,
             "Rejected scoped dispatch proposal",
+            basis=basis,
+            deltas=tuple(deltas),
+            expected_version=version,
+        )
+    if not finding:
+        # A re-check that found nothing new updates memory quietly; nothing reaches the feed.
+        return ActivationDecision(
+            decision_id,
+            DecisionKind.UPDATE_STATE,
+            "Re-check found no new findings",
             basis=basis,
             deltas=tuple(deltas),
             expected_version=version,
