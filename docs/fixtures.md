@@ -157,9 +157,11 @@ standard library only. Configuration comes from the environment (see `.env.examp
 - `PPMA_LLM_TIMEOUT` — seconds, default `300`.
 
 Transport failures — timeouts, connection errors, HTTP 429 and 5xx — are classified as
-**transient**: the Runtime lane retries them with bounded backoff (PPMA#109). Every other failure
-(other HTTP 4xx, malformed JSON, an answer with no choices or text) is **permanent** and recorded
-as such.
+**transient**: the Runtime lane retries them with bounded backoff (PPMA#109). On the LLM-adapter
+modes (`llm`/`record`/`replay`) the lanes retry up to 6 attempts over about two minutes (waits of
+4, 8, 16, 32 and 64 s), long enough for the model's ssh tunnel to reconnect after a short network
+drop (PPMA#200). Every other failure (other HTTP 4xx, malformed JSON, an answer with no choices or
+text) is **permanent** and recorded as such.
 
 On the owner's Mac the gateway is reached through the loopback relay on hp-laptop; the Mac
 uses an ssh port forward, then PPMA's base URL has no key of its own:

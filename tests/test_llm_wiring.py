@@ -457,6 +457,50 @@ def test_cli_settle_timeout_non_positive_exits_two() -> None:
     assert info.value.code == 2
 
 
+# ----------------------------------------------------------------- lane retry window (PPMA#200)
+
+
+def _lane_retries(runtime: Any) -> set[Any]:
+    return {lane._retry for lane in runtime._lanes.values()}
+
+
+def test_live_inference_lanes_use_the_long_retry_window(tmp_path: Path) -> None:
+    """The live LLM modes retry long enough to ride out a short network drop (PPMA#200)."""
+    from ppma.bootstrap import LLM_LANE_RETRY
+
+    assert LLM_LANE_RETRY.max_attempts == 6
+    assert LLM_LANE_RETRY.base_delay == 4.0
+    total = sum(LLM_LANE_RETRY.delay(attempt) for attempt in range(1, LLM_LANE_RETRY.max_attempts))
+    assert total == pytest.approx(124.0)
+
+    record_root = tmp_path / "record"
+    record_root.mkdir()
+    client = LLMClient(base_url="http://x/v1", model="m", post=FakeTransport([]), retry_delay=0.0)
+    runtime, _, _ = _wire(
+        record_root,
+        demo=True,
+        inference_mode="record",
+        client=client,
+        cassette=CassetteStore.open(tmp_path / "take.json", mode="record"),
+    )
+
+    assert _lane_retries(runtime) == {LLM_LANE_RETRY}
+
+
+def test_builtin_and_fake_lanes_keep_the_default_retry_window(tmp_path: Path) -> None:
+    from ppma.runtime.lanes import DEFAULT_RETRY
+
+    builtin_root = tmp_path / "builtin"
+    builtin_root.mkdir()
+    builtin_runtime, _, _ = _wire(builtin_root, demo=True, inference_mode="builtin")
+    assert _lane_retries(builtin_runtime) == {DEFAULT_RETRY}
+
+    fake_root = tmp_path / "fake"
+    fake_root.mkdir()
+    fake_runtime, _, _ = _wire(fake_root)
+    assert _lane_retries(fake_runtime) == {DEFAULT_RETRY}
+
+
 def _intake_batch_size(app: Any) -> int:
     sequencer = app.state.demo.current.runtime._sequencer
     assert sequencer is not None
