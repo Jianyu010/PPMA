@@ -1,0 +1,195 @@
+"""Bounded, relevant context per model question (PPMA#112).
+
+The context compiler (``Pipeline._context``) assembles a space's whole living state — memory,
+hubs, state records, manifests, the guide — and every model question used to receive all of it.
+That grows with history, raises latency and buries the facts that matter (PPMA#112). This module
+selects a deterministic, relevant subset per task under an explicit character budget, and reports
+a compact summary the caller records in the decision basis (invariant 9).
+
+The rule: keep the trigger, the hubs the question touches, the memory items those hubs attach,
+the stable identity items, a bounded tail of recent event-derived items, the manifests and the
+top of the guide; then, while over budget, drop the lowest-priority element. It is pure and
+deterministic, so the same space and trigger always send the same JSON.
+"""
+
+import json
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+# Character budgets of the JSON sent to the model, per task. One place to change (docs/specs/
+# core-epistemic.md). They cap a single question's context well below a typical model window.
+BUDGETS: dict[str, int] = {
+    "memory.interpret": 16_000,
+    "surface.action": 24_000,
+    "surface.command": 16_000,
+    "surface.action_plan": 8_000,
+    "dispatch.review": 8_000,
+}
+DEFAULT_BUDGET = 16_000
+GUIDE_CHARS = 2_000
+"""Characters of the suite guide kept; the relevant procedure is near the top."""
+
+IDENTITY_CATEGORIES = frozenset({"goal", "preference", "pattern", "relation", "procedure"})
+"""Stable identity items kept regardless of hub: aims, rules and learned habits."""
+FACT_CATEGORIES = frozenset({"episode", "fact"})
+"""Event-derived items; only a bounded, recent tail is kept."""
+
+# Element priorities; lower is more important, so the highest priorities survive the budget.
+_HUB = 10
+_ATTACHED = 15
+_STATE = 20
+_MANIFEST = 30
+_IDENTITY = 40
+_RECENT = 50
+_GUIDE = 60
+
+_FALLBACK_AT = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+@dataclass(frozen=True, slots=True)
+class Selected:
+    """A model context after selection, with a compact summary for the decision basis."""
+
+    context: dict[str, Any]
+    task: str
+    items: int
+    chars: int
+    truncated: bool
+    full: bool = False
+
+    def note(self) -> str:
+        """A one-line record of what the model saw, e.g. ``memory.interpret:8 items/6210 chars``."""
+        qualifier = "full" if self.full else ("truncated" if self.truncated else "bounded")
+        return f"{self.task}:{self.items} items/{self.chars} chars {qualifier}"
+
+
+def full_context(context: dict[str, Any], task: str) -> Selected:
+    """Wrap an unbounded context for a hand-written inference that scans the whole history."""
+    return Selected(
+        context=context,
+        task=task,
+        items=len(context.get("memory", ())),
+        chars=_size(context),
+        truncated=False,
+        full=True,
+    )
+
+
+def select_context(context: dict[str, Any], task: str) -> Selected:
+    """Return a bounded, relevant subset of ``context`` for ``task``.
+
+    Selection is deterministic and pure: fixed fields (trigger, clock, and the intake event or the
+    surface diff) are always kept; the rest is added in priority order until adding the next
+    element would exceed the task's budget.
+    """
+    budget = BUDGETS.get(task, DEFAULT_BUDGET)
+    focus = _focus_hubs(context, task)
+    attached = {entry["item_id"] for hub in focus.values() for entry in hub.get("items", ())}
+
+    elements: list[tuple[int, str, str, Any]] = [
+        (_HUB, hub_id, "hubs", hub) for hub_id, hub in sorted(focus.items())
+    ]
+    elements += [
+        (_STATE, _state_key(record), "state_records", dict(record))
+        for record in context.get("state_records", ())
+    ]
+    elements += [
+        (_MANIFEST, str(manifest.get("app", "")), "manifests", manifest)
+        for manifest in sorted(
+            context.get("manifests", ()), key=lambda item: str(item.get("app", ""))
+        )
+    ]
+    for item in sorted(context.get("memory", ()), key=lambda item: str(item.get("item_id", ""))):
+        item_id = str(item.get("item_id", ""))
+        if item_id in attached:
+            elements.append((_ATTACHED, item_id, "memory", item))
+        elif item.get("category") in IDENTITY_CATEGORIES:
+            elements.append((_IDENTITY, item_id, "memory", item))
+        elif item.get("category") in FACT_CATEGORIES:
+            elements.append((_RECENT, _recency_key(item), "memory", item))
+    guide = str(context.get("guide", ""))
+    if guide:
+        elements.append((_GUIDE, "", "guide", guide[:GUIDE_CHARS]))
+
+    selected: dict[str, Any] = {key: context[key] for key in ("trigger", "clock") if key in context}
+    for key in ("event", "diff"):
+        if key in context:
+            selected[key] = context[key]
+    for section in ("memory", "hubs", "state_records", "manifests"):
+        selected[section] = []
+    selected["guide"] = ""
+
+    truncated = _size(selected) > budget
+    for _priority, _key, section, value in sorted(elements, key=lambda element: element[:2]):
+        if section == "guide":
+            selected["guide"] = value
+            if _size(selected) > budget:
+                selected["guide"] = ""
+                truncated = True
+            continue
+        selected[section].append(value)
+        if _size(selected) > budget:
+            selected[section].pop()
+            truncated = True
+    return Selected(
+        context=selected,
+        task=task,
+        items=len(selected["memory"]),
+        chars=_size(selected),
+        truncated=truncated,
+    )
+
+
+def _size(context: dict[str, Any]) -> int:
+    """Characters of the JSON the pipeline actually sends (default ``json.dumps`` spacing)."""
+    return len(json.dumps(context, default=str))
+
+
+def _focus_hubs(context: dict[str, Any], task: str) -> dict[str, dict[str, Any]]:
+    """The hubs the question touches, keyed by id (all hubs while interpreting a new event)."""
+    hubs = {str(hub.get("hub_id")): dict(hub) for hub in context.get("hubs", ())}
+    focus = {
+        key.rsplit("/", 1)[-1] for key in context.get("diff", ()) if key.startswith("surface/hubs/")
+    }
+    cause = context.get("trigger") or {}
+    cause_event_id = str(cause.get("event_id", "")) if isinstance(cause, dict) else ""
+    if cause_event_id:
+        for item in context.get("memory", ()):
+            data = dict(item.get("claim", {})).get("data", {})
+            if isinstance(data, dict) and data.get("event_id") == cause_event_id:
+                focus |= {
+                    hub_id
+                    for hub_id, hub in hubs.items()
+                    if any(entry.get("item_id") == item.get("item_id") for entry in hub["items"])
+                }
+    if task == "memory.interpret":
+        # The event is not in memory yet, so the hubs it will touch cannot be known: keep them all.
+        focus |= set(hubs)
+    return {hub_id: hubs[hub_id] for hub_id in focus if hub_id in hubs}
+
+
+def _state_key(record: dict[str, Any]) -> str:
+    """A fixed-width key ordering state records newest first under an ascending sort."""
+    return f"{10**12 - int(record.get('version', 0)):020d}-{record.get('key', '')}"
+
+
+def _recency_key(item: dict[str, Any]) -> str:
+    """A fixed-width key ordering event-derived items newest first under an ascending sort."""
+    observed = _observed_at(item)
+    return f"{10**12 - int(observed.timestamp()):020d}"
+
+
+def _observed_at(item: dict[str, Any]) -> datetime:
+    claim = item.get("claim", {})
+    data = claim.get("data", {}) if isinstance(claim, dict) else {}
+    raw = data.get("occurred_at") if isinstance(data, dict) else None
+    if not isinstance(raw, str):
+        raw = item.get("created_at")
+    if isinstance(raw, str):
+        try:
+            parsed = datetime.fromisoformat(raw)
+        except ValueError:
+            return _FALLBACK_AT
+        return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+    return _FALLBACK_AT

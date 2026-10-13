@@ -145,6 +145,11 @@ Maintains *what PPMA believes, on what basis, and which changes are acceptable*.
 Built today: fake-rule Deliberation, gate, commit, views, calibration, expiry. Planned: interpret,
 `decompose/{categories,operations}`, surface, action — the whole of ADR-0016–0019.
 
+The **context compiler** (`Pipeline._context`) assembles a space's whole living state; each model
+question gets a **bounded, relevant** subset of it from `_context_select` (trigger, touched hubs,
+their items, state records, manifests, the guide), under a per-task character budget, with the
+selection recorded in the decision basis (PPMA#112, `docs/specs/core-epistemic.md`).
+
 **Activation Decisions** (typed, returned by the Core in its action phase, delivered by the Runtime):
 
 | Decision | Effect |
@@ -191,7 +196,7 @@ below `epistemic` in the layer order (§11). Details in §4 and §5.
 |---|---|---|
 | 00 API | `api.app`, `api.sse`, `api.auth`, `api.demo` (`/_demo` only) | recall read route (ADR-0020) |
 | 01 Runtime | `runtime.doorbell`, `router`, `lanes`, `delivery`, `activation`, `dispatches`, `service`, `demo_clock`, `demo_tap`, `demo`, `scheduler` (demo profile) | command delivery/expiry recovery |
-| 02 Epistemic Core | `epistemic.core`, `triggers`, `decisions`, `records`, `observations`, `deliberation`, `gate`, `calibration`, `expiry`, `commit`, `views`, `pipeline`, `_pipeline_*`, `_dispatch_scope` | production model-backed intake/action |
+| 02 Epistemic Core | `epistemic.core`, `triggers`, `decisions`, `records`, `observations`, `deliberation`, `gate`, `calibration`, `expiry`, `commit`, `views`, `pipeline`, `_pipeline_*`, `_context_select`, `_dispatch_scope` | production model-backed intake/action |
 | 03 Agent Module | `agents.sandbox`, `agents.worker`, `agents.staging` | — |
 | 04 Persistence | `persistence.read`, `persistence.write` | other storage adapters |
 | Memory | `memory` item/replica/category types, reducer, verbs, policies, hub/surface | additional category registration |

@@ -10,6 +10,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
+from ppma.epistemic._context_select import Selected, full_context, select_context
 from ppma.epistemic._pipeline_intake import admitted_operations as admitted_operations
 from ppma.epistemic._pipeline_intake import intake
 from ppma.epistemic._pipeline_pending import event_cause, pending_entries, take
@@ -63,6 +64,7 @@ class Pipeline:
         suite_guide: str = "",
         ids: Callable[[], str] = new_ulid,
         guide_path: str = "config",
+        bounded_context: bool = True,
     ) -> None:
         self._state = state
         self._extractor = extractor
@@ -72,6 +74,11 @@ class Pipeline:
         self._guide = suite_guide
         self._guide_path = guide_path
         self._ids = ids
+        self._bounded = bounded_context
+
+    def _question(self, context: dict[str, Any], task: str) -> Selected:
+        """Bound and record the context for one model question (PPMA#112)."""
+        return select_context(context, task) if self._bounded else full_context(context, task)
 
     async def _context(self, space: str, trigger: dict[str, Any]) -> dict[str, Any]:
         records = await self._state.list(space)
@@ -121,6 +128,7 @@ class Pipeline:
             trigger,
             version,
             await pending_entries(self._state, trigger.space),
+            bounded=self._bounded,
         )
 
     async def _action(self, trigger: SurfaceChangedTrigger) -> ActivationDecision:
@@ -135,9 +143,12 @@ class Pipeline:
         diff = list(dict.fromkeys([*trigger.diff, *(k for e in selected for k in e["diff"])]))
         context = await self._context(trigger.space, cause)
         context["diff"] = diff
+        action_question = self._question(context, "surface.action")
+        command_question = self._question(context, "surface.command")
         generation = await self._generator.generate(
             GenerateRequest(
-                messages=(ChatMessage("user", json.dumps(context)),), task="surface.action"
+                messages=(ChatMessage("user", json.dumps(action_question.context)),),
+                task="surface.action",
             )
         )
         plan = (
@@ -148,7 +159,9 @@ class Pipeline:
         for candidate in plan.commands:
             choice = await self._decider.decide(
                 DecideRequest(
-                    state=json.dumps({**context, "candidate": candidate.model_dump(mode="json")}),
+                    state=json.dumps(
+                        {**command_question.context, "candidate": candidate.model_dump(mode="json")}
+                    ),
                     question="Is this command correct as issued?",
                     options=("issue", "withhold"),
                     task="surface.command",
@@ -198,6 +211,8 @@ class Pipeline:
                 for cause_id in dict.fromkeys(entry["cause_id"] for entry in selected)
             ),
             *tuple(BasisRef("state", key) for key in diff),
+            BasisRef("context", action_question.note()),
+            *((BasisRef("context", command_question.note()),) if plan.commands else ()),
             BasisRef(
                 "model",
                 generation.provenance.adapter,

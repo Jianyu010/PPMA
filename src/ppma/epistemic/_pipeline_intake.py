@@ -5,6 +5,7 @@ from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import Any
 
+from ppma.epistemic._context_select import full_context, select_context
 from ppma.epistemic._pipeline_pending import Entry, appended, event_cause
 from ppma.epistemic._pipeline_plans import IntakePlan
 from ppma.epistemic._pipeline_surface import surface_deltas
@@ -87,16 +88,28 @@ async def intake(
     trigger: EventTrigger,
     version: int,
     pending: Sequence[Entry] = (),
+    *,
+    bounded: bool = True,
 ) -> ActivationDecision:
     """Propose state only; effects require a later SurfaceChangedTrigger.
 
     ``version`` is the space version read *before* ``context`` was built, so a write that the
     context missed makes this proposal stale instead of silently committing over it. A surface
     change is recorded as ``pending`` review attributed to this event (``_pipeline_pending``).
+
+    ``bounded`` selects a budgeted, relevant context for the model question (PPMA#112); the full
+    context still drives consolidation and surface maintenance below.
     """
     decision_id = ids()
     context["event"] = trigger.message.model_dump(mode="json")
-    extraction = await extractor.extract(json.dumps(context), IntakePlan, task="memory.interpret")
+    question = (
+        select_context(context, "memory.interpret")
+        if bounded
+        else full_context(context, "memory.interpret")
+    )
+    extraction = await extractor.extract(
+        json.dumps(question.context), IntakePlan, task="memory.interpret"
+    )
     operations = admitted_operations(extraction.value, trigger.message, decision_id)
     items = tuple(MemoryItem.model_validate(value) for value in context["memory"])
     # The configured suite guide stays pipeline configuration/context (``context["guide"]``); it is
@@ -223,6 +236,7 @@ async def intake(
         basis=(
             BasisRef("event", message.id),
             *((BasisRef("config", guide_path),) if guide else ()),
+            BasisRef("context", question.note()),
             BasisRef(
                 "model",
                 extraction.provenance.adapter,

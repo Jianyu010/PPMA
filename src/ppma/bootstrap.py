@@ -80,11 +80,14 @@ def _wire(
     inference_fixtures: Path | None = None,
     epoch: datetime | None = None,
     generation: int = 0,
+    bounded_context: bool = True,
 ) -> tuple[Runtime, EpistemicCore, Views]:
     """Wire one generation: real Core + Runtime over profile-specific ports and storage.
 
     ``clock``/``sleep`` are the shared time source (the demo clock for the demo profile);
     ``observer`` receives commit observations (the demo ledger tap) and is ``None`` for fake.
+    ``bounded_context`` enables the per-task context selector (PPMA#112); the hand-written demo
+    inference scans the whole history, so the demo profile turns it off (see its factory).
     """
     ledger: InMemoryEventLedger | SqliteEventLedger
     state: InMemoryStateStore | SqliteStateStore
@@ -153,6 +156,7 @@ def _wire(
             ids=ids,
             suite_guide=guide.content if guide else "",
             guide_path=str(guide.path) if guide else "config",
+            bounded_context=bounded_context,
         )
         if demo
         else None
@@ -227,6 +231,9 @@ def _build_demo(
             inference_fixtures=inference_fixtures,
             epoch=fixture_epoch,
             generation=next(generations),
+            # The built-in (and replay) health inference scans the whole event history, so it
+            # needs the full context; a real-inference wiring keeps the bounded default.
+            bounded_context=False,
         )
         clock.bind(runtime.busy, lead_in=DEMO_INBOUND_QUIET)
         return Generation(
