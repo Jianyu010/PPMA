@@ -12,6 +12,7 @@ import pytest
 
 from ppma.bootstrap import build
 from tests.api.test_demo import _ledger
+from tests.api.test_demo_review_fixes import decision_of
 from tests.api.test_demo_scenarios import command, event, register, send
 
 GUIDE_NOTICE = "Suite playbook loaded from configuration"
@@ -69,7 +70,7 @@ async def test_suite_guide_and_received_mail_stay_out_of_about_me(tmp_path: Path
                 },
             ),
         )
-        await command(app, "calendar.add_block")
+        block = await command(app, "calendar.add_block")
         entries = (await _ledger(app, limit=10000))["entries"]
 
         texts = about_me_texts(entries)
@@ -97,3 +98,9 @@ async def test_suite_guide_and_received_mail_stay_out_of_about_me(tmp_path: Path
         ]
         assert config
         assert all(basis["ref"] == str(guide.resolve()) for basis in config)
+
+        # The action decision that read the guide cites it too (invariant 9).
+        action = decision_of(entries, block)
+        assert {"kind": "config", "ref": str(guide.resolve())} in [
+            {"kind": basis["kind"], "ref": basis["ref"]} for basis in action["basis"]
+        ]

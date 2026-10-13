@@ -81,6 +81,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   is represented in the demo as a non-`about_me` `episode` item with `always_surface`, so it can
   drive the mail/action flow without rendering its raw text in the user view. Whether actionable
   event occurrences should be memory items is tracked in #122.
+- 2026-10-13 — **Review follow-ups (PPMA#129)**: action decisions now cite the configured guide
+  (`config` basis ref) as intake decisions do (invariant 9). Open owner decisions: the training
+  watch's medium-band `warning` vs the contract's high → `warning` mapping, and whether the guide
+  seeds `procedure` memory again or ADR-0013/16/17/18 are amended (#122).
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not

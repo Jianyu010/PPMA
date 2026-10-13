@@ -333,7 +333,7 @@ history or rewind between scenes. Core clock semantics need no relaxation.
 
 The demo loads a UTF-8 Markdown guide (including frontmatter) from `--suite-guide` or
 `PPMA_SUITE_GUIDE` and passes it to the pipeline as configuration/context; its load source is
-recorded in the decision basis, and it is never committed as a memory item or `about_me` statement.
+recorded in the basis of every intake and action decision, and it is never committed as a memory item or `about_me` statement.
 A qualifying received mail remains in the ledger and is also admitted as a non-`about_me`
 `episode` item with `always_surface` so it can drive the mail/action flow; its raw text is not rendered
 in the user view. The architecture of event-to-memory promotion is under review in #122.
@@ -348,7 +348,7 @@ inference and bounded draft/review harness fixtures are used. See `docs/fixtures
 `ui.*` commands target `megaentrance` and include their actual decision IDs for explanation.
 Model provenance is retained in intake operation records and decision bases. Demo scoring uses
 the calibrated fixture declaration agreed in #52, not empirical confidence learning. App-side
-mail confirmation remains required. The published north contract remains v0.1.0 unchanged.
+mail confirmation remains required. The demo uses the published north contract v0.2.0 unchanged.
 
 Built-in demo inference sets `ui.notify.severity` explicitly instead of encoding it in the title:
 the S2 wake alert and the Friday training watch are `warning`; routine reminders and info notices

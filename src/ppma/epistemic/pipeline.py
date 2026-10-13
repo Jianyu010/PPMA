@@ -198,6 +198,8 @@ class Pipeline:
                 for cause_id in dict.fromkeys(entry["cause_id"] for entry in selected)
             ),
             *tuple(BasisRef("state", key) for key in diff),
+            # The action model read the guide (``context["guide"]``); it is not memory (PPMA#85).
+            *((BasisRef("config", self._guide_path),) if self._guide else ()),
             BasisRef(
                 "model",
                 generation.provenance.adapter,

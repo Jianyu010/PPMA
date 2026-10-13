@@ -104,8 +104,8 @@ pending links. Memory support estimates never become command confidence.
 
 Domain reasoning is a declared hand-written south-port fixture adapter (`adapters.models.demo`),
 replaceable with a complete readable replay pack (`docs/fixtures.md`) or a provider. Guide Markdown
-is supplied to the pipeline as configuration/context; its load source is preserved in the decision
-basis and it is never admitted as a memory item or an `about_me` statement. A qualifying received mail
+is supplied to the pipeline as configuration/context; its load source is preserved in the basis of
+every intake and action decision that read it, and it is never admitted as a memory item or an `about_me` statement. A qualifying received mail
 is currently admitted in the demo as a non-`about_me` `episode` item with `always_surface`, so it can
 drive the mail/action flow without rendering raw text in the user view. Whether this event-to-memory
 representation is architecturally sound is tracked in #122. App quantities remain app facts; user
