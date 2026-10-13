@@ -30,6 +30,11 @@ class DemoHarness:
         proposed = None
         if scope is not None:
             start = scope["slot"]["start"]
+            matches = scope.get("matches") or []
+            labels = [
+                matches[index]["label"] if index < len(matches) else scope.get("label") or start
+                for index in range(len(scope["recipients"]))
+            ]
             proposed = {
                 "commands": [
                     {
@@ -41,20 +46,25 @@ class DemoHarness:
                             "subject": scope["subject"],
                             "body": (
                                 f"Hey {address.split('@')[0].title()} - "
-                                f"up for tennis on {scope.get('label') or start}? Let me know!"
+                                f"up for tennis on {labels[index]}? Let me know!"
                             ),
                             "thread_id": scope.get("thread_id")
                             or "tennis-" + datetime.fromisoformat(start).strftime("%a").lower(),
                         },
                     }
-                    for address in scope["recipients"]
+                    for index, address in enumerate(scope["recipients"])
                 ]
             }
             report = (
                 "Drafts prepared for the named contacts and selected slot. Review them in mail."
             )
         else:
-            report = _review(envelope)
+            # A re-check whose findings did not change reports nothing; the Core records its
+            # completion quietly instead of surfacing another brief.
+            quiet = any(
+                item.ref == "brief" and item.content == "quiet" for item in envelope.context
+            )
+            report = "" if quiet else _review(envelope)
         return DispatchResult(
             dispatch_id=envelope.dispatch_id,
             outcome=DispatchOutcome.COMPLETED,

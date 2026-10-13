@@ -1,4 +1,11 @@
-"""Generic field constraints for sandbox proposals; missing scoped fields fail closed."""
+"""Generic field constraints for sandbox proposals; missing scoped fields fail closed.
+
+Two rule shapes are supported. A plain rule names one ``path`` and constrains every value it
+resolves to with ``equals`` / ``one_of`` / ``contains``. A *correlated* rule (``by`` + ``text`` +
+``contains``) selects a list of items at ``path``, reads each item's own key from ``by``, and
+requires that item's text at ``text`` to contain the tokens the ``contains`` mapping lists for that
+key — so one recipient cannot borrow another's authorized value.
+"""
 
 from typing import Any
 
@@ -19,6 +26,37 @@ def values_at(value: Any, path: str) -> list[Any]:
     return values
 
 
+def _check_correlated(proposal: dict[str, Any], rule: dict[str, Any], reasons: list[str]) -> None:
+    """Pair each item's key from ``by`` with the tokens ``contains`` authorizes for that key."""
+    contains = rule["contains"]
+    try:
+        items = values_at(proposal, rule["path"])
+    except ValueError as exc:
+        reasons.append(str(exc))
+        return
+    for item in items:
+        try:
+            keys = values_at(item, rule["by"])
+        except ValueError as exc:
+            reasons.append(str(exc))
+            return
+        for key in keys:
+            tokens = contains.get(key) if isinstance(key, str) else None
+            if tokens is None:
+                reasons.append(f"proposal targets an unauthorized match at {rule['by']}")
+                continue
+            try:
+                texts = values_at(item, rule["text"])
+            except ValueError as exc:
+                reasons.append(str(exc))
+                return
+            if any(
+                not isinstance(value, str) or any(token not in value for token in tokens)
+                for value in texts
+            ):
+                reasons.append(f"proposal omits authorized text at {rule['text']}")
+
+
 def check_scope(proposal: dict[str, Any], scope: dict[str, Any]) -> list[str]:
     """Enforce exact values and allow-lists from the accepted dispatch envelope."""
     reasons = []
@@ -28,6 +66,9 @@ def check_scope(proposal: dict[str, Any], scope: dict[str, Any]) -> list[str]:
     if len(commands) > scope.get("max_commands", 0):
         reasons.append("proposal exceeds authorized effect count")
     for rule in scope.get("rules", []):
+        if "by" in rule and "text" in rule:
+            _check_correlated(proposal, rule, reasons)
+            continue
         try:
             values = values_at(proposal, rule["path"])
         except ValueError as exc:

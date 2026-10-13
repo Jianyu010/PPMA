@@ -357,16 +357,110 @@ async def test_ignored_watch_runs_bounded_reviews_every_twelve_hours(tmp_path: P
         assert brief["target"] == "megaentrance"
         assert brief["confidence"] == 0.97
         await _post_clock(app, {"now": "2026-10-15T22:00:00Z"})
+        # The re-check still runs on the next timer, but a same-finding run updates memory
+        # quietly: a second completed review dispatch, yet still only one brief in the feed.
         entries = await _wait_for(
             app,
             lambda rows: (
-                sum(row["kind"] == "command" and row["type"] == "ui.deliver_brief" for row in rows)
+                sum(
+                    row["kind"] == "dispatch"
+                    and row["status"] == "completed"
+                    and row["title"] == "Review the health app's recent observations"
+                    for row in rows
+                )
                 >= 2
             ),
         )
-        assert (
-            sum(row["kind"] == "dispatch" and row["status"] == "completed" for row in entries) >= 2
+        briefs = [
+            row for row in entries if row["kind"] == "command" and row["type"] == "ui.deliver_brief"
+        ]
+        assert len(briefs) == 1
+        quiet = [
+            row for row in entries if row["kind"] == "dispatch" and row["status"] == "completed"
+        ]
+        assert any(row["summary"] == "Re-check found no new findings" for row in quiet)
+
+
+@pytest.mark.anyio
+async def test_a_completed_window_surfaces_one_brief_then_the_all_clear(tmp_path: Path) -> None:
+    async with running_demo(tmp_path) as app:
+        await register(app)
+        await _post_clock(app, {"now": "2026-10-15T02:14:00Z"})
+        await send(
+            app,
+            event(
+                "health",
+                "health.anomaly_detected",
+                "2026-10-15T02:14:00Z",
+                {"kind": "irregular_rhythm", "severity": "warning", "episodes": []},
+            ),
         )
+        await _post_clock(app, {"now": "2026-10-15T07:00:00Z"})
+        ask = await command(app, "ui.ask")
+        await _post_clock(app, {"now": "2026-10-15T10:00:00Z"})
+        await send(
+            app,
+            event(
+                "megaentrance",
+                "command.outcome",
+                "2026-10-15T10:00:00Z",
+                {"status": "expired", "path": "asked"},
+                ask["command_id"],
+            ),
+        )
+        high = await command(app, "health.set_monitoring")
+        await send(
+            app,
+            event(
+                "health",
+                "command.outcome",
+                "2026-10-15T10:00:00Z",
+                {"status": "executed", "path": "auto", "result": {}},
+                high["command_id"],
+            ),
+        )
+        await command(app, "ui.deliver_brief")
+        # Cross the rest of the five-day window: the re-checks find nothing new and stay quiet.
+        await _post_clock(app, {"now": "2026-10-20T10:30:00Z"})
+        await send(
+            app,
+            event(
+                "health",
+                "health.monitoring_completed",
+                "2026-10-20T10:30:00Z",
+                {
+                    "episodes": 0,
+                    "kind": "irregular_rhythm",
+                    "from": "2026-10-15T10:00:00Z",
+                    "to": "2026-10-20T10:00:00Z",
+                },
+            ),
+        )
+        entries = await _wait_for(
+            app,
+            lambda rows: any(
+                row["kind"] == "command"
+                and row["type"] == "ui.notify"
+                and row["args"]["title"] == "All clear"
+                for row in rows
+            ),
+        )
+        review_briefs = [
+            row
+            for row in entries
+            if row["kind"] == "command"
+            and row["type"] == "ui.deliver_brief"
+            and row["args"]["title"] == "Review the health app's recent observations"
+        ]
+        assert len(review_briefs) <= 2
+        completed = [
+            row
+            for row in entries
+            if row["kind"] == "dispatch"
+            and row["status"] == "completed"
+            and row["title"] == "Review the health app's recent observations"
+        ]
+        assert len(completed) >= 3
 
 
 @pytest.mark.anyio

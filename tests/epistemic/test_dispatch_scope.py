@@ -52,3 +52,39 @@ def test_missing_unique_field_is_rejected_without_crashing_the_core() -> None:
     }
     assert check_scope({"commands": [{"args": {}}]}, scope)
     assert check_scope({"commands": [{"args": {"to": {"unexpected": "object"}}}]}, scope)
+
+
+def test_correlated_rule_pairs_each_command_with_its_own_key() -> None:
+    scope = {
+        "max_commands": 2,
+        "unique_paths": ["commands.*.args.to"],
+        "rules": [
+            {"path": "commands.*.args.to", "one_of": ["alex@example.com", "jordan@example.com"]},
+            {
+                "path": "commands.*",
+                "by": "args.to",
+                "text": "args.body",
+                "contains": {
+                    "alex@example.com": ["14:00"],
+                    "jordan@example.com": ["15:30"],
+                },
+            },
+        ],
+    }
+
+    def proposal(alex_body: str, jordan_body: str) -> dict[str, object]:
+        return {
+            "commands": [
+                {"args": {"to": "alex@example.com", "body": alex_body}},
+                {"args": {"to": "jordan@example.com", "body": jordan_body}},
+            ]
+        }
+
+    assert check_scope(proposal("Tennis 14:00", "Tennis 15:30"), scope) == []
+    swapped = check_scope(proposal("Tennis 15:30", "Tennis 14:00"), scope)
+    assert any("omits authorized text" in reason for reason in swapped)
+    assert check_scope(proposal("Tennis", "Tennis"), scope)
+    stranger = check_scope(
+        {"commands": [{"args": {"to": "sam@example.com", "body": "Tennis 14:00"}}]}, scope
+    )
+    assert any("unauthorized match" in reason for reason in stranger)

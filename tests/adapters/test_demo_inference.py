@@ -311,3 +311,68 @@ def test_an_answered_option_index_selects_the_offered_slot_not_report_order() ->
     assert dispatch is not None
     scope = json.loads(dispatch["context"][0]["content"])
     assert scope["slot"]["start"] == "2026-10-17T14:00:00+00:00"
+
+
+def test_each_invitee_must_name_their_own_match() -> None:
+    import json
+
+    from ppma.epistemic._dispatch_scope import check_scope
+
+    blocks = {
+        "sat": {
+            "owner": "ppma",
+            "title": "Tennis singles",
+            "start": "2026-10-17T14:00:00+00:00",
+            "end": "2026-10-17T17:00:00+00:00",
+        }
+    }
+    issued = [
+        {
+            "command_id": "c1",
+            "type": "ui.ask",
+            "effect_key": "tennis-ask:2026-10-17",
+            "args": {"question": "Pick a tennis slot", "options": ["Sat 14:00"]},
+        }
+    ]
+    recorded: dict[str, list[dict[str, Any]]] = {
+        "mail.sent": [
+            {"payload": {"to": ["alex@example.com", "jordan@example.com"], "body": "hi"}}
+        ],
+        "command.outcome": [
+            {
+                "event_id": "o1",
+                "causation_id": "c1",
+                "payload": {
+                    "status": "executed",
+                    "path": "asked",
+                    "result": {"answer": "Invite Alex and Jordan", "option_index": 0},
+                },
+            }
+        ],
+    }
+    dispatch = invitation_dispatch(
+        {"state_records": []}, lambda type_: recorded.get(type_, []), issued, blocks
+    )
+    assert dispatch is not None
+    scope = json.loads(dispatch["context"][0]["content"])
+    alex, jordan = scope["recipients"]
+    alex_label = scope["matches"][0]["label"]
+    jordan_label = scope["matches"][1]["label"]
+
+    def proposal(first: str, second: str) -> dict[str, Any]:
+        base = {
+            "target": "mail",
+            "type": "mail.send",
+            "slot": scope["slot"],
+            "args": {"subject": scope["subject"], "thread_id": scope["thread_id"]},
+        }
+        return {
+            "commands": [
+                {**base, "args": {**base["args"], "to": alex, "body": f"Tennis {first}"}},
+                {**base, "args": {**base["args"], "to": jordan, "body": f"Tennis {second}"}},
+            ]
+        }
+
+    assert check_scope(proposal(alex_label, jordan_label), scope) == []
+    assert check_scope(proposal(jordan_label, alex_label), scope)
+    assert check_scope(proposal("", ""), scope)
