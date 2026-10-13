@@ -9,17 +9,24 @@
 #   green is removed with a comment (scripts/ci_gate.py).
 # - scenarios: full S1+S2 takes on `ppma serve --profile demo` (fixture inference, no model calls)
 #   with the suite pinned in ci/suite.ref, compared with ci/golden/ (`make scenarios`).
-# - finish: posts the `merge-gate` commit status, success only for the reviewed, still-current head.
+# - finish: posts the `merge-gate` commit status, success only for the reviewed, still-current head
+#   whose tier-1 checks still pass.
+# - revoke: a tier-1 run on a PR (CI, PR hygiene) that ends without success, e.g. a failed re-run
+#   after `ready`, fails `merge-gate` on its commit.
 name: Gate
 
 on:
   pull_request_target:
     types: [opened, reopened, synchronize, edited, labeled, unlabeled]
+  workflow_run:
+    workflows: [CI, PR hygiene]
+    types: [completed]
 
 permissions: {}
 
 jobs:
   guard:
+    if: ${{ github.event_name == 'pull_request_target' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -121,6 +128,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      checks: read
       pull-requests: read
       statuses: write
     steps:
@@ -132,8 +140,32 @@ jobs:
 
       - env:
           GITHUB_TOKEN: ${{ github.token }}
+          REQUIRED_CHECKS: check,hygiene
         run: >-
           python3 scripts/ci_gate.py finish
           --pr ${{ github.event.pull_request.number }}
           --sha ${{ needs.guard.outputs.sha }}
           --result ${{ needs.scenarios.result == 'success' && 'success' || 'failure' }}
+
+  revoke:
+    if: >-
+      ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.conclusion != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci_gate.py
+          sparse-checkout-cone-mode: false
+
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          WORKFLOW: ${{ github.event.workflow_run.name }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: python3 scripts/ci_gate.py revoke --sha "$SHA" --workflow "$WORKFLOW" --conclusion "$CONCLUSION"

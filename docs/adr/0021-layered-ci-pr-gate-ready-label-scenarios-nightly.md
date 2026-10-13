@@ -63,8 +63,9 @@ so it would be ignored).
    lockfiles) are flagged by `hygiene` for the reviewer.
 
 4. **`merge-gate` is the one status to look at.** A commit status posted by the gate: pending while
-   waiting for `ready` or while the takes run; success only when `ready` is on, tier 3 passed, and
-   the commit is still the PR's head; failure otherwise. Because a status belongs to one commit, a
+   waiting for `ready` or while the takes run; success only when `ready` is on, tier 3 passed,
+   tier 1 still passes, and the commit is still the PR's head; failure otherwise. A tier-1 run that
+   fails later (a re-run after `ready`) fails it again (`workflow_run`). Because a status belongs to one commit, a
    new push never inherits a green gate. For the same reason a newly opened PR resets the status
    of its head to pending, and the gate never passes a head that another open PR shares. From 2026-10-16 (after the demo) a ruleset on `main`
    requires a PR and `merge-gate`, if the organisation's plan allows it; until then it is a

@@ -21,8 +21,12 @@ REST API with the workflow's ``GITHUB_TOKEN``.
 - **``ready`` removed**: ``merge-gate`` fails.
 
 ``finish --result success|failure`` (after the scenario gate) posts ``merge-gate`` on the commit
-that ran, and only success when ``ready`` is still on, that commit is still the PR's head, and no
-other open PR has the same head.
+that ran, and only success when ``ready`` is still on, that commit is still the PR's head, every
+tier-1 check still passes on it (a re-run may have failed meanwhile), and no other open PR has the
+same head.
+
+``revoke`` (a tier-1 workflow run on a PR finished without success, ``workflow_run``) fails
+``merge-gate`` on that commit, so a re-run that fails after ``ready`` cannot leave the gate green.
 
 ``merge-gate`` is a commit status. Because a status belongs to one commit, a new push leaves the
 new head without a green ``merge-gate``, which is what makes it safe to require. For the same
@@ -217,23 +221,41 @@ def guard(gh: GitHub, event: dict[str, Any], required: list[str], run_url: str) 
     return True
 
 
-def finish(gh: GitHub, number: int, sha: str, result: str, run_url: str) -> None:
+def finish(
+    gh: GitHub, number: int, sha: str, result: str, run_url: str, required: list[str]
+) -> None:
     """Post ``merge-gate`` for the commit the scenario gate ran on."""
     pr = gh.call("GET", f"/pulls/{number}")
     still_ready = LABEL in {label["name"] for label in pr.get("labels", [])}
     if pr["head"]["sha"] != sha:
         print(f"finish: the head moved past {sha[:7]}; no status posted")
         return
+    if result != "success":
+        gh.status(sha, "failure", "scenario gate failed", run_url)
+        return
     others = [n for n in gh.open_pulls_with_head(sha) if n != number]
-    if result == "success" and others:
+    tier1 = tier1_problems(gh.check_runs(sha), required)
+    if others:
         shared = ", ".join(f"#{n}" for n in others)
         gh.status(sha, "failure", f"head is also the head of open PR {shared}; close one", run_url)
-    elif result == "success" and still_ready:
+    elif tier1:
+        gh.status(sha, "failure", f"tier 1 is no longer green: {tier1[0]}", run_url)
+    elif still_ready:
         gh.status(sha, "success", "reviewed, tier 1 and scenario gate passed", run_url)
-    elif result == "success":
-        gh.status(sha, "failure", f"scenario gate passed but `{LABEL}` was removed", run_url)
     else:
-        gh.status(sha, "failure", "scenario gate failed", run_url)
+        gh.status(sha, "failure", f"scenario gate passed but `{LABEL}` was removed", run_url)
+
+
+def revoke(gh: GitHub, sha: str, workflow: str, conclusion: str, run_url: str) -> None:
+    """Fail ``merge-gate`` on ``sha`` after a tier-1 workflow run there did not succeed."""
+    if conclusion in ("success", "skipped", "cancelled"):
+        return
+    gh.status(
+        sha,
+        "failure",
+        f"{workflow} concluded {conclusion}; fix it, then a maintainer re-adds `{LABEL}`",
+        run_url,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -245,19 +267,26 @@ def main(argv: list[str] | None = None) -> int:
     fin.add_argument("--pr", type=int, required=True)
     fin.add_argument("--sha", required=True)
     fin.add_argument("--result", choices=("success", "failure"), required=True)
+    rev = sub.add_parser("revoke", help="fail merge-gate after a failed tier-1 run")
+    rev.add_argument("--sha", required=True)
+    rev.add_argument("--workflow", required=True)
+    rev.add_argument("--conclusion", required=True)
     args = parser.parse_args(argv)
     gh = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
     server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
     run_url = f"{server}/{gh.repo}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
+    required = [c for c in os.environ.get("REQUIRED_CHECKS", "check").split(",") if c]
     if args.command == "guard":
         with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as fh:
             event = json.load(fh)
-        required = [c for c in os.environ.get("REQUIRED_CHECKS", "check").split(",") if c]
         proceed = guard(gh, event, required, run_url)
         _output("proceed", "true" if proceed else "false")
         _output("sha", event["pull_request"]["head"]["sha"])
         return 0
-    finish(gh, args.pr, args.sha, args.result, run_url)
+    if args.command == "revoke":
+        revoke(gh, args.sha, args.workflow, args.conclusion, run_url)
+        return 0
+    finish(gh, args.pr, args.sha, args.result, run_url, required)
     return 0
 
 

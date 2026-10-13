@@ -29,6 +29,7 @@ test: ## Unit + integration tests, fake adapters only
 # ---- Layered CI beyond `make check` (ADR-0021). Tier 1 also runs `hygiene` and `secrets`;
 # tier 3 (`scenarios`) runs when a maintainer adds `ready`; tier 5 (`nightly`) runs on main.
 SUITE_DIR ?= ../ppma-health-suite
+SUITE_MAIN_DIR ?= $(SUITE_DIR)-main
 GOLDEN := $(CURDIR)/ci/golden/s1+s2.json
 
 hygiene: ## Tier 1: PR rules for the current branch's PR (needs gh): linked issue, title, paths
@@ -46,8 +47,11 @@ scenarios: ## Tier 3: S1+S2 takes on --profile demo with the suite in SUITE_DIR,
 scenarios-bless: ## Re-record ci/golden from a take (an intended behaviour change: commit it)
 	$(MAKE) -C "$(SUITE_DIR)" scenarios-bless PPMA_DIR="$(CURDIR)" GOLDEN="$(GOLDEN)"
 
-nightly: check ## Tier 5 locally: make check, then two takes per run
-	$(MAKE) scenarios repeat=2
+nightly: check ## Tier 5 locally: make check, then takes with the pinned suite and suite main [repeat=N]
+	@test -d "$(SUITE_MAIN_DIR)" || { echo "nightly: SUITE_MAIN_DIR=$(SUITE_MAIN_DIR) is missing: a second suite \
+	checkout at main (git -C $(SUITE_DIR) worktree add $(SUITE_MAIN_DIR) origin/main; make install there)"; exit 1; }
+	$(MAKE) scenarios repeat=$(or $(repeat),2)
+	$(MAKE) scenarios SUITE_DIR="$(SUITE_MAIN_DIR)" repeat=$(or $(repeat),2)
 
 contracts: ## Re-export contracts/generated/ from the Pydantic models
 	$(RUN) python contracts/scripts/export.py

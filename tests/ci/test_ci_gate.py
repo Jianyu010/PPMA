@@ -6,7 +6,15 @@ from typing import Any
 
 import pytest
 
-from scripts.ci_gate import LABEL, GitHub, finish, guard, ready_problems, tier1_problems
+from scripts.ci_gate import (
+    LABEL,
+    GitHub,
+    finish,
+    guard,
+    ready_problems,
+    revoke,
+    tier1_problems,
+)
 
 GREEN = [
     {"name": "check", "status": "completed", "conclusion": "success", "started_at": "1"},
@@ -156,21 +164,21 @@ def test_tier1_uses_the_latest_run_of_each_check() -> None:
 def test_finish_posts_success_only_for_the_current_head_with_ready() -> None:
     pr = {"head": {"sha": "abc1234def"}, "labels": [{"name": LABEL}]}
     gh = FakeGitHub(pull=pr)
-    finish(gh, 7, "abc1234def", "success", "run")
+    finish(gh, 7, "abc1234def", "success", "run", REQUIRED)
     assert gh.statuses()[-1] == ("/statuses/abc1234def", "success")
 
     gh = FakeGitHub(pull={**pr, "labels": []})
-    finish(gh, 7, "abc1234def", "success", "run")
+    finish(gh, 7, "abc1234def", "success", "run", REQUIRED)
     assert gh.statuses()[-1] == ("/statuses/abc1234def", "failure")
 
     gh = FakeGitHub(pull={**pr, "head": {"sha": "newer"}})
-    finish(gh, 7, "abc1234def", "success", "run")
+    finish(gh, 7, "abc1234def", "success", "run", REQUIRED)
     assert gh.statuses() == []
 
 
 def test_finish_reports_a_failed_scenario_gate() -> None:
     gh = FakeGitHub(pull={"head": {"sha": "abc1234def"}, "labels": [{"name": LABEL}]})
-    finish(gh, 7, "abc1234def", "failure", "run")
+    finish(gh, 7, "abc1234def", "failure", "run", REQUIRED)
     assert gh.statuses() == [("/statuses/abc1234def", "failure")]
 
 
@@ -183,11 +191,30 @@ def test_finish_never_passes_a_head_another_open_pr_shares() -> None:
         {"number": 5, "state": "closed", "head": {"sha": "abc1234def"}},
         {"number": 6, "state": "open", "head": {"sha": "other"}},
     ]
-    finish(gh, 7, "abc1234def", "success", "run")
+    finish(gh, 7, "abc1234def", "success", "run", REQUIRED)
     assert gh.statuses() == [("/statuses/abc1234def", "failure")]
     status = next(b for _, p, b in gh.calls if p.startswith("/statuses/"))
     assert "open PR #9;" in status["description"]
 
     gh.heads = gh.heads[:1] + gh.heads[2:]
-    finish(gh, 7, "abc1234def", "success", "run")
+    finish(gh, 7, "abc1234def", "success", "run", REQUIRED)
     assert gh.statuses()[-1] == ("/statuses/abc1234def", "success")
+
+
+def test_finish_fails_when_a_tier1_rerun_failed_after_ready() -> None:
+    gh = FakeGitHub(pull={"head": {"sha": "abc1234def"}, "labels": [{"name": LABEL}]})
+    gh.runs = [*GREEN, {**GREEN[1], "conclusion": "failure", "started_at": "2"}]
+    finish(gh, 7, "abc1234def", "success", "run", REQUIRED)
+    assert gh.statuses() == [("/statuses/abc1234def", "failure")]
+    status = next(b for _, p, b in gh.calls if p.startswith("/statuses/"))
+    assert "`hygiene` concluded failure" in status["description"]
+
+
+def test_a_failed_tier1_run_revokes_the_gate_and_others_do_not() -> None:
+    gh = FakeGitHub()
+    revoke(gh, "abc1234def", "PR hygiene", "failure", "run")
+    assert gh.statuses() == [("/statuses/abc1234def", "failure")]
+    gh = FakeGitHub()
+    for conclusion in ("success", "skipped", "cancelled"):
+        revoke(gh, "abc1234def", "CI", conclusion, "run")
+    assert gh.calls == []

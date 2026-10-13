@@ -273,8 +273,9 @@ failure locally with the same target.
 3. **Tier 3** on `ready`: `make scenarios` — S1+S2 takes on `--profile demo` with the suite at
    `ci/suite.ref`, no model calls; invariants + trace vs `ci/golden/s1+s2.json`.
 4. **Tier 4**: merge when `merge-gate` is green on the head commit.
-5. **Tier 5** nightly on `main` (`make nightly`): tier 1 + takes against the pinned suite and suite
-   `main`; failures open a `nightly-failure` issue.
+5. **Tier 5** nightly on `main` (`make nightly`, with a second suite checkout at `main` in
+   `SUITE_MAIN_DIR`): tier 1 + takes against the pinned suite and suite `main`; failures open a
+   `nightly-failure` issue.
 
 | Step | Fails when | Fix |
 |---|---|---|
