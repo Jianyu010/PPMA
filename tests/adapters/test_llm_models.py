@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
+from ppma.adapters.models._llm_prompts import framing_for
 from ppma.adapters.models.llm import LLMClient, LLMError, LLMInference
 from ppma.gateway import ChatMessage, DecideRequest, GenerateRequest
 
@@ -226,6 +227,13 @@ def test_generate_prepends_framing_for_a_known_task() -> None:
     messages = transport.calls[0][2]["messages"]
     assert messages[0]["role"] == "system"
     assert "playbook" in messages[0]["content"]
+
+
+def test_memory_interpret_framing_names_events_and_plans_for_a_batch() -> None:
+    framing = framing_for("memory.interpret")
+
+    assert "events" in framing
+    assert "plans" in framing
 
 
 def test_generate_does_not_send_json_mode() -> None:

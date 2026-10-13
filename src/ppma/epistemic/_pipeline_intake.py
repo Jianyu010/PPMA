@@ -18,8 +18,14 @@ from ppma.memory.categories import DEFAULT_REGISTRY
 from ppma.memory.hub import Hub
 from ppma.memory.item import Claim, MemoryItem
 from ppma.memory.observation import Observation
-from ppma.memory.operations import MemoryOperation, Observe, Promote, Supersede
-from ppma.memory.reducer import apply_operations
+from ppma.memory.operations import (
+    MemoryKernelError,
+    MemoryOperation,
+    Observe,
+    Promote,
+    Supersede,
+)
+from ppma.memory.reducer import ReductionResult, apply_operations
 from ppma.memory.surface import DEFAULT_SURFACE_POLICIES
 from ppma.memory.types import Origin, Provenance, SourceRef, Tier
 from ppma_contracts.envelope import Message
@@ -248,13 +254,17 @@ def user_request_observation(message: Message) -> Observation:
 class BatchCache:
     """Plans cached per sequencer batch, so one ``memory.interpret`` call answers every member.
 
-    ``plans`` maps ``(space, batch_key)`` to ``{event_id: IntakePlan}`` (``batch_key`` is the first
-    batch message's id); ``model`` keeps the shared extraction provenance for the decision basis.
-    A member whose plan (or whole entry) is gone recomputes, so a lane retry still works (PPMA#168).
+    ``plans`` maps ``(space, batch_key)`` to ``{event_id: IntakePlan}`` for the members whose answer
+    still holds a plan (``batch_key`` is the first batch message's id); ``remaining`` is the set of
+    members still to be served; ``model`` keeps the shared extraction provenance for the decision
+    basis. A member the answer left without a plan is served an empty plan instead of another call,
+    and the entry is dropped only after the last member; a member whose entry is gone recomputes, so
+    a lane retry after a restart still works (PPMA#168, PPMA#190).
     """
 
     plans: dict[tuple[str, str], dict[str, IntakePlan]] = field(default_factory=dict)
     model: dict[tuple[str, str], ModelProvenance] = field(default_factory=dict)
+    remaining: dict[tuple[str, str], set[str]] = field(default_factory=dict)
 
 
 def _category_vocabulary() -> list[dict[str, Any]]:
@@ -289,6 +299,36 @@ def _valid_operations(
     return tuple(kept), dropped
 
 
+def _reduce_tolerantly(
+    items: Sequence[MemoryItem],
+    operations: Sequence[MemoryOperation],
+    ids: Callable[[], str],
+) -> tuple[ReductionResult, tuple[MemoryOperation, ...], list[str]]:
+    """Reduce ``operations``, dropping only the model proposals the kernel rejects (PPMA#190).
+
+    A bad model proposal never fails the trigger. When the whole batch cannot reduce, each
+    operation is applied in turn to the state the kept ones leave, and the operations that raise a
+    ``MemoryKernelError`` are dropped with their reason; the valid rest reduces and commits. The
+    built-in inference proposes no such operation, so the reduction is unchanged.
+    """
+    try:
+        return apply_operations(items, operations, ids=ids), tuple(operations), []
+    except MemoryKernelError:
+        pass
+    kept: list[MemoryOperation] = []
+    dropped: list[str] = []
+    working: Sequence[MemoryItem] = items
+    for operation in operations:
+        try:
+            result = apply_operations(working, (operation,), ids=ids)
+        except MemoryKernelError as error:
+            dropped.append(f"dropped {operation.op}: {error}")
+            continue
+        working = result.items
+        kept.append(operation)
+    return apply_operations(items, kept, ids=ids), tuple(kept), dropped
+
+
 async def _batch_plan(
     extractor: Extractor, question: Selected, trigger: EventTrigger, cache: BatchCache
 ) -> tuple[IntakePlan, ModelProvenance, BasisRef]:
@@ -301,12 +341,24 @@ async def _batch_plan(
     ref = BasisRef("batch", f"{batch_key}:{index}/{len(batch)}")
     cached = cache.plans.get(key)
     model = cache.model.get(key)
-    if cached is not None and event_id in cached and model is not None:
-        cached_plan = cached.pop(event_id)
-        if not cached:
+    if cached is not None and model is not None:
+        # This batch's one call already answered every member: serve this member from the entry,
+        # an empty plan when the answer had none, and make no new call (PPMA#190). The entry lives
+        # until the last member is served.
+        plan = (
+            cached.pop(event_id)
+            if event_id in cached
+            else IntakePlan(rationale="no plan for this event in its batch")
+        )
+        remaining = cache.remaining.get(key, set())
+        remaining.discard(event_id)
+        if remaining:
+            cache.remaining[key] = remaining
+        else:
             cache.plans.pop(key, None)
             cache.model.pop(key, None)
-        return cached_plan, model, ref
+            cache.remaining.pop(key, None)
+        return plan, model, ref
     question.context["events"] = [message.model_dump(mode="json") for message in batch]
     extraction = await extractor.extract(
         json.dumps(question.context), BatchIntakePlan, task="memory.interpret"
@@ -317,15 +369,16 @@ async def _batch_plan(
     for answer in extraction.value.plans:
         if answer.event_id in known:
             fresh[answer.event_id] = answer
-    cache.plans[key] = fresh
-    cache.model[key] = model
-    if event_id in fresh:
-        plan = fresh.pop(event_id)
-    else:
-        plan = IntakePlan(rationale="no plan for this event in its batch")
-    if not fresh:
-        cache.plans.pop(key, None)
-        cache.model.pop(key, None)
+    plan = (
+        fresh.pop(event_id)
+        if event_id in fresh
+        else IntakePlan(rationale="no plan for this event in its batch")
+    )
+    remaining = known - {event_id}
+    if remaining:
+        cache.plans[key] = fresh
+        cache.model[key] = model
+        cache.remaining[key] = remaining
     return plan, model, ref
 
 
@@ -408,7 +461,8 @@ async def intake(
     # The configured suite guide stays pipeline configuration/context (``context["guide"]``); it is
     # never admitted as a memory item or an about_me statement. Its load source is preserved as a
     # non-memory trace in the decision basis below (PPMA#85).
-    reduction = apply_operations(items, operations, ids=ids)
+    reduction, operations, rejected = _reduce_tolerantly(items, operations, ids=ids)
+    dropped = [*dropped, *rejected]
     promotions = tuple(
         Promote(
             item_id=item.item_id,

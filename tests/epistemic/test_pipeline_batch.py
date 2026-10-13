@@ -22,6 +22,10 @@ from ppma.gateway import (
     ModelProvenance,
     Usage,
 )
+from ppma.memory.categories import DEFAULT_REGISTRY
+from ppma.memory.item import Claim, MemoryItem
+from ppma.memory.types import Origin, Tier
+from ppma.memory.types import Provenance as MemoryProvenance
 from ppma.persistence.read import CommitProvenance
 from ppma.persistence.write import StateChange
 from ppma_contracts.envelope import Kind, Message, Source
@@ -78,6 +82,7 @@ class Stub:
         self.generates = 0
         self.sent: dict[str, Any] | None = None
         self.plan: dict[str, Any] = {}
+        self.only_first = False
 
     async def extract[T: BaseModel](
         self, content: str, schema: type[T], *, task: str
@@ -86,7 +91,8 @@ class Stub:
         if schema is BatchIntakePlan:
             self.extracts += 1
             self.sent = payload
-            plans = [_observe_plan(event["id"]) for event in payload["events"]]
+            events = payload["events"][:1] if self.only_first else payload["events"]
+            plans = [_observe_plan(event["id"]) for event in events]
             value: BaseModel = BatchIntakePlan.model_validate({"plans": plans})
         elif schema is IntakePlan:
             value = IntakePlan.model_validate(self.plan)
@@ -161,6 +167,32 @@ async def test_a_batch_intake_makes_one_call_with_per_event_decisions() -> None:
 
 
 @pytest.mark.anyio
+async def test_a_partial_batch_answer_is_not_reasked_for_each_member() -> None:
+    state = InMemoryStateStore(clock=lambda: NOW)
+    stub = Stub()
+    stub.only_first = True
+    pipe = pipeline(state, stub)
+    messages = [message(1), message(2), message(3)]
+    batch = tuple(messages)
+
+    decisions = []
+    for index, trigger_message in enumerate(messages):
+        decision = await pipe.run(
+            EventTrigger("demo", index + 1, trigger_message, batch=batch), BACKGROUND
+        )
+        assert decision is not None
+        decisions.append(decision)
+
+    assert stub.extracts == 1  # an absent plan is an empty plan, never a new call
+    assert decisions[0].rationale == f"plan {messages[0].id}"
+    assert _operation_event_ids(decisions[0]) == [messages[0].id]
+    for decision in decisions[1:]:
+        assert decision.rationale == "no plan for this event in its batch"
+        assert decision.kind is DecisionKind.UPDATE_STATE
+        assert _operation_event_ids(decision) == []
+
+
+@pytest.mark.anyio
 async def test_unknown_category_and_unknown_item_are_dropped_with_a_reason() -> None:
     state = InMemoryStateStore(clock=lambda: NOW)
     stub = Stub()
@@ -207,6 +239,82 @@ async def test_unknown_category_and_unknown_item_are_dropped_with_a_reason() -> 
     assert "dropped observe: unknown category 'calendar.event'" in decision.rationale
     assert "dropped resolve: unknown item id 'ghost'" in decision.rationale
     assert _operation_event_ids(decision) == ["01JZ0000000000000000000001"]  # the valid op stays
+
+
+def _seeded_fact() -> MemoryItem:
+    spec = DEFAULT_REGISTRY.get("fact")
+    claim = Claim(
+        text="The sky is blue",
+        data={"subject": "sky", "predicate": "colour", "scope": "today"},
+    )
+    return MemoryItem(
+        item_id="fact-1",
+        category="fact",
+        identity_key=spec.identity_key(claim),
+        identity=spec.identity_parts(claim),
+        claim=claim,
+        confidence=0.5,
+        tier=Tier.STM,
+        origin=Origin.APP_FACT,
+        created_at=NOW,
+        last_reinforced_at=NOW,
+        provenance=MemoryProvenance(at=NOW, trigger="seed"),
+    )
+
+
+@pytest.mark.anyio
+async def test_a_rejected_operation_is_dropped_and_the_rest_commit() -> None:
+    state = InMemoryStateStore(clock=lambda: NOW)
+    item = _seeded_fact()
+    await state.commit(
+        "demo",
+        (StateChange(key=f"memory/items/{item.item_id}", value=item.model_dump(mode="json")),),
+        COMMIT,
+    )
+    stub = Stub()
+    stub.plan = {
+        "operations": [
+            {
+                "op": "reinforce",
+                "item_id": "fact-1",
+                "provenance": {"at": NOW.isoformat()},
+                "observation": {
+                    "category": "fact",
+                    "claim": {
+                        "text": "The grass is green",
+                        "data": {"subject": "grass", "predicate": "colour", "scope": "today"},
+                    },
+                    "source": {"app": "notes", "event_id": "e"},
+                    "observed_at": NOW.isoformat(),
+                    "origin": "app_fact",
+                },
+            },
+            {
+                "op": "observe",
+                "provenance": {"at": NOW.isoformat()},
+                "observation": {
+                    "category": "episode",
+                    "claim": {"text": "kept", "data": {"source": "notes", "occurrence_id": "e"}},
+                    "source": {"app": "notes", "event_id": "e"},
+                    "observed_at": NOW.isoformat(),
+                    "origin": "app_fact",
+                },
+            },
+        ],
+        "rationale": "model proposals",
+    }
+
+    decision = await pipeline(state, stub).run(EventTrigger("demo", 1, message(1)), BACKGROUND)
+
+    assert decision is not None  # a bad model proposal never fails the trigger
+    assert decision.kind is DecisionKind.UPDATE_STATE
+    reason = "dropped reinforce: reinforce requires an equivalent claim or a statistic"
+    assert reason in decision.rationale
+    assert _operation_event_ids(decision) == [message(1).id]  # the valid observe stays
+    assert any(
+        delta.key.startswith("memory/items/") and delta.value is not None
+        for delta in decision.deltas
+    )
 
 
 async def _seed_pending(state: InMemoryStateStore, causes: tuple[str, ...]) -> None:
