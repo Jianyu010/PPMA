@@ -34,6 +34,20 @@ def mail_actions(
         and item["claim"]["data"].get("dimension") == "meetings_outrank_workouts"
         for item in context["memory"]
     )
+    tennis_sources = [
+        item["item_id"]
+        for item in context["memory"]
+        if (
+            item["category"] == "preference"
+            and item["pinned"]
+            and item["claim"]["data"].get("dimension") == "meetings_outrank_workouts"
+        )
+        or (item["category"] == "pattern" and item["claim"]["data"].get("behaviour") == "tennis")
+        or (
+            item["category"] == "relation"
+            and item["claim"]["data"].get("relation") == "tennis partner"
+        )
+    ]
     meetings = []
     for event in events("mail.received"):
         payload = event["payload"]
@@ -156,6 +170,7 @@ def mail_actions(
                             "tags": [],
                         },
                         "The calendar has a free weekend slot for reversible tennis suggestions",
+                        sources=tennis_sources,
                     )
             if options:
                 # The 3 h block is two 90-minute singles: suggest one partner per match.
@@ -177,6 +192,7 @@ def mail_actions(
                     # Open until the earliest offered slot starts, never past it; every
                     # offered slot is still in the future, so the ask never arrives expired.
                     expires=min(starts),
+                    sources=tennis_sources,
                 )
     from ppma.adapters.models._demo_replies import reply_actions
 
