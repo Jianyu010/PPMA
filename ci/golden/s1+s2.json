@@ -1,9 +1,9 @@
 {
- "version": 1,
+ "version": 2,
  "scenario": "s1+s2",
  "blessed_with": {
-  "ppma": "991f69faea7f4a27b326f1b2f02ae56c92347229",
-  "suite": "3ec8d05dcb283ba59eee82d9e485d9df94acbf8d"
+  "ppma": "df53fffc3fc4a559c1538ac5f22295f7ee37991e",
+  "suite": "a97277a95e58309e7bb6865ad4aecb2213fd6e65"
  },
  "trace": {
   "commands": [
@@ -166,18 +166,6 @@
     "confidence": 0.97
    },
    {
-    "at": "2026-10-22T22:00:00+00:00",
-    "target": "megaentrance",
-    "type": "ui.deliver_brief",
-    "args": {
-     "title": "Review the health app's recent observations",
-     "body_markdown": "20 h since the episode, 3 readings: no further episodes; resting HR 63.\n\nThis is a watch on the health app's data, not a diagnosis. If you feel unwell, talk to a doctor.",
-     "resources": []
-    },
-    "expires_at": "2026-10-23T22:00:00+00:00",
-    "confidence": 0.97
-   },
-   {
     "at": "2026-10-23T06:30:00+00:00",
     "target": "megaentrance",
     "type": "ui.notify",
@@ -187,30 +175,6 @@
      "severity": "warning"
     },
     "expires_at": "2026-10-23T07:30:00+00:00",
-    "confidence": 0.97
-   },
-   {
-    "at": "2026-10-23T22:00:00+00:00",
-    "target": "megaentrance",
-    "type": "ui.deliver_brief",
-    "args": {
-     "title": "Review the health app's recent observations",
-     "body_markdown": "44 h since the episode, 3 readings: no further episodes; resting HR 63.\n\nThis is a watch on the health app's data, not a diagnosis. If you feel unwell, talk to a doctor.",
-     "resources": []
-    },
-    "expires_at": "2026-10-24T22:00:00+00:00",
-    "confidence": 0.97
-   },
-   {
-    "at": "2026-10-24T10:00:00+00:00",
-    "target": "megaentrance",
-    "type": "ui.deliver_brief",
-    "args": {
-     "title": "Review the health app's recent observations",
-     "body_markdown": "56 h since the episode, 3 readings: no further episodes; resting HR 63.\n\nThis is a watch on the health app's data, not a diagnosis. If you feel unwell, talk to a doctor.",
-     "resources": []
-    },
-    "expires_at": "2026-10-25T10:00:00+00:00",
     "confidence": 0.97
    },
    {
@@ -226,30 +190,6 @@
     "confidence": 0.97
    },
    {
-    "at": "2026-10-25T10:00:00+00:00",
-    "target": "megaentrance",
-    "type": "ui.deliver_brief",
-    "args": {
-     "title": "Review the health app's recent observations",
-     "body_markdown": "80 h since the episode, 3 readings: no further episodes; resting HR 63.\n\nThis is a watch on the health app's data, not a diagnosis. If you feel unwell, talk to a doctor.",
-     "resources": []
-    },
-    "expires_at": "2026-10-26T10:00:00+00:00",
-    "confidence": 0.97
-   },
-   {
-    "at": "2026-10-25T22:00:00+00:00",
-    "target": "megaentrance",
-    "type": "ui.deliver_brief",
-    "args": {
-     "title": "Review the health app's recent observations",
-     "body_markdown": "92 h since the episode, 3 readings: no further episodes; resting HR 63.\n\nThis is a watch on the health app's data, not a diagnosis. If you feel unwell, talk to a doctor.",
-     "resources": []
-    },
-    "expires_at": "2026-10-26T22:00:00+00:00",
-    "confidence": 0.97
-   },
-   {
     "at": "2026-10-26T06:30:00+00:00",
     "target": "megaentrance",
     "type": "ui.notify",
@@ -259,18 +199,6 @@
      "severity": "info"
     },
     "expires_at": "2026-10-26T07:30:00+00:00",
-    "confidence": 0.97
-   },
-   {
-    "at": "2026-10-27T10:00:00+00:00",
-    "target": "megaentrance",
-    "type": "ui.deliver_brief",
-    "args": {
-     "title": "Review the health app's recent observations",
-     "body_markdown": "128 h since the episode, 3 readings: no further episodes; resting HR 63.\n\nThis is a watch on the health app's data, not a diagnosis. If you feel unwell, talk to a doctor.",
-     "resources": []
-    },
-    "expires_at": "2026-10-28T10:00:00+00:00",
     "confidence": 0.97
    },
    {
@@ -323,145 +251,127 @@
     0,
     "calendar.add_block",
     "executed",
-    "auto"
+    "auto",
+    "{\"event_id\": \"01M1D47Z00A597J3G000000068\"}"
    ],
    [
     1,
     "calendar.add_block",
     "executed",
-    "auto"
+    "auto",
+    "{\"event_id\": \"01M4TX0DA0A597J3G00000007J\"}"
    ],
    [
     2,
     "calendar.add_block",
     "executed",
-    "auto"
+    "auto",
+    "{\"event_id\": \"01M4TX0DA0A597J3G00000007N\"}"
    ],
    [
     3,
     "calendar.add_block",
     "executed",
-    "auto"
+    "auto",
+    "{\"event_id\": \"01M55CWPM0A597J3G00000007W\"}"
    ],
    [
     4,
     "ui.notify",
     "executed",
-    "auto"
+    "auto",
+    "{}"
    ],
    [
     5,
     "ui.notify",
     "executed",
-    "auto"
+    "auto",
+    "{}"
    ],
    [
     6,
     "ui.ask",
     "expired",
-    "asked"
+    "asked",
+    "null"
    ],
    [
     7,
     "calendar.update_block",
     "executed",
-    "auto"
+    "auto",
+    "{\"event_id\": \"01M1D47Z00A597J3G000000068\"}"
    ],
    [
     8,
     "calendar.update_block",
     "executed",
-    "auto"
+    "auto",
+    "{\"event_id\": \"01M55CWPM0A597J3G00000007W\"}"
    ],
    [
     9,
     "health.set_monitoring",
     "executed",
-    "auto"
+    "auto",
+    "{}"
    ],
    [
     10,
     "ui.deliver_brief",
     "executed",
-    "auto"
+    "auto",
+    "{}"
    ],
    [
     11,
-    "ui.deliver_brief",
+    "ui.notify",
     "executed",
-    "auto"
+    "auto",
+    "{}"
    ],
    [
     12,
     "ui.notify",
     "executed",
-    "auto"
+    "auto",
+    "{}"
    ],
    [
     13,
-    "ui.deliver_brief",
+    "ui.notify",
     "executed",
-    "auto"
+    "auto",
+    "{}"
    ],
    [
     14,
-    "ui.deliver_brief",
+    "health.set_monitoring",
     "executed",
-    "auto"
+    "auto",
+    "{}"
    ],
    [
     15,
     "ui.notify",
     "executed",
-    "auto"
+    "auto",
+    "{}"
    ],
    [
     16,
-    "ui.deliver_brief",
+    "calendar.update_block",
     "executed",
-    "auto"
+    "auto",
+    "{\"event_id\": \"01M1D47Z00A597J3G000000068\"}"
    ],
    [
     17,
-    "ui.deliver_brief",
-    "executed",
-    "auto"
-   ],
-   [
-    18,
-    "ui.notify",
-    "executed",
-    "auto"
-   ],
-   [
-    19,
-    "ui.deliver_brief",
-    "executed",
-    "auto"
-   ],
-   [
-    20,
-    "health.set_monitoring",
-    "executed",
-    "auto"
-   ],
-   [
-    21,
-    "ui.notify",
-    "executed",
-    "auto"
-   ],
-   [
-    22,
     "calendar.update_block",
     "executed",
-    "auto"
-   ],
-   [
-    23,
-    "calendar.update_block",
-    "executed",
-    "auto"
+    "auto",
+    "{\"event_id\": \"01M55CWPM0A597J3G00000007W\"}"
    ]
   ],
   "dispatches": [
@@ -763,11 +673,6 @@
     "rationale": "Review actual memory, app results and the suite guide"
    },
    {
-    "at": "2026-10-22T22:00:00+00:00",
-    "activation": "issue_command",
-    "rationale": "Accept the reviewed dispatch result"
-   },
-   {
     "at": "2026-10-23T06:30:00+00:00",
     "activation": "issue_command",
     "rationale": "Review actual memory, app results and the suite guide"
@@ -808,24 +713,9 @@
     "rationale": "Review actual memory, app results and the suite guide"
    },
    {
-    "at": "2026-10-23T22:00:00+00:00",
-    "activation": "issue_command",
-    "rationale": "Accept the reviewed dispatch result"
-   },
-   {
-    "at": "2026-10-23T22:01:00+00:00",
-    "activation": "noop",
-    "rationale": "Outcome already recorded"
-   },
-   {
     "at": "2026-10-24T10:00:00+00:00",
     "activation": "dispatch",
     "rationale": "Review actual memory, app results and the suite guide"
-   },
-   {
-    "at": "2026-10-24T10:00:00+00:00",
-    "activation": "issue_command",
-    "rationale": "Accept the reviewed dispatch result"
    },
    {
     "at": "2026-10-24T13:30:00+00:00",
@@ -843,34 +733,14 @@
     "rationale": "Review actual memory, app results and the suite guide"
    },
    {
-    "at": "2026-10-24T22:01:00+00:00",
-    "activation": "noop",
-    "rationale": "Outcome already recorded"
-   },
-   {
     "at": "2026-10-25T10:00:00+00:00",
     "activation": "dispatch",
     "rationale": "Review actual memory, app results and the suite guide"
    },
    {
-    "at": "2026-10-25T10:00:00+00:00",
-    "activation": "issue_command",
-    "rationale": "Accept the reviewed dispatch result"
-   },
-   {
-    "at": "2026-10-25T10:01:00+00:00",
-    "activation": "noop",
-    "rationale": "Outcome already recorded"
-   },
-   {
     "at": "2026-10-25T22:00:00+00:00",
     "activation": "dispatch",
     "rationale": "Review actual memory, app results and the suite guide"
-   },
-   {
-    "at": "2026-10-25T22:00:00+00:00",
-    "activation": "issue_command",
-    "rationale": "Accept the reviewed dispatch result"
    },
    {
     "at": "2026-10-26T06:30:00+00:00",
@@ -888,29 +758,14 @@
     "rationale": "Review actual memory, app results and the suite guide"
    },
    {
-    "at": "2026-10-26T10:01:00+00:00",
-    "activation": "noop",
-    "rationale": "Outcome already recorded"
-   },
-   {
     "at": "2026-10-26T22:00:00+00:00",
     "activation": "dispatch",
     "rationale": "Review actual memory, app results and the suite guide"
    },
    {
-    "at": "2026-10-26T22:01:00+00:00",
-    "activation": "noop",
-    "rationale": "Outcome already recorded"
-   },
-   {
     "at": "2026-10-27T10:00:00+00:00",
     "activation": "dispatch",
     "rationale": "Review actual memory, app results and the suite guide"
-   },
-   {
-    "at": "2026-10-27T10:00:00+00:00",
-    "activation": "issue_command",
-    "rationale": "Accept the reviewed dispatch result"
    },
    {
     "at": "2026-10-28T07:00:00+00:00",
