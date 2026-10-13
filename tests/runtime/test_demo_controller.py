@@ -116,3 +116,41 @@ async def test_reset_waits_for_a_shared_lease_and_blocks_new_ones() -> None:
     await late_lease
     assert late_entered.is_set()
     assert controller.current is not old
+
+
+@pytest.mark.anyio
+async def test_a_cancelled_exclusive_waiter_releases_the_shared_leases_it_held_back() -> None:
+    from ppma.runtime.demo import _LeaseLock
+
+    lock = _LeaseLock()
+    held = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hold_shared() -> None:  # e.g. a long clock move
+        async with lock.shared():
+            held.set()
+            await release.wait()
+
+    async def quick_shared() -> None:  # e.g. a status poll
+        async with lock.shared():
+            pass
+
+    async def take_exclusive() -> None:  # e.g. a reset
+        async with lock.exclusive():
+            pass
+
+    holder = asyncio.create_task(hold_shared())
+    await held.wait()
+    waiter = asyncio.create_task(take_exclusive())
+    await asyncio.sleep(0.01)  # the exclusive waiter now holds new shared leases back
+    late = asyncio.create_task(quick_shared())
+    await asyncio.sleep(0.01)
+    assert not late.done()
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    # The poll must get through while the long holder still holds its lease.
+    await asyncio.wait_for(late, 1.0)
+    assert not holder.done()
+    release.set()
+    await asyncio.wait_for(holder, 1.0)

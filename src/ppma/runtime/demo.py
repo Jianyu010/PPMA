@@ -82,8 +82,12 @@ class _LeaseLock:
             try:
                 while self._exclusive or self._shared:
                     await self._condition.wait()
-            finally:
+            except BaseException:
+                # A cancelled waiter must wake the shared leases it was holding back.
                 self._exclusive_waiting -= 1
+                self._condition.notify_all()
+                raise
+            self._exclusive_waiting -= 1
             self._exclusive = True
         try:
             yield
