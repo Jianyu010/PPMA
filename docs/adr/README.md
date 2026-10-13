@@ -29,3 +29,4 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0020](0020-chat-is-an-agents-job.md) | Chat is an agent's job; PPMA is its memory and observes the conversation | Accepted |
 | [0021](0021-layered-ci-pr-gate-ready-label-scenarios-nightly.md) | Layered CI: PR gate, `ready` label, scenario gate, nightly | Proposed |
 | [0022](0022-route-a-inference-for-the-10-21-demo.md) | Route A inference for the Wed 2026-10-21 demo | Accepted |
+| [0023](0023-package-layout-follows-the-component-map.md) | The package layout follows the component map | Accepted |

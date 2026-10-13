@@ -4,10 +4,10 @@ from datetime import UTC, datetime
 
 import pytest
 
-from ppma.adapters.storage.memory import InMemoryEventLedger, InMemoryStateStore
-from ppma.epistemic.commit import Committer
-from ppma.epistemic.decisions import ActivationDecision, DecisionKind, Delta
-from ppma.epistemic.observations import LedgerObserved, Observation, StateObserved
+from ppma.core.commit import Committer
+from ppma.core.decisions import ActivationDecision, DecisionKind, Delta
+from ppma.core.observations import LedgerObserved, Observation, StateObserved
+from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
 
@@ -95,7 +95,7 @@ async def test_commands_and_projection_events_are_observed_as_ledger_appends() -
 
 @pytest.mark.anyio
 async def test_reapplying_decision_does_not_duplicate_command_observation() -> None:
-    from ppma.epistemic.decisions import CommandDraft
+    from ppma.core.decisions import CommandDraft
 
     seen: list[Observation] = []
     committer = _committer(seen)

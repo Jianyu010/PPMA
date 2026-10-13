@@ -10,7 +10,7 @@ projection event is already a ledger entry.
 import asyncio
 from collections.abc import AsyncIterator
 
-from ppma.persistence.read import EventLedgerReader, LedgerEntry
+from ppma.storage.ports.read import EventLedgerReader, LedgerEntry
 from ppma_contracts.envelope import Kind
 from ppma_contracts.standard import STANDARD_TYPES, Direction
 
