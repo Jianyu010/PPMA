@@ -141,6 +141,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `hygiene` on ready PRs, a maintainer's `ready` label, a scenario gate (full S1+S2 takes on
   `--profile demo`, trace vs `ci/golden/`), `merge-gate`, and a nightly. Measured: two takes issue
   the same commands, but full ledgers still differ (app reports race the director's clock moves).
+- 2026-10-13 — **Whole-system map (#173)**: `ARCHITECTURE.md` §2 has the picture (north apps, west
+  consulting agents, east third-party agents, south engines and storage) and the component names:
+  API, Runtime, Epistemic Core (with its memory kernel), Missions (was Agents, #172), Storage (was
+  Persistence + storage adapters), HyperAgent (gateway + model/harness adapters, #162), Common (#152).
+  Packages keep their old names until renamed. The bridge is a package in this repo (#137). CI
+  workflows exist but have never run on GitHub: Actions is disabled at the org level (#163).
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
@@ -204,7 +210,8 @@ docs/
   contract.md        north contract v0
   adr/               decision records — index in adr/README.md
   specs/  plans/     design specs and implementation plans
-  vision/            original decks (+ .md text extractions)
+  vision/            original decks (+ .md text extractions); historical, see vision/README.md
+  architecture/      system-map.svg (the picture in ARCHITECTURE.md §2)
 contracts/           dist `ppma-contracts` — Pydantic source of truth, published
   src/ppma_contracts/  envelope, standard types, manifest, http route table, …
     catalog.py         models exported to JSON Schema
@@ -215,21 +222,22 @@ contracts/           dist `ppma-contracts` — Pydantic source of truth, publish
 conformance/         dist `ppma-conformance` — black-box tests against any backend URL
   src/ppma_conformance/suite/   tests; run with `pytest --pyargs ppma_conformance.suite`
 src/ppma/
-  api/               00  FastAPI binding of the contract (thin, no domain logic)
-  runtime/           01  doorbell, System-1 router, activation policy, lanes, delivery
-  epistemic/         02  interpret, context compiler, Deliberation, gate, commit, calibration
-  agents/            03  dispatch envelope, sandbox, result staging
-  persistence/       04  PORTS: EventLedger, StateStore, FileStore, Index
+  api/               API: FastAPI binding of the contract (thin, no domain logic)
+  runtime/           Runtime: doorbell, System-1 router, activation policy, lanes, delivery
+  epistemic/         Epistemic Core: interpret, context compiler, Deliberation, gate, commit, calibration
+  memory/            Epistemic Core's memory kernel: pure rules for items and hubs (no I/O)
+  agents/            Missions (rename planned, #169): sandbox, worker, result staging
+  persistence/       Storage PORTS: EventLedger, StateStore, FileStore, Index
     read.py / write.py   write ports importable only by epistemic.commit
-  gateway/           south PORTS: decide, extract, perceive, generate, embed, Harness
-  adapters/          models/ harnesses/ storage/ — the only home of vendor SDKs
+  gateway/           HyperAgent PORTS: decide, extract, perceive, generate, embed, Harness
+  adapters/          models/ harnesses/ (HyperAgent), storage/ (Storage) — the only home of vendor SDKs
   bootstrap.py       composition root: config → adapters
   cli.py             `ppma` command
 tests/               tests for src/ppma (fake adapters only); test_layout.py guards the component list
 .github/             workflows/ci.yml, pull_request_template.md
 ```
 
-Component responsibilities in one line each: `ARCHITECTURE.md` §2.
+Component responsibilities in one line each, the system picture and "where does X go?": `ARCHITECTURE.md` §2.
 
 ## 6. Working on the north contract
 

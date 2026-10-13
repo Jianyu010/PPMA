@@ -1,73 +1,147 @@
 # PPMA Architecture
 
-**PPMA — Persistent Proactive Management Agent.** This file is the scaffold: components, memory,
-surface, action, boundaries, invariants and the code map. It describes the target architecture of
-ADR-0016–0020 (accepted 2026-10-11, #71); built vs planned is marked per
-component. It descends from `docs/vision/ppma-architecture-zh.md` (2025-09-25). Where this file
-and the ADRs disagree, the ADRs win.
+**PPMA — Persistent Proactive Management Agent.** This file is the map: the whole system at component
+level (§2), then each component (§3), memory, surface, action, boundaries, invariants and the code map.
+Built vs planned is marked per component. It descends from `docs/vision/ppma-architecture-zh.md`
+(2025-09-25, now historical). Where this file and an accepted ADR disagree, the ADR wins.
+
+**Names (decided 2026-10-13, #173).** Some component names and boundaries were decided by the owner
+before their ADRs are written. They are marked *ADR pending* with their issue. Until the code is
+renamed, each component lists the packages it lives in today.
 
 ## 1. The idea in one paragraph
 
 PPMA is built memory-first. Memory maintenance is about 90% of the work; acting is the remaining
 10%, and acting is only as good as the surface it reads. Anything that happens is an **event**; each
 event propagates through memory and the surface, and PPMA acts proactively when the surface changes.
-Goal-seeking agents remain, but as **bounded tools PPMA launches**, sandboxed, whose outputs are only
+Goal-seeking agents remain, but as **bounded missions PPMA launches**, sandboxed, whose outputs are only
 proposals until PPMA's Epistemic Core accepts them.
 
 ```
 apps → /messages → doorbell/router → intake [interpret → decompose → maintain surface]
       → commit → SurfaceChangedTrigger → action → commit → delivery → apps
-      ↺ outcomes return as events; dispatch results return through intake
+      ↺ outcomes return as events; mission results return through intake
 ```
 
 **Skeleton and extension points.** Everything that does the work is an extension point: an in-process
-Python Protocol implemented by a module and registered in `bootstrap`. Nothing here is networked.
+Python Protocol implemented by a module and registered in `bootstrap`.
 
 | Fixed skeleton (kernel) | Extension points (the work) |
 |---|---|
 | the ledger · the stage order intake → action · the item and hub shapes · the memory verbs · the single commit path and gate · the north contract | apps (via manifest, at runtime, no code) · model, harness and storage adapters · memory categories and operations · memory policies · surface policies · lanes and profiles · suite guides (data) |
 
-## 2. Component map
+## 2. System map
+
+![PPMA system map](docs/architecture/system-map.svg)
+
+The picture is component level only. Outside parties point at the core as a whole; where they sit
+hints at the component or port closest to them.
+
+### 2.1 The four directions
+
+| Side | What is there | What it means | Interface | Status |
+|---|---|---|---|---|
+| **North** | Apps: native apps (App SDK), or existing third-party apps through `ppma-bridge` connectors | The user's world: facts in, commands out | **North contract v0** (`docs/contract.md`), public and versioned | Built; bridge planned (#137) |
+| **West** | Agents that *consult* PPMA (a chat agent, the user's assistant) | Read-only use of memory; what they do comes back as ordinary events from the north (ADR-0020) | Memory views, `explain`, `recall` (planned), exposed over MCP | Views and `explain` built; `recall` and MCP planned (#94) |
+| **East** | Third-party agents (Claude Code, Codex, opencode, …) | Work PPMA *delegates*: autonomous, bounded, results are proposals | HyperAgent's `Harness` port, called by Missions | One bounded call per dispatch (ADR-0022); containers planned (#164) |
+| **South** | Model vendors (LLM, VLM, JEV); storage backends (SQLite; Mem0-like systems only as a derived index) | What PPMA *runs on*: no autonomy, called and answered | HyperAgent model ports; Storage ports | Built (fake, replay, demo, one LLM adapter, SQLite) |
+
+**How other software plugs in.** As an app (north: the contract, or a bridge connector), as a
+consulting agent (west: read-only memory), or as an engine (south/east: an adapter behind a
+HyperAgent or Storage port). Only the north contract is a published, versioned API today; the west
+door will be the second. The south and east ports stay internal and unversioned.
+
+### 2.2 Components
+
+| Component | Job in one line | Lives in today | Status |
+|---|---|---|---|
+| **API** | HTTP + SSE binding of the north contract (and later the west door); no logic | `api/` | Built |
+| **Runtime** | When and in what order: doorbell, System-1 triage, lanes, timers, delivery | `runtime/` | Built |
+| **Epistemic Core** | What PPMA believes and decides: intake, action, gate, calibration, commit, views; its **memory kernel** holds the pure rules for items and hubs | `epistemic/` + `memory/` (kernel) | Built for the demo |
+| **Missions** | Delegated work that can live for days: lifecycle, sandbox, supervision, routed inputs, staging of proposals | `agents/` (rename and scope: *ADR pending*, #169; tracker #172) | Bounded one-shot dispatches built; long-lived missions planned (#170, #171) |
+| **Storage** | Thin translation layer to storage backends: ledger, state, files, index; mechanical guarantees only | `persistence/` (ports) + `adapters/storage/` | Built (memory, SQLite) |
+| **HyperAgent** | PPMA's one formatted interface to every AI entity: model vendors (south) and third-party agents (east) | `gateway/` (ports) + `adapters/models/` + `adapters/harnesses/` | Ports and first adapters built; tracker #162, ADR pending (#153) |
+| **Common** | Types that cross a component boundary, Protocols, domain-free utilities; does no work | spread across components today | Planned (#152) |
+
+Also in this repo, outside the core: `contracts/` (the published north contract), `conformance/`
+(black-box contract tests against any backend URL), and the planned `bridge/` package
+(`ppma-bridge`: connectors, the inbox, the vault; imports only `ppma_contracts`, #137).
+
+**Composition root.** `bootstrap.py` is not a component box. It is the one place that chooses which
+concrete parts run (fake, SQLite, an LLM adapter; selected by `--profile`) and connects them. The
+core may never import adapters (invariant 6), so something above it must build them and hand them
+in. Under #152 it becomes the only module that imports implementations from more than one component.
+
+**Bridge roles** (#137). A *connector* is the format layer for one existing app. The *App SDK*
+(contract client, executor: policy, at-most-once execution, outcomes, expiry) is the library every
+app uses, native or bridged. The *bridge host* is one process that runs connectors, the shared inbox
+(an ordinary app PPMA learns to target, ADR-0018) and the token vault. To PPMA each connector is an
+independent app with its own manifest and app id.
+
+### 2.3 Interfaces between components
+
+In-process calls today. The arrows are allowed directions; under #152 each becomes a Protocol in
+`common`, wired by `bootstrap`.
 
 ```
-              app suites (ppma-health-suite, education, research) — one repo per suite (ADR-0012)
-                    │  north contract v0 (docs/contract.md)
-┌────────────────────────────────────────────────────────────────────────────────────────┐
-│ 00 API            src/ppma/api/         HTTP + SSE binding of the contract (Built)     │
-├────────────────────────────────────────────────────────────────────────────────────────┤
-│ 01 Runtime        src/ppma/runtime/     doorbell · System-1 router · lanes             │
-│                                         delivery · command-expiry timers (Built)       │
-├────────────────────────────────────────────────────────────────────────────────────────┤
-│ 02 Epistemic Core src/ppma/epistemic/   intake (interpret · decompose · surface)       │
-│                                         action · gate · calibration · commit           │
-│                                         views (Built + Planned)                        │
-├────────────────────────────────────────────────────────────────────────────────────────┤
-│ 03 Agent Module   src/ppma/agents/      dispatch envelope · sandbox · staging (Built)  │
-├────────────────────────────────────────────────────────────────────────────────────────┤
-│ 04 Persistence    src/ppma/persistence/ PORTS: EventLedger · StateStore                │
-│                                         FileStore · Index (Built)                      │
-├────────────────────────────────────────────────────────────────────────────────────────┤
-│ Memory            src/ppma/memory/      item & hub types · verbs · Protocols (Planned) │
-│                                         categories, operations and policies            │
-├────────────────────────────────────────────────────────────────────────────────────────┤
-│ South ports       src/ppma/gateway/     decide · extract · perceive · generate         │
-│                                         embed · Harness (Built)                        │
-├────────────────────────────────────────────────────────────────────────────────────────┤
-│ Adapters          src/ppma/adapters/    models/ harnesses/ storage/ — the ONLY place   │
-│                                         vendor SDKs live (Built)                       │
-├────────────────────────────────────────────────────────────────────────────────────────┤
-│ Composition root  src/ppma/bootstrap.py config → which adapters are wired (Built)      │
-└────────────────────────────────────────────────────────────────────────────────────────┘
-contracts/   ppma-contracts — Pydantic source of truth for the north contract (published)
-conformance/ ppma-conformance — black-box contract tests, runnable against any backend URL
+API ──────► Runtime     doorbell.ingest(space, batch) → IngestResult
+                        delivery.stream(space, app, after) → ledger entries
+API ──────► Core        register_manifest(manifest); views: memory_view · dispatch · explanation
+Runtime ──► Core        core.ingest(message)                   record an accepted message
+                        core.handle(trigger, profile) → Handled{ActivationDecision}
+                        triggers: Event · UserMessage · Timer · DispatchResult · SurfaceChanged
+Core ─────► Runtime     ActivationDecision {NOOP | UPDATE_STATE | ISSUE_COMMAND | DISPATCH}
+                        + committed timer intents (the scheduler reads them back from state)
+Runtime ──► Missions    start a mission (envelope from the decision) → staged result
+                        → back to the Core as a DispatchResultTrigger
+Missions ─► HyperAgent  Harness.run(envelope) → DispatchResult
+Core ─────► HyperAgent  decide · extract · perceive · generate · embed
+Core ─────► Storage     read ports (everyone reads); write ports from commit only (invariant 3)
+Runtime ──► Storage     read ports (ledger follow for /stream, timer reconciliation)
 ```
 
-### 00 API — `src/ppma/api/` (Built)
+### 2.4 Processes
+
+**One process today.** `ppma serve` runs API, Runtime, Epistemic Core, Missions, HyperAgent's side
+of each call and the storage adapters together, as async tasks on lanes; SQLite is a library writing
+a file. Separate processes are the apps, the bridge (when built) and remote model vendors. The
+separation between components is functional, enforced by import rules, not by process walls.
+
+Planned splits, each cheap once components are reached through Protocols (#152):
+
+| Split | Why | Issue |
+|---|---|---|
+| Missions run outside PPMA's process, ideally in a container | A tool-using third-party agent must not run inside PPMA; invariant 4 is only as strong as that wall | #164 |
+| Local engines (S1, VLM) as their own servers; HyperAgent is the client | GPU resources, latency, and health data that never leaves the machine | #165 |
+| A separate API front | Only when PPMA serves many users | #166 |
+
+### 2.5 Where does X go?
+
+| If you are adding… | It goes in |
+|---|---|
+| A new kind of thing PPMA should remember or notice | Epistemic Core, memory kernel: a category, operation or surface policy (ADR-0017 scope rule) |
+| Domain maths (kcal, free slots, anomalies) | The app, or its connector (from that app's own data only) |
+| Deciding auto-execute vs ask the user | Whoever executes the command: the app, or the bridge executor (policy table, ADR-0006) |
+| How confident a command is | Epistemic Core, `calibration` |
+| Which app a command targets | Epistemic Core, action phase; learned playbook memory (ADR-0018) |
+| What may leave PPMA, and to whom | Epistemic Core, `gate` (flow policy, #137), re-checked by the bridge; toward engines, HyperAgent trust levels (#159) |
+| Signing in to Google or Strava | The bridge's vault |
+| Showing the user a question | The inbox app, or any app that renders `ui.*` itself |
+| An LLM, VLM or JEV call | A HyperAgent port plus an adapter |
+| Work that runs for minutes or days | A mission (Missions), started by a DISPATCH decision |
+| A chat with the user | An outside agent using the west door (ADR-0020) |
+| A raw photo or file | The owning app; PPMA keeps a `ResourceRef` |
+| When something runs | Runtime: lanes and scheduler, driven by committed timer intents |
+| A new storage backend | Storage: an adapter behind the existing ports |
+
+## 3. Components
+
+### API — `src/ppma/api/` (Built)
 
 FastAPI binding of the north contract (`docs/contract.md` §8). Thin: validates with `ppma_contracts`
 models, hands events to the Runtime doorbell, serves snapshot reads and streams SSE. No domain logic.
 
-### 01 Runtime — `src/ppma/runtime/` (Built)
+### Runtime — `src/ppma/runtime/` (Built)
 
 The persistent, doorbell-triggered daemon.
 
@@ -145,7 +219,7 @@ Restarted schedulers can reconcile persisted timer records, but the demo CLI doe
 previous take automatically. For the Wed 2026-10-21 demo the south-port inference runs on real model
 calls, recorded and replayed (ADR-0022); learned calibration remains post-demo work.
 
-### 02 Epistemic Core — `src/ppma/epistemic/` (built for demo; production inference planned)
+### Epistemic Core — `src/ppma/epistemic/` + memory kernel `src/ppma/memory/` (built for the demo; production inference planned)
 
 Maintains *what PPMA believes, on what basis, and which changes are acceptable*. One reasoning entry,
 `Deliberation.run(trigger, profile)` (ADR-0009), split into two phases (ADR-0019):
@@ -196,54 +270,57 @@ reserved up front, and the basis records the size actually sent (PPMA#143).
 | `ISSUE_COMMAND` | Runtime delivers a command (app tool or `ui.*`) with calibrated confidence; a dispatch proposed with it is queued by the same decision |
 | `DISPATCH` | Runtime queues a bounded dispatch; its result returns through intake for review |
 
-### 03 Agent Module — `src/ppma/agents/` (Built)
+**Memory kernel** — `src/ppma/memory/` (built for the demo). The Epistemic Core's pure rules: item
+and hub types, the memory verbs, lifecycle, support and confidence, surface maintenance, and the
+Protocols for categories, operations and policies (ADR-0016). No I/O and no data: memory items are
+stored by Storage and written only through `commit`. Only the Epistemic Core uses it, so it is part
+of that component, not a peer (decided 2026-10-13; under #152 it moves inside the Core). Details in
+§4 and §5.
 
-Bounded, goal-oriented execution launched only by a decision that carries a dispatch request.
+### Missions — today `src/ppma/agents/` (rename and scope: ADR pending, #169; tracker #172)
 
-- **Dispatch envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline,
-  stop conditions. Assembled by the Runtime from the Core's decision. Agents get context as data in the
-  envelope; they never import `memory` (ADR-0016).
-- **Sandbox, worker, result staging** — isolated workspace; runs through the `Harness` port; a staged
-  report, evidence and proposed delta, pending until the Core reviews it.
+Delegated work that can live for days. A mission has a goal and a lifetime, its own sandbox, a budget
+and a supervisor; what it proposes goes back to the Epistemic Core for review. A one-shot dispatch is
+a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire term (ADR-0014).
 
-Agents write their sandbox and staging only. Never authoritative state; never memory.
+- **Built:** `sandbox` (one private directory per dispatch), `worker` (runs the harness under
+  wall-clock, deadline, cost and token limits; a crash becomes a failed result), `staging` (drops
+  artifacts that are missing or outside the workspace). The Runtime's `dispatches` module runs the
+  lifecycle: running → reviewing → result submitted to the `dispatches` lane.
+- **Envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline, stop
+  conditions. The Core decides it; the Runtime assembles it. Missions get context as data in the
+  envelope and never read memory.
+- **Planned:** long-lived missions owned by a hub, with a lifetime the Core extends or ends on
+  evidence and routing rules applied after the doorbell (#170); mission state that survives a
+  restart (#171); runs isolated outside PPMA's process (#164).
+- **Not here:** deciding to start, extend or end a mission, and reviewing its proposals (Epistemic
+  Core); lanes and timers (Runtime); talking to agents and models (HyperAgent).
 
-### 04 Persistence — `src/ppma/persistence/` (Built ports; durable adapter planned)
+Missions write their sandbox and staging only. Never authoritative state; never memory (invariant 4).
 
-Ports only; implementations in `adapters/storage/`. Read ports in `persistence.read`, write ports in
-`persistence.write`; the latter is importable only by `epistemic.commit` (enforced in CI).
+### Storage — today `src/ppma/persistence/` (ports) + `src/ppma/adapters/storage/` (Built)
+
+A thin translation layer to storage backends, the counterpart of HyperAgent for bytes. It keeps and
+fetches; it never decides what is true or what to keep. Read ports in `persistence.read`, write
+ports in `persistence.write`; the latter is importable only by `epistemic.commit` (enforced in CI).
 
 - **EventLedger** — append-only, sequenced, per space. Every message in or out is recorded here.
 - **StateStore** — authoritative current state, versions, topology, dispatch and command metadata.
 - **FileStore** — PPMA-owned artifacts. App-owned raw content stays in the app, preserved by resource
   reference (ADR-0013).
-- **Index** — full-text/vector/caches. Derived and rebuildable; never a source of truth.
+- **Index** — full-text/vector/caches. Derived and rebuildable; never a source of truth. External
+  memory systems (Mem0 and similar) may sit here, and only here: as the main store they would become
+  a second commit authority (invariant 3). Nothing builds the index yet.
 
-Planned: a durable (non-in-memory) storage adapter and scheduler/timer recovery.
+The adapters (in-memory for tests, SQLite) provide only mechanical guarantees: per-space sequence
+numbers, idempotent append (a seen id is a duplicate, not an error), atomic commits with an optimistic
+version check, a follow cursor for `/stream`, and the demo's generation swap. Retention policy is the
+Core's open decision (#114); storage only executes it.
 
-### Memory — `src/ppma/memory/` (Planned)
+### HyperAgent — today `src/ppma/gateway/` + `adapters/models/` + `adapters/harnesses/` (ADR pending, #153; tracker #162)
 
-A pure package (ADR-0016): item and hub types, the memory verbs, lifecycle rules, and the Protocols
-for categories, operations and policies. No I/O; imports neither `gateway` nor `persistence`. It sits
-below `epistemic` in the layer order (§11). Details in §4 and §5.
-
-### Code map
-
-| Component | Built modules | Planned (ADR-0016–0020) |
-|---|---|---|
-| 00 API | `api.app`, `api.sse`, `api.auth`, `api.demo` (`/_demo` only) | recall read route (ADR-0020) |
-| 01 Runtime | `runtime.doorbell`, `router`, `lanes`, `delivery`, `activation`, `dispatches`, `service`, `demo_clock`, `demo_tap`, `demo_activity`, `demo`, `scheduler` (demo profile) | command delivery/expiry recovery |
-| 02 Epistemic Core | `epistemic.core`, `triggers`, `decisions`, `records`, `observations`, `deliberation`, `gate`, `calibration`, `expiry`, `commit`, `views`, `pipeline`, `_pipeline_*`, `_context_select`, `_dispatch_scope` | production model-backed intake/action |
-| 03 Agent Module | `agents.sandbox`, `agents.worker`, `agents.staging` | — |
-| 04 Persistence | `persistence.read`, `persistence.write` | other storage adapters |
-| Memory | `memory` item/replica/category types, reducer, verbs, policies, hub/surface | additional category registration |
-| South ports | `gateway.types`, `gateway.models`, `gateway.harness`; command scoring | real calibrated provider |
-| Adapters | `adapters.models.fake`, `adapters.harnesses.fake`, `adapters.storage.memory`, `sqlite`, model/harness replay, readable fixtures, demo inference | real model and harness adapters |
-| Composition | `bootstrap.build(profile)`, `cli` | category/operation/policy registration lists |
-
-## 3. South ports — `src/ppma/gateway/`
-
-PPMA does not depend on any inference engine (ADR-0008). Components call **capability ports**:
+PPMA's one formatted interface to every AI entity: model vendors (south) and third-party agents
+(east). PPMA does not depend on any inference engine (ADR-0008); components call **capability ports**:
 
 | Port | Shape | Typical adapters |
 |---|---|---|
@@ -261,8 +338,45 @@ A JEV-class adapter returns a calibrated probability (`calibrated=True`); LLM or
 
 Routing (which adapter serves which port for which task) is configuration in `bootstrap`. Every port
 has a deterministic `fake` adapter — used by all tests and by `ppma serve --profile fake`, the mock
-backend app repos develop against. South ports are internal and unversioned until they need to be
+backend app repos develop against. For the 10-21 demo one OpenAI-compatible adapter answers every
+port, recorded and replayed (ADR-0022). The ports are internal and unversioned until they need to be
 published.
+
+**In HyperAgent** (planned, #162): routing and fallback chains (#156), vendor translation, strict
+answer validation and honest provenance (#155), timeouts, retries, rate limits and budgets (#157),
+record/replay per service class (#158), engine trust levels (#159), shadow runs (#160), and a
+conformance kit every adapter must pass (#161). **Never in HyperAgent:** the System-1 → System-2
+escalation decision, calibration (invariant 10), context selection, deciding what is true, committing.
+The core says *what* it asks (task, schema, structured context); HyperAgent decides *how* to phrase it
+for each engine.
+
+**System 1 and System 2** (#154). S1 calls are fast, typed choices (triage, command scoring, through
+`decide`); S2 calls are slow, open work (`extract`, `generate`, missions). Every request carries a
+deadline; HyperAgent keeps separate pools per class so S2 load never delays S1, and a missed S1
+deadline falls back to a rule. The core decides when to escalate; HyperAgent returns the signals
+(abstain, margin, `calibrated`).
+
+### Common — planned (#152)
+
+Types that cross a component boundary, the Protocols every component publishes, and domain-free
+utilities (ids, time). Nothing in it does work, and it imports nothing from any component. Under
+#152 no component imports another: they depend on `common`, and only `bootstrap` wires
+implementations together. Inside a component, modules form a star (one orchestrator; leaf modules
+import only `common` and the component's own `_common`). Until then, CI enforces the layer order in
+§11.
+
+### Code map
+
+| Component | Built modules | Planned |
+|---|---|---|
+| API | `api.app`, `api.sse`, `api.auth`, `api.demo` (`/_demo` only) | `recall` read route and MCP (ADR-0020, #94) |
+| Runtime | `runtime.doorbell`, `router`, `lanes`, `delivery`, `activation`, `dispatches`, `service`, `sequencer`, `scheduler`, `demo_clock`, `demo_tap`, `demo_activity`, `demo`, `demo_ids` | command delivery/expiry recovery (#92) |
+| Epistemic Core | `epistemic.core`, `triggers`, `decisions`, `records`, `observations`, `deliberation`, `gate`, `calibration`, `expiry`, `commit`, `views`, `pipeline`, `_pipeline_*`, `_context_select`, `_dispatch_scope`; memory kernel `memory.*` (item/replica/category types, reducer, verbs, support, policies, hub/surface) | production model-backed intake/action; flow-policy check (#137) |
+| Missions | `agents.sandbox`, `agents.worker`, `agents.staging` | rename to `missions` (#169); long-lived missions (#170); durability (#171); isolation (#164) |
+| Storage | `persistence.read`, `persistence.write`; `adapters.storage.memory`, `sqlite` | other backends; a derived index builder |
+| HyperAgent | `gateway.types`, `gateway.models`, `gateway.harness`, `gateway.errors`; `adapters.models.{fake, replay, demo, llm}`, `adapters.harnesses.{fake, replay, demo, llm}`, `adapters.cassette`, `adapters.fixtures` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
+| Common | — | `ppma.common` (#152) |
+| Composition | `bootstrap.build(profile)`, `cli` | category/operation/policy registration lists |
 
 ## 4. Memory
 
@@ -413,8 +527,16 @@ the spawn rule are per-category policies configured in `bootstrap`. Importance i
   commands out, over one ingestion path. Apps report facts; PPMA decides. Registering a manifest grants
   event receipt, resource reads and the right to *propose* tools; executing effectful tools stays guarded
   by the app's execution policy (ADR-0011). Additive changes only; breaking changes need a version bump.
-- **Dispatch.** A bounded, sandboxed agent run launched on `DISPATCH`. Its result is a proposal until the
-  Core accepts it. Agents propose, never commit.
+- **Missions.** Delegated work launched on `DISPATCH`, sandboxed, possibly long-lived (§3, #172). Its
+  results are proposals until the Core accepts them. Missions propose, never commit.
+- **Bridge** (planned, #137). `ppma-bridge` is a package in this repo that imports only
+  `ppma_contracts`. To PPMA each connector is an ordinary app; the bridge takes over the app-side duties
+  (execution policy, outcomes, expiry) for apps that cannot, and hosts the shared inbox.
+- **Flow policy** (planned, #137, #159). Sensing is open: every app feeds one memory. Egress is
+  cleared: each event type carries a sensitivity label, the user pins which labels may flow to which
+  app or engine, and the Gate checks every command, rationale, resource answer and mission envelope
+  against them through provenance. HyperAgent applies the same clearances to model vendors and
+  third-party agents.
 - **Chat** (ADR-0020, Proposed). PPMA runs no chat loop and puts no gate in front of a chat. If the user
   wants to chat, a goal-oriented agent the user chose does it; PPMA is that agent's read-only memory pool
   (views, `explain`, and a new additive `recall` route), reached through an MCP server, and it never
@@ -489,11 +611,11 @@ is the health suite demo (`docs/plans/2026-10-09-route-a-health-demo.md`).
 | 1 | Apps report facts; PPMA decides. Apps never send commands to PPMA. | contract (`/messages` rejects commands) |
 | 2 | One ingestion path: all app→PPMA traffic is events on `/messages`. | contract, conformance |
 | 3 | Only `epistemic.commit` writes authoritative state. | import-linter |
-| 4 | Agents never touch persistence or the Epistemic Core; they propose via staging. | import-linter |
+| 4 | Missions (today `agents`) never touch Storage or the Epistemic Core; they propose via staging. Restated by the Missions ADR (#169). | import-linter |
 | 5 | Vendor SDKs only under `ppma.adapters`. | import-linter |
 | 6 | Core components never import adapters; only `bootstrap` wires them. | import-linter |
 | 7 | `ppma_contracts` depends on nothing in `ppma`. | import-linter |
-| 7a | Current layer order: api > runtime > (epistemic \| agents) > (gateway \| persistence); siblings never import each other. Planned: add `memory` to the bottom layer and forbid `agents` → `memory` (ADR-0016). | import-linter for current layers; memory rules come with implementation |
+| 7a | Current layer order: api > runtime > (epistemic \| agents) > (gateway \| persistence \| memory); siblings never import each other; agents never import memory. Planned (#152): no cross-component imports at all; shared types and Protocols in `common`; star-shaped modules inside a component. | import-linter (current layers); #152 replaces them |
 | 8 | Contract changes are versioned; breaking ⇒ version bump. | CI contract check |
 | 9 | Provenance is always recorded internally. | review, tests |
 | 10 | Emitted confidence is calibrated. | review, tests |
@@ -504,3 +626,6 @@ is the health suite demo (`docs/plans/2026-10-09-route-a-health-demo.md`).
 
 The open questions live in `AGENTS.md` §15. One addition from this document: **which agents may read a
 space's memory** (ADR-0020) — it belongs to the existing auth question.
+
+Decided on 2026-10-13, ADRs still to write: the bridge and connectors (#137), flow policy (#137),
+HyperAgent's scope (#153), Missions (#169), component boundaries and `common` (#152).
