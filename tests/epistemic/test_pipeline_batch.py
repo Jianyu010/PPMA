@@ -78,6 +78,7 @@ class Stub:
         self.generates = 0
         self.sent: dict[str, Any] | None = None
         self.plan: dict[str, Any] = {}
+        self.only_first = False
 
     async def extract[T: BaseModel](
         self, content: str, schema: type[T], *, task: str
@@ -86,7 +87,8 @@ class Stub:
         if schema is BatchIntakePlan:
             self.extracts += 1
             self.sent = payload
-            plans = [_observe_plan(event["id"]) for event in payload["events"]]
+            events = payload["events"][:1] if self.only_first else payload["events"]
+            plans = [_observe_plan(event["id"]) for event in events]
             value: BaseModel = BatchIntakePlan.model_validate({"plans": plans})
         elif schema is IntakePlan:
             value = IntakePlan.model_validate(self.plan)
@@ -158,6 +160,32 @@ async def test_a_batch_intake_makes_one_call_with_per_event_decisions() -> None:
         batch_refs = [ref.ref for ref in decision.basis if ref.kind == "batch"]
         assert batch_refs == [f"{batch[0].id}:{index}/3"]
         assert _operation_event_ids(decision) == [trigger_message.id]  # per-event provenance
+
+
+@pytest.mark.anyio
+async def test_a_partial_batch_answer_is_not_reasked_for_each_member() -> None:
+    state = InMemoryStateStore(clock=lambda: NOW)
+    stub = Stub()
+    stub.only_first = True
+    pipe = pipeline(state, stub)
+    messages = [message(1), message(2), message(3)]
+    batch = tuple(messages)
+
+    decisions = []
+    for index, trigger_message in enumerate(messages):
+        decision = await pipe.run(
+            EventTrigger("demo", index + 1, trigger_message, batch=batch), BACKGROUND
+        )
+        assert decision is not None
+        decisions.append(decision)
+
+    assert stub.extracts == 1  # an absent plan is an empty plan, never a new call
+    assert decisions[0].rationale == f"plan {messages[0].id}"
+    assert _operation_event_ids(decisions[0]) == [messages[0].id]
+    for decision in decisions[1:]:
+        assert decision.rationale == "no plan for this event in its batch"
+        assert decision.kind is DecisionKind.UPDATE_STATE
+        assert _operation_event_ids(decision) == []
 
 
 @pytest.mark.anyio
