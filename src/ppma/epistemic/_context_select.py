@@ -25,7 +25,7 @@ from typing import Any
 # core-epistemic.md). They cap a single question's context well below a typical model window.
 BUDGETS: dict[str, int] = {
     "memory.interpret": 32_000,
-    "surface.action": 24_000,
+    "surface.action": 48_000,
     "surface.command": 16_000,
     "surface.action_plan": 8_000,
     "dispatch.review": 8_000,

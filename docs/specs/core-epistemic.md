@@ -65,7 +65,7 @@ Characters of the JSON sent to the model, per task (`BUDGETS`):
 | Task | Budget (chars) |
 |---|---|
 | `memory.interpret` | 32 000 |
-| `surface.action` | 24 000 |
+| `surface.action` | 48 000 |
 | `surface.command` | 16 000 |
 | `surface.action_plan` | 8 000 |
 | `dispatch.review` | 8 000 |
@@ -95,6 +95,9 @@ question (the S1 cross-app review, the "1 400 events" case):
 | `surface.command` | 42 152 chars | 15 893 chars | ~62% |
 
 With a long history the full context grows without bound; the selected size stays under budget.
+The `surface.action` budget was raised from 24 000 to 48 000 chars in PPMA#213 after a real-model
+rehearsal: at 24 000 chars the state records and only part of the manifests filled the question, so
+no goal survived the cut and the model could not weigh the action against the user's aims.
 
 ## The hand-written fallback
 
