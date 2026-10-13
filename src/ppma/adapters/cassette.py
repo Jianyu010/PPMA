@@ -399,18 +399,19 @@ class CassetteStore:
             return None
         return record
 
-    async def put(self, record: AnyRecord) -> None:
-        """Append ``record``; an identical record is a no-op, a different one raises."""
+    async def put(self, record: AnyRecord) -> AnyRecord:
+        """Store ``record``; return the record for its key, the first one if already present.
+
+        First write wins: a repeated key returns the record already stored (identical or not)
+        instead of raising, so concurrent identical requests agree on one answer. ``open`` still
+        rejects a cassette file that already holds two different records for one key.
+        """
         if self.mode != "record":
             raise CassetteError("cannot write to a replay cassette")
         async with self._lock:
             existing = self._records.get(record.key)
             if existing is not None:
-                if existing == record:
-                    return
-                raise ReplayConflict(
-                    f"key {record.key!r} is already recorded with a different response"
-                )
+                return existing
             snapshot = {**self._records, record.key: record}
             task = asyncio.create_task(asyncio.to_thread(self._write, snapshot))
             cancelled = False
@@ -423,6 +424,7 @@ class CassetteStore:
             self._records = snapshot
             if cancelled:
                 raise asyncio.CancelledError
+            return record
 
     def _write(self, snapshot: dict[str, AnyRecord]) -> None:
         records = [snapshot[key] for key in sorted(snapshot)]

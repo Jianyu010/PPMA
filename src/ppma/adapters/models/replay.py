@@ -1,9 +1,11 @@
 """Record/replay wrappers for the model capability ports (Route A fallback ladder rung 2).
 
 Each wrapper implements one ``ppma.gateway`` model port. In ``record`` mode it delegates to a
-supplied inner port and appends the response to a cassette; in ``replay`` mode it answers from the
-cassette and **never** touches the inner port. A request with no recorded response raises
-``ReplayMiss`` — there is no silent fallback (``docs/plans/2026-10-11-replay-adapters.md``).
+supplied inner port and appends the response to a cassette; a request whose key is already
+recorded is answered from the cassette without calling the inner port. In ``replay`` mode it
+answers from the cassette and **never** touches the inner port. A request with no recorded
+response raises ``ReplayMiss`` — there is no silent fallback
+(``docs/plans/2026-10-11-replay-adapters.md``).
 
 The request key is the sha256 of the port's semantic request fields, canonically serialised. Fields
 a take regenerates must be normalised by an explicit caller-supplied ``key`` function; there is no
@@ -157,33 +159,42 @@ class ReplayDecider:
                 raise _miss(
                     request.task, f"no recorded decide for task {request.task!r} (key {key})"
                 )
-            payload = record.response
-            if payload.value not in request.options:
-                raise _miss(
-                    request.task,
-                    f"recorded decision value {payload.value!r} is not among the requested options",
-                )
-            if set(payload.probabilities) != set(request.options):
-                raise _miss(
-                    request.task,
-                    f"recorded probabilities {sorted(payload.probabilities)} do not cover the "
-                    f"requested options {sorted(request.options)}",
-                )
-            return Decision(
-                value=payload.value,
-                probabilities=dict(payload.probabilities),
-                calibrated=payload.calibrated,
-                provenance=provenance_from_payload(payload.provenance),
-            )
+            return self._replay_decision(record, request)
         assert self._inner is not None
+        cached = self._cassette.get("decide", key)
+        if isinstance(cached, DecideRecord):
+            return self._replay_decision(cached, request)
         decision = await self._inner.decide(request)
         payload = _decision_payload(decision)
         if set(payload.probabilities) != set(request.options):
             raise CassetteError(
                 "inner decision probabilities do not cover exactly the requested options"
             )
-        await self._cassette.put(DecideRecord(key=key, task=request.task, response=payload))
-        return decision
+        stored = await self._cassette.put(
+            DecideRecord(key=key, task=request.task, response=payload)
+        )
+        assert isinstance(stored, DecideRecord)
+        return self._replay_decision(stored, request)
+
+    def _replay_decision(self, record: DecideRecord, request: DecideRequest) -> Decision:
+        payload = record.response
+        if payload.value not in request.options:
+            raise _miss(
+                request.task,
+                f"recorded decision value {payload.value!r} is not among the requested options",
+            )
+        if set(payload.probabilities) != set(request.options):
+            raise _miss(
+                request.task,
+                f"recorded probabilities {sorted(payload.probabilities)} do not cover the "
+                f"requested options {sorted(request.options)}",
+            )
+        return Decision(
+            value=payload.value,
+            probabilities=dict(payload.probabilities),
+            calibrated=payload.calibrated,
+            provenance=provenance_from_payload(payload.provenance),
+        )
 
 
 class ReplayExtractor:
@@ -210,25 +221,11 @@ class ReplayExtractor:
             record = self._cassette.get("extract", key)
             if not isinstance(record, ExtractRecord):
                 raise _miss(task, f"no recorded extract for task {task!r} (key {key})")
-            if record.schema_name != schema.__name__:
-                raise _miss(
-                    task,
-                    f"recorded extract schema {record.schema_name!r} does not match "
-                    f"{schema.__name__!r}",
-                )
-            try:
-                value = schema.model_validate(record.response.value)
-            except ValidationError as exc:
-                raise _miss(
-                    task, f"recorded extract value is not valid for {schema.__name__}: {exc}"
-                ) from exc
-            return Extraction(
-                value=value,
-                confidence=record.response.confidence,
-                calibrated=record.response.calibrated,
-                provenance=provenance_from_payload(record.response.provenance),
-            )
+            return self._replay_extract(record, schema, task)
         assert self._inner is not None
+        cached = self._cassette.get("extract", key)
+        if isinstance(cached, ExtractRecord):
+            return self._replay_extract(cached, schema, task)
         extraction = await self._inner.extract(content, schema, task=task)
         payload = ExtractionPayload(
             value=extraction.value.model_dump(mode="json"),
@@ -236,10 +233,33 @@ class ReplayExtractor:
             calibrated=extraction.calibrated,
             provenance=provenance_payload(extraction.provenance),
         )
-        await self._cassette.put(
+        stored = await self._cassette.put(
             ExtractRecord(key=key, task=task, schema_name=schema.__name__, response=payload)
         )
-        return extraction
+        assert isinstance(stored, ExtractRecord)
+        return self._replay_extract(stored, schema, task)
+
+    def _replay_extract[T: BaseModel](
+        self, record: ExtractRecord, schema: type[T], task: str
+    ) -> Extraction[T]:
+        if record.schema_name != schema.__name__:
+            raise _miss(
+                task,
+                f"recorded extract schema {record.schema_name!r} does not match "
+                f"{schema.__name__!r}",
+            )
+        try:
+            value = schema.model_validate(record.response.value)
+        except ValidationError as exc:
+            raise _miss(
+                task, f"recorded extract value is not valid for {schema.__name__}: {exc}"
+            ) from exc
+        return Extraction(
+            value=value,
+            confidence=record.response.confidence,
+            calibrated=record.response.calibrated,
+            provenance=provenance_from_payload(record.response.provenance),
+        )
 
 
 class ReplayPerceiver:
@@ -264,13 +284,11 @@ class ReplayPerceiver:
             record = self._cassette.get("perceive", key)
             if not isinstance(record, PerceiveRecord):
                 raise _miss(task, f"no recorded perceive for task {task!r} (key {key})")
-            return Perception(
-                text=record.response.text,
-                confidence=record.response.confidence,
-                calibrated=record.response.calibrated,
-                provenance=provenance_from_payload(record.response.provenance),
-            )
+            return self._replay_perception(record)
         assert self._inner is not None
+        cached = self._cassette.get("perceive", key)
+        if isinstance(cached, PerceiveRecord):
+            return self._replay_perception(cached)
         perception = await self._inner.perceive(media, task=task)
         payload = PerceptionPayload(
             text=perception.text,
@@ -278,8 +296,17 @@ class ReplayPerceiver:
             calibrated=perception.calibrated,
             provenance=provenance_payload(perception.provenance),
         )
-        await self._cassette.put(PerceiveRecord(key=key, task=task, response=payload))
-        return perception
+        stored = await self._cassette.put(PerceiveRecord(key=key, task=task, response=payload))
+        assert isinstance(stored, PerceiveRecord)
+        return self._replay_perception(stored)
+
+    def _replay_perception(self, record: PerceiveRecord) -> Perception:
+        return Perception(
+            text=record.response.text,
+            confidence=record.response.confidence,
+            calibrated=record.response.calibrated,
+            provenance=provenance_from_payload(record.response.provenance),
+        )
 
 
 class ReplayGenerator:
@@ -316,8 +343,11 @@ class ReplayGenerator:
                 )
             return self._replay_generation(record)
         assert self._inner is not None
+        cached = self._cassette.get("generate", key)
+        if isinstance(cached, GenerateRecord) and cached.method == "generate":
+            return self._replay_generation(cached)
         generation = await self._inner.generate(request)
-        await self._cassette.put(
+        stored = await self._cassette.put(
             GenerateRecord(
                 key=key,
                 task=request.task,
@@ -329,7 +359,8 @@ class ReplayGenerator:
                 ),
             )
         )
-        return generation
+        assert isinstance(stored, GenerateRecord)
+        return self._replay_generation(stored)
 
     def stream(self, request: GenerateRequest) -> AsyncIterator[str]:
         key = self._key(request, "stream")
@@ -341,6 +372,9 @@ class ReplayGenerator:
                 )
             return _iter_chunks(tuple(record.chunks))
         assert self._inner is not None
+        cached = self._cassette.get("generate", key)
+        if isinstance(cached, GenerateRecord) and cached.method == "stream":
+            return _iter_chunks(tuple(cached.chunks))
         return self._record_stream(self._inner, request, key)
 
     def _replay_generation(self, record: GenerateRecord) -> Generation:
@@ -357,6 +391,9 @@ class ReplayGenerator:
         async for chunk in inner.stream(request):
             chunks.append(chunk)
             yield chunk
+        # A concurrent fresh stream may have recorded the key first. ``put`` keeps the
+        # first-recorded record (the cassette is the source of truth); the chunks already yielded
+        # to this caller cannot be taken back, so they are left as delivered.
         await self._cassette.put(
             GenerateRecord(
                 key=key,
