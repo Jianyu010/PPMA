@@ -263,7 +263,24 @@ def invitation_dispatch(
             continue
         selected = candidates[0]
         day = datetime.fromisoformat(selected["start"])
-        label = slot(day, datetime.fromisoformat(selected["end"]))
+        finish = datetime.fromisoformat(selected["end"])
+        label = slot(day, finish)
+        # The 3 h block is two 90-minute singles: each invitee names their own match, first
+        # named at the earlier half (plan §6). A replacement invite is one half already.
+        midpoint = day + (finish - day) / 2
+        matches = []
+        for index in range(len(contacts)):
+            if len(contacts) == 1:
+                match_start, match_end = day, finish
+            else:
+                match_start, match_end = (day, midpoint) if index == 0 else (midpoint, finish)
+            matches.append(
+                {
+                    "start": match_start.isoformat(),
+                    "end": match_end.isoformat(),
+                    "label": slot(match_start, match_end),
+                }
+            )
         # One thread per invitation; a replacement invite starts its own.
         thread = f"tennis-{day:%a}".lower()
         if replacement:
@@ -274,6 +291,7 @@ def invitation_dispatch(
             "subject": "Tennis " + day.strftime("%A"),
             "thread_id": thread,
             "label": label,
+            "matches": matches,
             "tone": [event["payload"]["body"] for event in events("mail.sent")][-3:],
         }
         scope["max_commands"] = len(contacts)
@@ -285,7 +303,7 @@ def invitation_dispatch(
             {"path": "commands.*.slot", "equals": scope["slot"]},
             {"path": "commands.*.args.subject", "equals": scope["subject"]},
             {"path": "commands.*.args.thread_id", "equals": thread},
-            {"path": "commands.*.args.body", "contains": [label]},
+            {"path": "commands.*.args.body", "contains": [day.strftime("%a")]},
         ]
         return {
             "title": "Draft tennis invitations",

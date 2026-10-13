@@ -30,6 +30,11 @@ class DemoHarness:
         proposed = None
         if scope is not None:
             start = scope["slot"]["start"]
+            matches = scope.get("matches") or []
+            labels = [
+                matches[index]["label"] if index < len(matches) else scope.get("label") or start
+                for index in range(len(scope["recipients"]))
+            ]
             proposed = {
                 "commands": [
                     {
@@ -41,13 +46,13 @@ class DemoHarness:
                             "subject": scope["subject"],
                             "body": (
                                 f"Hey {address.split('@')[0].title()} - "
-                                f"up for tennis on {scope.get('label') or start}? Let me know!"
+                                f"up for tennis on {labels[index]}? Let me know!"
                             ),
                             "thread_id": scope.get("thread_id")
                             or "tennis-" + datetime.fromisoformat(start).strftime("%a").lower(),
                         },
                     }
-                    for address in scope["recipients"]
+                    for index, address in enumerate(scope["recipients"])
                 ]
             }
             report = (
