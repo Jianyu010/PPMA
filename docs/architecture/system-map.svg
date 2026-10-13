@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="680" height="550" viewBox="0 0 680 550" role="img" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
   <title>PPMA system map</title>
-  <desc>PPMA core with API, Runtime, Epistemic Core, Missions, Common, Storage and HyperAgent. North: native apps and the ppma-bridge package in front of third-party apps. West: chat agents that read memory. East: third-party agents, next to Missions. South: storage backends next to Storage, model vendors next to HyperAgent. Outside arrows point at the core as a whole.</desc>
+  <desc>PPMA with API, Runtime, Epistemic Core, Missions, Common, Storage and HyperAgent. North: native apps and the ppma-bridge package in front of third-party apps. West: chat agents that read memory. East: third-party agents, next to Missions. South: storage backends next to Storage, model vendors next to HyperAgent. Outside arrows point at the core as a whole.</desc>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M2 1L8 5L2 9" fill="none" stroke="#5F5E5A" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
@@ -41,7 +41,7 @@
   <line class="arr" x1="417" y1="68" x2="417" y2="84" marker-start="url(#a)" marker-end="url(#a)"/>
 
   <rect class="purple" x="170" y="160" width="340" height="256" rx="20"/>
-  <text class="ph" x="190" y="180">PPMA core</text>
+  <text class="ph" x="190" y="180">PPMA</text>
   <line class="arr" x1="262" y1="138" x2="262" y2="158" marker-start="url(#a)" marker-end="url(#a)"/>
   <line class="arr" x1="417" y1="138" x2="417" y2="158" marker-start="url(#a)" marker-end="url(#a)"/>
 
@@ -79,5 +79,5 @@
   <line class="arr" x1="262" y1="418" x2="262" y2="444" marker-start="url(#a)" marker-end="url(#a)"/>
   <line class="arr" x1="417" y1="418" x2="417" y2="444" marker-start="url(#a)" marker-end="url(#a)"/>
 
-  <text class="s" x="340" y="532" text-anchor="middle">Purple: PPMA core · Teal: thin translation layers we own · Gray: outside, or shared</text>
+  <text class="s" x="340" y="532" text-anchor="middle">Purple: PPMA · Teal: thin translation layers we own · Gray: outside, or shared</text>
 </svg>
