@@ -12,7 +12,8 @@ from ppma.epistemic.commit import Applied
 from ppma.epistemic.core import Handled
 from ppma.epistemic.decisions import ActivationDecision, DecisionKind
 from ppma.epistemic.triggers import BACKGROUND, Profile, TimerTrigger, Trigger
-from ppma.runtime.lanes import Lane, LaneItem
+from ppma.gateway import TransientInferenceError
+from ppma.runtime.lanes import Lane, LaneItem, RetryPolicy
 
 _NOW = datetime(2026, 10, 9, 12, 0, 0, tzinfo=UTC)
 
@@ -145,3 +146,96 @@ async def test_detached_failure_emits_no_never_retrieved_warning(
 
     assert calls == 2
     assert not any("never retrieved" in record.getMessage() for record in caplog.records)
+
+
+@pytest.mark.anyio
+async def test_transient_failure_reports_each_retry_attempt() -> None:
+    calls = 0
+    notices: list[tuple[int, int, float, str]] = []
+    ended: list[str] = []
+
+    async def handler(
+        trigger: Trigger,
+        profile: Profile,
+        on_delta: Callable[[str], Awaitable[None]] | None,
+    ) -> Handled:
+        nonlocal calls
+        calls += 1
+        if calls <= 2:
+            raise TransientInferenceError("429 rate limited")
+        return _handled("done")
+
+    async def no_wait(seconds: float) -> None:
+        return None
+
+    def on_retry(
+        trigger: Trigger, attempt: int, max_attempts: int, delay: float, exc: BaseException
+    ) -> None:
+        notices.append((attempt, max_attempts, delay, type(exc).__name__))
+
+    def on_retry_end(trigger: Trigger) -> None:
+        assert isinstance(trigger, TimerTrigger)
+        ended.append(trigger.timer_id)
+
+    lane = Lane(
+        "test",
+        BACKGROUND,
+        1,
+        handler,
+        retry=RetryPolicy(max_attempts=3, base_delay=0.5),
+        retry_sleep=no_wait,
+        on_retry=on_retry,
+        on_retry_end=on_retry_end,
+    )
+    await lane.start()
+    try:
+        result = await lane.submit(_item("t1"))
+    finally:
+        await lane.stop()
+
+    assert result.decision.decision_id == "done"
+    assert calls == 3
+    assert notices == [
+        (1, 3, 0.5, "TransientInferenceError"),
+        (2, 3, 1.0, "TransientInferenceError"),
+    ]
+    assert ended == ["t1", "t1"]
+
+
+@pytest.mark.anyio
+async def test_permanent_failure_is_never_reported_as_a_retry() -> None:
+    notices: list[object] = []
+    ended: list[object] = []
+
+    async def handler(
+        trigger: Trigger,
+        profile: Profile,
+        on_delta: Callable[[str], Awaitable[None]] | None,
+    ) -> Handled:
+        raise RuntimeError("boom")
+
+    def on_retry(
+        trigger: Trigger, attempt: int, max_attempts: int, delay: float, exc: BaseException
+    ) -> None:
+        notices.append((attempt, delay))
+
+    def on_retry_end(trigger: Trigger) -> None:
+        ended.append(trigger)
+
+    lane = Lane(
+        "test",
+        BACKGROUND,
+        1,
+        handler,
+        on_retry=on_retry,
+        on_retry_end=on_retry_end,
+    )
+    await lane.start()
+    try:
+        with pytest.raises(RuntimeError, match="boom"):
+            await lane.submit(_item("t1"))
+    finally:
+        await lane.stop()
+
+    assert notices == []
+    assert ended == []

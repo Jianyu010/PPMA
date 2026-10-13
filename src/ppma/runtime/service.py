@@ -36,7 +36,14 @@ from ppma.runtime.delivery import Delivery
 from ppma.runtime.demo_activity import DemoActivity
 from ppma.runtime.dispatches import DispatchRunner
 from ppma.runtime.doorbell import Doorbell
-from ppma.runtime.lanes import DEFAULT_RETRY, Lane, LaneItem, Lanes, RetryPolicy
+from ppma.runtime.lanes import (
+    DEFAULT_RETRY,
+    Lane,
+    LaneItem,
+    Lanes,
+    RetryCallback,
+    RetryPolicy,
+)
 from ppma.runtime.router import Router
 from ppma.runtime.scheduler import MAX_TRANSIENT_REFIRES, Scheduler
 from ppma.runtime.sequencer import InboundSequencer
@@ -136,6 +143,8 @@ class Runtime:
                 on_failure=self._record_failure,
                 retry=retry,
                 retry_sleep=retry_sleep,
+                on_retry=self._retry_notice(INTERACTIVE.name),
+                on_retry_end=self._retry_clear if activity is not None else None,
             ),
             BACKGROUND.name: Lane(
                 BACKGROUND.name,
@@ -145,6 +154,8 @@ class Runtime:
                 on_failure=self._record_failure,
                 retry=retry,
                 retry_sleep=retry_sleep,
+                on_retry=self._retry_notice(BACKGROUND.name),
+                on_retry_end=self._retry_clear if activity is not None else None,
             ),
             DISPATCHES.name: Lane(
                 DISPATCHES.name,
@@ -154,6 +165,8 @@ class Runtime:
                 on_failure=self._record_failure,
                 retry=retry,
                 retry_sleep=retry_sleep,
+                on_retry=self._retry_notice(DISPATCHES.name),
+                on_retry_end=self._retry_clear if activity is not None else None,
             ),
         }
         self._lanes: Lanes = lanes
@@ -178,6 +191,33 @@ class Runtime:
             else None
         )
         self.doorbell.sequencer = self._sequencer
+
+    def _retry_notice(self, lane_name: str) -> RetryCallback | None:
+        """A lane's retry callback into the demo board, or ``None`` when no board is wired.
+
+        Wrapped in ``_observe`` so a broken diagnostic board never breaks a lane (PPMA#202).
+        """
+        board = self.activity
+        if board is None:
+            return None
+
+        def on_retry(
+            trigger: Trigger,
+            attempt: int,
+            max_attempts: int,
+            delay: float,
+            exc: BaseException,
+        ) -> None:
+            _observe(lambda: board.retrying(trigger, lane_name, attempt, max_attempts, delay, exc))
+
+        return on_retry
+
+    def _retry_clear(self, trigger: Trigger) -> None:
+        """Clear a lane's retry entry on the demo board once its backoff wait elapsed."""
+        board = self.activity
+        if board is None:
+            return
+        _observe(lambda: board.retry_done(trigger))
 
     async def start(self) -> None:
         """Start every lane's worker pool."""
