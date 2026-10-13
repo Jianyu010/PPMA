@@ -113,7 +113,7 @@ def training_actions(
                 effect,
                 "megaentrance",
                 "ui.notify",
-                {"title": "training watch", "body": body, "severity": severity},
+                {"title": "Training watch", "body": body, "severity": severity},
                 "Adapt a pre-training suggestion to decaying attention; do not cancel training",
             )
     return timers

@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from ppma.epistemic._dispatch_scope import check_scope
 from ppma.epistemic._pipeline_plans import ToolCandidate
+from ppma.epistemic._pipeline_sources import live_sources, live_statement_ids
 from ppma.epistemic.decisions import (
     ActivationDecision,
     BasisRef,
@@ -52,6 +53,7 @@ async def review_dispatch(
     reasons = Gate(state).review_dispatch(result)
     commands: list[CommandDraft] = []
     scores: list[BasisRef] = []
+    live = await live_statement_ids(state, trigger.space)
     if result.proposed_delta is not None:
         try:
             scopes = [
@@ -71,7 +73,11 @@ async def review_dispatch(
             for value in result.proposed_delta.get("commands", []):
                 try:
                     candidate = ToolCandidate.model_validate(
-                        {key: value[key] for key in ["target", "type", "args"]}
+                        {
+                            key: value[key]
+                            for key in ["target", "type", "args", "sources"]
+                            if key in value
+                        }
                         | {"rationale": "Accept a draft within the user's authorized scope"}
                     )
                 except (ValidationError, KeyError, TypeError):
@@ -98,6 +104,7 @@ async def review_dispatch(
                             choice.calibrated,
                             candidate.rationale,
                             scored_by=choice.provenance.adapter,
+                            sources=live_sources(candidate.sources, live),
                         )
                     )
                     scores.append(scored_basis("surface.command", choice.provenance))
