@@ -6,6 +6,25 @@ from typing import Any
 from ppma.adapters.models._demo_copy import drifting
 
 
+def week_meal_pattern(items: list[dict[str, Any]], now: datetime) -> str | None:
+    """The id of this week's over-target-meals pattern, the source the recovery commands cite.
+
+    The pattern's identity carries its week (``context`` = that Monday's date), and memory can hold
+    several weeks' patterns: only the current week's is the source of this week's commands.
+    """
+    week = (now - timedelta(days=now.weekday())).date().isoformat()
+    return next(
+        (
+            str(item["item_id"])
+            for item in items
+            if item["category"] == "pattern"
+            and item["claim"]["data"].get("behaviour") == "over-target meals"
+            and str(item["claim"]["data"].get("context", "")) == week
+        ),
+        None,
+    )
+
+
 def propose(context: dict[str, Any]) -> dict[str, Any]:
     now = datetime.fromisoformat(context["clock"])
     records = context["state_records"]
@@ -13,6 +32,8 @@ def propose(context: dict[str, Any]) -> dict[str, Any]:
     seen = {command.get("effect_key") for command in issued}
     items = context["memory"]
     episodes = [item["claim"]["data"] for item in items if "type" in item["claim"]["data"]]
+    over_target_pattern = week_meal_pattern(items, now)
+    meal_sources = [over_target_pattern] if over_target_pattern else []
     commands: list[dict[str, Any]] = []
     manifests = {manifest["app"] for manifest in context["manifests"]}
 
@@ -24,6 +45,7 @@ def propose(context: dict[str, Any]) -> dict[str, Any]:
         reason: str,
         *,
         expires: datetime | None = None,
+        sources: list[str] | None = None,
     ) -> None:
         if key in seen or target not in manifests:
             return
@@ -57,6 +79,7 @@ def propose(context: dict[str, Any]) -> dict[str, Any]:
                 "args": args,
                 "rationale": reason,
                 "expires_at": expires.isoformat() if expires else None,
+                "sources": list(sources) if sources is not None else relevant,
             }
         )
 
@@ -242,6 +265,7 @@ def propose(context: dict[str, Any]) -> dict[str, Any]:
                                 "tags": [],
                             },
                             "App-owned gap and duration support a reversible recovery suggestion",
+                            sources=meal_sources,
                         )
                     if chosen:
                         emit(
@@ -254,6 +278,7 @@ def propose(context: dict[str, Any]) -> dict[str, Any]:
                                 "severity": "info",
                             },
                             "Explain the cross-app plan using the apps' own numbers",
+                            sources=meal_sources,
                         )
     from ppma.adapters.models._demo_attention import attention_actions
 

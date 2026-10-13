@@ -98,6 +98,13 @@ def weekly_tennis(context: dict[str, Any], emit: Emitter, events: Events) -> Non
         ):
             continue
         end = start + timedelta(minutes=int(data.get("minutes", 90)))
+        sources = [item["item_id"]]
+        sources.extend(
+            relation["item_id"]
+            for relation in context["memory"]
+            if relation["category"] == "relation"
+            and relation["claim"]["data"].get("relation") == "tennis partner"
+        )
         emit(
             "tennis-week:" + start.date().isoformat(),
             "calendar",
@@ -112,6 +119,7 @@ def weekly_tennis(context: dict[str, Any], emit: Emitter, events: Events) -> Non
                 "tags": [],
             },
             "The user's usual weekly tennis, played again this week, supports next week's slot",
+            sources=sources,
         )
         emit(
             "tennis-week-notify:" + start.date().isoformat(),
@@ -126,4 +134,5 @@ def weekly_tennis(context: dict[str, Any], emit: Emitter, events: Events) -> Non
                 "severity": "info",
             },
             "Tell the user about the reversible proposal; no ask, no invitation",
+            sources=sources,
         )

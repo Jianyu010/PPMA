@@ -53,6 +53,7 @@ COMPONENTS = [
     "ppma.runtime.delivery",
     "ppma.runtime.activation",
     "ppma.runtime.demo",
+    "ppma.runtime.demo_activity",
     "ppma.runtime.demo_clock",
     "ppma.runtime.demo_tap",
     "ppma.runtime.dispatches",

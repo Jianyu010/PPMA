@@ -50,6 +50,7 @@ from ppma.epistemic.views import Views
 from ppma.gateway import Decider, Extractor, Generator, Harness
 from ppma.runtime.activation import Sleeper, default_sleep
 from ppma.runtime.demo import DemoController, Generation
+from ppma.runtime.demo_activity import DemoActivity
 from ppma.runtime.demo_clock import DemoClock
 from ppma.runtime.demo_ids import SequentialIds
 from ppma.runtime.demo_tap import DemoTap
@@ -173,6 +174,7 @@ def _wire(
         horizon=horizon,
     )
     router = Router(decider if demo else FakeDecider(clock=clock))
+    activity = DemoActivity(sim_clock=clock, wall_clock=_utcnow, state=state) if demo else None
     runtime = Runtime(
         core,
         router,
@@ -185,6 +187,7 @@ def _wire(
         close=close,
         inbound_quiet=DEMO_INBOUND_QUIET if demo else None,
         parked=parked or (lambda task: False),
+        activity=activity,
     )
     return runtime, core, Views(state)
 
@@ -236,8 +239,16 @@ def _build_demo(
             bounded_context=False,
         )
         clock.bind(runtime.busy, lead_in=DEMO_INBOUND_QUIET)
+        activity = runtime.activity
+        assert activity is not None
         return Generation(
-            epoch=epoch, clock=clock, runtime=runtime, core=core, views=views, tap=tap
+            epoch=epoch,
+            clock=clock,
+            runtime=runtime,
+            core=core,
+            views=views,
+            tap=tap,
+            activity=activity,
         )
 
     controller = DemoController(factory, start=fixture_epoch + timedelta(hours=6))
