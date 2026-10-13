@@ -137,7 +137,8 @@ class DemoActivity:
             started_wall=self._wall_clock(),
         )
         # History is strictly the newest ``window`` by seq; running activities are tracked on
-        # their own, so one that runs long is still reported (and never pushes a newer one out).
+        # their own, so one that runs long is still reported as working (and never pushes a
+        # newer one out of the history).
         recent = self._recent.setdefault(space, [])
         recent.append(activity)
         del recent[: max(0, len(recent) - self._window)]
@@ -162,10 +163,9 @@ class DemoActivity:
         # an activity starting or finishing during the read cannot split the snapshot.
         waiting_for = await self._waiting_for(space)
         running = list(self._running.get(space, {}).values())
-        # The window, plus any activity still running that has aged out of it (oldest first).
-        shown = {activity.seq: activity for activity in self._recent.get(space, [])}
-        shown.update({activity.seq: activity for activity in running})
-        recent = [shown[seq] for seq in sorted(shown)]
+        # `recent` is strictly the newest `window`; an activity that has aged out of it while
+        # still running is reported through `current` (and `state`) only.
+        recent = self._recent.get(space, [])
         current = max(running, key=lambda item: item.seq).render() if running else None
         state = "working" if current is not None else ("waiting" if waiting_for else "idle")
         return {

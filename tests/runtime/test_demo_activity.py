@@ -241,7 +241,8 @@ async def test_a_running_activity_outlives_the_history_window() -> None:
 
     assert snapshot["state"] == "working"
     assert snapshot["current"]["seq"] == running.seq
-    assert running.seq in [entry["seq"] for entry in snapshot["recent"]]
+    # `recent` stays the newest `window` (Codex review): the aged-out runner is `current` only.
+    assert [entry["seq"] for entry in snapshot["recent"]] == [3, 4]
 
     board.finish(running, _handled("d1"))
     # Once it ends, `recent` is again the newest `window` activities by seq (Codex review: the
