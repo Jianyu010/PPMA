@@ -46,9 +46,15 @@ class Lifecycle(StrEnum):
 
 
 class Origin(StrEnum):
-    """Where a belief came from (ADR-0016 §2)."""
+    """Where a belief came from (ADR-0016 §2).
+
+    ``APP`` is an app-held record reported by its authoritative source (the app named by the
+    category's identity source field): the app's own statement, not an inference. ``APP_FACT`` is
+    any other fact an app sent, which PPMA may still treat as an adopted belief.
+    """
 
     USER = "user"
+    APP = "app"
     APP_FACT = "app_fact"
     INFERRED = "inferred"
     GUIDE = "guide"

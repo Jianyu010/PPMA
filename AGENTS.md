@@ -85,6 +85,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   The demo is shown live on 2026-10-21 and runs on real LLM calls at the south ports: one LLM for
   `extract`, `generate`, `Harness` and, for now, `decide` (`calibrated=False`; the Core calibrates,
   #134). No System-1/System-2 split yet. The fixture-backed demo inference stays the fallback.
+- 2026-10-13 — **App-reported goals show their source (PPMA#87)**: an app-held record reported by
+  its authoritative app (the `goal` category's identity source, e.g. `health.goal_set`,
+  `diet.target_set`, `workout.plan_set`) is a memory item with origin `app` and the source's
+  authority in its confidence, not an observation count. The wire `StatementOrigin` gains `app`
+  (additive, `contracts/CHANGELOG.md` Unreleased); `about_me` renders those as "from the apps" and
+  inferred patterns keep their growing count confidence.
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not

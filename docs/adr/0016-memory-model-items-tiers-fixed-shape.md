@@ -36,7 +36,7 @@ same thing differently across contracts, which needed fuzzy matching to repair.
    text); `replicas[]` (ledger event id, observation, observed_at, source app); `confidence`
    (computed from evidence, see 5); `tier` (`stm` | `ltm`); `lifecycle` (`active` | `superseded` |
    `resolved` | `deactivated`); `supersedes` / `superseded_by`; `links[]` (typed relations to other
-   items); `pinned`; `origin` (`user` | `app_fact` | `inferred` | `guide`); `created_at`,
+   items); `pinned`; `origin` (`user` | `app` | `app_fact` | `inferred` | `guide`); `created_at`,
    `last_reinforced_at`.
    Importance is NOT on the item; attention belongs to the surface (ADR-0018).
 3. Two tiers, defined by how they change, not by scope (not "global vs per-project"):
@@ -120,8 +120,10 @@ same thing differently across contracts, which needed fuzzy matching to repair.
    view, whether or not a hub references them. Hub membership or importance never filters out an
    otherwise relevant active item. Surface summaries do not become extra memory statements.
    The existing v0 statement fields remain: stable item identity maps to statement `id`, rendered
-   claim to `text`, and internal `user` origin to wire `user`; `app_fact`, `inferred` and `guide`
-   map to wire `inferred` (PPMA's adopted belief). Richer provenance remains in `explain`.
+   claim to `text`, and internal `user` origin to wire `user`, an app's own authoritative record
+   (internal `app`) to wire `app`; `app_fact`, `inferred` and `guide` map to wire `inferred`
+   (PPMA's adopted belief; `app` joined the wire origin in PPMA#87). Richer provenance remains in
+   `explain`.
    User corrections still target statement ids. A changed view increments its version and emits
    `ppma.memory_updated` as today. No contract change in v0.
 

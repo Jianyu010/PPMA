@@ -120,6 +120,30 @@ def test_inferred_goal_stays_stm_and_is_never_pinned() -> None:
     assert item.promotion_evidence is None
 
 
+def test_authoritative_app_goal_carries_the_app_origin_and_authority_confidence() -> None:
+    """An app-held goal is the app's own record: origin ``app``, not an observation count."""
+    result = run((), (_goal(),))
+    (item,) = result.items
+    assert item.origin is Origin.APP
+    assert item.confidence == 1.0
+
+
+def test_inferred_goal_keeps_the_count_based_confidence() -> None:
+    result = run((), (_goal(origin=Origin.INFERRED),))
+    (item,) = result.items
+    assert item.origin is Origin.INFERRED
+    assert item.confidence == pytest.approx(2 / 3)
+
+
+def test_reinforced_app_goal_keeps_its_authority_confidence() -> None:
+    first = run((), (_goal(),))
+    result = run(first.items, (_goal(event_id="e2", when=at(1)),))
+    (item,) = result.items
+    assert len(item.replicas) == 2
+    assert item.origin is Origin.APP
+    assert item.confidence == 1.0
+
+
 def test_explicit_user_goal_is_pinned_ltm() -> None:
     result = run((), (_goal(app="user", origin=Origin.USER, assertion=True),))
     (item,) = result.items
