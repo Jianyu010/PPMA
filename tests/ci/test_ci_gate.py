@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from scripts.ci_gate import LABEL, GitHub, finish, guard, ready_problems, tier1_problems
 
 GREEN = [
@@ -22,6 +24,7 @@ class FakeGitHub(GitHub):
         self._role = role
         self._pull = pull or {"draft": False, "mergeable": True}
         self.runs: list[dict[str, Any]] = list(GREEN)
+        self.heads: list[dict[str, Any]] = []
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
         self.calls.append((method, path, body))
@@ -31,6 +34,8 @@ class FakeGitHub(GitHub):
             return self._pull
         if method == "GET" and "/check-runs" in path:
             return {"check_runs": self.runs}
+        if method == "GET" and path.startswith("/commits/") and "/pulls" in path:
+            return self.heads
         return None
 
     def statuses(self) -> list[tuple[str, str]]:
@@ -87,11 +92,43 @@ def test_a_conflicting_or_draft_pr_is_refused() -> None:
     assert any("conflicts" in p for p in problems)
 
 
+def test_ready_is_refused_while_mergeability_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("scripts.ci_gate.time.sleep", lambda _: None)
+    gh = FakeGitHub(pull={"draft": False, "mergeable": None})
+    assert guard(gh, _event("labeled", labels=(LABEL,)), REQUIRED, "run") is False
+    assert sum(1 for m, p, _ in gh.calls if m == "GET" and p == "/pulls/7") == 6
+    assert gh.removed()
+    assert "has not finished checking" in gh.comments()[0]
+    assert gh.statuses() == [("/statuses/abc1234def", "failure")]
+
+
+def test_a_new_pr_resets_a_green_gate_its_head_got_elsewhere() -> None:
+    gh = FakeGitHub()
+    assert guard(gh, _event("opened", label=None), REQUIRED, "run") is False
+    assert gh.statuses() == [("/statuses/abc1234def", "pending")]
+    assert not gh.removed()
+    assert gh.comments() == []
+
+
+def test_an_edit_after_ready_drops_it_and_resets_the_gate() -> None:
+    gh = FakeGitHub()
+    assert guard(gh, _event("edited", label=None, labels=(LABEL,)), REQUIRED, "run") is False
+    assert gh.removed()
+    assert "The title, body or base changed since `ready`" in gh.comments()[0]
+    assert gh.statuses() == [("/statuses/abc1234def", "pending")]
+
+
+def test_an_edit_without_ready_changes_nothing() -> None:
+    gh = FakeGitHub()
+    assert guard(gh, _event("edited", label=None), REQUIRED, "run") is False
+    assert gh.calls == []
+
+
 def test_new_commits_drop_ready_and_reset_the_gate() -> None:
     gh = FakeGitHub()
     assert guard(gh, _event("synchronize", label=None, labels=(LABEL,)), REQUIRED, "run") is False
     assert gh.removed()
-    assert "New commits since `ready`" in gh.comments()[0]
+    assert "New commits (head `abc1234`) since `ready`" in gh.comments()[0]
     assert gh.statuses() == [("/statuses/abc1234def", "pending")]
 
 
@@ -135,3 +172,22 @@ def test_finish_reports_a_failed_scenario_gate() -> None:
     gh = FakeGitHub(pull={"head": {"sha": "abc1234def"}, "labels": [{"name": LABEL}]})
     finish(gh, 7, "abc1234def", "failure", "run")
     assert gh.statuses() == [("/statuses/abc1234def", "failure")]
+
+
+def test_finish_never_passes_a_head_another_open_pr_shares() -> None:
+    pr = {"head": {"sha": "abc1234def"}, "labels": [{"name": LABEL}]}
+    gh = FakeGitHub(pull=pr)
+    gh.heads = [
+        {"number": 7, "state": "open", "head": {"sha": "abc1234def"}},
+        {"number": 9, "state": "open", "head": {"sha": "abc1234def"}},
+        {"number": 5, "state": "closed", "head": {"sha": "abc1234def"}},
+        {"number": 6, "state": "open", "head": {"sha": "other"}},
+    ]
+    finish(gh, 7, "abc1234def", "success", "run")
+    assert gh.statuses() == [("/statuses/abc1234def", "failure")]
+    status = next(b for _, p, b in gh.calls if p.startswith("/statuses/"))
+    assert "open PR #9;" in status["description"]
+
+    gh.heads = gh.heads[:1] + gh.heads[2:]
+    finish(gh, 7, "abc1234def", "success", "run")
+    assert gh.statuses()[-1] == ("/statuses/abc1234def", "success")

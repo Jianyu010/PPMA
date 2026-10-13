@@ -7,20 +7,26 @@ REST API with the workflow's ``GITHUB_TOKEN``.
 
 ``guard`` (every gate event) decides whether the scenario gate (tier 3) may run:
 
+- **PR opened**: ``merge-gate`` goes pending on the head, so a green status the commit got in
+  another PR does not carry over;
 - **new commits** (``synchronize``/``reopened``): a ``ready`` label is removed with a comment (the
   approval must match the code that runs tier 3), and ``merge-gate`` goes pending on the new head;
+- **title, body or base edited**: hygiene re-checks them and the squash commit takes its message
+  from them, so ``ready`` is removed the same way and ``merge-gate`` goes pending;
 - **``ready`` added**: accepted only when the person who added it is a maintainer (repository role
-  ``admin`` or ``maintain``), the PR is not a draft, it merges into its base without conflicts,
-  and every tier-1 check (``REQUIRED_CHECKS``) passed on the head commit. Otherwise the label is
-  removed, the reason is commented and ``merge-gate`` fails. Accepted: ``merge-gate`` goes pending
-  and the scenario gate starts;
+  ``admin`` or ``maintain``), the PR is not a draft, GitHub has computed that it merges into its
+  base without conflicts, and every tier-1 check (``REQUIRED_CHECKS``) passed on the head commit.
+  Otherwise the label is removed, the reason is commented and ``merge-gate`` fails. Accepted:
+  ``merge-gate`` goes pending and the scenario gate starts;
 - **``ready`` removed**: ``merge-gate`` fails.
 
 ``finish --result success|failure`` (after the scenario gate) posts ``merge-gate`` on the commit
-that ran, and only success when ``ready`` is still on and that commit is still the PR's head.
+that ran, and only success when ``ready`` is still on, that commit is still the PR's head, and no
+other open PR has the same head.
 
 ``merge-gate`` is a commit status. Because a status belongs to one commit, a new push leaves the
-new head without a green ``merge-gate``, which is what makes it safe to require.
+new head without a green ``merge-gate``, which is what makes it safe to require. For the same
+reason two open PRs with one head would share it, so the gate never passes such a commit.
 """
 
 from __future__ import annotations
@@ -75,6 +81,15 @@ class GitHub:
                 break
             time.sleep(5)
         return data
+
+    def open_pulls_with_head(self, sha: str) -> list[int]:
+        """Numbers of the open PRs whose head commit is ``sha``."""
+        data = self.call("GET", f"/commits/{sha}/pulls?per_page=100") or []
+        return sorted(
+            int(pr["number"])
+            for pr in data
+            if pr.get("state") == "open" and pr.get("head", {}).get("sha") == sha
+        )
 
     def check_runs(self, sha: str) -> list[dict[str, Any]]:
         """Every check run on ``sha``."""
@@ -137,6 +152,10 @@ def ready_problems(
         problems.append("the PR is a draft; mark it ready for review first")
     if pull.get("mergeable") is False:
         problems.append("the PR conflicts with its base; merge or rebase `main` first")
+    elif pull.get("mergeable") is None:
+        problems.append(
+            "GitHub has not finished checking whether the PR merges cleanly; add it again shortly"
+        )
     problems += tier1_problems(runs, required)
     return problems
 
@@ -154,13 +173,23 @@ def guard(gh: GitHub, event: dict[str, Any], required: list[str], run_url: str) 
     pr = event["pull_request"]
     number, sha = int(pr["number"]), pr["head"]["sha"]
     labels = {label["name"] for label in pr.get("labels", [])}
-    if action in ("synchronize", "reopened"):
+    if action == "opened":
+        gh.status(sha, "pending", f"waiting for a maintainer's `{LABEL}` on this commit")
+        return False
+    if action == "edited" and LABEL not in labels:
+        return False  # without `ready` the gate is not green, so there is nothing to undo
+    if action in ("synchronize", "reopened", "edited"):
         gh.status(sha, "pending", f"waiting for a maintainer's `{LABEL}` on this commit")
         if LABEL in labels:
             gh.remove_label(number)
+            what = (
+                "The title, body or base changed"
+                if action == "edited"
+                else f"New commits (head `{sha[:7]}`)"
+            )
             gh.comment(
                 number,
-                f"New commits since `{LABEL}` (head `{sha[:7]}`), so the label was removed. "
+                f"{what} since `{LABEL}`, so the label was removed. "
                 f"A maintainer re-adds `{LABEL}` after a look; that re-runs the scenario gate.",
             )
         return False
@@ -195,7 +224,11 @@ def finish(gh: GitHub, number: int, sha: str, result: str, run_url: str) -> None
     if pr["head"]["sha"] != sha:
         print(f"finish: the head moved past {sha[:7]}; no status posted")
         return
-    if result == "success" and still_ready:
+    others = [n for n in gh.open_pulls_with_head(sha) if n != number]
+    if result == "success" and others:
+        shared = ", ".join(f"#{n}" for n in others)
+        gh.status(sha, "failure", f"head is also the head of open PR {shared}; close one", run_url)
+    elif result == "success" and still_ready:
         gh.status(sha, "success", "reviewed, tier 1 and scenario gate passed", run_url)
     elif result == "success":
         gh.status(sha, "failure", f"scenario gate passed but `{LABEL}` was removed", run_url)

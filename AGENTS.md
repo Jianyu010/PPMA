@@ -269,7 +269,7 @@ failure locally with the same target.
 1. **Tier 1** on a PR that is ready for review and every push to it (drafts skipped): `check`
    (`make check`, table below) and `hygiene` (PR rules, secrets).
 2. **Tier 2**: a maintainer reviews and adds `ready`. Only admins/maintainers; only on a green,
-   non-draft, conflict-free head; new commits remove it.
+   non-draft, conflict-free head; new commits and title/body/base edits remove it.
 3. **Tier 3** on `ready`: `make scenarios` — S1+S2 takes on `--profile demo` with the suite at
    `ci/suite.ref`, no model calls; invariants + trace vs `ci/golden/s1+s2.json`.
 4. **Tier 4**: merge when `merge-gate` is green on the head commit.
@@ -282,7 +282,7 @@ failure locally with the same target.
 | hygiene: title | the title is not a Conventional Commit | edit the title |
 | hygiene: generated | `contracts/generated/` changed without `contracts/src/` | change the models, `make contracts` |
 | hygiene: secrets | gitleaks finds a secret in the PR's commits | remove it from history, rotate the secret |
-| `ready` removed | not a maintainer / draft / conflicts / tier 1 not green / new commits | fix that; a maintainer re-adds `ready` |
+| `ready` removed | not a maintainer / draft / conflicts (or not computed yet) / tier 1 not green / new commits / title, body or base edited | fix that; a maintainer re-adds `ready` |
 | scenarios: golden | the take's trace differs from `ci/golden/` | a bug: fix it; intended: `make scenarios-bless`, commit the golden |
 | scenarios: invariant | a command lacks its decision or outcome, is past its deadline, ... | fix the core; never bless an invariant failure |
 | scenarios: nondeterminism | repeated takes give different traces | a real race: file an issue, fix it |

@@ -47,8 +47,10 @@ so it would be ignored).
 
 2. **`ready` means "a maintainer reviewed this commit".** Only repository role `admin` or
    `maintain` may add it (today: the two admins). It stands only on a commit whose tier-1 checks
-   (`check`, `hygiene`) passed, on a non-draft PR without conflicts; otherwise it is removed with a
-   comment. New commits remove it, so the approval always matches the code that ran tier 3.
+   (`check`, `hygiene`) passed, on a non-draft PR that GitHub has computed to be free of conflicts;
+   otherwise it is removed with a comment. New commits remove it, so the approval always matches
+   the code that ran tier 3; so does an edit of the title, body or base, which hygiene re-checks
+   and the squash commit takes its message from.
    **Agents never add or remove `ready`** (AGENTS.md §12); on the owner's machine a Claude Code
    PreToolUse hook (`~/.claude/hooks/block-ready-label.sh`) blocks it for every Claude session.
    Agents act through the owner's GitHub account, so GitHub itself cannot tell them apart; a
@@ -63,7 +65,8 @@ so it would be ignored).
 4. **`merge-gate` is the one status to look at.** A commit status posted by the gate: pending while
    waiting for `ready` or while the takes run; success only when `ready` is on, tier 3 passed, and
    the commit is still the PR's head; failure otherwise. Because a status belongs to one commit, a
-   new push never inherits a green gate. From 2026-10-16 (after the demo) a ruleset on `main`
+   new push never inherits a green gate. For the same reason a newly opened PR resets the status
+   of its head to pending, and the gate never passes a head that another open PR shares. From 2026-10-16 (after the demo) a ruleset on `main`
    requires a PR and `merge-gate`, if the organisation's plan allows it; until then it is a
    convention.
 

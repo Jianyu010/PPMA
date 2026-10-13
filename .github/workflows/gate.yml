@@ -4,8 +4,9 @@
 # cannot change the rules that judge it. The PR's code runs only in `scenarios`, only after a
 # maintainer added `ready` on a commit whose tier-1 checks passed, with a read-only token.
 #
-# - guard: new commits drop `ready`; `ready` from a non-maintainer, on a draft, on a conflicting
-#   PR or before tier 1 is green is removed with a comment (scripts/ci_gate.py).
+# - guard: a new PR starts with `merge-gate` pending; new commits and title/body/base edits drop
+#   `ready`; `ready` from a non-maintainer, on a draft, on a conflicting PR or before tier 1 is
+#   green is removed with a comment (scripts/ci_gate.py).
 # - scenarios: full S1+S2 takes on `ppma serve --profile demo` (fixture inference, no model calls)
 #   with the suite pinned in ci/suite.ref, compared with ci/golden/ (`make scenarios`).
 # - finish: posts the `merge-gate` commit status, success only for the reviewed, still-current head.
@@ -13,7 +14,7 @@ name: Gate
 
 on:
   pull_request_target:
-    types: [labeled, unlabeled, synchronize, reopened]
+    types: [opened, reopened, synchronize, edited, labeled, unlabeled]
 
 permissions: {}
 

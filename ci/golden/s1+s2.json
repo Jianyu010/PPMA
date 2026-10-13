@@ -2,7 +2,7 @@
  "version": 1,
  "scenario": "s1+s2",
  "blessed_with": {
-  "ppma": "3ad257ef26fad9a56f49c4916c6f4fd2edaecc2c",
+  "ppma": "991f69faea7f4a27b326f1b2f02ae56c92347229",
   "suite": "3ec8d05dcb283ba59eee82d9e485d9df94acbf8d"
  },
  "trace": {
@@ -81,8 +81,9 @@
     "target": "megaentrance",
     "type": "ui.notify",
     "args": {
-     "title": "Info: Saturday's tennis pencilled in",
-     "body": "You played tennis this Saturday, as most weeks. I pencilled in Sat 14:00–15:30 next week (tentative); nobody is invited yet."
+     "title": "Saturday's tennis pencilled in",
+     "body": "You played tennis this Saturday, as most weeks. I pencilled in Sat 14:00–15:30 next week (tentative); nobody is invited yet.",
+     "severity": "info"
     },
     "expires_at": "2026-10-17T18:00:00+00:00",
     "confidence": 0.97
@@ -92,8 +93,9 @@
     "target": "megaentrance",
     "type": "ui.notify",
     "args": {
-     "title": "Warning: rhythm watch",
-     "body": "Health reported an unusual rhythm pattern overnight. Consider how you feel; this is a watch, not a diagnosis. If you feel unwell, talk to a doctor."
+     "title": "Rhythm watch",
+     "body": "Health reported an unusual rhythm pattern overnight. Consider how you feel; this is a watch, not a diagnosis. If you feel unwell, talk to a doctor.",
+     "severity": "warning"
     },
     "expires_at": "2026-10-22T08:00:00+00:00",
     "confidence": 0.97
@@ -180,8 +182,9 @@
     "target": "megaentrance",
     "type": "ui.notify",
     "args": {
-     "title": "Warning: training watch",
-     "body": "Consider an easy run; stop and talk to a doctor if you feel unwell."
+     "title": "Training watch",
+     "body": "Consider an easy run; stop and talk to a doctor if you feel unwell.",
+     "severity": "warning"
     },
     "expires_at": "2026-10-23T07:30:00+00:00",
     "confidence": 0.97
@@ -215,8 +218,9 @@
     "target": "megaentrance",
     "type": "ui.notify",
     "args": {
-     "title": "Info: training watch",
-     "body": "Consider rally pace; stop if dizzy, and talk to a doctor if it persists."
+     "title": "Training watch",
+     "body": "Consider rally pace; stop if dizzy, and talk to a doctor if it persists.",
+     "severity": "info"
     },
     "expires_at": "2026-10-24T14:30:00+00:00",
     "confidence": 0.97
@@ -250,8 +254,9 @@
     "target": "megaentrance",
     "type": "ui.notify",
     "args": {
-     "title": "Info: training watch",
-     "body": "Rhythm normal 4 days, watching quietly. Consider an easy run; stop and talk to a doctor if you feel unwell."
+     "title": "Training watch",
+     "body": "Rhythm normal 4 days, watching quietly. Consider an easy run; stop and talk to a doctor if you feel unwell.",
+     "severity": "info"
     },
     "expires_at": "2026-10-26T07:30:00+00:00",
     "confidence": 0.97
@@ -284,7 +289,8 @@
     "type": "ui.notify",
     "args": {
      "title": "All clear",
-     "body": "Monitoring back to normal: the health app reports no further episodes during the monitoring window. Talk to a doctor if symptoms return."
+     "body": "Monitoring back to normal: the health app reports no further episodes during the monitoring window. Talk to a doctor if symptoms return.",
+     "severity": "info"
     },
     "expires_at": "2026-10-28T08:00:00+00:00",
     "confidence": 0.97
@@ -926,11 +932,6 @@
    [
     "about_me",
     "added",
-    "Client dinner confirmed: Client dinner confirmed, Thu 19:00 at Osteria Nord. See you there."
-   ],
-   [
-    "about_me",
-    "added",
     "Meetings outrank workouts"
    ],
    [
@@ -946,37 +947,7 @@
    [
     "about_me",
     "added",
-    "Q4 planning: Booked us a room — Wed 18:30–20:00. Can you make it?"
-   ],
-   [
-    "about_me",
-    "added",
-    "Re: Tennis Saturday?: Sounds good - early afternoon works for me."
-   ],
-   [
-    "about_me",
-    "added",
-    "Re: tennis Saturday: 15:30 is perfect. See you then."
-   ],
-   [
-    "about_me",
-    "added",
-    "Re: tennis Saturday: 2pm works! See you on court."
-   ],
-   [
-    "about_me",
-    "added",
-    "Re: tennis Saturday: Sorry — can't this weekend. Next time!"
-   ],
-   [
-    "about_me",
-    "added",
     "Runs around 07:00"
-   ],
-   [
-    "about_me",
-    "added",
-    "Suite playbook loaded from configuration"
    ],
    [
     "about_me",
@@ -1042,11 +1013,6 @@
     "about_me",
     "updated",
     "Plays tennis on Saturdays at 14:00"
-   ],
-   [
-    "about_me",
-    "updated",
-    "Re: tennis Saturday: 2pm works! See you on court."
    ],
    [
     "about_me",
