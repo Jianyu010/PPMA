@@ -37,6 +37,15 @@ class _HarnessAnswer(BaseModel):
     proposed_delta: dict[str, Any] | None = None
 
 
+def _add_usage(total: Usage, extra: Usage) -> Usage:
+    """Sum two calls' usage so a retried dispatch still reports its true budget spend."""
+    return Usage(
+        input_tokens=total.input_tokens + extra.input_tokens,
+        output_tokens=total.output_tokens + extra.output_tokens,
+        cost_usd=total.cost_usd + extra.cost_usd,
+    )
+
+
 class LLMHarness:
     """A ``Harness`` backed by one JSON-mode chat-completion per envelope."""
 
@@ -67,11 +76,13 @@ class LLMHarness:
         timeout = float(envelope.budget.max_wall_seconds)
         completion = None
         answer = None
+        usage = Usage()
         for attempt in (0, 1):
             try:
                 completion = await self._client.complete(
                     "dispatch.run", messages, json_mode=True, timeout=timeout
                 )
+                usage = _add_usage(usage, completion.usage)
                 answer = _HarnessAnswer.model_validate_json(completion.text)
                 break
             except ValidationError as exc:
@@ -90,10 +101,11 @@ class LLMHarness:
                     envelope,
                     DispatchOutcome.FAILED,
                     f"llm harness returned invalid JSON: {exc}",
+                    usage=usage,
                     completion=completion,
                 )
             except LLMError as exc:
-                return self._result(envelope, DispatchOutcome.FAILED, str(exc))
+                return self._result(envelope, DispatchOutcome.FAILED, str(exc), usage=usage)
         assert completion is not None
         assert answer is not None
         return self._result(
@@ -102,7 +114,7 @@ class LLMHarness:
             answer.report,
             evidence=tuple(answer.evidence),
             proposed_delta=answer.proposed_delta,
-            usage=completion.usage,
+            usage=usage,
             completion=completion,
         )
 

@@ -3,19 +3,31 @@
 import asyncio
 import json
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from ppma.adapters.cassette import CassetteStore, ReplayMiss
+from ppma.adapters.cassette import CassetteFile, CassetteStore, ReplayMiss
+from ppma.adapters.models._llm_prompts import framing_for
 from ppma.adapters.models.llm import LLMClient
-from ppma.bootstrap import _llm_ports, build, load_calibration
+from ppma.bootstrap import _llm_ports, _wire, build, load_calibration
 from ppma.cli import main
+from ppma.epistemic._pipeline_plans import ActionPlan
 from ppma.epistemic.calibration import FixedCalibrator
 from ppma.epistemic.decisions import CommandDraft
-from ppma.gateway import DecideRequest
+from ppma.epistemic.triggers import INTERACTIVE, UserMessageTrigger
+from ppma.gateway import (
+    Budget,
+    ChatMessage,
+    ContextItem,
+    DecideRequest,
+    DispatchEnvelope,
+    GenerateRequest,
+)
+from ppma_contracts.converse import ConverseRequest
 
 FIXED_TIME = datetime(2026, 10, 13, 6, 0, 0, tzinfo=UTC)
 
@@ -71,7 +83,7 @@ def test_record_writes_a_cassette_and_replay_never_calls_the_transport(tmp_path:
     transport = FakeTransport([_response('{"value": "a", "probabilities": {"a": 1, "b": 0}}')])
     client = LLMClient(base_url="http://x/v1", model="m", post=transport, retry_delay=0.0)
     decider, _, _, _ = _llm_ports(
-        _fixed_clock, "record", client, CassetteStore.open(cassette, mode="record"), None
+        _fixed_clock, "record", client, CassetteStore.open(cassette, mode="record")
     )
 
     recorded = asyncio.run(decider.decide(request))
@@ -83,7 +95,7 @@ def test_record_writes_a_cassette_and_replay_never_calls_the_transport(tmp_path:
     boom = FakeTransport([])
     boom_client = LLMClient(base_url="http://x/v1", model="m", post=boom, retry_delay=0.0)
     replay_decider, _, _, _ = _llm_ports(
-        _fixed_clock, "replay", boom_client, CassetteStore.open(cassette, mode="replay"), None
+        _fixed_clock, "replay", boom_client, CassetteStore.open(cassette, mode="replay")
     )
 
     replayed = asyncio.run(replay_decider.decide(request))
@@ -98,7 +110,7 @@ def test_replay_miss_logs_an_error_before_propagating(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     store = CassetteStore.open(tmp_path / "empty.json", mode="replay")
-    decider, _, _, _ = _llm_ports(_fixed_clock, "replay", None, store, None)
+    decider, _, _, _ = _llm_ports(_fixed_clock, "replay", None, store)
     request = DecideRequest(json.dumps({"topic": "x"}), "q", ("a", "b"), "surface.command")
 
     with caplog.at_level(logging.ERROR), pytest.raises(ReplayMiss):
@@ -107,6 +119,162 @@ def test_replay_miss_logs_an_error_before_propagating(
     assert any(
         record.getMessage() == "replay miss: task=surface.command" for record in caplog.records
     )
+
+
+# ----------------------------------------------------------------- exact request keys
+
+
+class _PromptTransport:
+    """A fake transport whose answer is derived from the request prompt."""
+
+    def __init__(self, answer: Callable[[dict[str, Any]], str]) -> None:
+        self._answer = answer
+        self.calls: list[tuple[str, dict[str, str], dict[str, Any], float]] = []
+
+    def __call__(
+        self, url: str, headers: dict[str, str], body: dict[str, Any], timeout: float
+    ) -> dict[str, Any]:
+        self.calls.append((url, headers, body, timeout))
+        return _response(self._answer(body))
+
+
+def _envelope(
+    *,
+    stop_conditions: tuple[str, ...] = ("s1",),
+    completion_criteria: tuple[str, ...] = ("c1",),
+) -> DispatchEnvelope:
+    return DispatchEnvelope(
+        dispatch_id="dispatch-1",
+        goal="Draft a plan",
+        completion_criteria=completion_criteria,
+        context=(ContextItem("authorized_scope", "{}"),),
+        tool_scope=(),
+        budget=Budget(max_wall_seconds=60),
+        deadline=None,
+        stop_conditions=stop_conditions,
+        workspace=Path("/tmp/does-not-matter"),
+    )
+
+
+def test_record_extract_handles_prose_surface_action(tmp_path: Path) -> None:
+    """A free-text surface.action answer is recorded and replayed (Codex P1)."""
+    cassette = tmp_path / "take.json"
+    prose = "I reviewed the surface and would rest tonight. This is not JSON."
+    plan: dict[str, Any] = {
+        "commands": [],
+        "dispatch": None,
+        "rationale": "Rest tonight",
+        "timers": [],
+    }
+    transport = FakeTransport([_response(prose), _response(json.dumps(plan))])
+    client = LLMClient(base_url="http://x/v1", model="m", post=transport, retry_delay=0.0)
+    _, extractor, generator, _ = _llm_ports(
+        _fixed_clock, "record", client, CassetteStore.open(cassette, mode="record")
+    )
+
+    generation = asyncio.run(
+        generator.generate(
+            GenerateRequest(messages=(ChatMessage("user", "context"),), task="surface.action")
+        )
+    )
+    assert generation.text == prose
+    extraction = asyncio.run(
+        extractor.extract(generation.text, ActionPlan, task="surface.action_plan")
+    )
+    assert extraction.value.rationale == "Rest tonight"
+
+    document = CassetteFile.model_validate_json(cassette.read_text(encoding="utf-8"))
+    assert {record.port for record in document.records} == {"generate", "extract"}
+
+    boom = FakeTransport([])
+    boom_client = LLMClient(base_url="http://x/v1", model="m", post=boom, retry_delay=0.0)
+    _, replay_extractor, replay_generator, _ = _llm_ports(
+        _fixed_clock, "replay", boom_client, CassetteStore.open(cassette, mode="replay")
+    )
+    replayed_generation = asyncio.run(
+        replay_generator.generate(
+            GenerateRequest(messages=(ChatMessage("user", "context"),), task="surface.action")
+        )
+    )
+    replayed_extraction = asyncio.run(
+        replay_extractor.extract(replayed_generation.text, ActionPlan, task="surface.action_plan")
+    )
+    assert replayed_generation.text == prose
+    assert replayed_extraction.value.rationale == "Rest tonight"
+    assert boom.calls == []
+
+
+def test_record_harness_keys_include_criteria_and_stop_conditions(tmp_path: Path) -> None:
+    """Envelopes differing only in criteria/stop conditions record distinct entries (Codex P2)."""
+
+    def answer(body: dict[str, Any]) -> str:
+        prompt = json.loads(body["messages"][-1]["content"])
+        fields = [*prompt["stop_conditions"], *prompt["completion_criteria"]]
+        return json.dumps({"outcome": "completed", "report": "|".join(fields)})
+
+    cassette = tmp_path / "take.json"
+    transport = _PromptTransport(answer)
+    client = LLMClient(base_url="http://x/v1", model="m", post=transport, retry_delay=0.0)
+    _, _, _, harness = _llm_ports(
+        _fixed_clock, "record", client, CassetteStore.open(cassette, mode="record")
+    )
+    envelopes = (
+        _envelope(stop_conditions=("stop-a",), completion_criteria=("c",)),
+        _envelope(stop_conditions=("stop-b",), completion_criteria=("c",)),
+        _envelope(stop_conditions=("s",), completion_criteria=("crit-a",)),
+        _envelope(stop_conditions=("s",), completion_criteria=("crit-b",)),
+    )
+    reports = [asyncio.run(harness.run(envelope)).report for envelope in envelopes]
+    assert reports == ["stop-a|c", "stop-b|c", "s|crit-a", "s|crit-b"]
+
+    document = CassetteFile.model_validate_json(cassette.read_text(encoding="utf-8"))
+    assert sum(record.port == "harness" for record in document.records) == 4
+
+    boom = FakeTransport([])
+    boom_client = LLMClient(base_url="http://x/v1", model="m", post=boom, retry_delay=0.0)
+    _, _, _, replay_harness = _llm_ports(
+        _fixed_clock, "replay", boom_client, CassetteStore.open(cassette, mode="replay")
+    )
+    assert asyncio.run(replay_harness.run(envelopes[1])).report == "stop-b|c"
+    assert asyncio.run(replay_harness.run(envelopes[3])).report == "s|crit-b"
+    assert boom.calls == []
+
+
+# ----------------------------------------------------------------- deliberation wiring
+
+
+def _converse_trigger() -> UserMessageTrigger:
+    return UserMessageTrigger(
+        space="space-1",
+        turn_id="turn-1",
+        request=ConverseRequest(app="shell", text="hello"),
+    )
+
+
+def test_llm_mode_converse_uses_the_injected_transport(tmp_path: Path) -> None:
+    transport = FakeTransport([_response("Sure, resting tonight.")])
+    client = LLMClient(base_url="http://x/v1", model="m", post=transport, retry_delay=0.0)
+    root = tmp_path / "llm"
+    root.mkdir()
+    _, core, _ = _wire(root, demo=True, inference_mode="llm", client=client)
+
+    handled = asyncio.run(core.handle(_converse_trigger(), INTERACTIVE))
+
+    assert handled.decision.reply == "Sure, resting tonight."
+    assert len(transport.calls) == 1
+    assert transport.calls[0][2]["messages"][0]["content"] == framing_for("converse.reply")
+
+
+def test_builtin_mode_converse_does_not_use_the_transport(tmp_path: Path) -> None:
+    transport = FakeTransport([_response("unused")])
+    client = LLMClient(base_url="http://x/v1", model="m", post=transport, retry_delay=0.0)
+    root = tmp_path / "builtin"
+    root.mkdir()
+    _, core, _ = _wire(root, demo=True, inference_mode="builtin", client=client)
+
+    asyncio.run(core.handle(_converse_trigger(), INTERACTIVE))
+
+    assert transport.calls == []
 
 
 # ----------------------------------------------------------------- calibration

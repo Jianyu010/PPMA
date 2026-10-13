@@ -25,7 +25,6 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
-from pydantic import BaseModel
 
 from ppma.adapters.cassette import CassetteStore
 from ppma.adapters.fixtures import FixtureStore, fixture_request
@@ -55,10 +54,7 @@ from ppma.epistemic.pipeline import Pipeline
 from ppma.epistemic.views import Views
 from ppma.gateway import (
     Decider,
-    DecideRequest,
-    DispatchEnvelope,
     Extractor,
-    GenerateRequest,
     Generator,
     Harness,
 )
@@ -183,9 +179,7 @@ def _wire(
     generator: Generator = inference
     harness: Harness = DemoHarness(clock=clock) if demo else FakeHarness(clock=clock)
     if demo and inference_mode in {"llm", "record", "replay"}:
-        decider, extractor, generator, harness = _llm_ports(
-            clock, inference_mode, client, cassette, epoch
-        )
+        decider, extractor, generator, harness = _llm_ports(clock, inference_mode, client, cassette)
     elif demo and inference_mode == "builtin" and inference_fixtures is not None:
         fixtures = FixtureStore.open(inference_fixtures)
         decider = ReplayDecider(
@@ -238,7 +232,12 @@ def _wire(
         if demo
         else None
     )
-    deliberation = Deliberation(FakeGenerator(clock=clock), state, gate, ids=ids, pipeline=pipeline)
+    deliberation_generator: Generator = (
+        generator
+        if demo and inference_mode in {"llm", "record", "replay"}
+        else FakeGenerator(clock=clock)
+    )
+    deliberation = Deliberation(deliberation_generator, state, gate, ids=ids, pipeline=pipeline)
     core = EpistemicCore(
         deliberation,
         gate,
@@ -273,42 +272,15 @@ def _llm_ports(
     inference_mode: str,
     client: LLMClient | None,
     cassette: CassetteStore | None,
-    epoch: datetime | None,
 ) -> tuple[Decider, Extractor, Generator, Harness]:
     """Wire the LLM ports for the ``llm``/``record``/``replay`` demo inference modes.
 
-    Record/replay reuse the fixture key functions, so recordings are keyed by semantic content
-    (task, trigger, inputs, schema) independently of ids and wall time. In ``replay`` mode no LLM
-    client is constructed and the cassette is the only source.
+    Recordings are keyed by the exact request content: the replay wrappers' default request keys
+    hash the port's semantic request fields (including the harness's completion criteria and stop
+    conditions) and exclude per-take runtime bindings. A take therefore replays when its inputs
+    (epoch, presenter inputs) match the recording. In ``replay`` mode no LLM client is constructed
+    and the cassette is the only source.
     """
-
-    def decide_key(request: DecideRequest) -> str:
-        return semantic_key(
-            request.task,
-            request.state,
-            epoch=epoch,
-            options=list(request.options),
-            question=request.question,
-        )
-
-    def extract_key(content: str, schema: type[BaseModel], task: str) -> str:
-        return semantic_key(task, content, epoch=epoch, schema_name=schema.__name__)
-
-    def generate_key(request: GenerateRequest, method: str) -> str:
-        return semantic_key(request.task, request.messages[-1].content, epoch=epoch, method=method)
-
-    def harness_key(envelope: DispatchEnvelope) -> str:
-        return fixture_request(
-            task="dispatch.run",
-            epoch=epoch,
-            trigger={"kind": "dispatch"},
-            inputs={
-                "goal": envelope.goal,
-                "context": {item.ref: item.content for item in envelope.context},
-                "tool_scope": list(envelope.tool_scope),
-            },
-        )
-
     if inference_mode == "llm":
         assert client is not None
         inference = LLMInference(client, clock=clock)
@@ -318,19 +290,17 @@ def _llm_ports(
         assert cassette is not None
         inference = LLMInference(client, clock=clock)
         return (
-            ReplayDecider(cassette, inner=inference, key=decide_key),
-            ReplayExtractor(cassette, inner=inference, key=extract_key),
-            ReplayGenerator(cassette, inner=inference, key=generate_key, source="llm", clock=clock),
-            ReplayHarness(
-                cassette, inner=LLMHarness(client, clock=clock), key=harness_key, clock=clock
-            ),
+            ReplayDecider(cassette, inner=inference),
+            ReplayExtractor(cassette, inner=inference),
+            ReplayGenerator(cassette, inner=inference, source="llm", clock=clock),
+            ReplayHarness(cassette, inner=LLMHarness(client, clock=clock), clock=clock),
         )
     assert cassette is not None
     return (
-        ReplayDecider(cassette, key=decide_key),
-        ReplayExtractor(cassette, key=extract_key),
-        ReplayGenerator(cassette, key=generate_key),
-        ReplayHarness(cassette, key=harness_key, clock=clock),
+        ReplayDecider(cassette),
+        ReplayExtractor(cassette),
+        ReplayGenerator(cassette),
+        ReplayHarness(cassette, clock=clock),
     )
 
 

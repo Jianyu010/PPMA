@@ -172,6 +172,8 @@ def test_harness_retries_once_on_an_invalid_answer_then_succeeds() -> None:
 
     assert result.outcome is DispatchOutcome.COMPLETED
     assert len(transport.calls) == 2
+    assert result.usage.input_tokens == 6
+    assert result.usage.output_tokens == 10
 
 
 def test_harness_failed_after_two_invalid_answers_without_raising() -> None:
@@ -181,6 +183,8 @@ def test_harness_failed_after_two_invalid_answers_without_raising() -> None:
     assert result.outcome is DispatchOutcome.FAILED
     assert "invalid JSON" in result.report
     assert result.proposed_delta is None
+    assert result.usage.input_tokens == 6
+    assert result.usage.output_tokens == 10
 
 
 def test_harness_uses_the_wall_budget_as_the_http_timeout() -> None:

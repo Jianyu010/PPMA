@@ -125,9 +125,9 @@ file is also the acceptance list the LLM path must reach (PPMA#79).
 | `replay` | The cassette only. The LLM client is never constructed; a miss is a loud ERROR (`replay miss: task=<task>`). |
 
 `--cassette PATH` is required for `record` and `replay`; `--inference` other than `builtin`
-cannot be combined with `--inference-fixtures`. Record and replay share the fixture key
-functions (task, trigger, semantic inputs, schema; the harness uses the `dispatch.run`
-`fixture_request` key), so recordings are keyed independently of ids and wall time.
+cannot be combined with `--inference-fixtures`. Record and replay key each entry by the exact
+request content (the replay wrappers' default request keys), not by the fixture selectors, so a
+take replays when its inputs — the epoch and the presenter's inputs — match the recording.
 
 The LLM client is a small OpenAI-compatible `POST {base_url}/chat/completions` built on the
 standard library only. Configuration comes from the environment (see `.env.example`):
