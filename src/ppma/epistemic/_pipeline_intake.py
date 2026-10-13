@@ -437,6 +437,10 @@ async def intake(
     """
     decision_id = ids()
     context["event"] = trigger.message.model_dump(mode="json")
+    if trigger.batch:
+        # The selector reads the batch's apps to rank related memory (PPMA#197); the batch call
+        # sends the same events after selection.
+        context["events"] = [message.model_dump(mode="json") for message in trigger.batch]
     if bounded:
         # The category vocabulary is a fixed part of the question, so its characters are reserved
         # before selection: the sent context (plus categories) stays inside the task budget.

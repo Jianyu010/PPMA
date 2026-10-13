@@ -46,6 +46,10 @@ _ATTACHED = 15
 _STATE = 20
 _MANIFEST = 30
 _IDENTITY = 40
+_INTAKE_MANIFEST = 12
+"""Intake (``memory.interpret``): the incoming event's own app manifest, kept even when tight."""
+_INTAKE_RELATED = 17
+"""Intake: memory about the incoming event's app(s), newest first (PPMA#197)."""
 _RECENT = 50
 
 _FALLBACK_AT = datetime(1970, 1, 1, tzinfo=UTC)
@@ -110,16 +114,22 @@ def select_context(context: dict[str, Any], task: str, *, reserve: int = 0) -> S
         (_STATE, _state_key(record), "state_records", dict(record))
         for record in context.get("state_records", ())
     ]
-    elements += [
-        (_MANIFEST, str(manifest.get("app", "")), "manifests", manifest)
-        for manifest in sorted(
-            context.get("manifests", ()), key=lambda item: str(item.get("app", ""))
-        )
-    ]
+    intake = task == "memory.interpret"
+    # Intake proposes memory operations, not commands: it needs the memory about the incoming
+    # event(s) and their own app's schema, not every app's tools (PPMA#197).
+    sources = _source_apps(context) if intake else frozenset()
+    for manifest in sorted(context.get("manifests", ()), key=lambda item: str(item.get("app", ""))):
+        app = str(manifest.get("app", ""))
+        if not intake:
+            elements.append((_MANIFEST, app, "manifests", manifest))
+        elif app in sources:
+            elements.append((_INTAKE_MANIFEST, app, "manifests", manifest))
     for item in sorted(context.get("memory", ()), key=lambda item: str(item.get("item_id", ""))):
         item_id = str(item.get("item_id", ""))
         if item_id in attached:
             elements.append((_ATTACHED, item_id, "memory", item))
+        elif intake and _item_apps(item) & sources:
+            elements.append((_INTAKE_RELATED, _recency_key(item) + item_id, "memory", item))
         elif item.get("category") in IDENTITY_CATEGORIES:
             elements.append((_IDENTITY, item_id, "memory", item))
         elif item.get("category") in FACT_CATEGORIES:
@@ -251,10 +261,48 @@ def _recency_key(item: dict[str, Any]) -> str:
     return f"{10**12 - int(observed.timestamp()):020d}"
 
 
+def _source_apps(context: dict[str, Any]) -> frozenset[str]:
+    """The apps the incoming event(s) came from: ``event`` plus a batch's ``events``."""
+    apps: set[str] = set()
+    for event in (context.get("event"), *context.get("events", ())):
+        source = event.get("source") if isinstance(event, dict) else None
+        if isinstance(source, dict) and isinstance(source.get("app"), str):
+            apps.add(source["app"])
+    return frozenset(apps)
+
+
+def _item_apps(item: dict[str, Any]) -> frozenset[str]:
+    """The apps an item's evidence came from: replicas' sources and a claimed ``source``."""
+    apps: set[str] = set()
+    for replica in item.get("replicas", ()) or ():
+        source = replica.get("source") if isinstance(replica, dict) else None
+        if isinstance(source, dict) and isinstance(source.get("app"), str):
+            apps.add(source["app"])
+    claim = item.get("claim", {})
+    data = claim.get("data", {}) if isinstance(claim, dict) else {}
+    if isinstance(data, dict) and isinstance(data.get("source"), str):
+        apps.add(data["source"])
+    return frozenset(apps)
+
+
+def _latest_replica(item: dict[str, Any]) -> str | None:
+    """The newest replica's ``observed_at`` (the event's own time), if any."""
+    stamps = [
+        replica["observed_at"]
+        for replica in item.get("replicas", ()) or ()
+        if isinstance(replica, dict) and isinstance(replica.get("observed_at"), str)
+    ]
+    return max(stamps) if stamps else None
+
+
 def _observed_at(item: dict[str, Any]) -> datetime:
     claim = item.get("claim", {})
     data = claim.get("data", {}) if isinstance(claim, dict) else {}
-    raw = data.get("occurred_at") if isinstance(data, dict) else None
+    # An item's evidence time is its newest replica (the event's own time); history items are all
+    # created at the import instant, so ``created_at`` alone would not order them (PPMA#197).
+    raw = _latest_replica(item)
+    if raw is None:
+        raw = data.get("occurred_at") if isinstance(data, dict) else None
     if not isinstance(raw, str):
         raw = item.get("created_at")
     if isinstance(raw, str):
