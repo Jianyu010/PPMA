@@ -14,11 +14,10 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from ppma.agents.sandbox import Sandbox
-from ppma.epistemic.commit import CONVERSE_TURN
-from ppma.epistemic.core import EpistemicCore, Handled
-from ppma.epistemic.decisions import DecisionKind
-from ppma.epistemic.triggers import (
+from ppma.core.commit import CONVERSE_TURN
+from ppma.core.core import EpistemicCore, Handled
+from ppma.core.decisions import DecisionKind
+from ppma.core.triggers import (
     BACKGROUND,
     DISPATCHES,
     INTERACTIVE,
@@ -29,17 +28,18 @@ from ppma.epistemic.triggers import (
     Trigger,
     UserMessageTrigger,
 )
-from ppma.gateway.harness import Harness
-from ppma.persistence.read import EventLedgerReader, StateReader
-from ppma.runtime.activation import ExpiryTimers, Sleeper, default_sleep
+from ppma.hyper_agent.ports.harness import Harness
+from ppma.missions.sandbox import Sandbox
 from ppma.runtime.delivery import Delivery
-from ppma.runtime.demo_activity import DemoActivity
+from ppma.runtime.demo.activity import DemoActivity
 from ppma.runtime.dispatches import DispatchRunner
-from ppma.runtime.doorbell import Doorbell
+from ppma.runtime.ingress.doorbell import Doorbell
+from ppma.runtime.ingress.router import Router
+from ppma.runtime.ingress.sequencer import InboundSequencer
 from ppma.runtime.lanes import DEFAULT_RETRY, Lane, LaneItem, Lanes, RetryPolicy
-from ppma.runtime.router import Router
-from ppma.runtime.scheduler import MAX_TRANSIENT_REFIRES, Scheduler
-from ppma.runtime.sequencer import InboundSequencer
+from ppma.runtime.timers.activation import ExpiryTimers, Sleeper, default_sleep
+from ppma.runtime.timers.scheduler import MAX_TRANSIENT_REFIRES, Scheduler
+from ppma.storage.ports.read import EventLedgerReader, StateReader
 from ppma_contracts.converse import (
     ConverseDelta,
     ConverseDone,

@@ -20,10 +20,10 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 
-from ppma.epistemic.core import Handled
-from ppma.epistemic.triggers import Profile, Trigger
-from ppma.gateway.errors import is_transient
-from ppma.runtime.activation import Sleeper, default_sleep
+from ppma.core.core import Handled
+from ppma.core.triggers import Profile, Trigger
+from ppma.hyper_agent.ports.errors import is_transient
+from ppma.runtime.timers.activation import Sleeper, default_sleep
 
 logger = logging.getLogger(__name__)
 

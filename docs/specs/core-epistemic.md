@@ -4,7 +4,7 @@ Every model question used to receive the whole compiled context (`Pipeline._cont
 memory, hubs, state records, manifests, the trigger and the guide. That grows with the user's
 history and cost, raises latency, can exceed a model's context window, and buries the facts that
 matter. This spec defines the bounded, relevant context each question gets instead. The code is
-`src/ppma/epistemic/_context_select.py`; the budgets are the constants at its top.
+`src/ppma/core/pipeline/context_select.py`; the budgets are the constants at its top.
 
 ## The context compiler
 
@@ -18,12 +18,12 @@ Questions that go through the selector:
 
 | Task | Port | Site |
 |---|---|---|
-| `memory.interpret` | `extract` | `_pipeline_intake.intake` (intake) |
+| `memory.interpret` | `extract` | `pipeline.intake.intake` (intake) |
 | `surface.action` | `generate` | `Pipeline._action` (action) |
 | `surface.command` | `decide` | `Pipeline._action` (per candidate) |
 
 `surface.action_plan` parses the generation's own output (not the compiled context), and dispatch
-review (`_pipeline_dispatch`) already sends only the authorized scope and the candidate; neither
+review (`pipeline.dispatch`) already sends only the authorized scope and the candidate; neither
 needs the selector. Both still have budgets defined.
 
 ## Selection rule

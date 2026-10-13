@@ -13,8 +13,8 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, model_validator
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from ppma.runtime.demo import DemoController
-from ppma.runtime.demo_clock import ClockRewindError
+from ppma.runtime.demo.clock import ClockRewindError
+from ppma.runtime.demo.controller import DemoController
 
 DEFAULT_DEMO_SPACE = "demo"
 """The space the director and stage use unless they pass another."""

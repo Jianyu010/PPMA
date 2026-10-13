@@ -1,0 +1,403 @@
+"""Typed intake and action phases over committed memory (ADR-0016 through ADR-0019).
+
+This optional collaborator is entered only by Deliberation.run. It proposes deltas; the
+Epistemic Core remains the sole commit authority. Suite knowledge belongs in the injected
+model adapters and guide data, rather than this domain-independent orchestration.
+"""
+
+import json
+from collections.abc import Callable, Sequence
+from datetime import datetime
+from typing import Any
+
+from ppma.core.decisions import (
+    ActivationDecision,
+    BasisRef,
+    CommandDraft,
+    DecisionKind,
+    Delta,
+    DispatchRequest,
+    scored_basis,
+)
+from ppma.core.pipeline.context_select import Selected, full_context, select_context
+from ppma.core.pipeline.intake import BatchCache, intake
+from ppma.core.pipeline.intake import admitted_operations as admitted_operations
+from ppma.core.pipeline.pending import Entry, event_cause, pending_entries, take
+from ppma.core.pipeline.plans import ActionPlan as ActionPlan
+from ppma.core.pipeline.plans import IntakePlan as IntakePlan
+from ppma.core.pipeline.plans import ToolCandidate
+from ppma.core.pipeline.sources import live_sources, live_statement_ids
+from ppma.core.pipeline.timers import expiry, scheduled
+from ppma.core.triggers import (
+    COMMAND_EXPIRY,
+    DispatchResultTrigger,
+    EventTrigger,
+    Profile,
+    SurfaceChangedTrigger,
+    TimerTrigger,
+    Trigger,
+)
+from ppma.hyper_agent.ports.harness import Budget, ContextItem
+from ppma.hyper_agent.ports.models import (
+    ChatMessage,
+    Decider,
+    DecideRequest,
+    Extractor,
+    GenerateRequest,
+    Generator,
+)
+from ppma.storage.ports.read import StateReader
+from ppma_contracts.ids import new_ulid
+
+ACTION_CURSOR = "surface/action_cursor"
+
+CORE_REQUEST_FALLBACK = (
+    "Core fallback: a user request always surfaces without a user-facing command"
+)
+"""Rationale recorded on the acknowledgement the core issues for an unanswered user request."""
+
+
+class Pipeline:
+    """Interpret events, maintain the surface, then review committed surface changes."""
+
+    def __init__(
+        self,
+        state: StateReader,
+        extractor: Extractor,
+        generator: Generator,
+        decider: Decider,
+        *,
+        clock: Callable[[], datetime],
+        suite_guide: str = "",
+        ids: Callable[[], str] = new_ulid,
+        guide_path: str = "config",
+        bounded_context: bool = True,
+    ) -> None:
+        self._state = state
+        self._extractor = extractor
+        self._generator = generator
+        self._decider = decider
+        self._clock = clock
+        self._guide = suite_guide
+        self._guide_path = guide_path
+        self._ids = ids
+        self._bounded = bounded_context
+        self._batch_cache = BatchCache()
+
+    def _question(self, context: dict[str, Any], task: str) -> Selected:
+        """Bound and record the context for one model question (PPMA#112)."""
+        return select_context(context, task) if self._bounded else full_context(context, task)
+
+    def _command_question(self, context: dict[str, Any], candidate: dict[str, Any]) -> Selected:
+        """Bound the command question with room reserved for the serialized candidate (PPMA#143).
+
+        The candidate is merged into the state only after selection, so its characters are reserved
+        up front; otherwise an ordinary candidate would push the sent question past the budget.
+        """
+        if not self._bounded:
+            return full_context(context, "surface.command")
+        reserve = len(json.dumps(candidate, default=str)) + len(', "candidate": ')
+        return select_context(context, "surface.command", reserve=reserve)
+
+    async def _context(self, space: str, trigger: dict[str, Any]) -> dict[str, Any]:
+        records = await self._state.list(space)
+        manifests = await self._state.list("_ppma", prefix="apps/")
+        return {
+            "memory": [dict(r.value) for r in records if r.key.startswith("memory/items/")],
+            "hubs": [dict(r.value) for r in records if r.key.startswith("surface/hubs/")],
+            "state_records": [
+                {"key": r.key, "value": dict(r.value), "version": r.version}
+                for r in records
+                if r.key.startswith(("commands/", "dispatches/", "scheduler/", "calibration/"))
+            ],
+            "manifests": [dict(r.value) for r in manifests],
+            "trigger": trigger,
+            "guide": self._guide,
+            "clock": self._clock().isoformat(),
+        }
+
+    async def run(self, trigger: Trigger, profile: Profile) -> ActivationDecision | None:
+        """Return a phase proposal, or defer contract lifecycle handling to Deliberation."""
+        del profile
+        if isinstance(trigger, DispatchResultTrigger):
+            from ppma.core.pipeline.dispatch import review_dispatch
+
+            return await review_dispatch(
+                self._state, trigger, self._decider, self._clock, self._ids
+            )
+        if isinstance(trigger, SurfaceChangedTrigger):
+            return await self._action(trigger)
+        if isinstance(trigger, EventTrigger) and trigger.message.type != "policy.changed":
+            return await self._intake(trigger)
+        if isinstance(trigger, TimerTrigger) and trigger.payload.get("kind") == COMMAND_EXPIRY:
+            return await self._expire(trigger)
+        if isinstance(trigger, TimerTrigger) and trigger.payload.get("timer_key"):
+            return await self._timer(trigger)
+        return None
+
+    async def _intake(self, trigger: EventTrigger) -> ActivationDecision:
+        version = await self._state.version(trigger.space)
+        return await intake(
+            self._extractor,
+            self._clock,
+            self._ids,
+            self._guide,
+            self._guide_path,
+            await self._context(trigger.space, event_cause(trigger.message)),
+            trigger,
+            version,
+            await pending_entries(self._state, trigger.space),
+            bounded=self._bounded,
+            batch_cache=self._batch_cache,
+        )
+
+    async def _action(self, trigger: SurfaceChangedTrigger) -> ActivationDecision:
+        decision_id = self._ids()
+        version = await self._state.version(trigger.space)
+        cursor = await self._state.get(trigger.space, ACTION_CURSOR)
+        selected, reviewed = take(await pending_entries(self._state, trigger.space), trigger.causes)
+        if not selected and cursor is not None and int(cursor.value["version"]) >= trigger.version:
+            return ActivationDecision(decision_id, DecisionKind.NOOP, "Surface already reviewed")
+        # The context's trigger is the change under review, never whatever intake ran last.
+        cause = dict(selected[-1]["cause"]) if selected else {"kind": "surface"}
+        diff = list(dict.fromkeys([*trigger.diff, *(k for e in selected for k in e["diff"])]))
+        context = await self._context(trigger.space, cause)
+        context["diff"] = diff
+        action_question = self._question(context, "surface.action")
+        generation = await self._generator.generate(
+            GenerateRequest(
+                messages=(ChatMessage("user", json.dumps(action_question.context)),),
+                task="surface.action",
+            )
+        )
+        plan = (
+            await self._extractor.extract(generation.text, ActionPlan, task="surface.action_plan")
+        ).value
+        commands: list[CommandDraft] = []
+        scores: list[BasisRef] = []
+        command_notes: list[str] = []
+        live = await live_statement_ids(self._state, trigger.space)
+        for candidate in plan.commands:
+            outcome, note = await self._score(candidate, context, live)
+            command_notes.append(note)
+            if outcome is not None:
+                draft, score = outcome
+                commands.append(draft)
+                scores.append(score)
+        # Which requests were already answered is read from state, not from the model's context
+        # (a bounded context, PPMA#112, may leave old commands out).
+        issued = {
+            record.value.get("effect_key")
+            for record in await self._state.list(trigger.space, prefix="commands/")
+        }
+        # Acknowledgements are scored here but returned separately: only the Core can tell, after
+        # the Gate and expiry filtering, whether the request is still unanswered (PPMA#141).
+        fallbacks: list[tuple[str, str, CommandDraft]] = []
+        for event_id, app, candidate in _request_acks(selected, context, issued):
+            outcome, note = await self._score(candidate, context, live)
+            command_notes.append(note)
+            if outcome is not None:
+                draft, score = outcome
+                fallbacks.append((event_id, app, draft))
+                scores.append(score)
+        deltas = (
+            Delta(ACTION_CURSOR, {"version": version, "at": self._clock().isoformat()}),
+            *((reviewed,) if reviewed is not None else ()),
+            *(
+                Delta(
+                    f"scheduler/timers/{timer.timer_id}",
+                    {
+                        "timer_id": timer.timer_id,
+                        "due_at": timer.due_at.isoformat(),
+                        "status": "pending",
+                        "payload": {**timer.payload, "kind": "hub_action", "hub_id": timer.hub_id},
+                    },
+                )
+                for timer in plan.timers
+            ),
+        )
+        basis = (
+            *(
+                BasisRef("timer", cause_id.removeprefix("timer:"))
+                if cause_id.startswith("timer:")
+                else BasisRef("event", cause_id)
+                for cause_id in dict.fromkeys(entry["cause_id"] for entry in selected)
+            ),
+            *tuple(BasisRef("state", key) for key in diff),
+            BasisRef("context", action_question.note()),
+            *(BasisRef("context", note) for note in dict.fromkeys(command_notes)),
+            BasisRef(
+                "model",
+                generation.provenance.adapter,
+                generation.provenance.request_id or generation.provenance.model,
+            ),
+            *dict.fromkeys(scores),
+        )
+        dispatch = _dispatch_request(plan, live)
+        if commands or dispatch is not None:
+            # Commands and a dispatch proposed together are one decision; neither is dropped.
+            return ActivationDecision(
+                decision_id,
+                DecisionKind.ISSUE_COMMAND if commands else DecisionKind.DISPATCH,
+                plan.rationale,
+                basis=basis,
+                deltas=deltas,
+                commands=tuple(commands),
+                dispatch=dispatch,
+                expected_version=version,
+                fallbacks=tuple(fallbacks),
+            )
+        return ActivationDecision(
+            decision_id,
+            DecisionKind.UPDATE_STATE,
+            plan.rationale,
+            basis=basis,
+            deltas=deltas,
+            expected_version=version,
+            fallbacks=tuple(fallbacks),
+        )
+
+    async def _timer(self, trigger: TimerTrigger) -> ActivationDecision:
+        return await scheduled(self._state, trigger, self._ids)
+
+    async def _expire(self, trigger: TimerTrigger) -> ActivationDecision:
+        return await expiry(self._state, trigger, self._ids)
+
+    async def _score(
+        self, candidate: ToolCandidate, context: dict[str, Any], live: set[str]
+    ) -> tuple[tuple[CommandDraft, BasisRef] | None, str]:
+        """Ask ``decide`` whether one command is correct as issued (invariants 3, 10).
+
+        The question is bounded with room reserved for the candidate (PPMA#112/#143); the second
+        value is the size note of what was actually sent, recorded in the decision's basis.
+        """
+        candidate_value = candidate.model_dump(mode="json")
+        command_question = self._command_question(context, candidate_value)
+        state = json.dumps({**command_question.context, "candidate": candidate_value}, default=str)
+        note = command_question.sized(len(state)).note()
+        choice = await self._decider.decide(
+            DecideRequest(
+                state=state,
+                question="Is this command correct as issued?",
+                options=("issue", "withhold"),
+                task="surface.command",
+            )
+        )
+        if choice.value != "issue":
+            return None, note
+        probability = choice.probabilities.get("issue")
+        if probability is None or not 0 <= probability <= 1:
+            raise ValueError("Command correctness probability missing or invalid")
+        return (
+            CommandDraft(
+                candidate.target,
+                candidate.type,
+                candidate.args,
+                probability,
+                choice.calibrated,
+                candidate.rationale,
+                candidate.expires_at,
+                candidate.hub_id,
+                candidate.effect_key,
+                choice.provenance.adapter,
+                live_sources(candidate.sources, live),
+            ),
+            scored_basis("surface.command", choice.provenance),
+        ), note
+
+
+def _request_text(memory: Sequence[dict[str, Any]], event_id: str) -> str:
+    """The request's own words, if its admitted item is in memory; a neutral notice otherwise."""
+    for item in memory:
+        data = item.get("claim", {}).get("data", {})
+        if data.get("event_id") == event_id:
+            payload = data.get("payload")
+            if isinstance(payload, dict) and payload.get("text"):
+                return str(payload["text"])
+            text = item.get("claim", {}).get("text")
+            if text:
+                return str(text)
+    return "Your request is on the surface."
+
+
+def _request_hub(
+    memory: Sequence[dict[str, Any]], hubs: Sequence[dict[str, Any]], event_id: str
+) -> str | None:
+    """The hub holding the request's item, so the acknowledgement lands on that surface."""
+    item_ids = {
+        str(item.get("item_id"))
+        for item in memory
+        if item.get("claim", {}).get("data", {}).get("event_id") == event_id
+    }
+    if not item_ids:
+        return None
+    for hub in hubs:
+        if any(str(entry.get("item_id")) in item_ids for entry in hub.get("items", [])):
+            return str(hub.get("hub_id"))
+    return None
+
+
+def _request_acks(
+    selected: Sequence[Entry],
+    context: dict[str, Any],
+    issued: set[Any],
+) -> list[tuple[str, str, ToolCandidate]]:
+    """Core fallbacks for user requests that no surviving user-facing command answers (ADR-0019 §4).
+
+    A change caused by a ``user.request`` must leave the user with something: the core proposes a
+    scored acknowledgement ``ui.notify`` for every request still unanswered in state. The Core adds
+    it only after the Gate and expiry filtering leave no command to the requesting app and no
+    ``ui.*`` command (PPMA#141). The candidate ties back to the request's hub and is keyed
+    ``request:<event id>`` so the same request is never answered twice.
+    """
+    memory = context["memory"]
+    hubs = context["hubs"]
+    acks: list[tuple[str, str, ToolCandidate]] = []
+    for entry in selected:
+        cause = entry["cause"]
+        if cause.get("type") != "user.request":
+            continue
+        event_id = str(cause.get("event_id") or "")
+        app = str(cause.get("source_app") or "")
+        if not event_id or not app or f"request:{event_id}" in issued:
+            continue
+        acks.append(
+            (
+                event_id,
+                app,
+                ToolCandidate(
+                    target=app,
+                    type="ui.notify",
+                    args={
+                        "title": "Request received",
+                        "body": _request_text(memory, event_id),
+                        "severity": "info",
+                    },
+                    rationale=CORE_REQUEST_FALLBACK,
+                    hub_id=_request_hub(memory, hubs, event_id),
+                    effect_key=f"request:{event_id}",
+                ),
+            )
+        )
+    return acks
+
+
+def _dispatch_request(plan: ActionPlan, live: set[str]) -> DispatchRequest | None:
+    """The plan's proposed dispatch as a request, if any."""
+    proposal = plan.dispatch
+    if proposal is None:
+        return None
+    return DispatchRequest(
+        proposal.title,
+        proposal.goal,
+        tuple(proposal.completion_criteria),
+        tuple(ContextItem(item.ref, item.content) for item in proposal.context),
+        Budget(proposal.max_wall_seconds),
+        tuple(proposal.tool_scope),
+        tuple(proposal.stop_conditions),
+        proposal.deadline,
+        proposal.return_to,
+        proposal.effect_key,
+        proposal.hub_id,
+        live_sources(proposal.sources, live),
+    )

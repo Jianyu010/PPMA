@@ -11,8 +11,8 @@ from typing import Any
 
 import pytest
 
-from ppma.epistemic._context_select import BUDGETS, select_context
-from ppma.epistemic.pipeline import Pipeline
+from ppma.core.pipeline import Pipeline
+from ppma.core.pipeline.context_select import BUDGETS, select_context
 from tests.api.test_demo_determinism import take
 
 

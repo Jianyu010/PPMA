@@ -13,7 +13,7 @@ selector is more specific. Invalid responses, duplicate ids, and unknown fields 
 Dates and identifiers are never silently removed. Authors may omit incidental object fields
 from their selectors, while retaining all facts necessary to justify their inference.
 
-The response schema is the existing south port payload in `adapters/cassette.py`:
+The response schema is the existing south port payload in `hyper_agent/adapters/replay/cassette.py`:
 `decide` has value/probabilities/calibrated/provenance; `extract` has
 value/confidence/calibrated/provenance and a fixture-level `schema_name`; `generate` has
 text/usage/provenance and optional method/chunks; `perceive` has text/
@@ -29,8 +29,8 @@ For example, an adapter whose state already contains semantic JSON can wire:
 ```python
 import json
 from pathlib import Path
-from ppma.adapters.fixtures import FixtureStore, fixture_request
-from ppma.adapters.models.replay import ReplayDecider
+from ppma.hyper_agent.adapters.replay.fixtures import FixtureStore, fixture_request
+from ppma.hyper_agent.adapters.models.replay import ReplayDecider
 
 
 def key(request):
@@ -127,7 +127,7 @@ file is also the acceptance list the LLM path must reach (PPMA#79).
 
 | `--inference` | What runs |
 |---|---|
-| `builtin` | The declared `_demo_*` fixtures (`builtin:demo-health`) or a suite pack via `--inference-fixtures`. |
+| `builtin` | The declared built-in fixtures in `hyper_agent/adapters/models/demo/` (`builtin:demo-health`) or a suite pack via `--inference-fixtures`. |
 | `llm` | One OpenAI-compatible model answers `extract`, `generate`, `decide` and the `Harness` live. |
 | `record` | The same live model, wrapped by the existing replay adapters in record mode; answers are appended to the cassette at `--cassette PATH`. |
 | `replay` | The cassette only. The LLM client is never constructed; a miss is a loud ERROR (`replay miss: task=<task>`). |

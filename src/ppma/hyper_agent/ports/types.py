@@ -1,0 +1,32 @@
+"""Shared value types exchanged over the south ports.
+
+Internal to ``ppma.hyper_agent.ports`` — not part of the north contract (docs/contract.md). The
+south side is structural typing (mypy), not a published schema, so these are plain frozen
+dataclasses.
+"""
+
+from dataclasses import dataclass
+from datetime import datetime
+
+
+@dataclass(frozen=True, slots=True)
+class ModelProvenance:
+    """Who produced a result and when (AGENTS.md invariant 9: always recorded).
+
+    ``adapter`` is the adapter id (e.g. ``"fake"``, ``"anthropic"``); ``model`` is the
+    underlying model name if known. ``at`` is timezone-aware UTC.
+    """
+
+    adapter: str
+    model: str | None
+    at: datetime
+    request_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Usage:
+    """Resource usage for one model or harness call."""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_usd: float = 0.0

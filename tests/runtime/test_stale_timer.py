@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 
 from ppma.bootstrap import _wire
-from ppma.epistemic.triggers import BACKGROUND, TimerTrigger
-from ppma.runtime.demo_clock import DemoClock
+from ppma.core.triggers import BACKGROUND, TimerTrigger
+from ppma.runtime.demo.clock import DemoClock
 
 
 @pytest.mark.anyio

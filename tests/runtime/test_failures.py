@@ -14,19 +14,17 @@ from typing import Any
 import anyio
 import pytest
 
-from ppma.adapters.harnesses.fake import FakeHarness
-from ppma.adapters.models.fake import FakeDecider, FakeGenerator
-from ppma.adapters.storage.memory import InMemoryEventLedger, InMemoryStateStore
-from ppma.agents.sandbox import Sandbox
-from ppma.epistemic.calibration import FixedCalibrator
-from ppma.epistemic.commit import Committer
-from ppma.epistemic.core import EpistemicCore
-from ppma.epistemic.deliberation import Deliberation
-from ppma.epistemic.gate import Gate
-from ppma.epistemic.observations import Observer
-from ppma.epistemic.triggers import TimerTrigger
-from ppma.epistemic.views import Views
-from ppma.gateway import (
+from ppma.core.calibration import FixedCalibrator
+from ppma.core.commit import Committer
+from ppma.core.core import EpistemicCore
+from ppma.core.deliberation import Deliberation
+from ppma.core.gate import Gate
+from ppma.core.observations import Observer
+from ppma.core.triggers import TimerTrigger
+from ppma.core.views import Views
+from ppma.hyper_agent.adapters.harnesses.fake import FakeHarness
+from ppma.hyper_agent.adapters.models.fake import FakeDecider, FakeGenerator
+from ppma.hyper_agent.ports import (
     GenerateRequest,
     Generation,
     ModelProvenance,
@@ -34,14 +32,16 @@ from ppma.gateway import (
     TransientInferenceError,
     Usage,
 )
-from ppma.persistence.read import CommitProvenance
-from ppma.persistence.write import StateChange
-from ppma.runtime.activation import Sleeper, default_sleep
-from ppma.runtime.demo_tap import CursorPool, DemoTap
+from ppma.missions.sandbox import Sandbox
+from ppma.runtime.demo.tap import CursorPool, DemoTap
+from ppma.runtime.ingress.router import Router
 from ppma.runtime.lanes import LaneItem, RetryPolicy
-from ppma.runtime.router import Router
-from ppma.runtime.scheduler import MAX_TRANSIENT_REFIRES
 from ppma.runtime.service import Runtime
+from ppma.runtime.timers.activation import Sleeper, default_sleep
+from ppma.runtime.timers.scheduler import MAX_TRANSIENT_REFIRES
+from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
+from ppma.storage.ports.read import CommitProvenance
+from ppma.storage.ports.write import StateChange
 from ppma_contracts.converse import ConverseDelta, ConverseError, ConverseRequest
 from ppma_contracts.ingest import MessageBatch
 from tests.runtime import helpers

@@ -1,0 +1,153 @@
+"""Shared connection lifecycle and JSON helpers for the SQLite storage adapters.
+
+Not a port implementation: the public ``EventLedger`` and ``StateStore`` adapters live in
+``ppma.storage.adapters.sqlite``. This module keeps the blocking/threading/locking machinery in one
+place so the adapters stay focused on SQL and the cancellation-safety rules are stated once.
+
+Threading model: the public API is async and every ``sqlite3`` call runs off the event loop through
+``asyncio.to_thread``. A per-instance ``asyncio.Lock`` serializes one adapter's operations; a
+``threading.Lock`` guards the raw connection (SQLite serialized mode, belt and braces). In-flight
+thread futures are tracked so ``close`` can wait for them even when the awaiting task was cancelled,
+and never closes the connection under a running statement.
+"""
+
+import asyncio
+import contextlib
+import json
+import os
+import sqlite3
+import threading
+from collections.abc import Callable
+from datetime import UTC, datetime
+from types import TracebackType
+from typing import Any, Self, TypeVar
+
+from ppma.storage.ports.read import CommitProvenance
+
+_T = TypeVar("_T")
+
+
+class StorageClosedError(RuntimeError):
+    """An operation was attempted after ``close()`` had run."""
+
+
+def utc(value: datetime) -> datetime:
+    """Normalize ``value`` to timezone-aware UTC at the storage edge."""
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("storage timestamps must be timezone-aware")
+    return value.astimezone(UTC)
+
+
+def dump_provenance(provenance: CommitProvenance) -> str:
+    """Serialize a ``CommitProvenance`` to JSON with a UTC ISO-8601 timestamp."""
+    return json.dumps(
+        {
+            "actor": provenance.actor,
+            "trigger": provenance.trigger,
+            "decision_id": provenance.decision_id,
+            "basis": list(provenance.basis),
+            "at": utc(provenance.at).isoformat(),
+        },
+        separators=(",", ":"),
+    )
+
+
+def load_provenance(raw: str) -> CommitProvenance:
+    """Rebuild a ``CommitProvenance`` from the JSON written by :func:`dump_provenance`."""
+    data = json.loads(raw)
+    return CommitProvenance(
+        actor=data["actor"],
+        trigger=data["trigger"],
+        decision_id=data["decision_id"],
+        basis=tuple(data["basis"]),
+        at=datetime.fromisoformat(data["at"]),
+    )
+
+
+class SqliteStoreBase:
+    """Connection owner with an explicit async lifecycle, shared by the SQLite adapters.
+
+    Subclasses set ``_SCHEMA_SQL`` (semicolon-separated DDL, applied idempotently on connect) and
+    provide synchronous ``_sync_*`` methods run through :meth:`_run`. ``path`` defaults to a
+    per-instance in-memory database; pass a file path (the same one to several adapters) for
+    durability. An injected ``connection`` is caller-owned and is **not** closed here.
+    """
+
+    _SCHEMA_SQL: str = ""
+
+    def __init__(
+        self,
+        path: str | os.PathLike[str] | None = None,
+        *,
+        connection: sqlite3.Connection | None = None,
+        busy_timeout: float = 5.0,
+    ) -> None:
+        self._owns_connection = connection is None
+        if connection is None:
+            db_path = ":memory:" if path is None else str(path)
+            connection = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None)
+        self._conn = connection
+        self._db_lock = threading.Lock()
+        self._gate = asyncio.Lock()
+        self._close_task: asyncio.Task[None] | None = None
+        self._inflight: set[asyncio.Future[Any]] = set()
+        self._closed = False
+        with self._db_lock:
+            self._conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout * 1000)}")
+            self._conn.execute("PRAGMA foreign_keys = ON")
+            with contextlib.suppress(sqlite3.DatabaseError):
+                # :memory: and some filesystems do not support WAL; either is fine here.
+                self._conn.execute("PRAGMA journal_mode = WAL")
+            for statement in self._SCHEMA_SQL.split(";"):
+                if statement.strip():
+                    self._conn.execute(statement)
+
+    async def _run(self, fn: Callable[..., _T], *args: Any) -> _T:
+        """Run synchronous ``fn(conn, *args)`` in a worker thread, serialized and close-safe.
+
+        The result is shielded from cancellation so the worker always finishes; the future stays
+        tracked until it truly completes, so ``close`` cannot tear the connection down under it.
+        """
+        if self._closed:
+            raise StorageClosedError("storage adapter is closed")
+        async with self._gate:
+            if self._closed:
+                raise StorageClosedError("storage adapter is closed")
+            future = asyncio.ensure_future(asyncio.to_thread(self._guarded, fn, *args))
+            self._inflight.add(future)
+            future.add_done_callback(self._inflight.discard)
+            return await asyncio.shield(future)
+
+    def _guarded(self, fn: Callable[..., _T], *args: Any) -> _T:
+        with self._db_lock:
+            return fn(self._conn, *args)
+
+    async def close(self) -> None:
+        """Finish cleanup even if one caller cancels; all callers await the same close."""
+        if self._close_task is None:
+            # No suspension between rejecting new work and publishing the cleanup task.
+            self._closed = True
+            self._close_task = asyncio.create_task(self._finish_close())
+        await asyncio.shield(self._close_task)
+
+    async def _finish_close(self) -> None:
+        async with self._gate:
+            while self._inflight:
+                await asyncio.gather(*list(self._inflight), return_exceptions=True)
+            if self._owns_connection:
+                await asyncio.to_thread(self._close_connection)
+
+    def _close_connection(self) -> None:
+        with self._db_lock:
+            self._conn.close()
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        await self.close()

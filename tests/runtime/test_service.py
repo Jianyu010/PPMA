@@ -12,13 +12,13 @@ from pathlib import Path
 import anyio
 import pytest
 
-from ppma.adapters.models.fake import FakeDecider
-from ppma.agents.sandbox import Sandbox
-from ppma.epistemic.expiry import ExpiryPolicy
-from ppma.epistemic.triggers import EventTrigger
-from ppma.gateway.harness import DispatchEnvelope, DispatchResult
-from ppma.runtime.demo_clock import DemoClock
-from ppma.runtime.router import Router
+from ppma.core.expiry import ExpiryPolicy
+from ppma.core.triggers import EventTrigger
+from ppma.hyper_agent.adapters.models.fake import FakeDecider
+from ppma.hyper_agent.ports.harness import DispatchEnvelope, DispatchResult
+from ppma.missions.sandbox import Sandbox
+from ppma.runtime.demo.clock import DemoClock
+from ppma.runtime.ingress.router import Router
 from ppma.runtime.service import Runtime, _causes
 from ppma_contracts.converse import ConverseDelta, ConverseDone, ConverseRequest
 from ppma_contracts.ingest import MessageBatch
