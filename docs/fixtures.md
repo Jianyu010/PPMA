@@ -135,7 +135,9 @@ file is also the acceptance list the LLM path must reach (PPMA#79).
 `--cassette PATH` is required for `record` and `replay`; `--inference` other than `builtin`
 cannot be combined with `--inference-fixtures`. Record and replay key each entry by the exact
 request content (the replay wrappers' default request keys), not by the fixture selectors, so a
-take replays when its inputs — the epoch and the presenter's inputs — match the recording.
+take replays when its inputs — the epoch and the presenter's inputs — match the recording. In
+record mode a key already in the cassette is answered from it, so a take replays exactly and
+repeated questions cost no model call.
 
 `--settle-timeout SECONDS` (float > 0, demo only) bounds how long a `/_demo/clock` move waits for
 the work it woke; the default is 5 s for `builtin`/`replay` and 600 s for `llm`/`record`, so a live

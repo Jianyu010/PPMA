@@ -203,5 +203,5 @@ class FixtureStore(CassetteStore):
             raise CassetteError("relative fixtures require an explicit epoch")
         return found[0].record(context)
 
-    async def put(self, record: AnyRecord) -> None:
+    async def put(self, record: AnyRecord) -> AnyRecord:
         raise CassetteError("hand-authored fixtures are replay-only")
