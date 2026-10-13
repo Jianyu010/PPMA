@@ -1,0 +1,249 @@
+"""Batch intake and batch action over committed state (PPMA#168)."""
+
+import json
+from datetime import UTC, datetime
+from typing import Any, cast
+
+import pytest
+from pydantic import BaseModel
+
+from ppma.adapters.storage.memory import InMemoryStateStore
+from ppma.epistemic._pipeline_pending import PENDING_KEY
+from ppma.epistemic._pipeline_plans import ActionPlan, BatchIntakePlan, IntakePlan
+from ppma.epistemic.decisions import ActivationDecision, DecisionKind
+from ppma.epistemic.pipeline import Pipeline
+from ppma.epistemic.triggers import BACKGROUND, EventTrigger, SurfaceChangedTrigger
+from ppma.gateway import (
+    DecideRequest,
+    Decision,
+    Extraction,
+    GenerateRequest,
+    Generation,
+    ModelProvenance,
+    Usage,
+)
+from ppma.persistence.read import CommitProvenance
+from ppma.persistence.write import StateChange
+from ppma_contracts.envelope import Kind, Message, Source
+
+NOW = datetime(2026, 10, 13, 6, tzinfo=UTC)
+PROVENANCE = ModelProvenance(adapter="stub", model="stub", at=NOW, request_id="req-1")
+COMMIT = CommitProvenance(actor="test", trigger="test", decision_id=None, basis=(), at=NOW)
+
+
+def message(number: int) -> Message:
+    return Message(
+        id=f"01JZ{number:022d}",
+        kind=Kind.EVENT,
+        type="notes.page_saved",
+        space="demo",
+        source=Source(app="notes", app_version="0.1.0"),
+        occurred_at=NOW,
+        payload={"n": number},
+    )
+
+
+def _observe_plan(event_id: str) -> dict[str, Any]:
+    return {
+        "event_id": event_id,
+        "operations": [
+            {
+                "op": "observe",
+                "provenance": {"at": NOW.isoformat()},
+                "observation": {
+                    "category": "episode",
+                    "claim": {
+                        "text": f"page {event_id}",
+                        "data": {
+                            "source": "notes",
+                            "occurrence_id": event_id,
+                            "event_id": event_id,
+                        },
+                    },
+                    "source": {"app": "notes", "event_id": event_id},
+                    "observed_at": NOW.isoformat(),
+                    "origin": "app_fact",
+                },
+            }
+        ],
+        "rationale": f"plan {event_id}",
+    }
+
+
+class Stub:
+    """An extractor/generator/decider that answers a whole batch in one call."""
+
+    def __init__(self) -> None:
+        self.extracts = 0
+        self.generates = 0
+        self.sent: dict[str, Any] | None = None
+        self.plan: dict[str, Any] = {}
+
+    async def extract[T: BaseModel](
+        self, content: str, schema: type[T], *, task: str
+    ) -> Extraction[T]:
+        payload = json.loads(content)
+        if schema is BatchIntakePlan:
+            self.extracts += 1
+            self.sent = payload
+            plans = [_observe_plan(event["id"]) for event in payload["events"]]
+            value: BaseModel = BatchIntakePlan.model_validate({"plans": plans})
+        elif schema is IntakePlan:
+            value = IntakePlan.model_validate(self.plan)
+        elif schema is ActionPlan:
+            value = ActionPlan.model_validate_json(content)
+        else:
+            value = schema.model_validate({})
+        return Extraction(
+            value=cast(T, value), confidence=None, calibrated=False, provenance=PROVENANCE
+        )
+
+    async def generate(self, request: GenerateRequest) -> Generation:
+        self.generates += 1
+        return Generation(
+            text=json.dumps({"commands": [], "rationale": "reviewed the batch"}),
+            usage=Usage(),
+            provenance=PROVENANCE,
+        )
+
+    async def stream(self, request: GenerateRequest) -> Any:
+        yield ""
+
+    async def decide(self, request: DecideRequest) -> Decision:
+        share = 1.0 / len(request.options)
+        return Decision(
+            value=request.options[0],
+            probabilities={option: share for option in request.options},
+            calibrated=True,
+            provenance=PROVENANCE,
+        )
+
+
+def pipeline(state: InMemoryStateStore, stub: Stub) -> Pipeline:
+    return Pipeline(state, stub, stub, stub, clock=lambda: NOW)
+
+
+def _operation_event_ids(decision: ActivationDecision) -> list[str]:
+    delta = next(delta for delta in decision.deltas if delta.key.startswith("memory/operations/"))
+    value = delta.value or {}
+    return [
+        operation["observation"]["source"]["event_id"]
+        for operation in value["operations"]
+        if "observation" in operation
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_batch_intake_makes_one_call_with_per_event_decisions() -> None:
+    state = InMemoryStateStore(clock=lambda: NOW)
+    stub = Stub()
+    pipe = pipeline(state, stub)
+    messages = [message(1), message(2), message(3)]
+    batch = tuple(messages)
+
+    decisions = []
+    for index, trigger_message in enumerate(messages):
+        decision = await pipe.run(
+            EventTrigger("demo", index + 1, trigger_message, batch=batch), BACKGROUND
+        )
+        assert decision is not None
+        decisions.append(decision)
+
+    assert stub.extracts == 1  # one shared memory.interpret call for the whole batch
+    assert stub.sent is not None
+    assert {event["id"] for event in stub.sent["events"]} == {m.id for m in messages}
+    assert stub.sent["event"]["id"] == messages[0].id  # this trigger's event is still "event"
+    assert stub.sent["categories"]  # the category vocabulary is part of the question
+    for index, (trigger_message, decision) in enumerate(zip(messages, decisions, strict=True)):
+        batch_refs = [ref.ref for ref in decision.basis if ref.kind == "batch"]
+        assert batch_refs == [f"{batch[0].id}:{index}/3"]
+        assert _operation_event_ids(decision) == [trigger_message.id]  # per-event provenance
+
+
+@pytest.mark.anyio
+async def test_unknown_category_and_unknown_item_are_dropped_with_a_reason() -> None:
+    state = InMemoryStateStore(clock=lambda: NOW)
+    stub = Stub()
+    stub.plan = {
+        "operations": [
+            {
+                "op": "observe",
+                "provenance": {"at": NOW.isoformat()},
+                "observation": {
+                    "category": "calendar.event",
+                    "claim": {"text": "unknown category", "data": {"event_id": "e"}},
+                    "source": {"app": "calendar", "event_id": "e"},
+                    "observed_at": NOW.isoformat(),
+                    "origin": "app_fact",
+                },
+            },
+            {
+                "op": "resolve",
+                "item_id": "ghost",
+                "reason": "model hallucinated a target",
+                "provenance": {"at": NOW.isoformat()},
+            },
+            {
+                "op": "observe",
+                "provenance": {"at": NOW.isoformat()},
+                "observation": {
+                    "category": "episode",
+                    "claim": {
+                        "text": "kept",
+                        "data": {"source": "notes", "occurrence_id": "e"},
+                    },
+                    "source": {"app": "notes", "event_id": "e"},
+                    "observed_at": NOW.isoformat(),
+                    "origin": "app_fact",
+                },
+            },
+        ],
+        "rationale": "model proposals",
+    }
+
+    decision = await pipeline(state, stub).run(EventTrigger("demo", 1, message(1)), BACKGROUND)
+
+    assert decision is not None
+    assert "dropped observe: unknown category 'calendar.event'" in decision.rationale
+    assert "dropped resolve: unknown item id 'ghost'" in decision.rationale
+    assert _operation_event_ids(decision) == ["01JZ0000000000000000000001"]  # the valid op stays
+
+
+async def _seed_pending(state: InMemoryStateStore, causes: tuple[str, ...]) -> None:
+    entries = [
+        {
+            "cause_id": cause,
+            "cause": {"type": "notes.page_saved", "source_app": "notes", "event_id": cause},
+            "diff": [f"surface/hubs/h{index}"],
+        }
+        for index, cause in enumerate(causes)
+    ]
+    await state.commit("demo", (StateChange(key=PENDING_KEY, value={"entries": entries}),), COMMIT)
+
+
+@pytest.mark.anyio
+async def test_one_action_pass_reviews_the_whole_batch_and_the_rest_are_noop() -> None:
+    state = InMemoryStateStore(clock=lambda: NOW)
+    stub = Stub()
+    pipe = pipeline(state, stub)
+    causes = ("e1", "e2", "e3")
+    await _seed_pending(state, causes)
+    version = await state.version("demo")
+
+    first = await pipe.run(
+        SurfaceChangedTrigger("demo", (), NOW, version, causes=causes), BACKGROUND
+    )
+    assert first is not None
+    assert stub.generates == 1  # the three surface changes are reviewed in one generate call
+    assert any(delta.key == PENDING_KEY for delta in first.deltas)
+    await state.commit(
+        "demo", tuple(StateChange(delta.key, delta.value) for delta in first.deltas), COMMIT
+    )
+
+    again = await pipe.run(
+        SurfaceChangedTrigger("demo", (), NOW, version, causes=causes), BACKGROUND
+    )
+    assert again is not None
+    assert again.kind is DecisionKind.NOOP
+    assert again.rationale == "Surface already reviewed"
+    assert stub.generates == 1
