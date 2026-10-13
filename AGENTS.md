@@ -102,6 +102,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   calibrates and commits; the cross-app know-how is suite-guide playbook text, not adapter prompts;
   `decide` returns `calibrated=False` and a suite config prior supplies the emitted confidence; the
   showing replays a recorded take with a loud replay miss.
+- 2026-10-13 — **LLM adapter at the south ports (PPMA#79)**: one OpenAI-compatible chat-completions
+  client (stdlib only, no new dependency) answers `extract`, `generate`, `decide` and the `Harness`
+  under the demo profile's `--inference {builtin,llm,record,replay}`. `record`/`replay` reuse the
+  cassette and fixture key functions; a replay miss logs ERROR. `--calibration` loads suite TOML
+  confidence into the `FixedCalibrator` (ADR-0013). `fake` is unchanged. Details: `docs/fixtures.md`.
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - 2026-10-13 — **Layered CI drafted (ADR-0021, Proposed; #117–#121)**: tier 1 `make check` +

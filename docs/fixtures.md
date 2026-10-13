@@ -112,3 +112,44 @@ The first proposal was posted on
 The built-in demo inference's hand-written rules (what `builtin:demo-health` decides, for every beat)
 are inventoried in [`specs/demo-inference-rules.md`](specs/demo-inference-rules.md) (PPMA#106). That
 file is also the acceptance list the LLM path must reach (PPMA#79).
+## Inference modes: builtin, llm, record, replay
+
+`ppma serve --profile demo` picks how the south ports answer with `--inference` (default
+`builtin` = the built-in hand-written health inference, described above; `fake` is unchanged):
+
+| `--inference` | What runs |
+|---|---|
+| `builtin` | The declared `_demo_*` fixtures (`builtin:demo-health`) or a suite pack via `--inference-fixtures`. |
+| `llm` | One OpenAI-compatible model answers `extract`, `generate`, `decide` and the `Harness` live. |
+| `record` | The same live model, wrapped by the existing replay adapters in record mode; answers are appended to the cassette at `--cassette PATH`. |
+| `replay` | The cassette only. The LLM client is never constructed; a miss is a loud ERROR (`replay miss: task=<task>`). |
+
+`--cassette PATH` is required for `record` and `replay`; `--inference` other than `builtin`
+cannot be combined with `--inference-fixtures`. Record and replay share the fixture key
+functions (task, trigger, semantic inputs, schema; the harness uses the `dispatch.run`
+`fixture_request` key), so recordings are keyed independently of ids and wall time.
+
+The LLM client is a small OpenAI-compatible `POST {base_url}/chat/completions` built on the
+standard library only. Configuration comes from the environment (see `.env.example`):
+
+- `PPMA_LLM_BASE_URL` — required for `llm`/`record`; a clear error if missing.
+- `PPMA_LLM_API_KEY` — optional; sent as `Authorization: Bearer <key>` only when set.
+- `PPMA_LLM_MODEL` — default `DeepSeek-V4.1-Flash`.
+- `PPMA_LLM_TIMEOUT` — seconds, default `120`.
+
+On the owner's Mac the gateway is reached through the loopback relay on hp-laptop; the Mac
+uses an ssh port forward, then PPMA's base URL has no key of its own:
+
+```sh
+ssh -N -L 127.0.0.1:18081:127.0.0.1:18081 jump@hp-laptop
+# PPMA_LLM_BASE_URL=http://127.0.0.1:18081/v1
+```
+
+Calibration for the LLM take is suite config, not core code: `--calibration PATH` loads a TOML
+file with `default = <float>` and a `[per_type]` table of `"<command type>" = <float>` into the
+`FixedCalibrator`; any value outside `[0, 1]` is a startup error. Without the flag the existing
+default is used (ADR-0013).
+
+A whole live take is recorded into a cassette; the showing replays that cassette with
+`--inference replay --cassette PATH` (no live model calls in the meeting). Presenter inputs must
+match the recording exactly.
