@@ -96,8 +96,8 @@ async def _dispatch(state: InMemoryStateStore, dispatch_id: str, status: str) ->
 @pytest.mark.anyio
 async def test_start_allocates_ascending_seq_and_finish_fills_the_decision() -> None:
     board = _board()
-    first = await board.start(_event(1), "background")
-    second = await board.start(_event(2), "background")
+    first = board.start(_event(1), "background")
+    second = board.start(_event(2), "background")
     assert (first.seq, second.seq) == (1, 2)
 
     board.finish(first, _handled("d1"))
@@ -116,7 +116,7 @@ async def test_start_allocates_ascending_seq_and_finish_fills_the_decision() -> 
 async def test_recent_keeps_only_the_last_window_in_order() -> None:
     board = _board()
     for index in range(25):
-        activity = await board.start(_event(index), "background")
+        activity = board.start(_event(index), "background")
         board.finish(activity, _handled())
     snapshot = await board.snapshot(SPACE)
     assert snapshot["head"] == 25
@@ -136,7 +136,7 @@ async def test_state_precedence_working_over_waiting_over_idle() -> None:
     assert waiting["current"] is None
     assert [wait["id"] for wait in waiting["waiting_for"]] == ["c1"]
 
-    activity = await board.start(_event(1), "background")
+    activity = board.start(_event(1), "background")
     working = await board.snapshot(SPACE)
     assert working["state"] == "working"
     assert working["current"] is not None
@@ -173,18 +173,19 @@ async def test_summaries_names_a_hub_for_an_action_and_a_kind_for_a_timer() -> N
         state,
         StateChange(key="surface/hubs/h1", value={"hub_id": "h1", "summary": "Weekly tennis"}),
     )
-    action = await board.start(
-        SurfaceChangedTrigger(SPACE, ("surface/hubs/h1",), NOW, 1), "background"
-    )
-    timer = await board.start(TimerTrigger(SPACE, "t1", NOW, {"kind": "hub_action"}), "background")
-    assert (action.phase, action.summary) == ("action", "reviewing Weekly tennis")
+    action = board.start(SurfaceChangedTrigger(SPACE, ("surface/hubs/h1",), NOW, 1), "background")
+    timer = board.start(TimerTrigger(SPACE, "t1", NOW, {"kind": "hub_action"}), "background")
     assert (timer.phase, timer.summary) == ("timer", "timer: hub_action")
+    # The hub's name is read when a snapshot is taken, never on the lane's path.
+    snapshot = await board.snapshot(SPACE)
+    assert action.phase == "action"
+    assert snapshot["recent"][0]["summary"] == "reviewing Weekly tennis"
 
 
 @pytest.mark.anyio
 async def test_a_fresh_board_starts_idle_at_head_zero() -> None:
     old = _board()
-    activity = await old.start(_event(1), "background")
+    activity = old.start(_event(1), "background")
     old.finish(activity, _handled())
 
     fresh = _board()
@@ -211,31 +212,42 @@ class _SlowHubs(InMemoryStateStore):
 
 
 @pytest.mark.anyio
-async def test_recent_stays_in_seq_order_when_starts_overlap() -> None:
-    # Codex review on #131: a surface start awaits its hub lookup; an event start that overlaps it
-    # must not end up before it in `recent` with a later seq (or vice versa).
+async def test_start_never_waits_on_the_store() -> None:
+    # Codex review on #131: the board is diagnostic; a slow hub lookup must not delay the lane's
+    # hand-off to the Core. start() reads nothing, so it returns at once with seqs in order.
     state = _SlowHubs()
     board = _board(state)
-    slow = asyncio.create_task(
-        board.start(SurfaceChangedTrigger(SPACE, ("surface/hubs/h1",), NOW, 1), "background")
-    )
-    await asyncio.sleep(0)
-    fast = await board.start(_event(1), "interactive")
-    state.release.set()
-    late = await slow
+    surface = board.start(SurfaceChangedTrigger(SPACE, ("surface/hubs/h1",), NOW, 1), "background")
+    event = board.start(_event(1), "interactive")
+    assert (surface.seq, event.seq) == (1, 2)
+    assert surface.summary == "reviewing the surface"
 
-    seqs = [entry["seq"] for entry in (await board.snapshot(SPACE))["recent"]]
-    assert seqs == sorted(seqs)
-    assert seqs == [fast.seq, late.seq]
+
+class _BrokenHubs(InMemoryStateStore):
+    """A state store whose hub lookups fail."""
+
+    async def get(self, space: str, key: str) -> StateRecord | None:
+        if key.startswith("surface/hubs/"):
+            raise RuntimeError("store down")
+        return await super().get(space, key)
+
+
+@pytest.mark.anyio
+async def test_a_failing_hub_lookup_never_breaks_start_or_status() -> None:
+    board = _board(_BrokenHubs())
+    activity = board.start(SurfaceChangedTrigger(SPACE, ("surface/hubs/h1",), NOW, 1), "x")
+    snapshot = await board.snapshot(SPACE)
+    assert snapshot["current"]["seq"] == activity.seq
+    assert snapshot["current"]["summary"] == "reviewing the surface"
 
 
 @pytest.mark.anyio
 async def test_a_running_activity_outlives_the_history_window() -> None:
     # Codex review on #131: newer finished activities must not evict one that is still running.
     board = DemoActivity(sim_clock=lambda: NOW, wall_clock=_Wall(), state=None, window=2)
-    running = await board.start(_event(1), "interactive")
+    running = board.start(_event(1), "interactive")
     for seq in (2, 3, 4):
-        board.finish(await board.start(_event(seq), "interactive"), _handled(f"d{seq}"))
+        board.finish(board.start(_event(seq), "interactive"), _handled(f"d{seq}"))
 
     snapshot = await board.snapshot(SPACE)
 
@@ -269,7 +281,7 @@ async def test_a_snapshot_describes_one_instant() -> None:
     state = _SlowList()
     board = _board(state)
     state.release.set()
-    activity = await board.start(_event(1), "interactive")
+    activity = board.start(_event(1), "interactive")
     state.release.clear()
 
     pending = asyncio.create_task(board.snapshot(SPACE))
@@ -313,3 +325,15 @@ async def test_waiting_for_never_reports_a_command_settled_during_the_read() -> 
 
     assert snapshot["waiting_for"] == []
     assert snapshot["state"] == "idle"
+
+
+def test_a_failing_board_call_never_reaches_the_lane() -> None:
+    # The Runtime runs every board call through `_observe`: a broken diagnostic is logged and
+    # the trigger still goes to the Core.
+    from ppma.runtime.service import _observe
+
+    def broken() -> int:
+        raise RuntimeError("board down")
+
+    assert _observe(broken) is None
+    assert _observe(lambda: 7) == 7

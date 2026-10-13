@@ -9,6 +9,7 @@ only — it never decides domain truth and never commits state.
 """
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -63,6 +64,18 @@ def _causes(trigger: Trigger) -> tuple[str, ...]:
     if isinstance(trigger, TimerTrigger):
         return (f"timer:{trigger.timer_id}",)
     return ()
+
+
+LOG = logging.getLogger(__name__)
+
+
+def _observe[T](call: Callable[[], T]) -> T | None:
+    """Run one diagnostic activity-board call; a failure is logged, never raised into the lane."""
+    try:
+        return call()
+    except Exception:
+        LOG.warning("demo activity board failed; processing continues", exc_info=True)
+        return None
 
 
 class Runtime:
@@ -191,15 +204,15 @@ class Runtime:
         on_delta: Callable[[str], Awaitable[None]] | None,
     ) -> Handled:
         board = self.activity
-        activity = await board.start(trigger, profile.name) if board is not None else None
+        activity = _observe(lambda: board.start(trigger, profile.name)) if board else None
         try:
             handled = await self._core.handle(trigger, profile, on_delta=on_delta)
         except BaseException:
             if board is not None and activity is not None:
-                board.finish(activity, None)
+                _observe(lambda: board.finish(activity, None))
             raise
         if board is not None and activity is not None:
-            board.finish(activity, handled)
+            _observe(lambda: board.finish(activity, handled))
         if handled.decision.dispatch is not None and handled.dispatch_id is not None:
             task = asyncio.create_task(
                 self._dispatches.start_dispatch(

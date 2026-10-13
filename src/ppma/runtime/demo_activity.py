@@ -14,6 +14,7 @@ command or dispatch is outstanding, else ``idle``.
 """
 
 import copy
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -32,6 +33,8 @@ from ppma.epistemic.triggers import (
 from ppma.persistence.read import StateReader
 from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.standard import COMMAND_OUTCOME
+
+LOG = logging.getLogger(__name__)
 
 ACTIVITY_WINDOW = 20
 """How many of a space's most recent activities the board keeps for ``recent``."""
@@ -72,6 +75,8 @@ class Activity:
     ended_wall: datetime | None = None
     decision_id: str | None = None
     activation: str | None = None
+    label_pending: bool = False
+    """The hub's name is still to be read into ``summary`` (done best-effort by ``snapshot``)."""
 
     def render(self) -> Snapshot:
         """The JSON-ready shape of one activity (``started_at``/``started_wall`` ISO strings)."""
@@ -116,13 +121,15 @@ class DemoActivity:
         self._heads: dict[str, int] = {}
 
     # ------------------------------------------------------------------ record
-    async def start(self, trigger: Trigger, lane: str | None) -> Activity:
-        """Record a running activity for a trigger a lane just handed to the Core."""
+    def start(self, trigger: Trigger, lane: str | None) -> Activity:
+        """Record a running activity for a trigger a lane is handing to the Core.
+
+        Synchronous and store-free: the board is diagnostic, so it must never delay (or, by
+        failing, stop) the hand-off. A hub's name is read later, best-effort, by ``snapshot``.
+        """
         space = trigger.space
         kind, ref = self._identify(trigger)
-        summary = await self._summary(trigger)
-        # Allocate the seq and append in one synchronous step, after the only await: two starts
-        # that overlap (a slow hub lookup) can then never land in ``recent`` out of seq order.
+        hub_id = self._hub_id(trigger)
         seq = self._heads.get(space, 0) + 1
         self._heads[space] = seq
         activity = Activity(
@@ -131,10 +138,11 @@ class DemoActivity:
             lane=lane,
             trigger_kind=kind,
             trigger_ref=ref,
-            hub_id=self._hub_id(trigger),
-            summary=summary,
+            hub_id=hub_id,
+            summary=self._summary(trigger),
             started_at=self._sim_clock(),
             started_wall=self._wall_clock(),
+            label_pending=isinstance(trigger, SurfaceChangedTrigger) and hub_id is not None,
         )
         # History is strictly the newest ``window`` by seq; running activities are tracked on
         # their own, so one that runs long is still reported as working (and never pushes a
@@ -161,6 +169,7 @@ class DemoActivity:
         """Render status fields for ``space`` (state precedence working > waiting > idle)."""
         # Read the stores first; then render every in-memory field in one synchronous step, so
         # an activity starting or finishing during the read cannot split the snapshot.
+        await self._label_hubs(space)
         waiting_for = await self._waiting_for(space)
         running = list(self._running.get(space, {}).values())
         # `recent` is strictly the newest `window`; an activity that has aged out of it while
@@ -218,12 +227,28 @@ class DemoActivity:
             return str(hub_id) if hub_id else None
         return None
 
-    async def _summary(self, trigger: Trigger) -> str:
+    async def _label_hubs(self, space: str) -> None:
+        """Name the hub each action pass reviews (once each); a failed read keeps the default."""
+        pending = [
+            activity
+            for activity in [*self._recent.get(space, []), *self._running.get(space, {}).values()]
+            if activity.label_pending
+        ]
+        for activity in pending:
+            activity.label_pending = False  # one attempt, even if two snapshots overlap
+            try:
+                label = await self._hub_label(space, activity.hub_id)
+            except Exception:  # diagnostics only: a broken read never breaks /_demo/status
+                LOG.warning("demo activity: could not read hub %s", activity.hub_id, exc_info=True)
+                continue
+            if label:
+                activity.summary = f"reviewing {label}"
+
+    def _summary(self, trigger: Trigger) -> str:
         if isinstance(trigger, EventTrigger):
             return f"taking in {trigger.message.type} from {trigger.message.source.app}"
         if isinstance(trigger, SurfaceChangedTrigger):
-            label = await self._hub_label(trigger.space, self._hub_id(trigger))
-            return f"reviewing {label}" if label else "reviewing the surface"
+            return "reviewing the surface"
         if isinstance(trigger, TimerTrigger):
             kind = trigger.payload.get("kind")
             if kind == COMMAND_EXPIRY:
