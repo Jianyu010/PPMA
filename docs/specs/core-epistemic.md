@@ -26,6 +26,11 @@ Questions that go through the selector:
 review (`_pipeline_dispatch`) already sends only the authorized scope and the candidate; neither
 needs the selector. Both still have budgets defined.
 
+An action review binds every command without a `hub_id` (and a dispatch without one) to the single
+hub in its `diff`, so the command stays linked to the hub it serves and the hub resumes when its
+outcome arrives; with several hubs under review an unbound command stays unbound and the reason is
+recorded in the decision rationale (PPMA#215).
+
 ## Selection rule
 
 Deterministic and pure. Highest priority first; an element that does not fit under the budget is

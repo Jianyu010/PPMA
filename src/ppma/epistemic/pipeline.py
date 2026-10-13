@@ -7,6 +7,7 @@ model adapters and guide data, rather than this domain-independent orchestration
 
 import json
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -55,6 +56,31 @@ CORE_REQUEST_FALLBACK = (
     "Core fallback: a user request always surfaces without a user-facing command"
 )
 """Rationale recorded on the acknowledgement the core issues for an unanswered user request."""
+
+
+def _reviewed_hubs(diff: Sequence[str]) -> tuple[str, ...]:
+    """The ids of the hubs whose ``surface/hubs/<id>`` key is in ``diff``, in first-seen order."""
+    return tuple(
+        dict.fromkeys(
+            key.removeprefix("surface/hubs/") for key in diff if key.startswith("surface/hubs/")
+        )
+    )
+
+
+def _bind_hub(candidate: ToolCandidate, hubs: Sequence[str]) -> tuple[ToolCandidate, str | None]:
+    """Bind an unbound command to the single hub under review, else say why it stays unbound.
+
+    A candidate that names its own hub keeps it. With several hubs under review only the model can
+    say which one a command serves, so an unbound command stays unbound and the reason is recorded
+    (PPMA#215).
+    """
+    if candidate.hub_id is not None:
+        return candidate, None
+    if len(hubs) == 1:
+        return candidate.model_copy(update={"hub_id": hubs[0]}), None
+    if hubs:
+        return candidate, f"command {candidate.type} has no hub: {len(hubs)} hubs under review"
+    return candidate, None
 
 
 class Pipeline:
@@ -161,6 +187,7 @@ class Pipeline:
         # The context's trigger is the change under review, never whatever intake ran last.
         cause = dict(selected[-1]["cause"]) if selected else {"kind": "surface"}
         diff = list(dict.fromkeys([*trigger.diff, *(k for e in selected for k in e["diff"])]))
+        hubs_under_review = _reviewed_hubs(diff)
         context = await self._context(trigger.space, cause)
         context["diff"] = diff
         action_question = self._question(context, "surface.action")
@@ -176,8 +203,12 @@ class Pipeline:
         commands: list[CommandDraft] = []
         scores: list[BasisRef] = []
         command_notes: list[str] = []
+        hub_notes: list[str] = []
         live = await live_statement_ids(self._state, trigger.space)
         for candidate in plan.commands:
+            candidate, hub_note = _bind_hub(candidate, hubs_under_review)
+            if hub_note is not None:
+                hub_notes.append(hub_note)
             outcome, note = await self._score(candidate, context, live)
             command_notes.append(note)
             if outcome is not None:
@@ -234,12 +265,23 @@ class Pipeline:
             *dict.fromkeys(scores),
         )
         dispatch = _dispatch_request(plan, live)
+        if dispatch is not None and dispatch.hub_id is None:
+            if len(hubs_under_review) == 1:
+                dispatch = replace(dispatch, hub_id=hubs_under_review[0])
+            elif hubs_under_review:
+                hub_notes.append(
+                    f"dispatch {dispatch.title} has no hub: "
+                    f"{len(hubs_under_review)} hubs under review"
+                )
+        rationale = plan.rationale
+        if hub_notes:
+            rationale = f"{rationale} — {'; '.join(hub_notes)}"
         if commands or dispatch is not None:
             # Commands and a dispatch proposed together are one decision; neither is dropped.
             return ActivationDecision(
                 decision_id,
                 DecisionKind.ISSUE_COMMAND if commands else DecisionKind.DISPATCH,
-                plan.rationale,
+                rationale,
                 basis=basis,
                 deltas=deltas,
                 commands=tuple(commands),
@@ -250,7 +292,7 @@ class Pipeline:
         return ActivationDecision(
             decision_id,
             DecisionKind.UPDATE_STATE,
-            plan.rationale,
+            rationale,
             basis=basis,
             deltas=deltas,
             expected_version=version,
