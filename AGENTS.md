@@ -97,6 +97,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   per distinct source of the commands it actually issues (after the Gate and deadline filter),
   right after the `state` refs; an unknown id is dropped and the command still issues. Demo
   fixtures name their sources. Human/API surface unchanged (internal provenance).
+- 2026-10-13 — **Route A decisions (ADR-0022):** one OpenAI-compatible adapter answers all model
+  questions behind the existing ports (no port change); the model proposes and the Core gates,
+  calibrates and commits; the cross-app know-how is suite-guide playbook text, not adapter prompts;
+  `decide` returns `calibrated=False` and a suite config prior supplies the emitted confidence; the
+  showing replays a recorded take with a loud replay miss.
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - 2026-10-13 — **Layered CI drafted (ADR-0021, Proposed; #117–#121)**: tier 1 `make check` +
