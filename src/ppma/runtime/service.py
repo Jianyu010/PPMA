@@ -9,6 +9,7 @@ only — it never decides domain truth and never commits state.
 """
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -34,7 +35,7 @@ from ppma.runtime.activation import ExpiryTimers, Sleeper, default_sleep
 from ppma.runtime.delivery import Delivery
 from ppma.runtime.dispatches import DispatchRunner
 from ppma.runtime.doorbell import Doorbell
-from ppma.runtime.lanes import Lane, LaneItem, Lanes
+from ppma.runtime.lanes import DEFAULT_RETRY, Lane, LaneItem, Lanes, RetryPolicy
 from ppma.runtime.router import Router
 from ppma.runtime.scheduler import Scheduler
 from ppma.runtime.sequencer import InboundSequencer
@@ -47,6 +48,8 @@ from ppma_contracts.converse import (
 )
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
+
+logger = logging.getLogger(__name__)
 
 _UNKNOWN_APP_VERSION = "0.0.0"
 
@@ -87,12 +90,14 @@ class Runtime:
         close: tuple[Callable[[], Awaitable[None]], ...] = (),
         inbound_quiet: float | None = None,
         parked: Callable[[asyncio.Task[Any]], bool] = lambda task: False,
+        retry: RetryPolicy = DEFAULT_RETRY,
     ) -> None:
         self._core = core
         self._router = router
         self._harness = harness
         self._sandbox = sandbox
         self._clock = clock
+        self._retry = retry
         self._tasks: set[asyncio.Task[None]] = set()
         self._state = state
         self._recovery_spaces = recovery_spaces
@@ -104,9 +109,33 @@ class Runtime:
         )
 
         lanes: dict[str, Lane] = {
-            INTERACTIVE.name: Lane(INTERACTIVE.name, INTERACTIVE, 4, self._handle),
-            BACKGROUND.name: Lane(BACKGROUND.name, BACKGROUND, 2, self._handle),
-            DISPATCHES.name: Lane(DISPATCHES.name, DISPATCHES, 1, self._handle),
+            INTERACTIVE.name: Lane(
+                INTERACTIVE.name,
+                INTERACTIVE,
+                4,
+                self._handle,
+                on_failure=self._record_failure,
+                retry=retry,
+                sleeper=sleep,
+            ),
+            BACKGROUND.name: Lane(
+                BACKGROUND.name,
+                BACKGROUND,
+                2,
+                self._handle,
+                on_failure=self._record_failure,
+                retry=retry,
+                sleeper=sleep,
+            ),
+            DISPATCHES.name: Lane(
+                DISPATCHES.name,
+                DISPATCHES,
+                1,
+                self._handle,
+                on_failure=self._record_failure,
+                retry=retry,
+                sleeper=sleep,
+            ),
         }
         self._lanes: Lanes = lanes
         self._dispatches = DispatchRunner(core, harness, sandbox, lanes, clock=clock, sleep=sleep)
@@ -226,6 +255,24 @@ class Runtime:
                         )
                     )
         return handled
+
+    async def _record_failure(self, item: LaneItem, error: BaseException, transient: bool) -> None:
+        """Record a trigger whose handling failed for good; re-arm or fail a timer (PPMA#109).
+
+        Transient failures were already retried in the lane, so reaching here means the retries
+        were exhausted (transient) or the failure was permanent. Either way the failure is
+        committed through the Core — never a silent drop. A committed timer is re-armed when the
+        failure was transient (the Core leaves it pending; the scheduler's ``refresh`` re-arms it
+        after a grace) and marked ``failed`` when permanent.
+        """
+        trigger = item.trigger
+        reason = f"{type(error).__name__}: {error}"
+        try:
+            await self._core.record_failure(trigger, reason, permanent=not transient)
+        except Exception:
+            logger.exception("could not record a failed trigger %r", trigger)
+        if self._scheduler is not None and isinstance(trigger, TimerTrigger):
+            await self._scheduler.refresh(trigger.space)
 
     def _schedule_command_expiries(self, space: str, handled: Handled) -> None:
         """Schedule one expiry timer per issued command (ADR-0011).

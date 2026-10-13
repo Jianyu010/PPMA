@@ -14,12 +14,14 @@ Guarantees:
 - Repeated polling and concurrent commits cannot duplicate a cursor: allocation is synchronous
   within the single event loop, and a read never allocates.
 
-The ``timer`` kind describes committed scheduler intents and their lifecycle changes.
+The ``timer`` kind describes committed scheduler intents and their lifecycle changes; the
+``failure`` kind renders a ``ppma.trigger_failed`` event (a trigger PPMA could not decide).
 """
 
 import copy
 from typing import Any
 
+from ppma.epistemic.commit import PPMA_TRIGGER_FAILED
 from ppma.epistemic.observations import LedgerObserved, Observation, StateObserved
 from ppma.persistence.read import JsonObject
 from ppma_contracts.envelope import Kind, Message
@@ -81,6 +83,8 @@ class DemoTap:
         if message.source.app == "ppma":
             if message.kind is Kind.COMMAND:
                 self._observe_command(message, at)
+            elif message.type == PPMA_TRIGGER_FAILED:
+                self._observe_failure(message, at)
             return
         if message.type == COMMAND_OUTCOME:
             self._observe_outcome(message, at)
@@ -112,6 +116,20 @@ class DemoTap:
                 "args": dict(message.payload),
                 "confidence": message.confidence,
                 "expires_at": message.expires_at.isoformat() if message.expires_at else None,
+            },
+        )
+
+    def _observe_failure(self, message: Message, at: str) -> None:
+        payload = dict(message.payload)
+        self._append(
+            message.space,
+            {
+                "at": at,
+                "kind": "failure",
+                "message_id": message.id,
+                "trigger": payload.get("trigger"),
+                "reason": payload.get("reason"),
+                "decision_id": payload.get("decision_id"),
             },
         )
 

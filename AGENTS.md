@@ -81,6 +81,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   is represented in the demo as a non-`about_me` `episode` item with `always_surface`, so it can
   drive the mail/action flow without rendering its raw text in the user view. Whether actionable
   event occurrences should be memory items is tracked in #122.
+- 2026-10-13 — **Failed trigger handling (PPMA#109)**: lanes retry transient south-port failures
+  (`TransientInferenceError`) with bounded exponential backoff; any other failure is permanent and
+  is recorded through the Core — a `ppma.trigger_failed` ledger event (demo tap kind `failure`) and
+  a NOOP decision explainable as "could not decide on X because Y". A committed timer is re-armed
+  on a transient failure and marked `failed` on a permanent one (never stuck `pending`); recovery
+  skips `failed` timers. Doorbell dedupe is kept, so the record is how a lost event stays visible.
 - 2026-10-13 — **Plan changed: real Route A for Wed 2026-10-21** (trackers PPMA#82, suite #60).
   The demo is shown live on 2026-10-21 and runs on real LLM calls at the south ports: one LLM for
   `extract`, `generate`, `Harness` and, for now, `decide` (`calibrated=False`; the Core calibrates,

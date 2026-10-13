@@ -27,6 +27,7 @@ from ppma.epistemic import records
 from ppma.epistemic.decisions import (
     ActivationDecision,
     CommandDraft,
+    DecisionKind,
     Delta,
     StaleDecision,
 )
@@ -50,6 +51,13 @@ logger = logging.getLogger(__name__)
 
 CONVERSE_TURN = "converse.turn"
 """Message type of a recorded converse turn (docs/contract.md §4)."""
+
+PPMA_TRIGGER_FAILED = "ppma.trigger_failed"
+"""PPMA-internal ledger event recording a trigger it could not decide (PPMA#109).
+
+It is not a registered standard type, so delivery never streams it to apps; the demo ledger tap
+renders it as a ``failure`` entry and its decision record is readable through ``explain``.
+"""
 
 _DISPATCHES_PREFIX = "dispatches/"
 
@@ -214,6 +222,79 @@ class Committer:
             )
         )
         return result.records[0]
+
+    async def record_failure(
+        self,
+        space: str,
+        *,
+        decision_id: str,
+        trigger: str,
+        reason: str,
+        timer_key: str | None = None,
+        causation_id: str | None = None,
+        correlation_id: str | None = None,
+    ) -> Applied:
+        """Record a trigger that could not be handled, so it is never a silent drop (PPMA#109).
+
+        Commits a NOOP decision whose rationale reads ``could not decide on <trigger> because
+        <reason>`` (readable through ``explain``) and appends a ``ppma.trigger_failed`` event
+        (rendered by the demo tap as ``failure``). When ``timer_key`` names a still-pending
+        committed timer, that timer is marked ``failed`` in the same commit so it is never stuck
+        ``pending``.
+        """
+        at = self._clock()
+        rationale = f"could not decide on {trigger} because {reason}"
+        changes: list[StateChange] = [
+            StateChange(
+                key=records.decision_key(decision_id),
+                value={
+                    "kind": DecisionKind.NOOP.value,
+                    "rationale": rationale,
+                    "basis": [{"kind": "failure", "ref": trigger, "note": reason}],
+                    "trigger": trigger,
+                },
+            )
+        ]
+        if timer_key is not None:
+            timer = await self._state.get(space, timer_key)
+            if timer is not None and timer.value.get("status") == "pending":
+                changes.append(
+                    StateChange(
+                        key=timer_key,
+                        value={
+                            **timer.value,
+                            "status": "failed",
+                            "failure": reason,
+                            "failed_at": at.isoformat(),
+                        },
+                    )
+                )
+        provenance = CommitProvenance(
+            actor="epistemic.commit",
+            trigger=trigger,
+            decision_id=decision_id,
+            basis=(trigger,),
+            at=at,
+        )
+        result = await self._state.commit(space, tuple(changes), provenance)
+        self._observed(
+            StateObserved(
+                space=space,
+                version=result.version,
+                decision_id=decision_id,
+                changes=observed_changes([(change.key, change.value) for change in changes], at),
+            )
+        )
+        source = Source(app="ppma", app_version=self._ppma_version)
+        event = await self._append_event(
+            space,
+            source,
+            PPMA_TRIGGER_FAILED,
+            {"trigger": trigger, "reason": reason, "decision_id": decision_id},
+            causation_id=causation_id,
+            correlation_id=correlation_id,
+        )
+        return Applied(version=result.version, commands=(), events=(event.entry,))
 
     async def apply(
         self,

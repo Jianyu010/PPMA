@@ -2,8 +2,13 @@
 
 Each lane owns an ``asyncio.Queue`` and a fixed number of worker tasks that apply the lane's
 profile and handler to submitted items. ``interactive``, ``background`` and ``dispatches`` differ
-in profile and concurrency; new kinds of work add a lane, never a new reasoning path. A handler
-failure fails that item's future and is logged, and the worker keeps running.
+in profile and concurrency; new kinds of work add a lane, never a new reasoning path.
+
+Failure semantics (PPMA#109): the lane's handler is retried with bounded exponential backoff when
+it raises a **transient** south-port failure (``TransientInferenceError``; timeouts, 429s, dropped
+connections). Any other failure is **permanent**. Once retries are exhausted the lane reports the
+failure to its ``on_failure`` handler — the Runtime records it through the Core — and settles the
+item's future with the exception. A trigger failure is therefore never a silent drop.
 """
 
 import asyncio
@@ -13,10 +18,34 @@ from dataclasses import dataclass
 
 from ppma.epistemic.core import Handled
 from ppma.epistemic.triggers import Profile, Trigger
+from ppma.gateway.errors import is_transient
+from ppma.runtime.activation import Sleeper, default_sleep
 
 logger = logging.getLogger(__name__)
 
 Handler = Callable[[Trigger, Profile, Callable[[str], Awaitable[None]] | None], Awaitable[Handled]]
+
+
+@dataclass(frozen=True, slots=True)
+class RetryPolicy:
+    """Bounded exponential backoff for one lane item.
+
+    ``max_attempts`` counts the first try; ``delay(attempt)`` is ``base_delay * 2**(attempt-1)``.
+    """
+
+    max_attempts: int = 3
+    base_delay: float = 0.5
+
+    def delay(self, attempt: int) -> float:
+        """Seconds to wait before the ``attempt + 1``-th try."""
+        return self.base_delay * (2.0 ** (attempt - 1))
+
+
+DEFAULT_RETRY = RetryPolicy()
+"""The backoff used by the Runtime's lanes when none is given."""
+
+FailureHandler = Callable[["LaneItem", BaseException, bool], Awaitable[None]]
+"""Called after retries are exhausted with ``(item, error, transient)``; records the failure."""
 
 
 def _retrieve_outcome(future: asyncio.Future[Handled]) -> None:
@@ -42,11 +71,24 @@ class LaneItem:
 class Lane:
     """A bound queue of ``LaneItem``s processed by ``concurrency`` workers under ``profile``."""
 
-    def __init__(self, name: str, profile: Profile, concurrency: int, handler: Handler) -> None:
+    def __init__(
+        self,
+        name: str,
+        profile: Profile,
+        concurrency: int,
+        handler: Handler,
+        *,
+        on_failure: FailureHandler | None = None,
+        retry: RetryPolicy = DEFAULT_RETRY,
+        sleeper: Sleeper = default_sleep,
+    ) -> None:
         self._name = name
         self._profile = profile
         self._concurrency = concurrency
         self._handler = handler
+        self._on_failure = on_failure
+        self._retry = retry
+        self._sleep = sleeper
         self._queue: asyncio.Queue[tuple[LaneItem, asyncio.Future[Handled]]] = asyncio.Queue()
         self._workers: list[asyncio.Task[None]] = []
         self._pending: set[asyncio.Future[Handled]] = set()
@@ -90,14 +132,36 @@ class Lane:
                 future.cancel()
         self._pending.clear()
 
+    async def _attempt(self, item: LaneItem) -> Handled:
+        """Run the handler, retrying a transient failure with bounded exponential backoff."""
+        attempt = 1
+        while True:
+            try:
+                return await self._handler(item.trigger, self._profile, item.on_delta)
+            except Exception as exc:
+                if not is_transient(exc) or attempt >= self._retry.max_attempts:
+                    raise
+                delay = self._retry.delay(attempt)
+                logger.warning(
+                    "lane %s handler transient failure (attempt %d/%d), retrying in %.2fs: %s",
+                    self._name,
+                    attempt,
+                    self._retry.max_attempts,
+                    delay,
+                    exc,
+                )
+                await self._sleep(delay)
+                attempt += 1
+
     async def _worker(self) -> None:
         while True:
             item, future = await self._queue.get()
             try:
                 try:
-                    result = await self._handler(item.trigger, self._profile, item.on_delta)
+                    result = await self._attempt(item)
                 except Exception as exc:
                     logger.exception("lane %s handler failed", self._name)
+                    await self._report_failure(item, exc)
                     if not future.done():
                         future.set_exception(exc)
                 else:
@@ -105,6 +169,15 @@ class Lane:
                         future.set_result(result)
             finally:
                 self._queue.task_done()
+
+    async def _report_failure(self, item: LaneItem, exc: BaseException) -> None:
+        """Hand a permanently-failed item to the lane's failure handler, if it has one."""
+        if self._on_failure is None:
+            return
+        try:
+            await self._on_failure(item, exc, is_transient(exc))
+        except Exception:
+            logger.exception("lane %s failure handler failed", self._name)
 
 
 Lanes = Mapping[str, Lane]

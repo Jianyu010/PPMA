@@ -8,6 +8,12 @@ Modules: ``types`` (shared value types), ``models`` (model capability ports), ``
 (agent-harness port).
 """
 
+from ppma.gateway.errors import (
+    InferenceError,
+    PermanentInferenceError,
+    TransientInferenceError,
+    is_transient,
+)
 from ppma.gateway.harness import (
     Artifact,
     Budget,
@@ -54,9 +60,13 @@ __all__ = [
     "Generation",
     "Generator",
     "Harness",
+    "InferenceError",
     "MediaInput",
     "ModelProvenance",
     "Perceiver",
     "Perception",
+    "PermanentInferenceError",
+    "TransientInferenceError",
     "Usage",
+    "is_transient",
 ]
