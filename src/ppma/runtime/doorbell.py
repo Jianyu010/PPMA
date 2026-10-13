@@ -12,12 +12,14 @@ lost event visible is not a resend path but the failure recorded through the Cor
 `ppma.trigger_failed` ledger event and an explainable NOOP decision.
 """
 
+from collections.abc import Sequence
 from typing import Protocol
 
 from ppma.epistemic.core import EpistemicCore
-from ppma.epistemic.triggers import EventTrigger
+from ppma.epistemic.triggers import BACKGROUND, EventTrigger
 from ppma.runtime.lanes import LaneItem, Lanes
 from ppma.runtime.router import Router
+from ppma.runtime.sequencer import BatchRecordFailed
 from ppma_contracts.envelope import Message
 from ppma_contracts.errors import COMMANDS_NOT_ACCEPTED, SPACE_MISMATCH, VALIDATION
 from ppma_contracts.ingest import IngestResult, MessageBatch
@@ -96,3 +98,37 @@ class Doorbell:
                 LaneItem(trigger=EventTrigger(space=space, seq=result.entry.seq, message=message))
             )
         return True
+
+    async def record_batch(self, space: str, messages: Sequence[Message]) -> None:
+        """Record a canonical-ordered batch, routing and submitting each message (PPMA#168).
+
+        Every message is ingested through the Core in order (dedupe as today) and its lane item is
+        submitted as soon as it is recorded, so a mid-batch failure never strands an already
+        recorded message: ``BatchRecordFailed`` names the ids recorded before the failure. Messages
+        routed to the background lane share one batch tag — the whole batch's background-routed
+        messages, in canonical order — so their intake and action run once per batch.
+        """
+        lanes = {message.id: await self._router.route(message) for message in messages}
+        background = tuple(message for message in messages if lanes[message.id] == BACKGROUND.name)
+        batch = background if len(background) > 1 else ()
+        recorded: list[str] = []
+        for message in messages:
+            try:
+                result = await self._core.ingest(message)
+            except Exception as exc:
+                raise BatchRecordFailed(tuple(recorded), exc) from exc
+            if result.duplicate:
+                continue
+            recorded.append(message.id)
+            lane_name = lanes[message.id]
+            if lane_name is not None:
+                self._lanes[lane_name].submit_detached(
+                    LaneItem(
+                        trigger=EventTrigger(
+                            space=space,
+                            seq=result.entry.seq,
+                            message=message,
+                            batch=batch if lane_name == BACKGROUND.name else (),
+                        )
+                    )
+                )

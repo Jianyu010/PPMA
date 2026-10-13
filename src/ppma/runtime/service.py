@@ -60,9 +60,13 @@ def _utcnow() -> datetime:
 
 
 def _causes(trigger: Trigger) -> tuple[str, ...]:
-    """The cause ids under which intake recorded a trigger's surface change for review."""
+    """The cause ids under which intake recorded a trigger's surface change for review.
+
+    A batched ``EventTrigger`` names its whole batch, so the first member's action pass can review
+    everything the batch produced and the later members find it reviewed (PPMA#168).
+    """
     if isinstance(trigger, EventTrigger):
-        return (trigger.message.id,)
+        return tuple(message.id for message in trigger.batch) or (trigger.message.id,)
     if isinstance(trigger, TimerTrigger):
         return (f"timer:{trigger.timer_id}",)
     return ()
@@ -102,6 +106,7 @@ class Runtime:
         recovery_spaces: tuple[str, ...] = ("demo",),
         close: tuple[Callable[[], Awaitable[None]], ...] = (),
         inbound_quiet: float | None = None,
+        intake_batch_size: int = 1,
         parked: Callable[[asyncio.Task[Any]], bool] = lambda task: False,
         retry: RetryPolicy = DEFAULT_RETRY,
         activity: DemoActivity | None = None,
@@ -166,6 +171,8 @@ class Runtime:
                 self.doorbell.record,
                 lambda: not self._working(parked),
                 quiet=inbound_quiet,
+                batch_size=intake_batch_size,
+                record_batch=self.doorbell.record_batch,
             )
             if inbound_quiet is not None
             else None

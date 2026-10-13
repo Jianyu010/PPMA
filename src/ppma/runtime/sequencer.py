@@ -44,8 +44,24 @@ logger = logging.getLogger(__name__)
 Record = Callable[[str, Message], Awaitable[object]]
 """Records one message in a space and routes it (the doorbell's immediate path)."""
 
+RecordBatch = Callable[[str, Sequence[Message]], Awaitable[object]]
+"""Records a canonical-ordered batch in a space and routes each of its messages (PPMA#168)."""
+
 RECORD_ATTEMPTS = 3
 """Attempts to record a staged message before leaving it staged for recovery."""
+
+
+class BatchRecordFailed(Exception):
+    """A message in a batch could not be recorded; ``recorded`` are the ids recorded first.
+
+    The sequencer releases those ids from the stage and re-holds the rest, so a mid-batch failure
+    keeps the not-yet-recorded messages in canonical order (PPMA#168).
+    """
+
+    def __init__(self, recorded: tuple[str, ...], cause: BaseException) -> None:
+        self.recorded = recorded
+        self.__cause__ = cause
+        super().__init__(str(cause))
 
 
 class InboundStage(Protocol):
@@ -92,10 +108,18 @@ class InboundSequencer:
         *,
         quiet: float,
         max_hold: float = 60.0,
+        batch_size: int = 1,
+        record_batch: RecordBatch | None = None,
     ) -> None:
+        if batch_size < 1:
+            raise ValueError(f"batch_size must be at least 1, got {batch_size!r}")
+        if batch_size > 1 and record_batch is None:
+            raise ValueError("batch_size > 1 requires a record_batch callable")
         self._ledger = ledger
         self._stage = stage
         self._record = record
+        self._record_batch = record_batch
+        self._batch_size = batch_size
         self._idle = idle
         self._quiet = quiet
         self._max_hold = max_hold
@@ -179,15 +203,83 @@ class InboundSequencer:
                     continue
                 if self._idle():
                     break
-            held = canonical(self._held)[0]
-            self._held.remove(held)
+            batch = self._select_batch()
+            for held in batch:
+                self._held.remove(held)
             self._recording = True
             try:
-                await self._flush(held)
+                await self._flush_batch(batch)
             finally:
                 self._recording = False
                 if not self._held:
                     self._arrived.clear()
+
+    def _select_batch(self) -> list[_Held]:
+        """The canonical first held message plus same-space non-``user.*`` messages up to the size.
+
+        With ``batch_size`` 1 this is exactly the historical single-message flush. A ``user.*``
+        message is always flushed alone, as today, because a user is waiting.
+        """
+        ordered = canonical(self._held)
+        first = ordered[0]
+        if self._batch_size <= 1 or first.message.type.startswith("user."):
+            return [first]
+        batch = [first]
+        for held in ordered[1:]:
+            if len(batch) >= self._batch_size:
+                break
+            if held.space != first.space or held.message.type.startswith("user."):
+                continue
+            batch.append(held)
+        return batch
+
+    async def _flush_batch(self, batch: list[_Held]) -> None:
+        """Record a batch, releasing each recorded message; re-hold the rest on a failure."""
+        if len(batch) == 1 or self._record_batch is None:
+            await self._flush(batch[0])
+            return
+        space = batch[0].space
+        error: BaseException | None = None
+        try:
+            await self._record_batch(space, [held.message for held in batch])
+        except BatchRecordFailed as failed:
+            done = set(failed.recorded)
+            error = failed.__cause__ or failed
+        except Exception as exc:
+            done = set()
+            error = exc
+        else:
+            done = {held.message.id for held in batch}
+        for held in batch:
+            if held.message.id not in done:
+                continue
+            await self._stage.release_inbound(space, held.message.id)
+            self._failures.pop(held.message.id, None)
+            self._reserved.discard(held.message.id)
+        requeue: list[_Held] = []
+        for held in batch:
+            if held.message.id in done:
+                continue
+            message = held.message
+            failures = self._failures.get(message.id, 0) + 1
+            if failures < RECORD_ATTEMPTS:
+                self._failures[message.id] = failures
+                logger.error(
+                    "recording inbound message %s failed; retrying",
+                    message.id,
+                    exc_info=error,
+                )
+                requeue.append(held)
+                continue
+            logger.error(
+                "recording inbound message %s failed %d times; it stays staged for recovery",
+                message.id,
+                failures,
+                exc_info=error,
+            )
+            self._failures.pop(message.id, None)
+            self._reserved.discard(message.id)
+        self._held[0:0] = requeue  # canonical order holds
 
     async def _flush(self, held: _Held) -> None:
         """Record one staged message, then release it; on failure keep it staged and retry."""
