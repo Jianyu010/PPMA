@@ -349,7 +349,7 @@ class LLMInference:
         )
 
     async def stream(self, request: GenerateRequest) -> AsyncIterator[str]:
-        """Yield the whole generated text once (the relay is not a streaming endpoint here)."""
+        """Yield the whole generated text once (the endpoint is not streamed here)."""
         yield (await self.generate(request)).text
 
 

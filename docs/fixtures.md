@@ -163,12 +163,11 @@ modes (`llm`/`record`/`replay`) the lanes retry up to 6 attempts over about two 
 drop (PPMA#200). Every other failure (other HTTP 4xx, malformed JSON, an answer with no choices or
 text) is **permanent** and recorded as such.
 
-On the owner's Mac the gateway is reached through the loopback relay on hp-laptop; the Mac
-uses an ssh port forward, then PPMA's base URL has no key of its own:
+How the endpoint is reached (direct, behind a proxy, over a port forward) is deployment
+configuration; PPMA only needs the base URL, and a key only if the endpoint wants one:
 
 ```sh
-ssh -N -L 127.0.0.1:18081:127.0.0.1:18081 jump@hp-laptop
-# PPMA_LLM_BASE_URL=http://127.0.0.1:18081/v1
+# PPMA_LLM_BASE_URL=https://llm.example/v1
 ```
 
 Calibration for the LLM take is suite config, not core code: `--calibration PATH` loads a TOML

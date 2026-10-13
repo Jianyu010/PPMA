@@ -417,7 +417,7 @@ def test_transport_is_run_with_the_configured_timeout() -> None:
 
 @pytest.mark.live
 def test_live_extract_beat8_client_dinner() -> None:
-    """One real extract against the relay (see AGENTS.md §10). Skipped without a base URL."""
+    """One real extract against the endpoint (see AGENTS.md §10). Skipped without a base URL."""
     base_url = os.environ.get("PPMA_LLM_BASE_URL")
     if not base_url:
         pytest.skip("PPMA_LLM_BASE_URL is not set")
