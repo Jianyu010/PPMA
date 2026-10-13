@@ -275,6 +275,19 @@ def _category_vocabulary() -> list[dict[str, Any]]:
     ]
 
 
+def _with_event_identity(observation: Observation) -> Observation:
+    """Fill an event episode's missing ``source``/``occurrence_id`` from the event it came from."""
+    if observation.category != "episode":
+        return observation
+    data = dict(observation.claim.data)
+    if "source" in data and "occurrence_id" in data:
+        return observation
+    data.setdefault("source", observation.source.app)
+    data.setdefault("occurrence_id", observation.source.event_id)
+    claim = observation.claim.model_copy(update={"data": data})
+    return observation.model_copy(update={"claim": claim})
+
+
 def _valid_operations(
     operations: Sequence[MemoryOperation], items: Sequence[MemoryItem]
 ) -> tuple[tuple[MemoryOperation, ...], list[str]]:
@@ -282,6 +295,10 @@ def _valid_operations(
 
     The rehearsal crashed twice on a model-proposed ``calendar.event`` (PPMA#168); a bad proposal
     is recorded as a reason instead, never an exception. The built-in inference proposes neither.
+    An observation must carry its category's identity fields: an ``episode`` taken from an event
+    gets a missing ``source``/``occurrence_id`` from that event (facts of the event, not model
+    claims); any other observation missing one is dropped with the reason (rehearsal 3 lost 25
+    triggers to a ``KeyError`` on a missing ``source``).
     """
     active = {item.item_id for item in items if item.active}
     kept: list[MemoryOperation] = []
@@ -291,6 +308,17 @@ def _valid_operations(
         if observation is not None and observation.category not in DEFAULT_REGISTRY:
             dropped.append(f"dropped {operation.op}: unknown category {observation.category!r}")
             continue
+        if observation is not None:
+            observation = _with_event_identity(observation)
+            spec = DEFAULT_REGISTRY.get(observation.category)
+            missing = [name for name in spec.identity_fields if name not in observation.claim.data]
+            if missing:
+                dropped.append(
+                    f"dropped {operation.op}: {observation.category} lacks identity "
+                    f"field(s) {', '.join(missing)}"
+                )
+                continue
+            operation = operation.model_copy(update={"observation": observation})
         item_id = getattr(operation, "item_id", None)
         if isinstance(item_id, str) and item_id not in active:
             dropped.append(f"dropped {operation.op}: unknown item id {item_id!r}")
