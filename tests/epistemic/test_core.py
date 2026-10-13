@@ -295,13 +295,14 @@ def _fallback_draft() -> CommandDraft:
 
 def _proposing_fallbacks(
     *commands: CommandDraft,
+    extra: tuple[tuple[str, str, CommandDraft], ...] = (),
 ) -> EpistemicCore:
     fallback = ("r-1", "notes", _fallback_draft())
     ledger = InMemoryEventLedger(clock=lambda: _NOW)
     state = InMemoryStateStore(clock=lambda: _NOW)
     committer = Committer(ledger, state, clock=lambda: _NOW, ids=_ids())
     gate = Gate(state)
-    pipeline = _ProposesWithFallbacks(tuple(commands), (fallback,))
+    pipeline = _ProposesWithFallbacks(tuple(commands), (fallback, *extra))
     deliberation = Deliberation(FakeGenerator(), state, gate, ids=_ids(), pipeline=pipeline)
     return EpistemicCore(deliberation, gate, FixedCalibrator(), committer, clock=lambda: _NOW)
 
@@ -381,3 +382,20 @@ async def test_a_gate_rejected_command_leaves_no_memory_basis() -> None:
 
     assert handled.applied.commands == ()
     assert not [ref for ref in handled.decision.basis if ref.kind == "memory"]
+
+
+@pytest.mark.anyio
+async def test_two_unanswered_requests_each_get_an_acknowledgement() -> None:
+    # Review P2 on #141: an earlier fallback must not count as the answer to a later request
+    # (e.g. two pending requests reviewed together after a restart).
+    second = replace(
+        _fallback_draft(),
+        args={"title": "Request received", "body": "and this"},
+        effect_key="request:r-2",
+    )
+    handled = await _handle_request(_proposing_fallbacks(extra=(("r-2", "notes", second),)))
+
+    assert sorted(command.effect_key or "" for command in handled.decision.commands) == [
+        "request:r-1",
+        "request:r-2",
+    ]

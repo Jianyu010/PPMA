@@ -156,7 +156,8 @@ def user_correction_observation(message: Message, item: MemoryItem | None = None
             for field in DEFAULT_REGISTRY.get(category).identity_fields
             if field in item.claim.data
         }
-        data = {**identity, **data}
+        # The target's identity wins: the correction changes the claim, not which statement it is.
+        data = {**data, **identity}
     return Observation(
         category=category,
         claim=Claim(text=text, data=data),
@@ -164,6 +165,24 @@ def user_correction_observation(message: Message, item: MemoryItem | None = None
         observed_at=message.occurred_at,
         origin=Origin.USER,
         assertion=True,
+    )
+
+
+def correction_target(message: Message, items: tuple[MemoryItem, ...]) -> MemoryItem | None:
+    """The active memory item a correction names by ``statement_id``, if it resolves."""
+    statement_id = str(message.payload.get("statement_id") or "")
+    if not statement_id:
+        return None
+    return next((item for item in items if item.item_id == statement_id and item.active), None)
+
+
+def _is_user_pin(operation: MemoryOperation) -> bool:
+    observation = getattr(operation, "observation", None)
+    return (
+        observation is not None
+        and observation.origin is Origin.USER
+        and observation.assertion
+        and observation.category in _PINNABLE_CATEGORIES
     )
 
 
@@ -175,8 +194,7 @@ def user_correction_operation(
     A ``statement_id`` names the memory item (statement) the user is correcting; the correction
     retires that item's current claim instead of creating an unrelated identity (PPMA#141).
     """
-    statement_id = str(message.payload.get("statement_id") or "")
-    target = next((item for item in items if item.item_id == statement_id and item.active), None)
+    target = correction_target(message, items)
     provenance = _provenance(message, decision_id)
     if target is not None:
         return (
@@ -242,7 +260,15 @@ async def intake(
     extraction = await extractor.extract(json.dumps(context), IntakePlan, task="memory.interpret")
     operations = admitted_operations(extraction.value, trigger.message, decision_id)
     items = tuple(MemoryItem.model_validate(value) for value in context["memory"])
-    if trigger.message.type == "user.correction" and not _has_user_pin(operations):
+    if trigger.message.type == "user.correction" and correction_target(trigger.message, items):
+        # A correction that names a statement corrects THAT statement, whatever the adapter
+        # proposed: the adapter's own pins for it are replaced by the core's supersede, so there
+        # is never a second active pin for the same correction.
+        operations = (
+            *(operation for operation in operations if not _is_user_pin(operation)),
+            *user_correction_operation(trigger.message, items, decision_id),
+        )
+    elif trigger.message.type == "user.correction" and not _has_user_pin(operations):
         # The user's word beats inference: pin the correction even if the adapter omitted it.
         operations = (
             *operations,

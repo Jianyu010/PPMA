@@ -119,6 +119,40 @@ class ReinforcingInference(IgnoringInference):
         )
 
 
+class PinningInference(IgnoringInference):
+    """Pins every user correction as a new preference, as the built-in demo intake does."""
+
+    async def extract[T: BaseModel](
+        self, content: str, schema: type[T], *, task: str
+    ) -> Extraction[T]:
+        if task != "memory.interpret":
+            return await super().extract(content, schema, task=task)
+        plan = IntakePlan(
+            operations=[
+                Observe(
+                    observation=Observation(
+                        category="preference",
+                        claim=Claim(
+                            text="evening",
+                            data={"person": "user", "dimension": "evening", "context": "x"},
+                        ),
+                        source=SourceRef(app="megaentrance", event_id="e", kind="user"),
+                        observed_at=NOW,
+                        origin=Origin.USER,
+                        assertion=True,
+                    ),
+                    provenance=Provenance(at=NOW, trigger="e"),
+                )
+            ]
+        )
+        return Extraction(
+            value=schema.model_validate(plan.model_dump()),
+            confidence=None,
+            calibrated=False,
+            provenance=self._provenance(),
+        )
+
+
 def message(type_: str, payload: dict[str, Any]) -> Message:
     return Message(
         id="01JZ0000000000000000000001",
@@ -405,3 +439,37 @@ async def test_action_never_acknowledges_the_same_request_twice() -> None:
     assert decision is not None
     assert decision.kind is DecisionKind.UPDATE_STATE
     assert decision.commands == ()
+
+
+@pytest.mark.anyio
+async def test_a_named_correction_supersedes_even_when_the_adapter_pins_one() -> None:
+    # Review P1 on #141: the built-in demo pins every correction itself; a statement_id must still
+    # supersede the named item, without a second active pin.
+    state = InMemoryStateStore(clock=lambda: NOW)
+    claim = Claim(
+        text="morning",
+        data={"person": "user", "dimension": "wake", "context": "time", "value": "morning"},
+    )
+    item = _pinned_item("statement-1", claim)
+    await state.commit(
+        "demo",
+        (StateChange(key=f"memory/items/{item.item_id}", value=item.model_dump(mode="json")),),
+        PROVENANCE,
+    )
+    trigger = EventTrigger(
+        "demo", 1, message("user.correction", {"text": "evening", "statement_id": "statement-1"})
+    )
+    inference = PinningInference()
+    decision = await Pipeline(state, inference, inference, inference, clock=lambda: NOW).run(
+        trigger, BACKGROUND
+    )
+
+    assert decision is not None
+    items = item_values(decision)
+    active_pinned = [value for value in items if value["pinned"] and value["lifecycle"] == "active"]
+    assert len(active_pinned) == 1
+    assert active_pinned[0]["claim"]["text"] == "evening"
+    old = next(value for value in items if value["item_id"] == "statement-1")
+    assert old["lifecycle"] == "superseded"
+    # Review P2: the corrected item keeps the target's identity (person, dimension, context).
+    assert active_pinned[0]["identity_key"] == old["identity_key"]

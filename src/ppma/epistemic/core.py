@@ -250,9 +250,12 @@ class EpistemicCore:
         if not decision.fallbacks:
             return decision
         kept = list(decision.commands)
+        # Answered by the plan's own surviving commands only: an acknowledgement added for one
+        # request never counts as the answer to another (two pending requests after a restart).
+        answered = tuple(decision.commands)
         added = False
         for event_id, app, draft in decision.fallbacks:
-            if any(c.type.startswith("ui.") or c.target == app for c in kept):
+            if any(c.type.startswith("ui.") or c.target == app for c in answered):
                 continue
             if draft.effect_key is None:
                 draft = replace(draft, effect_key=f"request:{event_id}")
