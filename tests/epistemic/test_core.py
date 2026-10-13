@@ -261,3 +261,89 @@ async def test_commands_an_app_could_only_see_after_their_deadline_leave_a_noop(
     assert handled.decision.kind is DecisionKind.NOOP
     assert handled.applied.commands == ()
     assert "expired at 2026-10-09T13:00:00+00:00" in handled.decision.rationale
+
+
+class _ProposesWithFallbacks:
+    """A pipeline stub that proposes commands plus a scored request acknowledgement."""
+
+    def __init__(
+        self,
+        commands: tuple[CommandDraft, ...],
+        fallbacks: tuple[tuple[str, str, CommandDraft], ...],
+    ) -> None:
+        self._commands = commands
+        self._fallbacks = fallbacks
+
+    async def run(self, trigger: Trigger, profile: Profile) -> ActivationDecision | None:
+        del trigger, profile
+        return ActivationDecision(
+            "01JD" + "0" * 22,
+            DecisionKind.ISSUE_COMMAND if self._commands else DecisionKind.NOOP,
+            "Remind the user",
+            commands=self._commands,
+            fallbacks=self._fallbacks,
+        )
+
+
+def _fallback_draft() -> CommandDraft:
+    args = {"title": "Request received", "body": "remind me"}
+    return CommandDraft(
+        "notes", UI_NOTIFY, args, 0.9, True, "acknowledge", effect_key="request:r-1"
+    )
+
+
+def _proposing_fallbacks(
+    *commands: CommandDraft,
+) -> EpistemicCore:
+    fallback = ("r-1", "notes", _fallback_draft())
+    ledger = InMemoryEventLedger(clock=lambda: _NOW)
+    state = InMemoryStateStore(clock=lambda: _NOW)
+    committer = Committer(ledger, state, clock=lambda: _NOW, ids=_ids())
+    gate = Gate(state)
+    pipeline = _ProposesWithFallbacks(tuple(commands), (fallback,))
+    deliberation = Deliberation(FakeGenerator(), state, gate, ids=_ids(), pipeline=pipeline)
+    return EpistemicCore(deliberation, gate, FixedCalibrator(), committer, clock=lambda: _NOW)
+
+
+async def _handle_request(core: EpistemicCore) -> Handled:
+    await core.register_manifest(_manifest())
+    return await core.handle(
+        EventTrigger(space=_SPACE, seq=1, message=_event("notes.page_saved")), BACKGROUND
+    )
+
+
+@pytest.mark.anyio
+async def test_a_gate_rejected_ui_command_still_leaves_the_request_acknowledged() -> None:
+    bad = CommandDraft("notes", UI_NOTIFY, {"body": "missing title"}, 0.9, True, "bad")
+    handled = await _handle_request(_proposing_fallbacks(bad))
+
+    assert handled.decision.kind is DecisionKind.ISSUE_COMMAND
+    assert [command.message.payload["title"] for command in handled.applied.commands] == [
+        "Request received"
+    ]
+    assert handled.decision.commands[0].effect_key == "request:r-1"
+
+
+@pytest.mark.anyio
+async def test_an_expired_ui_command_still_leaves_the_request_acknowledged() -> None:
+    expired = CommandDraft(
+        "notes", UI_NOTIFY, {"title": "late", "body": "late"}, 0.9, True, "late", expires_at=_NOW
+    )
+    handled = await _handle_request(_proposing_fallbacks(expired))
+
+    assert handled.decision.kind is DecisionKind.ISSUE_COMMAND
+    assert [command.message.payload["title"] for command in handled.applied.commands] == [
+        "Request received"
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_surviving_ui_command_suppresses_the_core_fallback() -> None:
+    surviving = _draft("already answered", _NOW + timedelta(minutes=5))
+    handled = await _handle_request(_proposing_fallbacks(surviving))
+
+    assert handled.decision.kind is DecisionKind.ISSUE_COMMAND
+    assert [command.message.payload["title"] for command in handled.applied.commands] == [
+        "already answered"
+    ]
+    assert handled.decision.fallbacks == ()

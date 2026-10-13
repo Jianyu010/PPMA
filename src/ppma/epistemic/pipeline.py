@@ -163,11 +163,14 @@ class Pipeline:
             record.value.get("effect_key")
             for record in await self._state.list(trigger.space, prefix="commands/")
         }
-        for candidate in _request_acks(selected, commands, context, issued):
+        # Acknowledgements are scored here but returned separately: only the Core can tell, after
+        # the Gate and expiry filtering, whether the request is still unanswered (PPMA#141).
+        fallbacks: list[tuple[str, str, CommandDraft]] = []
+        for event_id, app, candidate in _request_acks(selected, context, issued):
             outcome = await self._score(candidate, context)
             if outcome is not None:
                 draft, score = outcome
-                commands.append(draft)
+                fallbacks.append((event_id, app, draft))
                 scores.append(score)
         deltas = (
             Delta(ACTION_CURSOR, {"version": version, "at": self._clock().isoformat()}),
@@ -212,6 +215,7 @@ class Pipeline:
                 commands=tuple(commands),
                 dispatch=dispatch,
                 expected_version=version,
+                fallbacks=tuple(fallbacks),
             )
         return ActivationDecision(
             decision_id,
@@ -220,6 +224,7 @@ class Pipeline:
             basis=basis,
             deltas=deltas,
             expected_version=version,
+            fallbacks=tuple(fallbacks),
         )
 
     async def _timer(self, trigger: TimerTrigger) -> ActivationDecision:
@@ -295,21 +300,20 @@ def _request_hub(
 
 def _request_acks(
     selected: Sequence[Entry],
-    commands: Sequence[CommandDraft],
     context: dict[str, Any],
     issued: set[Any],
-) -> list[ToolCandidate]:
-    """Core fallbacks for user requests that no user-facing command answers (ADR-0019 §4).
+) -> list[tuple[str, str, ToolCandidate]]:
+    """Core fallbacks for user requests that no surviving user-facing command answers (ADR-0019 §4).
 
-    A change caused by a ``user.request`` must leave the user with something: if the action plan
-    (or its scored commands) proposes no command to the requesting app and no ``ui.*`` command,
-    the core adds an acknowledgement ``ui.notify``. It is scored, gated and calibrated like any
-    command, ties back to the request's hub, and is keyed ``request:<event id>`` so the same
-    request is never answered twice.
+    A change caused by a ``user.request`` must leave the user with something: the core proposes a
+    scored acknowledgement ``ui.notify`` for every request still unanswered in state. The Core adds
+    it only after the Gate and expiry filtering leave no command to the requesting app and no
+    ``ui.*`` command (PPMA#141). The candidate ties back to the request's hub and is keyed
+    ``request:<event id>`` so the same request is never answered twice.
     """
     memory = context["memory"]
     hubs = context["hubs"]
-    acks: list[ToolCandidate] = []
+    acks: list[tuple[str, str, ToolCandidate]] = []
     for entry in selected:
         cause = entry["cause"]
         if cause.get("type") != "user.request":
@@ -318,20 +322,22 @@ def _request_acks(
         app = str(cause.get("source_app") or "")
         if not event_id or not app or f"request:{event_id}" in issued:
             continue
-        if any(command.type.startswith("ui.") or command.target == app for command in commands):
-            continue
         acks.append(
-            ToolCandidate(
-                target=app,
-                type="ui.notify",
-                args={
-                    "title": "Request received",
-                    "body": _request_text(memory, event_id),
-                    "severity": "info",
-                },
-                rationale=CORE_REQUEST_FALLBACK,
-                hub_id=_request_hub(memory, hubs, event_id),
-                effect_key=f"request:{event_id}",
+            (
+                event_id,
+                app,
+                ToolCandidate(
+                    target=app,
+                    type="ui.notify",
+                    args={
+                        "title": "Request received",
+                        "body": _request_text(memory, event_id),
+                        "severity": "info",
+                    },
+                    rationale=CORE_REQUEST_FALLBACK,
+                    hub_id=_request_hub(memory, hubs, event_id),
+                    effect_key=f"request:{event_id}",
+                ),
             )
         )
     return acks

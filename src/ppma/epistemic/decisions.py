@@ -98,6 +98,10 @@ class ActivationDecision:
     decision); DISPATCH — ``dispatch`` (and optionally ``deltas``). Every decision has an id, a
     one-line rationale and its basis (invariant 9).
     ``reply`` is the composed answer to a converse turn; any kind may carry one.
+
+    ``fallbacks`` are scored core acknowledgements for unanswered user requests, each
+    ``(request event id, requesting app, draft)``. They stay out of ``commands`` so the Core can
+    decide, after the Gate and expiry filtering, whether one is still needed (PPMA#141).
     """
 
     decision_id: str
@@ -109,6 +113,7 @@ class ActivationDecision:
     dispatch: DispatchRequest | None = None
     reply: str | None = None
     expected_version: int | None = None
+    fallbacks: tuple[tuple[str, str, CommandDraft], ...] = ()
 
     def __post_init__(self) -> None:
         if self.kind is DecisionKind.NOOP and (self.deltas or self.commands or self.dispatch):

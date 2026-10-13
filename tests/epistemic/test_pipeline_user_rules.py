@@ -168,7 +168,7 @@ async def test_intake_surfaces_a_user_request_the_adapter_ignores() -> None:
 
 
 @pytest.mark.anyio
-async def test_action_acknowledges_a_user_request_the_adapter_ignores() -> None:
+async def test_action_proposes_a_scored_fallback_for_a_user_request() -> None:
     state = InMemoryStateStore(clock=lambda: NOW)
     await seed_request(state, "req-1", "megaentrance")
     trigger = SurfaceChangedTrigger(
@@ -176,8 +176,13 @@ async def test_action_acknowledges_a_user_request_the_adapter_ignores() -> None:
     )
     decision = await pipeline(state).run(trigger, BACKGROUND)
     assert decision is not None
-    assert decision.kind is DecisionKind.ISSUE_COMMAND
-    (command,) = decision.commands
+    # The acknowledgement is proposed separately; the Core adds it once it survives filtering.
+    assert decision.commands == ()
+    assert decision.kind is DecisionKind.UPDATE_STATE
+    (fallback,) = decision.fallbacks
+    event_id, app, command = fallback
+    assert event_id == "req-1"
+    assert app == "megaentrance"
     assert command.type == "ui.notify"
     assert command.target == "megaentrance"
     assert command.effect_key == "request:req-1"
