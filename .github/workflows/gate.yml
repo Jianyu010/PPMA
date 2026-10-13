@@ -1,0 +1,171 @@
+# Tiers 2-4 of the layered CI (ADR-0021): the `ready` label, the scenario gate, and `merge-gate`.
+#
+# pull_request_target runs this file and scripts/ci_gate.py from main, never from the PR, so a PR
+# cannot change the rules that judge it. The PR's code runs only in `scenarios`, only after a
+# maintainer added `ready` on a commit whose tier-1 checks passed, with a read-only token.
+#
+# - guard: a new PR starts with `merge-gate` pending; new commits and title/body/base edits drop
+#   `ready`; `ready` from a non-maintainer, on a draft, on a conflicting PR or before tier 1 is
+#   green is removed with a comment (scripts/ci_gate.py).
+# - scenarios: full S1+S2 takes on `ppma serve --profile demo` (fixture inference, no model calls)
+#   with the suite pinned in ci/suite.ref, compared with ci/golden/ (`make scenarios`).
+# - finish: posts the `merge-gate` commit status, success only for the reviewed, still-current head
+#   whose tier-1 checks still pass.
+# - revoke: a tier-1 run on a PR (CI, PR hygiene) that starts sets `merge-gate` pending on its
+#   commit, and one that ends without success fails it (e.g. a re-run after `ready`).
+name: Gate
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited, labeled, unlabeled]
+  workflow_run:
+    workflows: [CI, PR hygiene]
+    types: [in_progress, completed]
+
+permissions: {}
+
+jobs:
+  guard:
+    if: ${{ github.event_name == 'pull_request_target' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+      issues: write
+      pull-requests: write
+      statuses: write
+    outputs:
+      proceed: ${{ steps.guard.outputs.proceed }}
+      sha: ${{ steps.guard.outputs.sha }}
+    steps:
+      # The base branch (main): the gate's own code, never the PR's.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci_gate.py
+          sparse-checkout-cone-mode: false
+
+      - id: guard
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REQUIRED_CHECKS: check,hygiene
+        run: python3 scripts/ci_gate.py guard
+
+  scenarios:
+    needs: guard
+    if: ${{ needs.guard.outputs.proceed == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: scenarios-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the PR head (the reviewed commit)
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.guard.outputs.sha }}
+          path: ppma
+          persist-credentials: false
+
+      - name: Resolve the pinned suite commit
+        id: suite
+        run: echo "ref=$(tr -d '[:space:]' < ppma/ci/suite.ref)" >> "$GITHUB_OUTPUT"
+
+      - name: Check out ppma-health-suite at ci/suite.ref
+        uses: actions/checkout@v7
+        with:
+          repository: ThinkFlowLab/ppma-health-suite
+          ref: ${{ steps.suite.outputs.ref }}
+          path: suite
+          ssh-key: ${{ secrets.SUITE_DEPLOY_KEY }}
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/uv.lock"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: suite/pnpm-lock.yaml
+
+      # The suite's lockfile fetches ppma-contracts from this (private) repo over ssh; this job's
+      # read-only token can read it over https instead.
+      - name: Let the suite's uv sync read PPMA with the job token
+        env:
+          TOKEN: ${{ github.token }}
+        run: git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "ssh://git@github.com/"
+
+      - name: Install the suite against this PPMA (make install)
+        run: >-
+          make -C suite install PPMA_DIR="$GITHUB_WORKSPACE/ppma"
+          UV_SYNC="uv sync --locked" PNPM_INSTALL="pnpm install --frozen-lockfile"
+
+      - name: Scenario gate (make scenarios)
+        run: make -C ppma scenarios SUITE_DIR="$GITHUB_WORKSPACE/suite"
+
+      - name: Upload takes (ledger, trace, director output, logs)
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: scenario-takes
+          path: suite/.data/ci/scenarios
+          retention-days: 14
+
+  finish:
+    needs: [guard, scenarios]
+    if: ${{ always() && needs.guard.outputs.proceed == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci_gate.py
+          sparse-checkout-cone-mode: false
+
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REQUIRED_CHECKS: check,hygiene
+        run: >-
+          python3 scripts/ci_gate.py finish
+          --pr ${{ github.event.pull_request.number }}
+          --sha ${{ needs.guard.outputs.sha }}
+          --result ${{ needs.scenarios.result == 'success' && 'success' || 'failure' }}
+
+  revoke:
+    if: >-
+      ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.conclusion != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci_gate.py
+          sparse-checkout-cone-mode: false
+
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          WORKFLOW: ${{ github.event.workflow_run.name }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion || github.event.action }}
+        run: python3 scripts/ci_gate.py revoke --sha "$SHA" --workflow "$WORKFLOW" --conclusion "$CONCLUSION"

@@ -16,7 +16,7 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0007](0007-provenance-internal-rationale-on-wire.md) | Provenance: always internal, rationale on the wire | Accepted |
 | [0008](0008-engine-independence-ports-and-adapters.md) | Engine independence via capability ports and adapters | Accepted |
 | [0009](0009-single-deliberation-core-runtime-lanes.md) | One Deliberation core; queues are Runtime lanes | Accepted |
-| [0010](0010-ci-equals-make-check.md) | CI runs `make check` and nothing else | Accepted |
+| [0010](0010-ci-equals-make-check.md) | CI runs `make check` and nothing else | Accepted; amended by 0021 when accepted |
 | [0011](0011-ppma-outputs-decisions-silence-is-a-missing-outcome.md) | PPMA only outputs decisions; silence is the outcome at the deadline | Accepted |
 | [0012](0012-one-repo-per-app-suite-apps-independent.md) | One repo per app suite; apps in a suite are independent | Accepted |
 | [0013](0013-apps-are-specialists-playbook-is-memory.md) | Apps are domain specialists; the cross-app playbook is memory | Accepted |
@@ -27,3 +27,4 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0018](0018-surface-hubs-and-attention.md) | The surface: exposed hubs with memory attached; attention drives proactivity | Accepted |
 | [0019](0019-intake-and-action-are-separate.md) | Intake and action are separate | Accepted |
 | [0020](0020-chat-is-an-agents-job.md) | Chat is an agent's job; PPMA is its memory and observes the conversation | Accepted |
+| [0021](0021-layered-ci-pr-gate-ready-label-scenarios-nightly.md) | Layered CI: PR gate, `ready` label, scenario gate, nightly | Proposed |
