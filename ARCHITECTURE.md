@@ -117,7 +117,11 @@ carry no `Warning:`/`Info:` prefix, and the `ui.notify` contract shape is unchan
 
 SQLite stores retain immutable events and versioned state with atomic optimistic commits. A shared
 `DemoClock` drives deadlines, scheduled action and dispatch budgets. `DemoTap` observes committed
-records, including timer intents. Reset swaps disjoint generations and clears stream resume IDs.
+records, including timer intents. `DemoActivity` (PPMA#116) observes the Runtime instead: each time
+a lane hands a trigger to the Core it records an activity (phase, lane, trigger, hub, summary, and
+the resulting decision when it returns), and it reads outstanding commands and dispatches from
+state; `GET /_demo/status` reports idle / working / waiting from it. It is read-only, demo-only
+and changes no ledger entry. Reset swaps disjoint generations and clears stream resume IDs.
 Every launch starts a fresh take; tap, stream delivery and command-expiry tasks are ephemeral.
 Restarted schedulers can reconcile persisted timer records, but the demo CLI does not resume a
 previous take automatically. Real model calls and learned calibration remain post-demo work.
@@ -190,7 +194,7 @@ below `epistemic` in the layer order (§11). Details in §4 and §5.
 | Component | Built modules | Planned (ADR-0016–0020) |
 |---|---|---|
 | 00 API | `api.app`, `api.sse`, `api.auth`, `api.demo` (`/_demo` only) | recall read route (ADR-0020) |
-| 01 Runtime | `runtime.doorbell`, `router`, `lanes`, `delivery`, `activation`, `dispatches`, `service`, `demo_clock`, `demo_tap`, `demo`, `scheduler` (demo profile) | command delivery/expiry recovery |
+| 01 Runtime | `runtime.doorbell`, `router`, `lanes`, `delivery`, `activation`, `dispatches`, `service`, `demo_clock`, `demo_tap`, `demo_activity`, `demo`, `scheduler` (demo profile) | command delivery/expiry recovery |
 | 02 Epistemic Core | `epistemic.core`, `triggers`, `decisions`, `records`, `observations`, `deliberation`, `gate`, `calibration`, `expiry`, `commit`, `views`, `pipeline`, `_pipeline_*`, `_dispatch_scope` | production model-backed intake/action |
 | 03 Agent Module | `agents.sandbox`, `agents.worker`, `agents.staging` | — |
 | 04 Persistence | `persistence.read`, `persistence.write` | other storage adapters |

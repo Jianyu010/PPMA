@@ -117,9 +117,12 @@ class DemoActivity:
     async def start(self, trigger: Trigger, lane: str | None) -> Activity:
         """Record a running activity for a trigger a lane just handed to the Core."""
         space = trigger.space
+        kind, ref = self._identify(trigger)
+        summary = await self._summary(trigger)
+        # Allocate the seq and append in one synchronous step, after the only await: two starts
+        # that overlap (a slow hub lookup) can then never land in ``recent`` out of seq order.
         seq = self._heads.get(space, 0) + 1
         self._heads[space] = seq
-        kind, ref = self._identify(trigger)
         activity = Activity(
             seq=seq,
             phase=self._phase(trigger),
@@ -127,7 +130,7 @@ class DemoActivity:
             trigger_kind=kind,
             trigger_ref=ref,
             hub_id=self._hub_id(trigger),
-            summary=await self._summary(trigger),
+            summary=summary,
             started_at=self._sim_clock(),
             started_wall=self._wall_clock(),
         )

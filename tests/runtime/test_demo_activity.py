@@ -1,5 +1,6 @@
 """Unit tests for ``ppma.runtime.demo_activity`` — the demo stage's activity board (PPMA#116)."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -9,7 +10,7 @@ from ppma.epistemic.commit import Applied
 from ppma.epistemic.core import Handled
 from ppma.epistemic.decisions import ActivationDecision, CommandDraft, DecisionKind
 from ppma.epistemic.triggers import EventTrigger, SurfaceChangedTrigger, TimerTrigger
-from ppma.persistence.read import CommitProvenance
+from ppma.persistence.read import CommitProvenance, StateRecord
 from ppma.persistence.write import StateChange
 from ppma.runtime.demo_activity import DemoActivity
 from tests.runtime.helpers import event as make_event
@@ -193,3 +194,35 @@ async def test_a_fresh_board_starts_idle_at_head_zero() -> None:
         "head": 0,
         "recent": [],
     }
+
+
+class _SlowHubs(InMemoryStateStore):
+    """A state store whose hub lookups block until released (a slow read during ``start``)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.release = asyncio.Event()
+
+    async def get(self, space: str, key: str) -> StateRecord | None:
+        if key.startswith("surface/hubs/"):
+            await self.release.wait()
+        return await super().get(space, key)
+
+
+@pytest.mark.anyio
+async def test_recent_stays_in_seq_order_when_starts_overlap() -> None:
+    # Codex review on #131: a surface start awaits its hub lookup; an event start that overlaps it
+    # must not end up before it in `recent` with a later seq (or vice versa).
+    state = _SlowHubs()
+    board = _board(state)
+    slow = asyncio.create_task(
+        board.start(SurfaceChangedTrigger(SPACE, ("surface/hubs/h1",), NOW, 1), "background")
+    )
+    await asyncio.sleep(0)
+    fast = await board.start(_event(1), "interactive")
+    state.release.set()
+    late = await slow
+
+    seqs = [entry["seq"] for entry in (await board.snapshot(SPACE))["recent"]]
+    assert seqs == sorted(seqs)
+    assert seqs == [fast.seq, late.seq]
