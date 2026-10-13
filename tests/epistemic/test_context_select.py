@@ -182,3 +182,50 @@ def test_the_guide_is_sent_whole_outside_the_budget() -> None:
     assert "### 14. Procedure 14" in chosen.context["guide"]
     assert chosen.context["memory"] == plain.context["memory"]
     assert chosen.chars == plain.chars <= BUDGETS["memory.interpret"]
+
+
+def _replica(app: str, observed_at: str) -> dict[str, Any]:
+    return {"event_id": f"{app}-{observed_at}", "source": {"app": app}, "observed_at": observed_at}
+
+
+def test_the_lunch_question_sees_mondays_over_target_meals() -> None:
+    # Rehearsal 3 (PPMA#197): six apps' manifests filled the intake budget, so the model saw 4
+    # memory items and could not count this week's over-target meals. Memory about the incoming
+    # event's app now ranks first, and only that app's manifest is sent for intake.
+    unrelated = []
+    for index in range(300):
+        entry = item(f"health-{index:03d}", note="v" * 300, occurred_at="2026-10-13T05:00:00+00:00")
+        entry["replicas"] = [_replica("health", "2026-10-13T05:00:00+00:00")]
+        unrelated.append(entry)
+    meals = []
+    for index, at in enumerate(
+        ["2026-10-12T08:05:00+00:00", "2026-10-12T12:45:00+00:00", "2026-10-12T19:30:00+00:00"]
+    ):
+        entry = item(f"meal-{index}", note="meal", occurred_at="2026-09-01T00:00:00+00:00")
+        entry["claim"]["data"]["source"] = "diet"
+        entry["replicas"] = [_replica("diet", at)]
+        meals.append(entry)
+    manifests = [
+        {"app": app, "tools": [{"name": f"{app}.tool", "schema": "s" * 3000}]}
+        for app in ("calendar", "diet", "health", "mail", "workout", "megaentrance")
+    ]
+    context = {
+        "memory": unrelated + meals,
+        "hubs": [],
+        "state_records": [],
+        "manifests": manifests,
+        "trigger": {"kind": "event", "type": "diet.meal_logged", "event_id": "lunch"},
+        "event": {"id": "lunch", "type": "diet.meal_logged", "source": {"app": "diet"}},
+        "guide": "",
+        "clock": "2026-10-13T12:40:00+00:00",
+    }
+
+    chosen = select_context(context, "memory.interpret")
+
+    ids = [entry["item_id"] for entry in chosen.context["memory"]]
+    assert {"meal-0", "meal-1", "meal-2"} <= set(ids)
+    assert [manifest["app"] for manifest in chosen.context["manifests"]] == ["diet"]
+    assert chosen.chars <= BUDGETS["memory.interpret"]
+    # Other tasks still see every manifest they can fit (they choose tools).
+    action = select_context(context, "surface.action")
+    assert len(action.context["manifests"]) > 1
