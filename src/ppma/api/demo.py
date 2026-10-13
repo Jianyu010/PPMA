@@ -109,7 +109,7 @@ async def status(request: Request, space: str = DEFAULT_DEMO_SPACE) -> dict[str,
 
 
 class DemoIsolation:
-    """Bind each request to one generation; serialize finite requests with reset."""
+    """Bind each request to one generation with a shared lease; reset takes it exclusively."""
 
     def __init__(self, app: ASGIApp, controller: DemoController) -> None:
         self.app = app
