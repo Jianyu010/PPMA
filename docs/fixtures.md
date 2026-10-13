@@ -108,3 +108,7 @@ issues. The ref is exactly the `statement_id` the same take's `/_demo/ledger` `m
 
 The first proposal was posted on
 [PPMA#54](https://github.com/Jianyu010/PPMA/issues/54#issuecomment-6110275348).
+
+The built-in demo inference's hand-written rules (what `builtin:demo-health` decides, for every beat)
+are inventoried in [`specs/demo-inference-rules.md`](specs/demo-inference-rules.md) (PPMA#106). That
+file is also the acceptance list the LLM path must reach (PPMA#79).
