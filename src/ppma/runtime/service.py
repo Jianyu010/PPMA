@@ -33,6 +33,7 @@ from ppma.gateway.harness import Harness
 from ppma.persistence.read import EventLedgerReader, StateReader
 from ppma.runtime.activation import ExpiryTimers, Sleeper, default_sleep
 from ppma.runtime.delivery import Delivery
+from ppma.runtime.demo_activity import DemoActivity
 from ppma.runtime.dispatches import DispatchRunner
 from ppma.runtime.doorbell import Doorbell
 from ppma.runtime.lanes import DEFAULT_RETRY, Lane, LaneItem, Lanes, RetryPolicy
@@ -67,6 +68,15 @@ def _causes(trigger: Trigger) -> tuple[str, ...]:
     return ()
 
 
+def _observe[T](call: Callable[[], T]) -> T | None:
+    """Run one diagnostic activity-board call; a failure is logged, never raised into the lane."""
+    try:
+        return call()
+    except Exception:
+        logger.warning("demo activity board failed; processing continues", exc_info=True)
+        return None
+
+
 class Runtime:
     """Wires the doorbell, router, lanes, delivery, expiry timers and dispatch runner together.
 
@@ -94,6 +104,7 @@ class Runtime:
         inbound_quiet: float | None = None,
         parked: Callable[[asyncio.Task[Any]], bool] = lambda task: False,
         retry: RetryPolicy = DEFAULT_RETRY,
+        activity: DemoActivity | None = None,
     ) -> None:
         self._core = core
         self._router = router
@@ -103,6 +114,7 @@ class Runtime:
         self._retry = retry
         self._tasks: set[asyncio.Task[None]] = set()
         self._state = state
+        self.activity = activity
         self._recovery_spaces = recovery_spaces
         self._close = close
         self._scheduler = (
@@ -219,7 +231,16 @@ class Runtime:
         profile: Profile,
         on_delta: Callable[[str], Awaitable[None]] | None,
     ) -> Handled:
-        handled = await self._core.handle(trigger, profile, on_delta=on_delta)
+        board = self.activity
+        activity = _observe(lambda: board.start(trigger, profile.name)) if board else None
+        try:
+            handled = await self._core.handle(trigger, profile, on_delta=on_delta)
+        except BaseException:
+            if board is not None and activity is not None:
+                _observe(lambda: board.finish(activity, None))
+            raise
+        if board is not None and activity is not None:
+            _observe(lambda: board.finish(activity, handled))
         if handled.decision.dispatch is not None and handled.dispatch_id is not None:
             task = asyncio.create_task(
                 self._dispatches.start_dispatch(

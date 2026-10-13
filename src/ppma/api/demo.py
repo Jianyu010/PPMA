@@ -96,6 +96,18 @@ async def ledger(
     }
 
 
+@router.get("/_demo/status")
+async def status(request: Request, space: str = DEFAULT_DEMO_SPACE) -> dict[str, Any]:
+    """Report what PPMA is doing in ``space`` right now (idle/working/waiting; diagnostic only)."""
+    generation = _controller(request).current
+    return {
+        "space": space,
+        "epoch": generation.epoch,
+        "clock": generation.clock.now().isoformat(),
+        **await generation.activity.snapshot(space),
+    }
+
+
 class DemoIsolation:
     """Bind each request to one generation; serialize finite requests with reset."""
 

@@ -35,6 +35,8 @@ class ToolCandidate(BaseModel):
     expires_at: AwareDatetime | None = None
     hub_id: str | None = None
     effect_key: str | None = None
+    sources: list[str] = Field(default_factory=list)
+    """Ids of the memory items the proposal relied on (PPMA#115); recorded as ``memory`` refs."""
 
 
 class ContextCandidate(BaseModel):
@@ -58,6 +60,8 @@ class DispatchCandidate(BaseModel):
     effect_key: str | None = None
     max_wall_seconds: int = Field(default=300, gt=0, le=3600)
     hub_id: str | None = None
+    sources: list[str] = Field(default_factory=list)
+    """Ids of the memory items the dispatch relied on (PPMA#115); recorded as ``memory`` refs."""
 
 
 class TimerCandidate(BaseModel):

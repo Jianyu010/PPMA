@@ -264,7 +264,7 @@ One line per module of `ppma_contracts`:
 
 ## 11. Demo-only operational surface (NOT part of the contract)
 
-The `demo` profile (`ppma serve --profile demo`) mounts four routes under `/_demo` for the suite
+The `demo` profile (`ppma serve --profile demo`) mounts five routes under `/_demo` for the suite
 director and the PPMA stage. They are **outside the north contract**: not in the route table, not
 versioned, not part of the published spec, and they carry **no auth** (the demo runs behind a
 loopback proxy). The `fake` profile mounts none of them. Contract routes keep their auth.
@@ -279,6 +279,12 @@ loopback proxy). The `fake` profile mounts none of them. Contract routes keep th
 - `GET /_demo/ledger?space=demo&after=0&limit=200` →
   `{space, head, clock, epoch, entries}`. `head` is the highest cursor for the space; `limit` is
   bounded `1..10000`; `after` is `>= 0`; `head` is reported even for an empty or truncated page.
+- `GET /_demo/status?space=demo` →
+  `{space, epoch, clock, state, current, waiting_for, head, recent}`. Diagnostic and read-only:
+  `state` is `working` while a lane activity runs, else `waiting` while a command has no outcome
+  yet (and is unexpired) or a dispatch is still in flight, else `idle`; `current` is the newest
+  running activity (or `null`); `recent` is the last 20 activities oldest-first and `head` their
+  newest `seq` in this take. It never changes state and never adds a ledger entry.
 
 **Time policy.** The clock is UTC and freezes between director moves. Forward moves are always
 allowed. Exactly one initial rewind is allowed — from the deterministic default

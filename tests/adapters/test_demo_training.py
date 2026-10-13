@@ -44,7 +44,7 @@ def test_a_timer_processed_after_the_run_started_still_warns_at_its_due_time() -
     rows = run("2026-10-23T07:05:00+00:00", [fired("2026-10-23T06:30:00+00:00")], [RUN])
     notes = [row for row in rows if row[2] == "ui.notify"]
     assert [row[0] for row in notes] == [TIMER]
-    assert notes[0][3]["title"] == "training watch"
+    assert notes[0][3]["title"] == "Training watch"
     assert notes[0][3]["severity"] == "warning"
     assert "easy run" in notes[0][3]["body"]
 
@@ -96,7 +96,7 @@ def test_severity_and_copy_decay_with_quiet_days_and_always_offer_a_doctor() -> 
         next(row[3] for row in rows if row[2] == "ui.notify") for rows in (friday, saturday, monday)
     ]
     assert [note["severity"] for note in notes] == ["warning", "info", "info"]
-    assert {note["title"] for note in notes} == {"training watch"}
+    assert {note["title"] for note in notes} == {"Training watch"}
     assert "rally pace" in notes[1]["body"]
     assert "Rhythm normal" not in notes[1]["body"]
     assert notes[2]["body"].startswith("Rhythm normal 4 days, watching quietly.")
