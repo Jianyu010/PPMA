@@ -31,7 +31,10 @@ hub in its `diff`, so the command stays linked to the hub it serves and the hub 
 outcome arrives; with several hubs under review an unbound command stays unbound and the reason is
 recorded in the decision rationale (PPMA#215). A command whose `target` is its own tool `type`
 (the model sometimes fills the target with the tool name) is rewritten to the type's namespace when
-that names a known app, and the change is recorded in the rationale (PPMA#217).
+that names a known app, and the change is recorded in the rationale (PPMA#217). The action question
+also carries a fixed `standard_commands` vocabulary (the contract's `Kind.COMMAND` types), added
+after selection with its size reserved from the budget, so a model may use a standard command
+beside an app's own tools (PPMA#220).
 
 ## Selection rule
 

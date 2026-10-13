@@ -28,7 +28,7 @@ from ppma.memory.types import Provenance
 from ppma.persistence.read import CommitProvenance
 from ppma.persistence.write import StateChange
 from ppma_contracts.envelope import Kind, Message, Source
-from ppma_contracts.manifest import AppManifest
+from ppma_contracts.manifest import AppManifest, ToolDecl, ToolEffect
 
 NOW = datetime(2026, 10, 13, 6, tzinfo=UTC)
 PROVENANCE = ModelProvenance(adapter="stub", model="stub", at=NOW)
@@ -119,6 +119,33 @@ async def state_with_calendar() -> InMemoryStateStore:
                 key=records.manifest_key("calendar"),
                 value=AppManifest(
                     app="calendar", version="0.1.0", display_name="Calendar"
+                ).model_dump(),
+            ),
+        ),
+        COMMIT,
+    )
+    return state
+
+
+async def state_with_calendar_tools(*names: str) -> InMemoryStateStore:
+    state = InMemoryStateStore(clock=lambda: NOW)
+    tools = [
+        ToolDecl(
+            name=name,
+            description="a tool",
+            input_schema={},
+            effect=ToolEffect.CREATE,
+            reversible=True,
+        )
+        for name in names
+    ]
+    await state.commit(
+        records.SYSTEM_SPACE,
+        (
+            StateChange(
+                key=records.manifest_key("calendar"),
+                value=AppManifest(
+                    app="calendar", version="0.1.0", display_name="Calendar", tools=tools
                 ).model_dump(),
             ),
         ),
@@ -264,4 +291,29 @@ async def test_a_type_whose_app_is_unknown_is_left_unchanged() -> None:
     assert "normalised" not in decision.rationale
     assert await Gate(state).check_commands("demo", decision.commands) == [
         "no manifest for app 'ghost.add_block'"
+    ]
+
+
+@pytest.mark.anyio
+async def test_an_unnamespaced_type_goes_to_its_target_apps_tool() -> None:
+    state = await state_with_calendar_tools("calendar.add_block")
+    plan = ActionPlan(commands=[candidate(target="calendar", type_="add_block")], rationale="serve")
+    decision = await run_action(state, plan, ())
+    assert [draft.type for draft in decision.commands] == ["calendar.add_block"]
+    assert [draft.target for draft in decision.commands] == ["calendar"]
+    assert "command calendar.add_block: type normalised from add_block" in decision.rationale
+    assert await Gate(state).check_commands("demo", decision.commands) == []
+
+
+@pytest.mark.anyio
+async def test_an_unnamespaced_type_the_app_does_not_declare_stays_and_the_gate_drops_it() -> None:
+    state = await state_with_calendar_tools("calendar.add_block")
+    plan = ActionPlan(
+        commands=[candidate(target="calendar", type_="delete_block")], rationale="serve"
+    )
+    decision = await run_action(state, plan, ())
+    assert [draft.type for draft in decision.commands] == ["delete_block"]
+    assert "normalised" not in decision.rationale
+    assert await Gate(state).check_commands("demo", decision.commands) == [
+        "app 'calendar' does not declare tool 'delete_block'"
     ]

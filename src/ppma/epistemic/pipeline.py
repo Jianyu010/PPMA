@@ -11,6 +11,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
+import ppma_contracts.standard as standard
 from ppma.epistemic._context_select import Selected, full_context, select_context
 from ppma.epistemic._pipeline_intake import BatchCache, intake
 from ppma.epistemic._pipeline_intake import admitted_operations as admitted_operations
@@ -48,6 +49,7 @@ from ppma.gateway.models import (
     Generator,
 )
 from ppma.persistence.read import StateReader
+from ppma_contracts.envelope import Kind
 from ppma_contracts.ids import new_ulid
 
 ACTION_CURSOR = "surface/action_cursor"
@@ -56,6 +58,30 @@ CORE_REQUEST_FALLBACK = (
     "Core fallback: a user request always surfaces without a user-facing command"
 )
 """Rationale recorded on the acknowledgement the core issues for an unanswered user request."""
+
+
+def _standard_commands() -> tuple[dict[str, Any], ...]:
+    """The contract's standard commands a model may issue beside an app's own tools.
+
+    One entry per ``ppma_contracts.standard.STANDARD_TYPES`` item whose ``kind`` is
+    ``Kind.COMMAND``: the type, its payload's field names, and the first line of its docstring.
+    Pure and deterministic (sorted by type), so the same take always sends the same vocabulary
+    (PPMA#220).
+    """
+    entries = [
+        {
+            "type": name,
+            "fields": list(entry.payload_model.model_fields),
+            "description": (entry.payload_model.__doc__ or "").split("\n", 1)[0].strip(),
+        }
+        for name, entry in standard.STANDARD_TYPES.items()
+        if entry.kind is Kind.COMMAND
+    ]
+    return tuple(sorted(entries, key=lambda entry: str(entry["type"])))
+
+
+STANDARD_COMMANDS: tuple[dict[str, Any], ...] = _standard_commands()
+"""The ``Kind.COMMAND`` vocabulary added to every action question (PPMA#220)."""
 
 
 def _reviewed_hubs(diff: Sequence[str]) -> tuple[str, ...]:
@@ -67,23 +93,42 @@ def _reviewed_hubs(diff: Sequence[str]) -> tuple[str, ...]:
     )
 
 
+def _declared_tools(manifests: Sequence[dict[str, Any]]) -> dict[str, set[str]]:
+    """Map each app to the namespaced tool names its manifest declares (PPMA#219)."""
+    return {
+        str(manifest.get("app", "")): {
+            str(tool.get("name", "")) for tool in manifest.get("tools", []) or []
+        }
+        for manifest in manifests
+    }
+
+
 def _normalise_target(
-    candidate: ToolCandidate, known_apps: set[str]
+    candidate: ToolCandidate, declared: dict[str, set[str]]
 ) -> tuple[ToolCandidate, str | None]:
-    """Send a command whose ``target`` is its own tool ``type`` to the type's app (PPMA#217).
+    """Send a command whose ``target`` is its own tool ``type`` to the type's app (PPMA#217/#219).
 
     The real model sometimes fills ``target`` with the tool ``type`` (``calendar.add_block``)
     instead of its app (``calendar``); the Gate then rejects it as an unknown app. When the type's
     namespace names a known app, the target is rewritten to it and the change is recorded in the
-    rationale. Any other mismatch is left for the Gate.
+    rationale. It also sometimes leaves the type un-namespaced (``add_block``) while the target
+    names a known app; when that app declares the namespaced tool, the type is rewritten to it.
+    Any other mismatch is left for the Gate.
     """
-    if candidate.target != candidate.type:
+    if candidate.target == candidate.type:
+        app = candidate.type.partition(".")[0]
+        if app not in declared:
+            return candidate, None
+        note = f"command {candidate.type}: target normalised to {app}"
+        return candidate.model_copy(update={"target": app}), note
+    if "." in candidate.type:
         return candidate, None
-    app = candidate.type.partition(".")[0]
-    if app not in known_apps:
-        return candidate, None
-    note = f"command {candidate.type}: target normalised to {app}"
-    return candidate.model_copy(update={"target": app}), note
+    target = candidate.target
+    namespaced = f"{target}.{candidate.type}"
+    if target in declared and namespaced in declared[target]:
+        note = f"command {namespaced}: type normalised from {candidate.type}"
+        return candidate.model_copy(update={"type": namespaced}), note
+    return candidate, None
 
 
 def _bind_hub(candidate: ToolCandidate, hubs: Sequence[str]) -> tuple[ToolCandidate, str | None]:
@@ -131,7 +176,23 @@ class Pipeline:
 
     def _question(self, context: dict[str, Any], task: str) -> Selected:
         """Bound and record the context for one model question (PPMA#112)."""
+        if task == "surface.action":
+            return self._action_question(context)
         return select_context(context, task) if self._bounded else full_context(context, task)
+
+    def _action_question(self, context: dict[str, Any]) -> Selected:
+        """Bound the action context with room reserved for the standard-command vocabulary.
+
+        The vocabulary is merged into the question only after selection (like the intake category
+        vocabulary), so its characters are reserved up front and the sent question stays inside
+        the ``surface.action`` budget (PPMA#220).
+        """
+        if not self._bounded:
+            return full_context(context, "surface.action")
+        reserve = len(json.dumps(STANDARD_COMMANDS, default=str)) + len(', "standard_commands": ')
+        selected = select_context(context, "surface.action", reserve=reserve)
+        selected.context["standard_commands"] = list(STANDARD_COMMANDS)
+        return selected
 
     def _command_question(self, context: dict[str, Any], candidate: dict[str, Any]) -> Selected:
         """Bound the command question with room reserved for the serialized candidate (PPMA#143).
@@ -223,10 +284,10 @@ class Pipeline:
         scores: list[BasisRef] = []
         command_notes: list[str] = []
         hub_notes: list[str] = []
-        known_apps = {str(manifest.get("app", "")) for manifest in context["manifests"]}
+        declared = _declared_tools(context["manifests"])
         live = await live_statement_ids(self._state, trigger.space)
         for candidate in plan.commands:
-            candidate, target_note = _normalise_target(candidate, known_apps)
+            candidate, target_note = _normalise_target(candidate, declared)
             if target_note is not None:
                 hub_notes.append(target_note)
             candidate, hub_note = _bind_hub(candidate, hubs_under_review)

@@ -11,9 +11,10 @@ from __future__ import annotations
 
 _SHARED = (
     "The suite guide in the context (`guide`) is the playbook: follow its procedures and "
-    "defaults. Propose an effect only if its tool is declared in the app `manifests`. Every "
-    "timestamp is timezone-aware ISO 8601. Answer only in the requested format, with no extra "
-    "prose."
+    "defaults. Propose an effect only if its tool is declared in the app `manifests`, or its "
+    "type is listed in `standard_commands` and is targeted at the app the suite guide names for "
+    "it. Every timestamp is timezone-aware ISO 8601. Answer only in the requested format, with "
+    "no extra prose."
 )
 
 _TASK_FRAMES: dict[str, str] = {
@@ -37,7 +38,8 @@ _TASK_FRAMES: dict[str, str] = {
         "You turn a prose action review into a typed action plan for one project. Return JSON "
         "with `commands` (each `target`, `type`, `args`, `rationale`, and optionally "
         "`expires_at`, `hub_id`, `effect_key`), an optional `dispatch`, optional `timers`, and a "
-        "`rationale`. Only propose tools declared in the app `manifests`."
+        "`rationale`. Propose only tools declared in the app `manifests`, or a type listed in "
+        "`standard_commands` targeted at the app the suite guide names for it."
     ),
     "surface.command": (
         "You score one candidate command for one project. The JSON state holds the context and "

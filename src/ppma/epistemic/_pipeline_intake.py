@@ -608,6 +608,25 @@ async def intake(
                 outcome_id=message.id,
             )
         )
+        command_key = f"commands/{message.causation_id}"
+        if command_key in commands:
+            # Keep the app's answer on the command record itself, so the action review that follows
+            # sees what the app reported and not only the calibration label (PPMA#219).
+            deltas.append(
+                Delta(
+                    command_key,
+                    {
+                        **commands[command_key],
+                        "outcome": {
+                            "status": str(message.payload["status"]),
+                            "path": str(message.payload["path"]),
+                            "result": message.payload.get("result") or None,
+                            "outcome_id": message.id,
+                            "at": message.occurred_at.isoformat(),
+                        },
+                    },
+                )
+            )
     rationale = plan.rationale
     if dropped:
         rationale = f"{rationale} — {'; '.join(dropped)}"
