@@ -71,6 +71,20 @@ from ppma_contracts.ids import new_ulid
 _PROFILES = ("fake", "demo")
 _INFERENCE_MODES = ("builtin", "llm", "record", "replay")
 
+_LLM_MODES = frozenset({"llm", "record", "replay"})
+"""Inference modes answered by the LLM adapter, live or replayed from its cassette."""
+
+
+def demo_bounded_context(inference_mode: str) -> bool:
+    """Whether the demo profile sends bounded per-task context (PPMA#112) for ``inference_mode``.
+
+    The built-in health inference and hand-written fixture packs scan the whole event history, so
+    ``builtin`` keeps the full context. The LLM modes send the bounded context; ``replay`` must
+    match the recording, whose request keys hash the exact (bounded) context.
+    """
+    return inference_mode in _LLM_MODES
+
+
 DEFAULT_LLM_MODEL = "DeepSeek-V4.1-Flash"
 """The default OpenAI-compatible model used at the south ports (shared facts §1)."""
 
@@ -160,7 +174,8 @@ def _wire(
     ``clock``/``sleep`` are the shared time source (the demo clock for the demo profile);
     ``observer`` receives commit observations (the demo ledger tap) and is ``None`` for fake.
     ``bounded_context`` enables the per-task context selector (PPMA#112); the hand-written demo
-    inference scans the whole history, so the demo profile turns it off (see its factory).
+    inference scans the whole history, so the demo profile turns it off unless the LLM adapter
+    answers (``demo_bounded_context``).
     """
     ledger: InMemoryEventLedger | SqliteEventLedger
     state: InMemoryStateStore | SqliteStateStore
@@ -181,7 +196,7 @@ def _wire(
     extractor: Extractor = inference
     generator: Generator = inference
     harness: Harness = DemoHarness(clock=clock) if demo else FakeHarness(clock=clock)
-    if demo and inference_mode in {"llm", "record", "replay"}:
+    if demo and inference_mode in _LLM_MODES:
         decider, extractor, generator, harness = _llm_ports(clock, inference_mode, client, cassette)
     elif demo and inference_mode == "builtin" and inference_fixtures is not None:
         fixtures = FixtureStore.open(inference_fixtures)
@@ -237,9 +252,7 @@ def _wire(
         else None
     )
     deliberation_generator: Generator = (
-        generator
-        if demo and inference_mode in {"llm", "record", "replay"}
-        else FakeGenerator(clock=clock)
+        generator if demo and inference_mode in _LLM_MODES else FakeGenerator(clock=clock)
     )
     deliberation = Deliberation(deliberation_generator, state, gate, ids=ids, pipeline=pipeline)
     core = EpistemicCore(
@@ -358,9 +371,7 @@ def _build_demo(
             client=client,
             cassette=cassette,
             calibrator=calibrator,
-            # The built-in (and replay) health inference scans the whole event history, so it
-            # needs the full context; a real-inference wiring keeps the bounded default.
-            bounded_context=False,
+            bounded_context=demo_bounded_context(inference_mode),
         )
         clock.bind(runtime.busy, lead_in=DEMO_INBOUND_QUIET)
         activity = runtime.activity
