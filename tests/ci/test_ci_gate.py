@@ -218,3 +218,9 @@ def test_a_failed_tier1_run_revokes_the_gate_and_others_do_not() -> None:
     gh = FakeGitHub()
     revoke(gh, "abc1234def", "CI", "success", "run")
     assert gh.calls == []
+
+
+def test_a_tier1_rerun_resets_the_gate_while_it_runs() -> None:
+    gh = FakeGitHub()
+    revoke(gh, "abc1234def", "CI", "in_progress", "run")
+    assert gh.statuses() == [("/statuses/abc1234def", "pending")]

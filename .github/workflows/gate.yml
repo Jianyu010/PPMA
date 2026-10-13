@@ -11,8 +11,8 @@
 #   with the suite pinned in ci/suite.ref, compared with ci/golden/ (`make scenarios`).
 # - finish: posts the `merge-gate` commit status, success only for the reviewed, still-current head
 #   whose tier-1 checks still pass.
-# - revoke: a tier-1 run on a PR (CI, PR hygiene) that ends without success, e.g. a failed re-run
-#   after `ready`, fails `merge-gate` on its commit.
+# - revoke: a tier-1 run on a PR (CI, PR hygiene) that starts sets `merge-gate` pending on its
+#   commit, and one that ends without success fails it (e.g. a re-run after `ready`).
 name: Gate
 
 on:
@@ -20,7 +20,7 @@ on:
     types: [opened, reopened, synchronize, edited, labeled, unlabeled]
   workflow_run:
     workflows: [CI, PR hygiene]
-    types: [completed]
+    types: [in_progress, completed]
 
 permissions: {}
 
@@ -167,5 +167,5 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           SHA: ${{ github.event.workflow_run.head_sha }}
           WORKFLOW: ${{ github.event.workflow_run.name }}
-          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion || github.event.action }}
         run: python3 scripts/ci_gate.py revoke --sha "$SHA" --workflow "$WORKFLOW" --conclusion "$CONCLUSION"
