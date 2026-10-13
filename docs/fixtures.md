@@ -101,7 +101,7 @@ Actual demo tasks and semantic inputs:
 |---|---|
 | decide / `runtime.triage` | The actual event envelope; options and question |
 | extract / `memory.interpret` | `event`, committed `memory`, `hubs`, `state_records`, manifests, guide and clock; `schema_name: IntakePlan` |
-| generate / `surface.action` | Committed context and diff; derived `over_target_count_this_week` and source-keyed `goals`; `method: generate` |
+| generate / `surface.action` | Committed context and diff; derived `over_target_count_this_week` and source-keyed `goals`; the fixed `standard_commands` vocabulary (the contract's `Kind.COMMAND` types, PPMA#220); `method: generate` |
 | extract / `surface.action_plan` | The generated JSON proposal; `schema_name: ActionPlan` |
 | decide / `surface.command` | Current context plus `candidate`; options `issue` / `withhold` |
 | harness / `dispatch.run` | Goal, read-only context map, and tool scope; trigger kind `dispatch` |

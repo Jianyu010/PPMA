@@ -236,6 +236,11 @@ def test_memory_interpret_framing_names_events_and_plans_for_a_batch() -> None:
     assert "plans" in framing
 
 
+def test_action_framing_allows_the_standard_commands() -> None:
+    assert "standard_commands" in framing_for("surface.action")
+    assert "standard_commands" in framing_for("surface.action_plan")
+
+
 def test_generate_does_not_send_json_mode() -> None:
     transport = FakeTransport([_response("ok")])
     inference = LLMInference(_client(transport), clock=_fixed_clock)

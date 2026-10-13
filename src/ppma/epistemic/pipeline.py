@@ -11,6 +11,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
+import ppma_contracts.standard as standard
 from ppma.epistemic._context_select import Selected, full_context, select_context
 from ppma.epistemic._pipeline_intake import BatchCache, intake
 from ppma.epistemic._pipeline_intake import admitted_operations as admitted_operations
@@ -48,6 +49,7 @@ from ppma.gateway.models import (
     Generator,
 )
 from ppma.persistence.read import StateReader
+from ppma_contracts.envelope import Kind
 from ppma_contracts.ids import new_ulid
 
 ACTION_CURSOR = "surface/action_cursor"
@@ -56,6 +58,30 @@ CORE_REQUEST_FALLBACK = (
     "Core fallback: a user request always surfaces without a user-facing command"
 )
 """Rationale recorded on the acknowledgement the core issues for an unanswered user request."""
+
+
+def _standard_commands() -> tuple[dict[str, Any], ...]:
+    """The contract's standard commands a model may issue beside an app's own tools.
+
+    One entry per ``ppma_contracts.standard.STANDARD_TYPES`` item whose ``kind`` is
+    ``Kind.COMMAND``: the type, its payload's field names, and the first line of its docstring.
+    Pure and deterministic (sorted by type), so the same take always sends the same vocabulary
+    (PPMA#220).
+    """
+    entries = [
+        {
+            "type": name,
+            "fields": list(entry.payload_model.model_fields),
+            "description": (entry.payload_model.__doc__ or "").split("\n", 1)[0].strip(),
+        }
+        for name, entry in standard.STANDARD_TYPES.items()
+        if entry.kind is Kind.COMMAND
+    ]
+    return tuple(sorted(entries, key=lambda entry: str(entry["type"])))
+
+
+STANDARD_COMMANDS: tuple[dict[str, Any], ...] = _standard_commands()
+"""The ``Kind.COMMAND`` vocabulary added to every action question (PPMA#220)."""
 
 
 def _reviewed_hubs(diff: Sequence[str]) -> tuple[str, ...]:
@@ -131,7 +157,23 @@ class Pipeline:
 
     def _question(self, context: dict[str, Any], task: str) -> Selected:
         """Bound and record the context for one model question (PPMA#112)."""
+        if task == "surface.action":
+            return self._action_question(context)
         return select_context(context, task) if self._bounded else full_context(context, task)
+
+    def _action_question(self, context: dict[str, Any]) -> Selected:
+        """Bound the action context with room reserved for the standard-command vocabulary.
+
+        The vocabulary is merged into the question only after selection (like the intake category
+        vocabulary), so its characters are reserved up front and the sent question stays inside
+        the ``surface.action`` budget (PPMA#220).
+        """
+        if not self._bounded:
+            return full_context(context, "surface.action")
+        reserve = len(json.dumps(STANDARD_COMMANDS, default=str)) + len(', "standard_commands": ')
+        selected = select_context(context, "surface.action", reserve=reserve)
+        selected.context["standard_commands"] = list(STANDARD_COMMANDS)
+        return selected
 
     def _command_question(self, context: dict[str, Any], candidate: dict[str, Any]) -> Selected:
         """Bound the command question with room reserved for the serialized candidate (PPMA#143).

@@ -123,6 +123,20 @@ async def test_action_sends_a_bounded_context_and_records_it() -> None:
     assert "full" not in contexts[0].ref
 
 
+@pytest.mark.anyio
+async def test_action_question_carries_the_standard_commands() -> None:
+    state = InMemoryStateStore(clock=lambda: NOW)
+    capture = StubInference()
+    pipe = Pipeline(state, capture, capture, capture, clock=lambda: NOW)
+    trigger = SurfaceChangedTrigger("demo", ("surface/hubs/h1",), NOW, 5)
+    decision = await pipe.run(trigger, BACKGROUND)
+    assert decision is not None
+    context = json.loads(capture.generate_content)
+    types = {entry["type"] for entry in context["standard_commands"]}
+    assert {"ui.notify", "ui.ask"} <= types
+    assert len(capture.generate_content) <= BUDGETS["surface.action"]
+
+
 class LargeCommandInference(StubInference):
     """A generator proposing one command with an oversized args payload (PPMA#143)."""
 
