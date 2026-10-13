@@ -5,6 +5,7 @@ from typing import Any
 
 from ppma.epistemic._context_select import (
     BUDGETS,
+    GUIDE_CHARS,
     Selected,
     full_context,
     select_context,
@@ -165,3 +166,19 @@ def test_bounding_fixed_fields_does_not_mutate_the_input() -> None:
     before = json.dumps(context["event"])
     select_context(context, "memory.interpret")
     assert json.dumps(context["event"]) == before
+
+
+def test_the_guide_is_sent_whole_outside_the_budget() -> None:
+    # The guide is the model's playbook (ADR-0022 §3): a large memory never squeezes it out, and
+    # memory selection is the same as without a guide (PPMA#191).
+    guide = "\n".join(f"### {n}. Procedure {n}\n" + "step " * 300 for n in range(1, 15))
+    with_guide = {**large_context(400), "guide": guide}
+    without_guide = {**large_context(400), "guide": ""}
+
+    chosen = select_context(with_guide, "memory.interpret")
+    plain = select_context(without_guide, "memory.interpret")
+
+    assert chosen.context["guide"] == guide[:GUIDE_CHARS]
+    assert "### 14. Procedure 14" in chosen.context["guide"]
+    assert chosen.context["memory"] == plain.context["memory"]
+    assert chosen.chars == plain.chars <= BUDGETS["memory.interpret"]

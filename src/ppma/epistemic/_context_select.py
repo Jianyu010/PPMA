@@ -31,8 +31,9 @@ BUDGETS: dict[str, int] = {
     "dispatch.review": 8_000,
 }
 DEFAULT_BUDGET = 16_000
-GUIDE_CHARS = 2_000
-"""Characters of the suite guide kept; the relevant procedure is near the top."""
+GUIDE_CHARS = 24_000
+"""Cap on the suite guide sent with a bounded question. The guide is the model's playbook
+(ADR-0022 §3), so it is sent whole, outside the task budget, up to this cap (PPMA#191)."""
 
 IDENTITY_CATEGORIES = frozenset({"goal", "preference", "pattern", "relation", "procedure"})
 """Stable identity items kept regardless of hub: aims, rules and learned habits."""
@@ -46,7 +47,6 @@ _STATE = 20
 _MANIFEST = 30
 _IDENTITY = 40
 _RECENT = 50
-_GUIDE = 60
 
 _FALLBACK_AT = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -124,9 +124,6 @@ def select_context(context: dict[str, Any], task: str, *, reserve: int = 0) -> S
             elements.append((_IDENTITY, item_id, "memory", item))
         elif item.get("category") in FACT_CATEGORIES:
             elements.append((_RECENT, _recency_key(item), "memory", item))
-    guide = str(context.get("guide", ""))
-    if guide:
-        elements.append((_GUIDE, "", "guide", guide[:GUIDE_CHARS]))
 
     selected: dict[str, Any] = {
         key: copy.deepcopy(context[key]) for key in ("trigger", "clock") if key in context
@@ -140,22 +137,20 @@ def select_context(context: dict[str, Any], task: str, *, reserve: int = 0) -> S
 
     truncated = _size(selected) > budget
     for _priority, _key, section, value in sorted(elements, key=lambda element: element[:2]):
-        if section == "guide":
-            selected["guide"] = value
-            if _size(selected) > budget:
-                selected["guide"] = ""
-                truncated = True
-            continue
         selected[section].append(value)
         if _size(selected) > budget:
             selected[section].pop()
             truncated = True
     truncated = _bound_fixed(selected, budget) or truncated
+    bounded_chars = _size(selected)
+    # The playbook is never competed away: it is added whole (up to the cap) after the budget has
+    # bounded memory, hubs, state and manifests, so ``chars`` reports the budgeted part (PPMA#191).
+    selected["guide"] = str(context.get("guide", ""))[:GUIDE_CHARS]
     return Selected(
         context=selected,
         task=task,
         items=len(selected["memory"]),
-        chars=_size(selected),
+        chars=bounded_chars,
         truncated=truncated,
     )
 
