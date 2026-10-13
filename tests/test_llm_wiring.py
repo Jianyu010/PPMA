@@ -364,3 +364,11 @@ def test_cli_default_inference_is_builtin() -> None:
     with pytest.raises(SystemExit) as info:
         main(["serve", "--help"])
     assert info.value.code == 0
+
+
+def test_demo_sends_bounded_context_exactly_on_the_llm_modes() -> None:
+    from ppma.bootstrap import demo_bounded_context
+
+    assert demo_bounded_context("builtin") is False
+    for mode in ("llm", "record", "replay"):
+        assert demo_bounded_context(mode) is True
