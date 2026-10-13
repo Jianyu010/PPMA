@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import anyio
 import pytest
 
 from ppma.memory.hub import Hub
@@ -15,6 +16,24 @@ from tests.api.test_demo import _post_clock, _wait_for, running_demo
 from tests.api.test_demo_scenarios import command, event, register, send
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
+
+
+async def _wait_for_memory(
+    app: Any, event_id: str, *, timeout: float = 5.0
+) -> list[dict[str, Any]]:
+    """Poll committed memory until an item carries a replica from ``event_id``."""
+    state = app.state.demo.current.views._state
+    with anyio.fail_after(timeout):
+        while True:
+            records = await state.list("demo", prefix="memory/items/")
+            items = [
+                dict(record.value)
+                for record in records
+                if any(replica["event_id"] == event_id for replica in record.value["replicas"])
+            ]
+            if items:
+                return items
+            await anyio.sleep(0.02)
 
 
 @pytest.mark.anyio
@@ -152,27 +171,50 @@ async def test_a_batched_request_and_correction_still_surface_the_request(
     tmp_path: Path,
 ) -> None:
     pack = json.loads((EXAMPLES / "request-fixtures.json").read_text())
-    pack["fixtures"].append(
-        {
-            "id": "correction.intake",
-            "beat": "example/user-correction",
-            "port": "extract",
-            "task": "memory.interpret",
-            "trigger": {"type": "user.correction", "source_app": "megaentrance"},
-            "inputs": {},
-            "response": {
-                "value": {"operations": [], "rationale": "Nothing to change"},
-                "confidence": None,
-                "calibrated": False,
-                "provenance": {
-                    "adapter": "fixture:example",
-                    "model": "hand-written",
-                    "at": "@today",
+    pack["fixtures"].extend(
+        [
+            {
+                "id": "correction.intake",
+                "beat": "example/user-correction",
+                "port": "extract",
+                "task": "memory.interpret",
+                "trigger": {"type": "user.correction", "source_app": "megaentrance"},
+                "inputs": {},
+                "response": {
+                    "value": {"operations": [], "rationale": "Nothing to change"},
+                    "confidence": None,
+                    "calibrated": False,
+                    "provenance": {
+                        "adapter": "fixture:example",
+                        "model": "hand-written",
+                        "at": "@today",
+                    },
                 },
+                "schema_name": "IntakePlan",
+                "scenario": "example",
             },
-            "schema_name": "IntakePlan",
-            "scenario": "example",
-        }
+            # The correction now pins in the core and gets its own empty action pass. Its plan
+            # extract reuses ``request.action-plan`` (both generate an empty command list).
+            {
+                "id": "correction.action",
+                "beat": "example/user-correction",
+                "port": "generate",
+                "task": "surface.action",
+                "trigger": {"type": "user.correction", "source_app": "megaentrance"},
+                "inputs": {},
+                "response": {
+                    "usage": {},
+                    "provenance": {
+                        "adapter": "fixture:example",
+                        "model": "hand-written",
+                        "at": "@today",
+                    },
+                    "text_json": {"commands": []},
+                },
+                "method": "generate",
+                "scenario": "example",
+            },
+        ]
     )
     fixtures = tmp_path / "fixtures.json"
     fixtures.write_text(json.dumps(pack))
@@ -207,6 +249,12 @@ async def test_a_batched_request_and_correction_still_surface_the_request(
         # The action is attributed to the request it reviewed, not the later correction.
         assert {"kind": "event", "ref": request.id} in decision["basis"]
         assert not any(basis["ref"] == correction.id for basis in decision["basis"])
+
+        # The adapter answered nothing for the correction; the core still pins it.
+        correction_items = await _wait_for_memory(app, correction.id)
+        assert len(correction_items) == 1
+        assert correction_items[0]["pinned"] is True
+        assert correction_items[0]["origin"] == "user"
 
 
 @pytest.mark.anyio

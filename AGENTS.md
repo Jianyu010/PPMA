@@ -130,6 +130,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   model cannot forge an authoritative app record for a user event, an inference or a mismatched
   source app. `Origin.APP` is set only from a verified `app_authority`; the reducer never preserves
   an unverified `app` origin. Genuine owner-app reports still render as `app`.
+- 2026-10-13 — **Core user rules (PPMA#110)**: the two guarantees no longer depend on the inference
+  adapter. Intake pins a `user.correction` as an `origin: user` item and surfaces a `user.request`,
+  even when `memory.interpret` proposes nothing; action adds a core fallback `ui.notify`
+  acknowledgement when a `user.request` produced no user-facing command. The fallbacks are gated and
+  calibrated like any command and never double-issue; the built-in demo path is unchanged.
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - 2026-10-13 — **Layered CI drafted (ADR-0021, Proposed; #117–#121)**: tier 1 `make check` +

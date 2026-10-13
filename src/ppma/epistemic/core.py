@@ -162,9 +162,13 @@ class EpistemicCore:
                     dispatch=decision.dispatch,
                     reply=decision.reply,
                     expected_version=decision.expected_version,
+                    fallbacks=decision.fallbacks,
                 )
 
         decision = self._withhold_expired(self._fill_expiries(decision))
+        # A request counts as answered only by a command that survives the Gate and expiry, so the
+        # core fallback is decided here, after filtering (PPMA#141).
+        decision = await self._add_fallbacks(space, decision)
         # Cite memory only for what is actually issued: after the Gate and the deadline filter.
         decision = with_memory_basis(decision)
         confidences = [self._calibrator.calibrate(command) for command in decision.commands]
@@ -261,6 +265,43 @@ class EpistemicCore:
             kind=kind,
             commands=kept,
             rationale=f"{decision.rationale} — not issued: {withheld}",
+        )
+
+    async def _add_fallbacks(self, space: str, decision: ActivationDecision) -> ActivationDecision:
+        """Add a scored core acknowledgement only for a request the surviving commands leave open.
+
+        A request is answered when a command that passed the Gate and expiry filtering targets the
+        requesting app or is any ``ui.*`` command. Otherwise the fallback is gated and expired like
+        any command, and dropped when it is rejected (PPMA#141).
+        """
+        if not decision.fallbacks:
+            return decision
+        kept = list(decision.commands)
+        # Answered by the plan's own surviving commands only: an acknowledgement added for one
+        # request never counts as the answer to another (two pending requests after a restart).
+        answered = tuple(decision.commands)
+        added = False
+        for event_id, app, draft in decision.fallbacks:
+            if any(c.type.startswith("ui.") or c.target == app for c in answered):
+                continue
+            if draft.effect_key is None:
+                draft = replace(draft, effect_key=f"request:{event_id}")
+            if draft.expires_at is None:
+                draft = replace(draft, expires_at=self._expiry.deadline(draft, self._clock()))
+            reasons = await self._gate.check_commands(space, (draft,))
+            if reasons:
+                continue
+            if any(self._gate.expired((draft,), self._horizon())):
+                continue
+            kept.append(draft)
+            added = True
+        if not added:
+            return replace(decision, fallbacks=())
+        return replace(
+            decision,
+            kind=DecisionKind.ISSUE_COMMAND,
+            commands=tuple(kept),
+            fallbacks=(),
         )
 
     @staticmethod

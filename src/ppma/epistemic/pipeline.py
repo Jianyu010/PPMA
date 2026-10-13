@@ -6,16 +6,17 @@ model adapters and guide data, rather than this domain-independent orchestration
 """
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import Any
 
 from ppma.epistemic._context_select import Selected, full_context, select_context
 from ppma.epistemic._pipeline_intake import admitted_operations as admitted_operations
 from ppma.epistemic._pipeline_intake import intake
-from ppma.epistemic._pipeline_pending import event_cause, pending_entries, take
+from ppma.epistemic._pipeline_pending import Entry, event_cause, pending_entries, take
 from ppma.epistemic._pipeline_plans import ActionPlan as ActionPlan
 from ppma.epistemic._pipeline_plans import IntakePlan as IntakePlan
+from ppma.epistemic._pipeline_plans import ToolCandidate
 from ppma.epistemic._pipeline_sources import live_sources, live_statement_ids
 from ppma.epistemic._pipeline_timers import expiry, scheduled
 from ppma.epistemic.decisions import (
@@ -49,6 +50,11 @@ from ppma.persistence.read import StateReader
 from ppma_contracts.ids import new_ulid
 
 ACTION_CURSOR = "surface/action_cursor"
+
+CORE_REQUEST_FALLBACK = (
+    "Core fallback: a user request always surfaces without a user-facing command"
+)
+"""Rationale recorded on the acknowledgement the core issues for an unanswered user request."""
 
 
 class Pipeline:
@@ -170,41 +176,28 @@ class Pipeline:
         command_notes: list[str] = []
         live = await live_statement_ids(self._state, trigger.space)
         for candidate in plan.commands:
-            candidate_value = candidate.model_dump(mode="json")
-            command_question = self._command_question(context, candidate_value)
-            state = json.dumps(
-                {**command_question.context, "candidate": candidate_value}, default=str
-            )
-            command_notes.append(command_question.sized(len(state)).note())
-            choice = await self._decider.decide(
-                DecideRequest(
-                    state=state,
-                    question="Is this command correct as issued?",
-                    options=("issue", "withhold"),
-                    task="surface.command",
-                )
-            )
-            if choice.value != "issue":
-                continue
-            probability = choice.probabilities.get("issue")
-            if probability is None or not 0 <= probability <= 1:
-                raise ValueError("Command correctness probability missing or invalid")
-            commands.append(
-                CommandDraft(
-                    candidate.target,
-                    candidate.type,
-                    candidate.args,
-                    probability,
-                    choice.calibrated,
-                    candidate.rationale,
-                    candidate.expires_at,
-                    candidate.hub_id,
-                    candidate.effect_key,
-                    choice.provenance.adapter,
-                    live_sources(candidate.sources, live),
-                )
-            )
-            scores.append(scored_basis("surface.command", choice.provenance))
+            outcome, note = await self._score(candidate, context, live)
+            command_notes.append(note)
+            if outcome is not None:
+                draft, score = outcome
+                commands.append(draft)
+                scores.append(score)
+        # Which requests were already answered is read from state, not from the model's context
+        # (a bounded context, PPMA#112, may leave old commands out).
+        issued = {
+            record.value.get("effect_key")
+            for record in await self._state.list(trigger.space, prefix="commands/")
+        }
+        # Acknowledgements are scored here but returned separately: only the Core can tell, after
+        # the Gate and expiry filtering, whether the request is still unanswered (PPMA#141).
+        fallbacks: list[tuple[str, str, CommandDraft]] = []
+        for event_id, app, candidate in _request_acks(selected, context, issued):
+            outcome, note = await self._score(candidate, context, live)
+            command_notes.append(note)
+            if outcome is not None:
+                draft, score = outcome
+                fallbacks.append((event_id, app, draft))
+                scores.append(score)
         deltas = (
             Delta(ACTION_CURSOR, {"version": version, "at": self._clock().isoformat()}),
             *((reviewed,) if reviewed is not None else ()),
@@ -250,6 +243,7 @@ class Pipeline:
                 commands=tuple(commands),
                 dispatch=dispatch,
                 expected_version=version,
+                fallbacks=tuple(fallbacks),
             )
         return ActivationDecision(
             decision_id,
@@ -258,6 +252,7 @@ class Pipeline:
             basis=basis,
             deltas=deltas,
             expected_version=version,
+            fallbacks=tuple(fallbacks),
         )
 
     async def _timer(self, trigger: TimerTrigger) -> ActivationDecision:
@@ -265,6 +260,124 @@ class Pipeline:
 
     async def _expire(self, trigger: TimerTrigger) -> ActivationDecision:
         return await expiry(self._state, trigger, self._ids)
+
+    async def _score(
+        self, candidate: ToolCandidate, context: dict[str, Any], live: set[str]
+    ) -> tuple[tuple[CommandDraft, BasisRef] | None, str]:
+        """Ask ``decide`` whether one command is correct as issued (invariants 3, 10).
+
+        The question is bounded with room reserved for the candidate (PPMA#112/#143); the second
+        value is the size note of what was actually sent, recorded in the decision's basis.
+        """
+        candidate_value = candidate.model_dump(mode="json")
+        command_question = self._command_question(context, candidate_value)
+        state = json.dumps({**command_question.context, "candidate": candidate_value}, default=str)
+        note = command_question.sized(len(state)).note()
+        choice = await self._decider.decide(
+            DecideRequest(
+                state=state,
+                question="Is this command correct as issued?",
+                options=("issue", "withhold"),
+                task="surface.command",
+            )
+        )
+        if choice.value != "issue":
+            return None, note
+        probability = choice.probabilities.get("issue")
+        if probability is None or not 0 <= probability <= 1:
+            raise ValueError("Command correctness probability missing or invalid")
+        return (
+            CommandDraft(
+                candidate.target,
+                candidate.type,
+                candidate.args,
+                probability,
+                choice.calibrated,
+                candidate.rationale,
+                candidate.expires_at,
+                candidate.hub_id,
+                candidate.effect_key,
+                choice.provenance.adapter,
+                live_sources(candidate.sources, live),
+            ),
+            scored_basis("surface.command", choice.provenance),
+        ), note
+
+
+def _request_text(memory: Sequence[dict[str, Any]], event_id: str) -> str:
+    """The request's own words, if its admitted item is in memory; a neutral notice otherwise."""
+    for item in memory:
+        data = item.get("claim", {}).get("data", {})
+        if data.get("event_id") == event_id:
+            payload = data.get("payload")
+            if isinstance(payload, dict) and payload.get("text"):
+                return str(payload["text"])
+            text = item.get("claim", {}).get("text")
+            if text:
+                return str(text)
+    return "Your request is on the surface."
+
+
+def _request_hub(
+    memory: Sequence[dict[str, Any]], hubs: Sequence[dict[str, Any]], event_id: str
+) -> str | None:
+    """The hub holding the request's item, so the acknowledgement lands on that surface."""
+    item_ids = {
+        str(item.get("item_id"))
+        for item in memory
+        if item.get("claim", {}).get("data", {}).get("event_id") == event_id
+    }
+    if not item_ids:
+        return None
+    for hub in hubs:
+        if any(str(entry.get("item_id")) in item_ids for entry in hub.get("items", [])):
+            return str(hub.get("hub_id"))
+    return None
+
+
+def _request_acks(
+    selected: Sequence[Entry],
+    context: dict[str, Any],
+    issued: set[Any],
+) -> list[tuple[str, str, ToolCandidate]]:
+    """Core fallbacks for user requests that no surviving user-facing command answers (ADR-0019 §4).
+
+    A change caused by a ``user.request`` must leave the user with something: the core proposes a
+    scored acknowledgement ``ui.notify`` for every request still unanswered in state. The Core adds
+    it only after the Gate and expiry filtering leave no command to the requesting app and no
+    ``ui.*`` command (PPMA#141). The candidate ties back to the request's hub and is keyed
+    ``request:<event id>`` so the same request is never answered twice.
+    """
+    memory = context["memory"]
+    hubs = context["hubs"]
+    acks: list[tuple[str, str, ToolCandidate]] = []
+    for entry in selected:
+        cause = entry["cause"]
+        if cause.get("type") != "user.request":
+            continue
+        event_id = str(cause.get("event_id") or "")
+        app = str(cause.get("source_app") or "")
+        if not event_id or not app or f"request:{event_id}" in issued:
+            continue
+        acks.append(
+            (
+                event_id,
+                app,
+                ToolCandidate(
+                    target=app,
+                    type="ui.notify",
+                    args={
+                        "title": "Request received",
+                        "body": _request_text(memory, event_id),
+                        "severity": "info",
+                    },
+                    rationale=CORE_REQUEST_FALLBACK,
+                    hub_id=_request_hub(memory, hubs, event_id),
+                    effect_key=f"request:{event_id}",
+                ),
+            )
+        )
+    return acks
 
 
 def _dispatch_request(plan: ActionPlan, live: set[str]) -> DispatchRequest | None:

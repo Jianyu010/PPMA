@@ -152,12 +152,23 @@ Maintains *what PPMA believes, on what basis, and which changes are acceptable*.
 
 - **Intake** (planned) ─ `interpret` → `decompose` → `maintain surface`. Turns a trigger into
   observations, memory operations and surface operations, and commits them. Its only output is state;
-  it never issues a command or a dispatch. `UPDATE_STATE` describes what intake did.
+  it never issues a command or a dispatch. `UPDATE_STATE` describes what intake did. Two product
+  guarantees live in core code, not the inference adapter (PPMA#110): a `user.correction` always
+  yields a pinned `origin: user` item — when it names a `statement_id`, the core supersedes that
+  statement with the corrected claim instead of adding a second pin (PPMA#141) — and a
+  `user.request` always yields a surfacing item. For a
+  request the core admits its own new episode (keyed by the message id) unless the adapter already
+  proposes an observation carrying that id, so an adapter that only reinforces an attached item
+  still moves the surface (PPMA#141).
 - **Action** (planned) ─ the decide stage moved into its own transaction, started by a
   `SurfaceChangedTrigger`. It reads the committed surface and its diff, and returns `NOOP`,
   `ISSUE_COMMAND` or `DISPATCH`; it commits the decision, the command/dispatch records and their hub
   links, plus a cursor. Action never changes memory items. To learn, it asks (`ui.ask`, whose answer
-  is an event) or dispatches, and the result comes back through intake.
+  is an event) or dispatches, and the result comes back through intake. A change caused by a
+  `user.request` that leaves no surviving user-facing command (to the requesting app or a `ui.*`
+  command) gets a core fallback `ui.notify` acknowledgement (PPMA#110); it is evaluated after the Gate
+  and expiry filtering, passes them and calibration like any command, and is keyed so the same request
+  is never answered twice (PPMA#141).
 - **Gate** — what Deliberation may accept; validates dispatch outputs (scope, evidence, permissions,
   schema) before anything is accepted.
 - **Calibration** — maps model confidence to calibrated confidence before any command leaves PPMA
@@ -375,6 +386,12 @@ the spawn rule are per-category policies configured in `bootstrap`. Importance i
   versions. An intake commit is never left without an action pass.
 - **Action timers.** A hub may hold a committed action timer — a one-shot or recurring duty of PPMA
   (e.g. the demo's 12-hourly analysis). It enters the action phase directly.
+- **A user request is always answered** (PPMA#110). A change caused by a `user.request` always has a
+  fallback `ui.notify` acknowledgement scored by `decide` for the requesting app (its items' hub when
+  one exists), with a rationale naming it the core fallback. The acknowledgement is added only after
+  the Gate and expiry filtering: it is dropped when a surviving command targets the requesting app or
+  is any `ui.*` command, and is itself gated, expired and calibrated like any other command. It is keyed
+  `request:<event id>` so it is issued at most once (PPMA#141).
 - **Command confidence** (ADR-0016). Action proposes candidate commands (rules or an LLM fill the args); each
   is scored by the `decide` port (§3). Only already-calibrated adapter values pass through unchanged.
   Without outcome labels, uncalibrated sources use a configured conservative default/per-tool mapping

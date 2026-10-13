@@ -15,8 +15,9 @@ from ppma.epistemic.triggers import EventTrigger
 from ppma.gateway import Extractor
 from ppma.memory.categories import DEFAULT_REGISTRY
 from ppma.memory.hub import Hub
-from ppma.memory.item import MemoryItem
-from ppma.memory.operations import MemoryOperation, Promote
+from ppma.memory.item import Claim, MemoryItem
+from ppma.memory.observation import Observation
+from ppma.memory.operations import MemoryOperation, Observe, Promote, Supersede
 from ppma.memory.reducer import apply_operations
 from ppma.memory.surface import DEFAULT_SURFACE_POLICIES
 from ppma.memory.types import Origin, Provenance, SourceRef, Tier
@@ -82,6 +83,166 @@ def admitted_operations(
     return tuple(admitted)
 
 
+_PINNABLE_CATEGORIES = frozenset(
+    name for name, spec in DEFAULT_REGISTRY.specs.items() if spec.pinnable
+)
+"""Categories whose user assertion is admitted as a pinned LTM item (ADR-0016 §3)."""
+
+
+def _has_user_pin(operations: Sequence[MemoryOperation]) -> bool:
+    """True when the plan already records an eligible user assertion into a pinnable item."""
+    for operation in operations:
+        if not hasattr(operation, "observation"):
+            continue
+        observation = operation.observation
+        if (
+            observation.origin is Origin.USER
+            and observation.assertion
+            and observation.category in _PINNABLE_CATEGORIES
+        ):
+            return True
+    return False
+
+
+def _observes_request(operations: Sequence[MemoryOperation], message_id: str) -> bool:
+    """True when the plan already observes this request as its own new item.
+
+    A ``user.request`` must move the surface (PPMA#141). A plan that carries this message id as an
+    ``occurrence_id``/``event_id`` already admits the request as a new item, so the core episode
+    would only duplicate it; any other observation (e.g. reinforcing an attached item) does not
+    surface the request, so the core episode is still added.
+    """
+    for operation in operations:
+        observation = getattr(operation, "observation", None)
+        if observation is None:
+            continue
+        data = observation.claim.data
+        if message_id in (str(data.get("occurrence_id") or ""), str(data.get("event_id") or "")):
+            return True
+    return False
+
+
+def _provenance(message: Message, decision_id: str) -> Provenance:
+    return Provenance(
+        at=message.occurred_at, trigger=message.id, decision_id=decision_id, event_ids=(message.id,)
+    )
+
+
+def user_correction_observation(message: Message, item: MemoryItem | None = None) -> Observation:
+    """The core's record of a user correction.
+
+    ADR-0016 §3: a user correction is an explicit user assertion. Whatever the inference adapter
+    proposes, the correction becomes a pinned item with ``origin: user``. Without a target it names
+    the preference the correction states, following the same shape the built-in demo uses. With the
+    statement the correction names, it keeps that item's category and identity so a ``Supersede``
+    of it carries the corrected claim (PPMA#141).
+    """
+    payload = message.payload
+    text = str(payload.get("text") or "User correction")
+    structured = payload.get("structured")
+    structured = structured if isinstance(structured, dict) else {}
+    data = {
+        "source": message.source.app,
+        "occurrence_id": message.id,
+        "type": message.type,
+        "payload": dict(payload),
+        "occurred_at": message.occurred_at.isoformat(),
+        "event_id": message.id,
+        "causation_id": message.causation_id,
+        "person": "user",
+        "dimension": structured.get("rule", text),
+        "context": structured.get("app", message.source.app),
+    }
+    category = "preference"
+    if item is not None:
+        category = item.category
+        identity = {
+            field: item.claim.data[field]
+            for field in DEFAULT_REGISTRY.get(category).identity_fields
+            if field in item.claim.data
+        }
+        # The target's identity wins: the correction changes the claim, not which statement it is.
+        data = {**data, **identity}
+    return Observation(
+        category=category,
+        claim=Claim(text=text, data=data),
+        source=SourceRef(app=message.source.app, event_id=message.id, kind="user"),
+        observed_at=message.occurred_at,
+        origin=Origin.USER,
+        assertion=True,
+    )
+
+
+def correction_target(message: Message, items: tuple[MemoryItem, ...]) -> MemoryItem | None:
+    """The active memory item a correction names by ``statement_id``, if it resolves."""
+    statement_id = str(message.payload.get("statement_id") or "")
+    if not statement_id:
+        return None
+    return next((item for item in items if item.item_id == statement_id and item.active), None)
+
+
+def _is_user_pin(operation: MemoryOperation) -> bool:
+    observation = getattr(operation, "observation", None)
+    return (
+        observation is not None
+        and observation.origin is Origin.USER
+        and observation.assertion
+        and observation.category in _PINNABLE_CATEGORIES
+    )
+
+
+def user_correction_operation(
+    message: Message, items: tuple[MemoryItem, ...], decision_id: str
+) -> tuple[MemoryOperation, ...]:
+    """The core's correction: supersede the named statement, else pin the stated preference.
+
+    A ``statement_id`` names the memory item (statement) the user is correcting; the correction
+    retires that item's current claim instead of creating an unrelated identity (PPMA#141).
+    """
+    target = correction_target(message, items)
+    provenance = _provenance(message, decision_id)
+    if target is not None:
+        return (
+            Supersede(
+                item_id=target.item_id,
+                observation=user_correction_observation(message, target),
+                provenance=provenance,
+            ),
+        )
+    return (Observe(observation=user_correction_observation(message), provenance=provenance),)
+
+
+def user_request_observation(message: Message) -> Observation:
+    """The core's record of a user request as its own new item.
+
+    ADR-0019 §4: a user request opens or joins a hub without consulting the spawn policy. The
+    request is admitted as an ``episode`` with ``request`` set, so it always surfaces even if the
+    inference adapter answers nothing — or answers with an observation that does not move the
+    surface (PPMA#141).
+    """
+    payload = message.payload
+    text = str(payload.get("text") or "User request")
+    return Observation(
+        category="episode",
+        claim=Claim(
+            text=text,
+            data={
+                "source": message.source.app,
+                "occurrence_id": message.id,
+                "type": message.type,
+                "payload": dict(payload),
+                "occurred_at": message.occurred_at.isoformat(),
+                "event_id": message.id,
+                "causation_id": message.causation_id,
+            },
+        ),
+        source=SourceRef(app=message.source.app, event_id=message.id, kind="user"),
+        observed_at=message.occurred_at,
+        origin=Origin.USER,
+        request=True,
+    )
+
+
 async def intake(
     extractor: Extractor,
     clock: Callable[[], datetime],
@@ -116,6 +277,32 @@ async def intake(
     )
     operations = admitted_operations(extraction.value, trigger.message, decision_id)
     items = tuple(MemoryItem.model_validate(value) for value in context["memory"])
+    if trigger.message.type == "user.correction" and correction_target(trigger.message, items):
+        # A correction that names a statement corrects THAT statement, whatever the adapter
+        # proposed: the adapter's own pins for it are replaced by the core's supersede, so there
+        # is never a second active pin for the same correction.
+        operations = (
+            *(operation for operation in operations if not _is_user_pin(operation)),
+            *user_correction_operation(trigger.message, items, decision_id),
+        )
+    elif trigger.message.type == "user.correction" and not _has_user_pin(operations):
+        # The user's word beats inference: pin the correction even if the adapter omitted it.
+        operations = (
+            *operations,
+            *user_correction_operation(trigger.message, items, decision_id),
+        )
+    elif trigger.message.type == "user.request" and not _observes_request(
+        operations, trigger.message.id
+    ):
+        # A user is waiting: always surface the request as its own new item, even when the adapter
+        # only reinforced something already attached (PPMA#141).
+        operations = (
+            *operations,
+            Observe(
+                observation=user_request_observation(trigger.message),
+                provenance=_provenance(trigger.message, decision_id),
+            ),
+        )
     # The configured suite guide stays pipeline configuration/context (``context["guide"]``); it is
     # never admitted as a memory item or an about_me statement. Its load source is preserved as a
     # non-memory trace in the decision basis below (PPMA#85).
