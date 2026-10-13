@@ -144,6 +144,20 @@ def test_reinforced_app_goal_keeps_its_authority_confidence() -> None:
     assert item.confidence == 1.0
 
 
+def test_an_app_report_never_takes_over_a_user_pinned_goal() -> None:
+    # Invariant 11: the user's own assertion stays the user's, even when the owning app later
+    # reports the same goal (it adds evidence, but origin and pin are not overridden).
+    first = run((), (_goal(origin=Origin.USER, assertion=True),))
+    (pinned,) = first.items
+    assert pinned.pinned
+    assert pinned.origin is Origin.USER
+    result = run(first.items, (_goal(event_id="e2", when=at(1)),))
+    (item,) = result.items
+    assert item.pinned
+    assert item.origin is Origin.USER
+    assert item.confidence == 1.0
+
+
 def test_explicit_user_goal_is_pinned_ltm() -> None:
     result = run((), (_goal(app="user", origin=Origin.USER, assertion=True),))
     (item,) = result.items

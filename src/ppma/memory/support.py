@@ -229,10 +229,12 @@ def attach(item: MemoryItem, rep: Replica, spec: CategorySpec, est: SupportEstim
     if item.has_replica(rep.event_id):
         return item
     updated = item.with_replica(rep, rep.observed_at)
-    if item.origin is Origin.APP or replica_app_authority(spec, item, rep):
-        return updated.model_copy(update={"origin": Origin.APP, "confidence": AUTHORITY_CONFIDENCE})
+    # A user pin comes first (invariant 11): an app report adds evidence but never takes over the
+    # user's own assertion (origin and pin stay).
     if item.pinned:
         return updated.with_confidence(1.0)
+    if item.origin is Origin.APP or replica_app_authority(spec, item, rep):
+        return updated.model_copy(update={"origin": Origin.APP, "confidence": AUTHORITY_CONFIDENCE})
     return updated.with_confidence(confidence(spec, updated.replicas, est))
 
 
