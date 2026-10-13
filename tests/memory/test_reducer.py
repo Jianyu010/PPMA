@@ -166,6 +166,28 @@ def test_an_app_report_never_takes_over_a_user_pinned_goal() -> None:
     assert item.confidence == 1.0
 
 
+def test_a_source_carrying_fact_stays_an_app_fact_with_count_confidence() -> None:
+    # Review P1 on #139: only categories that promote on authority (goal) get the `app` origin.
+    # A fact naming its reporting app as `source` stays an adopted app fact, counted.
+    data: Data = {
+        "subject": "user",
+        "predicate": "anomaly",
+        "scope": "e1",
+        "source": "health",
+    }
+    result = run((), (observe_op("fact", data, text="anomaly", app="health", event_id="e1"),))
+    (item,) = result.items
+    assert item.origin is Origin.APP_FACT
+    assert item.confidence == pytest.approx(2 / 3)
+    second = run(
+        result.items,
+        (observe_op("fact", data, text="anomaly", app="health", event_id="e2", when=at(1)),),
+    )
+    (again,) = second.items
+    assert again.origin is Origin.APP_FACT
+    assert again.confidence < 1.0
+
+
 def test_explicit_user_goal_is_pinned_ltm() -> None:
     result = run((), (_goal(app="user", origin=Origin.USER, assertion=True),))
     (item,) = result.items

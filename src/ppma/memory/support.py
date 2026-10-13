@@ -171,12 +171,23 @@ def app_authority(spec: CategorySpec, observation: Observation) -> bool:
 
     Such a record is the app's own statement (ADR-0016 §3): it takes the ``app`` origin and the
     source's authority instead of an observation count. A user assertion is ``user``, not ``app``.
+    Only categories whose promotion rests on that authority (``authority_promotes``, e.g. ``goal``)
+    qualify; a ``fact`` that merely names its reporting app stays an adopted, counted app fact.
     """
-    return observation.origin is Origin.APP_FACT and authority_trusted(spec, observation)
+    return (
+        spec.promotion.authority_promotes
+        and observation.origin is Origin.APP_FACT
+        and authority_trusted(spec, observation)
+    )
 
 
 def replica_app_authority(spec: CategorySpec, item: MemoryItem, rep: Replica) -> bool:
-    """True when ``rep`` is a report from the app that owns ``item``'s current claim."""
+    """True when ``rep`` is a report from the app that owns ``item``'s current claim.
+
+    As for :func:`app_authority`, only an authority-promoted category (``goal``) qualifies.
+    """
+    if not spec.promotion.authority_promotes:
+        return False
     owner = field_owner(spec, item.claim)
     return owner is not None and rep.origin is Origin.APP_FACT and rep.source.app == owner
 
