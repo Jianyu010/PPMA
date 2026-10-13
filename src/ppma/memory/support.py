@@ -19,6 +19,9 @@ from ppma_contracts.ids import new_ulid
 IdFactory = Callable[[], str]
 DEFAULT_IDS: IdFactory = new_ulid
 
+AUTHORITY_CONFIDENCE = 1.0
+"""The confidence of an app-held record reported by its authoritative source (ADR-0016 §3)."""
+
 
 class AppliedOperation(BaseModel):
     """One operation's effect: the requested verb, the verb actually applied, and its items."""
@@ -163,6 +166,32 @@ def authority_trusted(spec: CategorySpec, observation: Observation) -> bool:
     )
 
 
+def app_authority(spec: CategorySpec, observation: Observation) -> bool:
+    """True when the app named by the claim's identity source reports the record (never a user).
+
+    Such a record is the app's own statement (ADR-0016 §3): it takes the ``app`` origin and the
+    source's authority instead of an observation count. A user assertion is ``user``, not ``app``.
+    Only categories whose promotion rests on that authority (``authority_promotes``, e.g. ``goal``)
+    qualify; a ``fact`` that merely names its reporting app stays an adopted, counted app fact.
+    """
+    return (
+        spec.promotion.authority_promotes
+        and observation.origin is Origin.APP_FACT
+        and authority_trusted(spec, observation)
+    )
+
+
+def replica_app_authority(spec: CategorySpec, item: MemoryItem, rep: Replica) -> bool:
+    """True when ``rep`` is a report from the app that owns ``item``'s current claim.
+
+    As for :func:`app_authority`, only an authority-promoted category (``goal``) qualifies.
+    """
+    if not spec.promotion.authority_promotes:
+        return False
+    owner = field_owner(spec, item.claim)
+    return owner is not None and rep.origin is Origin.APP_FACT and rep.source.app == owner
+
+
 def replica(observation: Observation, ids: IdFactory) -> Replica:
     return Replica(
         replica_id=ids(),
@@ -187,7 +216,16 @@ def new_item(
     provenance: Provenance,
     ids: IdFactory,
 ) -> MemoryItem:
+    authoritative = app_authority(spec, observation)
     identity = spec.identity_parts(observation.claim)
+    # ``Origin.APP`` is derived from a verified authority, never inherited from an observation that
+    # merely claims it (ADR-0016 §3): an unverified app origin falls back to a plain app fact.
+    if authoritative:
+        origin = Origin.APP
+    elif observation.origin is Origin.APP:
+        origin = Origin.APP_FACT
+    else:
+        origin = observation.origin
     return MemoryItem(
         item_id=ids(),
         category=spec.name,
@@ -195,10 +233,10 @@ def new_item(
         identity=identity,
         claim=observation.claim,
         replicas=(rep,),
-        confidence=conf,
+        confidence=AUTHORITY_CONFIDENCE if authoritative else conf,
         tier=tier,
         pinned=pinned,
-        origin=observation.origin,
+        origin=origin,
         created_at=observation.observed_at,
         last_reinforced_at=observation.observed_at,
         provenance=provenance,
@@ -206,12 +244,16 @@ def new_item(
 
 
 def attach(item: MemoryItem, rep: Replica, spec: CategorySpec, est: SupportEstimator) -> MemoryItem:
-    """Add evidence once; pinned items never change confidence (ADR-0016 §3)."""
+    """Add evidence once; the app's own record and pins never change confidence (ADR-0016 §3)."""
     if item.has_replica(rep.event_id):
         return item
     updated = item.with_replica(rep, rep.observed_at)
+    # A user pin comes first (invariant 11): an app report adds evidence but never takes over the
+    # user's own assertion (origin and pin stay).
     if item.pinned:
         return updated.with_confidence(1.0)
+    if item.origin is Origin.APP or replica_app_authority(spec, item, rep):
+        return updated.model_copy(update={"origin": Origin.APP, "confidence": AUTHORITY_CONFIDENCE})
     return updated.with_confidence(confidence(spec, updated.replicas, est))
 
 

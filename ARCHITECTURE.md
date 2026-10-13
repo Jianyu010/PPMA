@@ -138,7 +138,8 @@ state; `GET /_demo/status` reports idle / working / waiting from it. It is read-
 and changes no ledger entry. Reset swaps disjoint generations and clears stream resume IDs.
 Every launch starts a fresh take; tap, stream delivery and command-expiry tasks are ephemeral.
 Restarted schedulers can reconcile persisted timer records, but the demo CLI does not resume a
-previous take automatically. Real model calls and learned calibration remain post-demo work.
+previous take automatically. For the Wed 2026-10-21 demo the south-port inference runs on real model
+calls, recorded and replayed (ADR-0022); learned calibration remains post-demo work.
 
 ### 02 Epistemic Core — `src/ppma/epistemic/` (built for demo; production inference planned)
 
@@ -162,6 +163,14 @@ Maintains *what PPMA believes, on what basis, and which changes are acceptable*.
 
 Built today: fake-rule Deliberation, gate, commit, views, calibration, expiry. Planned: interpret,
 `decompose/{categories,operations}`, surface, action — the whole of ADR-0016–0019.
+
+The **context compiler** (`Pipeline._context`) assembles a space's whole living state; each model
+question gets a **bounded, relevant** subset of it from `_context_select` (trigger, touched hubs,
+their items, state records, manifests, the guide), under a per-task character budget, with the
+selection recorded in the decision basis (PPMA#112, `docs/specs/core-epistemic.md`). Fixed fields
+are always kept; if they alone overflow, long strings are truncated with a visible marker rather
+than returning an oversized question. A payload merged after selection (the command candidate) is
+reserved up front, and the basis records the size actually sent (PPMA#143).
 
 **Activation Decisions** (typed, returned by the Core in its action phase, delivered by the Runtime):
 
@@ -209,7 +218,7 @@ below `epistemic` in the layer order (§11). Details in §4 and §5.
 |---|---|---|
 | 00 API | `api.app`, `api.sse`, `api.auth`, `api.demo` (`/_demo` only) | recall read route (ADR-0020) |
 | 01 Runtime | `runtime.doorbell`, `router`, `lanes`, `delivery`, `activation`, `dispatches`, `service`, `demo_clock`, `demo_tap`, `demo_activity`, `demo`, `scheduler` (demo profile) | command delivery/expiry recovery |
-| 02 Epistemic Core | `epistemic.core`, `triggers`, `decisions`, `records`, `observations`, `deliberation`, `gate`, `calibration`, `expiry`, `commit`, `views`, `pipeline`, `_pipeline_*`, `_dispatch_scope` | production model-backed intake/action |
+| 02 Epistemic Core | `epistemic.core`, `triggers`, `decisions`, `records`, `observations`, `deliberation`, `gate`, `calibration`, `expiry`, `commit`, `views`, `pipeline`, `_pipeline_*`, `_context_select`, `_dispatch_scope` | production model-backed intake/action |
 | 03 Agent Module | `agents.sandbox`, `agents.worker`, `agents.staging` | — |
 | 04 Persistence | `persistence.read`, `persistence.write` | other storage adapters |
 | Memory | `memory` item/replica/category types, reducer, verbs, policies, hub/surface | additional category registration |
@@ -254,7 +263,11 @@ Three levels, raw to meaning:
 `claim` (typed payload per the category schema, plus rendered text); `replicas[]`; `confidence`
 (computed from evidence, not a raw model number); `tier`; `lifecycle` (`active` | `superseded` |
 `resolved` | `deactivated`); `supersedes` / `superseded_by`; `links[]`; `pinned`; `origin`
-(`user` | `app_fact` | `inferred` | `guide`). Importance is not on the item; attention belongs to the
+(`user` | `app` | `app_fact` | `inferred` | `guide`). An `app` origin marks the app's own
+authoritative record (a goal its owner app reported); it carries the source's authority rather than
+an observation count. It is derived from that verified authority at admission, never read from
+extractor output: a proposed `app` origin is admitted as `app_fact` and re-authenticated against the
+reporting app. Importance is not on the item; attention belongs to the
 surface.
 
 **Two tiers**, defined by how they change:

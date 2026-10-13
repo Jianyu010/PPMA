@@ -5,7 +5,7 @@
 RUN := uv run --locked
 
 .DEFAULT_GOAL := check
-.PHONY: check lint fmt types arch test conformance-fake contracts contracts-check contracts-breaking conformance contracts-ts
+.PHONY: check lint fmt types arch test hygiene secrets scenarios scenarios-bless nightly conformance-fake contracts contracts-check contracts-breaking conformance contracts-ts
 
 check: lint types arch test conformance-fake contracts-check contracts-breaking ## Full gate = CI
 
@@ -25,6 +25,36 @@ arch: ## Import boundaries (AGENTS.md §4 invariants 3-7, layer order)
 
 test: ## Unit + integration tests, fake adapters only
 	$(RUN) pytest
+
+# ---- Layered CI beyond `make check` (ADR-0021). Tier 1 also runs `hygiene` and `secrets`;
+# tier 3 (`scenarios`) runs when a maintainer adds `ready`; tier 5 (`nightly`) runs on main.
+SUITE_DIR ?= ../ppma-health-suite
+SUITE_MAIN_DIR ?= $(SUITE_DIR)-main
+GOLDEN := $(CURDIR)/ci/golden/s1+s2.json
+
+hygiene: ## Tier 1: PR rules for the current branch's PR (needs gh): linked issue, title, paths
+	python3 scripts/ci_hygiene.py --from-gh
+
+secrets: ## Tier 1: scan this branch's commits for secrets (needs gitleaks)
+	gitleaks git --no-banner --redact --exit-code 1 --log-opts="--no-merges origin/main..HEAD"
+
+scenarios: ## Tier 3: S1+S2 takes on --profile demo with the suite in SUITE_DIR, vs ci/golden [repeat=N]
+	@expected=$$(tr -d '[:space:]' < ci/suite.ref); actual=$$(git -C "$(SUITE_DIR)" rev-parse HEAD 2>/dev/null); \
+	if [ "$$expected" != "$$actual" ]; then \
+		echo "scenarios: note: $(SUITE_DIR) is at $${actual:-?}, ci/suite.ref pins $$expected (CI uses the pin)"; fi
+	$(MAKE) -C "$(SUITE_DIR)" scenarios PPMA_DIR="$(CURDIR)" GOLDEN="$(GOLDEN)" $(if $(repeat),repeat=$(repeat))
+
+scenarios-bless: ## Re-record ci/golden from a take (an intended behaviour change: commit it)
+	$(MAKE) -C "$(SUITE_DIR)" scenarios-bless PPMA_DIR="$(CURDIR)" GOLDEN="$(GOLDEN)"
+
+nightly: check ## Tier 5 locally: make check, then takes with the pinned suite and suite main [repeat=N]
+	@pin=$$(tr -d '[:space:]' < ci/suite.ref); at=$$(git -C "$(SUITE_DIR)" rev-parse HEAD 2>/dev/null); \
+	test "$$pin" = "$$at" || { echo "nightly: SUITE_DIR=$(SUITE_DIR) is at $${at:-?}, not ci/suite.ref $$pin \
+	(git -C $(SUITE_DIR) checkout $$pin; make install there)"; exit 1; }
+	@test -d "$(SUITE_MAIN_DIR)" || { echo "nightly: SUITE_MAIN_DIR=$(SUITE_MAIN_DIR) is missing: a second suite \
+	checkout at main (git -C $(SUITE_DIR) worktree add $(SUITE_MAIN_DIR) origin/main; make install there)"; exit 1; }
+	$(MAKE) scenarios repeat=$(or $(repeat),2)
+	$(MAKE) scenarios SUITE_DIR="$(SUITE_MAIN_DIR)" repeat=$(or $(repeat),2)
 
 contracts: ## Re-export contracts/generated/ from the Pydantic models
 	$(RUN) python contracts/scripts/export.py
