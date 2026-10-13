@@ -136,9 +136,21 @@ class DemoActivity:
         )
         recent = self._recent.setdefault(space, [])
         recent.append(activity)
-        if len(recent) > self._window:
-            del recent[: len(recent) - self._window]
+        self._trim(recent)
         return activity
+
+    def _trim(self, recent: list[Activity]) -> None:
+        """Keep the last ``window`` activities, evicting only finished ones (oldest first).
+
+        An activity still running is never evicted, however many newer ones finish around it, so
+        ``current`` keeps reporting it until it ends (the list may briefly exceed the window).
+        """
+        excess = len(recent) - self._window
+        if excess <= 0:
+            return
+        evict = [activity for activity in recent if activity.ended_wall is not None][:excess]
+        for activity in evict:
+            recent.remove(activity)
 
     def finish(self, activity: Activity, handled: Handled | None) -> None:
         """Close ``activity``: stamp the wall end and, when it committed, its decision and kind."""
@@ -146,14 +158,20 @@ class DemoActivity:
         if handled is not None:
             activity.decision_id = handled.decision.decision_id
             activity.activation = handled.decision.kind.value
+        for recent in self._recent.values():
+            if activity in recent:
+                self._trim(recent)  # it may have been held past the window while it ran
+                break
 
     # ------------------------------------------------------------------ read
     async def snapshot(self, space: str) -> Snapshot:
         """Render status fields for ``space`` (state precedence working > waiting > idle)."""
+        # Read the stores first; then render every in-memory field in one synchronous step, so
+        # an activity starting or finishing during the read cannot split the snapshot.
+        waiting_for = await self._waiting_for(space)
         recent = self._recent.get(space, [])
         running = [activity for activity in recent if activity.ended_wall is None]
         current = max(running, key=lambda item: item.seq).render() if running else None
-        waiting_for = await self._waiting_for(space)
         state = "working" if current is not None else ("waiting" if waiting_for else "idle")
         return {
             "state": state,

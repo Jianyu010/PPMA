@@ -1,6 +1,7 @@
 """Unit tests for ``ppma.runtime.demo_activity`` — the demo stage's activity board (PPMA#116)."""
 
 import asyncio
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -226,3 +227,55 @@ async def test_recent_stays_in_seq_order_when_starts_overlap() -> None:
     seqs = [entry["seq"] for entry in (await board.snapshot(SPACE))["recent"]]
     assert seqs == sorted(seqs)
     assert seqs == [fast.seq, late.seq]
+
+
+@pytest.mark.anyio
+async def test_a_running_activity_outlives_the_history_window() -> None:
+    # Codex review on #131: newer finished activities must not evict one that is still running.
+    board = DemoActivity(sim_clock=lambda: NOW, wall_clock=_Wall(), state=None, window=2)
+    running = await board.start(_event(1), "interactive")
+    for seq in (2, 3, 4):
+        board.finish(await board.start(_event(seq), "interactive"), _handled(f"d{seq}"))
+
+    snapshot = await board.snapshot(SPACE)
+
+    assert snapshot["state"] == "working"
+    assert snapshot["current"]["seq"] == running.seq
+    assert running.seq in [entry["seq"] for entry in snapshot["recent"]]
+
+    board.finish(running, _handled("d1"))
+    assert len((await board.snapshot(SPACE))["recent"]) == 2
+
+
+class _SlowList(InMemoryStateStore):
+    """A state store whose ``list`` blocks until released (a slow read during ``snapshot``)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.release = asyncio.Event()
+
+    async def list(self, space: str, *, prefix: str = "") -> Sequence[StateRecord]:
+        await self.release.wait()
+        return await super().list(space, prefix=prefix)
+
+
+@pytest.mark.anyio
+async def test_a_snapshot_describes_one_instant() -> None:
+    # Codex review on #131: an activity finishing while the waits are read must not leave
+    # `current` from before the read and `recent` from after it.
+    state = _SlowList()
+    board = _board(state)
+    state.release.set()
+    activity = await board.start(_event(1), "interactive")
+    state.release.clear()
+
+    pending = asyncio.create_task(board.snapshot(SPACE))
+    await asyncio.sleep(0)
+    board.finish(activity, _handled())
+    state.release.set()
+    snapshot = await pending
+
+    ended = [entry for entry in snapshot["recent"] if entry["ended_wall"] is not None]
+    assert snapshot["current"] is None
+    assert snapshot["state"] == "idle"
+    assert [entry["seq"] for entry in ended] == [activity.seq]
