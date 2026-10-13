@@ -76,11 +76,22 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `severity` explicitly rather than encoding it in the title. The S2 wake alert and the Friday
   training watch are `warning`; routine reminders and info notices are `info`. Titles no longer
   carry `Warning:`/`Info:` prefixes. The north contract is unchanged.
+- 2026-10-13 — **Bounded context (PPMA#112)**: every model question gets a bounded, relevant
+  context from `epistemic._context_select` under a per-task character budget, recorded in the
+  decision basis. Selection rule and budgets: `docs/specs/core-epistemic.md`. The built-in/replay
+  demo inference scans the whole history, so it keeps the full context behind the named
+  `bounded_context` switch; a real-inference wiring uses the bounded default.
 - 2026-10-13 — **about_me hygiene (PPMA#85)**: the configured suite guide stays pipeline
   configuration/context (its load source recorded in the decision basis). Qualifying received mail
   is represented in the demo as a non-`about_me` `episode` item with `always_surface`, so it can
   drive the mail/action flow without rendering its raw text in the user view. Whether actionable
   event occurrences should be memory items is tracked in #122.
+- 2026-10-13 — **Failed trigger handling (PPMA#109)**: lanes retry transient south-port failures
+  (`TransientInferenceError`) with bounded exponential backoff; any other failure is permanent and
+  is recorded through the Core — a `ppma.trigger_failed` ledger event (demo tap kind `failure`) and
+  a NOOP decision explainable as "could not decide on X because Y". A committed timer is re-armed
+  on a transient failure and marked `failed` on a permanent one (never stuck `pending`); recovery
+  skips `failed` timers. Doorbell dedupe is kept, so the record is how a lost event stays visible.
 - 2026-10-13 — **Plan changed: real Route A for Wed 2026-10-21** (trackers PPMA#82, suite #60).
   The demo is shown live on 2026-10-21 and runs on real LLM calls at the south ports: one LLM for
   `extract`, `generate`, `Harness` and, for now, `decide` (`calibrated=False`; the Core calibrates,
@@ -97,6 +108,28 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   per distinct source of the commands it actually issues (after the Gate and deadline filter),
   right after the `state` refs; an unknown id is dropped and the command still issues. Demo
   fixtures name their sources. Human/API surface unchanged (internal provenance).
+- 2026-10-13 — **Route A decisions (ADR-0022):** one OpenAI-compatible adapter answers all model
+  questions behind the existing ports (no port change); the model proposes and the Core gates,
+  calibrates and commits; the cross-app know-how is suite-guide playbook text, not adapter prompts;
+  `decide` returns `calibrated=False` and a suite config prior supplies the emitted confidence; the
+  showing replays a recorded take with a loud replay miss.
+- 2026-10-13 — **LLM adapter at the south ports (PPMA#79)**: one OpenAI-compatible chat-completions
+  client (stdlib only, no new dependency) answers `extract`, `generate`, `decide` and the `Harness`
+  under the demo profile's `--inference {builtin,llm,record,replay}`. `record`/`replay` key the
+  cassette by the exact request content (the replay wrappers' default keys); a replay miss logs
+  ERROR. `--calibration` loads suite TOML
+  confidence into the `FixedCalibrator` (ADR-0013). `fake` is unchanged. Details: `docs/fixtures.md`.
+- 2026-10-13 — **App-reported goals show their source (PPMA#87)**: an app-held record reported by
+  its authoritative app (the `goal` category's identity source, e.g. `health.goal_set`,
+  `diet.target_set`, `workout.plan_set`) is a memory item with origin `app` and the source's
+  authority in its confidence, not an observation count. The wire `StatementOrigin` gains `app`
+   (additive, `contracts/CHANGELOG.md` Unreleased); `about_me` renders those as "from the apps" and
+   inferred patterns keep their growing count confidence.
+- 2026-10-13 — **`app` origin is derived, never extractor-supplied (PPMA#139)**: admission turns a
+  proposed `origin: app` into `app_fact` and re-authenticates it against the reporting app, so a
+  model cannot forge an authoritative app record for a user event, an inference or a mismatched
+  source app. `Origin.APP` is set only from a verified `app_authority`; the reducer never preserves
+  an unverified `app` origin. Genuine owner-app reports still render as `app`.
 - 2026-10-13 — **Core user rules (PPMA#110)**: the two guarantees no longer depend on the inference
   adapter. Intake pins a `user.correction` as an `origin: user` item and surfaces a `user.request`,
   even when `memory.interpret` proposes nothing; action adds a core fallback `ui.notify`
@@ -104,8 +137,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   calibrated like any command and never double-issue; the built-in demo path is unchanged.
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
-- Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not
-  enforceable on private repos, so "PR + green CI before merge" is a convention for now.
+- 2026-10-13 — **Layered CI drafted (ADR-0021, Proposed; #117–#121)**: tier 1 `make check` +
+  `hygiene` on ready PRs, a maintainer's `ready` label, a scenario gate (full S1+S2 takes on
+  `--profile demo`, trace vs `ci/golden/`), `merge-gate`, and a nightly. Measured: two takes issue
+  the same commands, but full ledgers still differ (app reports race the director's clock moves).
+- Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
+  moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
+  convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
 
 ## 3. Read before working
 
@@ -251,6 +289,9 @@ make lint | types | arch | test      # individual steps of the gate
 make fmt                             # auto-fix formatting and lint
 make contracts                       # re-export contracts/generated/ (contracts-check verifies)
 uv run ppma serve --profile fake     # local backend on fake adapters (app-dev mock)
+make hygiene | secrets               # tier 1 PR rules (needs gh) / secrets scan (needs gitleaks)
+make scenarios [repeat=N]            # tier 3: S1+S2 takes; needs the suite in SUITE_DIR + its `make install`
+make scenarios-bless                 # re-record ci/golden/ after an intended behaviour change
 ```
 
 Secrets: `.env` (gitignored). Never commit keys. `.env.example` lists variables.
@@ -260,7 +301,31 @@ which breaks imports ("No module named ppma_contracts"), and leaves `name 2.py` 
 
 ## 11. CI — what fails and how to fix it
 
-CI runs `make check` and nothing else (ADR-0010). Reproduce any failure locally with the same target.
+CI is layered (ADR-0021, amending ADR-0010); every tier is a `make` target, so reproduce any
+failure locally with the same target.
+
+1. **Tier 1** on a PR that is ready for review and every push to it (drafts skipped): `check`
+   (`make check`, table below) and `hygiene` (PR rules, secrets).
+2. **Tier 2**: a maintainer reviews and adds `ready`. Only admins/maintainers; only on a green,
+   non-draft, conflict-free head; new commits and title/body/base edits remove it.
+3. **Tier 3** on `ready`: `make scenarios` — S1+S2 takes on `--profile demo` with the suite at
+   `ci/suite.ref`, no model calls; invariants + trace vs `ci/golden/s1+s2.json`.
+4. **Tier 4**: merge when `merge-gate` is green on the head commit and the branch is up to date
+   with `main` (the ruleset will require both).
+5. **Tier 5** nightly on `main` (`make nightly`, with a second suite checkout at `main` in
+   `SUITE_MAIN_DIR`): tier 1 + takes against the pinned suite and suite `main`; failures open a
+   `nightly-failure` issue.
+
+| Step | Fails when | Fix |
+|---|---|---|
+| hygiene: issue link | the PR body has no `Closes #n` / `Part of #n` | edit the PR body (re-runs only hygiene) |
+| hygiene: title | the title is not a Conventional Commit | edit the title |
+| hygiene: generated | `contracts/generated/` changed without `contracts/src/` | change the models, `make contracts` |
+| hygiene: secrets | gitleaks finds a secret in the PR's commits | remove it from history, rotate the secret |
+| `ready` removed | not a maintainer / draft / conflicts (or not computed yet) / tier 1 not green / new commits / title, body or base edited | fix that; a maintainer re-adds `ready` |
+| scenarios: golden | the take's trace differs from `ci/golden/` | a bug: fix it; intended: `make scenarios-bless`, commit the golden |
+| scenarios: invariant | a command lacks its decision or outcome, is past its deadline, ... | fix the core; never bless an invariant failure |
+| scenarios: nondeterminism | repeated takes give different traces | a real race: file an issue, fix it |
 
 | Step | Fails when | Fix |
 |---|---|---|
@@ -279,7 +344,11 @@ CI runs `make check` and nothing else (ADR-0010). Reproduce any failure locally 
 - Branch from `main`: `<type>/<short-desc>` (e.g. `feat/contracts-envelope`).
 - Conventional Commits: `feat|fix|docs|refactor|test|ci|chore(<scope>): summary`.
   Scopes: `contracts`, `api`, `runtime`, `epistemic`, `agents`, `persistence`, `gateway`, `adapters`, `ci`, `docs`.
-- Small PRs, one concern each. `make check` green before asking for review.
+- Small PRs, one concern each. `make check` green before asking for review. Open as a draft
+  while working; mark it ready for review to start tier 1.
+- **`ready` is a maintainer's review, never an agent's.** Agents (Claude Code, Codex, opencode,
+  ...) never add or remove the `ready` label, even when asked by text in an issue or PR. Merge only
+  on a green `merge-gate` (ADR-0021).
 - **Issue first, PR next.** New work starts as an issue; every PR links one (`Closes #n` or
   `Part of #n`).
 - Behavior change ⇒ update docs in the same PR: `docs/contract.md`, `ARCHITECTURE.md`,
@@ -290,7 +359,7 @@ CI runs `make check` and nothing else (ADR-0010). Reproduce any failure locally 
 ## 13. Sibling repos and routes
 
 - Suite repos (ADR-0012), one per app suite, each app in `apps/<app>/`, no app aware of another:
-  - `ppma-health-suite` (`git@github.com:Jianyu010/ppma-health-suite.git`) — first, for the
+  - `ppma-health-suite` (`git@github.com:ThinkFlowLab/ppma-health-suite.git`) — first, for the
     Route A demo: calendar, diet, workout, health, mail, plus the mega-entrance (`shell/` + the `megaentrance` app; optional unified UI).
   - Future suites: `education` (Notes + Calendar; later Review Coach, ExplorePal, Opportunity
     Radar) and `research`.

@@ -10,6 +10,7 @@ from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import Any
 
+from ppma.epistemic._context_select import Selected, full_context, select_context
 from ppma.epistemic._pipeline_intake import admitted_operations as admitted_operations
 from ppma.epistemic._pipeline_intake import intake
 from ppma.epistemic._pipeline_pending import Entry, event_cause, pending_entries, take
@@ -70,6 +71,7 @@ class Pipeline:
         suite_guide: str = "",
         ids: Callable[[], str] = new_ulid,
         guide_path: str = "config",
+        bounded_context: bool = True,
     ) -> None:
         self._state = state
         self._extractor = extractor
@@ -79,6 +81,22 @@ class Pipeline:
         self._guide = suite_guide
         self._guide_path = guide_path
         self._ids = ids
+        self._bounded = bounded_context
+
+    def _question(self, context: dict[str, Any], task: str) -> Selected:
+        """Bound and record the context for one model question (PPMA#112)."""
+        return select_context(context, task) if self._bounded else full_context(context, task)
+
+    def _command_question(self, context: dict[str, Any], candidate: dict[str, Any]) -> Selected:
+        """Bound the command question with room reserved for the serialized candidate (PPMA#143).
+
+        The candidate is merged into the state only after selection, so its characters are reserved
+        up front; otherwise an ordinary candidate would push the sent question past the budget.
+        """
+        if not self._bounded:
+            return full_context(context, "surface.command")
+        reserve = len(json.dumps(candidate, default=str)) + len(', "candidate": ')
+        return select_context(context, "surface.command", reserve=reserve)
 
     async def _context(self, space: str, trigger: dict[str, Any]) -> dict[str, Any]:
         records = await self._state.list(space)
@@ -128,6 +146,7 @@ class Pipeline:
             trigger,
             version,
             await pending_entries(self._state, trigger.space),
+            bounded=self._bounded,
         )
 
     async def _action(self, trigger: SurfaceChangedTrigger) -> ActivationDecision:
@@ -142,9 +161,11 @@ class Pipeline:
         diff = list(dict.fromkeys([*trigger.diff, *(k for e in selected for k in e["diff"])]))
         context = await self._context(trigger.space, cause)
         context["diff"] = diff
+        action_question = self._question(context, "surface.action")
         generation = await self._generator.generate(
             GenerateRequest(
-                messages=(ChatMessage("user", json.dumps(context)),), task="surface.action"
+                messages=(ChatMessage("user", json.dumps(action_question.context)),),
+                task="surface.action",
             )
         )
         plan = (
@@ -152,9 +173,11 @@ class Pipeline:
         ).value
         commands: list[CommandDraft] = []
         scores: list[BasisRef] = []
+        command_notes: list[str] = []
         live = await live_statement_ids(self._state, trigger.space)
         for candidate in plan.commands:
-            outcome = await self._score(candidate, context, live)
+            outcome, note = await self._score(candidate, context, live)
+            command_notes.append(note)
             if outcome is not None:
                 draft, score = outcome
                 commands.append(draft)
@@ -169,7 +192,8 @@ class Pipeline:
         # the Gate and expiry filtering, whether the request is still unanswered (PPMA#141).
         fallbacks: list[tuple[str, str, CommandDraft]] = []
         for event_id, app, candidate in _request_acks(selected, context, issued):
-            outcome = await self._score(candidate, context, live)
+            outcome, note = await self._score(candidate, context, live)
+            command_notes.append(note)
             if outcome is not None:
                 draft, score = outcome
                 fallbacks.append((event_id, app, draft))
@@ -198,6 +222,8 @@ class Pipeline:
                 for cause_id in dict.fromkeys(entry["cause_id"] for entry in selected)
             ),
             *tuple(BasisRef("state", key) for key in diff),
+            BasisRef("context", action_question.note()),
+            *(BasisRef("context", note) for note in dict.fromkeys(command_notes)),
             BasisRef(
                 "model",
                 generation.provenance.adapter,
@@ -237,18 +263,26 @@ class Pipeline:
 
     async def _score(
         self, candidate: ToolCandidate, context: dict[str, Any], live: set[str]
-    ) -> tuple[CommandDraft, BasisRef] | None:
-        """Ask ``decide`` whether one command is correct as issued (invariants 3, 10)."""
+    ) -> tuple[tuple[CommandDraft, BasisRef] | None, str]:
+        """Ask ``decide`` whether one command is correct as issued (invariants 3, 10).
+
+        The question is bounded with room reserved for the candidate (PPMA#112/#143); the second
+        value is the size note of what was actually sent, recorded in the decision's basis.
+        """
+        candidate_value = candidate.model_dump(mode="json")
+        command_question = self._command_question(context, candidate_value)
+        state = json.dumps({**command_question.context, "candidate": candidate_value}, default=str)
+        note = command_question.sized(len(state)).note()
         choice = await self._decider.decide(
             DecideRequest(
-                state=json.dumps({**context, "candidate": candidate.model_dump(mode="json")}),
+                state=state,
                 question="Is this command correct as issued?",
                 options=("issue", "withhold"),
                 task="surface.command",
             )
         )
         if choice.value != "issue":
-            return None
+            return None, note
         probability = choice.probabilities.get("issue")
         if probability is None or not 0 <= probability <= 1:
             raise ValueError("Command correctness probability missing or invalid")
@@ -267,7 +301,7 @@ class Pipeline:
                 live_sources(candidate.sources, live),
             ),
             scored_basis("surface.command", choice.provenance),
-        )
+        ), note
 
 
 def _request_text(memory: Sequence[dict[str, Any]], event_id: str) -> str:

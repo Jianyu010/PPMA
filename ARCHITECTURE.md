@@ -67,7 +67,7 @@ conformance/ ppma-conformance — black-box contract tests, runnable against any
 FastAPI binding of the north contract (`docs/contract.md` §8). Thin: validates with `ppma_contracts`
 models, hands events to the Runtime doorbell, serves snapshot reads and streams SSE. No domain logic.
 
-### 01 Runtime — `src/ppma/runtime/` (Built; scheduler planned)
+### 01 Runtime — `src/ppma/runtime/` (Built)
 
 The persistent, doorbell-triggered daemon.
 
@@ -83,6 +83,20 @@ The persistent, doorbell-triggered daemon.
   a user is waiting, so they go to the `interactive` lane.
 - **Lanes** — separate queues, each with its own concurrency and budget profile: `interactive`,
   `background`, `dispatches`. Queueing policy lives here, never in Deliberation (ADR-0009).
+- **Trigger failures** — a lane retries a *transient* south-port failure (`TransientInferenceError`:
+  timeout, 429, dropped connection) with bounded exponential backoff measured on **wall time**
+  (`retry_sleep`), not the demo clock — the demo clock only advances when the director moves it, so
+  parking a retry on it would strand the lane; an attempt that already forwarded a reply delta is
+  never retried (streaming a prefix twice would corrupt the client's reply). Any other exception
+  (validation, `ReplayMiss`) is *permanent*. Once retries are exhausted the Runtime records the
+  failure through the Core (never a silent drop): a `ppma.trigger_failed` ledger event — rendered
+  by the demo tap as kind `failure` with the trigger, reason and time — and a NOOP decision whose
+  rationale reads ``could not decide on X because Y`` (readable through `explain`). A committed
+  timer is re-armed on a transient failure (at most 3 times per timer version; then the failure
+  counts as permanent, so a persistent outage cannot re-fire it on every demo clock move) and
+  marked `failed` on a permanent one, so it is never stuck `pending`; only the version that fired
+  is marked, never a newer reschedule of the same key; restart recovery skips `failed` timers. An app resending the same event id is
+  still a duplicate (doorbell dedupe), so the recorded failure is how a lost event stays visible.
 - **Delivery** — `/stream?app=X` carries only commands targeted at X plus untargeted PPMA→App events
   (`ppma.*`); tracks command expiry.
 - **Activation & timers** — built: one expiry timer per issued command; when it fires unanswered the
@@ -110,7 +124,11 @@ is currently admitted in the demo as a non-`about_me` `episode` item with `alway
 drive the mail/action flow without rendering raw text in the user view. Whether this event-to-memory
 representation is architecturally sound is tracked in #122. App quantities remain app facts; user
 assertions are pinned. Bounded harness results are proposals; scoped effects are reviewed against
-accepted recipients, slots, tool scope and effect counts before issuance. Built-in demo
+accepted recipients, slots, tool scope and effect counts before issuance, and a correlated scope
+rule pairs each command's recipient with that recipient's own authorized value (e.g. an invitee with
+their match label) so one recipient cannot borrow another's. A re-check that the demo marks quiet
+updates memory without reaching the feed, but an accepted command is never dropped by that path and
+only a successfully reviewed run establishes the prior finding set. Built-in demo
 `ui.notify` copies carry severity in its own field instead of the title: the S2 wake alert and the
 Friday training watch are `warning`; routine reminders and info notices are `info`. Titles therefore
 carry no `Warning:`/`Info:` prefix, and the `ui.notify` contract shape is unchanged.
@@ -124,7 +142,8 @@ state; `GET /_demo/status` reports idle / working / waiting from it. It is read-
 and changes no ledger entry. Reset swaps disjoint generations and clears stream resume IDs.
 Every launch starts a fresh take; tap, stream delivery and command-expiry tasks are ephemeral.
 Restarted schedulers can reconcile persisted timer records, but the demo CLI does not resume a
-previous take automatically. Real model calls and learned calibration remain post-demo work.
+previous take automatically. For the Wed 2026-10-21 demo the south-port inference runs on real model
+calls, recorded and replayed (ADR-0022); learned calibration remains post-demo work.
 
 ### 02 Epistemic Core — `src/ppma/epistemic/` (built for demo; production inference planned)
 
@@ -159,6 +178,14 @@ Maintains *what PPMA believes, on what basis, and which changes are acceptable*.
 
 Built today: fake-rule Deliberation, gate, commit, views, calibration, expiry. Planned: interpret,
 `decompose/{categories,operations}`, surface, action — the whole of ADR-0016–0019.
+
+The **context compiler** (`Pipeline._context`) assembles a space's whole living state; each model
+question gets a **bounded, relevant** subset of it from `_context_select` (trigger, touched hubs,
+their items, state records, manifests, the guide), under a per-task character budget, with the
+selection recorded in the decision basis (PPMA#112, `docs/specs/core-epistemic.md`). Fixed fields
+are always kept; if they alone overflow, long strings are truncated with a visible marker rather
+than returning an oversized question. A payload merged after selection (the command candidate) is
+reserved up front, and the basis records the size actually sent (PPMA#143).
 
 **Activation Decisions** (typed, returned by the Core in its action phase, delivered by the Runtime):
 
@@ -206,7 +233,7 @@ below `epistemic` in the layer order (§11). Details in §4 and §5.
 |---|---|---|
 | 00 API | `api.app`, `api.sse`, `api.auth`, `api.demo` (`/_demo` only) | recall read route (ADR-0020) |
 | 01 Runtime | `runtime.doorbell`, `router`, `lanes`, `delivery`, `activation`, `dispatches`, `service`, `demo_clock`, `demo_tap`, `demo_activity`, `demo`, `scheduler` (demo profile) | command delivery/expiry recovery |
-| 02 Epistemic Core | `epistemic.core`, `triggers`, `decisions`, `records`, `observations`, `deliberation`, `gate`, `calibration`, `expiry`, `commit`, `views`, `pipeline`, `_pipeline_*`, `_dispatch_scope` | production model-backed intake/action |
+| 02 Epistemic Core | `epistemic.core`, `triggers`, `decisions`, `records`, `observations`, `deliberation`, `gate`, `calibration`, `expiry`, `commit`, `views`, `pipeline`, `_pipeline_*`, `_context_select`, `_dispatch_scope` | production model-backed intake/action |
 | 03 Agent Module | `agents.sandbox`, `agents.worker`, `agents.staging` | — |
 | 04 Persistence | `persistence.read`, `persistence.write` | other storage adapters |
 | Memory | `memory` item/replica/category types, reducer, verbs, policies, hub/surface | additional category registration |
@@ -251,7 +278,11 @@ Three levels, raw to meaning:
 `claim` (typed payload per the category schema, plus rendered text); `replicas[]`; `confidence`
 (computed from evidence, not a raw model number); `tier`; `lifecycle` (`active` | `superseded` |
 `resolved` | `deactivated`); `supersedes` / `superseded_by`; `links[]`; `pinned`; `origin`
-(`user` | `app_fact` | `inferred` | `guide`). Importance is not on the item; attention belongs to the
+(`user` | `app` | `app_fact` | `inferred` | `guide`). An `app` origin marks the app's own
+authoritative record (a goal its owner app reported); it carries the source's authority rather than
+an observation count. It is derived from that verified authority at admission, never read from
+extractor output: a proposed `app` origin is admitted as `app_fact` and re-authenticated against the
+reporting app. Importance is not on the item; attention belongs to the
 surface.
 
 **Two tiers**, defined by how they change:

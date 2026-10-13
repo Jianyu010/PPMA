@@ -36,9 +36,9 @@ from ppma.runtime.delivery import Delivery
 from ppma.runtime.demo_activity import DemoActivity
 from ppma.runtime.dispatches import DispatchRunner
 from ppma.runtime.doorbell import Doorbell
-from ppma.runtime.lanes import Lane, LaneItem, Lanes
+from ppma.runtime.lanes import DEFAULT_RETRY, Lane, LaneItem, Lanes, RetryPolicy
 from ppma.runtime.router import Router
-from ppma.runtime.scheduler import Scheduler
+from ppma.runtime.scheduler import MAX_TRANSIENT_REFIRES, Scheduler
 from ppma.runtime.sequencer import InboundSequencer
 from ppma_contracts.converse import (
     ConverseDelta,
@@ -49,6 +49,8 @@ from ppma_contracts.converse import (
 )
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
+
+logger = logging.getLogger(__name__)
 
 _UNKNOWN_APP_VERSION = "0.0.0"
 
@@ -66,15 +68,12 @@ def _causes(trigger: Trigger) -> tuple[str, ...]:
     return ()
 
 
-LOG = logging.getLogger(__name__)
-
-
 def _observe[T](call: Callable[[], T]) -> T | None:
     """Run one diagnostic activity-board call; a failure is logged, never raised into the lane."""
     try:
         return call()
     except Exception:
-        LOG.warning("demo activity board failed; processing continues", exc_info=True)
+        logger.warning("demo activity board failed; processing continues", exc_info=True)
         return None
 
 
@@ -83,6 +82,8 @@ class Runtime:
 
     ``expiry_grace`` is added to each issued command's deadline before its expiry timer fires
     (ADR-0011); ``clock`` and ``sleep`` are injectable so tests can shorten the wait.
+    ``retry_sleep`` waits out a lane's transient-failure backoff on wall time, deliberately
+    separate from the domain/demo clock ``sleep`` (PPMA#140).
     """
 
     def __init__(
@@ -96,11 +97,13 @@ class Runtime:
         expiry_grace: timedelta = timedelta(seconds=60),
         clock: Callable[[], datetime] = _utcnow,
         sleep: Sleeper = default_sleep,
+        retry_sleep: Sleeper = default_sleep,
         state: StateReader | None = None,
         recovery_spaces: tuple[str, ...] = ("demo",),
         close: tuple[Callable[[], Awaitable[None]], ...] = (),
         inbound_quiet: float | None = None,
         parked: Callable[[asyncio.Task[Any]], bool] = lambda task: False,
+        retry: RetryPolicy = DEFAULT_RETRY,
         activity: DemoActivity | None = None,
     ) -> None:
         self._core = core
@@ -120,9 +123,33 @@ class Runtime:
         )
 
         lanes: dict[str, Lane] = {
-            INTERACTIVE.name: Lane(INTERACTIVE.name, INTERACTIVE, 4, self._handle),
-            BACKGROUND.name: Lane(BACKGROUND.name, BACKGROUND, 2, self._handle),
-            DISPATCHES.name: Lane(DISPATCHES.name, DISPATCHES, 1, self._handle),
+            INTERACTIVE.name: Lane(
+                INTERACTIVE.name,
+                INTERACTIVE,
+                4,
+                self._handle,
+                on_failure=self._record_failure,
+                retry=retry,
+                retry_sleep=retry_sleep,
+            ),
+            BACKGROUND.name: Lane(
+                BACKGROUND.name,
+                BACKGROUND,
+                2,
+                self._handle,
+                on_failure=self._record_failure,
+                retry=retry,
+                retry_sleep=retry_sleep,
+            ),
+            DISPATCHES.name: Lane(
+                DISPATCHES.name,
+                DISPATCHES,
+                1,
+                self._handle,
+                on_failure=self._record_failure,
+                retry=retry,
+                retry_sleep=retry_sleep,
+            ),
         }
         self._lanes: Lanes = lanes
         self._dispatches = DispatchRunner(core, harness, sandbox, lanes, clock=clock, sleep=sleep)
@@ -251,6 +278,35 @@ class Runtime:
                         )
                     )
         return handled
+
+    async def _record_failure(self, item: LaneItem, error: BaseException, transient: bool) -> None:
+        """Record a trigger whose handling failed for good; re-arm or fail a timer (PPMA#109).
+
+        Transient failures were already retried in the lane, so reaching here means the retries
+        were exhausted (transient) or the failure was permanent. Either way the failure is
+        committed through the Core — never a silent drop. A committed timer is re-armed when the
+        failure was transient (the Core leaves it pending; the scheduler's ``refresh`` re-arms it
+        after a grace) and marked ``failed`` when permanent.
+        """
+        trigger = item.trigger
+        reason = f"{type(error).__name__}: {error}"
+        permanent = not transient
+        if transient and self._scheduler is not None and isinstance(trigger, TimerTrigger):
+            # Re-arming is bounded: past the cap the failure is final and the timer is marked
+            # failed, so a persistent outage cannot re-fire it on every clock move.
+            key = trigger.payload.get("timer_key")
+            version = trigger.payload.get("timer_version")
+            if isinstance(key, str) and isinstance(version, int):
+                count = self._scheduler.note_transient_failure(trigger.space, key, version)
+                if count > MAX_TRANSIENT_REFIRES:
+                    permanent = True
+                    reason = f"{reason} (gave up after {count} transient failures)"
+        try:
+            await self._core.record_failure(trigger, reason, permanent=permanent)
+        except Exception:
+            logger.exception("could not record a failed trigger %r", trigger)
+        if self._scheduler is not None and isinstance(trigger, TimerTrigger):
+            await self._scheduler.refresh(trigger.space)
 
     def _schedule_command_expiries(self, space: str, handled: Handled) -> None:
         """Schedule one expiry timer per issued command (ADR-0011).

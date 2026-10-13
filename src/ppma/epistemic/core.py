@@ -188,6 +188,33 @@ class EpistemicCore:
         )
         return Handled(decision=decision, applied=applied, dispatch_id=dispatch_id)
 
+    async def record_failure(self, trigger: Trigger, reason: str, *, permanent: bool) -> Applied:
+        """Record a trigger handling could not decide, so the failure is never silent (PPMA#109).
+
+        Called by the Runtime's lane failure handler after retries are exhausted. The record is a
+        NOOP decision (visible through ``explain``) plus a ``ppma.trigger_failed`` ledger event;
+        a permanent failure of a committed timer also marks that timer ``failed`` so it cannot
+        stay stuck ``pending``.
+        """
+        space, _, causation_id, correlation_id, trigger_ref = self._context(trigger)
+        timer_key: str | None = None
+        timer_version: int | None = None
+        if permanent and isinstance(trigger, TimerTrigger):
+            raw = trigger.payload.get("timer_key")
+            timer_key = str(raw) if raw else None
+            fired = trigger.payload.get("timer_version")
+            timer_version = fired if isinstance(fired, int) else None
+        return await self._committer.record_failure(
+            space,
+            decision_id=self._ids(),
+            trigger=trigger_ref,
+            reason=reason,
+            timer_key=timer_key,
+            timer_version=timer_version,
+            causation_id=causation_id,
+            correlation_id=correlation_id,
+        )
+
     async def dispatch_status(
         self,
         space: str,

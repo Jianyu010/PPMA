@@ -119,7 +119,93 @@ def test_a_replacement_invite_gets_its_own_thread() -> None:
         "end": "2026-10-17T17:00:00+00:00",
     }
     assert scope["label"] == "Sat 15:30" + chr(0x2013) + "17:00"
-    assert {"path": "commands.*.args.body", "contains": [scope["label"]]} in scope["rules"]
+    assert scope["matches"] == [
+        {
+            "start": "2026-10-17T15:30:00+00:00",
+            "end": "2026-10-17T17:00:00+00:00",
+            "label": "Sat 15:30" + chr(0x2013) + "17:00",
+        }
+    ]
+    assert {
+        "path": "commands.*",
+        "by": "args.to",
+        "text": "args.body",
+        "contains": {"sam@example.com": ["Sat 15:30" + chr(0x2013) + "17:00"]},
+    } in scope["rules"]
+
+
+@pytest.mark.anyio
+async def test_invite_drafts_name_each_players_own_match() -> None:
+    from datetime import UTC, datetime
+    from pathlib import Path
+
+    from ppma.adapters.harnesses.demo import DemoHarness
+    from ppma.gateway import Budget, ContextItem, DispatchEnvelope
+
+    blocks = {
+        "sat": {
+            "owner": "ppma",
+            "title": "Tennis singles",
+            "start": "2026-10-17T14:00:00+00:00",
+            "end": "2026-10-17T17:00:00+00:00",
+        }
+    }
+    issued = [
+        {
+            "command_id": "c1",
+            "type": "ui.ask",
+            "effect_key": "tennis-ask:2026-10-17",
+            "args": {"question": "Pick a slot", "options": ["Sat 14:00"]},
+        }
+    ]
+    history: dict[str, list[dict[str, Any]]] = {
+        "mail.sent": [
+            {"payload": {"to": ["alex@example.com", "jordan@example.com"], "body": "hi"}}
+        ],
+        "command.outcome": [
+            {
+                "event_id": "o1",
+                "causation_id": "c1",
+                "payload": {
+                    "status": "executed",
+                    "path": "asked",
+                    "result": {"answer": "Sat, with Alex and Jordan"},
+                },
+            }
+        ],
+    }
+    dispatch = invitation_dispatch(
+        {"state_records": []}, lambda kind: history.get(kind, []), issued, blocks
+    )
+    assert dispatch is not None
+    scope = json.loads(dispatch["context"][0]["content"])
+    assert [match["label"] for match in scope["matches"]] == [
+        "Sat 14:00" + chr(0x2013) + "15:30",
+        "Sat 15:30" + chr(0x2013) + "17:00",
+    ]
+    envelope = DispatchEnvelope(
+        dispatch_id="d1",
+        goal=dispatch["goal"],
+        completion_criteria=(),
+        context=tuple(ContextItem(item["ref"], item["content"]) for item in dispatch["context"]),
+        tool_scope=("mail.send",),
+        budget=Budget(60),
+        deadline=None,
+        stop_conditions=(),
+        workspace=Path("."),
+    )
+    result = await DemoHarness(clock=lambda: datetime(2026, 10, 16, tzinfo=UTC)).run(envelope)
+    assert result.proposed_delta is not None
+    bodies = {
+        command["args"]["to"]: command["args"]["body"]
+        for command in result.proposed_delta["commands"]
+    }
+    assert bodies["alex@example.com"] == (
+        "Hey Alex - up for tennis on Sat 14:00" + chr(0x2013) + "15:30? Let me know!"
+    )
+    assert bodies["jordan@example.com"] == (
+        "Hey Jordan - up for tennis on Sat 15:30" + chr(0x2013) + "17:00? Let me know!"
+    )
 
 
 @pytest.mark.anyio

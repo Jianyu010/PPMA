@@ -6,6 +6,10 @@ failing the contract's ingress rules raises ``IngestRejected`` with the matching
 Accepted messages are recorded through the Core (dedupe on id); non-duplicates are then routed and
 submitted to a lane fire-and-forget, so the doorbell never awaits a decision. With a sequencer
 (demo profile), accepted messages are held and recorded later in a deterministic order instead.
+
+Dedupe is kept even when a message's handling later fails: a resend is still dropped. What makes a
+lost event visible is not a resend path but the failure recorded through the Core (PPMA#109) — a
+`ppma.trigger_failed` ledger event and an explainable NOOP decision.
 """
 
 from typing import Protocol

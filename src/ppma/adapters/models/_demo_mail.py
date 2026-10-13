@@ -279,7 +279,24 @@ def invitation_dispatch(
             continue
         selected = candidates[0]
         day = datetime.fromisoformat(selected["start"])
-        label = slot(day, datetime.fromisoformat(selected["end"]))
+        finish = datetime.fromisoformat(selected["end"])
+        label = slot(day, finish)
+        # The 3 h block is two 90-minute singles: each invitee names their own match, first
+        # named at the earlier half (plan §6). A replacement invite is one half already.
+        midpoint = day + (finish - day) / 2
+        matches = []
+        for index in range(len(contacts)):
+            if len(contacts) == 1:
+                match_start, match_end = day, finish
+            else:
+                match_start, match_end = (day, midpoint) if index == 0 else (midpoint, finish)
+            matches.append(
+                {
+                    "start": match_start.isoformat(),
+                    "end": match_end.isoformat(),
+                    "label": slot(match_start, match_end),
+                }
+            )
         # One thread per invitation; a replacement invite starts its own.
         thread = f"tennis-{day:%a}".lower()
         if replacement:
@@ -290,10 +307,17 @@ def invitation_dispatch(
             "subject": "Tennis " + day.strftime("%A"),
             "thread_id": thread,
             "label": label,
+            "matches": matches,
             "tone": [event["payload"]["body"] for event in events("mail.sent")][-3:],
         }
         scope["max_commands"] = len(contacts)
         scope["unique_paths"] = ["commands.*.args.to"]
+        # Each recipient must name their own match: the correlated rule pairs a command's
+        # ``args.to`` with the one label its invitee was assigned, so a swapped or omitted time
+        # fails the scope gate even if the decider would approve it.
+        labels_by_recipient = {
+            address: [matches[index]["label"]] for index, address in enumerate(contacts)
+        }
         scope["rules"] = [
             {"path": "commands.*.target", "equals": "mail"},
             {"path": "commands.*.type", "equals": "mail.send"},
@@ -301,7 +325,12 @@ def invitation_dispatch(
             {"path": "commands.*.slot", "equals": scope["slot"]},
             {"path": "commands.*.args.subject", "equals": scope["subject"]},
             {"path": "commands.*.args.thread_id", "equals": thread},
-            {"path": "commands.*.args.body", "contains": [label]},
+            {
+                "path": "commands.*",
+                "by": "args.to",
+                "text": "args.body",
+                "contains": labels_by_recipient,
+            },
         ]
         return {
             "title": "Draft tennis invitations",
