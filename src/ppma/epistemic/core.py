@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
+from ppma.epistemic._pipeline_sources import with_memory_basis
 from ppma.epistemic.calibration import Calibrator
 from ppma.epistemic.commit import Applied, Committer
 from ppma.epistemic.decisions import ActivationDecision, DecisionKind, StaleDecision
@@ -168,6 +169,8 @@ class EpistemicCore:
         # A request counts as answered only by a command that survives the Gate and expiry, so the
         # core fallback is decided here, after filtering (PPMA#141).
         decision = await self._add_fallbacks(space, decision)
+        # Cite memory only for what is actually issued: after the Gate and the deadline filter.
+        decision = with_memory_basis(decision)
         confidences = [self._calibrator.calibrate(command) for command in decision.commands]
         dispatch_id = self._ids() if decision.dispatch is not None else None
         if decision.dispatch is not None and decision.dispatch.return_to is not None:

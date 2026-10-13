@@ -70,6 +70,9 @@ class CommandDraft:
     effect_key: str | None = None
     scored_by: str | None = None
     """The adapter whose ``decide`` produced ``confidence`` (invariant 9), when one did."""
+    sources: tuple[str, ...] = ()
+    """Live statement ids this command relied on (PPMA#115). The Core cites them as ``memory``
+    basis refs only if the command survives its final filtering and is actually issued."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +90,8 @@ class DispatchRequest:
     return_to: str | None = None
     effect_key: str | None = None
     hub_id: str | None = None
+    sources: tuple[str, ...] = ()
+    """Live statement ids the dispatch relied on (PPMA#115); cited as ``memory`` basis refs."""
 
 
 @dataclass(frozen=True, slots=True)

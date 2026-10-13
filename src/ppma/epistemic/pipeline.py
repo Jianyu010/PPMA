@@ -16,6 +16,7 @@ from ppma.epistemic._pipeline_pending import Entry, event_cause, pending_entries
 from ppma.epistemic._pipeline_plans import ActionPlan as ActionPlan
 from ppma.epistemic._pipeline_plans import IntakePlan as IntakePlan
 from ppma.epistemic._pipeline_plans import ToolCandidate
+from ppma.epistemic._pipeline_sources import live_sources, live_statement_ids
 from ppma.epistemic._pipeline_timers import expiry, scheduled
 from ppma.epistemic.decisions import (
     ActivationDecision,
@@ -151,8 +152,9 @@ class Pipeline:
         ).value
         commands: list[CommandDraft] = []
         scores: list[BasisRef] = []
+        live = await live_statement_ids(self._state, trigger.space)
         for candidate in plan.commands:
-            outcome = await self._score(candidate, context)
+            outcome = await self._score(candidate, context, live)
             if outcome is not None:
                 draft, score = outcome
                 commands.append(draft)
@@ -167,7 +169,7 @@ class Pipeline:
         # the Gate and expiry filtering, whether the request is still unanswered (PPMA#141).
         fallbacks: list[tuple[str, str, CommandDraft]] = []
         for event_id, app, candidate in _request_acks(selected, context, issued):
-            outcome = await self._score(candidate, context)
+            outcome = await self._score(candidate, context, live)
             if outcome is not None:
                 draft, score = outcome
                 fallbacks.append((event_id, app, draft))
@@ -203,7 +205,7 @@ class Pipeline:
             ),
             *dict.fromkeys(scores),
         )
-        dispatch = _dispatch_request(plan)
+        dispatch = _dispatch_request(plan, live)
         if commands or dispatch is not None:
             # Commands and a dispatch proposed together are one decision; neither is dropped.
             return ActivationDecision(
@@ -234,7 +236,7 @@ class Pipeline:
         return await expiry(self._state, trigger, self._ids)
 
     async def _score(
-        self, candidate: ToolCandidate, context: dict[str, Any]
+        self, candidate: ToolCandidate, context: dict[str, Any], live: set[str]
     ) -> tuple[CommandDraft, BasisRef] | None:
         """Ask ``decide`` whether one command is correct as issued (invariants 3, 10)."""
         choice = await self._decider.decide(
@@ -262,6 +264,7 @@ class Pipeline:
                 candidate.hub_id,
                 candidate.effect_key,
                 choice.provenance.adapter,
+                live_sources(candidate.sources, live),
             ),
             scored_basis("surface.command", choice.provenance),
         )
@@ -343,7 +346,7 @@ def _request_acks(
     return acks
 
 
-def _dispatch_request(plan: ActionPlan) -> DispatchRequest | None:
+def _dispatch_request(plan: ActionPlan, live: set[str]) -> DispatchRequest | None:
     """The plan's proposed dispatch as a request, if any."""
     proposal = plan.dispatch
     if proposal is None:
@@ -360,4 +363,5 @@ def _dispatch_request(plan: ActionPlan) -> DispatchRequest | None:
         proposal.return_to,
         proposal.effect_key,
         proposal.hub_id,
+        live_sources(proposal.sources, live),
     )

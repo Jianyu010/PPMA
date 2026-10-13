@@ -7,6 +7,7 @@ of ``handle`` without any model call (fake adapters only).
 
 import itertools
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -347,3 +348,36 @@ async def test_a_surviving_ui_command_suppresses_the_core_fallback() -> None:
         "already answered"
     ]
     assert handled.decision.fallbacks == ()
+
+
+def _sourced(title: str, expires_at: datetime | None, *sources: str) -> CommandDraft:
+    return replace(_draft(title, expires_at), sources=sources)
+
+
+@pytest.mark.anyio
+async def test_memory_basis_cites_only_the_commands_actually_issued() -> None:
+    # Codex review on #132: a withheld command's sources must not stay in the decision's basis.
+    late = _sourced("late", _NOW, "item-late")
+    fresh = _sourced("fresh", _NOW + timedelta(minutes=5), "item-fresh", "item-shared")
+    core = _proposing(late, fresh)
+    await core.register_manifest(_manifest())
+
+    handled = await core.handle(
+        EventTrigger(space=_SPACE, seq=1, message=_event("notes.page_saved")), BACKGROUND
+    )
+
+    memory = [ref.ref for ref in handled.decision.basis if ref.kind == "memory"]
+    assert memory == ["item-fresh", "item-shared"]
+
+
+@pytest.mark.anyio
+async def test_a_gate_rejected_command_leaves_no_memory_basis() -> None:
+    # No manifest registered: the Gate rejects the command, so nothing it relied on is cited.
+    core = _proposing(_sourced("orphan", _NOW + timedelta(minutes=5), "item-1"))
+
+    handled = await core.handle(
+        EventTrigger(space=_SPACE, seq=1, message=_event("notes.page_saved")), BACKGROUND
+    )
+
+    assert handled.applied.commands == ()
+    assert not [ref for ref in handled.decision.basis if ref.kind == "memory"]
