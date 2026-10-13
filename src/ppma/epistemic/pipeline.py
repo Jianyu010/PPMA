@@ -67,6 +67,25 @@ def _reviewed_hubs(diff: Sequence[str]) -> tuple[str, ...]:
     )
 
 
+def _normalise_target(
+    candidate: ToolCandidate, known_apps: set[str]
+) -> tuple[ToolCandidate, str | None]:
+    """Send a command whose ``target`` is its own tool ``type`` to the type's app (PPMA#217).
+
+    The real model sometimes fills ``target`` with the tool ``type`` (``calendar.add_block``)
+    instead of its app (``calendar``); the Gate then rejects it as an unknown app. When the type's
+    namespace names a known app, the target is rewritten to it and the change is recorded in the
+    rationale. Any other mismatch is left for the Gate.
+    """
+    if candidate.target != candidate.type:
+        return candidate, None
+    app = candidate.type.partition(".")[0]
+    if app not in known_apps:
+        return candidate, None
+    note = f"command {candidate.type}: target normalised to {app}"
+    return candidate.model_copy(update={"target": app}), note
+
+
 def _bind_hub(candidate: ToolCandidate, hubs: Sequence[str]) -> tuple[ToolCandidate, str | None]:
     """Bind an unbound command to the single hub under review, else say why it stays unbound.
 
@@ -204,8 +223,12 @@ class Pipeline:
         scores: list[BasisRef] = []
         command_notes: list[str] = []
         hub_notes: list[str] = []
+        known_apps = {str(manifest.get("app", "")) for manifest in context["manifests"]}
         live = await live_statement_ids(self._state, trigger.space)
         for candidate in plan.commands:
+            candidate, target_note = _normalise_target(candidate, known_apps)
+            if target_note is not None:
+                hub_notes.append(target_note)
             candidate, hub_note = _bind_hub(candidate, hubs_under_review)
             if hub_note is not None:
                 hub_notes.append(hub_note)

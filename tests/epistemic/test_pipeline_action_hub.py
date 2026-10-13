@@ -8,8 +8,10 @@ import pytest
 from pydantic import BaseModel
 
 from ppma.adapters.storage.memory import InMemoryEventLedger, InMemoryStateStore
+from ppma.epistemic import records
 from ppma.epistemic._pipeline_plans import ActionPlan, ToolCandidate
 from ppma.epistemic.commit import Committer
+from ppma.epistemic.gate import Gate
 from ppma.epistemic.pipeline import Pipeline
 from ppma.epistemic.triggers import BACKGROUND, EventTrigger, SurfaceChangedTrigger
 from ppma.gateway import (
@@ -26,6 +28,7 @@ from ppma.memory.types import Provenance
 from ppma.persistence.read import CommitProvenance
 from ppma.persistence.write import StateChange
 from ppma_contracts.envelope import Kind, Message, Source
+from ppma_contracts.manifest import AppManifest
 
 NOW = datetime(2026, 10, 13, 6, tzinfo=UTC)
 PROVENANCE = ModelProvenance(adapter="stub", model="stub", at=NOW)
@@ -81,6 +84,10 @@ def command(*, hub_id: str | None = None) -> ToolCandidate:
     )
 
 
+def candidate(*, target: str, type_: str) -> ToolCandidate:
+    return ToolCandidate(target=target, type=type_, args={}, rationale="serve the hub")
+
+
 def hub_value(hub_id: str) -> dict[str, Any]:
     return Hub(
         hub_id=hub_id,
@@ -97,6 +104,23 @@ async def state_with_hubs(*hub_ids: str) -> InMemoryStateStore:
         "demo",
         tuple(
             StateChange(key=f"surface/hubs/{hub_id}", value=hub_value(hub_id)) for hub_id in hub_ids
+        ),
+        COMMIT,
+    )
+    return state
+
+
+async def state_with_calendar() -> InMemoryStateStore:
+    state = InMemoryStateStore(clock=lambda: NOW)
+    await state.commit(
+        records.SYSTEM_SPACE,
+        (
+            StateChange(
+                key=records.manifest_key("calendar"),
+                value=AppManifest(
+                    app="calendar", version="0.1.0", display_name="Calendar"
+                ).model_dump(),
+            ),
         ),
         COMMIT,
     )
@@ -201,3 +225,43 @@ async def test_an_outcome_for_a_bound_command_resumes_its_hub() -> None:
         delta for delta in intake_decision.deltas if delta.key == "surface/pending" and delta.value
     )
     assert any("surface/hubs/h1" in entry["diff"] for entry in (pending.value or {})["entries"])
+
+
+@pytest.mark.anyio
+async def test_a_target_equal_to_its_type_goes_to_that_app() -> None:
+    state = await state_with_calendar()
+    plan = ActionPlan(
+        commands=[candidate(target="calendar.add_block", type_="calendar.add_block")],
+        rationale="serve",
+    )
+    decision = await run_action(state, plan, ())
+    assert [draft.target for draft in decision.commands] == ["calendar"]
+    assert "command calendar.add_block: target normalised to calendar" in decision.rationale
+
+
+@pytest.mark.anyio
+async def test_an_unknown_target_stays_and_the_gate_drops_it() -> None:
+    state = await state_with_calendar()
+    plan = ActionPlan(
+        commands=[candidate(target="nonexistent", type_="calendar.add_block")], rationale="serve"
+    )
+    decision = await run_action(state, plan, ())
+    assert [draft.target for draft in decision.commands] == ["nonexistent"]
+    assert "normalised" not in decision.rationale
+    assert await Gate(state).check_commands("demo", decision.commands) == [
+        "no manifest for app 'nonexistent'"
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_type_whose_app_is_unknown_is_left_unchanged() -> None:
+    state = await state_with_calendar()
+    plan = ActionPlan(
+        commands=[candidate(target="ghost.add_block", type_="ghost.add_block")], rationale="serve"
+    )
+    decision = await run_action(state, plan, ())
+    assert [draft.target for draft in decision.commands] == ["ghost.add_block"]
+    assert "normalised" not in decision.rationale
+    assert await Gate(state).check_commands("demo", decision.commands) == [
+        "no manifest for app 'ghost.add_block'"
+    ]

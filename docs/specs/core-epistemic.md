@@ -29,7 +29,9 @@ needs the selector. Both still have budgets defined.
 An action review binds every command without a `hub_id` (and a dispatch without one) to the single
 hub in its `diff`, so the command stays linked to the hub it serves and the hub resumes when its
 outcome arrives; with several hubs under review an unbound command stays unbound and the reason is
-recorded in the decision rationale (PPMA#215).
+recorded in the decision rationale (PPMA#215). A command whose `target` is its own tool `type`
+(the model sometimes fills the target with the tool name) is rewritten to the type's namespace when
+that names a known app, and the change is recorded in the rationale (PPMA#217).
 
 ## Selection rule
 
