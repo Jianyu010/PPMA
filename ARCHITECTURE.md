@@ -131,7 +131,9 @@ Maintains *what PPMA believes, on what basis, and which changes are acceptable*.
   observations, memory operations and surface operations, and commits them. Its only output is state;
   it never issues a command or a dispatch. `UPDATE_STATE` describes what intake did. Two product
   guarantees live in core code, not the inference adapter (PPMA#110): a `user.correction` always
-  yields a pinned `origin: user` item, and a `user.request` always yields a surfacing item. For a
+  yields a pinned `origin: user` item — when it names a `statement_id`, the core supersedes that
+  statement with the corrected claim instead of adding a second pin (PPMA#141) — and a
+  `user.request` always yields a surfacing item. For a
   request the core admits its own new episode (keyed by the message id) unless the adapter already
   proposes an observation carrying that id, so an adapter that only reinforces an attached item
   still moves the surface (PPMA#141).

@@ -195,6 +195,55 @@ async def test_intake_pins_a_user_correction_the_adapter_ignores() -> None:
     assert item["claim"]["text"] == "No nuts"
 
 
+def _pinned_item(item_id: str, claim: Claim) -> MemoryItem:
+    spec = DEFAULT_REGISTRY.get("preference")
+    return MemoryItem(
+        item_id=item_id,
+        category="preference",
+        identity_key=spec.identity_key(claim),
+        identity=spec.identity_parts(claim),
+        claim=claim,
+        confidence=1.0,
+        tier=Tier.LTM,
+        pinned=True,
+        origin=Origin.USER,
+        created_at=NOW,
+        last_reinforced_at=NOW,
+        provenance=Provenance(at=NOW, trigger="seed"),
+    )
+
+
+@pytest.mark.anyio
+async def test_intake_corrects_the_statement_a_user_correction_names() -> None:
+    """A correction with a statement id supersedes that claim instead of adding a second pin."""
+    state = InMemoryStateStore(clock=lambda: NOW)
+    claim = Claim(
+        text="morning",
+        data={"person": "user", "dimension": "wake", "context": "time", "value": "morning"},
+    )
+    item = _pinned_item("statement-1", claim)
+    await state.commit(
+        "demo",
+        (StateChange(key=f"memory/items/{item.item_id}", value=item.model_dump(mode="json")),),
+        PROVENANCE,
+    )
+    trigger = EventTrigger(
+        "demo",
+        1,
+        message("user.correction", {"text": "evening", "statement_id": "statement-1"}),
+    )
+
+    decision = await pipeline(state).run(trigger, BACKGROUND)
+
+    assert decision is not None
+    items = item_values(decision)
+    active_pinned = [value for value in items if value["pinned"] and value["lifecycle"] == "active"]
+    assert len(active_pinned) == 1
+    assert active_pinned[0]["claim"]["text"] == "evening"
+    old = next(value for value in items if value["item_id"] == "statement-1")
+    assert old["lifecycle"] == "superseded"
+
+
 @pytest.mark.anyio
 async def test_intake_surfaces_a_user_request_the_adapter_ignores() -> None:
     state = InMemoryStateStore(clock=lambda: NOW)
