@@ -13,6 +13,16 @@ def propose(context: dict[str, Any]) -> dict[str, Any]:
     seen = {command.get("effect_key") for command in issued}
     items = context["memory"]
     episodes = [item["claim"]["data"] for item in items if "type" in item["claim"]["data"]]
+    over_target_pattern = next(
+        (
+            item["item_id"]
+            for item in items
+            if item["category"] == "pattern"
+            and item["claim"]["data"].get("behaviour") == "over-target meals"
+        ),
+        None,
+    )
+    meal_sources = [over_target_pattern] if over_target_pattern else []
     commands: list[dict[str, Any]] = []
     manifests = {manifest["app"] for manifest in context["manifests"]}
 
@@ -24,6 +34,7 @@ def propose(context: dict[str, Any]) -> dict[str, Any]:
         reason: str,
         *,
         expires: datetime | None = None,
+        sources: list[str] | None = None,
     ) -> None:
         if key in seen or target not in manifests:
             return
@@ -57,6 +68,7 @@ def propose(context: dict[str, Any]) -> dict[str, Any]:
                 "args": args,
                 "rationale": reason,
                 "expires_at": expires.isoformat() if expires else None,
+                "sources": list(sources) if sources is not None else relevant,
             }
         )
 
@@ -242,6 +254,7 @@ def propose(context: dict[str, Any]) -> dict[str, Any]:
                                 "tags": [],
                             },
                             "App-owned gap and duration support a reversible recovery suggestion",
+                            sources=meal_sources,
                         )
                     if chosen:
                         emit(
@@ -254,6 +267,7 @@ def propose(context: dict[str, Any]) -> dict[str, Any]:
                                 "severity": "info",
                             },
                             "Explain the cross-app plan using the apps' own numbers",
+                            sources=meal_sources,
                         )
     from ppma.adapters.models._demo_attention import attention_actions
 

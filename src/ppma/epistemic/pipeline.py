@@ -15,6 +15,7 @@ from ppma.epistemic._pipeline_intake import intake
 from ppma.epistemic._pipeline_pending import event_cause, pending_entries, take
 from ppma.epistemic._pipeline_plans import ActionPlan as ActionPlan
 from ppma.epistemic._pipeline_plans import IntakePlan as IntakePlan
+from ppma.epistemic._pipeline_sources import live_statement_ids, memory_basis
 from ppma.epistemic._pipeline_timers import expiry, scheduled
 from ppma.epistemic.decisions import (
     ActivationDecision,
@@ -145,6 +146,7 @@ class Pipeline:
         ).value
         commands: list[CommandDraft] = []
         scores: list[BasisRef] = []
+        sources: list[str] = []
         for candidate in plan.commands:
             choice = await self._decider.decide(
                 DecideRequest(
@@ -174,6 +176,9 @@ class Pipeline:
                 )
             )
             scores.append(scored_basis("surface.command", choice.provenance))
+            sources.extend(candidate.sources)
+        if plan.dispatch is not None:
+            sources.extend(plan.dispatch.sources)
         deltas = (
             Delta(ACTION_CURSOR, {"version": version, "at": self._clock().isoformat()}),
             *((reviewed,) if reviewed is not None else ()),
@@ -198,6 +203,7 @@ class Pipeline:
                 for cause_id in dict.fromkeys(entry["cause_id"] for entry in selected)
             ),
             *tuple(BasisRef("state", key) for key in diff),
+            *memory_basis(sources, await live_statement_ids(self._state, trigger.space)),
             BasisRef(
                 "model",
                 generation.provenance.adapter,

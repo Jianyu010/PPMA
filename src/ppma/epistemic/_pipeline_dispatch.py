@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from ppma.epistemic._dispatch_scope import check_scope
 from ppma.epistemic._pipeline_plans import ToolCandidate
+from ppma.epistemic._pipeline_sources import live_statement_ids, memory_basis
 from ppma.epistemic.decisions import (
     ActivationDecision,
     BasisRef,
@@ -52,6 +53,7 @@ async def review_dispatch(
     reasons = Gate(state).review_dispatch(result)
     commands: list[CommandDraft] = []
     scores: list[BasisRef] = []
+    sources: list[str] = []
     if result.proposed_delta is not None:
         try:
             scopes = [
@@ -71,7 +73,11 @@ async def review_dispatch(
             for value in result.proposed_delta.get("commands", []):
                 try:
                     candidate = ToolCandidate.model_validate(
-                        {key: value[key] for key in ["target", "type", "args"]}
+                        {
+                            key: value[key]
+                            for key in ["target", "type", "args", "sources"]
+                            if key in value
+                        }
                         | {"rationale": "Accept a draft within the user's authorized scope"}
                     )
                 except (ValidationError, KeyError, TypeError):
@@ -101,6 +107,7 @@ async def review_dispatch(
                         )
                     )
                     scores.append(scored_basis("surface.command", choice.provenance))
+                    sources.extend(candidate.sources)
     status = "failed" if reasons else "completed"
     delta = Delta(
         record.key,
@@ -159,7 +166,11 @@ async def review_dispatch(
         decision_id,
         DecisionKind.ISSUE_COMMAND if commands else DecisionKind.UPDATE_STATE,
         "Accept the reviewed dispatch result",
-        basis=(*basis, *dict.fromkeys(scores)),
+        basis=(
+            *basis,
+            *memory_basis(sources, await live_statement_ids(state, trigger.space)),
+            *dict.fromkeys(scores),
+        ),
         deltas=tuple(deltas),
         commands=tuple(commands),
         expected_version=version,
