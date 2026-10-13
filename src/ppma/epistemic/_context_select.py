@@ -6,9 +6,11 @@ That grows with history, raises latency and buries the facts that matter (PPMA#1
 selects a deterministic, relevant subset per task under an explicit character budget, and reports
 a compact summary the caller records in the decision basis (invariant 9).
 
-The rule: keep the trigger, the hubs the question touches, the memory items those hubs attach,
-the stable identity items, a bounded tail of recent event-derived items, the manifests and the
-top of the guide; then, while over budget, drop the lowest-priority element. Fixed fields are
+The rule: the whole surface — every hub and every memory item a hub attaches — goes into every
+question, outside the budget, like the guide (PPMA#197: the surface is what PPMA attends to, so a
+question never gets a query-matched slice of it). The budget bounds only what is off the surface:
+state records, manifests, identity items and a tail of event-derived items; while over budget,
+the lowest-priority element is dropped. Fixed fields are
 always kept, so when they alone exceed the budget the selector deterministically truncates their
 longest strings with a visible marker instead of returning an oversized selection. A caller may
 reserve room for a payload it will merge after selection (the command candidate). It is pure and
@@ -40,9 +42,8 @@ IDENTITY_CATEGORIES = frozenset({"goal", "preference", "pattern", "relation", "p
 FACT_CATEGORIES = frozenset({"episode", "fact"})
 """Event-derived items; only a bounded, recent tail is kept."""
 
-# Element priorities; lower is more important, so the highest priorities survive the budget.
-_HUB = 10
-_ATTACHED = 15
+# Off-surface element priorities; lower is more important, so the highest priorities survive the
+# budget. The surface itself (hubs and their attached items) is never competed away.
 _STATE = 20
 _MANIFEST = 30
 _IDENTITY = 40
@@ -70,11 +71,25 @@ class Selected:
     chars: int
     truncated: bool
     full: bool = False
+    surface_hubs: int = 0
+    surface_items: int = 0
+    surface_chars: int = 0
+    """The whole surface sent outside the budget: hubs, attached items and their JSON size."""
 
     def note(self) -> str:
-        """A one-line record of what the model saw, e.g. ``memory.interpret:8 items/6210 chars``."""
+        """A one-line record of what the model saw.
+
+        E.g. ``memory.interpret:20 items/16210 chars bounded; surface 7 hubs/7 items/52400 chars``:
+        ``items`` counts every memory item sent, ``chars`` is the size as reported (the budgeted
+        part, or the whole question after ``sized``), and the surface part is measured on its own
+        so its typical size shows in the decision basis (PPMA#197).
+        """
         qualifier = "full" if self.full else ("truncated" if self.truncated else "bounded")
-        return f"{self.task}:{self.items} items/{self.chars} chars {qualifier}"
+        line = f"{self.task}:{self.items} items/{self.chars} chars {qualifier}"
+        if self.full:
+            return line
+        surface = f"{self.surface_hubs} hubs/{self.surface_items} items/{self.surface_chars} chars"
+        return f"{line}; surface {surface}"
 
     def sized(self, chars: int) -> "Selected":
         """A copy reporting the size actually sent, e.g. the context plus a reserved candidate."""
@@ -94,23 +109,25 @@ def full_context(context: dict[str, Any], task: str) -> Selected:
 
 
 def select_context(context: dict[str, Any], task: str, *, reserve: int = 0) -> Selected:
-    """Return a bounded, relevant subset of ``context`` for ``task``.
+    """Return the whole surface plus a bounded, relevant subset of the rest of ``context``.
 
     Selection is deterministic and pure: fixed fields (trigger, clock, and the intake event or the
-    surface diff) are always kept; the rest is added in priority order until adding the next
-    element would exceed the task's budget. ``reserve`` shrinks the effective budget by the size of
-    a payload the caller will merge after selection (the command candidate, PPMA#143), so the
-    merged question still fits. When the fixed fields alone overflow the budget they are truncated
-    longest-string-first with a visible marker rather than returned oversized (PPMA#143).
+    surface diff) are always kept; the whole surface (every hub, every item a hub attaches) is
+    added after the budget, like the guide; the rest is added in priority order until adding the
+    next element would exceed the task's budget. ``reserve`` shrinks the effective budget by the
+    size of a payload the caller will merge after selection (the command candidate, PPMA#143), so
+    the merged question still fits. When the fixed fields alone overflow the budget they are
+    truncated longest-string-first with a visible marker rather than returned oversized
+    (PPMA#143).
     """
     budget = max(BUDGETS.get(task, DEFAULT_BUDGET) - reserve, 0)
-    focus = _focus_hubs(context, task)
-    attached = {entry["item_id"] for hub in focus.values() for entry in hub.get("items", ())}
+    hubs = sorted(
+        (dict(hub) for hub in context.get("hubs", ())), key=lambda hub: str(hub.get("hub_id", ""))
+    )
+    attached = {str(entry["item_id"]) for hub in hubs for entry in hub.get("items", ())}
+    surface_items: list[dict[str, Any]] = []
 
     elements: list[tuple[int, str, str, Any]] = [
-        (_HUB, hub_id, "hubs", hub) for hub_id, hub in sorted(focus.items())
-    ]
-    elements += [
         (_STATE, _state_key(record), "state_records", dict(record))
         for record in context.get("state_records", ())
     ]
@@ -127,7 +144,7 @@ def select_context(context: dict[str, Any], task: str, *, reserve: int = 0) -> S
     for item in sorted(context.get("memory", ()), key=lambda item: str(item.get("item_id", ""))):
         item_id = str(item.get("item_id", ""))
         if item_id in attached:
-            elements.append((_ATTACHED, item_id, "memory", item))
+            surface_items.append(item)
         elif intake and _item_apps(item) & sources:
             elements.append((_INTAKE_RELATED, _recency_key(item) + item_id, "memory", item))
         elif item.get("category") in IDENTITY_CATEGORIES:
@@ -153,8 +170,11 @@ def select_context(context: dict[str, Any], task: str, *, reserve: int = 0) -> S
             truncated = True
     truncated = _bound_fixed(selected, budget) or truncated
     bounded_chars = _size(selected)
-    # The playbook is never competed away: it is added whole (up to the cap) after the budget has
-    # bounded memory, hubs, state and manifests, so ``chars`` reports the budgeted part (PPMA#191).
+    # The surface and the playbook are never competed away: they are added whole after the budget
+    # has bounded the rest, so ``chars`` reports the budgeted part (PPMA#191, PPMA#197). Surface
+    # items come first in ``memory``, in item-id order.
+    selected["hubs"] = copy.deepcopy(hubs)
+    selected["memory"] = copy.deepcopy(surface_items) + selected["memory"]
     selected["guide"] = str(context.get("guide", ""))[:GUIDE_CHARS]
     return Selected(
         context=selected,
@@ -162,10 +182,13 @@ def select_context(context: dict[str, Any], task: str, *, reserve: int = 0) -> S
         items=len(selected["memory"]),
         chars=bounded_chars,
         truncated=truncated,
+        surface_hubs=len(hubs),
+        surface_items=len(surface_items),
+        surface_chars=_size(hubs) + _size(surface_items),
     )
 
 
-def _size(context: dict[str, Any]) -> int:
+def _size(context: Any) -> int:
     """Characters of the JSON the pipeline actually sends (default ``json.dumps`` spacing)."""
     return len(json.dumps(context, default=str))
 
@@ -225,29 +248,6 @@ def _leaves(node: Any, container: Any, key: Any, path: str, out: list[Any]) -> N
     elif isinstance(node, list):
         for index, value in enumerate(node):
             _leaves(value, node, index, f"{path}/{index}", out)
-
-
-def _focus_hubs(context: dict[str, Any], task: str) -> dict[str, dict[str, Any]]:
-    """The hubs the question touches, keyed by id (all hubs while interpreting a new event)."""
-    hubs = {str(hub.get("hub_id")): dict(hub) for hub in context.get("hubs", ())}
-    focus = {
-        key.rsplit("/", 1)[-1] for key in context.get("diff", ()) if key.startswith("surface/hubs/")
-    }
-    cause = context.get("trigger") or {}
-    cause_event_id = str(cause.get("event_id", "")) if isinstance(cause, dict) else ""
-    if cause_event_id:
-        for item in context.get("memory", ()):
-            data = dict(item.get("claim", {})).get("data", {})
-            if isinstance(data, dict) and data.get("event_id") == cause_event_id:
-                focus |= {
-                    hub_id
-                    for hub_id, hub in hubs.items()
-                    if any(entry.get("item_id") == item.get("item_id") for entry in hub["items"])
-                }
-    if task == "memory.interpret":
-        # The event is not in memory yet, so the hubs it will touch cannot be known: keep them all.
-        focus |= set(hubs)
-    return {hub_id: hubs[hub_id] for hub_id in focus if hub_id in hubs}
 
 
 def _state_key(record: dict[str, Any]) -> str:

@@ -74,7 +74,7 @@ def test_budget_is_enforced_per_task() -> None:
         assert isinstance(chosen, Selected)
         assert chosen.chars <= budget, task
         assert chosen.truncated
-        assert chosen.note().endswith("chars truncated")
+        assert " chars truncated; surface " in chosen.note()
 
 
 def test_selection_is_deterministic() -> None:
@@ -85,14 +85,30 @@ def test_selection_is_deterministic() -> None:
     assert json.dumps(first.context) == json.dumps(second.context)
 
 
-def test_focus_hub_and_its_items_survive_and_others_drop() -> None:
+def test_every_hub_and_its_items_are_sent_for_every_task() -> None:
+    # The whole surface goes into every question; no hub is matched away (PPMA#197).
     context = large_context()
     context["hubs"] = [hub("h1", ["item-000"]), hub("h2", ["item-050"])]
-    chosen = select_context(context, "surface.command")
-    selected_ids = {entry["item_id"] for entry in chosen.context["memory"]}
-    assert "item-000" in selected_ids
-    hubs = {entry["hub_id"] for entry in chosen.context["hubs"]}
-    assert hubs == {"h1"}
+    for task in ("memory.interpret", "surface.action", "surface.command"):
+        chosen = select_context(context, task)
+        assert {entry["hub_id"] for entry in chosen.context["hubs"]} == {"h1", "h2"}, task
+        ids = [entry["item_id"] for entry in chosen.context["memory"]]
+        assert ids[:2] == ["item-000", "item-050"], task
+        assert (chosen.surface_hubs, chosen.surface_items) == (2, 2)
+
+
+def test_the_surface_is_sent_whole_outside_the_budget() -> None:
+    # A surface larger than the task budget is still sent whole; the budget bounds only the rest.
+    context = large_context()
+    surface = [f"item-{index:03d}" for index in range(100)]
+    context["hubs"] = [hub(f"h{index:03d}", [item_id]) for index, item_id in enumerate(surface)]
+    chosen = select_context(context, "memory.interpret")
+    ids = {entry["item_id"] for entry in chosen.context["memory"]}
+    assert set(surface) <= ids
+    assert len(chosen.context["hubs"]) == 100
+    assert chosen.surface_chars > BUDGETS["memory.interpret"]
+    assert chosen.chars <= BUDGETS["memory.interpret"]
+    assert chosen.note().endswith(f"surface 100 hubs/100 items/{chosen.surface_chars} chars")
 
 
 def test_state_records_keep_the_newest_first() -> None:

@@ -28,23 +28,30 @@ needs the selector. Both still have budgets defined.
 
 ## Selection rule
 
-Deterministic and pure. Highest priority first; an element that does not fit under the budget is
-dropped and the rest continue. Fixed fields are always kept: `trigger`, `clock`, and the intake
+Deterministic and pure. **The whole surface goes into every question** (PPMA#197): every hub and
+every memory item a hub attaches, outside the budget, like the guide. The surface is what PPMA
+attends to, so a question never gets a query-matched slice of it. The budget bounds only what is
+off the surface. Highest priority first; an off-surface element that does not fit under the budget
+is dropped and the rest continue. Fixed fields are always kept: `trigger`, `clock`, and the intake
 `event` or the action `diff`.
 
 | Priority | Element |
 |---|---|
 | fixed | trigger, clock, event / diff |
-| 10 | the hubs the question touches — the diff's hubs, or every hub while interpreting a new event (the event is not in memory yet) |
-| 15 | the memory items those hubs attach |
+| outside the budget | the whole surface: every hub, then the memory items hubs attach (first in `memory`, item-id order) |
+| outside the budget | the suite guide, whole up to `GUIDE_CHARS` (PPMA#191) |
+| 12 | intake only: the incoming event's own app manifest (PPMA#197) |
+| 17 | intake only: off-surface memory about the incoming event's app(s), newest first (PPMA#197) |
 | 20 | state records (commands, dispatches, timers, calibration), newest first |
-| 30 | manifests (app + tools) |
+| 30 | manifests (app + tools); intake sends only the incoming event's app(s) |
 | 40 | identity items — `goal`, `preference`, `pattern`, `relation`, `procedure` |
 | 50 | recent event-derived items (`episode`, `fact`), newest first |
-| 60 | the top of the suite guide (`GUIDE_CHARS` characters) |
 
-The summary is one compact string, e.g. `memory.interpret:8 items/6210 chars bounded`; the
-qualifier is `full`, `bounded`, or `truncated`.
+The summary is one compact string, e.g. `memory.interpret:20 items/15900 chars bounded; surface
+7 hubs/7 items/52363 chars`: `items` counts every memory item sent, `chars` the budgeted part (or
+the whole question, when the pipeline reports the size actually sent), and the surface is measured
+on its own so its size shows in every decision basis. The qualifier is `full`, `bounded`, or
+`truncated` (of the off-surface part).
 
 Fixed fields cannot be dropped, so when the trigger, the intake event or the action diff alone
 exceed the budget the selector truncates their longest string leaves — longest first, path order to
@@ -81,6 +88,20 @@ question (the S1 cross-app review, the "1 400 events" case):
 | `surface.command` | 42 152 chars | 15 893 chars | ~62% |
 
 With a long history the full context grows without bound; the selected size stays under budget.
+
+### The whole surface (PPMA#197, 2026-10-14)
+
+The surface sent whole, measured on stored takes (state at the take's end, intake question for a
+`diet.meal_logged`, guide at its cap):
+
+| Take | Surface | Whole question |
+|---|---|---|
+| LLM take (`--inference record`), end of the history import, 648 events | 7 hubs / 7 items / 52 363 chars | 88 353 chars |
+| Fixture take, end of S1+S2, 782 events | 17 hubs / 16 items / 80 828 chars | 116 668 chars |
+
+About 73% of the attached items' size is replicas (one learned pattern carries 43). The surface
+grows with evidence, not with what PPMA knows. A concise surface that still gives every question
+full knowledge is tracked separately.
 
 ## The hand-written fallback
 
