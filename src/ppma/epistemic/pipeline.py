@@ -6,15 +6,16 @@ model adapters and guide data, rather than this domain-independent orchestration
 """
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import Any
 
 from ppma.epistemic._pipeline_intake import admitted_operations as admitted_operations
 from ppma.epistemic._pipeline_intake import intake
-from ppma.epistemic._pipeline_pending import event_cause, pending_entries, take
+from ppma.epistemic._pipeline_pending import Entry, event_cause, pending_entries, take
 from ppma.epistemic._pipeline_plans import ActionPlan as ActionPlan
 from ppma.epistemic._pipeline_plans import IntakePlan as IntakePlan
+from ppma.epistemic._pipeline_plans import ToolCandidate
 from ppma.epistemic._pipeline_timers import expiry, scheduled
 from ppma.epistemic.decisions import (
     ActivationDecision,
@@ -47,6 +48,11 @@ from ppma.persistence.read import StateReader
 from ppma_contracts.ids import new_ulid
 
 ACTION_CURSOR = "surface/action_cursor"
+
+CORE_REQUEST_FALLBACK = (
+    "Core fallback: a user request always surfaces without a user-facing command"
+)
+"""Rationale recorded on the acknowledgement the core issues for an unanswered user request."""
 
 
 class Pipeline:
@@ -146,34 +152,17 @@ class Pipeline:
         commands: list[CommandDraft] = []
         scores: list[BasisRef] = []
         for candidate in plan.commands:
-            choice = await self._decider.decide(
-                DecideRequest(
-                    state=json.dumps({**context, "candidate": candidate.model_dump(mode="json")}),
-                    question="Is this command correct as issued?",
-                    options=("issue", "withhold"),
-                    task="surface.command",
-                )
-            )
-            if choice.value != "issue":
-                continue
-            probability = choice.probabilities.get("issue")
-            if probability is None or not 0 <= probability <= 1:
-                raise ValueError("Command correctness probability missing or invalid")
-            commands.append(
-                CommandDraft(
-                    candidate.target,
-                    candidate.type,
-                    candidate.args,
-                    probability,
-                    choice.calibrated,
-                    candidate.rationale,
-                    candidate.expires_at,
-                    candidate.hub_id,
-                    candidate.effect_key,
-                    choice.provenance.adapter,
-                )
-            )
-            scores.append(scored_basis("surface.command", choice.provenance))
+            outcome = await self._score(candidate, context)
+            if outcome is not None:
+                draft, score = outcome
+                commands.append(draft)
+                scores.append(score)
+        for candidate in _request_acks(selected, commands, context):
+            outcome = await self._score(candidate, context)
+            if outcome is not None:
+                draft, score = outcome
+                commands.append(draft)
+                scores.append(score)
         deltas = (
             Delta(ACTION_CURSOR, {"version": version, "at": self._clock().isoformat()}),
             *((reviewed,) if reviewed is not None else ()),
@@ -232,6 +221,116 @@ class Pipeline:
 
     async def _expire(self, trigger: TimerTrigger) -> ActivationDecision:
         return await expiry(self._state, trigger, self._ids)
+
+    async def _score(
+        self, candidate: ToolCandidate, context: dict[str, Any]
+    ) -> tuple[CommandDraft, BasisRef] | None:
+        """Ask ``decide`` whether one command is correct as issued (invariants 3, 10)."""
+        choice = await self._decider.decide(
+            DecideRequest(
+                state=json.dumps({**context, "candidate": candidate.model_dump(mode="json")}),
+                question="Is this command correct as issued?",
+                options=("issue", "withhold"),
+                task="surface.command",
+            )
+        )
+        if choice.value != "issue":
+            return None
+        probability = choice.probabilities.get("issue")
+        if probability is None or not 0 <= probability <= 1:
+            raise ValueError("Command correctness probability missing or invalid")
+        return (
+            CommandDraft(
+                candidate.target,
+                candidate.type,
+                candidate.args,
+                probability,
+                choice.calibrated,
+                candidate.rationale,
+                candidate.expires_at,
+                candidate.hub_id,
+                candidate.effect_key,
+                choice.provenance.adapter,
+            ),
+            scored_basis("surface.command", choice.provenance),
+        )
+
+
+def _request_text(memory: Sequence[dict[str, Any]], event_id: str) -> str:
+    """The request's own words, if its admitted item is in memory; a neutral notice otherwise."""
+    for item in memory:
+        data = item.get("claim", {}).get("data", {})
+        if data.get("event_id") == event_id:
+            payload = data.get("payload")
+            if isinstance(payload, dict) and payload.get("text"):
+                return str(payload["text"])
+            text = item.get("claim", {}).get("text")
+            if text:
+                return str(text)
+    return "Your request is on the surface."
+
+
+def _request_hub(
+    memory: Sequence[dict[str, Any]], hubs: Sequence[dict[str, Any]], event_id: str
+) -> str | None:
+    """The hub holding the request's item, so the acknowledgement lands on that surface."""
+    item_ids = {
+        str(item.get("item_id"))
+        for item in memory
+        if item.get("claim", {}).get("data", {}).get("event_id") == event_id
+    }
+    if not item_ids:
+        return None
+    for hub in hubs:
+        if any(str(entry.get("item_id")) in item_ids for entry in hub.get("items", [])):
+            return str(hub.get("hub_id"))
+    return None
+
+
+def _request_acks(
+    selected: Sequence[Entry], commands: Sequence[CommandDraft], context: dict[str, Any]
+) -> list[ToolCandidate]:
+    """Core fallbacks for user requests that no user-facing command answers (ADR-0019 §4).
+
+    A change caused by a ``user.request`` must leave the user with something: if the action plan
+    (or its scored commands) proposes no command to the requesting app and no ``ui.*`` command,
+    the core adds an acknowledgement ``ui.notify``. It is scored, gated and calibrated like any
+    command, ties back to the request's hub, and is keyed ``request:<event id>`` so the same
+    request is never answered twice.
+    """
+    issued = {
+        record["value"].get("effect_key")
+        for record in context["state_records"]
+        if record["key"].startswith("commands/")
+    }
+    memory = context["memory"]
+    hubs = context["hubs"]
+    acks: list[ToolCandidate] = []
+    for entry in selected:
+        cause = entry["cause"]
+        if cause.get("type") != "user.request":
+            continue
+        event_id = str(cause.get("event_id") or "")
+        app = str(cause.get("source_app") or "")
+        if not event_id or not app or f"request:{event_id}" in issued:
+            continue
+        if any(command.type.startswith("ui.") or command.target == app for command in commands):
+            continue
+        acks.append(
+            ToolCandidate(
+                target=app,
+                type="ui.notify",
+                args={
+                    "title": "Request received",
+                    "body": _request_text(memory, event_id),
+                    "severity": "info",
+                },
+                rationale=CORE_REQUEST_FALLBACK,
+                hub_id=_request_hub(memory, hubs, event_id),
+                effect_key=f"request:{event_id}",
+            )
+        )
+    return acks
 
 
 def _dispatch_request(plan: ActionPlan) -> DispatchRequest | None:

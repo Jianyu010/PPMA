@@ -85,6 +85,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   The demo is shown live on 2026-10-21 and runs on real LLM calls at the south ports: one LLM for
   `extract`, `generate`, `Harness` and, for now, `decide` (`calibrated=False`; the Core calibrates,
   #134). No System-1/System-2 split yet. The fixture-backed demo inference stays the fallback.
+- 2026-10-13 — **Core user rules (PPMA#110)**: the two guarantees no longer depend on the inference
+  adapter. Intake pins a `user.correction` as an `origin: user` item and surfaces a `user.request`,
+  even when `memory.interpret` proposes nothing; action adds a core fallback `ui.notify`
+  acknowledgement when a `user.request` produced no user-facing command. The fallbacks are gated and
+  calibrated like any command and never double-issue; the built-in demo path is unchanged.
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not

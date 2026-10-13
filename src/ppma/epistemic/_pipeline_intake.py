@@ -14,8 +14,9 @@ from ppma.epistemic.triggers import EventTrigger
 from ppma.gateway import Extractor
 from ppma.memory.categories import DEFAULT_REGISTRY
 from ppma.memory.hub import Hub
-from ppma.memory.item import MemoryItem
-from ppma.memory.operations import MemoryOperation, Promote
+from ppma.memory.item import Claim, MemoryItem
+from ppma.memory.observation import Observation
+from ppma.memory.operations import MemoryOperation, Observe, Promote
 from ppma.memory.reducer import apply_operations
 from ppma.memory.surface import DEFAULT_SURFACE_POLICIES
 from ppma.memory.types import Origin, Provenance, SourceRef, Tier
@@ -77,6 +78,103 @@ def admitted_operations(
     return tuple(admitted)
 
 
+_PINNABLE_CATEGORIES = frozenset(
+    name for name, spec in DEFAULT_REGISTRY.specs.items() if spec.pinnable
+)
+"""Categories whose user assertion is admitted as a pinned LTM item (ADR-0016 §3)."""
+
+
+def _has_user_pin(operations: Sequence[MemoryOperation]) -> bool:
+    """True when the plan already records an eligible user assertion into a pinnable item."""
+    for operation in operations:
+        if not hasattr(operation, "observation"):
+            continue
+        observation = operation.observation
+        if (
+            observation.origin is Origin.USER
+            and observation.assertion
+            and observation.category in _PINNABLE_CATEGORIES
+        ):
+            return True
+    return False
+
+
+def _has_observation(operations: Sequence[MemoryOperation]) -> bool:
+    """True when the plan observes something; a user request marks every observation to surface."""
+    return any(hasattr(operation, "observation") for operation in operations)
+
+
+def _provenance(message: Message, decision_id: str) -> Provenance:
+    return Provenance(
+        at=message.occurred_at, trigger=message.id, decision_id=decision_id, event_ids=(message.id,)
+    )
+
+
+def user_correction_observation(message: Message) -> Observation:
+    """The core's record of a user correction.
+
+    ADR-0016 §3: a user correction is an explicit user assertion. Whatever the inference adapter
+    proposes, the correction becomes a pinned item with ``origin: user``; this observation names
+    the preference the correction states, following the same shape the built-in demo uses.
+    """
+    payload = message.payload
+    text = str(payload.get("text") or "User correction")
+    structured = payload.get("structured")
+    structured = structured if isinstance(structured, dict) else {}
+    return Observation(
+        category="preference",
+        claim=Claim(
+            text=text,
+            data={
+                "source": message.source.app,
+                "occurrence_id": message.id,
+                "type": message.type,
+                "payload": dict(payload),
+                "occurred_at": message.occurred_at.isoformat(),
+                "event_id": message.id,
+                "causation_id": message.causation_id,
+                "person": "user",
+                "dimension": structured.get("rule", text),
+                "context": structured.get("app", message.source.app),
+            },
+        ),
+        source=SourceRef(app=message.source.app, event_id=message.id, kind="user"),
+        observed_at=message.occurred_at,
+        origin=Origin.USER,
+        assertion=True,
+    )
+
+
+def user_request_observation(message: Message) -> Observation:
+    """The core's record of a user request when the adapter proposes no observation.
+
+    ADR-0019 §4: a user request opens or joins a hub without consulting the spawn policy. The
+    request is admitted as an ``episode`` with ``request`` set, so it always surfaces even if the
+    inference adapter answers nothing.
+    """
+    payload = message.payload
+    text = str(payload.get("text") or "User request")
+    return Observation(
+        category="episode",
+        claim=Claim(
+            text=text,
+            data={
+                "source": message.source.app,
+                "occurrence_id": message.id,
+                "type": message.type,
+                "payload": dict(payload),
+                "occurred_at": message.occurred_at.isoformat(),
+                "event_id": message.id,
+                "causation_id": message.causation_id,
+            },
+        ),
+        source=SourceRef(app=message.source.app, event_id=message.id, kind="user"),
+        observed_at=message.occurred_at,
+        origin=Origin.USER,
+        request=True,
+    )
+
+
 async def intake(
     extractor: Extractor,
     clock: Callable[[], datetime],
@@ -98,6 +196,24 @@ async def intake(
     context["event"] = trigger.message.model_dump(mode="json")
     extraction = await extractor.extract(json.dumps(context), IntakePlan, task="memory.interpret")
     operations = admitted_operations(extraction.value, trigger.message, decision_id)
+    if trigger.message.type == "user.correction" and not _has_user_pin(operations):
+        # The user's word beats inference: pin the correction even if the adapter omitted it.
+        operations = (
+            *operations,
+            Observe(
+                observation=user_correction_observation(trigger.message),
+                provenance=_provenance(trigger.message, decision_id),
+            ),
+        )
+    elif trigger.message.type == "user.request" and not _has_observation(operations):
+        # A user is waiting: surface the request even if the adapter proposed nothing to observe.
+        operations = (
+            *operations,
+            Observe(
+                observation=user_request_observation(trigger.message),
+                provenance=_provenance(trigger.message, decision_id),
+            ),
+        )
     items = tuple(MemoryItem.model_validate(value) for value in context["memory"])
     # The configured suite guide stays pipeline configuration/context (``context["guide"]``); it is
     # never admitted as a memory item or an about_me statement. Its load source is preserved as a
