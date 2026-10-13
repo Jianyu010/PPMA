@@ -171,8 +171,10 @@ def _wire(
 ) -> tuple[Runtime, EpistemicCore, Views]:
     """Wire one generation: real Core + Runtime over profile-specific ports and storage.
 
-    ``clock``/``sleep`` are the shared time source (the demo clock for the demo profile);
-    ``observer`` receives commit observations (the demo ledger tap) and is ``None`` for fake.
+    ``clock``/``sleep`` are the shared time source (the demo clock for the demo profile); lane
+    retry backoff instead uses real wall time (``retry_sleep=default_sleep``), so a transient
+    inference failure is never parked on the frozen demo clock. ``observer`` receives commit
+    observations (the demo ledger tap) and is ``None`` for fake.
     ``bounded_context`` enables the per-task context selector (PPMA#112); the hand-written demo
     inference scans the whole history, so the demo profile turns it off unless the LLM adapter
     answers (``demo_bounded_context``).
@@ -275,6 +277,7 @@ def _wire(
         Sandbox(sandbox_root),
         clock=clock,
         sleep=sleep,
+        retry_sleep=default_sleep,
         state=state if demo else None,
         close=close,
         inbound_quiet=DEMO_INBOUND_QUIET if demo else None,

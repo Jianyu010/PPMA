@@ -28,14 +28,14 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from ppma.gateway import ModelProvenance, Usage
+from ppma.gateway import ModelProvenance, PermanentInferenceError, Usage
 
 CASSETTE_VERSION = 1
 Mode = Literal["record", "replay"]
 
 
-class ReplayError(Exception):
-    """Base class for every record/replay failure."""
+class ReplayError(PermanentInferenceError):
+    """Base class for every record/replay failure (a retry cannot fix it)."""
 
 
 class CassetteError(ReplayError):

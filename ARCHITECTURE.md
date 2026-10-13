@@ -67,7 +67,7 @@ conformance/ ppma-conformance — black-box contract tests, runnable against any
 FastAPI binding of the north contract (`docs/contract.md` §8). Thin: validates with `ppma_contracts`
 models, hands events to the Runtime doorbell, serves snapshot reads and streams SSE. No domain logic.
 
-### 01 Runtime — `src/ppma/runtime/` (Built; scheduler planned)
+### 01 Runtime — `src/ppma/runtime/` (Built)
 
 The persistent, doorbell-triggered daemon.
 
@@ -83,6 +83,20 @@ The persistent, doorbell-triggered daemon.
   a user is waiting, so they go to the `interactive` lane.
 - **Lanes** — separate queues, each with its own concurrency and budget profile: `interactive`,
   `background`, `dispatches`. Queueing policy lives here, never in Deliberation (ADR-0009).
+- **Trigger failures** — a lane retries a *transient* south-port failure (`TransientInferenceError`:
+  timeout, 429, dropped connection) with bounded exponential backoff measured on **wall time**
+  (`retry_sleep`), not the demo clock — the demo clock only advances when the director moves it, so
+  parking a retry on it would strand the lane; an attempt that already forwarded a reply delta is
+  never retried (streaming a prefix twice would corrupt the client's reply). Any other exception
+  (validation, `ReplayMiss`) is *permanent*. Once retries are exhausted the Runtime records the
+  failure through the Core (never a silent drop): a `ppma.trigger_failed` ledger event — rendered
+  by the demo tap as kind `failure` with the trigger, reason and time — and a NOOP decision whose
+  rationale reads ``could not decide on X because Y`` (readable through `explain`). A committed
+  timer is re-armed on a transient failure (at most 3 times per timer version; then the failure
+  counts as permanent, so a persistent outage cannot re-fire it on every demo clock move) and
+  marked `failed` on a permanent one, so it is never stuck `pending`; only the version that fired
+  is marked, never a newer reschedule of the same key; restart recovery skips `failed` timers. An app resending the same event id is
+  still a duplicate (doorbell dedupe), so the recorded failure is how a lost event stays visible.
 - **Delivery** — `/stream?app=X` carries only commands targeted at X plus untargeted PPMA→App events
   (`ppma.*`); tracks command expiry.
 - **Activation & timers** — built: one expiry timer per issued command; when it fires unanswered the
