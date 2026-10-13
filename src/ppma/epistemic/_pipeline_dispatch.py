@@ -101,7 +101,8 @@ async def review_dispatch(
                         )
                     )
                     scores.append(scored_basis("surface.command", choice.provenance))
-    finding = result.report.split("\n", 1)[0]
+    # The first non-blank line names the finding; any non-blank report is delivered as a brief.
+    finding = next((line for line in result.report.splitlines() if line.strip()), "")
     quiet_recheck = not result.report.strip() and any(
         item.get("ref") == "brief" and item.get("content") == "quiet"
         for item in record.value.get("context", [])

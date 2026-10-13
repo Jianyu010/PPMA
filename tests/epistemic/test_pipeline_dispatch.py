@@ -120,3 +120,13 @@ async def test_quiet_marker_with_accepted_commands_still_issues_them() -> None:
     )
     assert decision.kind is DecisionKind.ISSUE_COMMAND
     assert [command.type for command in decision.commands] == ["mail.send"]
+
+
+@pytest.mark.anyio
+async def test_a_report_starting_with_a_blank_line_still_reaches_the_feed() -> None:
+    # Codex review on #142: whether a brief is delivered must not depend on the first line alone.
+    decision = await run_review(
+        report="\n3 readings: no further episodes.",
+        context=[{"ref": "authorized_scope", "content": json.dumps(SCOPE)}],
+    )
+    assert "ui.deliver_brief" in [command.type for command in decision.commands]
