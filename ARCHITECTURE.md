@@ -241,7 +241,11 @@ Three levels, raw to meaning:
 `claim` (typed payload per the category schema, plus rendered text); `replicas[]`; `confidence`
 (computed from evidence, not a raw model number); `tier`; `lifecycle` (`active` | `superseded` |
 `resolved` | `deactivated`); `supersedes` / `superseded_by`; `links[]`; `pinned`; `origin`
-(`user` | `app_fact` | `inferred` | `guide`). Importance is not on the item; attention belongs to the
+(`user` | `app` | `app_fact` | `inferred` | `guide`). An `app` origin marks the app's own
+authoritative record (a goal its owner app reported); it carries the source's authority rather than
+an observation count. It is derived from that verified authority at admission, never read from
+extractor output: a proposed `app` origin is admitted as `app_fact` and re-authenticated against the
+reporting app. Importance is not on the item; attention belongs to the
 surface.
 
 **Two tiers**, defined by how they change:

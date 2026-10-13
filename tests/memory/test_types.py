@@ -12,7 +12,7 @@ from ppma.memory.types import Lifecycle, LinkRelation, Origin, Tier
 def test_enums_have_the_adr_values() -> None:
     assert [t.value for t in Tier] == ["stm", "ltm"]
     assert [v.value for v in Lifecycle] == ["active", "superseded", "resolved", "deactivated"]
-    assert [o.value for o in Origin] == ["user", "app_fact", "inferred", "guide"]
+    assert [o.value for o in Origin] == ["user", "app", "app_fact", "inferred", "guide"]
     assert [r.value for r in LinkRelation] == ["contradicts", "supports", "derived_from", "related"]
 
 

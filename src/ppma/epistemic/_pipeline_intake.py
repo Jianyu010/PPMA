@@ -36,6 +36,10 @@ def admitted_operations(
         if hasattr(op, "observation"):
             observation = op.observation
             origin = observation.origin
+            # ``Origin.APP`` is derived, never supplied by a model: a proposed app origin is only a
+            # claim to be re-authenticated, so admit it as a plain app fact (ADR-0016 §3).
+            if origin is Origin.APP:
+                origin = Origin.APP_FACT
             if origin is Origin.USER and not user:
                 origin = Origin.INFERRED
             if origin is Origin.GUIDE:
