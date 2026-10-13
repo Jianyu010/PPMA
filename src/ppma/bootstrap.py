@@ -65,6 +65,7 @@ from ppma.runtime.demo_activity import DemoActivity
 from ppma.runtime.demo_clock import LIVE_SETTLE_TIMEOUT_S, SETTLE_TIMEOUT_S, DemoClock
 from ppma.runtime.demo_ids import SequentialIds
 from ppma.runtime.demo_tap import DemoTap
+from ppma.runtime.lanes import RetryPolicy
 from ppma.runtime.router import Router
 from ppma.runtime.service import Runtime
 from ppma_contracts.ids import new_ulid
@@ -89,8 +90,15 @@ def demo_bounded_context(inference_mode: str) -> bool:
 DEFAULT_LLM_MODEL = "DeepSeek-V4.1-Flash"
 """The default OpenAI-compatible model used at the south ports (shared facts §1)."""
 
-DEFAULT_LLM_TIMEOUT = 120.0
+DEFAULT_LLM_TIMEOUT = 300.0
 """Seconds before a chat-completions request is abandoned (``PPMA_LLM_TIMEOUT``)."""
+
+LLM_LANE_RETRY = RetryPolicy(max_attempts=6, base_delay=4.0)
+"""Lane backoff for the live LLM demo modes: waits of 4, 8, 16, 32 and 64 s (about two minutes).
+
+A short network drop (the ssh tunnel to the model needs 5-30 s to reconnect) must not exhaust a
+lane's retries, so the live modes retry well past the default three attempts (PPMA#200).
+"""
 
 DEMO_INBOUND_QUIET = 0.1
 """Wall seconds of inbound silence that close a demo batch and precede a clock move (plan §9)."""
@@ -277,6 +285,9 @@ def _wire(
     else:
         router = Router(decider if demo else FakeDecider(clock=clock))
     activity = DemoActivity(sim_clock=clock, wall_clock=_utcnow, state=state) if demo else None
+    retry_kwargs: dict[str, Any] = (
+        {"retry": LLM_LANE_RETRY} if demo and inference_mode in _LLM_MODES else {}
+    )
     runtime = Runtime(
         core,
         router,
@@ -292,6 +303,7 @@ def _wire(
         intake_batch_size=intake_batch_size if demo else 1,
         parked=parked or (lambda task: False),
         activity=activity,
+        **retry_kwargs,
     )
     return runtime, core, Views(state)
 

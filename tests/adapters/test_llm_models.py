@@ -17,8 +17,8 @@ import pytest
 from pydantic import BaseModel
 
 from ppma.adapters.models._llm_prompts import framing_for
-from ppma.adapters.models.llm import LLMClient, LLMError, LLMInference
-from ppma.gateway import ChatMessage, DecideRequest, GenerateRequest
+from ppma.adapters.models.llm import LLMClient, LLMError, LLMInference, LLMTransientError
+from ppma.gateway import ChatMessage, DecideRequest, GenerateRequest, is_transient
 
 FIXED_TIME = datetime(2026, 10, 13, 6, 0, 0, tzinfo=UTC)
 
@@ -284,6 +284,81 @@ def test_retry_on_timeout_then_error() -> None:
 
     with pytest.raises(LLMError, match="task=t failed: TimeoutError"):
         asyncio.run(inference.extract("x", _SampleSchema, task="t"))
+
+
+def test_timeout_on_both_attempts_is_transient() -> None:
+    transport = FakeTransport([TimeoutError("slow"), TimeoutError("slow")])
+    inference = LLMInference(_client(transport), clock=_fixed_clock)
+
+    with pytest.raises(LLMError) as info:
+        asyncio.run(inference.extract("x", _SampleSchema, task="t"))
+
+    assert isinstance(info.value, LLMTransientError)
+    assert is_transient(info.value) is True
+    assert len(transport.calls) == 2
+
+
+def test_connection_error_on_both_attempts_is_transient() -> None:
+    transport = FakeTransport(
+        [
+            urllib.error.URLError(ConnectionRefusedError("refused")),
+            urllib.error.URLError(ConnectionRefusedError("refused")),
+        ]
+    )
+    inference = LLMInference(_client(transport), clock=_fixed_clock)
+
+    with pytest.raises(LLMError) as info:
+        asyncio.run(inference.extract("x", _SampleSchema, task="t"))
+
+    assert isinstance(info.value, LLMTransientError)
+    assert is_transient(info.value) is True
+    assert len(transport.calls) == 2
+
+
+@pytest.mark.parametrize("code", [503, 429])
+def test_service_and_rate_limit_errors_on_both_attempts_are_transient(code: int) -> None:
+    transport = FakeTransport(
+        [
+            urllib.error.HTTPError("http://x", code, "boom", email.message.Message(), None),
+            urllib.error.HTTPError("http://x", code, "boom", email.message.Message(), None),
+        ]
+    )
+    inference = LLMInference(_client(transport), clock=_fixed_clock)
+
+    with pytest.raises(LLMError) as info:
+        asyncio.run(inference.extract("x", _SampleSchema, task="t"))
+
+    assert isinstance(info.value, LLMTransientError)
+    assert is_transient(info.value) is True
+    assert len(transport.calls) == 2
+
+
+def test_http_400_is_permanent() -> None:
+    transport = FakeTransport(
+        [
+            urllib.error.HTTPError("http://x", 400, "bad", email.message.Message(), None),
+            urllib.error.HTTPError("http://x", 400, "bad", email.message.Message(), None),
+        ]
+    )
+    inference = LLMInference(_client(transport), clock=_fixed_clock)
+
+    with pytest.raises(LLMError) as info:
+        asyncio.run(inference.extract("x", _SampleSchema, task="t"))
+
+    assert isinstance(info.value, LLMTransientError) is False
+    assert is_transient(info.value) is False
+    assert len(transport.calls) == 1
+
+
+def test_response_without_choices_is_permanent() -> None:
+    transport = FakeTransport([{"model": "test-model", "id": "req-1"}])
+    inference = LLMInference(_client(transport), clock=_fixed_clock)
+
+    with pytest.raises(LLMError, match="no choices") as info:
+        asyncio.run(inference.extract("x", _SampleSchema, task="t"))
+
+    assert is_transient(info.value) is False
+    assert len(transport.calls) == 1
 
 
 def test_authorization_header_only_when_key_is_set() -> None:
