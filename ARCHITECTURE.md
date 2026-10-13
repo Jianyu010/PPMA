@@ -110,7 +110,11 @@ is currently admitted in the demo as a non-`about_me` `episode` item with `alway
 drive the mail/action flow without rendering raw text in the user view. Whether this event-to-memory
 representation is architecturally sound is tracked in #122. App quantities remain app facts; user
 assertions are pinned. Bounded harness results are proposals; scoped effects are reviewed against
-accepted recipients, slots, tool scope and effect counts before issuance. Built-in demo
+accepted recipients, slots, tool scope and effect counts before issuance, and a correlated scope
+rule pairs each command's recipient with that recipient's own authorized value (e.g. an invitee with
+their match label) so one recipient cannot borrow another's. A re-check that the demo marks quiet
+updates memory without reaching the feed, but an accepted command is never dropped by that path and
+only a successfully reviewed run establishes the prior finding set. Built-in demo
 `ui.notify` copies carry severity in its own field instead of the title: the S2 wake alert and the
 Friday training watch are `warning`; routine reminders and info notices are `info`. Titles therefore
 carry no `Warning:`/`Info:` prefix, and the `ui.notify` contract shape is unchanged.

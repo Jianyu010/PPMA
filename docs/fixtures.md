@@ -69,8 +69,11 @@ it (`model`, note `surface.command: …`), and the command record keeps it as `s
 
 The built-in health watch still runs a bounded review every 12 sim-hours, but a `ui.deliver_brief`
 surfaces only when the findings change (a new observation or episode); a same-finding re-check
-completes quietly, and the window's all-clear is separate. Tennis invite drafts name each invitee's
-own 90-minute match inside the authorized 3 h block.
+completes quietly, and the window's all-clear is separate. Only a successfully reviewed run
+establishes the prior finding set: a failed, timed-out or rejected review never makes the next run
+quiet on its own. Tennis invite drafts name each invitee's own 90-minute match inside the authorized
+3 h block, and the scope gate pairs each draft's recipient with that recipient's own match label, so
+a swapped or omitted time is rejected before issuance.
 
 Each author entry has a `scenario` namespace (default `shared`) and `beat` name. Callers may
 select a namespace and beat with `fixture_request(..., scenario="s2", beat="wake")`; the actual
