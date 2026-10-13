@@ -51,8 +51,8 @@ so it would be ignored).
    otherwise it is removed with a comment. New commits remove it, so the approval always matches
    the code that ran tier 3; so does an edit of the title, body or base, which hygiene re-checks
    and the squash commit takes its message from.
-   **Agents never add or remove `ready`** (AGENTS.md §12); on the owner's machine a Claude Code
-   PreToolUse hook (`~/.claude/hooks/block-ready-label.sh`) blocks it for every Claude session.
+   **Agents never add or remove `ready`** (AGENTS.md §12); a client-side Claude Code
+   PreToolUse hook can block it for Claude sessions that install it.
    Agents act through the owner's GitHub account, so GitHub itself cannot tell them apart; a
    separate bot identity for agents is a follow-up.
 

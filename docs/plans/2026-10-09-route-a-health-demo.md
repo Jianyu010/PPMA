@@ -70,7 +70,7 @@ plays the world. It never tells PPMA what to do (invariant 1).
 ## 2. Architecture of the demo
 
 ```
- MacBook (recording)                                   HP laptop (server)
+ Recording host                                        Remote host (server)
  ┌──────────────────────────────┐                      ┌──────────────────────────────────┐
  │ Mega-entrance (unified UI)   │                      │ ppma serve --profile demo        │
  │  └ megaentrance app          │◄── SSE /stream ──────│  API → Runtime → Epistemic Core  │
@@ -87,9 +87,9 @@ plays the world. It never tells PPMA what to do (invariant 1).
 - **PPMA** (the core repo) runs a new `demo` profile: real Runtime, Core, commit, lanes, silence and
   explain, plus real model adapters and a controllable clock.
 - **Where PPMA runs (decided 2026-10-11)** depends on inference. With replayed or hand-written
-  inference it runs on the MacBook next to the suite (`make demo-up PPMA_DIR=…`). With live
-  inference (multimodal calls, the Claude Code harness) it runs on the HP laptop, as drawn above
-  (`make demo-up PPMA_HOST=jump@hp-laptop`), tunnelled to the MacBook's `127.0.0.1:8765`, so the
+  inference it runs on the recording host next to the suite (`make demo-up PPMA_DIR=…`). With live
+  inference (multimodal calls, the Claude Code harness) it may run on a remote host, as drawn above
+  (`make demo-up PPMA_HOST=user@remote-host`), tunnelled to the recording host's `127.0.0.1:8765`, so the
   apps, the director and the Live panel are the same in both setups.
 - **Apps** (new suite repo `ppma-health-suite`, per ADR-0012) are *five separate contract clients*:
   `calendar`, `diet`, `workout`, `health`, `mail`. Each one registers a manifest, emits events,
@@ -380,7 +380,7 @@ Same sync rule as the whole file (top). Last reconciled: 2026-10-12.
 - [x] megaentrance feed and shell (#6, #7, #10, #12)
 - [x] Test photos `data/test-photos/` (#21 via #24)
 - [x] datagen / `make world` (#11, #17, #30, #31); director and scenarios (#11, #32)
-- [x] Demo stack: `make demo-up/down/reset`, `make director`, PPMA on the HP laptop (#19, #22, #26)
+- [x] Demo stack: `make demo-up/down/reset`, `make director`, PPMA on a remote host (#19, #22, #26)
 - [x] Live panel with fake ledger (#22)
 - [x] PPMA stage: full-screen live diagram, active/passive inputs, director beat captions (§2;
       #37)
@@ -489,8 +489,8 @@ Once, before the first take:
 - [ ] PPMA at the agreed commit with `--profile demo` and its inference: the LLM, a recorded take
       replayed, or the fixtures as the fallback (`/_demo/clock`,
       `/_demo/reset`, `/_demo/ledger` answer).
-- [ ] Where PPMA runs (§2): fixture takes on the MacBook (`PPMA_DIR=…`); live runs on the HP laptop
-      (`PPMA_HOST=jump@hp-laptop`, checkout in `PPMA_REMOTE_DIR`, default `~/software/PPMA`). Below,
+- [ ] Where PPMA runs (§2): fixture takes on the recording host (`PPMA_DIR=…`); live runs on a remote host
+      (`PPMA_HOST=user@remote-host`, checkout in `PPMA_REMOTE_DIR`, default `~/software/PPMA`). Below,
       `<ppma>` stands for whichever of the two applies.
 - [ ] Suite at `main`: `make install` once (deps, every UI build, `data/world`; starts nothing).
 - [ ] Photos: `data/test-photos/` (suite #21 merged); S1's lunch is `double_cheeseburger_fries_shake.jpg`,
@@ -524,7 +524,7 @@ Each take:
 1. ~~Orbit's extension surface~~ **Answered (2026-10-10):** Orbit has no external push surface
    without changes on its side; integration is postponed until after the demo. The demo uses the
    suite's mega-entrance.
-2. ~~Vision model~~ **Answered:** the csi gateway's Qwen3.8-Max, Qwen3.8-Flash and Qwen3.7-Plus
+2. ~~Vision model~~ **Answered:** the configured gateway's Qwen3.8-Max, Qwen3.8-Flash and Qwen3.7-Plus
    accept images (test image, 2026-10-09). Confirm on the demo meal photos. Used by the diet app
    for its estimate, and optionally by PPMA's lazy `perceive`.
 3. ~~Domain module location~~ **Answered:** no domain modules in PPMA (ADR-0013).
