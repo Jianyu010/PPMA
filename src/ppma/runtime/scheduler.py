@@ -45,6 +45,13 @@ class _Armed:
     task: asyncio.Task[None]
 
 
+MAX_TRANSIENT_REFIRES = 3
+"""How often one timer version is re-armed after a transient failure before the failure counts as
+permanent. The re-arm grace runs on the domain clock, so a single demo clock move can wake a
+re-armed timer again; this cap keeps a persistent outage (e.g. a long 429) from re-firing it
+without bound (PPMA#140 review)."""
+
+
 class Scheduler:
     """One sleeper per pending committed timer, with cancellation and recovery.
 
@@ -70,6 +77,7 @@ class Scheduler:
         self._rearm_grace = rearm_grace
         self._armed: dict[tuple[str, str], _Armed] = {}
         self._cooldown: dict[tuple[str, str], datetime] = {}
+        self._transient: dict[tuple[str, str, int], int] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._stopped = False
 
@@ -112,6 +120,12 @@ class Scheduler:
             for identity in list(self._cooldown):
                 if identity[0] == space and pending.get(identity[1]) is None:
                     self._cooldown.pop(identity, None)
+
+    def note_transient_failure(self, space: str, key: str, version: int) -> int:
+        """Count one transient failure of timer ``key`` at ``version``; return the count so far."""
+        identity = (space, key, version)
+        self._transient[identity] = self._transient.get(identity, 0) + 1
+        return self._transient[identity]
 
     def tasks(self) -> tuple[asyncio.Task[None], ...]:
         """Every armed sleeper task (some may be done until the next refresh)."""

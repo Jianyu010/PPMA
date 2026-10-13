@@ -38,7 +38,7 @@ from ppma.runtime.dispatches import DispatchRunner
 from ppma.runtime.doorbell import Doorbell
 from ppma.runtime.lanes import DEFAULT_RETRY, Lane, LaneItem, Lanes, RetryPolicy
 from ppma.runtime.router import Router
-from ppma.runtime.scheduler import Scheduler
+from ppma.runtime.scheduler import MAX_TRANSIENT_REFIRES, Scheduler
 from ppma.runtime.sequencer import InboundSequencer
 from ppma_contracts.converse import (
     ConverseDelta,
@@ -111,7 +111,6 @@ class Runtime:
         self._harness = harness
         self._sandbox = sandbox
         self._clock = clock
-        self._retry = retry
         self._tasks: set[asyncio.Task[None]] = set()
         self._state = state
         self.activity = activity
@@ -291,8 +290,19 @@ class Runtime:
         """
         trigger = item.trigger
         reason = f"{type(error).__name__}: {error}"
+        permanent = not transient
+        if transient and self._scheduler is not None and isinstance(trigger, TimerTrigger):
+            # Re-arming is bounded: past the cap the failure is final and the timer is marked
+            # failed, so a persistent outage cannot re-fire it on every clock move.
+            key = trigger.payload.get("timer_key")
+            version = trigger.payload.get("timer_version")
+            if isinstance(key, str) and isinstance(version, int):
+                count = self._scheduler.note_transient_failure(trigger.space, key, version)
+                if count > MAX_TRANSIENT_REFIRES:
+                    permanent = True
+                    reason = f"{reason} (gave up after {count} transient failures)"
         try:
-            await self._core.record_failure(trigger, reason, permanent=not transient)
+            await self._core.record_failure(trigger, reason, permanent=permanent)
         except Exception:
             logger.exception("could not record a failed trigger %r", trigger)
         if self._scheduler is not None and isinstance(trigger, TimerTrigger):

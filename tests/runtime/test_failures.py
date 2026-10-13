@@ -9,6 +9,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import anyio
 import pytest
@@ -39,6 +40,7 @@ from ppma.runtime.activation import Sleeper, default_sleep
 from ppma.runtime.demo_tap import CursorPool, DemoTap
 from ppma.runtime.lanes import LaneItem, RetryPolicy
 from ppma.runtime.router import Router
+from ppma.runtime.scheduler import MAX_TRANSIENT_REFIRES
 from ppma.runtime.service import Runtime
 from ppma_contracts.converse import ConverseDelta, ConverseError, ConverseRequest
 from ppma_contracts.ingest import MessageBatch
@@ -263,3 +265,69 @@ async def _wait_for_entry(tap: DemoTap, space: str, kind: str) -> dict[str, obje
             if found is not None:
                 return found
             await anyio.sleep(0.01)
+
+
+async def _pending_timer(state: Any, key: str) -> int:
+    await state.commit(
+        "s1",
+        (
+            StateChange(
+                key=key,
+                value={
+                    "timer_id": "t1",
+                    "due_at": (_NOW + timedelta(hours=1)).isoformat(),
+                    "status": "pending",
+                    "payload": {"kind": "hub_action", "hub_id": "h1"},
+                },
+            ),
+        ),
+        CommitProvenance(actor="test", trigger="test", decision_id=None, basis=(), at=_NOW),
+    )
+    record = await state.get("s1", key)
+    assert record is not None
+    return int(record.version)
+
+
+@pytest.mark.anyio
+async def test_transient_timer_failures_stop_re_arming_after_the_cap(tmp_path: Path) -> None:
+    # Review P1 on #140: a timer whose handler keeps failing transiently must not re-fire without
+    # bound (each demo clock move would otherwise wake it again and again). After the cap the
+    # failure is recorded as permanent and the timer is marked failed, visibly.
+    runtime, state, _ = _build(tmp_path, with_state=True)
+    key = "scheduler/timers/t1"
+    version = await _pending_timer(state, key)
+    trigger = TimerTrigger(
+        "s1", "t1", _NOW, {"kind": "hub_action", "timer_key": key, "timer_version": version}
+    )
+    for _ in range(MAX_TRANSIENT_REFIRES):
+        await runtime._record_failure(
+            LaneItem(trigger=trigger), TransientInferenceError("429"), transient=True
+        )
+        record = await state.get("s1", key)
+        assert record is not None
+        assert record.value["status"] == "pending"
+    await runtime._record_failure(
+        LaneItem(trigger=trigger), TransientInferenceError("429"), transient=True
+    )
+    record = await state.get("s1", key)
+    assert record is not None
+    assert record.value["status"] == "failed"
+    assert "gave up after" in record.value["failure"]
+
+
+@pytest.mark.anyio
+async def test_a_failure_never_marks_a_timer_rescheduled_meanwhile(tmp_path: Path) -> None:
+    # Review P2 on #140: only the timer version that fired may be marked failed.
+    runtime, state, _ = _build(tmp_path, with_state=True)
+    key = "scheduler/timers/t1"
+    fired = await _pending_timer(state, key)
+    await _pending_timer(state, key)  # rescheduled: a newer version of the same key
+    trigger = TimerTrigger(
+        "s1", "t1", _NOW, {"kind": "hub_action", "timer_key": key, "timer_version": fired}
+    )
+    await runtime._record_failure(
+        LaneItem(trigger=trigger), PermanentInferenceError("bad output"), transient=False
+    )
+    record = await state.get("s1", key)
+    assert record is not None
+    assert record.value["status"] == "pending"

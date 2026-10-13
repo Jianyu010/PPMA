@@ -194,15 +194,19 @@ class EpistemicCore:
         """
         space, _, causation_id, correlation_id, trigger_ref = self._context(trigger)
         timer_key: str | None = None
+        timer_version: int | None = None
         if permanent and isinstance(trigger, TimerTrigger):
             raw = trigger.payload.get("timer_key")
             timer_key = str(raw) if raw else None
+            fired = trigger.payload.get("timer_version")
+            timer_version = fired if isinstance(fired, int) else None
         return await self._committer.record_failure(
             space,
             decision_id=self._ids(),
             trigger=trigger_ref,
             reason=reason,
             timer_key=timer_key,
+            timer_version=timer_version,
             causation_id=causation_id,
             correlation_id=correlation_id,
         )

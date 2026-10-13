@@ -231,6 +231,7 @@ class Committer:
         trigger: str,
         reason: str,
         timer_key: str | None = None,
+        timer_version: int | None = None,
         causation_id: str | None = None,
         correlation_id: str | None = None,
     ) -> Applied:
@@ -257,7 +258,10 @@ class Committer:
         ]
         if timer_key is not None:
             timer = await self._state.get(space, timer_key)
-            if timer is not None and timer.value.get("status") == "pending":
+            # Only the version that fired may be marked failed: a timer rescheduled meanwhile (same
+            # key, newer version) keeps its fresh schedule.
+            fired = timer_version is None or (timer is not None and timer.version == timer_version)
+            if timer is not None and fired and timer.value.get("status") == "pending":
                 changes.append(
                     StateChange(
                         key=timer_key,

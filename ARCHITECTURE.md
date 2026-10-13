@@ -92,8 +92,10 @@ The persistent, doorbell-triggered daemon.
   failure through the Core (never a silent drop): a `ppma.trigger_failed` ledger event — rendered
   by the demo tap as kind `failure` with the trigger, reason and time — and a NOOP decision whose
   rationale reads ``could not decide on X because Y`` (readable through `explain`). A committed
-  timer is re-armed on a transient failure and marked `failed` on a permanent one, so it is never
-  stuck `pending`; restart recovery skips `failed` timers. An app resending the same event id is
+  timer is re-armed on a transient failure (at most 3 times per timer version; then the failure
+  counts as permanent, so a persistent outage cannot re-fire it on every demo clock move) and
+  marked `failed` on a permanent one, so it is never stuck `pending`; only the version that fired
+  is marked, never a newer reschedule of the same key; restart recovery skips `failed` timers. An app resending the same event id is
   still a duplicate (doorbell dedupe), so the recorded failure is how a lost event stays visible.
 - **Delivery** — `/stream?app=X` carries only commands targeted at X plus untargeted PPMA→App events
   (`ppma.*`); tracks command expiry.
