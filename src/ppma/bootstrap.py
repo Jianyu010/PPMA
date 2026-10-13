@@ -35,6 +35,7 @@ from ppma.adapters.harnesses.replay import ReplayHarness
 from ppma.adapters.models._demo_fixtures import semantic_key
 from ppma.adapters.models.demo import DemoInference
 from ppma.adapters.models.fake import FakeDecider, FakeGenerator
+from ppma.adapters.models.gate import AttendGate
 from ppma.adapters.models.llm import LLMClient, LLMInference
 from ppma.adapters.models.replay import ReplayDecider, ReplayExtractor, ReplayGenerator
 from ppma.adapters.storage.memory import InMemoryEventLedger, InMemoryStateStore
@@ -267,7 +268,13 @@ def _wire(
         clock=clock,
         horizon=horizon,
     )
-    router = Router(decider if demo else FakeDecider(clock=clock))
+    if demo and inference_mode in _LLM_MODES:
+        # Until a System-1 model exists (PPMA#91), triage in the LLM modes is a domain-free gate:
+        # every app event is attended with no model call (owner decision, PPMA#167). Command
+        # scoring stays on the model; `builtin` keeps its own calibrated decider.
+        router = Router(AttendGate(clock=clock))
+    else:
+        router = Router(decider if demo else FakeDecider(clock=clock))
     activity = DemoActivity(sim_clock=clock, wall_clock=_utcnow, state=state) if demo else None
     runtime = Runtime(
         core,
