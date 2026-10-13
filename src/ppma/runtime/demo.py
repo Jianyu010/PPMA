@@ -5,9 +5,12 @@ fresh stores. :class:`DemoController` owns the current generation and rebuilds t
 graph on reset (bootstrap supplies the factory, so adapters are wired in one place, invariant 6).
 
 Isolation: generations hold disjoint objects, so in-flight work on a replaced generation can only
-write to the take being discarded. The controller serializes start/stop/reset behind an
-``asyncio.Lock`` and swaps ``current`` in one synchronous step before awaiting the old runtime's
-stop, so no old task can touch the new take and the lifespan never closes over a stale runtime.
+write to the take being discarded. Finite requests hold a **shared** lease, so any number of them
+run concurrently; ``start``/``stop``/``reset`` hold it **exclusively**, waiting for the shared
+leases in flight and blocking new ones while they wait or run (writer preference, so a reset is
+never starved by polling). A reset swaps ``current`` in one synchronous step before awaiting the
+old runtime's stop, so no old task can touch the new take and the lifespan never closes over a
+stale runtime.
 """
 
 import asyncio
@@ -42,6 +45,58 @@ GenerationFactory = Callable[[str, DemoClock, DemoTap], Generation]
 """Builds a fresh generation from an epoch, a fresh clock and a fresh tap."""
 
 
+class _LeaseLock:
+    """A readers/writer lock for the demo controller's generation lease.
+
+    ``shared`` takes a readers' lease: many may be held at once. ``exclusive`` waits for every
+    shared lease in flight to be released and, while it waits or runs, new shared leases wait
+    (writer preference), so a reset or a lifecycle call is never starved by polling.
+    """
+
+    def __init__(self) -> None:
+        self._condition = asyncio.Condition()
+        self._shared = 0
+        self._exclusive_waiting = 0
+        self._exclusive = False
+
+    @asynccontextmanager
+    async def shared(self) -> AsyncIterator[None]:
+        """Hold the shared lease; many may hold it, all excluding an exclusive holder."""
+        async with self._condition:
+            while self._exclusive or self._exclusive_waiting:
+                await self._condition.wait()
+            self._shared += 1
+        try:
+            yield
+        finally:
+            async with self._condition:
+                self._shared -= 1
+                if self._shared == 0:
+                    self._condition.notify_all()
+
+    @asynccontextmanager
+    async def exclusive(self) -> AsyncIterator[None]:
+        """Hold the exclusive lease; waits for shared leases and blocks new ones while held."""
+        async with self._condition:
+            self._exclusive_waiting += 1
+            try:
+                while self._exclusive or self._shared:
+                    await self._condition.wait()
+            except BaseException:
+                # A cancelled waiter must wake the shared leases it was holding back.
+                self._exclusive_waiting -= 1
+                self._condition.notify_all()
+                raise
+            self._exclusive_waiting -= 1
+            self._exclusive = True
+        try:
+            yield
+        finally:
+            async with self._condition:
+                self._exclusive = False
+                self._condition.notify_all()
+
+
 class DemoController:
     """Owns the current demo generation; ``reset`` rebuilds and swaps it safely.
 
@@ -59,7 +114,7 @@ class DemoController:
         self._factory = factory
         self._start = start
         self._settle_timeout = settle_timeout
-        self._lock = asyncio.Lock()
+        self._lease = _LeaseLock()
         self._generation = self._build()
         self._started = False
 
@@ -70,13 +125,17 @@ class DemoController:
 
     @asynccontextmanager
     async def lease(self) -> AsyncIterator[Generation]:
-        """Bind a finite request to a take while excluding reset."""
-        async with self._lock:
+        """Bind a finite request to a take under a shared lease.
+
+        Any number of finite requests may hold it at once; ``start``/``stop``/``reset`` take it
+        exclusively, so they wait for every lease in flight and block new ones while they run.
+        """
+        async with self._lease.shared():
             yield self._generation
 
     async def start(self) -> None:
         """Start the current generation (idempotent)."""
-        async with self._lock:
+        async with self._lease.exclusive():
             if self._started:
                 return
             await self._generation.runtime.start()
@@ -84,7 +143,7 @@ class DemoController:
 
     async def stop(self) -> None:
         """Stop the current generation (idempotent)."""
-        async with self._lock:
+        async with self._lease.exclusive():
             if not self._started:
                 return
             self._started = False
@@ -96,7 +155,7 @@ class DemoController:
         Each take owns its cursor pool. A fresh string epoch identifies resets even when
         the new history already exceeds the old head between polls.
         """
-        async with self._lock:
+        async with self._lease.exclusive():
             old = self._generation
             generation = self._build()
             await generation.runtime.start()

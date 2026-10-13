@@ -12,6 +12,8 @@ import pytest
 
 from ppma.adapters.cassette import CassetteFile, CassetteStore, ReplayMiss
 from ppma.adapters.models._llm_prompts import framing_for
+from ppma.adapters.models.demo import DemoInference
+from ppma.adapters.models.gate import AttendGate
 from ppma.adapters.models.llm import LLMClient
 from ppma.bootstrap import _llm_ports, _wire, build, load_calibration
 from ppma.cli import main
@@ -28,6 +30,7 @@ from ppma.gateway import (
     GenerateRequest,
 )
 from ppma_contracts.converse import ConverseRequest
+from tests.runtime import helpers
 
 FIXED_TIME = datetime(2026, 10, 13, 6, 0, 0, tzinfo=UTC)
 
@@ -275,6 +278,35 @@ def test_builtin_mode_converse_does_not_use_the_transport(tmp_path: Path) -> Non
     asyncio.run(core.handle(_converse_trigger(), INTERACTIVE))
 
     assert transport.calls == []
+
+
+# ------------------------------------------------------------- attend-all triage gate (PPMA#167)
+
+
+def test_llm_mode_triage_uses_the_attend_gate_without_a_model_call(tmp_path: Path) -> None:
+    transport = FakeTransport([_response("unused")])
+    client = LLMClient(base_url="http://x/v1", model="m", post=transport, retry_delay=0.0)
+    root = tmp_path / "gate-llm"
+    root.mkdir()
+    runtime, _, _ = _wire(root, demo=True, inference_mode="llm", client=client)
+
+    lane = asyncio.run(runtime._router.route(helpers.event("s1", "notes.page_saved")))
+
+    assert lane == "background"
+    assert isinstance(runtime._router._decider, AttendGate)
+    assert transport.calls == []
+
+
+def test_builtin_mode_keeps_its_own_triage_decider(tmp_path: Path) -> None:
+    root = tmp_path / "gate-builtin"
+    root.mkdir()
+    runtime, _, _ = _wire(root, demo=True, inference_mode="builtin")
+
+    lane = asyncio.run(runtime._router.route(helpers.event("s1", "notes.page_saved")))
+
+    assert lane == "background"
+    assert not isinstance(runtime._router._decider, AttendGate)
+    assert isinstance(runtime._router._decider, DemoInference)
 
 
 # ----------------------------------------------------------------- calibration

@@ -24,9 +24,13 @@ DEMO = "demo"
 
 
 @asynccontextmanager
-async def running_demo(tmp_path: Path, *, fixtures: Path | None = None) -> AsyncIterator[Any]:
+async def running_demo(
+    tmp_path: Path, *, fixtures: Path | None = None, settle_timeout: float | None = None
+) -> AsyncIterator[Any]:
     """Build the demo app and run its lifespan (starts/stops the controller)."""
-    app = build("demo", sandbox_root=tmp_path, inference_fixtures=fixtures)
+    app = build(
+        "demo", sandbox_root=tmp_path, inference_fixtures=fixtures, settle_timeout=settle_timeout
+    )
     async with app.router.lifespan_context(app):
         yield app
 
@@ -352,6 +356,65 @@ async def test_reset_waits_for_inflight_ingress(
         assert app.state.demo.current is old
         release.set()
         assert (await sending).status == 202
+        assert (await resetting).status == 200
+        assert (await _ledger(app))["head"] == 0
+
+
+@pytest.mark.anyio
+async def test_a_slow_clock_move_does_not_block_other_requests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with running_demo(tmp_path, settle_timeout=0.5) as app:
+        generation = app.state.demo.current
+        entered, release = asyncio.Event(), asyncio.Event()
+        original = generation.clock.advance_seconds
+
+        async def slow(seconds: float) -> None:
+            entered.set()
+            await release.wait()
+            await original(seconds)
+
+        monkeypatch.setattr(generation.clock, "advance_seconds", slow)
+
+        moving = asyncio.create_task(_post_clock(app, {"advance_seconds": 3600}))
+        await entered.wait()
+
+        # Finite requests share the lease: status, ledger and ingress all run while the move is
+        # still blocked inside the clock step.
+        assert (await helpers.request(app, "GET", "/_demo/status")).status == 200
+        assert (await helpers.request(app, "GET", "/_demo/ledger")).status == 200
+        assert (await _ingest(app, DEMO, helpers.event(DEMO, "notes.ping"))).status == 202
+
+        release.set()
+        assert (await moving).status == 200
+        await _settled(app)
+
+
+@pytest.mark.anyio
+async def test_reset_still_waits_for_a_slow_shared_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with running_demo(tmp_path, settle_timeout=0.5) as app:
+        generation = app.state.demo.current
+        entered, release = asyncio.Event(), asyncio.Event()
+        original = generation.clock.advance_seconds
+
+        async def slow(seconds: float) -> None:
+            entered.set()
+            await release.wait()
+            await original(seconds)
+
+        monkeypatch.setattr(generation.clock, "advance_seconds", slow)
+
+        moving = asyncio.create_task(_post_clock(app, {"advance_seconds": 3600}))
+        await entered.wait()
+
+        resetting = asyncio.create_task(_reset(app))
+        await asyncio.sleep(0)
+        assert not resetting.done()  # the exclusive reset waits for the shared lease
+
+        release.set()
+        assert (await moving).status == 200
         assert (await resetting).status == 200
         assert (await _ledger(app))["head"] == 0
 

@@ -233,7 +233,12 @@ class LLMInference:
         )
 
     async def decide(self, request: DecideRequest) -> Decision:
-        """Choose one of ``request.options``; probabilities are normalised, always uncalibrated."""
+        """Choose one of ``request.options``; a near-miss answer is matched, then uncalibrated.
+
+        An answer that differs from an option only in surrounding whitespace, quotes/backticks or
+        case is mapped onto that option (and its probability keys the same way); anything else is
+        retried once, then ``LLMError``. Probabilities are normalised, always uncalibrated.
+        """
         options = list(request.options)
         system = (
             f"{framing_for(request.task)}\n\n"
@@ -284,17 +289,21 @@ class LLMInference:
         if not isinstance(data, dict):
             return None
         value = data.get("value")
-        if not isinstance(value, str) or value not in options:
+        if not isinstance(value, str):
+            return None
+        chosen = _match_option(value, options)
+        if chosen is None:
             return None
         raw = data.get("probabilities")
-        return value, raw if isinstance(raw, dict) else {}
+        return chosen, raw if isinstance(raw, dict) else {}
 
     @staticmethod
     def _normalise(value: str, raw: dict[str, Any], options: list[str]) -> dict[str, float]:
-        probabilities: dict[str, float] = {}
-        for option in options:
-            number = _probability(raw.get(option))
-            probabilities[option] = number
+        probabilities: dict[str, float] = dict.fromkeys(options, 0.0)
+        for key, number in raw.items():
+            option = _match_option(key, options)
+            if option is not None:
+                probabilities[option] += _probability(number)
         total = sum(probabilities.values())
         if total <= 0:
             probabilities = dict.fromkeys(options, 0.0)
@@ -327,6 +336,19 @@ class LLMInference:
     async def stream(self, request: GenerateRequest) -> AsyncIterator[str]:
         """Yield the whole generated text once (the relay is not a streaming endpoint here)."""
         yield (await self.generate(request)).text
+
+
+def _match_option(value: str, options: list[str]) -> str | None:
+    """Map a model answer onto an option, ignoring whitespace, surrounding quotes and case.
+
+    Returns the matching option only when the normalised answer matches exactly one option, so an
+    ambiguous answer (two options differing only by case) is still rejected.
+    """
+    candidate = value.strip()
+    while len(candidate) >= 2 and candidate[0] == candidate[-1] and candidate[0] in "\"'`":
+        candidate = candidate[1:-1].strip()
+    matches = [option for option in options if option.lower() == candidate.lower()]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _probability(value: Any) -> float:
