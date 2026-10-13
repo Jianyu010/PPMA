@@ -98,6 +98,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 | Contract / API | `docs/contract.md`, ADR-0003…0007, ADR-0011 |
 | Core components | `ARCHITECTURE.md`, ADR-0008, 0009 |
 | Models, harnesses, storage | `ARCHITECTURE.md` §3, ADR-0008 |
+| Demo inference behaviour | `docs/specs/demo-inference-rules.md` (PPMA#106) |
 | CI, tooling | ADR-0010, §10–11 below |
 | Product intent ("why") | `docs/vision/wavefront.md`, `docs/vision/concept-v13.md` |
 
