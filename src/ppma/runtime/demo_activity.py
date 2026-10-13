@@ -169,6 +169,12 @@ class DemoActivity:
         """Render status fields for ``space`` (state precedence working > waiting > idle)."""
         # Read the stores first; then render every in-memory field in one synchronous step, so
         # an activity starting or finishing during the read cannot split the snapshot.
+        #
+        # One instant, by construction (single event loop): `_waiting_for` retries until the state
+        # version did not move across its reads, and from its final version check to the return
+        # below there is no `await`, so no commit and no board change can interleave. An outcome's
+        # activity is finished only after its commit, so a finished outcome is never rendered next
+        # to its command still waiting. Keep this tail free of `await`.
         await self._label_hubs(space)
         waiting_for = await self._waiting_for(space)
         running = list(self._running.get(space, {}).values())
