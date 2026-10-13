@@ -85,6 +85,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   The demo is shown live on 2026-10-21 and runs on real LLM calls at the south ports: one LLM for
   `extract`, `generate`, `Harness` and, for now, `decide` (`calibrated=False`; the Core calibrates,
   #134). No System-1/System-2 split yet. The fixture-backed demo inference stays the fallback.
+- 2026-10-13 — **Demo activity status (PPMA#116)**: `GET /_demo/status` reports, per space, what
+  PPMA is doing right now — `idle`/`working`/`waiting`, the running activity, the last 20
+  activities with ascending `seq` (plus `head`), and outstanding commands/dispatches read from
+  state. A demo-only `DemoActivity` board observes each lane handing a trigger to the Core; it is
+  wired per generation (fresh on `/_demo/reset`), reads only, and changes no ledger entry. The
+  north contract is unchanged.
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private). GitHub Free: branch protection is not

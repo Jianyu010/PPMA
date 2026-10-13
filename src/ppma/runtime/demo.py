@@ -19,6 +19,7 @@ from uuid import uuid4
 
 from ppma.epistemic.core import EpistemicCore
 from ppma.epistemic.views import Views
+from ppma.runtime.demo_activity import DemoActivity
 from ppma.runtime.demo_clock import DEFAULT_DEMO_START, DemoClock
 from ppma.runtime.demo_tap import CursorPool, DemoTap
 from ppma.runtime.service import Runtime
@@ -26,7 +27,7 @@ from ppma.runtime.service import Runtime
 
 @dataclass(frozen=True, slots=True)
 class Generation:
-    """One demo take: epoch, clock, Runtime, Core, views and ledger tap."""
+    """One demo take: epoch, clock, Runtime, Core, views, ledger tap and activity board."""
 
     epoch: str
     clock: DemoClock
@@ -34,6 +35,7 @@ class Generation:
     core: EpistemicCore
     views: Views
     tap: DemoTap
+    activity: DemoActivity
 
 
 GenerationFactory = Callable[[str, DemoClock, DemoTap], Generation]
