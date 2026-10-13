@@ -1,0 +1,195 @@
+"""Unit tests for ``ppma.runtime.demo_activity`` — the demo stage's activity board (PPMA#116)."""
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from ppma.adapters.storage.memory import InMemoryStateStore
+from ppma.epistemic.commit import Applied
+from ppma.epistemic.core import Handled
+from ppma.epistemic.decisions import ActivationDecision, CommandDraft, DecisionKind
+from ppma.epistemic.triggers import EventTrigger, SurfaceChangedTrigger, TimerTrigger
+from ppma.persistence.read import CommitProvenance
+from ppma.persistence.write import StateChange
+from ppma.runtime.demo_activity import DemoActivity
+from tests.runtime.helpers import event as make_event
+
+NOW = datetime(2026, 10, 13, 6, 0, 0, tzinfo=UTC)
+SPACE = "demo"
+
+
+class _Wall:
+    """A deterministic wall clock: each read steps one second forward from a fixed epoch."""
+
+    def __init__(self, start: datetime = NOW) -> None:
+        self._now = start
+
+    def __call__(self) -> datetime:
+        self._now += timedelta(seconds=1)
+        return self._now
+
+
+def _event(seq: int) -> EventTrigger:
+    return EventTrigger(space=SPACE, seq=seq, message=make_event(SPACE, "notes.ping"))
+
+
+def _handled(decision_id: str = "d1") -> Handled:
+    decision = ActivationDecision(
+        decision_id,
+        DecisionKind.ISSUE_COMMAND,
+        "why",
+        commands=(CommandDraft("notes", "ui.notify", {}, 0.5, True, "r"),),
+    )
+    return Handled(decision=decision, applied=Applied(version=1, commands=(), events=()))
+
+
+def _board(state: InMemoryStateStore | None = None) -> DemoActivity:
+    return DemoActivity(sim_clock=lambda: NOW, wall_clock=_Wall(), state=state)
+
+
+async def _commit(state: InMemoryStateStore, *changes: StateChange) -> None:
+    await state.commit(
+        SPACE,
+        changes,
+        CommitProvenance(actor="test", trigger="test", decision_id=None, basis=(), at=NOW),
+    )
+
+
+async def _command(
+    state: InMemoryStateStore,
+    command_id: str,
+    *,
+    expires: datetime | None = None,
+    settled: bool = False,
+) -> None:
+    changes = [
+        StateChange(
+            key=f"commands/{command_id}",
+            value={
+                "command_id": command_id,
+                "type": "ui.notify",
+                "target": "notes",
+                "issued_at": NOW.isoformat(),
+                "expires_at": expires.isoformat() if expires is not None else None,
+            },
+        )
+    ]
+    if settled:
+        changes.append(
+            StateChange(key=f"calibration/labels/{command_id}", value={"status": "executed"})
+        )
+    await _commit(state, *changes)
+
+
+async def _dispatch(state: InMemoryStateStore, dispatch_id: str, status: str) -> None:
+    await _commit(
+        state,
+        StateChange(
+            key=f"dispatches/{dispatch_id}",
+            value={"title": "T", "status": status, "created_at": NOW.isoformat()},
+        ),
+    )
+
+
+@pytest.mark.anyio
+async def test_start_allocates_ascending_seq_and_finish_fills_the_decision() -> None:
+    board = _board()
+    first = await board.start(_event(1), "background")
+    second = await board.start(_event(2), "background")
+    assert (first.seq, second.seq) == (1, 2)
+
+    board.finish(first, _handled("d1"))
+    assert first.ended_wall is not None
+    assert (first.decision_id, first.activation) == ("d1", "issue_command")
+
+    snapshot = await board.snapshot(SPACE)
+    assert snapshot["head"] == 2
+    assert snapshot["state"] == "working"
+    assert snapshot["current"] is not None
+    assert snapshot["current"]["seq"] == 2
+    assert snapshot["recent"][0]["summary"] == "taking in notes.ping from notes"
+
+
+@pytest.mark.anyio
+async def test_recent_keeps_only_the_last_window_in_order() -> None:
+    board = _board()
+    for index in range(25):
+        activity = await board.start(_event(index), "background")
+        board.finish(activity, _handled())
+    snapshot = await board.snapshot(SPACE)
+    assert snapshot["head"] == 25
+    assert [item["seq"] for item in snapshot["recent"]] == list(range(6, 26))
+    assert snapshot["state"] == "idle"
+
+
+@pytest.mark.anyio
+async def test_state_precedence_working_over_waiting_over_idle() -> None:
+    state = InMemoryStateStore()
+    board = _board(state)
+    assert (await board.snapshot(SPACE))["state"] == "idle"
+
+    await _command(state, "c1", expires=NOW + timedelta(hours=1))
+    waiting = await board.snapshot(SPACE)
+    assert waiting["state"] == "waiting"
+    assert waiting["current"] is None
+    assert [wait["id"] for wait in waiting["waiting_for"]] == ["c1"]
+
+    activity = await board.start(_event(1), "background")
+    working = await board.snapshot(SPACE)
+    assert working["state"] == "working"
+    assert working["current"] is not None
+    assert working["current"]["seq"] == 1
+
+    board.finish(activity, None)
+    assert (await board.snapshot(SPACE))["state"] == "waiting"
+
+
+@pytest.mark.anyio
+async def test_waiting_for_skips_settled_and_expired_commands_and_finished_dispatches() -> None:
+    state = InMemoryStateStore()
+    board = _board(state)
+    await _command(state, "pending", expires=NOW + timedelta(hours=1))
+    await _command(state, "settled", expires=NOW + timedelta(hours=1), settled=True)
+    await _command(state, "expired", expires=NOW - timedelta(minutes=1))
+    await _dispatch(state, "reviewing", "reviewing")
+    await _dispatch(state, "run", "running")
+    await _dispatch(state, "done", "completed")
+
+    waits = (await board.snapshot(SPACE))["waiting_for"]
+    assert [(wait["kind"], wait["id"]) for wait in waits] == [
+        ("command", "pending"),
+        ("dispatch", "reviewing"),
+        ("dispatch", "run"),
+    ]
+
+
+@pytest.mark.anyio
+async def test_summaries_names_a_hub_for_an_action_and_a_kind_for_a_timer() -> None:
+    state = InMemoryStateStore()
+    board = _board(state)
+    await _commit(
+        state,
+        StateChange(key="surface/hubs/h1", value={"hub_id": "h1", "summary": "Weekly tennis"}),
+    )
+    action = await board.start(
+        SurfaceChangedTrigger(SPACE, ("surface/hubs/h1",), NOW, 1), "background"
+    )
+    timer = await board.start(TimerTrigger(SPACE, "t1", NOW, {"kind": "hub_action"}), "background")
+    assert (action.phase, action.summary) == ("action", "reviewing Weekly tennis")
+    assert (timer.phase, timer.summary) == ("timer", "timer: hub_action")
+
+
+@pytest.mark.anyio
+async def test_a_fresh_board_starts_idle_at_head_zero() -> None:
+    old = _board()
+    activity = await old.start(_event(1), "background")
+    old.finish(activity, _handled())
+
+    fresh = _board()
+    assert await fresh.snapshot(SPACE) == {
+        "state": "idle",
+        "current": None,
+        "waiting_for": [],
+        "head": 0,
+        "recent": [],
+    }

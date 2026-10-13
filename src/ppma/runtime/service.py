@@ -32,6 +32,7 @@ from ppma.gateway.harness import Harness
 from ppma.persistence.read import EventLedgerReader, StateReader
 from ppma.runtime.activation import ExpiryTimers, Sleeper, default_sleep
 from ppma.runtime.delivery import Delivery
+from ppma.runtime.demo_activity import DemoActivity
 from ppma.runtime.dispatches import DispatchRunner
 from ppma.runtime.doorbell import Doorbell
 from ppma.runtime.lanes import Lane, LaneItem, Lanes
@@ -87,6 +88,7 @@ class Runtime:
         close: tuple[Callable[[], Awaitable[None]], ...] = (),
         inbound_quiet: float | None = None,
         parked: Callable[[asyncio.Task[Any]], bool] = lambda task: False,
+        activity: DemoActivity | None = None,
     ) -> None:
         self._core = core
         self._router = router
@@ -95,6 +97,7 @@ class Runtime:
         self._clock = clock
         self._tasks: set[asyncio.Task[None]] = set()
         self._state = state
+        self.activity = activity
         self._recovery_spaces = recovery_spaces
         self._close = close
         self._scheduler = (
@@ -187,7 +190,16 @@ class Runtime:
         profile: Profile,
         on_delta: Callable[[str], Awaitable[None]] | None,
     ) -> Handled:
-        handled = await self._core.handle(trigger, profile, on_delta=on_delta)
+        board = self.activity
+        activity = await board.start(trigger, profile.name) if board is not None else None
+        try:
+            handled = await self._core.handle(trigger, profile, on_delta=on_delta)
+        except BaseException:
+            if board is not None and activity is not None:
+                board.finish(activity, None)
+            raise
+        if board is not None and activity is not None:
+            board.finish(activity, handled)
         if handled.decision.dispatch is not None and handled.dispatch_id is not None:
             task = asyncio.create_task(
                 self._dispatches.start_dispatch(
