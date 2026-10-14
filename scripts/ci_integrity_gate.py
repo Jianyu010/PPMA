@@ -80,7 +80,8 @@ def validate(root: Path) -> list[str]:
                 problems.append(f"{filename}: pull_request trigger missing")
             if re.search(r"(?m)^permissions:\s*\n  contents: read\s*$", body) is None:
                 problems.append(f"{filename}: require read-only contents permissions")
-            if re.search(r"(?m)^    if: \$\{\{ !github\.event\.pull_request\.draft \}\}\s*$", body) is None:
+            draft_guard = r"(?m)^    if: \$\{\{ !github\.event\.pull_request\.draft \}\}\s*$"
+            if re.search(draft_guard, body) is None:
                 problems.append(f"{filename}: unexpected job admission predicate")
             step_map = workflow_steps(body)
             for name, commands in REQUIRED_STEPS.items():
