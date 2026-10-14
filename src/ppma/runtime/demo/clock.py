@@ -30,6 +30,7 @@ app could only see after its deadline.
 import asyncio
 import logging
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -47,6 +48,10 @@ LIVE_SETTLE_TIMEOUT_S = 600.0
 
 Busy = Callable[[Callable[["asyncio.Task[Any]"], bool]], bool]
 """Reports outstanding non-parked work, given the clock's ``parked`` predicate."""
+
+
+class SettleTimeoutError(TimeoutError):
+    """A drain did not reach quiescence within its bound (the take cannot be called settled)."""
 
 
 class ClockRewindError(ValueError):
@@ -83,7 +88,10 @@ class DemoClock:
         self._busy: Busy = lambda parked: False
         self._lead_in = 0.0
         self._destination: datetime | None = None
+        self._pending: datetime | None = None
         self._settle_timeout = settle_timeout
+        self._unsettled = 0
+        self._drain_scope: Callable[[], AbstractContextManager[None]] = nullcontext
         self._lock = asyncio.Lock()
 
     @property
@@ -91,17 +99,32 @@ class DemoClock:
         """Wall seconds one settle wait may last before the move gives up (``--settle-timeout``)."""
         return self._settle_timeout
 
+    @property
+    def unsettled(self) -> int:
+        """How many settle waits gave up this take; non-zero means its ledger order is not firm."""
+        return self._unsettled
+
     def seal(self) -> None:
         """Disallow initial rewind once a take has recorded activity."""
         self._moved = True
 
-    def bind(self, busy: Busy, *, lead_in: float = 0.0) -> None:
+    def bind(
+        self,
+        busy: Busy,
+        *,
+        lead_in: float = 0.0,
+        drain_scope: Callable[[], AbstractContextManager[None]] | None = None,
+    ) -> None:
         """Report the take's outstanding work, so a move waits for woken work to finish.
 
         ``lead_in`` is how long (wall seconds) the take must be quiet before a move starts.
+        ``drain_scope`` wraps a :meth:`drain`: while it is open the take stops waiting for further
+        inbound traffic (the caller has said everything it will send is already admitted).
         """
         self._busy = busy
         self._lead_in = lead_in
+        if drain_scope is not None:
+            self._drain_scope = drain_scope
 
     def now(self) -> datetime:
         """The current sim instant (timezone-aware UTC)."""
@@ -110,6 +133,15 @@ class DemoClock:
     def horizon(self) -> datetime:
         """The earliest sim instant an app can see what PPMA does now: a move's destination."""
         return self._now if self._destination is None else max(self._now, self._destination)
+
+    def answer_horizon(self) -> datetime:
+        """The instant a command's deadline is judged against when waiting for its answer.
+
+        A move that is about to jump past a command's ``expires_at`` must not wait for an app
+        that never answers it: the expiry timer records the silence during the move. The target
+        is known from the request, before the lead-in wait and before any step.
+        """
+        return self._now if self._pending is None else max(self._now, self._pending)
 
     def parked(self, task: "asyncio.Task[Any]") -> bool:
         """Whether ``task`` is waiting on this clock (so it is idle until a move wakes it)."""
@@ -137,16 +169,20 @@ class DemoClock:
         async with self._lock:
             if target == self._now:
                 return
-            await self._settle(None, hold=self._lead_in)  # the current instant's work first
-            if target < self._now and (self._moved or self._waiters):
-                raise ClockRewindError(
-                    "demo clock cannot move backwards once a take has activity; reset instead"
-                )
-            self._moved = True
-            if target < self._now:
-                self._now = target
-                return
-            await self._step_to(target)
+            self._pending = target
+            try:
+                await self._settle(None, hold=self._lead_in)  # the current instant's work first
+                if target < self._now and (self._moved or self._waiters):
+                    raise ClockRewindError(
+                        "demo clock cannot move backwards once a take has activity; reset instead"
+                    )
+                self._moved = True
+                if target < self._now:
+                    self._now = target
+                    return
+                await self._step_to(target)
+            finally:
+                self._pending = None
 
     async def advance_seconds(self, seconds: float) -> None:
         """Move forward by ``seconds`` (rejecting negatives), stepping through due waiters."""
@@ -155,9 +191,34 @@ class DemoClock:
         if seconds == 0:
             return
         async with self._lock:
-            await self._settle(None, hold=self._lead_in)  # the current instant's work first
-            self._moved = True
-            await self._step_to(self._now + timedelta(seconds=seconds))
+            target = self._now + timedelta(seconds=seconds)
+            self._pending = target
+            try:
+                await self._settle(None, hold=self._lead_in)  # the current instant's work first
+                self._moved = True
+                await self._step_to(target)
+            finally:
+                self._pending = None
+
+    async def drain(self, timeout: float | None = None) -> None:
+        """Wait until every admitted message is recorded and its work is done or parked.
+
+        The caller states that everything it has sent has been acknowledged (admitted), so no
+        quiet window is needed to guess whether more is on its way; the wait is for work, not
+        for silence. Raises :class:`SettleTimeoutError` after ``timeout`` wall seconds (default:
+        the settle bound), unlike a move's settle, which logs and continues.
+        """
+        bound = timeout or self._settle_timeout
+        try:
+            # The bound covers waiting behind a clock move for the lock, not only the settle.
+            async with asyncio.timeout(bound), self._lock:
+                with self._drain_scope():
+                    settled = await self._settle(None, timeout=bound)
+        except TimeoutError:
+            self._unsettled += 1
+            settled = False
+        if not settled:
+            raise SettleTimeoutError(f"the take did not drain within {bound:g} s")
 
     async def _step_to(self, target: datetime) -> None:
         """Wake due waiters one at a time in ``(target, sequence)`` order, then land on target."""
@@ -180,13 +241,21 @@ class DemoClock:
             await self._settle(waiter.task)
         self._now = target
 
-    async def _settle(self, woken: "asyncio.Task[Any] | None", *, hold: float = 0.0) -> None:
+    async def _settle(
+        self,
+        woken: "asyncio.Task[Any] | None",
+        *,
+        hold: float = 0.0,
+        timeout: float | None = None,
+    ) -> bool:
         """Yield until the woken task and the take's work are done or parked (bounded).
 
-        With ``hold``, the take must also stay quiet for that many wall seconds.
+        With ``hold``, the take must also stay quiet for that many wall seconds. Returns whether
+        it settled; a timeout is counted in :attr:`unsettled` and logged.
         """
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + self._settle_timeout
+        bound = self._settle_timeout if timeout is None else timeout
+        deadline = loop.time() + bound
         quiet = 0
         since = loop.time()
         while quiet < 3 or loop.time() - since < hold:
@@ -203,11 +272,13 @@ class DemoClock:
             since = loop.time()
             if loop.time() >= deadline:
                 what = "step" if woken is not None else "lead-in before a move"
+                self._unsettled += 1
                 logger.warning(
                     "demo clock %s at %s did not settle within %.1f s; continuing",
                     what,
                     self._now,
-                    self._settle_timeout,
+                    bound,
                 )
-                return
+                return False
             await asyncio.sleep(0.001)
+        return True

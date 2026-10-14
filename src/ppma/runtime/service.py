@@ -11,6 +11,7 @@ only — it never decides domain truth and never commits state.
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -32,6 +33,7 @@ from ppma.hyper_agent.ports.harness import Harness
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.delivery import Delivery
 from ppma.runtime.demo.activity import DemoActivity
+from ppma.runtime.demo.owed import OwedAnswers
 from ppma.runtime.dispatches import DispatchRunner
 from ppma.runtime.ingress.doorbell import Doorbell
 from ppma.runtime.ingress.router import Router
@@ -178,6 +180,7 @@ class Runtime:
             else None
         )
         self.doorbell.sequencer = self._sequencer
+        self._owed: OwedAnswers | None = None
 
     async def start(self) -> None:
         """Start every lane's worker pool."""
@@ -202,6 +205,20 @@ class Runtime:
                         )
                     )
 
+    def attach_owed(self, owed: OwedAnswers) -> None:
+        """Make held work and clock steps wait for the answers apps owe (demo profile)."""
+        self._owed = owed
+        self.doorbell.on_outcome = owed.answered
+
+    @property
+    def stranded(self) -> int:
+        """Accepted messages that could not be recorded and stay staged (demo profile)."""
+        return 0 if self._sequencer is None else self._sequencer.stranded
+
+    def draining(self) -> AbstractContextManager[None]:
+        """A scope in which held inbound messages are recorded without a quiet window."""
+        return nullcontext() if self._sequencer is None else self._sequencer.draining()
+
     def busy(self, parked: Callable[[asyncio.Task[Any]], bool]) -> bool:
         """Whether inbound is held, or lane work or a tracked task is outstanding and unparked."""
         held = self._sequencer is not None and self._sequencer.busy
@@ -210,6 +227,8 @@ class Runtime:
     def _working(self, parked: Callable[[asyncio.Task[Any]], bool]) -> bool:
         """Whether lane work or a tracked task is outstanding and not parked on the clock."""
         tasks = (*self._tasks, *(self._scheduler.tasks() if self._scheduler else ()))
+        if self._owed is not None and self._owed.count() > 0:
+            return True
         return any(lane.busy for lane in self._lanes.values()) or any(
             not task.done() and not parked(task) for task in tasks
         )

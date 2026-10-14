@@ -7,7 +7,12 @@ from datetime import UTC, datetime, timedelta
 import anyio
 import pytest
 
-from ppma.runtime.demo.clock import DEFAULT_DEMO_START, ClockRewindError, DemoClock
+from ppma.runtime.demo.clock import (
+    DEFAULT_DEMO_START,
+    ClockRewindError,
+    DemoClock,
+    SettleTimeoutError,
+)
 
 _HISTORY = datetime(2026, 9, 1, tzinfo=UTC)
 
@@ -238,3 +243,62 @@ async def test_settle_timeout_waits_for_slower_work() -> None:
     assert elapsed >= 0.3
     assert elapsed < 1.5
     assert clock.now() == DEFAULT_DEMO_START + timedelta(hours=1)
+
+
+@pytest.mark.anyio
+async def test_drain_waits_for_work_and_raises_when_it_never_goes_idle() -> None:
+    clock = DemoClock(settle_timeout=0.05)
+    busy = [True]
+    scopes: list[str] = []
+
+    class _Scope:
+        def __enter__(self) -> None:
+            scopes.append("open")
+
+        def __exit__(self, *exc: object) -> None:
+            scopes.append("close")
+
+    clock.bind(lambda parked: busy[0], drain_scope=_Scope)
+    with pytest.raises(SettleTimeoutError, match="did not drain"):
+        await clock.drain()
+    assert clock.unsettled == 1
+    assert scopes == ["open", "close"]
+    busy[0] = False
+    await clock.drain()
+    assert clock.unsettled == 1
+
+
+@pytest.mark.anyio
+async def test_answer_horizon_is_the_requested_target_during_a_move_and_now_otherwise() -> None:
+    clock = DemoClock()
+    seen: list[datetime] = []
+
+    def busy(parked: object) -> bool:
+        seen.append(clock.answer_horizon())
+        return False
+
+    clock.bind(busy, lead_in=0.0)
+    target = DEFAULT_DEMO_START + timedelta(days=2)
+    assert clock.answer_horizon() == DEFAULT_DEMO_START
+    await clock.set(target)
+    assert seen  # the target is known before the lead-in wait
+    assert all(horizon == target for horizon in seen)
+    assert clock.answer_horizon() == target
+
+
+@pytest.mark.anyio
+async def test_a_drain_behind_a_long_move_times_out_on_its_own_bound() -> None:
+    clock = DemoClock(settle_timeout=5.0)
+    release = asyncio.Event()
+
+    async def hold_the_lock() -> None:
+        async with clock._lock:
+            await release.wait()
+
+    holder = asyncio.create_task(hold_the_lock())
+    await _settle()
+    with pytest.raises(SettleTimeoutError, match=r"did not drain within 0\.05"):
+        await clock.drain(0.05)
+    assert clock.unsettled == 1
+    release.set()
+    await holder

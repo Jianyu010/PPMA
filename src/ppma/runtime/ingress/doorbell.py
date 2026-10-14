@@ -12,7 +12,7 @@ lost event visible is not a resend path but the failure recorded through the Cor
 `ppma.trigger_failed` ledger event and an explainable NOOP decision.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Protocol
 
 from ppma.core.core import EpistemicCore
@@ -23,7 +23,7 @@ from ppma.runtime.lanes import LaneItem, Lanes
 from ppma_contracts.envelope import Message
 from ppma_contracts.errors import COMMANDS_NOT_ACCEPTED, SPACE_MISMATCH, VALIDATION
 from ppma_contracts.ingest import IngestResult, MessageBatch
-from ppma_contracts.standard import check_inbound
+from ppma_contracts.standard import COMMAND_OUTCOME, check_inbound
 
 
 class IngestRejected(Exception):
@@ -50,6 +50,8 @@ class Doorbell:
         self._router = router
         self._lanes = lanes
         self.sequencer: Admits | None = None
+        self.on_outcome: Callable[[str | None], None] | None = None
+        """Told the causation id of every accepted ``command.outcome`` (the demo's owed answers)."""
 
     async def ingest(self, space: str, batch: MessageBatch) -> IngestResult:
         command_ids = [message.id for message in batch.messages if message.is_command]
@@ -84,6 +86,8 @@ class Doorbell:
                 fresh = await self.sequencer.admit(space, message)
             else:
                 fresh = await self.record(space, message)
+            if fresh and self.on_outcome is not None and message.type == COMMAND_OUTCOME:
+                self.on_outcome(message.causation_id)
             (accepted if fresh else duplicates).append(message.id)
         return IngestResult(accepted=accepted, duplicates=duplicates)
 
