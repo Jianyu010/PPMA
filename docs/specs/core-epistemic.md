@@ -47,11 +47,18 @@ dropped and the rest continue. Fixed fields are always kept: `trigger`, `clock`,
 | fixed | trigger, clock, event / diff |
 | 10 | the hubs the question touches — the diff's hubs, or every hub while interpreting a new event (the event is not in memory yet) |
 | 15 | the memory items those hubs attach |
-| 20 | state records (commands, dispatches, timers, calibration), newest first |
+| 20 | state records a focus hub owns (its `hub_id`, under `value["hub_id"]` or `value["payload"]["hub_id"]`) or that are still-open `commands/` (no `outcome`), newest first |
 | 30 | manifests (app + tools) |
 | 40 | identity items — `goal`, `preference`, `pattern`, `relation`, `procedure` |
+| 45 | other state records — settled commands of other hubs, other timers, `calibration/` and dispatch records — newest first (PPMA#222) |
 | 50 | recent event-derived items (`episode`, `fact`), newest first |
 | 60 | the top of the suite guide (`GUIDE_CHARS` characters) |
+
+In a long take, state records used to rank above manifests and memory regardless of what the
+question touched, so a big ledger of settled commands, timers and calibration filled the question
+and dropped the manifests and identity items (PPMA#222). Now only the reviewed hub's records and
+open commands keep the high priority; the rest rank after identity items, so the manifests and the
+facts that matter survive the budget.
 
 The summary is one compact string, e.g. `memory.interpret:8 items/6210 chars bounded`; the
 qualifier is `full`, `bounded`, or `truncated`.
