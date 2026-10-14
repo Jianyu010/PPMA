@@ -10,7 +10,11 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from scripts.validate_merge_policy import validate_files
+if __package__:
+    from scripts.validate_merge_policy import validate_files
+else:
+    # Allow the documented "python scripts/ci_integrity_gate.py" invocation.
+    from validate_merge_policy import validate_files
 
 REQUIRED_STEPS: dict[str, tuple[str, ...]] = {
     "Contract ownership and generated drift": (
