@@ -53,8 +53,12 @@ async def review_dispatch(
     reasons = Gate(state).review_dispatch(result)
     commands: list[CommandDraft] = []
     scores: list[BasisRef] = []
+    notes: list[str] = []
     live = await live_statement_ids(state, trigger.space)
     if result.proposed_delta is not None:
+        proposal = _repair_targets(
+            dict(result.proposed_delta), await _declared_tool_apps(state), notes
+        )
         try:
             scopes = [
                 json.loads(item["content"])
@@ -68,9 +72,9 @@ async def review_dispatch(
         if len(scopes) != 1:
             reasons.append("proposal has no accepted scope")
         else:
-            reasons.extend(check_scope(dict(result.proposed_delta), scopes[0]))
+            reasons.extend(check_scope(proposal, scopes[0]))
         if not reasons:
-            for value in result.proposed_delta.get("commands", []):
+            for value in proposal.get("commands", []):
                 try:
                     candidate = ToolCandidate.model_validate(
                         {
@@ -136,11 +140,12 @@ async def review_dispatch(
     ):
         hub = Hub.model_validate(hub_record.value).without_dispatch(trigger.dispatch_id)
         deltas.append(Delta(hub_record.key, hub.model_dump(mode="json")))
+    repairs = f" — {'; '.join(notes)}" if notes else ""
     if reasons:
         return ActivationDecision(
             decision_id,
             DecisionKind.UPDATE_STATE,
-            "Rejected scoped dispatch proposal",
+            "Rejected scoped dispatch proposal" + repairs,
             basis=basis,
             deltas=tuple(deltas),
             expected_version=version,
@@ -186,9 +191,45 @@ async def review_dispatch(
     return ActivationDecision(
         decision_id,
         DecisionKind.ISSUE_COMMAND if commands else DecisionKind.UPDATE_STATE,
-        "Accept the reviewed dispatch result",
+        "Accept the reviewed dispatch result" + repairs,
         basis=(*basis, *dict.fromkeys(scores)),
         deltas=tuple(deltas),
         commands=tuple(commands),
         expected_version=version,
     )
+
+
+async def _declared_tool_apps(state: StateReader) -> dict[str, set[str]]:
+    """Every declared manifest tool, mapped to the apps that declare it."""
+    declared: dict[str, set[str]] = {}
+    for record in await state.list("_ppma", prefix="apps/"):
+        value = dict(record.value)
+        app = str(value.get("app", ""))
+        for tool in value.get("tools", []) or []:
+            declared.setdefault(str(tool.get("name", "")), set()).add(app)
+    return declared
+
+
+def _repair_targets(
+    proposal: dict[str, Any], declared: dict[str, set[str]], notes: list[str]
+) -> dict[str, Any]:
+    """Point a command at the one app that declares its tool (PPMA#244).
+
+    A model that fills ``target`` with an address or another field still names a tool exactly one
+    manifest app declares; the command is sent to that app, and the change is recorded.
+    """
+    commands = proposal.get("commands")
+    if not isinstance(commands, list):
+        return proposal
+    repaired: list[Any] = []
+    for value in commands:
+        if not isinstance(value, dict):
+            repaired.append(value)
+            continue
+        apps = declared.get(str(value.get("type")))
+        if apps is not None and len(apps) == 1 and value.get("target") not in apps:
+            app = next(iter(apps))
+            notes.append(f"command {value['type']}: target repaired to {app}")
+            value = {**value, "target": app}
+        repaired.append(value)
+    return {**proposal, "commands": repaired}

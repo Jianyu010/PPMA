@@ -41,7 +41,8 @@ _TASK_FRAMES: dict[str, str] = {
         "`target`, `type`, `args`, `rationale`, and optionally `expires_at`, `hub_id`, "
         "`effect_key`), an optional `dispatch`, optional `timers`, and a `rationale`. Every "
         "command's `target` and `type` must be one of `allowed_commands`; for a standard command "
-        "the target is the app the suite guide names for it."
+        "the target is the app the suite guide names for it. A dispatch that proposes effects "
+        "must carry an `authorized_scope` (see the action-plan schema's field description)."
     ),
     "surface.command": (
         "You score one candidate command for one project. The JSON state holds the context and "
@@ -60,8 +61,10 @@ _TASK_FRAMES: dict[str, str] = {
         "`completion_criteria`, the read-only `context`, the `tool_scope` you may use, and the "
         "`stop_conditions`. Return JSON with `outcome` (`completed`, `failed` or `stopped`), a "
         "`report`, `evidence`, and an optional `proposed_delta` of the form "
-        '`{"commands": [{"type": ..., "target": ..., "args": {...}}]}`. Propose only effects '
-        "whose tool appears in `tool_scope`."
+        '`{"commands": [{"type": ..., "target": ..., "args": {...}}]}`. Report `outcome: '
+        "completed` when you proposed what the goal asks; `stopped` or `failed` only when you "
+        "could not. Each proposed command's `target` is the app that declares its tool. Propose "
+        "only effects whose tool appears in `tool_scope`."
     ),
 }
 

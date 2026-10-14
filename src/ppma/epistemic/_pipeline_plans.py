@@ -67,6 +67,17 @@ class DispatchCandidate(BaseModel):
     completion_criteria: list[str]
     context: list[ContextCandidate] = Field(default_factory=list)
     tool_scope: list[str] = Field(default_factory=list)
+    authorized_scope: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "The effects the dispatch may propose, when it proposes any: `max_commands` "
+            "(int >= 1), optional `unique_paths` (dotted paths), and `rules` (a list of "
+            "`{path, equals}`, `{path, one_of: [...]}`, `{path, contains: [...]}` or the "
+            "correlated `{path, by, text, contains: {key: [tokens]}}`), plus optional "
+            "informational keys. Paths are dotted with `*` over lists, e.g. "
+            "`commands.*.args.to`."
+        ),
+    )
     stop_conditions: list[str] = Field(default_factory=list)
     deadline: AwareDatetime | None = None
     return_to: str
