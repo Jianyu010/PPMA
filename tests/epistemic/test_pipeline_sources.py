@@ -1,5 +1,6 @@
 """Item-grain command provenance: proposed memory sources become ``memory`` basis refs."""
 
+import json
 from datetime import UTC, datetime
 from typing import Any
 
@@ -48,6 +49,9 @@ class StubExtractor:
     async def extract[T: BaseModel](
         self, content: str, schema: type[T], *, task: str
     ) -> Extraction[T]:
+        payload = json.loads(content)
+        if isinstance(payload, dict) and "review" in payload:
+            content = str(payload["review"])
         return Extraction(
             value=schema.model_validate_json(content),
             confidence=None,

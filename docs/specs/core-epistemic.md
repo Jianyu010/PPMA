@@ -31,10 +31,18 @@ hub in its `diff`, so the command stays linked to the hub it serves and the hub 
 outcome arrives; with several hubs under review an unbound command stays unbound and the reason is
 recorded in the decision rationale (PPMA#215). A command whose `target` is its own tool `type`
 (the model sometimes fills the target with the tool name) is rewritten to the type's namespace when
-that names a known app, and the change is recorded in the rationale (PPMA#217). The action question
+that names a known app, and the change is recorded in the rationale (PPMA#217). More generally,
+`_normalise_target` leaves a command that already names a valid `(target, type)` and otherwise
+rewrites it only when exactly one of `type`, `target` and `target.type` is a declared manifest tool
+(then to that tool's app and name), recording `command <tool>: normalised from target=<t>,
+type=<y>`; ambiguous or unknown candidates are left for the Gate (PPMA#238). The action question
 also carries a fixed `standard_commands` vocabulary (the contract's `Kind.COMMAND` types), added
 after selection with its size reserved from the budget, so a model may use a standard command
-beside an app's own tools (PPMA#220). The action phase prepares every candidate sequentially and
+beside an app's own tools (PPMA#220). In the bounded (real-model) path the action plan question is
+the review's prose plus a deterministic, sorted `allowed_commands` list — every manifest tool and
+every standard command type, the latter targeted at the literal app the suite guide names — and the
+model may propose only those `(target, type)` pairs; the hand-written fallback still receives the
+prose alone (PPMA#238). The action phase prepares every candidate sequentially and
 then scores them concurrently with `asyncio.gather`, consuming the results in candidate order so
 the decision is identical to the sequential one (PPMA#226). At most `MAX_PARALLEL_SCORES` calls run
 at once, and a failing score is re-raised only after every sibling has finished — the first failure
