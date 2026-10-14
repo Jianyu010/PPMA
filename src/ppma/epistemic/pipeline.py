@@ -5,6 +5,7 @@ Epistemic Core remains the sole commit authority. Suite knowledge belongs in the
 model adapters and guide data, rather than this domain-independent orchestration.
 """
 
+import asyncio
 import json
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -53,6 +54,9 @@ from ppma_contracts.envelope import Kind
 from ppma_contracts.ids import new_ulid
 
 ACTION_CURSOR = "surface/action_cursor"
+
+MAX_PARALLEL_SCORES = 4
+"""The most ``decide`` (score) calls in flight at once within one action pass (PPMA#226)."""
 
 CORE_REQUEST_FALLBACK = (
     "Core fallback: a user request always surfaces without a user-facing command"
@@ -286,6 +290,10 @@ class Pipeline:
         hub_notes: list[str] = []
         declared = _declared_tools(context["manifests"])
         live = await live_statement_ids(self._state, trigger.space)
+        # Pre-scoring (target normalisation and hub binding) is sequential: it appends its notes in
+        # candidate order. ``_score`` only reads the shared context, so the prepared candidates are
+        # scored concurrently and their results consumed in the same candidate order (PPMA#226).
+        prepared: list[ToolCandidate] = []
         for candidate in plan.commands:
             candidate, target_note = _normalise_target(candidate, declared)
             if target_note is not None:
@@ -293,7 +301,8 @@ class Pipeline:
             candidate, hub_note = _bind_hub(candidate, hubs_under_review)
             if hub_note is not None:
                 hub_notes.append(hub_note)
-            outcome, note = await self._score(candidate, context, live)
+            prepared.append(candidate)
+        for outcome, note in await self._score_all(prepared, context, live):
             command_notes.append(note)
             if outcome is not None:
                 draft, score = outcome
@@ -307,9 +316,15 @@ class Pipeline:
         }
         # Acknowledgements are scored here but returned separately: only the Core can tell, after
         # the Gate and expiry filtering, whether the request is still unanswered (PPMA#141).
+        # The ack candidates are independent of each other — each is built from ``context`` and the
+        # read-only ``issued`` set — so they too are scored concurrently, consumed in request order.
+        acks = _request_acks(selected, context, issued)
         fallbacks: list[tuple[str, str, CommandDraft]] = []
-        for event_id, app, candidate in _request_acks(selected, context, issued):
-            outcome, note = await self._score(candidate, context, live)
+        for (event_id, app, _candidate), (outcome, note) in zip(
+            acks,
+            await self._score_all([candidate for _, _, candidate in acks], context, live),
+            strict=True,
+        ):
             command_notes.append(note)
             if outcome is not None:
                 draft, score = outcome
@@ -388,6 +403,38 @@ class Pipeline:
 
     async def _expire(self, trigger: TimerTrigger) -> ActivationDecision:
         return await expiry(self._state, trigger, self._ids)
+
+    async def _score_all(
+        self,
+        candidates: Sequence[ToolCandidate],
+        context: dict[str, Any],
+        live: set[str],
+    ) -> list[tuple[tuple[CommandDraft, BasisRef] | None, str]]:
+        """Score candidates concurrently, bounded, in candidate order (PPMA#226).
+
+        At most ``MAX_PARALLEL_SCORES`` calls are in flight within one pass. Every call is awaited
+        before a failure is re-raised, so no sibling ``decide`` call is still running when the lane
+        decides whether to retry the whole action. The failure raised is the first in candidate
+        order — the exception object itself, never an ``ExceptionGroup``, so
+        :func:`ppma.gateway.errors.is_transient` still classifies it (PPMA#109).
+        """
+        limit = asyncio.Semaphore(MAX_PARALLEL_SCORES)
+
+        async def score(
+            candidate: ToolCandidate,
+        ) -> tuple[tuple[CommandDraft, BasisRef] | None, str]:
+            async with limit:
+                return await self._score(candidate, context, live)
+
+        results = await asyncio.gather(
+            *(score(candidate) for candidate in candidates), return_exceptions=True
+        )
+        outcomes: list[tuple[tuple[CommandDraft, BasisRef] | None, str]] = []
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+            outcomes.append(result)
+        return outcomes
 
     async def _score(
         self, candidate: ToolCandidate, context: dict[str, Any], live: set[str]
