@@ -159,7 +159,8 @@ class LargeCommandInference(StubInference):
 
 
 @pytest.mark.anyio
-async def test_command_question_reserves_room_for_the_candidate() -> None:
+async def test_command_state_is_the_action_context_plus_candidate() -> None:
+    """PPMA#234: a command is scored against the review's own selected context."""
     state = await state_with_records(200)
     capture = LargeCommandInference()
     pipe = Pipeline(state, capture, capture, capture, clock=lambda: NOW)
@@ -167,16 +168,39 @@ async def test_command_question_reserves_room_for_the_candidate() -> None:
     decision = await pipe.run(trigger, BACKGROUND)
     assert decision is not None
     assert capture.decide_states
-    for sent in capture.decide_states:
-        assert len(sent) <= BUDGETS["surface.command"]
+    action_context = json.loads(capture.generate_content)
+    sent = json.loads(capture.decide_states[0])
+    candidate = sent.pop("candidate")
+    assert sent == action_context
+    assert candidate["type"] == "mail.send"
+    assert candidate["hub_id"] == "h1"
     command_contexts = [
         ref
         for ref in decision.basis
-        if ref.kind == "context" and ref.ref.startswith("surface.command:")
+        if ref.kind == "context" and ref.ref.startswith("surface.action:")
     ]
-    assert command_contexts
+    # The action question's own note, then one size note per scored candidate.
+    assert len(command_contexts) == 2
     recorded = int(command_contexts[-1].ref.split("items/")[1].split(" ")[0])
     assert recorded == len(capture.decide_states[0])
+
+
+@pytest.mark.anyio
+async def test_unbounded_command_state_is_unchanged() -> None:
+    """PPMA#234: the fixture/full-context path sends the same DecideRequest bytes as before."""
+    state = InMemoryStateStore(clock=lambda: NOW)
+    capture = LargeCommandInference()
+    pipe = Pipeline(state, capture, capture, capture, clock=lambda: NOW, bounded_context=False)
+    trigger = SurfaceChangedTrigger("demo", ("surface/hubs/h1",), NOW, 5)
+    await pipe.run(trigger, BACKGROUND)
+    assert capture.decide_states == [
+        '{"memory": [], "hubs": [], "state_records": [], "manifests": [], '
+        '"trigger": {"kind": "surface"}, "guide": "", '
+        '"clock": "2026-10-13T06:00:00+00:00", "diff": ["surface/hubs/h1"], '
+        '"candidate": {"target": "mail", "type": "mail.send", '
+        '"args": {"body": "' + "x" * 12_000 + '"}, "rationale": "send the tracked report", '
+        '"expires_at": null, "hub_id": "h1", "effect_key": null, "sources": []}}'
+    ]
 
 
 @pytest.mark.anyio
@@ -212,7 +236,7 @@ def test_question_helper_bounds_and_is_deterministic() -> None:
     capture = StubInference()
     pipe = Pipeline(state, capture, capture, capture, clock=lambda: NOW)
     context = _context_with_many_records()
-    first = pipe._question(context, "surface.command")
-    second = pipe._question(context, "surface.command")
-    assert first.chars <= BUDGETS["surface.command"]
+    first = pipe._question(context, "surface.action")
+    second = pipe._question(context, "surface.action")
+    assert first.chars <= BUDGETS["surface.action"]
     assert json.dumps(first.context) == json.dumps(second.context)

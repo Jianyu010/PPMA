@@ -20,11 +20,11 @@ Questions that go through the selector:
 |---|---|---|
 | `memory.interpret` | `extract` | `_pipeline_intake.intake` (intake) |
 | `surface.action` | `generate` | `Pipeline._action` (action) |
-| `surface.command` | `decide` | `Pipeline._action` (per candidate) |
 
-`surface.action_plan` parses the generation's own output (not the compiled context), and dispatch
-review (`_pipeline_dispatch`) already sends only the authorized scope and the candidate; neither
-needs the selector. Both still have budgets defined.
+A command score no longer selects its own context: it reuses the action review's selection
+(PPMA#234, below). `surface.action_plan` parses the generation's own output (not the compiled
+context), and dispatch review (`_pipeline_dispatch`) already sends only the authorized scope and the
+candidate; neither needs the selector. Both still have budgets defined.
 
 An action review binds every command without a `hub_id` (and a dispatch without one) to the single
 hub in its `diff`, so the command stays linked to the hub it serves and the hub resumes when its
@@ -39,6 +39,13 @@ then scores them concurrently with `asyncio.gather`, consuming the results in ca
 the decision is identical to the sequential one (PPMA#226). At most `MAX_PARALLEL_SCORES` calls run
 at once, and a failing score is re-raised only after every sibling has finished — the first failure
 in candidate order, as the exception itself, so a lane retry never races an in-flight call.
+
+Each command is scored against the same selected context the action review saw, with the candidate
+merged in (PPMA#234), so the scorer and the reviewer judge the proposal against the same state. A
+`withhold` answer is recorded in the decision rationale as `withheld by scoring: <type>`, in
+candidate order. The rationale is public (returned by the explain endpoint), so it never carries the
+decider's raw probability (invariant 10); the withhold's scored basis ref is still recorded in the
+decision basis (invariant 9), exactly as for an issued command.
 
 ## Selection rule
 
@@ -73,11 +80,11 @@ break ties — replacing each with a visible `…[truncated N chars]` marker, an
 event to its identity. The returned selection never exceeds the budget, and the input context is
 never mutated (the fixed fields are copied first).
 
-The `surface.command` question merges the command candidate into the state only after selection.
-So each candidate is selected for with `select_context(context, "surface.command",
-reserve=len(candidate_json))`: the effective budget drops by the candidate's serialized size, the
-merged `DecideRequest.state` fits the budget, and the basis records the size actually sent (the
-selected context plus the candidate) via `Selected.sized`.
+The command question does not select its own context (PPMA#234). Each candidate is scored as the
+action review's selected context plus the candidate (`{**action_context, "candidate": candidate}`),
+and the basis records the size actually sent (the selected context plus the candidate) via
+`Selected.sized`. In the fixture/full-context mode the state is unchanged from before, so the
+recorded take's `DecideRequest` bytes are identical.
 
 ## Budgets
 
@@ -87,7 +94,6 @@ Characters of the JSON sent to the model, per task (`BUDGETS`):
 |---|---|
 | `memory.interpret` | 32 000 |
 | `surface.action` | 48 000 |
-| `surface.command` | 16 000 |
 | `surface.action_plan` | 8 000 |
 | `dispatch.review` | 8 000 |
 
@@ -113,7 +119,6 @@ question (the S1 cross-app review, the "1 400 events" case):
 | Task | Full context | Selected | Reduction |
 |---|---|---|---|
 | `surface.action` | 42 152 chars | 23 934 chars | ~43% |
-| `surface.command` | 42 152 chars | 15 893 chars | ~62% |
 
 With a long history the full context grows without bound; the selected size stays under budget.
 The `surface.action` budget was raised from 24 000 to 48 000 chars in PPMA#213 after a real-model
