@@ -879,9 +879,10 @@
         "type": "object"
       },
       "StatementOrigin": {
-        "description": "Who asserted a memory statement: the user, or PPMA's inference (docs/contract.md §8).",
+        "description": "Who asserted a memory statement (docs/contract.md §8).\n\n``user`` is the user's own assertion; ``app`` is an app's authoritative record (a goal its\nowner app reports); ``inferred`` is PPMA's adopted belief from any other source.",
         "enum": [
           "user",
+          "app",
           "inferred"
         ],
         "title": "StatementOrigin",

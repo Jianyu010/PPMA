@@ -1,8 +1,8 @@
 """PPMA#87: goals the apps report show as the apps' records, not as weak inferences.
 
 An app-held goal (``diet.target_set``, ``health.goal_set``, ``workout.plan_set``) is the app's own
-authoritative record: the private demo ledger carries ``app`` origin and the source's authority,
-not an observation count. The public v0.2.0 memory view remains ``user|inferred``.
+authoritative record: it carries the ``app`` origin and the source's authority, not an observation
+count. Inferred patterns keep their evidence-based (count) confidence.
 """
 
 from pathlib import Path
@@ -70,7 +70,7 @@ async def test_reported_goals_carry_the_app_origin_and_authority_confidence(tmp_
         goals = {statement.text: statement for statement in view.statements}
         for text in (WEIGHT, KCAL, PLAN):
             assert text in goals, [s.text for s in view.statements]
-            assert goals[text].origin is StatementOrigin.INFERRED
+            assert goals[text].origin is StatementOrigin.APP
             assert goals[text].confidence == 1.0
 
         entries = (await _ledger(app, limit=10000))["entries"]

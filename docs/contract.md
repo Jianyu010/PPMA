@@ -63,8 +63,10 @@ receiver's obligations differ (ADR-0004).
 `ResourceRef = {uri, mime_type?, title?}`. Small content may be inlined in `payload`; files are
 referenced, and PPMA reads them on demand (§5).
 
-**Tolerant reader rule:** consumers MUST ignore unknown fields and unknown `type`s.
-This is what makes additive changes non-breaking.
+**Tolerant reader rule:** consumers MUST ignore unknown fields and unknown `type`s, and MUST accept
+an unknown enum value, reading it as that enum's documented fallback (an enum without one reads as
+if the field were absent). This is what makes additive changes, including a new enum value,
+non-breaking (ADR-0024). Removing or renaming a value stays breaking.
 
 PPMA-generated identifiers — `decision_id` (also on `converse.done`, `Explanation`), `dispatch_id` and
 `DispatchView.dispatch_id` — are ULIDs. `Statement.id` stays a plain string: apps may supply it.
@@ -174,7 +176,7 @@ full basis on demand via `explain` (ADR-0007).
 | `POST` | `/v0/spaces/{space}/messages` | App → PPMA events, always as a `MessageBatch` (batch-only, even for one). `202 IngestResult`. Rejects `kind: command`. |
 | `GET` | `/v0/spaces/{space}/stream?app={app}` | PPMA → App events + commands over SSE. SSE id = ledger cursor; resume with `Last-Event-ID`. |
 | `POST` | `/v0/spaces/{space}/converse` | User ↔ PPMA chat. Streams `converse.delta` … `converse.done{decision_id}`. Commands issued during a reply are delivered on `/stream`, never inline. |
-| `GET` | `/v0/spaces/{space}/memory/views` · `/memory/views/{view}` | Snapshot reads. `MemoryView{view, version, statements[{id, text, confidence, origin: user\|inferred, editable, updated_at}]}`. Views: `about_me`, `project:{id}`. |
+| `GET` | `/v0/spaces/{space}/memory/views` · `/memory/views/{view}` | Snapshot reads. `MemoryView{view, version, statements[{id, text, confidence, origin: user\|app\|inferred, editable, updated_at}]}`; an unknown `origin` reads as `inferred`. Views: `about_me`, `project:{id}`. |
 | `GET` | `/v0/spaces/{space}/dispatches` · `/dispatches/{id}` | Bounded dispatch status. |
 | `GET` | `/v0/spaces/{space}/decisions/{decision_id}/explain` | `{decision_id, rationale, basis[{kind, ref, note}]}`. |
 
@@ -337,8 +339,6 @@ Finite requests are serialized with reset. Kinds and fields:
 - `command`: `command_id, decision_id, target, type, args, confidence (the emitted calibrated
   value), expires_at`.
 - `memory`: `view, statement_id, op(added|updated|retired), text, confidence, origin, decision_id?`.
-  `origin` is `user|app|inferred`: `app` marks an app's own authoritative record, which the public
-  memory view shows as `inferred` (contract v0.2.0).
 - `dispatch`: `dispatch_id, decision_id, title, status, summary?`.
 
 - `timer`: `timer_id, name, due_at, status, decision_id?`, from committed scheduler records.

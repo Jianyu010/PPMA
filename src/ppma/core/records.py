@@ -8,7 +8,7 @@ timestamps come from ``StateRecord.updated_at``; the one stored exception is a d
 """
 
 from collections.abc import Mapping
-from typing import Any, Literal
+from typing import Any
 
 from ppma.core.decisions import BasisRef, DecisionKind, Delta
 from ppma_contracts.dispatches import DispatchStatus
@@ -26,11 +26,6 @@ def manifest_key(app: str) -> str:
 
 
 INBOUND_HOLD_PREFIX = "inbound/held/"
-
-StoredOrigin = Literal["user", "app", "inferred"]
-"""A statement's stored origin: the wire ``StatementOrigin`` plus ``app``, an app's own
-authoritative record (PPMA#87). The public view shows ``app`` as ``inferred`` (contract v0.2.0);
-the demo ledger keeps it."""
 """Prefix, in ``SYSTEM_SPACE``, of accepted inbound messages staged before they are recorded."""
 
 
@@ -93,14 +88,14 @@ def statement_delta(
     statement_id: str,
     *,
     text: str,
-    origin: StoredOrigin,
+    origin: StatementOrigin,
     confidence: float,
     editable: bool = True,
 ) -> Delta:
     """Add or replace one statement in a memory view."""
     value = {
         "text": text,
-        "origin": origin,
+        "origin": origin.value,
         "confidence": confidence,
         "editable": editable,
     }
@@ -163,11 +158,6 @@ def label_delta(command_id: str, *, status: str, path: str, outcome_id: str) -> 
 
 
 # ------------------------------------------------------------------ parsers
-def public_origin(stored: str) -> StatementOrigin:
-    """The wire origin of a stored statement: ``app`` reads as ``inferred`` (contract v0.2.0)."""
-    return StatementOrigin.INFERRED if stored == "app" else StatementOrigin(stored)
-
-
 def basis_items(value: Mapping[str, Any]) -> list[BasisItem]:
     """The ``basis`` of a stored decision record as contract ``BasisItem``s."""
     return [BasisItem.model_validate(item) for item in value.get("basis", [])]

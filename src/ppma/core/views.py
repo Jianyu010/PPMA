@@ -17,6 +17,7 @@ from ppma_contracts.memory import (
     MemoryViewList,
     MemoryViewSummary,
     Statement,
+    StatementOrigin,
 )
 
 _MEMORY_PREFIX = "memory/"
@@ -60,7 +61,7 @@ class Views:
                     id=record.key.removeprefix(prefix),
                     text=value["text"],
                     confidence=value["confidence"],
-                    origin=records.public_origin(value["origin"]),
+                    origin=StatementOrigin(value["origin"]),
                     editable=value["editable"],
                     updated_at=record.updated_at,
                 )
