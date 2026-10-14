@@ -46,8 +46,6 @@ jobs:
           uv run --locked python scripts/quality_gate.py
 
       - name: Merge policy validation
-        env:
-          PPMA_REQUIRED_CHECKS: "check,hygiene,anti-corruption-gate,merge-gate"
         run: |
           uv run --locked python scripts/validate_merge_policy.py
 
@@ -55,9 +53,8 @@ jobs:
         run: |
           uv run --locked python scripts/ci_integrity_gate.py
 
-      - name: CI sensitive path audit
-        run: |
-          python scripts/ci_enforcement.py
+      # Live GitHub Ruleset/Actions inspection uses an admin token and must be
+      # executed separately via make ci-audit, never in an untrusted PR job.
 
       - name: Cross app boundary tests
         run: |
