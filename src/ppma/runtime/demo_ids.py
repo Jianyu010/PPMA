@@ -11,6 +11,12 @@ PPMA-only reset would discard its new commands as duplicates (at-most-once). The
 ``generation`` (0 for the first take of a process, +1 per reset) therefore fills the top bits of
 the counter field: generation 0 records exactly the ids a fresh process always did, so takes from
 fresh processes stay identical, while every later in-process take has ids of its own.
+
+``--resume`` starts a new process over a take that already recorded ids, and the clock starts where
+it stopped, so the counter would begin at 0 at the same millisecond as the saved take and the first
+id would sort before ids already in the store. Bootstrap seeds the factory ``after`` the largest id
+the store holds; ``_last`` then floors every emitted id above it, keeping ids unique across the
+resume (PPMA#227).
 """
 
 from collections.abc import Callable
@@ -22,17 +28,33 @@ _GENERATION_SHIFT = 64
 """The counter keeps the low 64 bits; the take generation takes the 16 above them."""
 
 
+def decode_ulid(value: str) -> int:
+    """The integer a 26-character Crockford ULID encodes (for ordering against a stored maximum)."""
+    if len(value) != 26:
+        raise ValueError(f"not a ULID: {value!r}")
+    decoded = 0
+    for char in value:
+        index = _CROCKFORD.find(char)
+        if index < 0:
+            raise ValueError(f"not a ULID: {value!r}")
+        decoded = (decoded << 5) | index
+    return decoded
+
+
 class SequentialIds:
     """A callable id factory: ``ulid(clock ms, counter)``, strictly increasing within a take."""
 
-    def __init__(self, clock: Callable[[], datetime], *, generation: int = 0) -> None:
+    def __init__(
+        self, clock: Callable[[], datetime], *, generation: int = 0, after: str | None = None
+    ) -> None:
         self._clock = clock
         # 65,536 resets in one process before a generation's ids could recur.
         self._generation = (generation % (1 << (_COUNTER_BITS - _GENERATION_SHIFT))) << (
             _GENERATION_SHIFT
         )
         self._counter = 0
-        self._last = -1
+        # ``after`` is the largest id already in a resumed take; every new id sorts above it.
+        self._last = decode_ulid(after) if after is not None else -1
 
     def __call__(self) -> str:
         self._counter += 1

@@ -18,6 +18,7 @@ import contextlib
 import copy
 import json
 import os
+import re
 import sqlite3
 from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import UTC, datetime
@@ -34,7 +35,43 @@ from ppma.persistence.read import CommitProvenance, LedgerEntry, StateRecord
 from ppma.persistence.write import AppendResult, CommitResult, ConflictError, StateChange
 from ppma_contracts.envelope import Message
 
-__all__ = ["SqliteEventLedger", "SqliteStateStore", "StorageClosedError"]
+__all__ = ["SqliteEventLedger", "SqliteStateStore", "StorageClosedError", "max_ulid"]
+
+_ULID = re.compile(r"[0-7][0-9A-HJKMNP-TV-Z]{25}")
+"""A valid ULID anywhere in a stored string (a message id, a state key, a provenance reference)."""
+
+
+def max_ulid(path: str | os.PathLike[str]) -> str | None:
+    """The lexicographically largest ULID stored in a take database, or ``None`` when none is.
+
+    Scans the ledger's message ids and message JSON and the state's keys, values and provenance, so
+    it sees every id kind a take records — message, decision, statement, command and dispatch —
+    whether the demo id factory or an app supplied it. On ``--resume`` bootstrap seeds the id
+    factory after this value, so new ids sort after everything already stored (PPMA#227).
+    """
+    if not os.path.exists(path):
+        return None
+    connection = sqlite3.connect(str(path))
+    try:
+        tables = {
+            str(row[0])
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
+        found: list[str] = []
+        for table, columns in (
+            ("events", ("message_id", "message_json")),
+            ("state", ("key", "value_json", "provenance_json")),
+        ):
+            if table not in tables:
+                continue
+            for column in columns:
+                for (text,) in connection.execute(f"SELECT {column} FROM {table}"):
+                    if text:
+                        found.extend(_ULID.findall(str(text)))
+        return max(found) if found else None
+    finally:
+        connection.close()
+
 
 _LEDGER_SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
