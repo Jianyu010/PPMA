@@ -1,18 +1,17 @@
 """Unified Python quality gate entrypoint for PPMA CI.
 
-This is the first lightweight implementation. Heavy checks remain delegated to
-project tooling while architecture boundaries are enforced locally.
+Runs code quality, architecture, and security checks before merge.
 """
 
 from __future__ import annotations
 
 import subprocess
-import sys
 
 
 CHECKS = [
     ["uv", "run", "ruff", "check", "src", "tests"],
     ["uv", "run", "python", "scripts/architecture_gate.py"],
+    ["uv", "run", "python", "scripts/security_gate.py"],
 ]
 
 
