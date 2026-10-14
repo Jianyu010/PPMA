@@ -113,6 +113,6 @@ async def test_listening_reports_apps_with_an_open_stream() -> None:
     await ledger.append(_SPACE, _command(_SPACE, "notes.touch", target="notes"))
     entry = await anext(stream)
     assert entry.message.target == "notes"
-    assert delivery.listening == frozenset({"notes"})
+    assert delivery.listening == frozenset({(_SPACE, "notes")})
     await stream.aclose()  # type: ignore[attr-defined]
     assert delivery.listening == frozenset()

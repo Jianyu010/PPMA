@@ -22,11 +22,11 @@ class Delivery:
     def __init__(self, ledger: EventLedgerReader) -> None:
         self._ledger = ledger
         self._closed = asyncio.Event()
-        self._streams: Counter[str] = Counter()
+        self._streams: Counter[tuple[str, str]] = Counter()
 
     @property
-    def listening(self) -> frozenset[str]:
-        """The apps that hold an open stream right now (an app that listens answers commands)."""
+    def listening(self) -> frozenset[tuple[str, str]]:
+        """The ``(space, app)`` pairs that hold an open stream (a listener answers commands)."""
         return frozenset(self._streams)
 
     def close(self) -> None:
@@ -62,7 +62,8 @@ class Delivery:
                 await asyncio.gather(*tasks, return_exceptions=True)
 
         async def filtered() -> AsyncIterator[LedgerEntry]:
-            self._streams[app] += 1
+            key = (space, app)
+            self._streams[key] += 1
             try:
                 async for entry in live():
                     message = entry.message
@@ -77,8 +78,8 @@ class Delivery:
                     if standard is not None and standard.direction is Direction.PPMA_TO_APP:
                         yield entry
             finally:
-                self._streams[app] -= 1
-                if not self._streams[app]:
-                    del self._streams[app]
+                self._streams[key] -= 1
+                if not self._streams[key]:
+                    del self._streams[key]
 
         return filtered()

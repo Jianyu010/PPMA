@@ -35,7 +35,7 @@ def _observe(owed: OwedAnswers, message: Message) -> None:
 
 def test_a_command_is_owed_until_its_outcome_is_admitted() -> None:
     now = [_AT]
-    owed = OwedAnswers(lambda: now[0], lambda: {"notes"})
+    owed = OwedAnswers(lambda: now[0], lambda: {("demo", "notes")})
     command = _command()
     _observe(owed, command)
     assert owed.count() == 1
@@ -45,17 +45,23 @@ def test_a_command_is_owed_until_its_outcome_is_admitted() -> None:
 
 def test_silence_is_legitimate_for_an_app_not_listening_or_past_the_deadline() -> None:
     now = [_AT]
-    listening: set[str] = set()
+    listening: set[tuple[str, str]] = set()
     owed = OwedAnswers(lambda: now[0], lambda: listening)
     _observe(owed, _command())
     assert owed.count() == 0  # the target holds no stream
-    listening.add("notes")
+    listening.add(("demo", "notes"))
     assert owed.count() == 1
     now[0] = _AT + timedelta(hours=2)
     assert owed.count() == 0  # expiry has its own timer
 
 
 def test_a_ui_ask_is_never_owed_it_waits_for_a_person() -> None:
-    owed = OwedAnswers(lambda: _AT, lambda: {"notes"})
+    owed = OwedAnswers(lambda: _AT, lambda: {("demo", "notes")})
     _observe(owed, _command("ui.ask"))
+    assert owed.count() == 0
+
+
+def test_a_listener_in_another_space_does_not_owe_this_spaces_command() -> None:
+    owed = OwedAnswers(lambda: _AT, lambda: {("other", "notes")})
+    _observe(owed, _command())
     assert owed.count() == 0

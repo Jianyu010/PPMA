@@ -284,3 +284,21 @@ async def test_answer_horizon_is_the_requested_target_during_a_move_and_now_othe
     assert seen  # the target is known before the lead-in wait
     assert all(horizon == target for horizon in seen)
     assert clock.answer_horizon() == target
+
+
+@pytest.mark.anyio
+async def test_a_drain_behind_a_long_move_times_out_on_its_own_bound() -> None:
+    clock = DemoClock(settle_timeout=5.0)
+    release = asyncio.Event()
+
+    async def hold_the_lock() -> None:
+        async with clock._lock:
+            await release.wait()
+
+    holder = asyncio.create_task(hold_the_lock())
+    await _settle()
+    with pytest.raises(SettleTimeoutError, match=r"did not drain within 0\.05"):
+        await clock.drain(0.05)
+    assert clock.unsettled == 1
+    release.set()
+    await holder

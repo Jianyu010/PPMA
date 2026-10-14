@@ -208,12 +208,17 @@ class DemoClock:
         for silence. Raises :class:`SettleTimeoutError` after ``timeout`` wall seconds (default:
         the settle bound), unlike a move's settle, which logs and continues.
         """
-        async with self._lock:
-            with self._drain_scope():
-                if not await self._settle(None, timeout=timeout):
-                    raise SettleTimeoutError(
-                        f"the take did not drain within {timeout or self._settle_timeout:g} s"
-                    )
+        bound = timeout or self._settle_timeout
+        try:
+            # The bound covers waiting behind a clock move for the lock, not only the settle.
+            async with asyncio.timeout(bound), self._lock:
+                with self._drain_scope():
+                    settled = await self._settle(None, timeout=bound)
+        except TimeoutError:
+            self._unsettled += 1
+            settled = False
+        if not settled:
+            raise SettleTimeoutError(f"the take did not drain within {bound:g} s")
 
     async def _step_to(self, target: datetime) -> None:
         """Wake due waiters one at a time in ``(target, sequence)`` order, then land on target."""
