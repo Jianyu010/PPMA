@@ -1,23 +1,30 @@
-"""Security checks used by the PPMA anti-corruption gate."""
+"""Fail-closed Bandit security scan for the PPMA Python sources.
+
+Bandit is currently run as a version-pinned uv tool because the repository
+uv.lock does not yet contain a Bandit development dependency. This pins the
+scanner version but not its entire dependency graph; moving it into uv.lock
+remains the preferred reproducibility follow-up.
+"""
 
 from __future__ import annotations
 
-import shutil
 import subprocess
-import sys
+
+BANDIT_VERSION = "bandit==1.8.6"
 
 
 def main() -> int:
-    bandit = shutil.which("bandit")
-    if bandit is None:
-        print("bandit is not installed; install dev security tooling")
+    """Run the pinned scanner and propagate any execution or audit failure."""
+    try:
+        result = subprocess.run(
+            ["uvx", "--from", BANDIT_VERSION, "bandit", "-r", "src", "-c", ".bandit.yaml"],
+            check=False,
+        )
+    except OSError as exc:
+        print(f"SECURITY_GATE_FAILED: cannot execute pinned Bandit ({exc})")
         return 1
-
-    result = subprocess.run(
-        [bandit, "-r", "src", "-c", ".bandit.yaml"],
-        check=False,
-        text=True,
-    )
+    if result.returncode != 0:
+        print(f"SECURITY_GATE_FAILED: Bandit exited {result.returncode}")
     return result.returncode
 
 
