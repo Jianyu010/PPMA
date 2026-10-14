@@ -241,6 +241,17 @@ def test_action_framing_allows_the_standard_commands() -> None:
     assert "allowed_commands" in framing_for("surface.action_plan")
 
 
+def test_action_plan_framing_requires_an_authorized_scope_for_effects() -> None:
+    assert "authorized_scope" in framing_for("surface.action_plan")
+
+
+def test_dispatch_framing_names_the_completed_outcome_and_the_declaring_app() -> None:
+    framing = framing_for("dispatch.run")
+
+    assert "outcome: completed" in framing
+    assert "declares its tool" in framing
+
+
 def test_generate_does_not_send_json_mode() -> None:
     transport = FakeTransport([_response("ok")])
     inference = LLMInference(_client(transport), clock=_fixed_clock)

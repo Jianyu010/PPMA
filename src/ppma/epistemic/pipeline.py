@@ -14,6 +14,7 @@ from typing import Any
 
 import ppma_contracts.standard as standard
 from ppma.epistemic._context_select import Selected, full_context, select_context
+from ppma.epistemic._dispatch_scope import scope_problems
 from ppma.epistemic._pipeline_intake import BatchCache, intake
 from ppma.epistemic._pipeline_intake import admitted_operations as admitted_operations
 from ppma.epistemic._pipeline_pending import Entry, event_cause, pending_entries, take
@@ -394,7 +395,9 @@ class Pipeline:
             ),
             *dict.fromkeys(scores),
         )
-        dispatch = _dispatch_request(plan, live)
+        dispatch, dispatch_note = _dispatch_request(plan, live, context["manifests"])
+        if dispatch_note is not None:
+            hub_notes.append(dispatch_note)
         if dispatch is not None and dispatch.hub_id is None:
             if len(hubs_under_review) == 1:
                 dispatch = replace(dispatch, hub_id=hubs_under_review[0])
@@ -588,22 +591,56 @@ def _request_acks(
     return acks
 
 
-def _dispatch_request(plan: ActionPlan, live: set[str]) -> DispatchRequest | None:
-    """The plan's proposed dispatch as a request, if any."""
+def _requires_scope(tool_scope: Sequence[str], manifests: Sequence[dict[str, Any]]) -> bool:
+    """Whether any tool the dispatch may use has an effect (an unknown tool counts as one).
+
+    A tool declared with ``effect: none`` is read-only and needs no authorized scope; a tool that
+    no manifest declares (or a standard command) cannot be told to be read-only, so it does.
+    """
+    effects = {
+        str(tool.get("name", "")): tool.get("effect")
+        for manifest in manifests
+        for tool in manifest.get("tools", []) or []
+    }
+    return any(effects.get(type_) != "none" for type_ in tool_scope)
+
+
+def _dispatch_request(
+    plan: ActionPlan, live: set[str], manifests: Sequence[dict[str, Any]]
+) -> tuple[DispatchRequest | None, str | None]:
+    """The plan's proposed dispatch as a request, or the reason it is not queued (PPMA#244).
+
+    A valid ``authorized_scope`` is carried to the sandbox as the ``authorized_scope`` context item
+    (unless the fixture already supplied one). A dispatch whose tools include an effect, with no
+    valid scope, is not queued; the returned note records why in the decision rationale.
+    """
     proposal = plan.dispatch
     if proposal is None:
-        return None
-    return DispatchRequest(
-        proposal.title,
-        proposal.goal,
-        tuple(proposal.completion_criteria),
-        tuple(ContextItem(item.ref, item.content) for item in proposal.context),
-        Budget(proposal.max_wall_seconds),
-        tuple(proposal.tool_scope),
-        tuple(proposal.stop_conditions),
-        proposal.deadline,
-        proposal.return_to,
-        proposal.effect_key,
-        proposal.hub_id,
-        live_sources(proposal.sources, live),
+        return None, None
+    scope = proposal.authorized_scope
+    problems = scope_problems(scope) if scope is not None else []
+    has_context_scope = any(item.ref == "authorized_scope" for item in proposal.context)
+    valid = scope is not None and not problems
+    note = "dispatch authorized_scope is invalid: " + "; ".join(problems) if problems else None
+    context = [ContextItem(item.ref, item.content) for item in proposal.context]
+    if valid and not has_context_scope:
+        context.append(ContextItem("authorized_scope", json.dumps(scope, sort_keys=True)))
+    if not valid and not has_context_scope and _requires_scope(proposal.tool_scope, manifests):
+        return None, note or "dispatch proposes effects without an authorized_scope"
+    return (
+        DispatchRequest(
+            proposal.title,
+            proposal.goal,
+            tuple(proposal.completion_criteria),
+            tuple(context),
+            Budget(proposal.max_wall_seconds),
+            tuple(proposal.tool_scope),
+            tuple(proposal.stop_conditions),
+            proposal.deadline,
+            proposal.return_to,
+            proposal.effect_key,
+            proposal.hub_id,
+            live_sources(proposal.sources, live),
+        ),
+        note,
     )

@@ -55,6 +55,19 @@ candidate order. The rationale is public (returned by the explain endpoint), so 
 decider's raw probability (invariant 10); the withhold's scored basis ref is still recorded in the
 decision basis (invariant 9), exactly as for an issued command.
 
+A proposed dispatch that would let the sandbox propose effects must carry an explicit
+`authorized_scope` (PPMA#244). The plan's `DispatchCandidate.authorized_scope` is validated by
+`_dispatch_scope.scope_problems` (`max_commands`, optional `unique_paths`, and `rules` of the
+`equals` / `one_of` / `contains` / correlated shapes); a valid scope is serialized, sorted, into an
+`authorized_scope` context item unless the fixture already supplied one. When any tool in
+`tool_scope` has a manifest effect — or a tool no manifest declares, whose effect cannot be told —
+and there is no valid scope, the dispatch is not queued and the reason is recorded in the decision
+rationale like a hub note; a read-only (`effect: none`) dispatch needs none. At review,
+`review_dispatch` first repairs each proposed command whose `type` one manifest app declares to that
+app as its `target`, recording the repair in the rationale, then checks the repaired proposal
+against the accepted scope, so a model that fills `target` with an address still passes the scope's
+`commands.*.target` rule.
+
 ## Selection rule
 
 Deterministic and pure. Highest priority first; an element that does not fit under the budget is

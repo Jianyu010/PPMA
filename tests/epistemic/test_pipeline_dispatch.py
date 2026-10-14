@@ -58,7 +58,7 @@ PROPOSAL: dict[str, Any] = {
 }
 
 
-def result(*, report: str) -> DispatchResult:
+def result(*, report: str, proposal: dict[str, Any] | None = None) -> DispatchResult:
     return DispatchResult(
         dispatch_id="d1",
         outcome=DispatchOutcome.COMPLETED,
@@ -66,14 +66,31 @@ def result(*, report: str) -> DispatchResult:
         evidence=(),
         artifacts=(),
         log="",
-        proposed_delta=PROPOSAL,
+        proposed_delta=PROPOSAL if proposal is None else proposal,
         usage=Usage(),
         provenance=ModelProvenance(adapter="test", model="test", at=NOW),
     )
 
 
-async def run_review(*, report: str, context: list[dict[str, str]]) -> Any:
+async def run_review(
+    *, report: str, context: list[dict[str, str]], proposal: dict[str, Any] | None = None
+) -> Any:
     state = InMemoryStateStore(clock=lambda: NOW)
+    await state.commit(
+        "_ppma",
+        (
+            StateChange(
+                key="apps/mail/manifest",
+                value={
+                    "app": "mail",
+                    "version": "1",
+                    "display_name": "Mail",
+                    "tools": [{"name": "mail.send", "effect": "external"}],
+                },
+            ),
+        ),
+        CommitProvenance(actor="test", trigger="test", decision_id=None, basis=(), at=NOW),
+    )
     await state.commit(
         "demo",
         (
@@ -93,7 +110,10 @@ async def run_review(*, report: str, context: list[dict[str, str]]) -> Any:
         CommitProvenance(actor="test", trigger="test", decision_id=None, basis=(), at=NOW),
     )
     trigger = DispatchResultTrigger(
-        space="demo", dispatch_id="d1", decision_id="dec1", result=result(report=report)
+        space="demo",
+        dispatch_id="d1",
+        decision_id="dec1",
+        result=result(report=report, proposal=proposal),
     )
     return await review_dispatch(
         state, trigger, FakeDecider(clock=lambda: NOW), lambda: NOW, lambda: "n"
@@ -130,3 +150,26 @@ async def test_a_report_starting_with_a_blank_line_still_reaches_the_feed() -> N
         context=[{"ref": "authorized_scope", "content": json.dumps(SCOPE)}],
     )
     assert "ui.deliver_brief" in [command.type for command in decision.commands]
+
+
+@pytest.mark.anyio
+async def test_a_command_naming_the_tool_is_sent_to_its_declaring_app() -> None:
+    # A model may fill `target` with an address; the review points the command at the one app
+    # that declares its tool, so the scope's `commands.*.target` rule then passes (PPMA#244).
+    proposal = {
+        "commands": [
+            {
+                **PROPOSAL["commands"][0],
+                "target": "jordan@example.com",
+            }
+        ]
+    }
+    decision = await run_review(
+        report="",
+        context=[{"ref": "authorized_scope", "content": json.dumps(SCOPE)}],
+        proposal=proposal,
+    )
+
+    assert decision.kind is DecisionKind.ISSUE_COMMAND
+    assert [command.target for command in decision.commands] == ["mail"]
+    assert "repaired" in decision.rationale
