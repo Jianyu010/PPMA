@@ -13,8 +13,10 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-REQUIRED_WORKFLOWS = ("ci.yml", "hygiene.yml", "gate.yml", "nightly.yml")
-REQUIRED_CONTEXTS = frozenset({"check", "hygiene", "merge-gate"})
+REQUIRED_WORKFLOWS = (
+    "ci.yml", "hygiene.yml", "gate.yml", "nightly.yml", "anti-corruption-gate.yml"
+)
+REQUIRED_CONTEXTS = frozenset({"check", "hygiene", "anti-corruption-gate", "merge-gate"})
 
 
 def covers_main(ruleset: dict[str, Any]) -> bool:
