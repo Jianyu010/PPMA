@@ -210,6 +210,11 @@ class Runtime:
         self._owed = owed
         self.doorbell.on_outcome = owed.answered
 
+    @property
+    def stranded(self) -> int:
+        """Accepted messages that could not be recorded and stay staged (demo profile)."""
+        return 0 if self._sequencer is None else self._sequencer.stranded
+
     def draining(self) -> AbstractContextManager[None]:
         """A scope in which held inbound messages are recorded without a quiet window."""
         return nullcontext() if self._sequencer is None else self._sequencer.draining()

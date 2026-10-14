@@ -266,3 +266,21 @@ async def test_drain_waits_for_work_and_raises_when_it_never_goes_idle() -> None
     busy[0] = False
     await clock.drain()
     assert clock.unsettled == 1
+
+
+@pytest.mark.anyio
+async def test_answer_horizon_is_the_requested_target_during_a_move_and_now_otherwise() -> None:
+    clock = DemoClock()
+    seen: list[datetime] = []
+
+    def busy(parked: object) -> bool:
+        seen.append(clock.answer_horizon())
+        return False
+
+    clock.bind(busy, lead_in=0.0)
+    target = DEFAULT_DEMO_START + timedelta(days=2)
+    assert clock.answer_horizon() == DEFAULT_DEMO_START
+    await clock.set(target)
+    assert seen  # the target is known before the lead-in wait
+    assert all(horizon == target for horizon in seen)
+    assert clock.answer_horizon() == target

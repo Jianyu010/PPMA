@@ -371,7 +371,7 @@ def _build_demo(
             owed.observe(observation)
             tap.observe(observation)
 
-        owed = OwedAnswers(clock.now, lambda: runtime.delivery.listening)
+        owed = OwedAnswers(clock.answer_horizon, lambda: runtime.delivery.listening)
         (sandbox_root / epoch).mkdir(parents=True, exist_ok=True)
         runtime, core, views = _wire(
             sandbox_root / epoch,

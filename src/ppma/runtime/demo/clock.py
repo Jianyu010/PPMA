@@ -88,6 +88,7 @@ class DemoClock:
         self._busy: Busy = lambda parked: False
         self._lead_in = 0.0
         self._destination: datetime | None = None
+        self._pending: datetime | None = None
         self._settle_timeout = settle_timeout
         self._unsettled = 0
         self._drain_scope: Callable[[], AbstractContextManager[None]] = nullcontext
@@ -133,6 +134,15 @@ class DemoClock:
         """The earliest sim instant an app can see what PPMA does now: a move's destination."""
         return self._now if self._destination is None else max(self._now, self._destination)
 
+    def answer_horizon(self) -> datetime:
+        """The instant a command's deadline is judged against when waiting for its answer.
+
+        A move that is about to jump past a command's ``expires_at`` must not wait for an app
+        that never answers it: the expiry timer records the silence during the move. The target
+        is known from the request, before the lead-in wait and before any step.
+        """
+        return self._now if self._pending is None else max(self._now, self._pending)
+
     def parked(self, task: "asyncio.Task[Any]") -> bool:
         """Whether ``task`` is waiting on this clock (so it is idle until a move wakes it)."""
         return any(waiter.task is task for waiter in self._waiters)
@@ -159,16 +169,20 @@ class DemoClock:
         async with self._lock:
             if target == self._now:
                 return
-            await self._settle(None, hold=self._lead_in)  # the current instant's work first
-            if target < self._now and (self._moved or self._waiters):
-                raise ClockRewindError(
-                    "demo clock cannot move backwards once a take has activity; reset instead"
-                )
-            self._moved = True
-            if target < self._now:
-                self._now = target
-                return
-            await self._step_to(target)
+            self._pending = target
+            try:
+                await self._settle(None, hold=self._lead_in)  # the current instant's work first
+                if target < self._now and (self._moved or self._waiters):
+                    raise ClockRewindError(
+                        "demo clock cannot move backwards once a take has activity; reset instead"
+                    )
+                self._moved = True
+                if target < self._now:
+                    self._now = target
+                    return
+                await self._step_to(target)
+            finally:
+                self._pending = None
 
     async def advance_seconds(self, seconds: float) -> None:
         """Move forward by ``seconds`` (rejecting negatives), stepping through due waiters."""
@@ -177,9 +191,14 @@ class DemoClock:
         if seconds == 0:
             return
         async with self._lock:
-            await self._settle(None, hold=self._lead_in)  # the current instant's work first
-            self._moved = True
-            await self._step_to(self._now + timedelta(seconds=seconds))
+            target = self._now + timedelta(seconds=seconds)
+            self._pending = target
+            try:
+                await self._settle(None, hold=self._lead_in)  # the current instant's work first
+                self._moved = True
+                await self._step_to(target)
+            finally:
+                self._pending = None
 
     async def drain(self, timeout: float | None = None) -> None:
         """Wait until every admitted message is recorded and its work is done or parked.

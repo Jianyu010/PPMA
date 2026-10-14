@@ -408,3 +408,23 @@ async def test_a_backlog_that_keeps_progressing_is_never_forced_out_of_order() -
         assert overlaps == []
     finally:
         await sequencer.stop()
+
+
+@pytest.mark.anyio
+async def test_a_message_that_stays_staged_after_repeated_failures_is_reported_stranded() -> None:
+    async def record(space: str, message: Message) -> bool:
+        raise RuntimeError("storage is down")
+
+    sequencer = InboundSequencer(
+        InMemoryEventLedger(), _Stage(), record, lambda: True, quiet=0.0, max_hold=1.0
+    )
+    await sequencer.start()
+    try:
+        assert await sequencer.admit("demo", _message(1, "notes"))
+        with anyio.fail_after(2):
+            while sequencer.stranded == 0:
+                await anyio.sleep(0.01)
+        assert not sequencer.busy or sequencer.stranded == 1
+        assert sequencer.stranded == 1
+    finally:
+        await sequencer.stop()

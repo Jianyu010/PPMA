@@ -127,6 +127,7 @@ class InboundSequencer:
         self._held: list[_Held] = []
         self._reserved: set[str] = set()
         self._failures: dict[str, int] = {}
+        self._stranded: set[str] = set()
         self._arrivals = 0
         self._last = float("-inf")
         self._progress = float("-inf")
@@ -155,6 +156,12 @@ class InboundSequencer:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
             self._task = None
+
+    @property
+    def stranded(self) -> int:
+        """Messages accepted but never recorded: they stay staged for recovery after repeated
+        failures, so a settled take that has any holds an incomplete ledger."""
+        return len(self._stranded)
 
     @contextmanager
     def draining(self) -> Iterator[None]:
@@ -295,6 +302,7 @@ class InboundSequencer:
                 failures,
                 exc_info=error,
             )
+            self._stranded.add(message.id)
             self._failures.pop(message.id, None)
             self._reserved.discard(message.id)
         self._held[0:0] = requeue  # canonical order holds
@@ -317,5 +325,6 @@ class InboundSequencer:
                 message.id,
                 failures,
             )
+            self._stranded.add(message.id)
         self._failures.pop(message.id, None)
         self._reserved.discard(message.id)

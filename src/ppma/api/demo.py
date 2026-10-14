@@ -100,6 +100,14 @@ async def drain(request: Request, body: DrainRequest | None = None) -> dict[str,
         await generation.clock.drain(body.timeout if body else None)
     except SettleTimeoutError as exc:
         raise HTTPException(status_code=504, detail=str(exc)) from exc
+    if generation.runtime.stranded:
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                f"{generation.runtime.stranded} accepted message(s) could not be recorded and "
+                "stay staged; the ledger is incomplete"
+            ),
+        )
     head, _ = generation.tap.snapshot(DEFAULT_DEMO_SPACE, after=10**12, limit=1)
     return {
         "head": head,
