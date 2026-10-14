@@ -27,6 +27,9 @@ _COUNTER_BITS = 80
 _GENERATION_SHIFT = 64
 """The counter keeps the low 64 bits; the take generation takes the 16 above them."""
 
+_MAX_ULID = (1 << 128) - 1
+"""The largest valid ULID (all 128 bits set); it has no successor."""
+
 
 def decode_ulid(value: str) -> int:
     """The integer a 26-character Crockford ULID encodes (for ordering against a stored maximum)."""
@@ -54,7 +57,15 @@ class SequentialIds:
         )
         self._counter = 0
         # ``after`` is the largest id already in a resumed take; every new id sorts above it.
-        self._last = decode_ulid(after) if after is not None else -1
+        if after is None:
+            self._last = -1
+        else:
+            self._last = decode_ulid(after)
+            if self._last >= _MAX_ULID:
+                raise ValueError(
+                    f"cannot continue ids after {after!r}: it is the maximum ULID, "
+                    "which has no successor"
+                )
 
     def __call__(self) -> str:
         self._counter += 1

@@ -375,24 +375,29 @@ def _build_demo(
     settle_timeout: float = SETTLE_TIMEOUT_S,
     intake_batch_size: int = 1,
     take: TakeDirectory | None = None,
-    resume: bool = False,
     resume_start: datetime | None = None,
 ) -> FastAPI:
     # The first take of a process is generation 0; each reset builds the next (ids stay unique).
     generations = itertools.count()
     first = True
+    high_water: str | None = None
 
     def factory(epoch: str, clock: DemoClock, tap: DemoTap) -> Generation:
-        nonlocal first
+        nonlocal first, high_water
         if take is None:
             assert sandbox_root is not None
             root, after_id = sandbox_root / epoch, None
         else:
+            # Read the store's high-water mark *before* clearing: every generation over the take
+            # dir (resume or reset) must issue ids that sort after every id an earlier take — in
+            # this or a previous process — already issued, so an app's at-most-once command dedupe
+            # never discards a new command (PPMA#227).
+            stored = max_ulid(take.store)
             if not first:
-                # A reset starts a fresh take at the same path: clear the store and the sandbox.
                 take.clear()
-            root = take.path
-            after_id = max_ulid(take.store) if (first and resume) else None
+            if stored is not None and (high_water is None or stored > high_water):
+                high_water = stored
+            root, after_id = take.path, high_water
         root.mkdir(parents=True, exist_ok=True)
 
         def observe(observation: Observation) -> None:
@@ -547,6 +552,5 @@ def build(
         settle_timeout,
         intake_batch_size,
         take=take,
-        resume=resume,
         resume_start=resume_start,
     )

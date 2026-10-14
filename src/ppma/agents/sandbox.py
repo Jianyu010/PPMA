@@ -13,6 +13,15 @@ from pathlib import Path
 _DISPATCH_ID_RE = re.compile(r"^[0-9A-Za-z_-]+$")
 
 
+def is_dispatch_id(value: str) -> bool:
+    """Whether ``value`` is a valid dispatch id (a safe single path segment).
+
+    The take directory's sandbox workspaces are the subdirectories the sandbox creates, one per
+    dispatch id; the take uses this predicate to tell them from unrelated entries (PPMA#227).
+    """
+    return _DISPATCH_ID_RE.fullmatch(value) is not None
+
+
 class Sandbox:
     """Own the workspace tree: one private directory per dispatch, keyed by ``dispatch_id``."""
 
@@ -35,6 +44,6 @@ class Sandbox:
 
     def path(self, dispatch_id: str) -> Path:
         """Resolve ``dispatch_id`` to a path under the root, rejecting traversal."""
-        if not _DISPATCH_ID_RE.fullmatch(dispatch_id):
+        if not is_dispatch_id(dispatch_id):
             raise ValueError(f"invalid dispatch id: {dispatch_id!r}")
         return self._root / dispatch_id

@@ -68,7 +68,7 @@ async def set_clock(body: ClockPatch, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (ValueError, OverflowError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    controller.persist_clock()
+    await controller.persist_clock()
     return {"now": generation.clock.now().isoformat(), "epoch": generation.epoch}
 
 

@@ -122,6 +122,10 @@ class DemoController:
         self._write_clock = write_clock
         self._lease = _LeaseLock()
         self._generation = self._build()
+        if resume_start is not None:
+            # A resumed take's clock already sits at the saved instant; seal it so the first
+            # absolute /_demo/clock request cannot rewind the restored take (PPMA#227).
+            self._generation.clock.seal()
         self._start = self._default_start
         self._started = False
 
@@ -130,10 +134,14 @@ class DemoController:
         """The live generation."""
         return self._generation
 
-    def persist_clock(self) -> None:
-        """Write the live take's clock to its take dir; a no-op without a take dir."""
+    async def persist_clock(self) -> None:
+        """Write the live take's clock to its take dir; a no-op without a take dir.
+
+        The write is blocking file I/O, so it runs in a worker thread and never stalls the event
+        loop (AGENTS.md §7).
+        """
         if self._write_clock is not None:
-            self._write_clock(self._generation.clock.now())
+            await asyncio.to_thread(self._write_clock, self._generation.clock.now())
 
     @asynccontextmanager
     async def lease(self) -> AsyncIterator[Generation]:
@@ -152,7 +160,7 @@ class DemoController:
                 return
             await self._generation.runtime.start()
             self._started = True
-            self.persist_clock()
+            await self.persist_clock()
 
     async def stop(self) -> None:
         """Stop the current generation (idempotent)."""
@@ -178,7 +186,7 @@ class DemoController:
             await generation.runtime.start()
             self._generation = generation
             self._started = True
-            self.persist_clock()
+            await self.persist_clock()
             return generation
 
     def _build(self) -> Generation:

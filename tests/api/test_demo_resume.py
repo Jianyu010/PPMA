@@ -7,16 +7,19 @@ directory, and drives the app with the controllable virtual clock. No network, n
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from ppma.adapters.storage.sqlite import SqliteStateStore
+from ppma.agents.sandbox import Sandbox
 from ppma.bootstrap import build
 from ppma.persistence.read import CommitProvenance
 from ppma.persistence.write import StateChange
+from ppma.runtime.demo_ids import SequentialIds
+from ppma.runtime.take import TakeDirectory
 from ppma_contracts.ingest import MessageBatch
 from tests.api import helpers
 
@@ -119,6 +122,52 @@ async def test_resume_requires_both_the_store_and_the_clock(tmp_path: Path) -> N
         build("demo", take_dir=take, resume=True)
 
 
+# ------------------------------------------------------------------ take dir safety
+
+
+def test_prepare_refuses_a_non_empty_dir_that_is_not_a_take(tmp_path: Path) -> None:
+    directory = tmp_path / "take"
+    directory.mkdir()
+    keep = directory / "unrelated.txt"
+    keep.write_text("keep", encoding="utf-8")
+    with pytest.raises(ValueError, match="not a take dir"):
+        TakeDirectory(directory).prepare(resume=False)
+    assert keep.read_text(encoding="utf-8") == "keep"
+
+
+def test_prepare_creates_a_missing_dir_with_private_mode(tmp_path: Path) -> None:
+    directory = tmp_path / "take"
+    TakeDirectory(directory).prepare(resume=False)
+    assert directory.stat().st_mode & 0o777 == 0o700
+
+
+def test_clear_removes_only_take_owned_entries(tmp_path: Path) -> None:
+    directory = tmp_path / "take"
+    take = TakeDirectory(directory)
+    take.prepare(resume=False)
+    take.store.write_text("db", encoding="utf-8")
+    (directory / "take.sqlite-wal").write_text("wal", encoding="utf-8")
+    (directory / "take.sqlite-shm").write_text("shm", encoding="utf-8")
+    take.clock_file.write_text("{}", encoding="utf-8")
+    workspace = Sandbox(directory).create("dispatch-1")
+    (workspace / "artifact.txt").write_text("artifact", encoding="utf-8")
+    unrelated = directory / "notes.txt"
+    unrelated.write_text("keep", encoding="utf-8")
+
+    take.clear()
+
+    assert directory.is_dir()
+    for name in ("take.sqlite", "take.sqlite-wal", "take.sqlite-shm", "clock.json"):
+        assert not (directory / name).exists()
+    assert not workspace.exists()
+    assert unrelated.read_text(encoding="utf-8") == "keep"
+
+
+def test_sequential_ids_rejects_the_maximum_high_water_mark() -> None:
+    with pytest.raises(ValueError, match="maximum ULID"):
+        SequentialIds(lambda: datetime(2026, 10, 13, tzinfo=UTC), after="7" + "Z" * 25)
+
+
 # ------------------------------------------------------------------ resume
 
 
@@ -161,6 +210,47 @@ async def test_resume_keeps_ledger_state_and_clock_and_issues_never_colliding_id
         assert new_ids
         assert not new_ids & old_ids
         assert min(new_ids) > max(old_ids)
+
+
+@pytest.mark.anyio
+async def test_resume_rejects_a_clock_set_before_the_saved_instant(tmp_path: Path) -> None:
+    take = tmp_path / "take"
+    async with running_take(take) as app:
+        assert (await _post_clock(app, {"advance_seconds": 3600})).status == 200
+        saved = await _clock_now(app)
+
+    async with running_take(take, resume=True) as app:
+        assert await _clock_now(app) == saved
+        earlier = datetime.fromisoformat(saved) - timedelta(seconds=60)
+        response = await _post_clock(app, {"now": earlier.isoformat()})
+        assert response.status == 409, response.body
+
+
+@pytest.mark.anyio
+async def test_reset_on_a_resumed_take_issues_ids_after_every_earlier_id(
+    tmp_path: Path,
+) -> None:
+    take = tmp_path / "take"
+    async with running_take(take) as app:
+        await _ingest(app, DEMO, helpers.event(DEMO, "user.correction", payload={"text": "first"}))
+        entries = await _wait_for(app, lambda page: bool(_ppma_ids(page)))
+        before = _ppma_ids(entries)
+        assert before
+        assert (await _post_clock(app, {"advance_seconds": 3600})).status == 200
+
+    async with running_take(take, resume=True) as app:
+        await _ingest(app, DEMO, helpers.event(DEMO, "user.correction", payload={"text": "second"}))
+        entries = await _wait_for(app, lambda page: len(_ppma_ids(page)) > len(before))
+        high = max(before | _ppma_ids(entries))
+
+        assert (await _reset(app)).status == 200
+        await _ingest(app, DEMO, helpers.event(DEMO, "user.correction", payload={"text": "third"}))
+        fresh_entries = await _wait_for(app, lambda page: bool(_ppma_ids(page)))
+        fresh = _ppma_ids(fresh_entries)
+        assert fresh
+        # The reset take's ids must sort after every id the take issued before it, including the
+        # take from the earlier process (clock rewind from 07:00 to 06:00 would otherwise collide).
+        assert min(fresh) > high
 
 
 @pytest.mark.anyio
