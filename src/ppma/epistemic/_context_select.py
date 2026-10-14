@@ -13,8 +13,8 @@ records fall behind identity items (PPMA#222). Then, while over budget, drop the
 element. Fixed fields are always kept, so when they alone exceed the budget the selector
 deterministically truncates their longest strings with a visible marker instead of returning an
 oversized selection. A caller may reserve room for a payload it will merge after selection (the
-command candidate). It is pure and deterministic, so the same space and trigger always send the
-same JSON.
+action question's standard-command vocabulary). It is pure and deterministic, so the same space and
+trigger always send the same JSON.
 """
 
 import copy
@@ -28,7 +28,6 @@ from typing import Any
 BUDGETS: dict[str, int] = {
     "memory.interpret": 32_000,
     "surface.action": 48_000,
-    "surface.command": 16_000,
     "surface.action_plan": 8_000,
     "dispatch.review": 8_000,
 }
@@ -112,9 +111,10 @@ def select_context(context: dict[str, Any], task: str, *, reserve: int = 0) -> S
     Selection is deterministic and pure: fixed fields (trigger, clock, and the intake event or the
     surface diff) are always kept; the rest is added in priority order until adding the next
     element would exceed the task's budget. ``reserve`` shrinks the effective budget by the size of
-    a payload the caller will merge after selection (the command candidate, PPMA#143), so the
-    merged question still fits. When the fixed fields alone overflow the budget they are truncated
-    longest-string-first with a visible marker rather than returned oversized (PPMA#143).
+    a payload the caller will merge after selection (the action question's standard-command
+    vocabulary, PPMA#220), so the merged question still fits. When the fixed fields alone overflow
+    the budget they are truncated longest-string-first with a visible marker rather than returned
+    oversized (PPMA#143).
     """
     budget = max(BUDGETS.get(task, DEFAULT_BUDGET) - reserve, 0)
     focus = _focus_hubs(context, task)

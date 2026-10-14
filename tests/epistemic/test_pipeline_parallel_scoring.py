@@ -177,13 +177,17 @@ async def prepared_context(
 def expected_notes(
     pipeline: Pipeline, context: dict[str, Any], candidates: Sequence[ToolCandidate]
 ) -> list[str]:
-    """The size note ``_score`` records per candidate, computed in candidate order."""
+    """The size note ``_score`` records per candidate, computed in candidate order.
+
+    A command is scored against the action review's selected context plus the candidate
+    (PPMA#234), so the note derives from the action question, not a fresh command selection.
+    """
+    action_question = pipeline._question(context, "surface.action")
     notes: list[str] = []
     for candidate in candidates:
         value = candidate.model_dump(mode="json")
-        question = pipeline._command_question(context, value)
-        state = json.dumps({**question.context, "candidate": value}, default=str)
-        notes.append(question.sized(len(state)).note())
+        state = json.dumps({**action_question.context, "candidate": value}, default=str)
+        notes.append(action_question.sized(len(state)).note())
     return notes
 
 
@@ -256,10 +260,47 @@ async def test_decide_requests_are_byte_identical_to_sequential_scoring() -> Non
     sequential = RecordingDecider()
     reference = _pipeline(state, plan, sequential)
     live = await live_statement_ids(state, "demo")
+    action_question = reference._question(context, "surface.action")
     for candidate in prepared:
-        await reference._score(candidate, context, live)
+        await reference._score(candidate, action_question, live)
 
     assert parallel.states == sequential.states
+
+
+class WithholdingDecider:
+    """Withhold one candidate by index and issue the rest, recording its probability."""
+
+    def __init__(self, index: int, probability: float) -> None:
+        self._index = index
+        self._probability = probability
+
+    async def decide(self, request: DecideRequest) -> Decision:
+        index = int(json.loads(request.state)["candidate"]["args"]["index"])
+        if index == self._index:
+            return Decision(
+                value="withhold",
+                probabilities={
+                    "issue": self._probability,
+                    "withhold": 1.0 - self._probability,
+                },
+                calibrated=True,
+                provenance=ModelProvenance(adapter="stub", model="stub", at=NOW),
+            )
+        return _issue(request)
+
+
+@pytest.mark.anyio
+async def test_a_withheld_candidate_is_recorded_in_the_rationale() -> None:
+    """PPMA#234: a withhold names the command and its probability in the decision rationale."""
+    state = await state_with_hubs("h1")
+    plan = ActionPlan(commands=[command(0), command(1), command(2)], rationale="serve")
+
+    decision = await review(
+        _pipeline(state, plan, WithholdingDecider(1, 0.3)), state, ("surface/hubs/h1",)
+    )
+
+    assert [candidate.args["index"] for candidate in decision.commands] == [0, 2]
+    assert "withheld by scoring: calendar.add_block (P(issue)=0.3)" in decision.rationale
 
 
 @pytest.mark.anyio

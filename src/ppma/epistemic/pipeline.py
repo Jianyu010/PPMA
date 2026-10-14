@@ -198,17 +198,6 @@ class Pipeline:
         selected.context["standard_commands"] = list(STANDARD_COMMANDS)
         return selected
 
-    def _command_question(self, context: dict[str, Any], candidate: dict[str, Any]) -> Selected:
-        """Bound the command question with room reserved for the serialized candidate (PPMA#143).
-
-        The candidate is merged into the state only after selection, so its characters are reserved
-        up front; otherwise an ordinary candidate would push the sent question past the budget.
-        """
-        if not self._bounded:
-            return full_context(context, "surface.command")
-        reserve = len(json.dumps(candidate, default=str)) + len(', "candidate": ')
-        return select_context(context, "surface.command", reserve=reserve)
-
     async def _context(self, space: str, trigger: dict[str, Any]) -> dict[str, Any]:
         records = await self._state.list(space)
         manifests = await self._state.list("_ppma", prefix="apps/")
@@ -291,8 +280,9 @@ class Pipeline:
         declared = _declared_tools(context["manifests"])
         live = await live_statement_ids(self._state, trigger.space)
         # Pre-scoring (target normalisation and hub binding) is sequential: it appends its notes in
-        # candidate order. ``_score`` only reads the shared context, so the prepared candidates are
-        # scored concurrently and their results consumed in the same candidate order (PPMA#226).
+        # candidate order. ``_score`` only reads the selected action context, so the prepared
+        # candidates are scored concurrently and their results consumed in the same candidate order
+        # (PPMA#226). A withheld candidate appends a note to the rationale (PPMA#234).
         prepared: list[ToolCandidate] = []
         for candidate in plan.commands:
             candidate, target_note = _normalise_target(candidate, declared)
@@ -302,8 +292,10 @@ class Pipeline:
             if hub_note is not None:
                 hub_notes.append(hub_note)
             prepared.append(candidate)
-        for outcome, note in await self._score_all(prepared, context, live):
+        for outcome, note, withheld in await self._score_all(prepared, action_question, live):
             command_notes.append(note)
+            if withheld is not None:
+                hub_notes.append(withheld)
             if outcome is not None:
                 draft, score = outcome
                 commands.append(draft)
@@ -320,12 +312,14 @@ class Pipeline:
         # read-only ``issued`` set — so they too are scored concurrently, consumed in request order.
         acks = _request_acks(selected, context, issued)
         fallbacks: list[tuple[str, str, CommandDraft]] = []
-        for (event_id, app, _candidate), (outcome, note) in zip(
+        for (event_id, app, _candidate), (outcome, note, withheld) in zip(
             acks,
-            await self._score_all([candidate for _, _, candidate in acks], context, live),
+            await self._score_all([candidate for _, _, candidate in acks], action_question, live),
             strict=True,
         ):
             command_notes.append(note)
+            if withheld is not None:
+                hub_notes.append(withheld)
             if outcome is not None:
                 draft, score = outcome
                 fallbacks.append((event_id, app, draft))
@@ -407,9 +401,9 @@ class Pipeline:
     async def _score_all(
         self,
         candidates: Sequence[ToolCandidate],
-        context: dict[str, Any],
+        action_question: Selected,
         live: set[str],
-    ) -> list[tuple[tuple[CommandDraft, BasisRef] | None, str]]:
+    ) -> list[tuple[tuple[CommandDraft, BasisRef] | None, str, str | None]]:
         """Score candidates concurrently, bounded, in candidate order (PPMA#226).
 
         At most ``MAX_PARALLEL_SCORES`` calls are in flight within one pass. Every call is awaited
@@ -422,14 +416,14 @@ class Pipeline:
 
         async def score(
             candidate: ToolCandidate,
-        ) -> tuple[tuple[CommandDraft, BasisRef] | None, str]:
+        ) -> tuple[tuple[CommandDraft, BasisRef] | None, str, str | None]:
             async with limit:
-                return await self._score(candidate, context, live)
+                return await self._score(candidate, action_question, live)
 
         results = await asyncio.gather(
             *(score(candidate) for candidate in candidates), return_exceptions=True
         )
-        outcomes: list[tuple[tuple[CommandDraft, BasisRef] | None, str]] = []
+        outcomes: list[tuple[tuple[CommandDraft, BasisRef] | None, str, str | None]] = []
         for result in results:
             if isinstance(result, BaseException):
                 raise result
@@ -437,17 +431,19 @@ class Pipeline:
         return outcomes
 
     async def _score(
-        self, candidate: ToolCandidate, context: dict[str, Any], live: set[str]
-    ) -> tuple[tuple[CommandDraft, BasisRef] | None, str]:
+        self, candidate: ToolCandidate, action_question: Selected, live: set[str]
+    ) -> tuple[tuple[CommandDraft, BasisRef] | None, str, str | None]:
         """Ask ``decide`` whether one command is correct as issued (invariants 3, 10).
 
-        The question is bounded with room reserved for the candidate (PPMA#112/#143); the second
-        value is the size note of what was actually sent, recorded in the decision's basis.
+        The question reuses the action review's own selected context (PPMA#234) plus the candidate,
+        so a command is scored against the same state the review saw. The second value is the size
+        note of what was actually sent, recorded in the decision's basis. When the answer is
+        ``withhold`` the third value names the withheld command and its probability, recorded in
+        the decision rationale.
         """
         candidate_value = candidate.model_dump(mode="json")
-        command_question = self._command_question(context, candidate_value)
-        state = json.dumps({**command_question.context, "candidate": candidate_value}, default=str)
-        note = command_question.sized(len(state)).note()
+        state = json.dumps({**action_question.context, "candidate": candidate_value}, default=str)
+        note = action_question.sized(len(state)).note()
         choice = await self._decider.decide(
             DecideRequest(
                 state=state,
@@ -456,27 +452,28 @@ class Pipeline:
                 task="surface.command",
             )
         )
-        if choice.value != "issue":
-            return None, note
         probability = choice.probabilities.get("issue")
+        if choice.value != "issue":
+            withheld = f"withheld by scoring: {candidate.type}"
+            if probability is not None:
+                withheld += f" (P(issue)={round(probability, 2)})"
+            return None, note, withheld
         if probability is None or not 0 <= probability <= 1:
             raise ValueError("Command correctness probability missing or invalid")
-        return (
-            CommandDraft(
-                candidate.target,
-                candidate.type,
-                candidate.args,
-                probability,
-                choice.calibrated,
-                candidate.rationale,
-                candidate.expires_at,
-                candidate.hub_id,
-                candidate.effect_key,
-                choice.provenance.adapter,
-                live_sources(candidate.sources, live),
-            ),
-            scored_basis("surface.command", choice.provenance),
-        ), note
+        draft = CommandDraft(
+            candidate.target,
+            candidate.type,
+            candidate.args,
+            probability,
+            choice.calibrated,
+            candidate.rationale,
+            candidate.expires_at,
+            candidate.hub_id,
+            candidate.effect_key,
+            choice.provenance.adapter,
+            live_sources(candidate.sources, live),
+        )
+        return (draft, scored_basis("surface.command", choice.provenance)), note, None
 
 
 def _request_text(memory: Sequence[dict[str, Any]], event_id: str) -> str:
