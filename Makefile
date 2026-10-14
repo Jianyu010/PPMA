@@ -5,7 +5,7 @@
 RUN := uv run --locked
 
 .DEFAULT_GOAL := check
-.PHONY: check lint fmt types arch test hygiene secrets scenarios scenarios-bless nightly conformance-fake contracts contracts-check contracts-breaking conformance contracts-ts
+.PHONY: check lint fmt types arch test hygiene secrets scenarios scenarios-bless nightly conformance-fake contracts contracts-check contracts-breaking conformance contracts-ts ci-audit
 
 check: lint types arch test conformance-fake contracts-check contracts-breaking ## Full gate = CI
 
@@ -31,6 +31,9 @@ test: ## Unit + integration tests, fake adapters only
 SUITE_DIR ?= ../ppma-health-suite
 SUITE_MAIN_DIR ?= $(SUITE_DIR)-main
 GOLDEN := $(CURDIR)/ci/golden/s1+s2.json
+
+ci-audit: ## Admin-only audit of live GitHub branch protection and Actions settings (#163)
+	python3 scripts/ci_enforcement.py
 
 hygiene: ## Tier 1: PR rules for the current branch's PR (needs gh): linked issue, title, paths
 	python3 scripts/ci_hygiene.py --from-gh
