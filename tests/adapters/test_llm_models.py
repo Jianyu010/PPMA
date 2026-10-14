@@ -238,7 +238,7 @@ def test_memory_interpret_framing_names_events_and_plans_for_a_batch() -> None:
 
 def test_action_framing_allows_the_standard_commands() -> None:
     assert "standard_commands" in framing_for("surface.action")
-    assert "standard_commands" in framing_for("surface.action_plan")
+    assert "allowed_commands" in framing_for("surface.action_plan")
 
 
 def test_generate_does_not_send_json_mode() -> None:

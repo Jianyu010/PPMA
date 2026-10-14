@@ -87,6 +87,36 @@ def _standard_commands() -> tuple[dict[str, Any], ...]:
 STANDARD_COMMANDS: tuple[dict[str, Any], ...] = _standard_commands()
 """The ``Kind.COMMAND`` vocabulary added to every action question (PPMA#220)."""
 
+STANDARD_TARGET = "<the app the suite guide names>"
+"""The literal target the allowed-commands list gives a standard command (PPMA#238).
+
+No app is hard-coded in the core: the model substitutes the app the suite guide names for the
+standard command, and the Gate checks that target like any other.
+"""
+
+
+def _standard_types() -> frozenset[str]:
+    """The type name of every standard command a model may issue (PPMA#238)."""
+    return frozenset(str(entry["type"]) for entry in STANDARD_COMMANDS)
+
+
+def _allowed_commands(manifests: Sequence[dict[str, Any]]) -> list[dict[str, str]]:
+    """Every ``(target, type)`` the action plan may propose, sorted (PPMA#238).
+
+    One entry per tool in every manifest (its app and the tool's name), plus one entry per
+    standard command type in ``STANDARD_COMMANDS`` whose target is the literal app the suite guide
+    names. Deterministic and sorted, so the same take always sends the same vocabulary.
+    """
+    allowed = [
+        {"target": str(manifest.get("app", "")), "type": str(tool.get("name", ""))}
+        for manifest in manifests
+        for tool in manifest.get("tools", []) or []
+    ]
+    allowed.extend(
+        {"target": STANDARD_TARGET, "type": type_} for type_ in sorted(_standard_types())
+    )
+    return sorted(allowed, key=lambda entry: (entry["target"], entry["type"]))
+
 
 def _reviewed_hubs(diff: Sequence[str]) -> tuple[str, ...]:
     """The ids of the hubs whose ``surface/hubs/<id>`` key is in ``diff``, in first-seen order."""
@@ -110,28 +140,33 @@ def _declared_tools(manifests: Sequence[dict[str, Any]]) -> dict[str, set[str]]:
 def _normalise_target(
     candidate: ToolCandidate, declared: dict[str, set[str]]
 ) -> tuple[ToolCandidate, str | None]:
-    """Send a command whose ``target`` is its own tool ``type`` to the type's app (PPMA#217/#219).
+    """Rewrite a command that names a declared tool under the wrong field (PPMA#217/#238).
 
-    The real model sometimes fills ``target`` with the tool ``type`` (``calendar.add_block``)
-    instead of its app (``calendar``); the Gate then rejects it as an unknown app. When the type's
-    namespace names a known app, the target is rewritten to it and the change is recorded in the
-    rationale. It also sometimes leaves the type un-namespaced (``add_block``) while the target
-    names a known app; when that app declares the namespaced tool, the type is rewritten to it.
-    Any other mismatch is left for the Gate.
+    A command already valid — its ``type`` is a declared manifest tool of its ``target`` app, or a
+    standard command type targeted at any known app — is left alone. A candidate whose ``target``
+    is its own tool ``type`` (``calendar.add_block``) is sent to the type's namespace app, as
+    before (PPMA#217). Otherwise, when exactly one of ``type``, ``target`` and ``target.type`` is
+    a declared manifest tool, the command is rewritten to that tool's app and name. Ambiguous or
+    unknown candidates are left for the Gate; nothing else is ever invented.
     """
-    if candidate.target == candidate.type:
-        app = candidate.type.partition(".")[0]
-        if app not in declared:
-            return candidate, None
-        note = f"command {candidate.type}: target normalised to {app}"
-        return candidate.model_copy(update={"target": app}), note
-    if "." in candidate.type:
+    manifest_tools = {tool: app for app, tools in declared.items() for tool in tools}
+    standard_types = _standard_types()
+    target, type_ = candidate.target, candidate.type
+    if manifest_tools.get(type_) == target:
         return candidate, None
-    target = candidate.target
-    namespaced = f"{target}.{candidate.type}"
-    if target in declared and namespaced in declared[target]:
-        note = f"command {namespaced}: type normalised from {candidate.type}"
-        return candidate.model_copy(update={"type": namespaced}), note
+    if type_ in standard_types and target in declared:
+        return candidate, None
+    if target == type_:
+        app = type_.partition(".")[0]
+        if app in declared:
+            note = f"command {type_}: normalised from target={target}, type={type_}"
+            return candidate.model_copy(update={"target": app}), note
+    strings = {type_, target, f"{target}.{type_}"}
+    matches = {tool: app for tool, app in manifest_tools.items() if tool in strings}
+    if len(matches) == 1:
+        tool, app = next(iter(matches.items()))
+        note = f"command {tool}: normalised from target={target}, type={type_}"
+        return candidate.model_copy(update={"target": app, "type": tool}), note
     return candidate, None
 
 
@@ -270,8 +305,12 @@ class Pipeline:
                 task="surface.action",
             )
         )
+        extract_content = generation.text
+        if self._bounded:
+            allowed = _allowed_commands(context["manifests"])
+            extract_content = json.dumps({"review": generation.text, "allowed_commands": allowed})
         plan = (
-            await self._extractor.extract(generation.text, ActionPlan, task="surface.action_plan")
+            await self._extractor.extract(extract_content, ActionPlan, task="surface.action_plan")
         ).value
         commands: list[CommandDraft] = []
         scores: list[BasisRef] = []

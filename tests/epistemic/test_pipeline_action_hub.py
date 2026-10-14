@@ -1,5 +1,6 @@
 """PPMA#215: an action review's commands stay bound to the hub it reviews."""
 
+import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -12,7 +13,7 @@ from ppma.epistemic import records
 from ppma.epistemic._pipeline_plans import ActionPlan, ToolCandidate
 from ppma.epistemic.commit import Committer
 from ppma.epistemic.gate import Gate
-from ppma.epistemic.pipeline import Pipeline
+from ppma.epistemic.pipeline import Pipeline, _normalise_target
 from ppma.epistemic.triggers import BACKGROUND, EventTrigger, SurfaceChangedTrigger
 from ppma.gateway import (
     DecideRequest,
@@ -54,12 +55,22 @@ class StubExtractor:
     async def extract[T: BaseModel](
         self, content: str, schema: type[T], *, task: str
     ) -> Extraction[T]:
-        value = (
-            schema.model_validate_json(content)
-            if task == "surface.action_plan"
-            else schema.model_validate({})
+        if task != "surface.action_plan":
+            return Extraction(
+                value=schema.model_validate({}),
+                confidence=None,
+                calibrated=False,
+                provenance=PROVENANCE,
+            )
+        payload = json.loads(content)
+        if isinstance(payload, dict) and "review" in payload:
+            content = str(payload["review"])
+        return Extraction(
+            value=schema.model_validate_json(content),
+            confidence=None,
+            calibrated=False,
+            provenance=PROVENANCE,
         )
-        return Extraction(value=value, confidence=None, calibrated=False, provenance=PROVENANCE)
 
 
 class StubDecider:
@@ -263,7 +274,10 @@ async def test_a_target_equal_to_its_type_goes_to_that_app() -> None:
     )
     decision = await run_action(state, plan, ())
     assert [draft.target for draft in decision.commands] == ["calendar"]
-    assert "command calendar.add_block: target normalised to calendar" in decision.rationale
+    assert (
+        "command calendar.add_block: normalised from target=calendar.add_block, "
+        "type=calendar.add_block" in decision.rationale
+    )
 
 
 @pytest.mark.anyio
@@ -301,7 +315,10 @@ async def test_an_unnamespaced_type_goes_to_its_target_apps_tool() -> None:
     decision = await run_action(state, plan, ())
     assert [draft.type for draft in decision.commands] == ["calendar.add_block"]
     assert [draft.target for draft in decision.commands] == ["calendar"]
-    assert "command calendar.add_block: type normalised from add_block" in decision.rationale
+    assert (
+        "command calendar.add_block: normalised from target=calendar, type=add_block"
+        in decision.rationale
+    )
     assert await Gate(state).check_commands("demo", decision.commands) == []
 
 
@@ -317,3 +334,33 @@ async def test_an_unnamespaced_type_the_app_does_not_declare_stays_and_the_gate_
     assert await Gate(state).check_commands("demo", decision.commands) == [
         "app 'calendar' does not declare tool 'delete_block'"
     ]
+
+
+def test_a_tool_named_in_the_target_field_goes_to_its_apps_tool() -> None:
+    declared = {"diet": {"diet.energy_balance"}}
+    candidate, note = _normalise_target(
+        ToolCandidate(target="diet.energy_balance", type="query", args={}, rationale="serve"),
+        declared,
+    )
+    assert (candidate.target, candidate.type) == ("diet", "diet.energy_balance")
+    assert note == (
+        "command diet.energy_balance: normalised from target=diet.energy_balance, type=query"
+    )
+
+
+def test_an_unnamespaced_type_goes_to_its_declared_tool() -> None:
+    declared = {"calendar": {"calendar.add_block"}}
+    candidate, note = _normalise_target(
+        ToolCandidate(target="calendar", type="add_block", args={}, rationale="serve"), declared
+    )
+    assert (candidate.target, candidate.type) == ("calendar", "calendar.add_block")
+    assert note == "command calendar.add_block: normalised from target=calendar, type=add_block"
+
+
+def test_an_unknown_command_is_left_for_the_gate() -> None:
+    declared = {"calendar": {"calendar.add_block"}}
+    candidate, note = _normalise_target(
+        ToolCandidate(target="x", type="create", args={}, rationale="serve"), declared
+    )
+    assert (candidate.target, candidate.type) == ("x", "create")
+    assert note is None

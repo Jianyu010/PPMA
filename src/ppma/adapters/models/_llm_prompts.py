@@ -35,11 +35,13 @@ _TASK_FRAMES: dict[str, str] = {
         "later step."
     ),
     "surface.action_plan": (
-        "You turn a prose action review into a typed action plan for one project. Return JSON "
-        "with `commands` (each `target`, `type`, `args`, `rationale`, and optionally "
-        "`expires_at`, `hub_id`, `effect_key`), an optional `dispatch`, optional `timers`, and a "
-        "`rationale`. Propose only tools declared in the app `manifests`, or a type listed in "
-        "`standard_commands` targeted at the app the suite guide names for it."
+        "You turn a prose action review into a typed action plan for one project. The JSON input "
+        "holds the review's prose in `review` and the commands you may propose in "
+        "`allowed_commands` (each a `target` and a `type`). Return JSON with `commands` (each "
+        "`target`, `type`, `args`, `rationale`, and optionally `expires_at`, `hub_id`, "
+        "`effect_key`), an optional `dispatch`, optional `timers`, and a `rationale`. Every "
+        "command's `target` and `type` must be one of `allowed_commands`; for a standard command "
+        "the target is the app the suite guide names for it."
     ),
     "surface.command": (
         "You score one candidate command for one project. The JSON state holds the context and "
