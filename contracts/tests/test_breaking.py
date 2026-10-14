@@ -195,7 +195,7 @@ def test_main_reports_oasdiff_spec_error_without_claiming_a_break(
 
     def fake_git(args: list[str]) -> _FakeCompleted:
         if "--merged" in args:
-            return _FakeCompleted(0, stdout="contracts-v0.2.0\\n")
+            return _FakeCompleted(0, stdout="contracts-v0.2.0\n")
         if "--points-at" in args:
             return _FakeCompleted(0, stdout="")
         if args[:2] == ["git", "show"]:
@@ -223,7 +223,7 @@ def test_main_reports_clean_oasdiff_success(
 
     def fake_git(args: list[str]) -> _FakeCompleted:
         if "--merged" in args:
-            return _FakeCompleted(0, stdout="contracts-v0.2.0\\n")
+            return _FakeCompleted(0, stdout="contracts-v0.2.0\n")
         if "--points-at" in args:
             return _FakeCompleted(0, stdout="")
         if args[:2] == ["git", "show"]:
