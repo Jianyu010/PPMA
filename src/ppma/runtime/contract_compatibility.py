@@ -1,25 +1,28 @@
-"""Runtime contract compatibility primitives.
+"""Fail-closed compatibility checks for explicit runtime contract versions.
 
-This module provides a small fail-closed compatibility layer for APP admission.
-It intentionally does not mutate contracts; it only evaluates whether a runtime
-provider can satisfy a consumer requirement.
+An APP manifest version identifies an APP release; it is NOT automatically
+interpreted as the PPMA wire contract version.
 """
 
+import re
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Protocol
+
+_STABLE_VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 
 
 class CompatibilityStatus(StrEnum):
-    """Admission decision for runtime contract negotiation."""
+    """Outcome of a consumer/provider contract compatibility check."""
 
     COMPATIBLE = "compatible"
     INCOMPATIBLE = "incompatible"
     MIGRATION_REQUIRED = "migration_required"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, order=True)
 class ContractVersion:
-    """Minimal semantic version representation."""
+    """A stable, nonnegative MAJOR.MINOR.PATCH version."""
 
     major: int
     minor: int
@@ -27,42 +30,62 @@ class ContractVersion:
 
     @classmethod
     def parse(cls, value: str) -> "ContractVersion":
-        parts = value.split(".")
-        if len(parts) != 3:
-            raise ValueError(f"invalid contract version: {value}")
-        return cls(*(int(part) for part in parts))
+        """Reject malformed, prerelease, negative and abbreviated versions."""
+        match = _STABLE_VERSION.fullmatch(value)
+        if match is None:
+            raise ValueError(f"invalid stable contract version: {value!r}")
+        return cls(*(int(part) for part in match.groups()))
 
 
 @dataclass(frozen=True)
 class CompatibilityResult:
+    """Decision with a diagnostic safe to expose in a registration error."""
+
     status: CompatibilityStatus
     reason: str = ""
+
+
+class ApprovedMigrations(Protocol):
+    """Trusted server-side proof of an adapter for an exact version pair."""
+
+    def allows(self, required: str, provided: str) -> bool:
+        """Return whether a validated adapter covers the exact pair."""
+        ...
 
 
 def check_contract_compatibility(
     required: str,
     provided: str,
+    *,
+    migrations: ApprovedMigrations | None = None,
 ) -> CompatibilityResult:
-    """Check whether a provided contract satisfies a runtime requirement.
+    """Require a compatible version or a validated migration adapter.
 
-    Current policy:
-    - patch and minor upgrades remain compatible;
-    - major changes fail closed.
+    Major changes are breaking. On 0.x, MINOR changes also break. A
+    nonbreaking provider must be at least as new as the consumer requirement.
     """
+    try:
+        need = ContractVersion.parse(required)
+        have = ContractVersion.parse(provided)
+    except (ValueError, TypeError) as exc:
+        return CompatibilityResult(CompatibilityStatus.INCOMPATIBLE, str(exc))
 
-    required_version = ContractVersion.parse(required)
-    provided_version = ContractVersion.parse(provided)
-
-    if required_version.major != provided_version.major:
+    breaking = (
+        need.major != have.major
+        or (need.major == 0 and need.minor != have.minor)
+    )
+    if breaking:
+        if migrations is not None and migrations.allows(required, provided):
+            return CompatibilityResult(
+                CompatibilityStatus.COMPATIBLE,
+                "validated migration adapter covers the version pair",
+            )
         return CompatibilityResult(
             CompatibilityStatus.INCOMPATIBLE,
-            "major contract version mismatch",
+            "breaking contract version change requires a validated migration adapter",
         )
 
-    if (provided_version.minor, provided_version.patch) < (
-        required_version.minor,
-        required_version.patch,
-    ):
+    if have < need:
         return CompatibilityResult(
             CompatibilityStatus.INCOMPATIBLE,
             "provided contract is older than required",
