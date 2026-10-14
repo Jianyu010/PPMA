@@ -268,7 +268,7 @@ async def test_decide_requests_are_byte_identical_to_sequential_scoring() -> Non
 
 
 class WithholdingDecider:
-    """Withhold one candidate by index and issue the rest, recording its probability."""
+    """Withhold one candidate; issue the rest with distinct per-candidate provenance."""
 
     def __init__(self, index: int, probability: float) -> None:
         self._index = index
@@ -284,14 +284,16 @@ class WithholdingDecider:
                     "withhold": 1.0 - self._probability,
                 },
                 calibrated=True,
-                provenance=ModelProvenance(adapter="stub", model="stub", at=NOW),
+                provenance=ModelProvenance(
+                    adapter="stub", model="stub", at=NOW, request_id=f"req-{index}"
+                ),
             )
-        return _issue(request)
+        return _issue(request, request_id=f"req-{index}")
 
 
 @pytest.mark.anyio
 async def test_a_withheld_candidate_is_recorded_in_the_rationale() -> None:
-    """PPMA#234: a withhold names the command and its probability in the decision rationale."""
+    """PPMA#234: a withhold names the command, keeps its scored basis, drops any probability."""
     state = await state_with_hubs("h1")
     plan = ActionPlan(commands=[command(0), command(1), command(2)], rationale="serve")
 
@@ -300,7 +302,10 @@ async def test_a_withheld_candidate_is_recorded_in_the_rationale() -> None:
     )
 
     assert [candidate.args["index"] for candidate in decision.commands] == [0, 2]
-    assert "withheld by scoring: calendar.add_block (P(issue)=0.3)" in decision.rationale
+    assert "withheld by scoring: calendar.add_block" in decision.rationale
+    assert "0.3" not in decision.rationale
+    assert "P(issue)" not in decision.rationale
+    assert BasisRef("model", "stub", "surface.command: req-1") in decision.basis
 
 
 @pytest.mark.anyio

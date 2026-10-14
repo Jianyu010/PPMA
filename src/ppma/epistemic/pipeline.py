@@ -292,14 +292,13 @@ class Pipeline:
             if hub_note is not None:
                 hub_notes.append(hub_note)
             prepared.append(candidate)
-        for outcome, note, withheld in await self._score_all(prepared, action_question, live):
+        for draft, score, note, withheld in await self._score_all(prepared, action_question, live):
             command_notes.append(note)
             if withheld is not None:
                 hub_notes.append(withheld)
-            if outcome is not None:
-                draft, score = outcome
+            scores.append(score)
+            if draft is not None:
                 commands.append(draft)
-                scores.append(score)
         # Which requests were already answered is read from state, not from the model's context
         # (a bounded context, PPMA#112, may leave old commands out).
         issued = {
@@ -312,7 +311,7 @@ class Pipeline:
         # read-only ``issued`` set — so they too are scored concurrently, consumed in request order.
         acks = _request_acks(selected, context, issued)
         fallbacks: list[tuple[str, str, CommandDraft]] = []
-        for (event_id, app, _candidate), (outcome, note, withheld) in zip(
+        for (event_id, app, _candidate), (draft, score, note, withheld) in zip(
             acks,
             await self._score_all([candidate for _, _, candidate in acks], action_question, live),
             strict=True,
@@ -320,10 +319,9 @@ class Pipeline:
             command_notes.append(note)
             if withheld is not None:
                 hub_notes.append(withheld)
-            if outcome is not None:
-                draft, score = outcome
+            scores.append(score)
+            if draft is not None:
                 fallbacks.append((event_id, app, draft))
-                scores.append(score)
         deltas = (
             Delta(ACTION_CURSOR, {"version": version, "at": self._clock().isoformat()}),
             *((reviewed,) if reviewed is not None else ()),
@@ -403,7 +401,7 @@ class Pipeline:
         candidates: Sequence[ToolCandidate],
         action_question: Selected,
         live: set[str],
-    ) -> list[tuple[tuple[CommandDraft, BasisRef] | None, str, str | None]]:
+    ) -> list[tuple[CommandDraft | None, BasisRef, str, str | None]]:
         """Score candidates concurrently, bounded, in candidate order (PPMA#226).
 
         At most ``MAX_PARALLEL_SCORES`` calls are in flight within one pass. Every call is awaited
@@ -416,14 +414,14 @@ class Pipeline:
 
         async def score(
             candidate: ToolCandidate,
-        ) -> tuple[tuple[CommandDraft, BasisRef] | None, str, str | None]:
+        ) -> tuple[CommandDraft | None, BasisRef, str, str | None]:
             async with limit:
                 return await self._score(candidate, action_question, live)
 
         results = await asyncio.gather(
             *(score(candidate) for candidate in candidates), return_exceptions=True
         )
-        outcomes: list[tuple[tuple[CommandDraft, BasisRef] | None, str, str | None]] = []
+        outcomes: list[tuple[CommandDraft | None, BasisRef, str, str | None]] = []
         for result in results:
             if isinstance(result, BaseException):
                 raise result
@@ -432,14 +430,15 @@ class Pipeline:
 
     async def _score(
         self, candidate: ToolCandidate, action_question: Selected, live: set[str]
-    ) -> tuple[tuple[CommandDraft, BasisRef] | None, str, str | None]:
+    ) -> tuple[CommandDraft | None, BasisRef, str, str | None]:
         """Ask ``decide`` whether one command is correct as issued (invariants 3, 10).
 
         The question reuses the action review's own selected context (PPMA#234) plus the candidate,
-        so a command is scored against the same state the review saw. The second value is the size
+        so a command is scored against the same state the review saw. The third value is the size
         note of what was actually sent, recorded in the decision's basis. When the answer is
-        ``withhold`` the third value names the withheld command and its probability, recorded in
-        the decision rationale.
+        ``withhold`` the last value names the withheld command — never a raw probability, because
+        the rationale is public (invariant 10) — and the scored basis is returned all the same, so
+        the withhold keeps its provenance (invariant 9).
         """
         candidate_value = candidate.model_dump(mode="json")
         state = json.dumps({**action_question.context, "candidate": candidate_value}, default=str)
@@ -452,12 +451,10 @@ class Pipeline:
                 task="surface.command",
             )
         )
+        score = scored_basis("surface.command", choice.provenance)
         probability = choice.probabilities.get("issue")
         if choice.value != "issue":
-            withheld = f"withheld by scoring: {candidate.type}"
-            if probability is not None:
-                withheld += f" (P(issue)={round(probability, 2)})"
-            return None, note, withheld
+            return None, score, note, f"withheld by scoring: {candidate.type}"
         if probability is None or not 0 <= probability <= 1:
             raise ValueError("Command correctness probability missing or invalid")
         draft = CommandDraft(
@@ -473,7 +470,7 @@ class Pipeline:
             choice.provenance.adapter,
             live_sources(candidate.sources, live),
         )
-        return (draft, scored_basis("surface.command", choice.provenance)), note, None
+        return draft, score, note, None
 
 
 def _request_text(memory: Sequence[dict[str, Any]], event_id: str) -> str:

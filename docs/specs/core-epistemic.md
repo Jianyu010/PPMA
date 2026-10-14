@@ -42,8 +42,10 @@ in candidate order, as the exception itself, so a lane retry never races an in-f
 
 Each command is scored against the same selected context the action review saw, with the candidate
 merged in (PPMA#234), so the scorer and the reviewer judge the proposal against the same state. A
-`withhold` answer is recorded in the decision rationale as `withheld by scoring: <type>
-(P(issue)=<p>)`, in candidate order.
+`withhold` answer is recorded in the decision rationale as `withheld by scoring: <type>`, in
+candidate order. The rationale is public (returned by the explain endpoint), so it never carries the
+decider's raw probability (invariant 10); the withhold's scored basis ref is still recorded in the
+decision basis (invariant 9), exactly as for an issued command.
 
 ## Selection rule
 
