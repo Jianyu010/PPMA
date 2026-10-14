@@ -1,6 +1,6 @@
 """Unified Python quality gate entrypoint for PPMA CI.
 
-Runs code quality, architecture, and security checks before merge.
+Runs code quality, architecture, type, dependency, and security checks before merge.
 """
 
 from __future__ import annotations
@@ -11,6 +11,8 @@ import subprocess
 CHECKS = [
     ["uv", "run", "ruff", "check", "src", "tests"],
     ["uv", "run", "python", "scripts/architecture_gate.py"],
+    ["uv", "run", "mypy"],
+    ["uv", "run", "lint-imports"],
     ["uv", "run", "python", "scripts/security_gate.py"],
 ]
 
