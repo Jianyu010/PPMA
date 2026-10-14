@@ -213,6 +213,51 @@ async def test_resume_keeps_ledger_state_and_clock_and_issues_never_colliding_id
 
 
 @pytest.mark.anyio
+async def test_resume_ignores_a_model_request_id_stored_in_the_take(tmp_path: Path) -> None:
+    take = tmp_path / "take"
+    request_id = "02179196363590870224062686"
+    async with running_take(take) as app:
+        await _ingest(app, DEMO, helpers.event(DEMO, "user.correction", payload={"text": "first"}))
+        entries = await _wait_for(app, lambda page: bool(_ppma_ids(page)))
+        old_ids = _ppma_ids(entries)
+        assert old_ids
+        assert all(value.startswith("01M") for value in old_ids)
+        assert (await _post_clock(app, {"advance_seconds": 3600})).status == 200
+
+    state = SqliteStateStore(take / "take.sqlite")
+    at = datetime(2026, 10, 13, 7, 0, tzinfo=UTC)
+    try:
+        await state.commit(
+            DEMO,
+            (
+                StateChange(
+                    key="memory/operations/op",
+                    value={"model": {"request_id": request_id, "at": at.isoformat()}},
+                ),
+            ),
+            CommitProvenance(
+                actor="test",
+                trigger=f"model:{request_id}",
+                decision_id=None,
+                basis=(f"model:{request_id}",),
+                at=at,
+            ),
+        )
+    finally:
+        await state.close()
+
+    async with running_take(take, resume=True) as app:
+        await _ingest(app, DEMO, helpers.event(DEMO, "user.correction", payload={"text": "second"}))
+        entries = await _wait_for(app, lambda page: len(_ppma_ids(page)) > len(old_ids))
+        new_ids = _ppma_ids(entries)
+        assert new_ids - old_ids
+        # The request id is not an id PPMA issued, so the factory continues after the take's real
+        # ids (sim-time prefix ``01M``), never after the bogus 2041-encoded one.
+        assert all(value.startswith("01M") for value in new_ids)
+        assert min(new_ids) > max(old_ids)
+
+
+@pytest.mark.anyio
 async def test_resume_rejects_a_clock_set_before_the_saved_instant(tmp_path: Path) -> None:
     take = tmp_path / "take"
     async with running_take(take) as app:

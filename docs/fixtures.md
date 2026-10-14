@@ -208,4 +208,5 @@ ppma serve --profile demo --take-dir .data/ppma-take --resume
 own store, clock and sandbox workspaces (never `DIR` itself or unrelated entries), and rewrites
 `clock.json`, so a restart resumes the fresh take. Each reset carries the take's id high-water mark
 forward, so the fresh take's ids still sort after every id any earlier take issued. `--take-dir`/
-`--resume` are rejected by any other profile.
+`--resume` are rejected by any other profile. `/_demo/ledger` is the in-memory diagnostic tap and
+restarts at head 0 after a resume; the durable ledger is in `take.sqlite`.
