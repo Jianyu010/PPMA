@@ -186,3 +186,54 @@ def test_main_skips_when_only_head_tag_exists(
     )
     assert breaking.main() == 0
     assert "skipping breaking-change check" in capsys.readouterr().out
+
+
+def test_main_reports_oasdiff_spec_error_without_claiming_a_break(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """oasdiff exit 102 means bad input, never an API compatibility verdict."""
+
+    def fake_git(args: list[str]) -> _FakeCompleted:
+        if "--merged" in args:
+            return _FakeCompleted(0, stdout="contracts-v0.2.0\\n")
+        if "--points-at" in args:
+            return _FakeCompleted(0, stdout="")
+        if args[:2] == ["git", "show"]:
+            return _FakeCompleted(0, stdout='{"openapi": "3.1.0"}')
+        raise AssertionError(args)
+
+    monkeypatch.setattr(breaking, "_run", fake_git)
+    monkeypatch.setattr(breaking.shutil, "which", lambda _: "/tmp/oasdiff")
+    monkeypatch.setattr(
+        breaking.subprocess, "run", lambda *_args, **_kwargs: _FakeCompleted(
+            102, stderr="failed to load spec"
+        )
+    )
+    assert breaking.main() == 1
+    err = capsys.readouterr().err
+    assert "oasdiff failed with exit code 102" in err
+    assert "failed to load spec" in err
+    assert "breaking change detected" not in err
+
+
+def test_main_reports_clean_oasdiff_success(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Successful oasdiff execution means no version bump is required."""
+
+    def fake_git(args: list[str]) -> _FakeCompleted:
+        if "--merged" in args:
+            return _FakeCompleted(0, stdout="contracts-v0.2.0\\n")
+        if "--points-at" in args:
+            return _FakeCompleted(0, stdout="")
+        if args[:2] == ["git", "show"]:
+            return _FakeCompleted(0, stdout='{"openapi": "3.1.0"}')
+        raise AssertionError(args)
+
+    monkeypatch.setattr(breaking, "_run", fake_git)
+    monkeypatch.setattr(breaking.shutil, "which", lambda _: "/tmp/oasdiff")
+    monkeypatch.setattr(
+        breaking.subprocess, "run", lambda *_args, **_kwargs: _FakeCompleted(0)
+    )
+    assert breaking.main() == 0
+    assert "no breaking changes vs contracts-v0.2.0" in capsys.readouterr().out
