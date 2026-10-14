@@ -144,6 +144,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   core category vocabulary, and an operation naming an unknown category or a non-active item is
   dropped with the reason in the decision. `user.*` events stay unbatched; the built-in/fixture path
   is byte-identical.
+- 2026-10-14 — **Demo drain barrier (PPMA#224)**: `POST /_demo/drain` replaces guessing "quiet"
+  with an acknowledgement: apps deliver their outboxes first, then PPMA records the held messages
+  without the quiet window and settles; `/_demo/clock` and `/_demo/drain` report `unsettled`
+  (settle waits that gave up) and drain reports `issued` commands per app. Demo-only; the north
+  contract is unchanged. The suite director/apps side is in the suite repo.
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - 2026-10-13 — **Layered CI drafted (ADR-0021, Proposed; #117–#121)**: tier 1 `make check` +

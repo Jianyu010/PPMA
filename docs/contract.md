@@ -286,6 +286,15 @@ loopback proxy). The `fake` profile mounts none of them. Contract routes keep th
   running activity (or `null`); `recent` is the last 20 activities oldest-first and `head` their
   newest `seq` in this take. It never changes state and never adds a ledger entry.
 
+- `POST /_demo/drain` (optional body `{timeout}` wall seconds) → `{head, issued, now, epoch,
+  unsettled}`. The acknowledge-then-settle barrier (PPMA#224): the director first makes every app
+  deliver what it holds (so everything sent is admitted, `202`), then calls this. PPMA records the
+  held messages without the 0.1 s quiet window and returns once they and the work they caused are
+  done or parked on the clock; `504` if the take does not go idle within `timeout` (default: the
+  settle bound). `issued` counts commands issued per target app, so an app can check that none is
+  still on the wire to it. `unsettled` (also on `/_demo/clock`) counts settle waits that gave up
+  in this take: anything above 0 means its ledger order is not firm, and a gate must fail it.
+
 **Time policy.** The clock is UTC and freezes between director moves. Forward moves are always
 allowed. Exactly one initial rewind is allowed — from the deterministic default
 `2026-10-13T06:00:00Z` back to the history date — and only before any move, recorded activity or pending sleeper;

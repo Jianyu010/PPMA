@@ -280,6 +280,18 @@ class DemoTap:
         return {"kind": "event", "ref": ref}
 
     # ------------------------------------------------------------------ read
+    def issued(self, space: str) -> dict[str, int]:
+        """How many commands PPMA has issued to each target app in ``space`` (a drain's receipt).
+
+        An app compares its own received count with this: equal means no command is still on
+        the wire to it.
+        """
+        counts: dict[str, int] = {}
+        for entry in self._entries.get(space, []):
+            if entry["kind"] == "command":
+                counts[entry["target"]] = counts.get(entry["target"], 0) + 1
+        return counts
+
     def snapshot(self, space: str, *, after: int, limit: int) -> tuple[int, list[Entry]]:
         """Return ``(head, page)``: ``space`` entries with ``cursor > after``, at most ``limit``."""
         page = [entry for entry in self._entries.get(space, []) if entry["cursor"] > after][:limit]

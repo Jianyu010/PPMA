@@ -62,6 +62,7 @@ from ppma.runtime.demo.activity import DemoActivity
 from ppma.runtime.demo.clock import LIVE_SETTLE_TIMEOUT_S, SETTLE_TIMEOUT_S, DemoClock
 from ppma.runtime.demo.controller import DemoController, Generation
 from ppma.runtime.demo.ids import SequentialIds
+from ppma.runtime.demo.owed import OwedAnswers
 from ppma.runtime.demo.tap import DemoTap
 from ppma.runtime.ingress.router import Router
 from ppma.runtime.service import Runtime
@@ -367,8 +368,10 @@ def _build_demo(
         def observe(observation: Observation) -> None:
             if not isinstance(observation, StateObserved) or observation.space != "_ppma":
                 clock.seal()
+            owed.observe(observation)
             tap.observe(observation)
 
+        owed = OwedAnswers(clock.now, lambda: runtime.delivery.listening)
         (sandbox_root / epoch).mkdir(parents=True, exist_ok=True)
         runtime, core, views = _wire(
             sandbox_root / epoch,
@@ -389,7 +392,9 @@ def _build_demo(
             bounded_context=demo_bounded_context(inference_mode),
             intake_batch_size=intake_batch_size,
         )
-        clock.bind(runtime.busy, lead_in=DEMO_INBOUND_QUIET)
+
+        runtime.attach_owed(owed)
+        clock.bind(runtime.busy, lead_in=DEMO_INBOUND_QUIET, drain_scope=runtime.draining)
         activity = runtime.activity
         assert activity is not None
         return Generation(

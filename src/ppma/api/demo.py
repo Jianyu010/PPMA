@@ -10,10 +10,10 @@ from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from ppma.runtime.demo.clock import ClockRewindError
+from ppma.runtime.demo.clock import ClockRewindError, SettleTimeoutError
 from ppma.runtime.demo.controller import DemoController
 
 DEFAULT_DEMO_SPACE = "demo"
@@ -50,7 +50,11 @@ def _controller(request: Request) -> DemoController:
 async def get_clock(request: Request) -> dict[str, Any]:
     """Report the current sim time and take epoch."""
     generation = _controller(request).current
-    return {"now": generation.clock.now().isoformat(), "epoch": generation.epoch}
+    return {
+        "now": generation.clock.now().isoformat(),
+        "epoch": generation.epoch,
+        "unsettled": generation.clock.unsettled,
+    }
 
 
 @router.post("/_demo/clock")
@@ -67,7 +71,43 @@ async def set_clock(body: ClockPatch, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (ValueError, OverflowError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return {"now": generation.clock.now().isoformat(), "epoch": generation.epoch}
+    return {
+        "now": generation.clock.now().isoformat(),
+        "epoch": generation.epoch,
+        "unsettled": generation.clock.unsettled,
+    }
+
+
+class DrainRequest(BaseModel):
+    """Optional wall-seconds bound for a drain (default: the take's settle bound)."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    timeout: float | None = Field(default=None, gt=0)
+
+
+@router.post("/_demo/drain")
+async def drain(request: Request, body: DrainRequest | None = None) -> dict[str, Any]:
+    """Acknowledge-then-settle barrier: record every admitted message and finish its work.
+
+    The caller (the director) has first made every app deliver what it holds, so everything
+    sent is admitted; this waits for PPMA to record and process it without a quiet window.
+    Answers ``504`` if the take does not go idle in time. ``head`` is the ledger head; ``issued``
+    counts the commands issued to each app, so an app can tell none is still on the wire to it.
+    """
+    generation = _controller(request).current
+    try:
+        await generation.clock.drain(body.timeout if body else None)
+    except SettleTimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
+    head, _ = generation.tap.snapshot(DEFAULT_DEMO_SPACE, after=10**12, limit=1)
+    return {
+        "head": head,
+        "issued": generation.tap.issued(DEFAULT_DEMO_SPACE),
+        "now": generation.clock.now().isoformat(),
+        "epoch": generation.epoch,
+        "unsettled": generation.clock.unsettled,
+    }
 
 
 @router.post("/_demo/reset")

@@ -351,3 +351,60 @@ async def test_a_mid_batch_failure_keeps_the_rest_held_in_order() -> None:
         "01JX0000000000000000000003",
     }
     assert stage.held == {}
+
+
+@pytest.mark.anyio
+async def test_a_drain_records_held_messages_without_the_quiet_window() -> None:
+    recorded: list[int] = []
+
+    async def record(space: str, message: Message) -> bool:
+        recorded.append(int(message.payload["n"]))
+        return True
+
+    # A 30 s quiet window would hold these for the whole test; a drain must not wait for it.
+    sequencer = InboundSequencer(
+        InMemoryEventLedger(), _Stage(), record, lambda: True, quiet=30.0, max_hold=60.0
+    )
+    await sequencer.start()
+    try:
+        assert await sequencer.admit("demo", _message(2, "health", 1))
+        assert await sequencer.admit("demo", _message(1, "calendar", 0))
+        assert sequencer.busy
+        with sequencer.draining(), anyio.fail_after(1):
+            while sequencer.busy:
+                await anyio.sleep(0.005)
+        assert recorded == [1, 2]
+        assert sequencer.busy  # outside the drain scope the quiet window applies again
+    finally:
+        await sequencer.stop()
+
+
+@pytest.mark.anyio
+async def test_a_backlog_that_keeps_progressing_is_never_forced_out_of_order() -> None:
+    recorded: list[int] = []
+    overlaps: list[int] = []
+    busy = [False]
+
+    async def record(space: str, message: Message) -> bool:
+        if busy[0]:
+            overlaps.append(int(message.payload["n"]))  # recorded while the previous work ran
+        recorded.append(int(message.payload["n"]))
+        busy[0] = True  # the message's work runs for a while, longer than max_hold in total
+        asyncio.get_running_loop().call_later(0.05, busy.__setitem__, 0, False)
+        return True
+
+    sequencer = InboundSequencer(
+        InMemoryEventLedger(), _Stage(), record, lambda: not busy[0], quiet=0.0, max_hold=0.12
+    )
+    await sequencer.start()
+    try:
+        for number in range(6):
+            assert await sequencer.admit("demo", _message(number, "notes"))
+        with anyio.fail_after(3):
+            while len(recorded) < 6:
+                await anyio.sleep(0.01)
+        # Each message waited for the previous one's work, though the last was held 0.3 s+.
+        assert recorded == [0, 1, 2, 3, 4, 5]
+        assert overlaps == []
+    finally:
+        await sequencer.stop()

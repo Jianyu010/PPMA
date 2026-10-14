@@ -102,3 +102,17 @@ async def test_closing_delivery_ends_idle_stream() -> None:
     delivery.close()
     with pytest.raises(StopAsyncIteration):
         await asyncio.wait_for(pending, timeout=1)
+
+
+@pytest.mark.anyio
+async def test_listening_reports_apps_with_an_open_stream() -> None:
+    ledger = InMemoryEventLedger(clock=lambda: _NOW)
+    delivery = Delivery(ledger)
+    assert delivery.listening == frozenset()
+    stream = delivery.stream(_SPACE, "notes")
+    await ledger.append(_SPACE, _command(_SPACE, "notes.touch", target="notes"))
+    entry = await anext(stream)
+    assert entry.message.target == "notes"
+    assert delivery.listening == frozenset({"notes"})
+    await stream.aclose()  # type: ignore[attr-defined]
+    assert delivery.listening == frozenset()

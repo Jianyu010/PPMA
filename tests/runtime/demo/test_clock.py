@@ -7,7 +7,12 @@ from datetime import UTC, datetime, timedelta
 import anyio
 import pytest
 
-from ppma.runtime.demo.clock import DEFAULT_DEMO_START, ClockRewindError, DemoClock
+from ppma.runtime.demo.clock import (
+    DEFAULT_DEMO_START,
+    ClockRewindError,
+    DemoClock,
+    SettleTimeoutError,
+)
 
 _HISTORY = datetime(2026, 9, 1, tzinfo=UTC)
 
@@ -238,3 +243,26 @@ async def test_settle_timeout_waits_for_slower_work() -> None:
     assert elapsed >= 0.3
     assert elapsed < 1.5
     assert clock.now() == DEFAULT_DEMO_START + timedelta(hours=1)
+
+
+@pytest.mark.anyio
+async def test_drain_waits_for_work_and_raises_when_it_never_goes_idle() -> None:
+    clock = DemoClock(settle_timeout=0.05)
+    busy = [True]
+    scopes: list[str] = []
+
+    class _Scope:
+        def __enter__(self) -> None:
+            scopes.append("open")
+
+        def __exit__(self, *exc: object) -> None:
+            scopes.append("close")
+
+    clock.bind(lambda parked: busy[0], drain_scope=_Scope)
+    with pytest.raises(SettleTimeoutError, match="did not drain"):
+        await clock.drain()
+    assert clock.unsettled == 1
+    assert scopes == ["open", "close"]
+    busy[0] = False
+    await clock.drain()
+    assert clock.unsettled == 1

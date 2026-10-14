@@ -8,6 +8,7 @@ projection event is already a ledger entry.
 """
 
 import asyncio
+from collections import Counter
 from collections.abc import AsyncIterator
 
 from ppma.storage.ports.read import EventLedgerReader, LedgerEntry
@@ -21,6 +22,12 @@ class Delivery:
     def __init__(self, ledger: EventLedgerReader) -> None:
         self._ledger = ledger
         self._closed = asyncio.Event()
+        self._streams: Counter[str] = Counter()
+
+    @property
+    def listening(self) -> frozenset[str]:
+        """The apps that hold an open stream right now (an app that listens answers commands)."""
+        return frozenset(self._streams)
 
     def close(self) -> None:
         """End followers when their Runtime stops."""
@@ -55,17 +62,23 @@ class Delivery:
                 await asyncio.gather(*tasks, return_exceptions=True)
 
         async def filtered() -> AsyncIterator[LedgerEntry]:
-            async for entry in live():
-                message = entry.message
-                if message.source.app != "ppma":
-                    continue
-                if message.target is not None and message.target != app:
-                    continue
-                if message.kind is Kind.COMMAND:
-                    yield entry
-                    continue
-                standard = STANDARD_TYPES.get(message.type)
-                if standard is not None and standard.direction is Direction.PPMA_TO_APP:
-                    yield entry
+            self._streams[app] += 1
+            try:
+                async for entry in live():
+                    message = entry.message
+                    if message.source.app != "ppma":
+                        continue
+                    if message.target is not None and message.target != app:
+                        continue
+                    if message.kind is Kind.COMMAND:
+                        yield entry
+                        continue
+                    standard = STANDARD_TYPES.get(message.type)
+                    if standard is not None and standard.direction is Direction.PPMA_TO_APP:
+                        yield entry
+            finally:
+                self._streams[app] -= 1
+                if not self._streams[app]:
+                    del self._streams[app]
 
         return filtered()

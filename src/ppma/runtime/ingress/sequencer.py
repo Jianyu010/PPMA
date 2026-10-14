@@ -32,7 +32,8 @@ record-then-crash-before-release harmless).
 import asyncio
 import logging
 from collections import deque
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -128,8 +129,10 @@ class InboundSequencer:
         self._failures: dict[str, int] = {}
         self._arrivals = 0
         self._last = float("-inf")
+        self._progress = float("-inf")
         self._arrived = asyncio.Event()
         self._recording = False
+        self._draining = 0
         self._task: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
@@ -153,10 +156,23 @@ class InboundSequencer:
             await asyncio.gather(self._task, return_exceptions=True)
             self._task = None
 
+    @contextmanager
+    def draining(self) -> Iterator[None]:
+        """While open, held messages are recorded without waiting for the quiet window.
+
+        A caller that knows everything it sent is admitted (it holds the 202s) has no need to
+        guess whether more is on its way; ``busy`` then reports only held and recording work.
+        """
+        self._draining += 1
+        try:
+            yield
+        finally:
+            self._draining -= 1
+
     @property
     def busy(self) -> bool:
         """Whether messages are held or being recorded, or one arrived within the quiet window."""
-        recent = asyncio.get_running_loop().time() - self._last < self._quiet
+        recent = not self._draining and asyncio.get_running_loop().time() - self._last < self._quiet
         return bool(self._held) or self._recording or recent
 
     async def admit(self, space: str, message: Message) -> bool:
@@ -193,13 +209,14 @@ class InboundSequencer:
                 now = loop.time()
                 # The hold deadline comes first: continuous inbound traffic never leaves a quiet
                 # window, and must not hold the oldest message past ``max_hold`` either.
-                oldest = min(held.since for held in self._held)
-                if now - oldest >= self._max_hold:
-                    logger.warning(
-                        "inbound message held %.1fs without a quiet, idle take", now - oldest
-                    )
+                # A deep backlog (a history import) legitimately waits its turn: the hold is
+                # measured from the later of the message's arrival and the last record, so only
+                # a take that has made no progress for ``max_hold`` is forced.
+                stalled = now - max(min(held.since for held in self._held), self._progress)
+                if stalled >= self._max_hold:
+                    logger.warning("inbound message held %.1fs without a quiet, idle take", stalled)
                     break
-                if now - self._last < self._quiet:
+                if now - self._last < self._quiet and not self._draining:
                     continue
                 if self._idle():
                     break
@@ -211,6 +228,7 @@ class InboundSequencer:
                 await self._flush_batch(batch)
             finally:
                 self._recording = False
+                self._progress = loop.time()
                 if not self._held:
                     self._arrived.clear()
 
