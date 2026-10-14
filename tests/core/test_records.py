@@ -21,7 +21,7 @@ def test_view_of(key: str, view: str | None) -> None:
 
 def test_statement_delta_shape() -> None:
     delta = records.statement_delta(
-        "about_me", "s1", text="prefers mornings", origin="user", confidence=1.0
+        "about_me", "s1", text="prefers mornings", origin=StatementOrigin.USER, confidence=1.0
     )
     assert delta.key == "memory/about_me/statements/s1"
     assert delta.value == {
@@ -30,19 +30,6 @@ def test_statement_delta_shape() -> None:
         "confidence": 1.0,
         "editable": True,
     }
-
-
-@pytest.mark.parametrize(
-    ("stored", "wire"),
-    [
-        ("user", StatementOrigin.USER),
-        ("inferred", StatementOrigin.INFERRED),
-        ("app", StatementOrigin.INFERRED),
-    ],
-)
-def test_public_origin_keeps_the_v020_vocabulary(stored: str, wire: StatementOrigin) -> None:
-    """PPMA#87's ``app`` stays internal: the public view reads it as ``inferred``."""
-    assert records.public_origin(stored) is wire
 
 
 def test_dispatch_delta_stores_wire_status() -> None:

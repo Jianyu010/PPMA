@@ -204,9 +204,13 @@ def _stub_oasdiff(monkeypatch: pytest.MonkeyPatch, returncode: int, stderr: str 
 
     monkeypatch.setattr(breaking, "_run", run)
     monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/oasdiff")
-    monkeypatch.setattr(
-        subprocess, "run", lambda *_a, **_k: _FakeCompleted(returncode, stderr=stderr)
-    )
+
+    def oasdiff(args: list[str], **_kwargs: object) -> _FakeCompleted:
+        level = args.index("--severity-levels")
+        assert args[level + 1] == str(breaking.SEVERITY_LEVELS)
+        return _FakeCompleted(returncode, stderr=stderr)
+
+    monkeypatch.setattr(subprocess, "run", oasdiff)
 
 
 def test_main_reports_an_oasdiff_error_as_a_tool_failure(
@@ -227,3 +231,9 @@ def test_main_passes_when_oasdiff_finds_no_break(
     _stub_oasdiff(monkeypatch, 0)
     assert breaking.main() == 0
     assert "no breaking changes vs contracts-v0.2.0" in capsys.readouterr().out
+
+
+def test_severity_levels_make_an_added_response_enum_value_additive() -> None:
+    """ADR-0024: the policy file lowers exactly this oasdiff rule, and nothing else."""
+    rules = breaking.SEVERITY_LEVELS.read_text().split("\n")
+    assert [line for line in rules if line.strip()] == ["response-property-enum-value-added info"]
