@@ -85,5 +85,10 @@ def test_missing_sensitive_owner_is_rejected(tmp_path: Path) -> None:
 
 def test_changed_ruleset_mirror_is_rejected(tmp_path: Path) -> None:
     root = _fixture(tmp_path)
-    _mutate(root, ".github/rulesets/ppma-main.json", '"enforcement": "active"', '"enforcement": "evaluate"')
+    _mutate(
+        root,
+        ".github/rulesets/ppma-main.json",
+        '"enforcement": "active"',
+        '"enforcement": "evaluate"',
+    )
     assert any("ruleset mirror" in error for error in validate(root))
