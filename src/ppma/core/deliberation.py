@@ -38,7 +38,7 @@ from ppma_contracts.converse import ConverseRequest
 from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Message
 from ppma_contracts.ids import new_ulid
-from ppma_contracts.memory import ABOUT_ME, StatementOrigin
+from ppma_contracts.memory import ABOUT_ME
 from ppma_contracts.standard import (
     CommandOutcomePayload,
     PolicyChangedPayload,
@@ -157,7 +157,7 @@ class Deliberation:
                             ABOUT_ME,
                             statement_id,
                             text=correction.text,
-                            origin=StatementOrigin.USER,
+                            origin="user",
                             confidence=1.0,
                         ),
                     ),

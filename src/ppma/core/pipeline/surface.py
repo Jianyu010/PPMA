@@ -15,22 +15,22 @@ from ppma.core.memory.surface_types import (
     SurfaceChange,
 )
 from ppma.core.memory.types import Origin
-from ppma.core.records import statement_delta
+from ppma.core.records import StoredOrigin, statement_delta
 from ppma_contracts.envelope import Message
-from ppma_contracts.memory import ABOUT_ME, StatementOrigin
+from ppma_contracts.memory import ABOUT_ME
 
 
-def _statement_origin(origin: Origin) -> StatementOrigin:
-    """Map an item's origin to the wire statement origin (ADR-0016 §7).
+def _statement_origin(origin: Origin) -> StoredOrigin:
+    """Map an item's origin to the stored statement origin (ADR-0016 §7).
 
     The user and the app's own authoritative record keep their identity; every other adopted
-    belief (an app fact that PPMA smoothed, an inference, a guide seed) renders as ``inferred``.
+    belief (an app fact that PPMA smoothed, an inference, a guide seed) is stored as ``inferred``.
     """
     if origin is Origin.USER:
-        return StatementOrigin.USER
+        return "user"
     if origin is Origin.APP:
-        return StatementOrigin.APP
-    return StatementOrigin.INFERRED
+        return "app"
+    return "inferred"
 
 
 def surface_deltas(

@@ -427,7 +427,8 @@ Three levels, raw to meaning:
 authoritative record (a goal its owner app reported); it carries the source's authority rather than
 an observation count. It is derived from that verified authority at admission, never read from
 extractor output: a proposed `app` origin is admitted as `app_fact` and re-authenticated against the
-reporting app. Importance is not on the item; attention belongs to the
+reporting app. The public memory view shows an `app` statement as `inferred` (the v0.2.0
+`StatementOrigin` is `user|inferred`); the demo ledger keeps `app`. Importance is not on the item; attention belongs to the
 surface.
 
 **Two tiers**, defined by how they change:

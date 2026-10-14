@@ -1,5 +1,7 @@
 """Tests for the contract breaking-change gate (contracts/scripts/breaking.py)."""
 
+import shutil
+import subprocess
 from collections.abc import Callable
 
 import pytest
@@ -186,3 +188,42 @@ def test_main_skips_when_only_head_tag_exists(
     )
     assert breaking.main() == 0
     assert "skipping breaking-change check" in capsys.readouterr().out
+
+
+def _stub_oasdiff(monkeypatch: pytest.MonkeyPatch, returncode: int, stderr: str = "") -> None:
+    """Stub git up to the base spec and make the oasdiff run exit with ``returncode``."""
+
+    def run(args: list[str]) -> _FakeCompleted:
+        if "--merged" in args:
+            return _FakeCompleted(0, stdout="contracts-v0.2.0\n")
+        if "--points-at" in args:
+            return _FakeCompleted(0)
+        if args[:2] == ["git", "show"]:
+            return _FakeCompleted(0, stdout='{"openapi": "3.1.0"}')
+        raise AssertionError(f"unexpected git args: {args!r}")
+
+    monkeypatch.setattr(breaking, "_run", run)
+    monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/oasdiff")
+    monkeypatch.setattr(
+        subprocess, "run", lambda *_a, **_k: _FakeCompleted(returncode, stderr=stderr)
+    )
+
+
+def test_main_reports_an_oasdiff_error_as_a_tool_failure(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """oasdiff exit 102 means bad input, never a compatibility verdict."""
+    _stub_oasdiff(monkeypatch, 102, stderr="failed to load spec")
+    assert breaking.main() == 1
+    err = capsys.readouterr().err
+    assert "oasdiff failed with exit code 102" in err
+    assert "failed to load spec" in err
+    assert "breaking change detected" not in err
+
+
+def test_main_passes_when_oasdiff_finds_no_break(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _stub_oasdiff(monkeypatch, 0)
+    assert breaking.main() == 0
+    assert "no breaking changes vs contracts-v0.2.0" in capsys.readouterr().out
