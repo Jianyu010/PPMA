@@ -45,6 +45,12 @@ jobs:
         run: |
           uv run --locked python scripts/quality_gate.py
 
+      - name: Merge policy validation
+        env:
+          PPMA_REQUIRED_CHECKS: "check,hygiene,anti-corruption-gate,merge-gate"
+        run: |
+          uv run --locked python scripts/validate_merge_policy.py
+
       - name: CI sensitive path audit
         run: |
           python scripts/ci_enforcement.py
