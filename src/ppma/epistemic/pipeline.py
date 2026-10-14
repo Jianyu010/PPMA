@@ -55,6 +55,9 @@ from ppma_contracts.ids import new_ulid
 
 ACTION_CURSOR = "surface/action_cursor"
 
+MAX_PARALLEL_SCORES = 4
+"""The most ``decide`` (score) calls in flight at once within one action pass (PPMA#226)."""
+
 CORE_REQUEST_FALLBACK = (
     "Core fallback: a user request always surfaces without a user-facing command"
 )
@@ -299,10 +302,7 @@ class Pipeline:
             if hub_note is not None:
                 hub_notes.append(hub_note)
             prepared.append(candidate)
-        for outcome, note in await asyncio.gather(
-            *(self._score(candidate, context, live) for candidate in prepared),
-            return_exceptions=False,
-        ):
+        for outcome, note in await self._score_all(prepared, context, live):
             command_notes.append(note)
             if outcome is not None:
                 draft, score = outcome
@@ -322,10 +322,7 @@ class Pipeline:
         fallbacks: list[tuple[str, str, CommandDraft]] = []
         for (event_id, app, _candidate), (outcome, note) in zip(
             acks,
-            await asyncio.gather(
-                *(self._score(candidate, context, live) for _, _, candidate in acks),
-                return_exceptions=False,
-            ),
+            await self._score_all([candidate for _, _, candidate in acks], context, live),
             strict=True,
         ):
             command_notes.append(note)
@@ -406,6 +403,38 @@ class Pipeline:
 
     async def _expire(self, trigger: TimerTrigger) -> ActivationDecision:
         return await expiry(self._state, trigger, self._ids)
+
+    async def _score_all(
+        self,
+        candidates: Sequence[ToolCandidate],
+        context: dict[str, Any],
+        live: set[str],
+    ) -> list[tuple[tuple[CommandDraft, BasisRef] | None, str]]:
+        """Score candidates concurrently, bounded, in candidate order (PPMA#226).
+
+        At most ``MAX_PARALLEL_SCORES`` calls are in flight within one pass. Every call is awaited
+        before a failure is re-raised, so no sibling ``decide`` call is still running when the lane
+        decides whether to retry the whole action. The failure raised is the first in candidate
+        order — the exception object itself, never an ``ExceptionGroup``, so
+        :func:`ppma.gateway.errors.is_transient` still classifies it (PPMA#109).
+        """
+        limit = asyncio.Semaphore(MAX_PARALLEL_SCORES)
+
+        async def score(
+            candidate: ToolCandidate,
+        ) -> tuple[tuple[CommandDraft, BasisRef] | None, str]:
+            async with limit:
+                return await self._score(candidate, context, live)
+
+        results = await asyncio.gather(
+            *(score(candidate) for candidate in candidates), return_exceptions=True
+        )
+        outcomes: list[tuple[tuple[CommandDraft, BasisRef] | None, str]] = []
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+            outcomes.append(result)
+        return outcomes
 
     async def _score(
         self, candidate: ToolCandidate, context: dict[str, Any], live: set[str]

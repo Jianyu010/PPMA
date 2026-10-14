@@ -36,7 +36,9 @@ also carries a fixed `standard_commands` vocabulary (the contract's `Kind.COMMAN
 after selection with its size reserved from the budget, so a model may use a standard command
 beside an app's own tools (PPMA#220). The action phase prepares every candidate sequentially and
 then scores them concurrently with `asyncio.gather`, consuming the results in candidate order so
-the decision is identical to the sequential one (PPMA#226).
+the decision is identical to the sequential one (PPMA#226). At most `MAX_PARALLEL_SCORES` calls run
+at once, and a failing score is re-raised only after every sibling has finished — the first failure
+in candidate order, as the exception itself, so a lane retry never races an in-flight call.
 
 ## Selection rule
 

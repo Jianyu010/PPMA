@@ -13,6 +13,7 @@ from ppma.epistemic._pipeline_plans import ActionPlan, ToolCandidate
 from ppma.epistemic._pipeline_sources import live_statement_ids
 from ppma.epistemic.decisions import ActivationDecision, BasisRef, CommandDraft
 from ppma.epistemic.pipeline import (
+    MAX_PARALLEL_SCORES,
     Pipeline,
     _bind_hub,
     _declared_tools,
@@ -24,6 +25,7 @@ from ppma.gateway import (
     DecideRequest,
     Decision,
     ModelProvenance,
+    TransientInferenceError,
 )
 from ppma.persistence.read import CommitProvenance
 from ppma.persistence.write import StateChange
@@ -105,6 +107,33 @@ class BarrierDecider:
         finally:
             self.in_flight -= 1
         return _issue(request)
+
+
+class FailingDecider:
+    """Candidate 0 fails, candidate 1 is slow, candidate 2 fails with a later error.
+
+    The first failure in candidate order must win, and it must be raised only after the slow
+    sibling has finished — otherwise a lane retry could race a still-in-flight call.
+    """
+
+    def __init__(self) -> None:
+        self.first = TransientInferenceError("first candidate failed")
+        self.slow_done = False
+        self.in_flight = 0
+
+    async def decide(self, request: DecideRequest) -> Decision:
+        index = int(json.loads(request.state)["candidate"]["args"]["index"])
+        self.in_flight += 1
+        try:
+            if index == 0:
+                raise self.first
+            if index == 1:
+                await asyncio.sleep(0.05)
+                self.slow_done = True
+                return _issue(request)
+            raise ValueError("a later candidate failed")
+        finally:
+            self.in_flight -= 1
 
 
 async def review(
@@ -267,3 +296,29 @@ async def test_acknowledgements_are_scored_concurrently_in_request_order() -> No
         ("req-1", "megaentrance"),
         ("req-2", "calendar"),
     ]
+
+
+@pytest.mark.anyio
+async def test_failure_waits_for_siblings_and_raises_the_first_candidate_error() -> None:
+    state = await state_with_hubs("h1")
+    plan = ActionPlan(commands=[command(0), command(1), command(2)], rationale="serve")
+    decider = FailingDecider()
+
+    with pytest.raises(TransientInferenceError) as excinfo:
+        await review(_pipeline(state, plan, decider), state, ("surface/hubs/h1",))
+
+    assert excinfo.value is decider.first
+    assert decider.slow_done
+    assert decider.in_flight == 0
+
+
+@pytest.mark.anyio
+async def test_fan_out_is_bounded_to_max_parallel_scores() -> None:
+    state = await state_with_hubs("h1")
+    plan = ActionPlan(commands=[command(index) for index in range(6)], rationale="serve")
+    decider = BarrierDecider(MAX_PARALLEL_SCORES)
+
+    decision = await review(_pipeline(state, plan, decider), state, ("surface/hubs/h1",))
+
+    assert decider.peak == MAX_PARALLEL_SCORES
+    assert len(decision.commands) == 6
