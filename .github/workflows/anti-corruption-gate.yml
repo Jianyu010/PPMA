@@ -37,6 +37,10 @@ jobs:
         run: |
           uv run --locked python scripts/bridge_contract_gate.py
 
+      - name: Cross repository bridge contract sync
+        run: |
+          uv run --locked python scripts/bridge_contract_sync_gate.py
+
       - name: CI sensitive path audit
         run: |
           python scripts/ci_enforcement.py
