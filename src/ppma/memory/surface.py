@@ -91,15 +91,21 @@ def maintain_surface(
     policies: SurfacePolicies = DEFAULT_SURFACE_POLICIES,
     categories: CategoryRegistry = DEFAULT_REGISTRY,
     ids: IdFactory = new_ulid,
+    command_hub: str | None = None,
 ) -> SurfaceReduction:
-    """Apply memory changes and bookkeeping to the surface; return hubs, diff and timer intents."""
+    """Apply memory changes and bookkeeping to the surface; return hubs, diff and timer intents.
+
+    ``command_hub`` is the hub recorded on the command that ``at`` settles an outcome for. An
+    ``always_surface`` item carried by that outcome (the user's answer to an ask, PPMA#250) attaches
+    to that hub instead of spawning a new one; a hub the command no longer names is ignored.
+    """
     original: dict[str, Hub] = {hub.hub_id: hub for hub in hubs}
     work = dict(original)
     ops: list[SurfaceOperation] = []
 
     for change in changes:
         if isinstance(change, ItemDeltaChange):
-            _apply_item_delta(work, change.delta, ops, at, policies, categories, ids)
+            _apply_item_delta(work, change.delta, ops, at, policies, categories, ids, command_hub)
         elif isinstance(change, CommandOpened):
             work[change.hub_id] = work[change.hub_id].with_command(change.command_id)
             ops.append(OpenCommand(hub_id=change.hub_id, command_id=change.command_id))
@@ -176,8 +182,11 @@ def _apply_item_delta(
     policies: SurfacePolicies,
     categories: CategoryRegistry,
     ids: IdFactory,
+    command_hub: str | None = None,
 ) -> None:
     hub = _find_hub(work, delta)
+    if hub is None and command_hub is not None and delta.always_surface:
+        hub = work.get(command_hub)
     if delta.op == "retired":
         if hub is not None:
             detached = hub.without_item(delta.item_id)

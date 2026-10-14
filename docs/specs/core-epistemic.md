@@ -146,6 +146,10 @@ The `surface.action` budget was raised from 24 000 to 48 000 chars in PPMA#213 a
 rehearsal: at 24 000 chars the state records and only part of the manifests filled the question, so
 no goal survived the cut and the model could not weigh the action against the user's aims.
 
+## Core user rules (PPMA#110)
+
+A `user.correction` always pins and a `user.request` always surfaces, and the user's answer to an ask (`command.outcome` with `path == "asked"` and `status == "executed"`) always surfaces as an `always_surface` episode carrying the outcome result, attached to the ask's hub when it has one (PPMA#250).
+
 ## The hand-written fallback
 
 The built-in/replay demo inference (`builtin:demo-health`) derives events by scanning the whole

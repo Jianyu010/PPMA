@@ -1,7 +1,7 @@
 """Interpretation admission, consolidation and surface maintenance propose one atomic intake."""
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -111,13 +111,14 @@ def _has_user_pin(operations: Sequence[MemoryOperation]) -> bool:
     return False
 
 
-def _observes_request(operations: Sequence[MemoryOperation], message_id: str) -> bool:
-    """True when the plan already observes this request as its own new item.
+def _observes_message(operations: Sequence[MemoryOperation], message_id: str) -> bool:
+    """True when the plan already observes this message as its own new item.
 
-    A ``user.request`` must move the surface (PPMA#141). A plan that carries this message id as an
-    ``occurrence_id``/``event_id`` already admits the request as a new item, so the core episode
-    would only duplicate it; any other observation (e.g. reinforcing an attached item) does not
-    surface the request, so the core episode is still added.
+    A ``user.request`` must move the surface (PPMA#141) and so must the user's answer to an ask
+    (PPMA#250). A plan that carries this message id as an ``occurrence_id``/``event_id`` already
+    admits the message as a new item, so the core episode would only duplicate it; any other
+    observation (e.g. reinforcing an attached item) does not surface the message, so the core
+    episode is still added.
     """
     for operation in operations:
         observation = getattr(operation, "observation", None)
@@ -217,6 +218,57 @@ def user_correction_operation(
             ),
         )
     return (Observe(observation=user_correction_observation(message), provenance=provenance),)
+
+
+def is_answered_ask(message: Message) -> bool:
+    """True for an app's ``asked`` outcome carrying the user's executed answer (PPMA#250)."""
+    return (
+        message.type == "command.outcome"
+        and message.payload.get("path") == "asked"
+        and message.payload.get("status") == "executed"
+    )
+
+
+def answered_ask_observation(
+    message: Message, command_record: Mapping[str, Any] | None
+) -> Observation:
+    """The core's record of the user's answer to an ask as its own new item.
+
+    ADR-0019 §4: a user's answer moves the surface like any other user-originated event. The answer
+    is admitted as an ``episode`` with ``always_surface`` set, so it surfaces even when the
+    inference adapter answers nothing — or answers with an observation that does not move the
+    surface (PPMA#250). The outcome and, when known, the ask's own ``question``/``options`` are kept
+    as claim data; the command's hub (when there is one) carries the surfacing item.
+    """
+    payload = message.payload
+    result = payload.get("result")
+    result = result if isinstance(result, dict) else {}
+    answer = str(result.get("answer") or "")
+    data: dict[str, Any] = {
+        "source": message.source.app,
+        "occurrence_id": message.id,
+        "type": message.type,
+        "payload": dict(payload),
+        "occurred_at": message.occurred_at.isoformat(),
+        "event_id": message.id,
+        "causation_id": message.causation_id,
+        "command_id": message.causation_id,
+        "result": {"answer": answer, "option_index": result.get("option_index")},
+    }
+    args = command_record.get("args") if isinstance(command_record, Mapping) else None
+    if isinstance(args, Mapping):
+        if "question" in args:
+            data["question"] = args["question"]
+        if "options" in args:
+            data["options"] = args["options"]
+    return Observation(
+        category="episode",
+        claim=Claim(text=f"user answered: {answer}", data=data),
+        source=SourceRef(app=message.source.app, event_id=message.id, kind="outcome"),
+        observed_at=message.occurred_at,
+        origin=Origin.APP_FACT,
+        always_surface=True,
+    )
 
 
 def user_request_observation(message: Message) -> Observation:
@@ -478,7 +530,7 @@ async def intake(
             *operations,
             *user_correction_operation(trigger.message, items, decision_id),
         )
-    elif trigger.message.type == "user.request" and not _observes_request(
+    elif trigger.message.type == "user.request" and not _observes_message(
         operations, trigger.message.id
     ):
         # A user is waiting: always surface the request as its own new item, even when the adapter
@@ -487,6 +539,25 @@ async def intake(
             *operations,
             Observe(
                 observation=user_request_observation(trigger.message),
+                provenance=_provenance(trigger.message, decision_id),
+            ),
+        )
+    elif is_answered_ask(trigger.message) and not _observes_message(operations, trigger.message.id):
+        # A user answered PPMA's ask: always surface the answer as its own new item, even when the
+        # adapter only reinforced something already attached (PPMA#250). The answer attaches to the
+        # ask command's hub when it has one (below, via ``surface_deltas``).
+        command_record = next(
+            (
+                record["value"]
+                for record in context["state_records"]
+                if record["key"] == f"commands/{trigger.message.causation_id}"
+            ),
+            None,
+        )
+        operations = (
+            *operations,
+            Observe(
+                observation=answered_ask_observation(trigger.message, command_record),
                 provenance=_provenance(trigger.message, decision_id),
             ),
         )

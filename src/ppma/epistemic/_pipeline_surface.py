@@ -71,6 +71,7 @@ def surface_deltas(
         at=message.occurred_at,
         ids=ids,
         policies=SurfacePolicies(spawn=SpawnPolicy(min_priority=0.35)),
+        command_hub=command_hub,
     )
     prior = {hub.hub_id: hub for hub in hubs}
     deltas = [
