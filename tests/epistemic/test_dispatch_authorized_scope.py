@@ -191,6 +191,20 @@ async def test_a_read_only_tool_needs_no_scope() -> None:
     assert decision.dispatch is not None
 
 
+@pytest.mark.anyio
+async def test_an_unknown_return_to_is_noted_but_still_queued() -> None:
+    # A model may set return_to to a non-app ("user"); the dispatch still runs, and the rationale
+    # records why no report can be delivered back (PPMA#248).
+    state = await state_with_manifest()
+    decision = await run_action(
+        state, ActionPlan(dispatch=dispatch(tool_scope=["mail.send"], scope=SCOPE))
+    )
+
+    assert decision is not None
+    assert decision.dispatch is not None
+    assert "dispatch return_to 'megaentrance' is not an app" in decision.rationale
+
+
 def test_scope_problems_accepts_the_documented_shapes() -> None:
     assert scope_problems(SCOPE) == []
     assert scope_problems({"max_commands": 2, "unique_paths": ["commands.*.args.to"]}) == []

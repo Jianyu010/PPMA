@@ -58,6 +58,26 @@ PROPOSAL: dict[str, Any] = {
 }
 
 
+TWO_SCOPE: dict[str, Any] = {
+    **SCOPE,
+    "max_commands": 2,
+    "rules": [
+        {"path": "commands.*.target", "equals": "mail"},
+        {"path": "commands.*.type", "equals": "mail.send"},
+        {"path": "commands.*.args.to", "one_of": ["alex@example.com", "sam@example.com"]},
+        {"path": "commands.*.args.subject", "equals": "Tennis Saturday"},
+        {"path": "commands.*.args.thread_id", "equals": "tennis-sat"},
+    ],
+}
+
+TWO_PROPOSAL: dict[str, Any] = {
+    "commands": [
+        {**PROPOSAL["commands"][0], "args": {**PROPOSAL["commands"][0]["args"], "to": to}}
+        for to in ("alex@example.com", "sam@example.com")
+    ]
+}
+
+
 def result(*, report: str, proposal: dict[str, Any] | None = None) -> DispatchResult:
     return DispatchResult(
         dispatch_id="d1",
@@ -73,7 +93,11 @@ def result(*, report: str, proposal: dict[str, Any] | None = None) -> DispatchRe
 
 
 async def run_review(
-    *, report: str, context: list[dict[str, str]], proposal: dict[str, Any] | None = None
+    *,
+    report: str,
+    context: list[dict[str, str]],
+    proposal: dict[str, Any] | None = None,
+    requested_by: str = "megaentrance",
 ) -> Any:
     state = InMemoryStateStore(clock=lambda: NOW)
     await state.commit(
@@ -86,6 +110,15 @@ async def run_review(
                     "version": "1",
                     "display_name": "Mail",
                     "tools": [{"name": "mail.send", "effect": "external"}],
+                },
+            ),
+            StateChange(
+                key="apps/megaentrance/manifest",
+                value={
+                    "app": "megaentrance",
+                    "version": "1",
+                    "display_name": "Mega Entrance",
+                    "tools": [],
                 },
             ),
         ),
@@ -101,7 +134,7 @@ async def run_review(
                     "status": "running",
                     "tool_scope": ["mail.send"],
                     "title": "Draft tennis invitations",
-                    "requested_by": "megaentrance",
+                    "requested_by": requested_by,
                     "hub_id": None,
                     "context": context,
                 },
@@ -150,6 +183,33 @@ async def test_a_report_starting_with_a_blank_line_still_reaches_the_feed() -> N
         context=[{"ref": "authorized_scope", "content": json.dumps(SCOPE)}],
     )
     assert "ui.deliver_brief" in [command.type for command in decision.commands]
+
+
+@pytest.mark.anyio
+async def test_report_is_not_delivered_to_an_unknown_app() -> None:
+    # An LLM plan may set `return_to: "user"`; the brief must not be issued to a non-app, and must
+    # not drag the accepted commands down with it (PPMA#248).
+    decision = await run_review(
+        report="\nDrafted two invitations.",
+        context=[{"ref": "authorized_scope", "content": json.dumps(TWO_SCOPE)}],
+        proposal=TWO_PROPOSAL,
+        requested_by="user",
+    )
+    assert decision.kind is DecisionKind.ISSUE_COMMAND
+    assert [command.type for command in decision.commands] == ["mail.send", "mail.send"]
+    assert "ui.deliver_brief" not in [command.type for command in decision.commands]
+    assert "report not delivered: no app 'user'" in decision.rationale
+
+
+@pytest.mark.anyio
+async def test_report_is_delivered_to_a_known_app() -> None:
+    decision = await run_review(
+        report="Tennis invitations drafted.",
+        context=[{"ref": "authorized_scope", "content": json.dumps(SCOPE)}],
+        requested_by="megaentrance",
+    )
+    briefs = [command for command in decision.commands if command.type == "ui.deliver_brief"]
+    assert [command.target for command in briefs] == ["megaentrance"]
 
 
 @pytest.mark.anyio
