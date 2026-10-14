@@ -1,0 +1,6 @@
+# PPMA anti-corruption ownership boundaries
+# Keep ownership explicit for changes that can affect cross-app compatibility.
+
+/contracts/ @lh913137941
+scripts/ @lh913137941
+.github/workflows/ @lh913137941
