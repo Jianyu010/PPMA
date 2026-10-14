@@ -207,6 +207,18 @@ def main() -> int:
         return 0
 
     output = (result.stdout + result.stderr).strip()
+    # oasdiff uses 1 for detected breaking changes, but 101/102/103 for
+    # invalid flags/specs/input globs. A tool failure must not be treated as
+    # permission to bump and release a contract.
+    if result.returncode != 1:
+        print(
+            f"oasdiff failed with exit code {result.returncode}; "
+            "contract compatibility was not checked",
+            file=sys.stderr,
+        )
+        if output:
+            print(output, file=sys.stderr)
+        return 1
     if output:
         print(output, file=sys.stderr)
 
