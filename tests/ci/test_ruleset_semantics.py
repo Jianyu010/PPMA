@@ -17,7 +17,9 @@ def _policy() -> dict[str, Any]:
 
 
 def test_ruleset_files_are_equivalent_and_strict() -> None:
-    assert validate_files(ROOT / "ci/main-ruleset.json", ROOT / ".github/rulesets/ppma-main.json") == []
+    canonical = ROOT / "ci/main-ruleset.json"
+    mirror = ROOT / ".github/rulesets/ppma-main.json"
+    assert validate_files(canonical, mirror) == []
 
 
 def test_ruleset_rejects_bypass_and_inactive_policy() -> None:
