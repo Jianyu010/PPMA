@@ -68,7 +68,10 @@ def validate_ruleset(policy: dict[str, Any]) -> list[str]:
             for entry in status.get("required_status_checks", [])
             if isinstance(entry, dict)
         }
-        errors.extend(f"missing required check {name}" for name in validate_required_checks(configured))
+        errors.extend(
+            f"missing required check {name}"
+            for name in validate_required_checks(configured)
+        )
     elif "required_status_checks" in by_type:
         errors.append("required_status_checks rule must declare check parameters")
 
