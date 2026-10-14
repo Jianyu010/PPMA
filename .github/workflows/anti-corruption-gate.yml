@@ -2,7 +2,7 @@ name: Anti-corruption Gate
 
 # Tier 1.5: prevent multi-agent/app contract drift before merge.
 # This gate focuses on boundaries that are easy to silently corrupt:
-# generated contracts, cross-repo pins, golden artifacts and CI-owned files.
+# generated contracts, bridge contracts, cross-repo pins, golden artifacts and CI-owned files.
 
 on:
   pull_request:
@@ -32,6 +32,10 @@ jobs:
         run: |
           uv run --locked python contracts/scripts/export.py --check
           uv run --locked python contracts/scripts/breaking.py
+
+      - name: Bridge contract compatibility
+        run: |
+          uv run --locked python scripts/bridge_contract_gate.py
 
       - name: CI sensitive path audit
         run: |
