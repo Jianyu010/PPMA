@@ -39,7 +39,7 @@ from ppma.adapters.models.gate import AttendGate
 from ppma.adapters.models.llm import LLMClient, LLMInference
 from ppma.adapters.models.replay import ReplayDecider, ReplayExtractor, ReplayGenerator
 from ppma.adapters.storage.memory import InMemoryEventLedger, InMemoryStateStore
-from ppma.adapters.storage.sqlite import SqliteEventLedger, SqliteStateStore
+from ppma.adapters.storage.sqlite import SqliteEventLedger, SqliteStateStore, max_ulid
 from ppma.agents.sandbox import Sandbox
 from ppma.api.app import create_app
 from ppma.api.auth import DevTokenAuth
@@ -68,6 +68,7 @@ from ppma.runtime.demo_tap import DemoTap
 from ppma.runtime.lanes import RetryPolicy
 from ppma.runtime.router import Router
 from ppma.runtime.service import Runtime
+from ppma.runtime.take import TakeDirectory
 from ppma_contracts.ids import new_ulid
 
 _PROFILES = ("fake", "demo")
@@ -178,6 +179,7 @@ def _wire(
     calibrator: FixedCalibrator | None = None,
     bounded_context: bool = True,
     intake_batch_size: int = 1,
+    after_id: str | None = None,
 ) -> tuple[Runtime, EpistemicCore, Views]:
     """Wire one generation: real Core + Runtime over profile-specific ports and storage.
 
@@ -200,7 +202,9 @@ def _wire(
     else:
         ledger = InMemoryEventLedger(clock=clock)
         state = InMemoryStateStore(clock=clock)
-    ids: Callable[[], str] = SequentialIds(clock, generation=generation) if demo else new_ulid
+    ids: Callable[[], str] = (
+        SequentialIds(clock, generation=generation, after=after_id) if demo else new_ulid
+    )
     committer = Committer(ledger, state, clock=clock, observe=observer, ids=ids)
     gate = Gate(state)
     inference = DemoInference(clock=clock)
@@ -360,7 +364,7 @@ def _build_fake(sandbox_root: Path) -> FastAPI:
 
 
 def _build_demo(
-    sandbox_root: Path,
+    sandbox_root: Path | None,
     guide: SuiteGuide | None,
     inference_fixtures: Path | None,
     fixture_epoch: datetime,
@@ -370,19 +374,39 @@ def _build_demo(
     calibrator: FixedCalibrator | None = None,
     settle_timeout: float = SETTLE_TIMEOUT_S,
     intake_batch_size: int = 1,
+    take: TakeDirectory | None = None,
+    resume_start: datetime | None = None,
 ) -> FastAPI:
     # The first take of a process is generation 0; each reset builds the next (ids stay unique).
     generations = itertools.count()
+    first = True
+    high_water: str | None = None
 
     def factory(epoch: str, clock: DemoClock, tap: DemoTap) -> Generation:
+        nonlocal first, high_water
+        if take is None:
+            assert sandbox_root is not None
+            root, after_id = sandbox_root / epoch, None
+        else:
+            # Read the store's high-water mark *before* clearing: every generation over the take
+            # dir (resume or reset) must issue ids that sort after every id an earlier take — in
+            # this or a previous process — already issued, so an app's at-most-once command dedupe
+            # never discards a new command (PPMA#227).
+            stored = max_ulid(take.store)
+            if not first:
+                take.clear()
+            if stored is not None and (high_water is None or stored > high_water):
+                high_water = stored
+            root, after_id = take.path, high_water
+        root.mkdir(parents=True, exist_ok=True)
+
         def observe(observation: Observation) -> None:
             if not isinstance(observation, StateObserved) or observation.space != "_ppma":
                 clock.seal()
             tap.observe(observation)
 
-        (sandbox_root / epoch).mkdir(parents=True, exist_ok=True)
         runtime, core, views = _wire(
-            sandbox_root / epoch,
+            root,
             clock=clock.now,
             horizon=clock.horizon,
             parked=clock.parked,
@@ -399,10 +423,12 @@ def _build_demo(
             calibrator=calibrator,
             bounded_context=demo_bounded_context(inference_mode),
             intake_batch_size=intake_batch_size,
+            after_id=after_id,
         )
         clock.bind(runtime.busy, lead_in=DEMO_INBOUND_QUIET)
         activity = runtime.activity
         assert activity is not None
+        first = False
         return Generation(
             epoch=epoch,
             clock=clock,
@@ -414,7 +440,11 @@ def _build_demo(
         )
 
     controller = DemoController(
-        factory, start=fixture_epoch + timedelta(hours=6), settle_timeout=settle_timeout
+        factory,
+        start=fixture_epoch + timedelta(hours=6),
+        settle_timeout=settle_timeout,
+        resume_start=resume_start,
+        write_clock=take.write_clock if take is not None else None,
     )
 
     @asynccontextmanager
@@ -448,6 +478,8 @@ def build(
     calibration: Path | None = None,
     settle_timeout: float | None = None,
     intake_batch_size: int | None = None,
+    take_dir: Path | None = None,
+    resume: bool = False,
 ) -> FastAPI:
     """Wire the requested profile into a ready-to-serve FastAPI app.
 
@@ -457,6 +489,8 @@ def build(
     default is 5 s for ``builtin``/``replay`` and 600 s for ``llm``/``record``.
     ``intake_batch_size`` (demo only) groups held events into one ``memory.interpret`` call; it
     defaults to 1 for the built-in fixtures and 25 for ``llm``/``record``/``replay`` (PPMA#168).
+    ``take_dir``/``resume`` (demo only) put the take in a fixed directory that survives a restart
+    and can be reopened with ``resume`` (PPMA#227).
     """
     if profile not in _PROFILES:
         raise ValueError(f"unknown profile {profile!r}; known profiles: {', '.join(_PROFILES)}")
@@ -466,6 +500,10 @@ def build(
         raise ValueError(
             "hand-written inference fixtures cannot be combined with a live/replay mode"
         )
+    if (take_dir is not None or resume) and profile != "demo":
+        raise ValueError("take_dir and resume apply to the demo profile only")
+    if resume and take_dir is None:
+        raise ValueError("resume requires a take_dir")
     if inference in {"record", "replay"} and cassette is None:
         raise ValueError("record/replay inference requires a cassette path")
     if settle_timeout is None:
@@ -481,12 +519,17 @@ def build(
     if intake_batch_size < 1:
         raise ValueError(f"intake_batch_size must be at least 1, got {intake_batch_size!r}")
 
-    if sandbox_root is None:
-        sandbox_root = Path(tempfile.mkdtemp(prefix="ppma-sandbox-"))
-    sandbox_root.mkdir(parents=True, exist_ok=True)
-
     if profile != "demo":
+        sandbox_root = sandbox_root or Path(tempfile.mkdtemp(prefix="ppma-sandbox-"))
+        sandbox_root.mkdir(parents=True, exist_ok=True)
         return _build_fake(sandbox_root)
+
+    take = TakeDirectory(take_dir) if take_dir is not None else None
+    resume_start = take.prepare(resume=resume) if take is not None else None
+    if sandbox_root is None and take is None:
+        sandbox_root = Path(tempfile.mkdtemp(prefix="ppma-sandbox-"))
+    if sandbox_root is not None:
+        sandbox_root.mkdir(parents=True, exist_ok=True)
 
     client = build_llm_client() if inference in {"llm", "record"} else None
     store: CassetteStore | None = None
@@ -508,4 +551,6 @@ def build(
         calibrator,
         settle_timeout,
         intake_batch_size,
+        take=take,
+        resume_start=resume_start,
     )

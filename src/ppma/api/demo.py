@@ -56,7 +56,8 @@ async def get_clock(request: Request) -> dict[str, Any]:
 @router.post("/_demo/clock")
 async def set_clock(body: ClockPatch, request: Request) -> dict[str, Any]:
     """Move the sim clock by an absolute ``now`` or a non-negative ``advance_seconds``."""
-    generation = _controller(request).current
+    controller = _controller(request)
+    generation = controller.current
     try:
         if body.now is not None:
             await generation.clock.set(datetime.fromisoformat(body.now))
@@ -67,6 +68,7 @@ async def set_clock(body: ClockPatch, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (ValueError, OverflowError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    await controller.persist_clock()
     return {"now": generation.clock.now().isoformat(), "epoch": generation.epoch}
 
 

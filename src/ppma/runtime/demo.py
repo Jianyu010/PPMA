@@ -110,18 +110,38 @@ class DemoController:
         *,
         start: datetime = DEFAULT_DEMO_START,
         settle_timeout: float = SETTLE_TIMEOUT_S,
+        resume_start: datetime | None = None,
+        write_clock: Callable[[datetime], None] | None = None,
     ) -> None:
         self._factory = factory
-        self._start = start
+        # A resumed take starts its first generation at the saved clock instant; every later
+        # generation (a reset) starts at the deterministic default (PPMA#227).
+        self._default_start = start
+        self._start = start if resume_start is None else resume_start
         self._settle_timeout = settle_timeout
+        self._write_clock = write_clock
         self._lease = _LeaseLock()
         self._generation = self._build()
+        if resume_start is not None:
+            # A resumed take's clock already sits at the saved instant; seal it so the first
+            # absolute /_demo/clock request cannot rewind the restored take (PPMA#227).
+            self._generation.clock.seal()
+        self._start = self._default_start
         self._started = False
 
     @property
     def current(self) -> Generation:
         """The live generation."""
         return self._generation
+
+    async def persist_clock(self) -> None:
+        """Write the live take's clock to its take dir; a no-op without a take dir.
+
+        The write is blocking file I/O, so it runs in a worker thread and never stalls the event
+        loop (AGENTS.md §7).
+        """
+        if self._write_clock is not None:
+            await asyncio.to_thread(self._write_clock, self._generation.clock.now())
 
     @asynccontextmanager
     async def lease(self) -> AsyncIterator[Generation]:
@@ -140,6 +160,7 @@ class DemoController:
                 return
             await self._generation.runtime.start()
             self._started = True
+            await self.persist_clock()
 
     async def stop(self) -> None:
         """Stop the current generation (idempotent)."""
@@ -150,19 +171,22 @@ class DemoController:
             await self._generation.runtime.stop()
 
     async def reset(self) -> Generation:
-        """Build a fresh generation, swap it in, then stop the old one; returns the new take.
+        """Stop the old take, build and start a fresh one, then swap it in; returns the new take.
 
         Each take owns its cursor pool. A fresh string epoch identifies resets even when
-        the new history already exceeds the old head between polls.
+        the new history already exceeds the old head between polls. The old runtime is stopped
+        before the new one is built so a fixed take dir can be cleared with no open store; the
+        exclusive lease means no request can observe the intermediate state (PPMA#227).
         """
         async with self._lease.exclusive():
             old = self._generation
+            if self._started:
+                await old.runtime.stop()
             generation = self._build()
             await generation.runtime.start()
             self._generation = generation
-            if self._started:
-                await old.runtime.stop()
             self._started = True
+            await self.persist_clock()
             return generation
 
     def _build(self) -> Generation:

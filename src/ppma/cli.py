@@ -57,8 +57,22 @@ def main(argv: list[str] | None = None) -> int:
         default=os.environ.get("PPMA_DEMO_EPOCH", "2026-10-13"),
         help="Suite epoch date shared by clock and relative fixtures (demo only).",
     )
+    serve.add_argument(
+        "--take-dir",
+        type=Path,
+        help="Keep the demo take (store, clock, sandbox) in DIR instead of a fresh temp dir.",
+    )
+    serve.add_argument(
+        "--resume",
+        action="store_true",
+        help="Reopen --take-dir's store and clock instead of starting a fresh take (demo only).",
+    )
     args = parser.parse_args(argv)
     if args.command == "serve":
+        if (args.take_dir is not None or args.resume) and args.profile != "demo":
+            parser.error("--take-dir and --resume are only valid with --profile demo")
+        if args.resume and args.take_dir is None:
+            parser.error("--resume requires --take-dir")
         if args.inference != "builtin" and args.inference_fixtures is not None:
             parser.error("--inference-fixtures is only valid with --inference builtin")
         if args.inference in {"record", "replay"} and args.cassette is None:
@@ -77,6 +91,8 @@ def main(argv: list[str] | None = None) -> int:
             calibration=args.calibration,
             settle_timeout=args.settle_timeout,
             intake_batch_size=args.intake_batch_size,
+            take_dir=args.take_dir,
+            resume=args.resume,
         )
         uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0

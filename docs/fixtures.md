@@ -180,3 +180,32 @@ default is used (ADR-0013).
 A whole live take is recorded into a cassette; the showing replays that cassette with
 `--inference replay --cassette PATH` (no live model calls in the meeting). Presenter inputs must
 match the recording exactly.
+
+## Resume a take
+
+`--take-dir DIR` (demo only) keeps a take's durable state in `DIR/take.sqlite` plus its sandbox
+and the demo clock in `DIR/clock.json`, instead of a fresh temp directory. `DIR` is created if
+missing (mode `0700`). Without `--resume`, an existing `DIR/take.sqlite` is a startup error ("take
+dir not empty; use --resume or a new dir"), and any other non-empty directory is refused as "not a
+take dir", so a fresh take never silently reuses or clobbers unrelated data:
+
+```sh
+ppma serve --profile demo --take-dir .data/ppma-take
+```
+
+After every `/_demo/clock` move and every `/_demo/reset`, PPMA writes `DIR/clock.json` atomically
+as `{"now": "<ISO UTC>"}`. `--resume` reopens the store and starts the demo clock where
+`clock.json` left it, continues deterministic ids past the largest id already stored (message,
+decision, statement, command and dispatch ids), and runs the normal restart recovery (scheduler
+and sequencer over the existing store). It requires both `take.sqlite` and `clock.json`, and
+errors when either is missing:
+
+```sh
+ppma serve --profile demo --take-dir .data/ppma-take --resume
+```
+
+`POST /_demo/reset` on a resumed take starts a fresh take at the same path, clears only the take's
+own store, clock and sandbox workspaces (never `DIR` itself or unrelated entries), and rewrites
+`clock.json`, so a restart resumes the fresh take. Each reset carries the take's id high-water mark
+forward, so the fresh take's ids still sort after every id any earlier take issued. `--take-dir`/
+`--resume` are rejected by any other profile.
