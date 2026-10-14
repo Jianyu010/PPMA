@@ -1,0 +1,14 @@
+versioning:
+  scheme: semver
+  breaking_requires_minor_bump: true
+
+rules:
+  breaking:
+    - remove_field
+    - rename_field
+    - change_field_type
+    - change_requiredness
+    - change_semantic_meaning
+
+migration:
+  required_for_breaking: true
