@@ -10,11 +10,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-if __package__:
-    from scripts.validate_merge_policy import validate_files
-else:
-    # Allow the documented "python scripts/ci_integrity_gate.py" invocation.
-    from validate_merge_policy import validate_files
+from scripts.validate_merge_policy import validate_files
 
 REQUIRED_STEPS: dict[str, tuple[str, ...]] = {
     "Contract ownership and generated drift": (
@@ -34,7 +30,7 @@ REQUIRED_STEPS: dict[str, tuple[str, ...]] = {
         "uv run --locked python scripts/validate_merge_policy.py",
     ),
     "CI integrity validation": (
-        "uv run --locked python scripts/ci_integrity_gate.py",
+        "uv run --locked python -m scripts.ci_integrity_gate",
     ),
     "Cross app boundary tests": (
         "uv run --locked pytest -q tests -m 'not slow'",
