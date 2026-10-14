@@ -38,8 +38,12 @@ REQUIRED_STEPS: dict[str, tuple[str, ...]] = {
 }
 
 OWNED_PATHS = (
-    "/contracts/", "/bridge/", "/ci/", "/scripts/",
-    "/.github/workflows/", "/.github/rulesets/",
+    "/contracts/",
+    "/bridge/",
+    "/ci/",
+    "/scripts/",
+    "/.github/workflows/",
+    "/.github/rulesets/",
 )
 
 
