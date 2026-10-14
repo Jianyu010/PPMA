@@ -63,6 +63,19 @@ def test_invalid_statement_origin_is_rejected() -> None:
         )
 
 
+def test_internal_app_origin_is_not_a_public_wire_enum() -> None:
+    """Old v0.2.0 clients must not be given a new response enum value."""
+    with pytest.raises(ValidationError):
+        Statement(
+            id="s1",
+            text="App-recorded goal",
+            confidence=1.0,
+            origin="app",
+            editable=True,
+            updated_at=AT,
+        )
+
+
 def test_about_me_constant() -> None:
     assert ABOUT_ME == "about_me"
 
