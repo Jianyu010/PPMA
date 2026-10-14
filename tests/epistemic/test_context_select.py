@@ -444,3 +444,124 @@ def test_action_context_keeps_every_manifest_and_the_goals() -> None:
         assert 1_500 <= item_chars(entry) <= 2_500, item_chars(entry)
         assert entry["replica_count"] == 10
     assert chosen.chars <= BUDGETS["surface.action"]
+
+
+def _state(
+    key: str, version: int, value: dict[str, Any] | None = None, filler: int = 0
+) -> dict[str, Any]:
+    payload = dict(value or {})
+    if filler:
+        payload["filler"] = "f" * filler
+    return {"key": key, "value": payload, "version": version}
+
+
+def test_action_context_tells_the_reviewed_hub_apart_from_the_state_ledger() -> None:
+    # Real-model rehearsal (PPMA#222): in a long take the 67 state records (~37 KB) all ranked at
+    # priority 20, so the manifests (30) and identity items (40) never fitted the 48 KB budget and
+    # the model chose without the apps' tools or the user's aims. Now only the reviewed hub's
+    # records and the still-open commands stay at 20; the rest fall behind identity items. See the
+    # commit body — this test fails against the pre-PPMA#222 code (every state record at 20).
+
+    def item_chars(entry: dict[str, Any]) -> int:
+        return len(json.dumps(entry, default=str))
+
+    hubs = [hub("hub-00", ["pattern-0"])]
+    hubs[0]["summary"] = "hub " * 120
+    for index in range(1, 11):
+        entry = hub(f"hub-{index:02d}", [])
+        entry["summary"] = "hub " * 120
+        hubs.append(entry)
+
+    state_records = [
+        _state(
+            f"scheduler/timers/timer-{index:02d}",
+            index,
+            {"payload": {"hub_id": "hub-00" if index == 0 else f"hub-{index % 10 + 1:02d}"}},
+            440,
+        )
+        for index in range(27)
+    ]
+    for index in range(20):
+        value: dict[str, Any] = {
+            "hub_id": "hub-00" if index < 2 else f"hub-{index % 10 + 1:02d}",
+            "outcome": "executed",
+            "result": ["r" * 75 for _ in range(5)],
+        }
+        state_records.append(_state(f"commands/cmd-{index:02d}", 100 + index, value, 45))
+    state_records += [
+        _state(f"calibration/labels/{index:02d}", index, {"label": "calibrated"}, 440)
+        for index in range(20)
+    ]
+    assert len(state_records) == 67
+    assert 35_000 <= sum(map(item_chars, state_records)) <= 40_000
+
+    schema = {
+        "calendar": 5_300,
+        "health": 3_700,
+        "diet": 2_400,
+        "workout": 2_200,
+        "mail": 1_800,
+        "megaentrance": 20,
+    }
+    manifests = []
+    for app, size in schema.items():
+        tool = "mail.send" if app == "mail" else f"{app}.tool"
+        manifests.append({"app": app, "tools": [{"name": tool, "schema": "s" * size}]})
+    assert 15_000 <= sum(map(item_chars, manifests)) <= 17_000
+
+    identity = [item(f"goal-{index}", "goal", note="aim " * 80) for index in range(3)]
+    identity += [item(f"relation-{index}", "relation", note="rel " * 80) for index in range(3)]
+    identity += [item(f"pattern-{index}", "pattern", note="habit " * 80) for index in range(3)]
+    episodes = [item(f"episode-{index:03d}", note="meal " * 100) for index in range(150)]
+
+    context = {
+        "memory": [*identity, *episodes],
+        "hubs": hubs,
+        "state_records": state_records,
+        "manifests": manifests,
+        "trigger": {"kind": "surface_changed"},
+        "diff": ["surface/hubs/hub-00"],
+        "guide": "",
+        "clock": _stamp(0, 12),
+    }
+
+    chosen = select_context(context, "surface.action")
+
+    apps = {manifest["app"] for manifest in chosen.context["manifests"]}
+    assert apps == set(schema), apps
+    keys = {entry["key"] for entry in chosen.context["state_records"]}
+    assert {"scheduler/timers/timer-00", "commands/cmd-00", "commands/cmd-01"} <= keys
+    ids = {entry["item_id"] for entry in chosen.context["memory"]}
+    assert {f"relation-{index}" for index in range(3)} <= ids
+    assert chosen.chars <= BUDGETS["surface.action"]
+
+
+def test_an_open_command_of_another_hub_keeps_the_high_priority() -> None:
+    # A ``commands/`` record with no ``outcome`` is still in flight, so it ranks with the focus
+    # hubs' state (priority 20) even when its hub is not under review; a settled command of that
+    # same hub falls to the background (PPMA#222).
+    timers = [
+        record(f"scheduler/timers/timer-{index:03d}", 1000 + index, "t" * 600)
+        for index in range(60)
+    ]
+    open_command = record("commands/open", 5, "o" * 600)
+    open_command["value"]["hub_id"] = "hub-other"
+    settled = record("commands/settled", 1, "s" * 600)
+    settled["value"]["hub_id"] = "hub-other"
+    settled["value"]["outcome"] = "executed"
+    context = {
+        "memory": [],
+        "hubs": [hub("hub-focus", [])],
+        "state_records": [*timers, open_command, settled],
+        "manifests": [],
+        "trigger": {"kind": "surface_changed"},
+        "diff": ["surface/hubs/hub-focus"],
+        "guide": "",
+        "clock": _stamp(0, 12),
+    }
+
+    chosen = select_context(context, "surface.command")
+
+    keys = {entry["key"] for entry in chosen.context["state_records"]}
+    assert "commands/open" in keys
+    assert "commands/settled" not in keys

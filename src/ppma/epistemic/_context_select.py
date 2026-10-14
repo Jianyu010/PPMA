@@ -7,12 +7,14 @@ selects a deterministic, relevant subset per task under an explicit character bu
 a compact summary the caller records in the decision basis (invariant 9).
 
 The rule: keep the trigger, the hubs the question touches, the memory items those hubs attach,
-the stable identity items, a bounded tail of recent event-derived items, the manifests and the
-top of the guide; then, while over budget, drop the lowest-priority element. Fixed fields are
-always kept, so when they alone exceed the budget the selector deterministically truncates their
-longest strings with a visible marker instead of returning an oversized selection. A caller may
-reserve room for a payload it will merge after selection (the command candidate). It is pure and
-deterministic, so the same space and trigger always send the same JSON.
+state records a focus hub owns or still-open commands, the manifests, the stable identity items,
+a bounded tail of recent event-derived items, and the top of the guide; the rest of the state
+records fall behind identity items (PPMA#222). Then, while over budget, drop the lowest-priority
+element. Fixed fields are always kept, so when they alone exceed the budget the selector
+deterministically truncates their longest strings with a visible marker instead of returning an
+oversized selection. A caller may reserve room for a payload it will merge after selection (the
+command candidate). It is pure and deterministic, so the same space and trigger always send the
+same JSON.
 """
 
 import copy
@@ -51,6 +53,10 @@ FACT_CATEGORIES = frozenset({"episode", "fact"})
 _HUB = 10
 _ATTACHED = 15
 _STATE = 20
+_STATE_BACKGROUND = 45
+"""State records not tied to the question's focus hubs — settled commands of other hubs, other
+timers, calibration and dispatch records — so they rank after identity items (40), before recent
+event-derived items (50) (PPMA#222)."""
 _MANIFEST = 30
 _IDENTITY = 40
 _INTAKE_MANIFEST = 12
@@ -118,7 +124,7 @@ def select_context(context: dict[str, Any], task: str, *, reserve: int = 0) -> S
         (_HUB, hub_id, "hubs", hub) for hub_id, hub in sorted(focus.items())
     ]
     elements += [
-        (_STATE, _state_key(record), "state_records", dict(record))
+        (_state_priority(record, focus), _state_key(record), "state_records", dict(record))
         for record in context.get("state_records", ())
     ]
     intake = task == "memory.interpret"
@@ -299,6 +305,28 @@ def _focus_hubs(context: dict[str, Any], task: str) -> dict[str, dict[str, Any]]
 def _state_key(record: dict[str, Any]) -> str:
     """A fixed-width key ordering state records newest first under an ascending sort."""
     return f"{10**12 - int(record.get('version', 0)):020d}-{record.get('key', '')}"
+
+
+def _state_priority(record: dict[str, Any], focus: dict[str, Any]) -> int:
+    """The priority of one state record: ``_STATE`` when a focus hub owns it or it is still open.
+
+    A state record stays near the hubs when its value's ``hub_id`` is one of the focus hubs — a
+    timer carries it under ``value["payload"]["hub_id"]`` or ``value["hub_id"]`` — or when it is a
+    ``commands/`` record with no ``outcome`` yet (still in flight). Every other record — settled
+    commands of other hubs, other timers, ``calibration/`` and dispatch records — falls to
+    ``_STATE_BACKGROUND`` so manifests and memory outrank it (PPMA#222).
+    """
+    value = record.get("value")
+    value = value if isinstance(value, dict) else {}
+    if str(record.get("key", "")).startswith("commands/") and "outcome" not in value:
+        return _STATE
+    payload = value.get("payload")
+    hub_id = value.get("hub_id")
+    if hub_id is None and isinstance(payload, dict):
+        hub_id = payload.get("hub_id")
+    if hub_id is not None and str(hub_id) in focus:
+        return _STATE
+    return _STATE_BACKGROUND
 
 
 def _recency_key(item: dict[str, Any]) -> str:
