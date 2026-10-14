@@ -9,7 +9,7 @@ from scripts.ci_enforcement import covers_main, evaluate
 
 WORKFLOWS = [
     {"path": f".github/workflows/{name}", "state": "active"}
-    for name in ("ci.yml", "hygiene.yml", "gate.yml", "nightly.yml")
+    for name in ("ci.yml", "hygiene.yml", "gate.yml", "nightly.yml", "anti-corruption-gate.yml")
 ]
 RULE: dict[str, Any] = {
     "target": "branch",
@@ -25,7 +25,7 @@ RULE: dict[str, Any] = {
             "parameters": {
                 "strict_required_status_checks_policy": True,
                 "required_status_checks": [
-                    {"context": c} for c in ("check", "hygiene", "merge-gate")
+                    {"context": c} for c in ("check", "hygiene", "anti-corruption-gate", "merge-gate")
                 ],
             },
         },
@@ -87,3 +87,12 @@ def test_excluded_inactive_or_bypassed_rule_fails() -> None:
     bypassed = deepcopy(RULE)
     bypassed["bypass_actors"] = [{"actor_id": 1}]
     assert any("bypass" in m for m in audit([bypassed]))
+
+
+def test_missing_anti_corruption_check_is_detected() -> None:
+    altered = deepcopy(RULE)
+    checks = altered["rules"][-1]["parameters"]["required_status_checks"]
+    altered["rules"][-1]["parameters"]["required_status_checks"] = [
+        check for check in checks if check["context"] != "anti-corruption-gate"
+    ]
+    assert any("anti-corruption-gate" in message for message in audit([altered]))
