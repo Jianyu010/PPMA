@@ -119,6 +119,10 @@ async def review_dispatch(
         for item in record.value.get("context", [])
         if isinstance(item, dict)
     )
+    requested_by = str(record.value["requested_by"])
+    deliver_brief = bool(finding) and requested_by in await _manifest_app_ids(state)
+    if finding and not deliver_brief:
+        notes.append(f"report not delivered: no app '{requested_by}'")
     status = "failed" if reasons else "completed"
     delta = Delta(
         record.key,
@@ -161,7 +165,7 @@ async def review_dispatch(
             deltas=tuple(deltas),
             expected_version=version,
         )
-    if finding:
+    if deliver_brief:
         args: dict[str, Any] = UiDeliverBriefArgs(
             title=record.value["title"], body_markdown=result.report
         ).model_dump(mode="json")
@@ -176,7 +180,7 @@ async def review_dispatch(
         if choice.value == "issue":
             commands.append(
                 CommandDraft(
-                    str(record.value["requested_by"]),
+                    requested_by,
                     "ui.deliver_brief",
                     args,
                     choice.probabilities["issue"],
@@ -197,6 +201,14 @@ async def review_dispatch(
         commands=tuple(commands),
         expected_version=version,
     )
+
+
+async def _manifest_app_ids(state: StateReader) -> set[str]:
+    """The app id of every manifest stored in the reserved ``_ppma`` space."""
+    return {
+        str(dict(record.value).get("app", ""))
+        for record in await state.list("_ppma", prefix="apps/")
+    }
 
 
 async def _declared_tool_apps(state: StateReader) -> dict[str, set[str]]:

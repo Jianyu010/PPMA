@@ -621,12 +621,17 @@ def _dispatch_request(
     problems = scope_problems(scope) if scope is not None else []
     has_context_scope = any(item.ref == "authorized_scope" for item in proposal.context)
     valid = scope is not None and not problems
-    note = "dispatch authorized_scope is invalid: " + "; ".join(problems) if problems else None
+    notes = ["dispatch authorized_scope is invalid: " + "; ".join(problems)] if problems else []
+    if proposal.return_to not in {str(manifest.get("app", "")) for manifest in manifests}:
+        notes.append(f"dispatch return_to '{proposal.return_to}' is not an app")
+    note = "; ".join(notes) if notes else None
     context = [ContextItem(item.ref, item.content) for item in proposal.context]
     if valid and not has_context_scope:
         context.append(ContextItem("authorized_scope", json.dumps(scope, sort_keys=True)))
     if not valid and not has_context_scope and _requires_scope(proposal.tool_scope, manifests):
-        return None, note or "dispatch proposes effects without an authorized_scope"
+        if not problems:
+            notes.append("dispatch proposes effects without an authorized_scope")
+        return None, "; ".join(notes)
     return (
         DispatchRequest(
             proposal.title,
