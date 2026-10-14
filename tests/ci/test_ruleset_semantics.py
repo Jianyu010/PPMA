@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from scripts.validate_merge_policy import validate_files, validate_ruleset
 
@@ -13,7 +13,10 @@ ROOT = Path(__file__).parents[2]
 
 
 def _policy() -> dict[str, Any]:
-    return json.loads((ROOT / "ci/main-ruleset.json").read_text(encoding="utf-8"))
+    return cast(
+        dict[str, Any],
+        json.loads((ROOT / "ci/main-ruleset.json").read_text(encoding="utf-8")),
+    )
 
 
 def test_ruleset_files_are_equivalent_and_strict() -> None:
