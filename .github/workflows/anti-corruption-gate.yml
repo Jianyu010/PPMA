@@ -51,7 +51,7 @@ jobs:
 
       - name: CI integrity validation
         run: |
-          uv run --locked python scripts/ci_integrity_gate.py
+          uv run --locked python -m scripts.ci_integrity_gate
 
       # Live GitHub Ruleset/Actions inspection uses an admin token and must be
       # executed separately via make ci-audit, never in an untrusted PR job.
