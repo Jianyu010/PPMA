@@ -41,6 +41,10 @@ jobs:
         run: |
           uv run --locked python scripts/bridge_contract_sync_gate.py
 
+      - name: Python static architecture gate
+        run: |
+          uv run --locked python scripts/quality_gate.py
+
       - name: CI sensitive path audit
         run: |
           python scripts/ci_enforcement.py
