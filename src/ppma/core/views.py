@@ -61,7 +61,13 @@ class Views:
                     id=record.key.removeprefix(prefix),
                     text=value["text"],
                     confidence=value["confidence"],
-                    origin=StatementOrigin(value["origin"]),
+                    # Internal app authority is visible in the demo ledger, but the published
+                    # v0.2.0 StatementOrigin enum permits only user/inferred.
+                    origin=(
+                        StatementOrigin.INFERRED
+                        if value["origin"] == "app"
+                        else StatementOrigin(value["origin"])
+                    ),
                     editable=value["editable"],
                     updated_at=record.updated_at,
                 )
