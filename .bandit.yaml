@@ -1,0 +1,7 @@
+# Lightweight security checks for CI static gate.
+# Focus on high-signal unsafe primitives.
+exclude_dirs:
+  - tests
+skips: []
+assert_used:
+  skips: []
