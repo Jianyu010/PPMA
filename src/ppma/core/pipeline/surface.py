@@ -1,9 +1,8 @@
 """Translate pure surface reductions into proposed state and timer deltas."""
 
 from collections.abc import Callable, Sequence
-from typing import Literal
 from datetime import timedelta
-from typing import Any
+from typing import Any, Literal
 
 from ppma.core.decisions import Delta
 from ppma.core.memory.hub import Hub, SpawnPolicy, SurfacePolicies
