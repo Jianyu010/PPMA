@@ -5,6 +5,7 @@ Epistemic Core remains the sole commit authority. Suite knowledge belongs in the
 model adapters and guide data, rather than this domain-independent orchestration.
 """
 
+import asyncio
 import json
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -286,6 +287,10 @@ class Pipeline:
         hub_notes: list[str] = []
         declared = _declared_tools(context["manifests"])
         live = await live_statement_ids(self._state, trigger.space)
+        # Pre-scoring (target normalisation and hub binding) is sequential: it appends its notes in
+        # candidate order. ``_score`` only reads the shared context, so the prepared candidates are
+        # scored concurrently and their results consumed in the same candidate order (PPMA#226).
+        prepared: list[ToolCandidate] = []
         for candidate in plan.commands:
             candidate, target_note = _normalise_target(candidate, declared)
             if target_note is not None:
@@ -293,7 +298,11 @@ class Pipeline:
             candidate, hub_note = _bind_hub(candidate, hubs_under_review)
             if hub_note is not None:
                 hub_notes.append(hub_note)
-            outcome, note = await self._score(candidate, context, live)
+            prepared.append(candidate)
+        for outcome, note in await asyncio.gather(
+            *(self._score(candidate, context, live) for candidate in prepared),
+            return_exceptions=False,
+        ):
             command_notes.append(note)
             if outcome is not None:
                 draft, score = outcome
@@ -307,9 +316,18 @@ class Pipeline:
         }
         # Acknowledgements are scored here but returned separately: only the Core can tell, after
         # the Gate and expiry filtering, whether the request is still unanswered (PPMA#141).
+        # The ack candidates are independent of each other — each is built from ``context`` and the
+        # read-only ``issued`` set — so they too are scored concurrently, consumed in request order.
+        acks = _request_acks(selected, context, issued)
         fallbacks: list[tuple[str, str, CommandDraft]] = []
-        for event_id, app, candidate in _request_acks(selected, context, issued):
-            outcome, note = await self._score(candidate, context, live)
+        for (event_id, app, _candidate), (outcome, note) in zip(
+            acks,
+            await asyncio.gather(
+                *(self._score(candidate, context, live) for _, _, candidate in acks),
+                return_exceptions=False,
+            ),
+            strict=True,
+        ):
             command_notes.append(note)
             if outcome is not None:
                 draft, score = outcome

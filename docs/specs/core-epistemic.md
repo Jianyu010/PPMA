@@ -34,7 +34,9 @@ recorded in the decision rationale (PPMA#215). A command whose `target` is its o
 that names a known app, and the change is recorded in the rationale (PPMA#217). The action question
 also carries a fixed `standard_commands` vocabulary (the contract's `Kind.COMMAND` types), added
 after selection with its size reserved from the budget, so a model may use a standard command
-beside an app's own tools (PPMA#220).
+beside an app's own tools (PPMA#220). The action phase prepares every candidate sequentially and
+then scores them concurrently with `asyncio.gather`, consuming the results in candidate order so
+the decision is identical to the sequential one (PPMA#226).
 
 ## Selection rule
 
