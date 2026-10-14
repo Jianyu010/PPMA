@@ -1,4 +1,5 @@
 """Offline tests of the read-only main enforcement audit."""
+
 from __future__ import annotations
 
 from copy import deepcopy
@@ -19,10 +20,15 @@ RULE: dict[str, Any] = {
         {"type": "deletion"},
         {"type": "non_fast_forward"},
         {"type": "pull_request"},
-        {"type": "required_status_checks", "parameters": {
-            "strict_required_status_checks_policy": True,
-            "required_status_checks": [{"context": c} for c in ("check", "hygiene", "merge-gate")],
-        }},
+        {
+            "type": "required_status_checks",
+            "parameters": {
+                "strict_required_status_checks_policy": True,
+                "required_status_checks": [
+                    {"context": c} for c in ("check", "hygiene", "merge-gate")
+                ],
+            },
+        },
     ],
 }
 

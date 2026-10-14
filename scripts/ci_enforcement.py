@@ -3,6 +3,7 @@
 Use an admin-capable token. This script reads secret metadata only, never values,
 and never changes any setting. Kept outside make check to avoid PR admin access.
 """
+
 from __future__ import annotations
 
 import json
