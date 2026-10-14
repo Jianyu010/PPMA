@@ -31,7 +31,6 @@ from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import ULID_PATTERN
 from ppma_contracts.manifest import AppManifest
-from ppma_contracts.memory import StatementOrigin
 from ppma_contracts.standard import PPMA_DISPATCH_UPDATED, PPMA_MEMORY_UPDATED
 
 _NOW = datetime(2026, 10, 9, 12, 0, 0, tzinfo=UTC)
@@ -412,7 +411,7 @@ def test_view_meta_delta_preserves_stored_title() -> None:
                         "about_me",
                         "s1",
                         text="prefers mornings",
-                        origin=StatementOrigin.USER,
+                        origin="user",
                         confidence=1.0,
                     ),
                 ),
@@ -453,7 +452,7 @@ def test_explicit_meta_delta_wins_over_auto_title() -> None:
                         "about_me",
                         "s1",
                         text="electrons",
-                        origin=StatementOrigin.USER,
+                        origin="user",
                         confidence=1.0,
                     ),
                 ),

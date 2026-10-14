@@ -174,7 +174,7 @@ full basis on demand via `explain` (ADR-0007).
 | `POST` | `/v0/spaces/{space}/messages` | App → PPMA events, always as a `MessageBatch` (batch-only, even for one). `202 IngestResult`. Rejects `kind: command`. |
 | `GET` | `/v0/spaces/{space}/stream?app={app}` | PPMA → App events + commands over SSE. SSE id = ledger cursor; resume with `Last-Event-ID`. |
 | `POST` | `/v0/spaces/{space}/converse` | User ↔ PPMA chat. Streams `converse.delta` … `converse.done{decision_id}`. Commands issued during a reply are delivered on `/stream`, never inline. |
-| `GET` | `/v0/spaces/{space}/memory/views` · `/memory/views/{view}` | Snapshot reads. `MemoryView{view, version, statements[{id, text, confidence, origin: user\|app\|inferred, editable, updated_at}]}`. Views: `about_me`, `project:{id}`. |
+| `GET` | `/v0/spaces/{space}/memory/views` · `/memory/views/{view}` | Snapshot reads. `MemoryView{view, version, statements[{id, text, confidence, origin: user\|inferred, editable, updated_at}]}`. Views: `about_me`, `project:{id}`. |
 | `GET` | `/v0/spaces/{space}/dispatches` · `/dispatches/{id}` | Bounded dispatch status. |
 | `GET` | `/v0/spaces/{space}/decisions/{decision_id}/explain` | `{decision_id, rationale, basis[{kind, ref, note}]}`. |
 
@@ -337,6 +337,8 @@ Finite requests are serialized with reset. Kinds and fields:
 - `command`: `command_id, decision_id, target, type, args, confidence (the emitted calibrated
   value), expires_at`.
 - `memory`: `view, statement_id, op(added|updated|retired), text, confidence, origin, decision_id?`.
+  `origin` is `user|app|inferred`: `app` marks an app's own authoritative record, which the public
+  memory view shows as `inferred` (contract v0.2.0).
 - `dispatch`: `dispatch_id, decision_id, title, status, summary?`.
 
 - `timer`: `timer_id, name, due_at, status, decision_id?`, from committed scheduler records.
