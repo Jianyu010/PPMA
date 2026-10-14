@@ -122,9 +122,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - 2026-10-13 — **App-reported goals show their source (PPMA#87)**: an app-held record reported by
   its authoritative app (the `goal` category's identity source, e.g. `health.goal_set`,
   `diet.target_set`, `workout.plan_set`) is a memory item with origin `app` and the source's
-  authority in its confidence, not an observation count. The wire `StatementOrigin` gains `app`
-   (additive, `contracts/CHANGELOG.md` Unreleased); `about_me` renders those as "from the apps" and
-   inferred patterns keep their growing count confidence.
+  authority in its confidence, not an observation count. The internal state and demo-only ledger
+  retain `app`, which the stage renders as "from the apps"; the published v0.2.0 `StatementOrigin`
+  remains `user|inferred` (the memory view represents app authority as `inferred` until a
+  versioned contract update). Inferred patterns keep their growing count confidence.
 - 2026-10-13 — **`app` origin is derived, never extractor-supplied (PPMA#139)**: admission turns a
   proposed `origin: app` into `app_fact` and re-authenticates it against the reporting app, so a
   model cannot forge an authoritative app record for a user event, an inference or a mismatched
