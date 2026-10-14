@@ -1,6 +1,7 @@
 """Translate pure surface reductions into proposed state and timer deltas."""
 
 from collections.abc import Callable, Sequence
+from typing import Literal
 from datetime import timedelta
 from typing import Any
 
@@ -20,16 +21,16 @@ from ppma_contracts.envelope import Message
 from ppma_contracts.memory import ABOUT_ME, StatementOrigin
 
 
-def _statement_origin(origin: Origin) -> StatementOrigin:
-    """Map an item's origin to the wire statement origin (ADR-0016 §7).
+def _statement_origin(origin: Origin) -> StatementOrigin | Literal["app"]:
+    """Keep verified app provenance internally, without expanding the v0 wire enum.
 
-    The user and the app's own authoritative record keep their identity; every other adopted
-    belief (an app fact that PPMA smoothed, an inference, a guide seed) renders as ``inferred``.
+    The public memory-view renderer maps the private ``app`` marker to ``inferred`` until
+    the contract is versioned. The demo tap still shows the authoritative ``app`` source.
     """
     if origin is Origin.USER:
         return StatementOrigin.USER
     if origin is Origin.APP:
-        return StatementOrigin.APP
+        return "app"
     return StatementOrigin.INFERRED
 
 
