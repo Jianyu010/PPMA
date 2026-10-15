@@ -34,6 +34,44 @@ async def test_fake_profile_serves_no_status_route(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
+async def test_beat_markers_report_budget_and_reset_with_the_take(tmp_path: Path) -> None:
+    async with running_demo(tmp_path) as app:
+        start = await helpers.request(
+            app,
+            "POST",
+            "/_demo/beat",
+            headers={"Content-Type": "application/json"},
+            body=helpers.json_body(
+                {
+                    "name": "history",
+                    "phase": "start",
+                    "budget_seconds": 300,
+                }
+            ),
+        )
+        assert start.status == 200, start.body
+        assert start.json()["current_beat"] == "history"
+        end = await helpers.request(
+            app,
+            "POST",
+            "/_demo/beat",
+            headers={"Content-Type": "application/json"},
+            body=helpers.json_body(
+                {
+                    "name": "history",
+                    "phase": "end",
+                }
+            ),
+        )
+        assert end.status == 200, end.body
+        assert end.json()["beats"]["history"]["complete"] is True
+        assert end.json()["beats"]["history"]["within_budget"] is True
+        assert (await _status(app))["metrics"]["beats"]["history"]["calls"] == 0
+        assert (await _reset(app)).status == 200
+        assert (await _status(app))["metrics"]["take"] is None
+
+
+@pytest.mark.anyio
 async def test_status_is_idle_with_head_zero_after_reset(tmp_path: Path) -> None:
     async with running_demo(tmp_path) as app:
         await _ingest(app, DEMO, helpers.event(DEMO, "notes.ping"))

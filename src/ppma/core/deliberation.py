@@ -7,7 +7,9 @@ builders, and reviews dispatch proposals through the ``Gate`` before returning o
 earlier, in the Runtime router.
 """
 
+import json
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import replace
 from typing import Any, Protocol, cast
 
 import ppma_contracts.standard as standard
@@ -32,6 +34,7 @@ from ppma.core.triggers import (
     UserMessageTrigger,
 )
 from ppma.hyper_agent.ports import ChatMessage, GenerateRequest, Generator
+from ppma.hyper_agent.ports.calls import ModelCall, observe_calls
 from ppma.hyper_agent.ports.harness import Budget, DispatchResult
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.converse import ConverseRequest
@@ -81,6 +84,44 @@ class Deliberation:
         self._pipeline = pipeline
 
     async def run(
+        self,
+        trigger: Trigger,
+        profile: Profile,
+        *,
+        on_delta: Callable[[str], Awaitable[None]] | None = None,
+    ) -> ActivationDecision:
+        calls: list[ModelCall] = []
+        with observe_calls(calls.append):
+            decision = await self._run(trigger, profile, on_delta=on_delta)
+        if isinstance(trigger, DispatchResultTrigger) and trigger.result.usage.calls:
+            # The harness ran earlier in a Runtime child task; persist its accounted usage with
+            # the result review without emitting it again to the live accounting observers.
+            source = trigger.result.provenance
+            calls.insert(
+                0,
+                ModelCall(
+                    "dispatch.run",
+                    trigger.result.usage,
+                    source.model,
+                    source.request_id,
+                    status=trigger.result.outcome.value,
+                    replay=source.adapter.startswith("replay:"),
+                ),
+            )
+        if not calls:
+            return decision
+        return replace(
+            decision,
+            basis=(
+                *decision.basis,
+                *(
+                    BasisRef("model_usage", call.task, json.dumps(call.render(), sort_keys=True))
+                    for call in calls
+                ),
+            ),
+        )
+
+    async def _run(
         self,
         trigger: Trigger,
         profile: Profile,

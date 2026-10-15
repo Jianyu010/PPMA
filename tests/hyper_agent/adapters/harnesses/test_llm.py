@@ -231,11 +231,11 @@ class _State:
         return self._record.version
 
 
-def test_harness_sends_no_token_cap_without_a_token_budget() -> None:
+def test_harness_uses_task_cap_without_an_envelope_token_budget() -> None:
     transport = FakeTransport([_response(VALID_ANSWER)])
     asyncio.run(_harness(transport).run(_envelope()))
 
-    assert "max_tokens" not in transport.calls[0][2]
+    assert transport.calls[0][2]["max_tokens"] == 4096
 
 
 def test_harness_caps_each_call_at_the_tokens_left_in_the_budget() -> None:

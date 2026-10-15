@@ -110,6 +110,10 @@ class UsagePayload(_Payload):
     input_tokens: int = 0
     output_tokens: int = 0
     cost_usd: float = 0.0
+    reasoning_tokens: int | None = Field(default=None, ge=0)
+    calls: int = Field(default=0, ge=0)
+    reported_calls: int = Field(default=0, ge=0)
+    wall_seconds: float = Field(default=0.0, ge=0, allow_inf_nan=False)
 
     @field_validator("input_tokens", "output_tokens")
     @classmethod
@@ -145,6 +149,10 @@ def usage_payload(usage: Usage) -> UsagePayload:
         input_tokens=usage.input_tokens,
         output_tokens=usage.output_tokens,
         cost_usd=usage.cost_usd,
+        reasoning_tokens=usage.reasoning_tokens,
+        calls=usage.calls,
+        reported_calls=usage.reported_calls,
+        wall_seconds=usage.wall_seconds,
     )
 
 
@@ -154,6 +162,10 @@ def usage_from_payload(payload: UsagePayload) -> Usage:
         input_tokens=payload.input_tokens,
         output_tokens=payload.output_tokens,
         cost_usd=payload.cost_usd,
+        reasoning_tokens=payload.reasoning_tokens,
+        calls=payload.calls,
+        reported_calls=payload.reported_calls,
+        wall_seconds=payload.wall_seconds,
     )
 
 
@@ -164,6 +176,7 @@ class DecisionPayload(_Payload):
     probabilities: dict[str, float]
     calibrated: bool
     provenance: ProvenancePayload
+    usage: UsagePayload = UsagePayload()
 
     @field_validator("probabilities")
     @classmethod
@@ -193,6 +206,7 @@ class ExtractionPayload(_Payload):
     confidence: float | None = None
     calibrated: bool
     provenance: ProvenancePayload
+    usage: UsagePayload = UsagePayload()
 
     @field_validator("confidence")
     @classmethod

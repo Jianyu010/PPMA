@@ -264,6 +264,10 @@ def test_llm_mode_converse_uses_the_injected_transport(tmp_path: Path) -> None:
     handled = asyncio.run(core.handle(_converse_trigger(), INTERACTIVE))
 
     assert handled.decision.reply == "Sure, resting tonight."
+    usage = [basis for basis in handled.decision.basis if basis.kind == "model_usage"]
+    assert len(usage) == 1
+    assert usage[0].ref == "converse.reply"
+    assert json.loads(usage[0].note or "{}")["usage"]["input_tokens"] == 1
     assert len(transport.calls) == 1
     assert transport.calls[0][2]["messages"][0]["content"] == framing_for("converse.reply")
 

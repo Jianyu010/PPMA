@@ -51,6 +51,7 @@ from ppma.hyper_agent.ports import (
     ModelProvenance,
     Perception,
 )
+from ppma.hyper_agent.ports.calls import ModelCall, report_call
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -69,6 +70,10 @@ def _miss(task: str, message: str) -> ReplayMiss:
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+def _report_replay(task: str, usage: UsagePayload, model: str | None) -> None:
+    report_call(ModelCall(task, usage_from_payload(usage), model=model, replay=True))
 
 
 def _schema_identity(schema: type[BaseModel]) -> dict[str, object]:
@@ -128,6 +133,7 @@ def _decision_payload(decision: Decision) -> DecisionPayload:
             probabilities=dict(decision.probabilities),
             calibrated=decision.calibrated,
             provenance=provenance_payload(decision.provenance),
+            usage=usage_payload(decision.usage),
         )
     except ValidationError as exc:
         raise CassetteError(f"inner decision is not recordable: {exc}") from exc
@@ -169,11 +175,13 @@ class ReplayDecider:
                     f"recorded probabilities {sorted(payload.probabilities)} do not cover the "
                     f"requested options {sorted(request.options)}",
                 )
+            _report_replay(request.task, payload.usage, payload.provenance.model)
             return Decision(
                 value=payload.value,
                 probabilities=dict(payload.probabilities),
                 calibrated=payload.calibrated,
                 provenance=provenance_from_payload(payload.provenance),
+                usage=usage_from_payload(payload.usage),
             )
         assert self._inner is not None
         decision = await self._inner.decide(request)
@@ -222,11 +230,13 @@ class ReplayExtractor:
                 raise _miss(
                     task, f"recorded extract value is not valid for {schema.__name__}: {exc}"
                 ) from exc
+            _report_replay(task, record.response.usage, record.response.provenance.model)
             return Extraction(
                 value=value,
                 confidence=record.response.confidence,
                 calibrated=record.response.calibrated,
                 provenance=provenance_from_payload(record.response.provenance),
+                usage=usage_from_payload(record.response.usage),
             )
         assert self._inner is not None
         extraction = await self._inner.extract(content, schema, task=task)
@@ -235,6 +245,7 @@ class ReplayExtractor:
             confidence=extraction.confidence,
             calibrated=extraction.calibrated,
             provenance=provenance_payload(extraction.provenance),
+            usage=usage_payload(extraction.usage),
         )
         await self._cassette.put(
             ExtractRecord(key=key, task=task, schema_name=schema.__name__, response=payload)
@@ -339,11 +350,13 @@ class ReplayGenerator:
                 raise _miss(
                     request.task, f"no recorded stream for task {request.task!r} (key {key})"
                 )
+            _report_replay(request.task, record.response.usage, record.response.provenance.model)
             return _iter_chunks(tuple(record.chunks))
         assert self._inner is not None
         return self._record_stream(self._inner, request, key)
 
     def _replay_generation(self, record: GenerateRecord) -> Generation:
+        _report_replay(record.task, record.response.usage, record.response.provenance.model)
         return Generation(
             text=record.response.text,
             usage=usage_from_payload(record.response.usage),
@@ -354,9 +367,19 @@ class ReplayGenerator:
         self, inner: Generator, request: GenerateRequest, key: str
     ) -> AsyncIterator[str]:
         chunks: list[str] = []
-        async for chunk in inner.stream(request):
-            chunks.append(chunk)
-            yield chunk
+        calls: list[ModelCall] = []
+        from ppma.hyper_agent.ports.calls import observe_calls
+
+        with observe_calls(calls.append):
+            async for chunk in inner.stream(request):
+                chunks.append(chunk)
+                yield chunk
+        usage = UsagePayload()
+        if calls:
+            total = calls[0].usage
+            for call in calls[1:]:
+                total += call.usage
+            usage = usage_payload(total)
         await self._cassette.put(
             GenerateRecord(
                 key=key,
@@ -364,9 +387,14 @@ class ReplayGenerator:
                 method="stream",
                 response=GenerationPayload(
                     text="".join(chunks),
-                    usage=UsagePayload(),
+                    usage=usage,
                     provenance=provenance_payload(
-                        ModelProvenance(adapter=self._source, model=None, at=self._clock())
+                        ModelProvenance(
+                            adapter=self._source,
+                            model=calls[-1].model if calls else None,
+                            at=self._clock(),
+                            request_id=calls[-1].request_id if calls else None,
+                        )
                     ),
                 ),
                 chunks=chunks,

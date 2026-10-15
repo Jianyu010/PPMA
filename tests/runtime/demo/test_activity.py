@@ -195,6 +195,7 @@ async def test_a_fresh_board_starts_idle_at_head_zero() -> None:
         "waiting_for": [],
         "head": 0,
         "recent": [],
+        "metrics": {"take": None, "current_beat": None, "beats": {}},
     }
 
 

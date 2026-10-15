@@ -156,6 +156,33 @@ async def status(request: Request, space: str = DEFAULT_DEMO_SPACE) -> dict[str,
     }
 
 
+class BeatMark(BaseModel):
+    """Bracket a director beat around app input, drain and the resulting effects."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    name: str = Field(min_length=1, max_length=160)
+    phase: str = Field(pattern="^(start|end)$")
+    budget_seconds: float | None = Field(default=None, gt=0)
+
+
+@router.post("/_demo/beat")
+async def mark_beat(
+    body: BeatMark, request: Request, space: str = DEFAULT_DEMO_SPACE
+) -> dict[str, Any]:
+    generation = _controller(request).current
+    if generation.runtime.busy(generation.clock.parked):
+        raise HTTPException(status_code=409, detail="drain pending work before marking a beat")
+    metrics = generation.activity.metrics
+    try:
+        if body.phase == "start":
+            metrics.start_beat(space, body.name, body.budget_seconds)
+        else:
+            metrics.end_beat(space, body.name)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return metrics.snapshot(space)
+
+
 class DemoIsolation:
     """Bind each request to one generation with a shared lease; reset takes it exclusively."""
 
