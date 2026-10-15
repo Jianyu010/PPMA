@@ -1,0 +1,125 @@
+"""Open work: the ``surface/work/<id>`` records (plan §9.3) and how they reach the model.
+
+A work record is one issued command or dispatch with its answer so far. It renders into the
+``OPEN_WORK`` block and into each ``about`` entry's ``open_work`` while its status is not
+``settled`` (the deadline passed with no outcome). The facade writes these records; the
+Commander only reads them.
+"""
+
+import logging
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from ppma.core.surface.entry import AwareUtc, JsonValue
+from ppma.core.surface.render import OpenWorkItem
+from ppma.storage.ports.read import StateReader, StateRecord
+
+logger = logging.getLogger(__name__)
+
+WORK_PREFIX = "surface/work/"
+"""Prefix of every work record in a space."""
+
+
+def work_key(work_id: str) -> str:
+    """``surface/work/<id>``: the record of one issued command or dispatch."""
+    return f"{WORK_PREFIX}{work_id}"
+
+
+class WorkRecord(BaseModel):
+    """The stored shape of one piece of open work (plan §9.3)."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    kind: Literal["command", "dispatch"]
+    id: str
+    about: tuple[str, ...] = ()
+    target: str | None = None
+    type: str | None = None
+    goal: str | None = None
+    title: str = ""
+    issued_at: AwareUtc
+    status: Literal["open", "answered", "settled"] = "open"
+    answer: JsonValue | None = None
+    answered_at: AwareUtc | None = None
+    decision_id: str = ""
+    expires_at: AwareUtc | None = None
+
+    @property
+    def key(self) -> str:
+        """The record's state key."""
+        return work_key(self.id)
+
+    @property
+    def open(self) -> bool:
+        """True while the record renders (``status != "settled"``)."""
+        return self.status != "settled"
+
+    def rendered(self) -> dict[str, JsonValue]:
+        """The record as the ``OPEN_WORK`` block shows it."""
+        rendered: dict[str, JsonValue] = {
+            "kind": self.kind,
+            "id": self.id,
+            "title": self.title,
+            "status": self.status,
+            "about": list(self.about),
+            "issued_at": self.issued_at.isoformat(),
+        }
+        if self.kind == "command":
+            rendered["target"] = self.target
+            rendered["type"] = self.type
+        else:
+            rendered["goal"] = self.goal
+        rendered["answer"] = self.answer
+        rendered["answered_at"] = None if self.answered_at is None else self.answered_at.isoformat()
+        rendered["expires_at"] = None if self.expires_at is None else self.expires_at.isoformat()
+        return rendered
+
+    def item(self) -> OpenWorkItem:
+        """The record as one entry's ``open_work`` item."""
+        return OpenWorkItem(
+            kind=self.kind,
+            id=self.id,
+            title=self.title,
+            status=self.status,
+            answer=self.answer,
+            since=self.issued_at,
+        )
+
+
+def parse_work(records: Iterable[StateRecord]) -> dict[str, WorkRecord]:
+    """The open work records among ``records``, by id; one that does not parse is skipped."""
+    found: dict[str, WorkRecord] = {}
+    for record in records:
+        try:
+            work = WorkRecord.model_validate(record.value)
+        except ValidationError as exc:
+            logger.warning("Work record %r does not parse; skipped: %s", record.key, exc)
+            continue
+        if work.open:
+            found[work.id] = work
+    return found
+
+
+async def load_work(state: StateReader, space: str) -> dict[str, WorkRecord]:
+    """Every open work record of ``space``, by id."""
+    return parse_work(await state.list(space, prefix=WORK_PREFIX))
+
+
+def open_work_items(
+    work: Mapping[str, WorkRecord], plan_items: Mapping[str, Sequence[OpenWorkItem]] | None = None
+) -> dict[str, list[OpenWorkItem]]:
+    """Per entry id, the open work items hanging on it (commands, dispatches, then plans)."""
+    by_entry: dict[str, list[OpenWorkItem]] = {}
+    for record in work.values():
+        for entry_id in record.about:
+            by_entry.setdefault(entry_id, []).append(record.item())
+    for entry_id, items in (plan_items or {}).items():
+        by_entry.setdefault(entry_id, []).extend(items)
+    return by_entry
+
+
+def render_work(work: Mapping[str, WorkRecord]) -> list[dict[str, Any]]:
+    """The open work records as the ``OPEN_WORK`` block lists them, by id."""
+    return [work[work_id].rendered() for work_id in sorted(work)]

@@ -45,8 +45,9 @@ src/ppma/core/plugins/                         M3  records.py, registry.py, vali
 src/ppma/core/skeleton/                        M4  nodes.py, links.py, explain.py
 src/ppma/core/ingestor/                        M5  answers.py, prompts.py, gate.py, extract.py,
                                                    jurisdiction.py, ingestor.py, batch.py (M6), trim.py (M10)
-src/ppma/core/commander/                       M7  answers.py, prompts.py, wakes.py, call.py, tools.py,
-                                                   plans.py (M8), exit_check.py, commander.py
+src/ppma/core/commander/                       M7  answers.py, prompts.py, wakes.py, work.py, call.py, tools.py,
+                                                   plans.py, plan_timers.py, plan_ops.py (M8), exit_check.py,
+                                                   assemble.py, proposal.py, commander.py
 src/ppma/core/prompts.py                       M5  the shared preamble (prompts doc)
 src/ppma/core/v0.py                            M11 EpistemicCoreV0: the facade the Runtime holds
 src/ppma/core/views_v0.py                      M11 about_me from the external surface; explain via skeleton
