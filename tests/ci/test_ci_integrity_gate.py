@@ -194,3 +194,58 @@ def test_candidate_python_is_only_data(checkout: Path) -> None:
     )
     assert validate(checkout) == []
     assert not marker.exists()
+
+
+def test_adding_check_target_is_allowed(checkout: Path) -> None:
+    path = checkout / "Makefile"
+    path.write_text(path.read_text().replace(
+        "check: lint types arch", "check: documentation lint types arch"
+    ))
+    assert validate(checkout) == []
+
+
+def test_checkout_action_major_upgrade_is_allowed(checkout: Path) -> None:
+    path, data = workflow(checkout, "integrity.yml")
+    for step in data["jobs"]["ci-integrity"]["steps"]:
+        if str(step.get("uses", "")).startswith("actions/checkout@"):
+            step["uses"] = "actions/checkout@v8"
+    save(path, data)
+    assert validate(checkout) == []
+
+
+@pytest.mark.parametrize("target", [
+    "lint", "types", "arch", "test", "conformance-fake", "contracts-check",
+    "contracts-breaking",
+])
+def test_replacing_critical_recipe_with_true_fails(checkout: Path, target: str) -> None:
+    path = checkout / "Makefile"
+    data = path.read_text()
+    start = data.index(target + ":")
+    first_command = data.index("\t", start)
+    line_end = data.index("\n", first_command)
+    data = data[:first_command] + "\ttrue" + data[line_end:]
+    path.write_text(data)
+    assert validate(checkout)
+
+
+def test_makefile_override_RUN_rejected(checkout: Path) -> None:
+    path = checkout / "Makefile"
+    path.write_text(path.read_text() + "\noverride RUN := uv run\n")
+    assert validate(checkout)
+
+
+def test_revocation_predicate_cannot_exclude_pr_target(checkout: Path) -> None:
+    path, data = workflow(checkout, "gate.yml")
+    data["jobs"]["revoke"]["if"] = (
+        "${{ github.event_name == 'workflow_run' && "
+        "github.event.workflow_run.event == 'pull_request' }}"
+    )
+    save(path, data)
+    assert validate(checkout)
+
+
+def test_integrity_failure_must_revoke_candidate_sha(checkout: Path) -> None:
+    path, data = workflow(checkout, "integrity.yml")
+    data["jobs"].pop("revoke-on-failure")
+    save(path, data)
+    assert validate(checkout)
