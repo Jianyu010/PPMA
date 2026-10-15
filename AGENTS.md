@@ -160,7 +160,8 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   API, Runtime, Epistemic Core (with its memory kernel), Missions (was Agents, #172), Storage (was
   Persistence + storage adapters), HyperAgent (gateway + model/harness adapters, #162), Common (#152).
   Packages keep their old names until renamed. The bridge is a package in this repo (#137). CI
-  workflows exist but have never run on GitHub: Actions is disabled at the org level (#163).
+  workflows exist. Actions `check` and `hygiene` ran successfully on #269 on 2026-10-15;
+  effective main Ruleset and real merge-denial acceptance still require #163.
 - 2026-10-13 — **Package layout follows the component map (#186, ADR-0023)**: `src/ppma/` holds
   exactly `api/`, `runtime/`, `core/` (the Epistemic Core, memory kernel in `core/memory/`),
   `missions/`, `storage/` (`ports/` + `adapters/`), `hyper_agent/` (`ports/` + `adapters/`),
@@ -175,6 +176,18 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
+
+- 2026-10-15 — **CI integrity and consolidated #230 (#270):** one Ruleset template, structured
+  YAML/Makefile checks and negative mutation tests run through `make ci-integrity` / `make check`.
+  A separate read-only integrity workflow executes only default-branch policy against PR data;
+  it becomes effective after the workflow lands on main. The temporary personal-branch push
+  trigger was removed after red/green acceptance. No main protection is activated by these files.
+
+- 2026-10-15 — **Reproducible security gate (#268, follow-up to #230):** locked Bandit scans
+  all three production distributions in `make check` and the existing CI `check` job; medium/high
+  findings and scan errors block. Cross-repo checks retain declared contract/backend pins, with
+  main/main drift advisory to PR admission. Bridge admission and live ruleset acceptance remain
+  pending; see `docs/ops/ci-enforcement.md`.
 
 ## 3. Read before working
 
