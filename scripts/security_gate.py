@@ -26,10 +26,14 @@ def scan(root: Path) -> int:
                     for token in tokenize.generate_tokens(stream.readline):
                         if token.type != tokenize.COMMENT:
                             continue
-                        if re.search(r"\bnosec\b", token.string, flags=re.IGNORECASE) and not re.search(
+                        if re.search(
+                            r"\bnosec\b", token.string, flags=re.IGNORECASE
+                        ) and not re.search(
                             r"\bnosec\s+B\d{3}\b", token.string, flags=re.IGNORECASE
                         ):
-                            print(f"SECURITY_GATE_FAILED: unqualified nosec at {path}:{token.start[0]}")
+                            print(
+                                f"SECURITY_GATE_FAILED: unqualified nosec at {path}:{token.start[0]}"
+                            )
                             return 1
             except (OSError, SyntaxError, UnicodeError, tokenize.TokenError) as exc:
                 print(f"SECURITY_GATE_FAILED: cannot inspect suppressions in {path}: {exc}")
