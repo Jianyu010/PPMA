@@ -155,7 +155,7 @@ def node_value(record: PluginRecord, *, at: datetime) -> dict[str, JsonValue]:
         "refs": {
             "kind": record.kind.value,
             "name": record.name,
-            "version": record.version,
+            "version": str(record.version),
             "registered_by": record.registered_by,
         },
     }

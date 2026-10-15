@@ -100,7 +100,7 @@ def test_node_value_has_the_shape_m4_stores() -> None:
         "refs": {
             "kind": "category",
             "name": "health.meal",
-            "version": 1,
+            "version": "1",
             "registered_by": "health",
         },
     }

@@ -24,7 +24,6 @@ class Category(BaseModel):
     data_fields: tuple[str, ...] = ()
     extraction_hints: str = ""
     threshold: float | None = None
-    own_call: bool = False
     namespace: str | None = None
 
     @property

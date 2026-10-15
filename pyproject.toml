@@ -172,7 +172,7 @@ forbidden_modules = [
 name = "Skeleton and plug-ins import only the surface, records, read ports and contracts"
 type = "forbidden"
 allow_indirect_imports = true
-source_modules = ["ppma.core.skeleton"]
+source_modules = ["ppma.core.skeleton", "ppma.core.plugins"]
 forbidden_modules = [
     "ppma.core.core", "ppma.core.triggers", "ppma.core.observations", "ppma.core.deliberation",
     "ppma.core.gate", "ppma.core.calibration", "ppma.core.expiry", "ppma.core.commit",

@@ -308,3 +308,42 @@ def test_binary_attachments_are_written_and_named_with_read_access() -> None:
     assert f"read the file at {invocation.cwd / '0-scan_one.png'}" in prompt
     assert "- note.txt (text/plain):\n```\ninline\n```" in prompt
     assert not invocation.cwd.exists()
+
+
+def test_data_uri_attachments_are_resolved_before_the_prompt_is_built() -> None:
+    seen: dict[str, Any] = {}
+
+    class _Peeking(StubRunner):
+        async def __call__(self, invocation: Invocation) -> CompletedRun:
+            seen["bytes"] = next(invocation.cwd.iterdir()).read_bytes()
+            return await super().__call__(invocation)
+
+    runner = _Peeking([_ok(_result(text="seen"))])
+    request = _request(
+        TextShape(),
+        attachments=(
+            Attachment("scan.png", "", uri="data:image/png;base64,iVBORw0KGgo="),
+            Attachment("note.txt", "text/plain", uri="data:,inline%20text"),
+        ),
+    )
+    asyncio.run(_agent(runner).ask(request))
+    (invocation,) = runner.invocations
+    argv = list(invocation.argv)
+    assert argv[argv.index("--tools") + 1] == "Read"
+    assert seen["bytes"] == b"\x89PNG\r\n\x1a\n"
+    prompt = invocation.stdin.decode("utf-8")
+    assert f"- scan.png (image/png), 8 bytes: read the file at {invocation.cwd / '0-scan.png'}" in (
+        prompt
+    )
+    assert "- note.txt (text/plain):\n```\ninline text\n```" in prompt
+    assert "data:" not in prompt
+
+
+def test_malformed_data_uri_is_permanent_and_never_starts_the_cli() -> None:
+    runner = StubRunner([_ok(_result(text="never"))])
+    request = _request(
+        TextShape(), attachments=(Attachment("scan.png", "image/png", uri="data:image/png"),)
+    )
+    with pytest.raises(PermanentInferenceError, match=r"scan\.png"):
+        asyncio.run(_agent(runner).ask(request))
+    assert runner.invocations == []

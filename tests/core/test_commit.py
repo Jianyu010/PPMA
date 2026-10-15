@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from ppma.core import records
-from ppma.core.commit import Applied, Committer
+from ppma.core.commit import Applied, Committer, command_id, emitted_id
 from ppma.core.decisions import (
     ActivationDecision,
     BasisRef,
@@ -23,6 +23,7 @@ from ppma.core.decisions import (
     Delta,
     DispatchRequest,
 )
+from ppma.core.observations import LedgerObserved, Observation, StateObserved
 from ppma.core.plugins.records import PluginKind
 from ppma.hyper_agent.ports.harness import Budget
 from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
@@ -30,7 +31,7 @@ from ppma.storage.ports.read import LedgerEntry, StateRecord
 from ppma.storage.ports.write import AppendResult
 from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Kind, Message, Source
-from ppma_contracts.ids import ULID_PATTERN
+from ppma_contracts.ids import ULID_PATTERN, new_ulid
 from ppma_contracts.manifest import AppManifest
 from ppma_contracts.memory import StatementOrigin
 from ppma_contracts.standard import PPMA_DISPATCH_UPDATED, PPMA_MEMORY_UPDATED
@@ -546,7 +547,7 @@ def test_register_plugin_writes_record_and_node_in_one_commit() -> None:
         "refs": {
             "kind": "category",
             "name": "health.meal",
-            "version": 1,
+            "version": "1",
             "registered_by": "health",
         },
     }
@@ -594,3 +595,193 @@ def test_register_plugin_refuses_an_invalid_registration_without_writing() -> No
     assert bumps == 0
     assert message.startswith("cannot register category 'health.meal': ")
     assert "registered by 'health', not 'diet'" in message
+
+
+# ---------------------------------------------------------------- v0 seams (plan §9.2)
+
+_CROCKFORD = re.compile(r"[0-9A-HJKMNP-TV-Z]{26}")
+
+
+def test_command_id_is_public_and_stable() -> None:
+    first = command_id(_COMMAND_DECISION_ID, 0)
+    assert first == command_id(_COMMAND_DECISION_ID, 0)
+    assert first != command_id(_COMMAND_DECISION_ID, 1)
+    assert first != command_id(new_ulid(), 0)
+    assert _CROCKFORD.fullmatch(first)
+    assert first[:10] == _COMMAND_DECISION_ID[:10]
+
+    async def scenario() -> list[str]:
+        committer, _, _ = _fresh()
+        applied = await committer.apply(
+            _SPACE, _command_decision(), trigger="m3", confidences=(0.5,)
+        )
+        return [entry.message.id for entry in applied.commands]
+
+    assert asyncio.run(scenario()) == [first]
+
+
+def test_emitted_id_is_deterministic_ulid_shaped_and_distinct_per_trigger_type_index() -> None:
+    ref = _COMMAND_DECISION_ID
+    same = emitted_id(ref, "ppma.import_progress", 1)
+    assert same == emitted_id(ref, "ppma.import_progress", 1)
+    assert _CROCKFORD.fullmatch(same)
+    assert re.fullmatch(ULID_PATTERN, same)
+    assert same[:10] == ref[:10]
+    distinct = {
+        same,
+        emitted_id(ref, "ppma.import_progress", 0),
+        emitted_id(ref, "ppma.import_progress"),
+        emitted_id(ref, "ppma.import_finished", 1),
+        emitted_id(new_ulid(), "ppma.import_progress", 1),
+    }
+    assert len(distinct) == 4  # index 0 is the default index
+    non_ulid = emitted_id("timer:t1", "ppma.memory_updated")
+    assert _CROCKFORD.fullmatch(non_ulid)
+    assert non_ulid[:10] == "0000000000"
+    assert non_ulid != emitted_id("timer:t2", "ppma.memory_updated")
+
+
+def test_emit_appends_a_targeted_ppma_event_once_per_message_id_and_observes_it() -> None:
+    observed: list[Observation] = []
+    message_id = emitted_id(_COMMAND_DECISION_ID, "ppma.import_progress", 0)
+
+    async def scenario() -> tuple[LedgerEntry, LedgerEntry, int, list[LedgerEntry]]:
+        ledger = InMemoryEventLedger(clock=_fixed_clock)
+        state = InMemoryStateStore(clock=_fixed_clock)
+        committer = Committer(
+            ledger, state, clock=_fixed_clock, ids=_ids(), observe=observed.append
+        )
+        first = await committer.emit(
+            _SPACE,
+            "ppma.import_progress",
+            {"import_id": "i1", "chunks_done": 1},
+            target="megaentrance",
+            causation_id="cause1",
+            correlation_id="i1",
+            message_id=message_id,
+        )
+        again = await committer.emit(
+            _SPACE,
+            "ppma.import_progress",
+            {"import_id": "i1", "chunks_done": 1},
+            target="megaentrance",
+            message_id=message_id,
+        )
+        entries = list(await ledger.read(_SPACE, after=0))
+        return first, again, await ledger.head(_SPACE), entries
+
+    first, again, head, entries = asyncio.run(scenario())
+    assert first.message.id == message_id
+    assert first.message.kind is Kind.EVENT
+    assert first.message.type == "ppma.import_progress"
+    assert first.message.source.app == "ppma"
+    assert first.message.target == "megaentrance"
+    assert first.message.payload == {"import_id": "i1", "chunks_done": 1}
+    assert first.message.causation_id == "cause1"
+    assert first.message.correlation_id == "i1"
+    assert again.seq == first.seq
+    assert head == 1
+    assert [entry.message.id for entry in entries] == [message_id]
+    ledger_observed = [item for item in observed if isinstance(item, LedgerObserved)]
+    assert [item.entry.message.id for item in ledger_observed] == [message_id]
+
+
+def test_emit_without_a_message_id_takes_a_fresh_id_each_time() -> None:
+    async def scenario() -> tuple[str, str]:
+        committer, _, _ = _fresh()
+        first = await committer.emit(_SPACE, "ppma.memory_updated", {"view": "about_me"})
+        second = await committer.emit(_SPACE, "ppma.memory_updated", {"view": "about_me"})
+        return first.message.id, second.message.id
+
+    first, second = asyncio.run(scenario())
+    assert first != second
+
+
+def test_commit_system_writes_system_space_with_provenance_and_refuses_no_deltas() -> None:
+    observed: list[Observation] = []
+
+    async def scenario() -> tuple[StateRecord | None, int]:
+        ledger = InMemoryEventLedger(clock=_fixed_clock)
+        state = InMemoryStateStore(clock=_fixed_clock)
+        committer = Committer(
+            ledger, state, clock=_fixed_clock, ids=_ids(), observe=observed.append
+        )
+        with pytest.raises(ValueError, match="at least one delta"):
+            await committer.commit_system((), trigger="plugin:verbs/x")
+        result = await committer.commit_system(
+            (Delta(key="plugins/verbs/x", value={"name": "x"}),),
+            trigger="plugin:verbs/x",
+            basis=("manifest:notes",),
+        )
+        assert result.version == 1
+        record = await state.get(records.SYSTEM_SPACE, "plugins/verbs/x")
+        return record, await state.version(_SPACE)
+
+    record, user_space_version = asyncio.run(scenario())
+    assert record is not None
+    assert record.space == records.SYSTEM_SPACE
+    assert record.value == {"name": "x"}
+    assert record.provenance.actor == "epistemic.commit"
+    assert record.provenance.trigger == "plugin:verbs/x"
+    assert record.provenance.decision_id is None
+    assert record.provenance.basis == ("manifest:notes",)
+    assert record.provenance.at == _NOW
+    assert user_space_version == 0
+    state_observed = [item for item in observed if isinstance(item, StateObserved)]
+    assert [(item.space, item.version) for item in state_observed] == [(records.SYSTEM_SPACE, 1)]
+    assert [change.key for change in state_observed[0].changes] == ["plugins/verbs/x"]
+
+
+def test_mark_space_writes_the_marker_once_and_never_for_the_system_space() -> None:
+    async def scenario() -> tuple[list[StateRecord], int, int]:
+        committer, _, state = _fresh()
+        await committer.mark_space(_SPACE)
+        after_first = await state.version(records.SYSTEM_SPACE)
+        await committer.mark_space(_SPACE)
+        await committer.mark_space(records.SYSTEM_SPACE)
+        marked = list(await state.list(records.SYSTEM_SPACE, prefix=records.SPACES_PREFIX))
+        return marked, after_first, await state.version(records.SYSTEM_SPACE)
+
+    marked, after_first, after_all = asyncio.run(scenario())
+    assert [record.key for record in marked] == [records.space_key(_SPACE)]
+    assert marked[0].value == {"space": _SPACE, "first_commit_at": _NOW.isoformat()}
+    assert marked[0].provenance.trigger == f"space:{_SPACE}"
+    assert after_first == 1
+    assert after_all == 1
+
+
+def test_apply_stores_about_on_the_command_record_and_empty_by_default() -> None:
+    about = ("surface/entries/e1", "surface/entries/e2")
+    decision = ActivationDecision(
+        decision_id=_COMMAND_DECISION_ID,
+        kind=DecisionKind.ISSUE_COMMAND,
+        rationale="why",
+        basis=(BasisRef(kind="event", ref="m3"),),
+        commands=(
+            CommandDraft(
+                target="calendar",
+                type="calendar.add_block",
+                args={},
+                confidence=0.9,
+                calibrated=False,
+                rationale="r",
+                expires_at=_NOW + timedelta(hours=1),
+                about=about,
+            ),
+            _command(),
+        ),
+    )
+
+    async def scenario() -> list[StateRecord | None]:
+        committer, _, state = _fresh()
+        await committer.apply(_SPACE, decision, trigger="m3", confidences=(0.5, 0.5))
+        return [
+            await state.get(_SPACE, f"commands/{command_id(_COMMAND_DECISION_ID, index)}")
+            for index in range(2)
+        ]
+
+    first, second = asyncio.run(scenario())
+    assert first is not None
+    assert second is not None
+    assert first.value["about"] == list(about)
+    assert second.value["about"] == []

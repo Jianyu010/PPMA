@@ -8,8 +8,10 @@ from the event, never from a model's arguments (spec §14 rules 4-6; plan §4.2 
 1. ids must exist; a retired entry cannot be changed, only linked to or replaced;
 2. ``origin``/``source_app`` are consistent with the actor (``derive_origin``);
 3. USER and APP entries have confidence 1 whatever was asked;
-4. an APP entry's claim, confidence, lifecycle and ``until`` change only by that app or the user;
-   a USER entry's only by the user; links and evidence may be added by anyone;
+4. an APP entry's claim and confidence change only by that app or the user; a USER entry's only
+   by the user; the Core actor (``core=True``: an ``until`` timer, a trimming pass) may retire a
+   situation with a reason and move its ``until`` whatever its origin, because letting go retires
+   attention, not truth (spec §9, plan §12 deviation 2); links and evidence may be added by anyone;
 5. ``until`` only on situations; confidence in [0, 1];
 6. a link's target must exist and a link is never duplicated;
 7. every change stamps ``times.last_changed``; evidence stamps ``times.last_seen``.
@@ -36,12 +38,22 @@ from ppma.core.surface.entry import (
 
 @dataclass(frozen=True)
 class Actor:
-    """Who is acting, derived from the event by the Core, never from a model answer."""
+    """Who is acting, derived from the event by the Core, never from a model answer.
+
+    ``core=True`` is the Core acting on its own (an ``until`` timer, a trimming pass): no app, not
+    the user, and ``event_id`` is the trigger ref (``"timer:<id>"``, the surface_oversize message
+    id).
+    """
 
     event_id: str
     at: datetime
     source_app: str | None
     user: bool
+    core: bool = False
+
+    def __post_init__(self) -> None:
+        if self.core and (self.user or self.source_app is not None):
+            raise ValueError("the Core actor is neither the user nor an app")
 
 
 class SurfaceError(Exception):
@@ -69,8 +81,9 @@ def derive_origin(actor: Actor, *, from_record: bool, asserted: bool) -> tuple[O
 
     No record (jurisdiction made it up) → INFERRED; a record from a ``user.*`` event → USER; a
     record the app asserted about its own event → APP with the app; any other record → EXTRACTED.
+    The Core actor vouches for nothing but its own inference: always INFERRED.
     """
-    if not from_record:
+    if not from_record or actor.core:
         return Origin.INFERRED, None
     if actor.user:
         return Origin.USER, None
@@ -93,9 +106,16 @@ def _changeable(entries: Entries, entry_id: str) -> Entry:
     return entry
 
 
-def _authorized(entry: Entry, actor: Actor) -> None:
-    """Rule 4: the protected fields of USER and APP entries."""
+def _authorized(entry: Entry, actor: Actor, *, attention: bool = False) -> None:
+    """Rule 4: the protected fields of USER and APP entries.
+
+    ``attention`` marks the two changes that retire or extend attention rather than truth
+    (``retire``, ``set_until``): on a situation they are open to the Core actor whatever the
+    entry's origin.
+    """
     if actor.user:
+        return
+    if attention and actor.core and entry.tier is Tier.SITUATION:
         return
     if entry.origin is Origin.USER:
         raise NotAuthorized(f"entry {entry.entry_id!r} was stated by the user")
@@ -218,7 +238,7 @@ def set_tier(
 def set_until(entries: Entries, actor: Actor, entry_id: str, until: datetime | None) -> Entry:
     """Set when a situation is expected to stop mattering (rule 5: situations only)."""
     entry = _changeable(entries, entry_id)
-    _authorized(entry, actor)
+    _authorized(entry, actor, attention=True)
     _check_until(entry.tier, until)
     return _changed(entries, entry, actor, until=until)
 
@@ -260,9 +280,14 @@ def retire(
     reason: str,
     replaced_by: str | None = None,
 ) -> Entry:
-    """Retire the entry with its reason and, when superseded, its successor (which must exist)."""
+    """Retire the entry with its reason and, when superseded, its successor (which must exist).
+
+    The Core actor retires only with a reason: a let-go or a trim must say why (rule 4).
+    """
     entry = _changeable(entries, entry_id)
-    _authorized(entry, actor)
+    if actor.core and not reason.strip():
+        raise InvalidValue("the Core retires an entry only with a reason")
+    _authorized(entry, actor, attention=True)
     if replaced_by is not None:
         if replaced_by == entry_id:
             raise InvalidValue("an entry cannot replace itself")

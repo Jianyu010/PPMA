@@ -24,9 +24,7 @@ TEN = [
 
 def test_the_ten_names_and_tiers_in_spec_order() -> None:
     assert [(c.name, c.default_tier) for c in BUILTIN_CATEGORIES] == TEN
-    assert all(
-        c.namespace is None and c.threshold is None and not c.own_call for c in BUILTIN_CATEGORIES
-    )
+    assert all(c.namespace is None and c.threshold is None for c in BUILTIN_CATEGORIES)
 
 
 def test_descriptions_and_identity_hints_follow_the_spec_table() -> None:

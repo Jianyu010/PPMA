@@ -3,7 +3,8 @@
 ``fake`` (tests, CI; invariant 12), ``claude_code`` (headless Claude Code CLI), ``openai_compat``
 (any OpenAI-compatible chat-completions endpoint), ``replay`` (record/replay over a cassette) and
 ``routing`` (one agent per task). ``_render`` builds the prompt and parses the answer shape;
-``_schema`` is the small stdlib JSON-Schema checker both real adapters validate with. Answer
+``_schema`` is the small stdlib JSON-Schema checker both real adapters validate with; ``_media``
+resolves ``data:`` URI attachments and names a request's media class for routing. Answer
 validation and the one re-ask after a shape failure live here, behind ``ask`` (spec §13.4, §15).
 Stdlib only: no vendor SDK is needed for any of these.
 """

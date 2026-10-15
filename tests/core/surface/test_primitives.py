@@ -105,7 +105,9 @@ def test_rule1_retired_entry_can_be_linked_to_and_replaced() -> None:
         (app_actor("diet"), True, False, (Origin.EXTRACTED, None)),
         (app_actor("diet"), False, True, (Origin.INFERRED, None)),
         (user_actor(), False, False, (Origin.INFERRED, None)),
-        (core_actor(), True, True, (Origin.EXTRACTED, None)),
+        (core_actor(), True, True, (Origin.INFERRED, None)),
+        (core_actor(), True, False, (Origin.INFERRED, None)),
+        (core_actor(), False, False, (Origin.INFERRED, None)),
     ],
 )
 def test_rule2_derive_origin(
@@ -229,6 +231,78 @@ def test_rule4_links_evidence_and_tier_are_open_to_anyone(name: str) -> None:
     for actor in (app_actor("diet"), core_actor(), user_actor()):
         OPEN[name](entries, actor, "g1")
         OPEN[name](entries, actor, "u1")
+
+
+def _app_episode(entries: Entries, app: str = "health") -> Entry:
+    """An app-asserted situation (an episode the app reported about its own event)."""
+    return add(
+        entries,
+        app_actor(app),
+        entry_id="ep1",
+        category="episode",
+        text="A heart-rhythm anomaly at 02:14",
+        tier=Tier.SITUATION,
+        until=at(24),
+        origin=Origin.APP,
+        source_app=app,
+    )
+
+
+def test_rule4_the_core_actor_may_retire_a_situation_and_move_its_until() -> None:
+    entries: Entries = {}
+    _app_episode(entries)
+    moved = set_until(entries, core_actor(when=at(1)), "ep1", at(72))
+    assert (moved.until, moved.times.last_changed) == (at(72), at(1))
+    assert set_until(entries, core_actor(), "ep1", None).until is None
+    retired = retire(entries, core_actor(when=at(2)), "ep1", "let go: nothing followed")
+    assert not retired.active
+    assert retired.lifecycle.reason == "let go: nothing followed"
+    assert retired.times.last_changed == at(2)
+    # The same on what the user stated, once it is a situation.
+    user_entry(entries)
+    set_tier(entries, core_actor(), "u1", Tier.SITUATION, "for the test")
+    assert set_until(entries, core_actor(), "u1", at(48)).until == at(48)
+    assert not retire(entries, core_actor(), "u1", "trimmed").active
+
+
+def test_rule4_the_core_actor_may_not_change_an_app_situations_claim_or_confidence() -> None:
+    entries: Entries = {}
+    _app_episode(entries)
+    before = entries["ep1"]
+    with pytest.raises(NotAuthorized):
+        set_claim(entries, core_actor(), "ep1", Claim(text="rewritten"))
+    with pytest.raises(NotAuthorized):
+        set_confidence(entries, core_actor(), "ep1", 0.4)
+    assert entries["ep1"] == before
+    # And another app still may not retire it or touch its until.
+    with pytest.raises(NotAuthorized):
+        retire(entries, app_actor("diet"), "ep1", "done")
+    with pytest.raises(NotAuthorized):
+        set_until(entries, app_actor("diet"), "ep1", at(48))
+    assert entries["ep1"] == before
+
+
+def test_rule4_the_core_actor_retires_only_situations_and_only_with_a_reason() -> None:
+    entries: Entries = {}
+    app_entry(entries, "health")  # a profile entry: the app's record, not attention
+    with pytest.raises(NotAuthorized):
+        retire(entries, core_actor(), "g1", "trimmed")
+    with pytest.raises(NotAuthorized):
+        set_until(entries, core_actor(), "g1", at(48))
+    _app_episode(entries)
+    with pytest.raises(InvalidValue):
+        retire(entries, core_actor(), "ep1", "  ")
+    assert entries["ep1"].active
+
+
+def test_the_core_actor_is_neither_the_user_nor_an_app() -> None:
+    with pytest.raises(ValueError, match="Core actor"):
+        Actor(event_id="t", at=T0, source_app=None, user=True, core=True)
+    with pytest.raises(ValueError, match="Core actor"):
+        Actor(event_id="t", at=T0, source_app="health", user=False, core=True)
+    assert core_actor().core is True
+    assert app_actor().core is False
+    assert user_actor().core is False
 
 
 def test_rule4_an_inferred_entry_changes_by_anyone() -> None:
