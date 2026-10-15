@@ -39,6 +39,8 @@ from ppma.core.observations import (
     StateObserved,
     observed_changes,
 )
+from ppma.core.plugins import records as plugins
+from ppma.core.plugins.validate import problems as plugin_problems
 from ppma.storage.ports.read import CommitProvenance, LedgerEntry, StateRecord
 from ppma.storage.ports.write import (
     AppendResult,
@@ -687,6 +689,44 @@ class Committer:
             )
         )
         return result
+
+    async def register_plugin(
+        self,
+        kind: plugins.PluginKind,
+        name: str,
+        body: Mapping[str, Any],
+        *,
+        registered_by: str,
+    ) -> StateRecord:
+        """Register (or re-register) one plug-in: the record and its skeleton node, one commit.
+
+        Validates with ``plugins.validate.problems`` (a ``ValueError`` lists every problem),
+        bumps ``version`` (1 for a new record), appends to ``history`` and commits the record
+        under ``plugins/...`` with its ``plugin_version`` node under ``skeleton/nodes/<ref>`` in
+        ``SYSTEM_SPACE``, trigger ``plugin:<kind>/<name>`` (spec §12, plan §5).
+        """
+        key = plugins.plugin_key(kind, name)
+        stored = await self._state.get(records.SYSTEM_SPACE, key)
+        existing = plugins.PluginRecord.model_validate(stored.value) if stored else None
+        found = plugin_problems(kind, name, body, existing=existing, registered_by=registered_by)
+        if found:
+            raise ValueError(f"cannot register {kind.value} {name!r}: " + "; ".join(found))
+        at = self._clock()
+        record = plugins.bumped(
+            existing, kind=kind, name=name, body=body, registered_by=registered_by, at=at
+        )
+        result = await self.commit_system(
+            (
+                Delta(key=key, value=record.model_dump(mode="json")),
+                Delta(
+                    key=plugins.plugin_node_key(record.ref),
+                    value=plugins.node_value(record, at=at),
+                ),
+            ),
+            trigger=plugins.plugin_trigger(kind, name),
+            basis=(record.ref,),
+        )
+        return next(written for written in result.records if written.key == key)
 
     async def mark_space(self, space: str) -> None:
         """Record ``space`` under ``spaces/`` in ``SYSTEM_SPACE`` once, for restart recovery."""
