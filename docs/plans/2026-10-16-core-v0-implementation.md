@@ -578,6 +578,23 @@ ids), `plugin` (version refs), `unmet`, `cost`, `size`, `timer`, `dispatch`.
   uses the `PPMA_LLM_*` env), `--agent-model`, `--plugins <dir>`. `--inference record|replay` with
   v0 wraps the agent in `ReplayAgent`.
 
+### 9.3 Record shapes shared by the Ingestor, the Commander and the facade
+
+All in the user space; every datetime is ISO 8601 UTC text.
+
+| Key | Value |
+|---|---|
+| `surface/entries/<entry_id>` | `Entry.model_dump(mode="json")` (§4.1) |
+| `surface/work/<id>` | `{"kind": "command" \| "dispatch", "id", "about": [entry ids], "target", "type" (command) \| "goal" (dispatch), "title", "issued_at", "status": "open" \| "answered" \| "settled", "answer": <outcome payload / mission report> \| null, "answered_at": ... \| null, "decision_id", "expires_at": ... \| null}`. Rendered into `OPEN_WORK` and each entry's `open_work` (`render.OpenWorkItem`) while `status != "settled"`; `settled` = the deadline passed with no outcome |
+| `surface/plans/<plan_id>` | `Plan.model_dump(mode="json")` (§8.1); active plans render into `OPEN_WORK` as `kind: "plan"` |
+| `surface/wake/<decision_id>` | `WakeNote.model_dump(mode="json")` (§7): `{"kinds": [...], "refs": [...], "at"}` |
+| `imports/<import_id>` | `{"status": "open" \| "closed" \| "failed", "source", "expected", "started_seq", "started_app", "started_at", "closed_at", "chunks": [[message ids], ...], "chunks_done": n, "events": n, "entries_created": n, "failures": [str]}` |
+| `scheduler/timers/<id>` | `{"timer_id", "due_at", "status": "pending" \| "completed" \| "discarded" \| "failed", "payload": {...}}` with the payload kinds of §8.1 |
+| `decisions/<id>`, `commands/<id>`, `dispatches/<id>`, `calibration/labels/<id>` | as today (`core/records.py`, `core/commit.py`) |
+
+The Core's asks go through `core/asking.py` (`Asks.json`, `Asks.text`, `Cost`, `now_block`,
+`json_block`, `text_block`, `instructions`): one module owns the preamble and the cost accounting.
+
 ## 10. Missions (M9) — `hyper_agent/adapters/harnesses/ask.py`
 
 `AskHarness(agent: Agent, *, clock)` implements `Harness`: `run(envelope)` → one `ask` with
