@@ -1,0 +1,246 @@
+"""``Ingestor``: the class the facade holds (plan §7).
+
+``ingest`` runs one event through gate → extract → jurisdiction and returns a
+:class:`SurfaceProposal`; ``ingest_chunk`` (``batch``) and ``trim`` (``trim``) are the batch and
+trimming paths; ``let_go`` and ``keep`` are the exit check's two memory outcomes, made as the
+Core actor; ``reapply`` repeats a proposal's verb applications on fresh entries after a stale
+commit, with no model call. A stage that fails for good (``AnswerShapeError`` or any other
+``PermanentInferenceError``) yields a ``skipped`` proposal (spec §14 rule 11); a
+``TransientInferenceError`` propagates for the lane to retry.
+"""
+
+from collections.abc import Callable, Sequence
+from datetime import datetime
+
+from ppma.core.asking import Cost
+from ppma.core.decisions import BasisRef
+from ppma.core.ingestor import batch, prompts, trim
+from ppma.core.ingestor.applying import USER_REQUEST, Pending, actor_for, core_actor
+from ppma.core.ingestor.extract import run_extract
+from ppma.core.ingestor.gate import run_gate
+from ppma.core.ingestor.jurisdiction import run_jurisdiction
+from ppma.core.ingestor.proposal import SurfaceProposal, skipped, until_timer_id
+from ppma.core.ingestor.runner import Runner
+from ppma.core.plugins.registry import PluginRegistry
+from ppma.core.surface.entry import Entries
+from ppma.core.surface.render import DEFAULT_THRESHOLD
+from ppma.core.surface.verb_types import VerbApplication
+from ppma.hyper_agent.ports.ask import Agent
+from ppma.hyper_agent.ports.errors import PermanentInferenceError
+from ppma.storage.ports.read import StateReader
+from ppma_contracts.envelope import Message
+
+__all__ = ["DEFAULT_THRESHOLD", "Ingestor"]
+
+
+def event_summary(message: Message) -> str:
+    """The one-line summary of an event that skipped the gate."""
+    return f"{message.type} from {message.source.app}"
+
+
+class Ingestor:
+    """One event at a time per space: propose what it does to memory (spec §6)."""
+
+    def __init__(
+        self,
+        state: StateReader,
+        agent: Agent,
+        registry: PluginRegistry,
+        *,
+        clock: Callable[[], datetime],
+        ids: Callable[[], str],
+        threshold: float = DEFAULT_THRESHOLD,
+    ) -> None:
+        self._runner = Runner(state, agent, registry, clock=clock, ids=ids, threshold=threshold)
+
+    async def ingest(
+        self,
+        space: str,
+        message: Message,
+        *,
+        skip_gate: bool,
+        decision_id: str,
+        wake_kinds: Sequence[str] = (),
+    ) -> SurfaceProposal:
+        """Gate (unless ``skip_gate``), extract, jurisdiction; the proposal for one event.
+
+        ``wake_kinds`` are extra kinds the facade wants on the wake record (``answer`` for a
+        ``command.outcome``, ``mission_report`` for a report); any of them forces a wake.
+        """
+        runner = self._runner
+        registered = await runner.snapshot()
+        surfaces = await runner.surfaces(space, registered)
+        now = runner.clock()
+        attachments = prompts.message_attachments(message)
+        basis = (BasisRef("event", message.id),)
+        cost = Cost()
+        notes: list[str] = []
+        stage = prompts.GATE
+        try:
+            if skip_gate:
+                offered = list(registered.categories.values())
+                summary = event_summary(message)
+            else:
+                gated, spent = await run_gate(
+                    runner.asks,
+                    now=now,
+                    message=message,
+                    attachments=attachments,
+                    surfaces=surfaces,
+                    categories=registered.categories,
+                )
+                cost = cost.add(spent)
+                if gated.unknown:
+                    notes.append("gate named unknown categories: " + ", ".join(gated.unknown))
+                if gated.noise:
+                    reason = f"noise: {gated.reason}"
+                    return await runner.finish(
+                        surfaces,
+                        registered,
+                        space=space,
+                        decision_id=decision_id,
+                        caused_by=message.id,
+                        events=(message,),
+                        summaries=(reason,),
+                        wake_kinds=wake_kinds,
+                        basis=basis,
+                        cost=cost,
+                        notes=[reason, *notes],
+                    )
+                offered = list(gated.categories)
+                summary = gated.reason
+            stage = prompts.EXTRACT
+            extracted, spent = await run_extract(
+                runner.asks,
+                now=now,
+                message=message,
+                attachments=attachments,
+                offered=offered,
+                categories=registered.categories,
+            )
+            cost = cost.add(spent)
+            notes.extend(extracted.notes)
+            stage = prompts.JURISDICTION
+            answer, spent = await run_jurisdiction(
+                runner.asks,
+                now=now,
+                message=message,
+                summary=summary,
+                records=extracted.records,
+                surfaces=surfaces,
+                verbs=registered.verbs,
+                categories=registered.categories,
+            )
+            cost = cost.add(spent)
+        except PermanentInferenceError as exc:
+            return skipped(f"{stage}: {exc}", basis=basis, cost=cost)
+        actor = actor_for(message, at=now)
+        pending = tuple(
+            Pending(actor, application, extracted.records) for application in answer.apply
+        )
+        notes.extend(f"deviation: {line}" for line in answer.deviations)
+        fallback = (message, actor) if message.type == USER_REQUEST else None
+        return await runner.finish(
+            surfaces,
+            registered,
+            space=space,
+            decision_id=decision_id,
+            caused_by=message.id,
+            events=(message,),
+            summaries=(summary,),
+            pending=pending,
+            fallback=fallback,
+            wake_kinds=wake_kinds,
+            basis=basis,
+            cost=cost,
+            notes=notes,
+        )
+
+    async def ingest_chunk(
+        self, space: str, messages: Sequence[Message], *, import_id: str, decision_id: str
+    ) -> SurfaceProposal:
+        """Batch intake of one chunk (spec §6.5): no gate, batch extract, batch jurisdiction."""
+        return await batch.ingest_chunk(
+            self._runner, space, messages, import_id=import_id, decision_id=decision_id
+        )
+
+    async def trim(
+        self,
+        space: str,
+        *,
+        measured: int,
+        threshold: int,
+        decision_id: str,
+        caused_by: str | None = None,
+    ) -> SurfaceProposal:
+        """The trimming pass (spec §10): the surface is over ``threshold`` at ``measured``."""
+        return await trim.trim(
+            self._runner,
+            space,
+            measured=measured,
+            threshold=threshold,
+            decision_id=decision_id,
+            caused_by=caused_by,
+        )
+
+    async def let_go(
+        self, space: str, entry_id: str, reason: str, *, decision_id: str
+    ) -> SurfaceProposal:
+        """The exit check said let go: the Core retires the situation (its timer is discarded)."""
+        application = VerbApplication(
+            verb="core.let_go", args={"entry": entry_id, "reason": reason}, reason=reason
+        )
+        return await self._core_change(
+            space, entry_id, application, decision_id=decision_id, note=f"let go: {reason}"
+        )
+
+    async def keep(
+        self, space: str, entry_id: str, until: datetime, reason: str, *, decision_id: str
+    ) -> SurfaceProposal:
+        """The exit check said keep: the Core moves the situation's ``until`` (timer re-armed)."""
+        application = VerbApplication(
+            verb="core.keep",
+            args={"entry": entry_id, "until": until.isoformat(), "reason": reason},
+            reason=reason,
+        )
+        return await self._core_change(
+            space,
+            entry_id,
+            application,
+            decision_id=decision_id,
+            note=f"keep until {until.isoformat()}: {reason}",
+        )
+
+    async def _core_change(
+        self,
+        space: str,
+        entry_id: str,
+        application: VerbApplication,
+        *,
+        decision_id: str,
+        note: str,
+    ) -> SurfaceProposal:
+        runner = self._runner
+        registered = await runner.snapshot()
+        surfaces = await runner.surfaces(space, registered)
+        trigger = f"timer:{until_timer_id(entry_id)}"
+        actor = core_actor(trigger, at=runner.clock())
+        return await runner.finish(
+            surfaces,
+            registered,
+            space=space,
+            decision_id=decision_id,
+            caused_by=trigger,
+            pending=(Pending(actor, application, ()),),
+            basis=(BasisRef("timer", until_timer_id(entry_id)),),
+            notes=[note],
+        )
+
+    async def reapply(self, proposal: SurfaceProposal, *, fresh: Entries) -> SurfaceProposal:
+        """The same verb applications on a fresh working copy; no model call (plan §9.1 rule 4)."""
+        if proposal.replay is None:
+            return proposal
+        runner = self._runner
+        registered = await runner.snapshot()
+        surfaces = await runner.fresh_surfaces(proposal.replay.space, registered, fresh)
+        return await runner.replay(proposal.replay, surfaces, registered)

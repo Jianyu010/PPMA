@@ -1,0 +1,221 @@
+"""The surface proposal: what one Ingestor run wants committed (plan §7, §9.3).
+
+``build`` turns a working copy of the entries into deltas: every created, changed or retired
+entry (``surface/entries/<id>``), the ``until`` timer of each situation whose ``until`` was set
+or moved (``scheduler/timers/until:<id>``; a retired entry discards its pending timer), the
+skeleton nodes merged onto the existing ones (``skeleton/nodes/<id>``), and the wake record
+(``surface/wake/<decision_id>``) when the external surface changed or a ``user.request`` came
+in. The facade commits them; the Ingestor never does.
+"""
+
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from ppma.core.asking import Cost
+from ppma.core.decisions import BasisRef, DecisionKind, Delta
+from ppma.core.ingestor.applying import USER_REQUEST, Pending
+from ppma.core.ingestor.surfaces import Surfaces, entry_key, wake_key
+from ppma.core.skeleton.links import node_key, skeleton_deltas
+from ppma.core.skeleton.nodes import Node, decision_node, entry_node, event_node
+from ppma.core.surface.entry import AwareUtc, Entry
+from ppma.core.surface.primitives import Actor
+from ppma.storage.ports.read import StateReader
+from ppma_contracts.envelope import Message
+
+TIMER_PREFIX = "scheduler/timers/"
+UNTIL_KIND = "until"
+SURFACE_CHANGE = "surface_change"
+USER_REQUEST_WAKE = "user_request"
+
+
+def until_timer_id(entry_id: str) -> str:
+    """``until:<entry_id>``: the one timer of a situation's ``until``."""
+    return f"{UNTIL_KIND}:{entry_id}"
+
+
+def until_timer_key(entry_id: str) -> str:
+    """``scheduler/timers/until:<entry_id>``."""
+    return f"{TIMER_PREFIX}{until_timer_id(entry_id)}"
+
+
+class WakeNote(BaseModel):
+    """The ``surface/wake/<decision_id>`` record: why the Commander should wake, and on what."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kinds: tuple[str, ...]
+    refs: tuple[str, ...]
+    at: AwareUtc
+
+
+@dataclass(frozen=True)
+class Replay:
+    """What a run keeps so the facade can re-apply it on fresh entries (no model call)."""
+
+    space: str
+    decision_id: str
+    caused_by: str
+    events: tuple[Message, ...]
+    event_summaries: tuple[str, ...]
+    pending: tuple[Pending, ...]
+    fallback: tuple[Message, Actor] | None
+    """A ``user.request`` and the actor the rule 2 fallback acts as, when the rule may apply."""
+    wake_kinds: tuple[str, ...]
+    basis: tuple[BasisRef, ...]
+    cost: Cost
+    notes: tuple[str, ...]
+    """The rationale lines of the stages that ran (the verb applications add theirs)."""
+    extra_basis: Callable[[Surfaces], tuple[BasisRef, ...]] | None = None
+    """Basis refs computed over the entries as they stand after applying (trim's ``size``)."""
+    may_wake: bool = True
+    """False during batch intake: the facade wakes the Commander once when the batch ends."""
+
+
+@dataclass(frozen=True)
+class SurfaceProposal:
+    """What one Ingestor run wants committed; the facade commits it (plan §7)."""
+
+    deltas: tuple[Delta, ...]
+    rationale: str
+    basis: tuple[BasisRef, ...]
+    cost: Cost
+    changed: tuple[str, ...]
+    external_changed: bool
+    wake: WakeNote | None
+    skipped: str | None = None
+    replay: Replay | None = None
+
+
+def skipped(reason: str, *, basis: Iterable[BasisRef], cost: Cost) -> SurfaceProposal:
+    """A proposal for a stage that failed for good: recorded, nothing applied (spec §15)."""
+    return SurfaceProposal(
+        deltas=(),
+        rationale=f"skipped: {reason}",
+        basis=(*basis, cost.basis()),
+        cost=cost,
+        changed=(),
+        external_changed=False,
+        wake=None,
+        skipped=reason,
+    )
+
+
+def _timer_delta(entry: Entry, until: datetime) -> Delta:
+    return Delta(
+        key=until_timer_key(entry.entry_id),
+        value={
+            "timer_id": until_timer_id(entry.entry_id),
+            "due_at": until.isoformat(),
+            "status": "pending",
+            "payload": {"kind": UNTIL_KIND, "entry_id": entry.entry_id},
+        },
+    )
+
+
+async def _timer_deltas(
+    state: StateReader, space: str, surfaces: Surfaces, changed: Sequence[str]
+) -> list[Delta]:
+    """Set or move the ``until`` timer of each changed situation; discard it when it is gone."""
+    deltas: list[Delta] = []
+    for entry_id in changed:
+        before = surfaces.before.get(entry_id)
+        after = surfaces.entries[entry_id]
+        live_until = after.until if after.active else None
+        if live_until is not None:
+            if before is None or not before.active or before.until != live_until:
+                deltas.append(_timer_delta(after, live_until))
+            continue
+        record = await state.get(space, until_timer_key(entry_id))
+        if record is not None and record.value.get("status") == "pending":
+            deltas.append(Delta(key=record.key, value={**record.value, "status": "discarded"}))
+    return deltas
+
+
+async def _existing_nodes(state: StateReader, space: str, ids: Iterable[str]) -> dict[str, Node]:
+    found: dict[str, Node] = {}
+    for node_id in ids:
+        record = await state.get(space, node_key(node_id))
+        if record is None:
+            continue
+        try:
+            found[node_id] = Node.model_validate(record.value)
+        except ValidationError:
+            continue
+    return found
+
+
+async def build(
+    state: StateReader,
+    surfaces: Surfaces,
+    replay: Replay,
+    *,
+    now: datetime,
+    rationale: str,
+    used: Sequence[str],
+    relied_on: Sequence[str],
+) -> SurfaceProposal:
+    """The proposal for the working copy as it stands after the applications."""
+    changed = surfaces.changed_ids()
+    deltas: list[Delta] = [
+        Delta(key=entry_key(entry_id), value=surfaces.entries[entry_id].model_dump(mode="json"))
+        for entry_id in changed
+    ]
+    deltas.extend(await _timer_deltas(state, replay.space, surfaces, changed))
+
+    nodes: list[Node] = [
+        event_node(message, summary, at=message.occurred_at)
+        for message, summary in zip(replay.events, replay.event_summaries, strict=True)
+    ]
+    nodes.extend(entry_node(surfaces.entries[entry_id]) for entry_id in changed)
+    nodes.append(
+        decision_node(
+            replay.decision_id,
+            DecisionKind.UPDATE_STATE.value,
+            rationale,
+            at=now,
+            caused_by=replay.caused_by,
+            produced=changed,
+            used=used,
+            relied_on=relied_on,
+        )
+    )
+    existing = await _existing_nodes(state, replay.space, (node.node_id for node in nodes))
+    deltas.extend(skeleton_deltas(nodes, existing=existing))
+
+    external_changed = any(
+        surfaces.is_external(surfaces.entries[entry_id])
+        or (entry_id in surfaces.before and surfaces.is_external(surfaces.before[entry_id]))
+        for entry_id in changed
+    )
+    kinds: list[str] = []
+    if external_changed:
+        kinds.append(SURFACE_CHANGE)
+    if any(message.type == USER_REQUEST for message in replay.events):
+        kinds.append(USER_REQUEST_WAKE)
+    kinds.extend(kind for kind in replay.wake_kinds if kind not in kinds)
+    wake: WakeNote | None = None
+    if kinds and replay.may_wake:
+        refs = (*changed, *(message.id for message in replay.events))
+        wake = WakeNote(kinds=tuple(kinds), refs=refs, at=now)
+        deltas.append(Delta(key=wake_key(replay.decision_id), value=wake.model_dump(mode="json")))
+
+    basis = (
+        *replay.basis,
+        *(BasisRef("memory", entry_id) for entry_id in changed),
+        *(BasisRef("plugin", ref) for ref in used),
+        *(replay.extra_basis(surfaces) if replay.extra_basis is not None else ()),
+        replay.cost.basis(),
+    )
+    return SurfaceProposal(
+        deltas=tuple(deltas),
+        rationale=rationale,
+        basis=basis,
+        cost=replay.cost,
+        changed=changed,
+        external_changed=external_changed,
+        wake=wake,
+        replay=replay,
+    )
