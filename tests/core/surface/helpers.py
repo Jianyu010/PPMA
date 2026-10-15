@@ -32,8 +32,8 @@ def user_actor(*, event_id: str = "u1", when: datetime = T0) -> Actor:
 
 
 def core_actor(*, event_id: str = "t1", when: datetime = T0) -> Actor:
-    """PPMA itself (a timer, a trim): no app, not the user."""
-    return Actor(event_id=event_id, at=when, source_app=None, user=False)
+    """PPMA itself (a timer, a trim): no app, not the user, ``core=True``."""
+    return Actor(event_id=event_id, at=when, source_app=None, user=False, core=True)
 
 
 def add(
