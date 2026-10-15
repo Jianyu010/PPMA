@@ -39,11 +39,7 @@ class _HarnessAnswer(BaseModel):
 
 def _add_usage(total: Usage, extra: Usage) -> Usage:
     """Sum two calls' usage so a retried dispatch still reports its true budget spend."""
-    return Usage(
-        input_tokens=total.input_tokens + extra.input_tokens,
-        output_tokens=total.output_tokens + extra.output_tokens,
-        cost_usd=total.cost_usd + extra.cost_usd,
-    )
+    return total + extra
 
 
 class LLMHarness:
@@ -122,6 +118,7 @@ class LLMHarness:
                     completion=completion,
                 )
             except LLMError as exc:
+                usage += exc.usage
                 return self._result(envelope, DispatchOutcome.FAILED, str(exc), usage=usage)
         assert completion is not None
         assert answer is not None

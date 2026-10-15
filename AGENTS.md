@@ -21,6 +21,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-15 — **LLM task budgets and accounting (#263):** DeepSeek bookkeeping tasks disable
+  thinking; action review and dispatch use low effort with output caps. `PPMA_LLM_POLICY` supplies
+  per-task TOML overrides. Physical requests (including failed attempts) report token usage,
+  provider-reported reasoning tokens and wall time in decision basis and demo metrics. The director
+  can bracket named beats with `/_demo/beat`; reset clears metrics. Live S1 latency acceptance is
+  still required; fixture traces do not establish model performance. See `docs/llm-performance.md`.
+
 - 2026-10-09 — **Phase 1 done** (1a layout, 1b contents). North contract v0 is real: Pydantic
   models, route table, exported OpenAPI + JSON Schemas (`contracts/`). Gateway and persistence
   ports are Protocols. Acceptance verified (vendor SDK in runtime, persistence in agents, and

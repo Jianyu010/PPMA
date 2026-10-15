@@ -227,7 +227,11 @@ class ReplayHarness:
         record = self._cassette.get("harness", key)
         if not isinstance(record, HarnessRecord):
             raise _miss(f"no recorded harness run for goal {envelope.goal!r} (key {key})")
-        return await asyncio.to_thread(_materialize, envelope, record.response)
+        result = await asyncio.to_thread(_materialize, envelope, record.response)
+        from ppma.hyper_agent.ports.calls import ModelCall, report_call
+
+        report_call(ModelCall("dispatch.run", result.usage, replay=True))
+        return result
 
 
 if TYPE_CHECKING:

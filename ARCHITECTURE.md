@@ -347,6 +347,16 @@ backend app repos develop against. For the 10-21 demo one OpenAI-compatible adap
 port, recorded and replayed (ADR-0022). The ports are internal and unversioned until they need to be
 published.
 
+**Task budgets and measurements (#263, built).** The chat-completions adapter selects provider
+thinking controls by task, with configurable caps on total completion tokens. DeepSeek intake,
+plan extraction and scoring disable thinking; action review and dispatch use low effort. This
+does not implement the separate pools or deadline routing in #154. A task-local south-port call
+observer reports each physical attempt without retaining prompts, keys or reasoning text.
+Deliberation attaches these records as `model_usage` basis refs; the demo Runtime observes the
+same records for per-trigger, named-beat and take accounting, including inherited dispatch work.
+Replay preserves recorded usage while reporting it separately from live calls. Metrics are
+diagnostic and generation-local; see `docs/llm-performance.md` for configuration and acceptance.
+
 **In HyperAgent** (planned, #162): routing and fallback chains (#156), vendor translation, strict
 answer validation and honest provenance (#155), timeouts, retries, rate limits and budgets (#157),
 record/replay per service class (#158), engine trust levels (#159), shadow runs (#160), and a

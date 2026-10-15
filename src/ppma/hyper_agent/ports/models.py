@@ -8,7 +8,7 @@ before anything reaches an app (docs/contract.md §6).
 """
 
 from collections.abc import AsyncIterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
 from pydantic import BaseModel
@@ -48,6 +48,7 @@ class Decision:
     probabilities: Mapping[str, float]
     calibrated: bool
     provenance: ModelProvenance
+    usage: Usage = field(default_factory=Usage)
 
 
 class Decider(Protocol):
@@ -71,6 +72,7 @@ class Extraction[T]:
     confidence: float | None
     calibrated: bool
     provenance: ModelProvenance
+    usage: Usage = field(default_factory=Usage)
 
 
 class Extractor(Protocol):

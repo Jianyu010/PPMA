@@ -258,8 +258,18 @@ class Runtime:
     ) -> Handled:
         board = self.activity
         activity = _observe(lambda: board.start(trigger, profile.name)) if board else None
+        from ppma.hyper_agent.ports.calls import observe_calls
+
+        observer = (
+            board.metrics.observer(
+                trigger.space, activity.started_at.isoformat(), activity.model_calls
+            )
+            if board is not None and activity is not None
+            else lambda call: None
+        )
         try:
-            handled = await self._core.handle(trigger, profile, on_delta=on_delta)
+            with observe_calls(observer):
+                handled = await self._core.handle(trigger, profile, on_delta=on_delta)
         except BaseException:
             if board is not None and activity is not None:
                 _observe(lambda: board.finish(activity, None))
@@ -267,11 +277,12 @@ class Runtime:
         if board is not None and activity is not None:
             _observe(lambda: board.finish(activity, handled))
         if handled.decision.dispatch is not None and handled.dispatch_id is not None:
-            task = asyncio.create_task(
-                self._dispatches.start_dispatch(
-                    trigger.space, handled.decision, handled.dispatch_id
+            with observe_calls(observer):
+                task = asyncio.create_task(
+                    self._dispatches.start_dispatch(
+                        trigger.space, handled.decision, handled.dispatch_id
+                    )
                 )
-            )
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
         self._schedule_command_expiries(trigger.space, handled)

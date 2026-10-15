@@ -48,6 +48,7 @@ from ppma.hyper_agent.adapters.models.demo.fixtures import semantic_key
 from ppma.hyper_agent.adapters.models.fake import FakeDecider, FakeGenerator
 from ppma.hyper_agent.adapters.models.gate import AttendGate
 from ppma.hyper_agent.adapters.models.llm import LLMClient, LLMInference
+from ppma.hyper_agent.adapters.models.llm_policy import load_policy
 from ppma.hyper_agent.adapters.models.replay import ReplayDecider, ReplayExtractor, ReplayGenerator
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.adapters.replay.fixtures import FixtureStore, fixture_request
@@ -112,6 +113,9 @@ def build_llm_client() -> LLMClient:
         model=os.environ.get("PPMA_LLM_MODEL", DEFAULT_LLM_MODEL),
         api_key=os.environ.get("PPMA_LLM_API_KEY") or None,
         timeout=_llm_timeout(),
+        policy=load_policy(Path(os.environ["PPMA_LLM_POLICY"]))
+        if os.environ.get("PPMA_LLM_POLICY")
+        else None,
     )
 
 

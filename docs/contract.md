@@ -282,11 +282,18 @@ loopback proxy). The `fake` profile mounts none of them. Contract routes keep th
   `{space, head, clock, epoch, entries}`. `head` is the highest cursor for the space; `limit` is
   bounded `1..10000`; `after` is `>= 0`; `head` is reported even for an empty or truncated page.
 - `GET /_demo/status?space=demo` →
-  `{space, epoch, clock, state, current, waiting_for, head, recent}`. Diagnostic and read-only:
+  `{space, epoch, clock, state, current, waiting_for, head, recent, metrics}`. Diagnostic and read-only:
   `state` is `working` while a lane activity runs, else `waiting` while a command has no outcome
   yet (and is unexpired) or a dispatch is still in flight, else `idle`; `current` is the newest
   running activity (or `null`); `recent` is the last 20 activities oldest-first and `head` their
   newest `seq` in this take. It never changes state and never adds a ledger entry.
+  `metrics` contains take and per-beat calls, input/output/reasoning tokens and wall time; every
+  activity also carries `model_calls`. Replay usage is separate from live usage; missing provider
+  reasoning counts are `null`. See [LLM performance](llm-performance.md) for field semantics.
+- `POST /_demo/beat?space=demo` → body `{name, phase: "start"|"end", budget_seconds?}` brackets
+  a named director beat. Both markers require drained work (otherwise `409`); names are unique
+  per take. Returns the current metrics snapshot. This is diagnostic only and never commits a
+  memory or command. Reset clears all beat and take counters.
 
 - `POST /_demo/drain` (optional body `{timeout}` wall seconds) → `{head, issued, now, epoch,
   unsettled}`. The acknowledge-then-settle barrier (PPMA#224): the director first makes every app

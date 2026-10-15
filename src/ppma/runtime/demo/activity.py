@@ -16,7 +16,7 @@ command or dispatch is outstanding, else ``idle``.
 import copy
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -30,6 +30,7 @@ from ppma.core.triggers import (
     Trigger,
     UserMessageTrigger,
 )
+from ppma.runtime.demo.metrics import CallTotals, DemoMetrics
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.standard import COMMAND_OUTCOME
@@ -76,6 +77,7 @@ class Activity:
     decision_id: str | None = None
     activation: str | None = None
     label_pending: bool = False
+    model_calls: CallTotals = field(default_factory=CallTotals)
     """The hub's name is still to be read into ``summary`` (done best-effort by ``snapshot``)."""
 
     def render(self) -> Snapshot:
@@ -92,6 +94,7 @@ class Activity:
             "ended_wall": self.ended_wall.isoformat() if self.ended_wall is not None else None,
             "decision_id": self.decision_id,
             "activation": self.activation,
+            "model_calls": self.model_calls.render(),
         }
 
 
@@ -119,6 +122,7 @@ class DemoActivity:
         self._recent: dict[str, list[Activity]] = {}
         self._running: dict[str, dict[int, Activity]] = {}
         self._heads: dict[str, int] = {}
+        self.metrics = DemoMetrics()
 
     # ------------------------------------------------------------------ record
     def start(self, trigger: Trigger, lane: str | None) -> Activity:
@@ -162,6 +166,11 @@ class DemoActivity:
         for running in self._running.values():
             if running.get(activity.seq) is activity:
                 del running[activity.seq]
+                if not running:
+                    for space, activities in self._running.items():
+                        if activities is running:
+                            self.metrics.finish_trigger(space)
+                            break
                 break
 
     # ------------------------------------------------------------------ read
@@ -189,6 +198,7 @@ class DemoActivity:
             "waiting_for": waiting_for,
             "head": self._heads.get(space, 0),
             "recent": copy.deepcopy([activity.render() for activity in recent]),
+            "metrics": self.metrics.snapshot(space),
         }
 
     # ------------------------------------------------------------------ cursor

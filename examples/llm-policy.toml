@@ -1,0 +1,25 @@
+# Optional PPMA_LLM_POLICY file. Unlisted tasks retain the adapter's built-in defaults.
+# auto: DeepSeek names use native thinking controls; other models omit vendor controls.
+# deepseek: thinking.type + reasoning_effort (only when enabled).
+# effort: reasoning_effort only. omit: no reasoning controls (output caps still apply).
+reasoning_style = "auto"
+
+[tasks."memory.interpret"]
+effort = "none"
+max_tokens = 8192
+
+[tasks."surface.action_plan"]
+effort = "none"
+max_tokens = 4096
+
+[tasks."surface.command"]
+effort = "none"
+max_tokens = 512
+
+[tasks."surface.action"]
+effort = "low"
+max_tokens = 4096
+
+[tasks."dispatch.run"]
+effort = "low"
+max_tokens = 4096

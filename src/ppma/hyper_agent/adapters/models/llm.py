@@ -20,13 +20,15 @@ import math
 import urllib.error
 import urllib.request
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
+from time import perf_counter
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
 from ppma.hyper_agent.adapters.models._llm_prompts import TASK_FRAMING, framing_for
+from ppma.hyper_agent.adapters.models.llm_policy import LLMPolicy
 from ppma.hyper_agent.ports import (
     DecideRequest,
     Decision,
@@ -36,6 +38,7 @@ from ppma.hyper_agent.ports import (
     ModelProvenance,
     Usage,
 )
+from ppma.hyper_agent.ports.calls import ModelCall, report_call
 
 PostJson = Callable[[str, dict[str, str], dict[str, Any], float], dict[str, Any]]
 """Injected transport: one POST returning the decoded JSON object (no vendor SDK)."""
@@ -43,6 +46,10 @@ PostJson = Callable[[str, dict[str, str], dict[str, Any], float], dict[str, Any]
 
 class LLMError(Exception):
     """A chat-completions call failed; the message carries the task and status, never the key."""
+
+    def __init__(self, message: str, *, usage: Usage | None = None) -> None:
+        super().__init__(message)
+        self.usage = usage or Usage()
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,8 +72,19 @@ def post_json(
         headers={"Content-Type": "application/json", **headers},
         method="POST",
     )
+    deadline = perf_counter() + timeout
     with urllib.request.urlopen(request, timeout=timeout) as response:
-        decoded = json.loads(response.read().decode("utf-8"))
+        chunks: list[bytes] = []
+        while True:
+            # Some providers send whitespace keepalives while queuing/thinking. read() waits for
+            # EOF and resets the socket timeout on every keepalive, potentially for hours.
+            if perf_counter() >= deadline:
+                raise TimeoutError("chat-completions response exceeded its wall deadline")
+            chunk = response.read1(64 * 1024)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        decoded = json.loads(b"".join(chunks).decode("utf-8"))
     if not isinstance(decoded, dict):
         raise LLMError("chat-completions response is not a JSON object")
     return decoded
@@ -90,6 +108,7 @@ class LLMClient:
         post: PostJson = post_json,
         retry_delay: float = 2.0,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        policy: LLMPolicy | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._model = model
@@ -98,6 +117,7 @@ class LLMClient:
         self._post = post
         self._retry_delay = retry_delay
         self._sleep = sleep
+        self._policy = policy or LLMPolicy()
 
     async def complete(
         self,
@@ -116,32 +136,94 @@ class LLMClient:
             "messages": messages,
             "temperature": temperature,
         }
-        if max_tokens is not None:
-            body["max_tokens"] = max_tokens
+        cap = self._policy.for_task(task).max_tokens
+        if max_tokens is not None and max_tokens <= 0:
+            raise ValueError("max_tokens must be positive")
+        body["max_tokens"] = min(cap, max_tokens) if max_tokens is not None else cap
+        body.update(self._policy.controls(self._model, task))
         if json_mode:
             body["response_format"] = {"type": "json_object"}
         headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
         effective_timeout = timeout if timeout is not None else self._timeout
         last_error: Exception | None = None
+        total = Usage()
         for attempt in (0, 1):
+            started = perf_counter()
             try:
-                payload = await asyncio.to_thread(self._post, url, headers, body, effective_timeout)
+                async with asyncio.timeout(effective_timeout):
+                    payload = await asyncio.to_thread(
+                        self._post, url, headers, body, effective_timeout
+                    )
             except urllib.error.HTTPError as exc:
+                total += self._failed_call(task, started, f"http_{exc.code}")
                 last_error = exc
                 if attempt == 0 and (exc.code == 429 or 500 <= exc.code < 600):
                     await self._delay()
                     continue
-                raise LLMError(f"chat-completions task={task} failed with HTTP {exc.code}") from exc
+                raise LLMError(
+                    f"chat-completions task={task} failed with HTTP {exc.code}", usage=total
+                ) from exc
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                total += self._failed_call(task, started, type(exc).__name__)
                 last_error = exc
                 if attempt == 0:
                     await self._delay()
                     continue
                 raise LLMError(
-                    f"chat-completions task={task} failed: {type(exc).__name__}"
+                    f"chat-completions task={task} failed: {type(exc).__name__}", usage=total
                 ) from exc
-            return self._parse(payload)
+            except asyncio.CancelledError:
+                self._failed_call(task, started, "cancelled")
+                raise
+            except Exception:
+                self._failed_call(task, started, "invalid_response")
+                raise
+            usage = _usage(payload, perf_counter() - started)
+            total += usage
+            model, request_id = payload.get("model"), payload.get("id")
+            choices = payload.get("choices")
+            truncated = (
+                isinstance(choices, list)
+                and bool(choices)
+                and isinstance(choices[0], dict)
+                and choices[0].get("finish_reason") == "length"
+            )
+            completion = None
+            parse_error = None
+            try:
+                completion = self._parse(payload)
+            except LLMError as exc:
+                parse_error = exc
+            report_call(
+                ModelCall(
+                    task,
+                    usage,
+                    model if isinstance(model, str) else self._model,
+                    request_id if isinstance(request_id, str) else None,
+                    status="length" if truncated else "invalid_response" if parse_error else "ok",
+                )
+            )
+            if truncated:
+                raise LLMError(
+                    f"chat-completions task={task} exhausted output token budget", usage=total
+                )
+            if parse_error is not None:
+                raise LLMError(f"chat-completions task={task}: {parse_error}", usage=total)
+            assert completion is not None
+            return replace(completion, usage=total)
         raise LLMError(f"chat-completions task={task} failed: {last_error}")
+
+    def _failed_call(self, task: str, started: float, status: str) -> Usage:
+        usage = Usage(calls=1, wall_seconds=perf_counter() - started)
+        report_call(
+            ModelCall(
+                task,
+                usage,
+                model=self._model,
+                status=status,
+            )
+        )
+        return usage
 
     async def _delay(self) -> None:
         if self._retry_delay > 0:
@@ -156,26 +238,37 @@ class LLMClient:
         content = message.get("content") if isinstance(message, dict) else None
         if not isinstance(content, str):
             raise LLMError("chat-completions response has no text content")
-        raw_usage = payload.get("usage")
-        usage = raw_usage if isinstance(raw_usage, dict) else {}
         model = payload.get("model")
         request_id = payload.get("id")
         return Completion(
             text=content,
             model=model if isinstance(model, str) else None,
             request_id=request_id if isinstance(request_id, str) else None,
-            usage=Usage(
-                input_tokens=_count(usage.get("prompt_tokens")),
-                output_tokens=_count(usage.get("completion_tokens")),
-            ),
+            usage=_usage(payload, 0.0),
         )
 
 
 def _count(value: Any) -> int:
     try:
         return max(0, int(value))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
+
+
+def _usage(payload: dict[str, Any], seconds: float) -> Usage:
+    raw = payload.get("usage")
+    usage = raw if isinstance(raw, dict) else {}
+    details = usage.get("completion_tokens_details")
+    details = details if isinstance(details, dict) else {}
+    reasoning = details.get("reasoning_tokens", usage.get("reasoning_tokens"))
+    return Usage(
+        input_tokens=_count(usage.get("prompt_tokens")),
+        output_tokens=_count(usage.get("completion_tokens")),
+        reasoning_tokens=_count(reasoning) if reasoning is not None else None,
+        calls=1,
+        reported_calls=int("prompt_tokens" in usage and "completion_tokens" in usage),
+        wall_seconds=seconds,
+    )
 
 
 class LLMInference:
@@ -206,6 +299,7 @@ class LLMInference:
             {"role": "user", "content": content},
         ]
         completion = await self._client.complete(task, messages, json_mode=True)
+        usage = completion.usage
         try:
             value = schema.model_validate_json(completion.text)
         except ValidationError as exc:
@@ -219,17 +313,19 @@ class LLMInference:
                 }
             )
             completion = await self._client.complete(task, messages, json_mode=True)
+            usage += completion.usage
             try:
                 value = schema.model_validate_json(completion.text)
             except ValidationError as retry_exc:
                 raise LLMError(
-                    f"extract task={task} returned invalid JSON: {retry_exc}"
+                    f"extract task={task} returned invalid JSON: {retry_exc}", usage=usage
                 ) from retry_exc
         return Extraction(
             value=value,
             confidence=None,
             calibrated=False,
             provenance=self._provenance(completion),
+            usage=usage,
         )
 
     async def decide(self, request: DecideRequest) -> Decision:
@@ -260,6 +356,7 @@ class LLMInference:
             },
         ]
         completion = await self._client.complete(request.task, messages, json_mode=True)
+        usage = completion.usage
         parsed = self._choice(completion.text, options)
         if parsed is None:
             messages.append(
@@ -269,15 +366,19 @@ class LLMInference:
                 }
             )
             completion = await self._client.complete(request.task, messages, json_mode=True)
+            usage += completion.usage
             parsed = self._choice(completion.text, options)
             if parsed is None:
-                raise LLMError(f"decide task={request.task} did not choose one of the options")
+                raise LLMError(
+                    f"decide task={request.task} did not choose one of the options", usage=usage
+                )
         value, raw = parsed
         return Decision(
             value=value,
             probabilities=self._normalise(value, raw, options),
             calibrated=False,
             provenance=self._provenance(completion),
+            usage=usage,
         )
 
     @staticmethod
