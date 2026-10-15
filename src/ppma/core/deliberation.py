@@ -20,6 +20,7 @@ from ppma.core.decisions import (
     Delta,
     DispatchRequest,
 )
+from ppma.core.dispatch_diagnostics import failure_fields
 from ppma.core.gate import Gate
 from ppma.core.triggers import (
     COMMAND_EXPIRY,
@@ -304,22 +305,29 @@ class Deliberation:
         start_decision = str(record.value["decision_id"])
         reasons = self._gate.review_dispatch(result)
         if reasons:
+            failure = records.dispatch_delta(
+                dispatch_id,
+                title=title,
+                status=DispatchStatus.FAILED,
+                decision_id=start_decision,
+                requested_by=requested_by,
+                correlation_id=record.value.get("correlation_id"),
+                progress=record.value.get("progress"),
+                created_at=record.value.get("created_at"),
+            )
             return ActivationDecision(
                 decision_id=decision_id,
                 kind=DecisionKind.UPDATE_STATE,
                 rationale="Rejected dispatch result",
                 basis=(BasisRef(kind=_DISPATCH, ref=dispatch_id),),
                 deltas=(
-                    records.dispatch_delta(
-                        dispatch_id,
-                        title=title,
-                        status=DispatchStatus.FAILED,
-                        decision_id=start_decision,
-                        requested_by=requested_by,
-                        correlation_id=record.value.get("correlation_id"),
-                        progress=record.value.get("progress"),
-                        summary="; ".join(reasons),
-                        created_at=record.value.get("created_at"),
+                    Delta(
+                        failure.key,
+                        {
+                            **record.value,
+                            **(failure.value or {}),
+                            **failure_fields(result, reasons),
+                        },
                     ),
                 ),
             )

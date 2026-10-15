@@ -287,6 +287,12 @@ loopback proxy). The `fake` profile mounts none of them. Contract routes keep th
   yet (and is unexpired) or a dispatch is still in flight, else `idle`; `current` is the newest
   running activity (or `null`); `recent` is the last 20 activities oldest-first and `head` their
   newest `seq` in this take. It never changes state and never adds a ledger entry.
+  `failed_dispatches` adds the latest 20 terminal failures with their `id`, `title`, combined
+  `summary`, `updated_at` and bounded internal `diagnostics`: outcome, Gate reasons, harness report,
+  evidence, worker log and source provenance. They do not count as waiting work. Report/log bounds
+  are 4096/2048 characters, evidence and Gate reasons at most eight entries of 512 characters;
+  truncation is marked explicitly. The demo ledger's dispatch rows retain the same diagnostics.
+  These fields are demo/internal provenance only; published north schemas are unchanged (#253).
 
 - `POST /_demo/drain` (optional body `{timeout}` wall seconds) → `{head, issued, now, epoch,
   unsettled}`. The acknowledge-then-settle barrier (PPMA#224): the director first makes every app

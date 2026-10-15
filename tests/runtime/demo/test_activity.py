@@ -193,6 +193,7 @@ async def test_a_fresh_board_starts_idle_at_head_zero() -> None:
         "state": "idle",
         "current": None,
         "waiting_for": [],
+        "failed_dispatches": [],
         "head": 0,
         "recent": [],
     }
