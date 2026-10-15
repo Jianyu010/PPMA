@@ -147,7 +147,10 @@ def validate(root: Path) -> list[str]:
             and job.get("runs-on") == "ubuntu-latest"
             and not any(
                 k in job
-                for k in ("env", "defaults", "continue-on-error", "environment", "container", "services")
+                for k in (
+                    "env", "defaults", "continue-on-error",
+                    "environment", "container", "services",
+                )
             ),
             "ai-review.yml: require explicit opt-in, bounded write access and no job overrides",
         )
