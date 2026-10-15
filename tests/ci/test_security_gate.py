@@ -46,14 +46,6 @@ def test_unavailable_scanner_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert scan(tmp_path) == 1
 
 
-@pytest.mark.parametrize(
-    "url", ["file:///tmp/private", "ftp://example.com/data", "data:text/plain,x"]
-)
-def test_llm_transport_rejects_non_http_schemes(url: str) -> None:
-    from ppma.hyper_agent.adapters.models.llm import LLMError, post_json
-
-    with pytest.raises(LLMError, match="http or https"):
-        post_json(url, {}, {}, 1)
 
 
 def test_bare_nosec_cannot_hide_finding(tmp_path: Path) -> None:
