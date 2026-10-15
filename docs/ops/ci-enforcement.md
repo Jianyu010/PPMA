@@ -92,9 +92,9 @@ ruleset are separate evidence. On 2026-10-15 the accessible ruleset listing retu
 The local CLI credential has push permission, but no admin/maintain permission. Track
 effective policy deployment and real merge-denial acceptance in #163.
 
-1. File-level P0-3/4 are implemented above. A push trigger scoped to #230's exact personal
-   branch exercises full tier 1 even while the PR is a draft. Record the green, deliberately
-   removed security-step red, and restored green Actions runs separately.
+1. File-level P0-3/4 are implemented above. The one-off personal-branch push trigger was
+   removed after acceptance. Prior green / deliberately red / restored-green run links in #230
+   remain historical evidence, not a claim that the latest hosted run succeeded.
 2. An administrator applies/audits the main ruleset after trusted workflows are available
    on the default branch. Do not deploy a required check before it can report on PRs.
 3. Record a failing PR's HEAD, check runs, effective ruleset and denied merge; repair it and
