@@ -54,3 +54,15 @@ def test_llm_transport_rejects_non_http_schemes(url: str) -> None:
 
     with pytest.raises(LLMError, match="http or https"):
         post_json(url, {}, {}, 1)
+
+
+def test_bare_nosec_cannot_hide_finding(tmp_path: Path) -> None:
+    sources(tmp_path)
+    (tmp_path / "src/example.py").write_text("eval(input())  # nosec\n")
+    assert scan(tmp_path) == 1
+
+
+def test_qualified_nosec_remains_explicit_and_auditable(tmp_path: Path) -> None:
+    sources(tmp_path)
+    (tmp_path / "src/example.py").write_text("value = 1  # nosec B310\n")
+    assert scan(tmp_path) == 0
