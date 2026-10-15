@@ -155,7 +155,9 @@ def validate_review(result: Any, allowed_paths: set[str]) -> tuple[str, list[dic
     return summary[:600], findings
 
 
-def format_comment(sha: str, summary: str, findings: list[dict[str, Any]], skip: str | None = None) -> str:
+def format_comment(
+    sha: str, summary: str, findings: list[dict[str, Any]], skip: str | None = None
+) -> str:
     lines = [MARKER, "## AI code review — advisory only", f"Reviewed PR head: \x60{sha}\x60.", "",
              "**Not a required CI check.** AI findings need human verification. No tests or "
              "scenarios were executed by this review.", ""]
@@ -164,14 +166,22 @@ def format_comment(sha: str, summary: str, findings: list[dict[str, Any]], skip:
     else:
         lines.append(f"Summary: {summary or 'No summary provided.'}")
         if not findings:
-            lines.append("No high-confidence findings in the bounded diff; this does NOT certify correctness.")
+            lines.append(
+                "No high-confidence findings in the bounded diff; this does NOT certify correctness."
+            )
         for n, item in enumerate(findings, 1):
-            lines += ["", f"{n}. **{item['severity'].upper()}**, confidence {item['confidence']:.2f} — "
+            lines += [
+                "",
+                f"{n}. **{item['severity'].upper()}**, confidence {item['confidence']:.2f} — "
                       f"\x60{item['file']}:{item['line']}\x60",
                       f"   - {item['issue']}",
                       f"   - Evidence: {item['evidence']}",
                       f"   - Suggested fix: {item['suggestion']}"]
-    lines += ["", "Contract, CI integrity, security, scenario and maintainer \x60ready\x60 gates remain authoritative."]
+    lines += [
+        "",
+        "Contract, CI integrity, security, scenario and maintainer "
+        "\x60ready\x60 gates remain authoritative.",
+    ]
     return "\n".join(lines)[:16_000]
 
 
@@ -211,7 +221,7 @@ def main() -> int:
     if skipped:
         comment = format_comment(sha, "", [], skip=skipped)
     else:
-        result = review_model(patches, key, os.getenv("AI_REVIEW_MODEL", "gpt-4.1-mini"))
+        result = review_model(patches, key, (os.getenv("AI_REVIEW_MODEL") or "gpt-4.1-mini"))
         summary, findings = validate_review(result, {p["file"] for p in patches})
         comment = format_comment(sha, summary, findings)
     # A model can be slow; never post a finding against a replaced commit.
