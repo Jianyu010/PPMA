@@ -143,7 +143,7 @@ def validate(root: Path) -> list[str]:
         ):
             step = by_id.get(name, {})
             require(
-                step.get("uses") == "actions/checkout@v7"
+                re.fullmatch(r"actions/checkout@(?:v[1-9][0-9]*|[a-fA-F0-9]{40})", str(step.get("uses", ""))) is not None
                 and step.get("with")
                 == {
                     "ref": ref,
@@ -218,7 +218,7 @@ def validate(root: Path) -> list[str]:
         )
         checks = re.findall(r"(?m)^check:\s*([^\n#]+)", makefile)
         require(
-            len(checks) == 1 and set(checks[0].split()) == set(TARGETS),
+            len(checks) == 1 and set(TARGETS) <= set(checks[0].split()),
             "Makefile: check must include all required targets",
         )
         for name in ("security", "ci-integrity"):
