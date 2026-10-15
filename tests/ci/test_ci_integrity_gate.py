@@ -249,3 +249,62 @@ def test_integrity_failure_must_revoke_candidate_sha(checkout: Path) -> None:
     data["jobs"].pop("revoke-on-failure")
     save(path, data)
     assert validate(checkout)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "pr_event", "no_opt_in", "not_draft_safe", "broad_permissions",
+        "candidate_checkout", "checkout_credentials", "skip_script",
+        "redirect_script", "soft_failure", "secret_in_checkout", "extra_job",
+        "extra_step", "noncancelled", "missing_update_trigger",
+    ],
+)
+def test_advisory_ai_workflow_trust_boundary(checkout: Path, mutation: str) -> None:
+    path, data = workflow(checkout, "ai-review.yml")
+    job = data["jobs"]["ai-review"]
+    steps = job["steps"]
+    if mutation == "pr_event":
+        data["on"] = {"pull_request": data["on"]["pull_request_target"]}
+    elif mutation == "no_opt_in":
+        job["if"] = "${{ !github.event.pull_request.draft }}"
+    elif mutation == "not_draft_safe":
+        job["if"] = "${{ vars.AI_REVIEW_ENABLED == 'true' }}"
+    elif mutation == "broad_permissions":
+        job["permissions"]["contents"] = "write"
+    elif mutation == "candidate_checkout":
+        steps[0]["with"]["ref"] = "${{ github.event.pull_request.head.sha }}"
+    elif mutation == "checkout_credentials":
+        steps[0]["with"]["persist-credentials"] = True
+    elif mutation == "skip_script":
+        steps[1]["if"] = "${{ false }}"
+    elif mutation == "redirect_script":
+        steps[1]["run"] = "python3 candidate/scripts/ci_ai_review.py"
+    elif mutation == "soft_failure":
+        steps[1]["continue-on-error"] = True
+    elif mutation == "secret_in_checkout":
+        steps[0]["env"] = {"AI_REVIEW_API_KEY": "${{ secrets.AI_REVIEW_API_KEY }}"}
+    elif mutation == "extra_job":
+        data["jobs"]["run-candidate"] = {
+            "runs-on": "ubuntu-latest", "steps": [{"run": "true"}]
+        }
+    elif mutation == "extra_step":
+        steps.append({"run": "python3 candidate/untrusted.py"})
+    elif mutation == "noncancelled":
+        data["concurrency"]["cancel-in-progress"] = False
+    else:
+        data["on"]["pull_request_target"]["types"].remove("synchronize")
+    save(path, data)
+    assert any("ai-review.yml" in problem for problem in validate(checkout))
+
+
+def test_ai_workflow_missing_is_detected(checkout: Path) -> None:
+    (checkout / ".github/workflows/ai-review.yml").unlink()
+    assert any("ai-review.yml" in problem for problem in validate(checkout))
+
+
+def test_ai_workflow_checkout_action_upgrade_keeps_trust_boundary(checkout: Path) -> None:
+    path, data = workflow(checkout, "ai-review.yml")
+    data["jobs"]["ai-review"]["steps"][0]["uses"] = "actions/checkout@v8"
+    save(path, data)
+    assert validate(checkout) == []
