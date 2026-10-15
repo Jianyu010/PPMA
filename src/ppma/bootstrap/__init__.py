@@ -656,7 +656,19 @@ def build(
     if intake_batch_size < 1:
         raise ValueError(f"intake_batch_size must be at least 1, got {intake_batch_size!r}")
 
-    plugin_files = load_plugin_dir(plugins) if plugins is not None else None
+    plugin_files = list(load_plugin_dir(plugins)) if plugins is not None else []
+    if core == "v0" and suite_guide is not None:
+        # The suite guide is plug-in text under v0 (spec §12): the same flag seeds it.
+        loaded_guide = load_guide(suite_guide)
+        if loaded_guide is not None:
+            plugin_files.append(
+                PluginFile(
+                    kind="guide",
+                    name="guide",
+                    body={"text": loaded_guide.content},
+                    registered_by="config",
+                )
+            )
     v0_agent: Agent | None = None
     live = False
     if core == "v0":
@@ -681,7 +693,7 @@ def build(
     if profile != "demo":
         sandbox_root = sandbox_root or Path(tempfile.mkdtemp(prefix="ppma-sandbox-"))
         sandbox_root.mkdir(parents=True, exist_ok=True)
-        return _build_fake(sandbox_root, core=core, agent=v0_agent, plugins=plugin_files)
+        return _build_fake(sandbox_root, core=core, agent=v0_agent, plugins=plugin_files or None)
 
     take = TakeDirectory(take_dir) if take_dir is not None else None
     resume_start = take.prepare(resume=resume) if take is not None else None
@@ -714,7 +726,7 @@ def build(
         resume_start=resume_start,
         core=core,
         agent=v0_agent,
-        plugins=plugin_files,
+        plugins=plugin_files or None,
         live=live,
         inbound_max_hold=V0_LIVE_MAX_HOLD_S if live else 60.0,
     )
