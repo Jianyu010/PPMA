@@ -173,6 +173,28 @@ def validate(root: Path) -> list[str]:
             set(gate["on"]["workflow_run"]["workflows"]) >= {"CI", "PR hygiene", "CI integrity"},
             "gate.yml: a tier-1 failure cannot revoke merge-gate",
         )
+        revoke = str(gate["jobs"]["revoke"].get("if", ""))
+        require(
+            "pull_request_target" in revoke
+            and "workflow_run.pull_requests[0].head.sha" in revoke
+            and "pull_request_target" in str(gate["jobs"]["revoke"]["steps"][-1].get("env", {}).get("SHA", "")),
+            "gate.yml: pull_request_target revocation must resolve the candidate head, not base",
+        )
+        integrity_revoke = workflows["integrity.yml"]["jobs"].get("revoke-on-failure", {})
+        require(
+            integrity_revoke.get("needs") == "ci-integrity"
+            and "always()" in str(integrity_revoke.get("if", ""))
+            and "needs.ci-integrity.result != 'success'" in str(integrity_revoke.get("if", ""))
+            and integrity_revoke.get("permissions") == {"statuses": "write"}
+            and any(
+                "repos/$GITHUB_REPOSITORY/statuses/$SHA" in str(step.get("run", ""))
+                and "state=failure" in str(step.get("run", ""))
+                and step.get("env", {}).get("SHA") == "${{ github.event.pull_request.head.sha }}"
+                and step.get("env", {}).get("GH_TOKEN") == "${{ github.token }}"
+                for step in integrity_revoke.get("steps", [])
+            ),
+            "integrity.yml: failed pull_request_target check must directly revoke merge-gate on PR head",
+        )
         for name in ("guard", "finish"):
             values = [
                 s.get("env", {}).get("REQUIRED_CHECKS")
