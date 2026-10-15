@@ -23,6 +23,7 @@ from ppma.core.decisions import (
     Delta,
     DispatchRequest,
 )
+from ppma.core.plugins.records import PluginKind
 from ppma.hyper_agent.ports.harness import Budget
 from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
 from ppma.storage.ports.read import LedgerEntry, StateRecord
@@ -500,3 +501,96 @@ def test_update_dispatch_preserves_created_at() -> None:
     assert record is not None
     assert record.value["created_at"] == t0.isoformat()
     assert record.value["created_at"] != t1.isoformat()
+
+
+# ------------------------------------------------------------------ register_plugin (v0 M3)
+_MEAL_BODY = {
+    "name": "health.meal",
+    "namespace": "health",
+    "description": "A logged meal with its energy. *Lunch of 1200 kcal.*",
+    "identity_hint": ["meal_id"],
+    "default_tier": "situation",
+    "threshold": 0.6,
+}
+
+
+def test_register_plugin_writes_record_and_node_in_one_commit() -> None:
+    async def scenario() -> tuple[StateRecord, int, list[StateRecord]]:
+        committer, _, state = _fresh()
+        before = await state.version(records.SYSTEM_SPACE)
+        record = await committer.register_plugin(
+            PluginKind.CATEGORY, "health.meal", _MEAL_BODY, registered_by="health"
+        )
+        after = await state.version(records.SYSTEM_SPACE)
+        return record, after - before, list(await state.list(records.SYSTEM_SPACE))
+
+    record, bumps, stored = asyncio.run(scenario())
+    assert bumps == 1
+    assert record.space == records.SYSTEM_SPACE
+    assert record.key == "plugins/categories/health.meal"
+    assert record.value["version"] == 1
+    assert record.value["body"] == _MEAL_BODY
+    assert record.value["registered_by"] == "health"
+    assert [item["version"] for item in record.value["history"]] == [1]
+    assert record.provenance.trigger == "plugin:category/health.meal"
+    assert record.provenance.basis == ("plugin:category/health.meal@1",)
+    node = next(s for s in stored if s.key == "skeleton/nodes/plugin:category/health.meal@1")
+    assert node.version == record.version
+    assert node.provenance == record.provenance
+    assert node.value == {
+        "node_id": "plugin:category/health.meal@1",
+        "kind": "plugin_version",
+        "summary": "category health.meal v1 registered by health",
+        "at": _NOW.isoformat(),
+        "links": [],
+        "refs": {
+            "kind": "category",
+            "name": "health.meal",
+            "version": 1,
+            "registered_by": "health",
+        },
+    }
+
+
+def test_register_plugin_again_bumps_version_and_keeps_every_node() -> None:
+    async def scenario() -> tuple[StateRecord, list[str]]:
+        committer, _, state = _fresh()
+        await committer.register_plugin(
+            PluginKind.CATEGORY, "health.meal", _MEAL_BODY, registered_by="health"
+        )
+        revised = {**_MEAL_BODY, "description": "A meal, revised."}
+        record = await committer.register_plugin(
+            PluginKind.CATEGORY, "health.meal", revised, registered_by="health"
+        )
+        nodes = await state.list(records.SYSTEM_SPACE, prefix="skeleton/nodes/")
+        return record, [node.key for node in nodes]
+
+    record, node_keys = asyncio.run(scenario())
+    assert record.value["version"] == 2
+    assert [item["version"] for item in record.value["history"]] == [1, 2]
+    assert record.value["body"]["description"] == "A meal, revised."
+    assert node_keys == [
+        "skeleton/nodes/plugin:category/health.meal@1",
+        "skeleton/nodes/plugin:category/health.meal@2",
+    ]
+
+
+def test_register_plugin_refuses_an_invalid_registration_without_writing() -> None:
+    async def scenario() -> tuple[str, int]:
+        committer, _, state = _fresh()
+        await committer.register_plugin(
+            PluginKind.CATEGORY, "health.meal", _MEAL_BODY, registered_by="health"
+        )
+        version = await state.version(records.SYSTEM_SPACE)
+        try:
+            await committer.register_plugin(
+                PluginKind.CATEGORY, "health.meal", _MEAL_BODY, registered_by="diet"
+            )
+        except ValueError as exc:
+            return str(exc), await state.version(records.SYSTEM_SPACE) - version
+        raise AssertionError("expected a ValueError")
+
+    message, bumps = asyncio.run(scenario())
+    assert bumps == 0
+    assert message.startswith("cannot register category 'health.meal': ")
+    assert "registered by 'health', not 'diet'" in message
