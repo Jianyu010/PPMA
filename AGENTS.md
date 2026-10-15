@@ -21,6 +21,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-15 — **Reproducible security gate (#268, follow-up to #230):** locked Bandit scans
+  all three production distributions in `make check` and the existing CI `check` job; medium/high
+  findings and scan errors block. Cross-repo checks retain declared contract/backend pins, with
+  main/main drift advisory to PR admission. Bridge admission and live ruleset acceptance remain
+  pending; see `docs/ops/ci-enforcement.md`.
+
 - 2026-10-09 — **Phase 1 done** (1a layout, 1b contents). North contract v0 is real: Pydantic
   models, route table, exported OpenAPI + JSON Schemas (`contracts/`). Gateway and persistence
   ports are Protocols. Acceptance verified (vendor SDK in runtime, persistence in agents, and

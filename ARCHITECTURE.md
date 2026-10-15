@@ -637,6 +637,11 @@ is the health suite demo (`docs/plans/2026-10-09-route-a-health-demo.md`).
 
 ## 11. Invariants (enforced where possible)
 
+CI also runs the locked security scanner on every production distribution (`make security`).
+Cross-repository verification protects released consumers and the declared fixture pair;
+suites need not follow the newest core. Main/main drift is reported by nightly, separately from
+PR admission. See `docs/ops/ci-enforcement.md` for evidence and remaining deployment work.
+
 | # | Invariant | Enforced by |
 |---|---|---|
 | 1 | Apps report facts; PPMA decides. Apps never send commands to PPMA. | contract (`/messages` rejects commands) |

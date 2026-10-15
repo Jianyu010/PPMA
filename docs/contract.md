@@ -17,6 +17,12 @@ published contract yet. See `ARCHITECTURE.md` §South ports.
 
 ## 1. Roles
 
+Suites pin a published contract and verify their declared backend combination (ADR-0012,
+ADR-0021). A newer PPMA release alone does not invalidate an older suite. PPMA checks backward
+compatibility with its released contract and pinned consumers; main/main drift is nightly
+evidence, not a newest-core requirement. See `ops/ci-enforcement.md` for the check matrix and
+the separately planned bridge supported-version negotiation. The public schema is unchanged.
+
 | | App | PPMA |
 |---|---|---|
 | Is | actuator + sensor | decision core + initiator |

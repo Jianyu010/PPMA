@@ -1,0 +1,75 @@
+# CI enforcement and cross-repository compatibility
+
+Follow-up to [PR #230](https://github.com/ThinkFlowLab/PPMA/pull/230) and
+[its compatibility review](https://github.com/ThinkFlowLab/PPMA/pull/230#issuecomment-6165778476).
+ADR-0012 and ADR-0021 retain separate contract and scenario backend pins.
+
+## Which repository checks what?
+
+| Change | Blocking evidence | What does not block the PR |
+|---|---|---|
+| PPMA PR | `make check`: published contract compatibility against the latest `contracts-v*`; tier 3 fixture S1+S2 against `ci/suite.ref` | Whether suite main has adopted the newest PPMA commit |
+| Suite PR | Its declared published `ppma-contracts` and pinned backend `ci/ppma.ref`; independent-app checks in the suite | A newer PPMA release merely existing |
+| Main/main drift | Tier 5 nightly reports failures and opens the nightly issue | Drift does not change another PR's `merge-gate` |
+| Pin advance | Deliberate PR with lockfile, scenarios and reviewed golden diff when behaviour changes | No automatic follow-latest update |
+
+PPMA protects shipped consumers. A suite proves it works with its declared dependencies.
+These are complementary checks, not a requirement to synchronize both repositories' HEADs.
+The release/tag pin is the north-contract dependency; `ci/ppma.ref` is the scenario backend.
+They serve different purposes and need not have the same SHA.
+
+No newest-core or newest-contract equality gate is added. The nightly main/main job may fail;
+it is advisory with respect to PR admission and is not a required PR check. The existing
+workflows and byte-identical `ci_*.py` copies are retained.
+
+## Contract evolution and future runtime admission
+
+ADR-0024 (#247) makes enum additions extensible with a documented tolerant-reader fallback.
+The `app` origin retains its meaning on the wire. Do not revive #230's `app` to `inferred`
+projection or test every enum addition as breaking. Required-field removal and incompatible
+type changes still need the release/migration process.
+
+Bridge runtime negotiation is **planned** under #137. A future host advertises explicitly
+supported contract versions and capabilities. It can accept a connector requiring 0.2.0 while
+running 0.3.0 if 0.2.0 is supported and required capabilities exist. A different version string
+alone cannot justify rejection. Reject unsupported versions or missing required capabilities.
+An unknown contract is not automatically supported just because it is older.
+
+A supported-window policy (for example current and previous minor) needs a separate reviewed
+decision and consumer tests before enforcement. Age within that window should warn, not force
+an upgrade. No window or runtime handshake is implemented by this tooling change.
+Do not wire #230's `PIN_REQUIRED` bridge-sync placeholder into a blocking job: VERSION/SHA
+equality cannot prove protocol semantics or real connector behaviour.
+
+## Reproducible security checks (implemented in #268)
+
+`uv sync --locked` installs `bandit[toml]==1.8.6` and its dependencies from `uv.lock`.
+`make security` runs `scripts/security_gate.py` in that interpreter. `make check` and the
+existing `check` job both run it. There is no additional required status to configure.
+
+- Sources: `src`, `contracts/src`, `conformance/src`. Tests are not production scan targets.
+- Medium/high severity findings at every confidence level block. Low severity findings are
+  outside this threshold; the scan is not a claim that every security issue is excluded.
+- Missing source packages, syntax/scan errors, unavailable tools and invalid reports also fail.
+  Bandit can return zero despite skipping a syntax-error file, so its JSON `errors` is checked.
+- No baseline file or globally disabled rule. The HTTP transport has one local B310 suppression
+  after explicitly allowing only HTTP(S). SQLite uses literal parameterized SQL.
+- `uv run --locked pytest tests/ci/test_security_gate.py` executes the real scanner on unsafe
+  input in each production distribution, safe code and malformed Python.
+
+## Remaining P0 evidence
+
+This change does not deploy repository policy. Templates, local tests and an effective GitHub
+ruleset are separate evidence. On 2026-10-15 the accessible ruleset listing returned only
+`no force push`; Actions permission lookup returned 404, which does not establish whether
+Actions is enabled. Track the administrative dependency in #163.
+
+1. Consolidate #230's duplicate ruleset templates into one deployable definition. Align the
+   real `check`, `hygiene`, `merge-gate` names and require branches to be up to date.
+2. Add structured workflow-integrity checks with deletion, skip and error-suppression mutation
+   tests. Keyword presence is not executable enforcement.
+3. An administrator enables required workflow access and applies/audits the main ruleset.
+4. Record a failing PR's HEAD, check runs, effective ruleset and denied merge; repair it and
+   repeat at the new HEAD. Agents never add `ready`. A red test alone does not prove merge denial.
+5. Keep bridge host, connector conformance, supported-window admission and crash/retry effect
+   invariants under #137 until the actual implementation can be exercised.
