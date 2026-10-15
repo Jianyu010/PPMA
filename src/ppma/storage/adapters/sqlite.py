@@ -271,16 +271,18 @@ class SqliteStateStore(SqliteStoreBase):
     def _sync_list(
         self, conn: sqlite3.Connection, space: str, prefix: str
     ) -> Sequence[StateRecord]:
-        columns = "key, value_json, version, updated_at, provenance_json"
         if prefix:
             rows = conn.execute(
-                f"SELECT {columns} FROM state WHERE space = ? AND substr(key, 1, ?) = ? "
+                "SELECT key, value_json, version, updated_at, provenance_json FROM state "
+                "WHERE space = ? AND substr(key, 1, ?) = ? "
                 "ORDER BY key",
                 (space, len(prefix), prefix),
             ).fetchall()
         else:
             rows = conn.execute(
-                f"SELECT {columns} FROM state WHERE space = ? ORDER BY key", (space,)
+                "SELECT key, value_json, version, updated_at, provenance_json FROM state "
+                "WHERE space = ? ORDER BY key",
+                (space,),
             ).fetchall()
         return [self._record_from_row(space, row) for row in rows]
 

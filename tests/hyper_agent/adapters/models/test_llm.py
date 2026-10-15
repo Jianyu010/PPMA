@@ -368,3 +368,13 @@ def test_live_extract_beat8_client_dinner() -> None:
     assert result.value.title
     assert result.calibrated is False
     assert result.provenance.adapter == "llm"
+
+
+@pytest.mark.parametrize(
+    "url", ["file:///tmp/private", "ftp://example.com/data", "data:text/plain,x"]
+)
+def test_llm_transport_rejects_non_http_schemes(url: str) -> None:
+    from ppma.hyper_agent.adapters.models.llm import post_json
+
+    with pytest.raises(LLMError, match="http or https"):
+        post_json(url, {}, {}, 1)
