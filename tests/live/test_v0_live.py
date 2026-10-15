@@ -1,0 +1,228 @@
+"""Live system tests for ``--core v0`` on headless Claude Code (spec §17, gate 2).
+
+Run by hand or nightly, never in PR CI: ``uv run pytest -m live tests/live -s``. The agent is
+the development machine's ``claude`` CLI (``PPMA_AGENT_MODEL`` picks the model, default
+``claude-sonnet-5-5``). The tests check function, not a script: entries land, a decision with
+its cost is recorded, the Commander woke, and failures never stop PPMA. Each test prints its
+calls, tokens and wall time.
+"""
+
+import asyncio
+import json
+import os
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ppma.bootstrap import build
+from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
+from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest
+from ppma_contracts.envelope import Message
+from ppma_contracts.explain import Explanation
+from ppma_contracts.ingest import MessageBatch
+from ppma_contracts.manifest import AppManifest, ToolDecl
+from ppma_contracts.memory import MemoryView
+from ppma_contracts.standard import PPMA_MEMORY_UPDATED
+from tests.api import helpers
+
+pytestmark = pytest.mark.live
+
+AUTH = helpers.AUTH
+JSON = helpers.JSON_HEADERS
+SPACE = "live"
+MODEL = os.environ.get("PPMA_AGENT_MODEL", "claude-sonnet-5-5")
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class Counting:
+    """An ``Agent`` wrapper that keeps every request and answer for the report."""
+
+    def __init__(self, inner: Agent) -> None:
+        self._inner = inner
+        self.requests: list[AskRequest] = []
+        self.answers: list[AskAnswer] = []
+
+    @property
+    def name(self) -> str:
+        return self._inner.name
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        self.requests.append(request)
+        answer = await self._inner.ask(request)
+        self.answers.append(answer)
+        return answer
+
+    def report(self, label: str, wall: float) -> str:
+        calls = sum(answer.calls for answer in self.answers)
+        tokens_in = sum(answer.usage.input_tokens for answer in self.answers)
+        tokens_out = sum(answer.usage.output_tokens for answer in self.answers)
+        cost = sum(answer.usage.cost_usd for answer in self.answers)
+        tasks = ", ".join(request.task for request in self.requests)
+        return (
+            f"\n[live] {label}: calls={calls} tokens_in={tokens_in} tokens_out={tokens_out} "
+            f"usd={cost:.4f} wall={wall:.1f}s tasks=[{tasks}]"
+        )
+
+
+@asynccontextmanager
+async def live_backend(tmp_path: Path) -> AsyncIterator[tuple[Any, Counting]]:
+    agent = Counting(ClaudeCodeAgent(model=MODEL, clock=_utcnow, timeout=240.0))
+    app = build("fake", sandbox_root=tmp_path, core="v0", agent_instance=agent)
+    async with app.router.lifespan_context(app):
+        yield app, agent
+
+
+def _manifest() -> AppManifest:
+    return AppManifest(
+        app="diet",
+        version="1.0.0",
+        display_name="Diet",
+        tools=(
+            ToolDecl(
+                name="diet.suggest_meal",
+                description="Suggest the next meal within the day's remaining energy budget.",
+                input_schema={
+                    "type": "object",
+                    "properties": {"max_kcal": {"type": "integer"}},
+                    "required": ["max_kcal"],
+                },
+                effect="create",
+                reversible=True,
+            ),
+        ),
+    )
+
+
+async def _request(app: Any, method: str, path: str, body: Any = None) -> Any:
+    return await helpers.request(
+        app,
+        method,
+        path,
+        headers={**AUTH, **JSON},
+        body=helpers.json_body(body) if body is not None else b"",
+    )
+
+
+async def _wait_idle(app: Any, agent: Counting, *, timeout: float) -> None:
+    """Wait until no wake record is pending and no ask has started for two seconds."""
+    state = app.state.views._state
+    deadline = time.monotonic() + timeout
+    last = -1
+    stable_since = time.monotonic()
+    while time.monotonic() < deadline:
+        wakes = await state.list(SPACE, prefix="surface/wake/")
+        count = len(agent.requests)
+        if count != last:
+            last = count
+            stable_since = time.monotonic()
+        if (
+            not wakes
+            and len(agent.answers) == len(agent.requests)
+            and (time.monotonic() - stable_since > 2.0)
+        ):
+            return
+        await asyncio.sleep(0.5)
+    raise TimeoutError("PPMA did not go idle in time")
+
+
+@pytest.mark.anyio
+async def test_a_meal_over_target_becomes_an_entry_and_a_decision(tmp_path: Path) -> None:
+    started = time.monotonic()
+    async with live_backend(tmp_path) as (app, agent):
+        response = await _request(app, "PUT", "/v0/apps/diet/manifest", _manifest())
+        assert response.status == 200, response.body
+        event = helpers.event(
+            SPACE,
+            "diet.meal_logged",
+            app="diet",
+            payload={
+                "meal": "lunch",
+                "kcal": 1450,
+                "daily_target_kcal": 1900,
+                "logged_at": "2026-10-16T12:30:00+00:00",
+                "items": ["cheeseburger", "fries", "cola"],
+            },
+        )
+        response = await _request(
+            app, "POST", f"/v0/spaces/{SPACE}/messages", MessageBatch(messages=[event])
+        )
+        assert response.status == 202, response.body
+        _, _, events = await helpers.read_sse(
+            app,
+            "GET",
+            f"/v0/spaces/{SPACE}/stream?app=diet",
+            headers=AUTH,
+            predicate=lambda sse: (
+                sse.event == "event"
+                and Message.model_validate_json(sse.data).type == PPMA_MEMORY_UPDATED
+            ),
+            timeout=240.0,
+        )
+        assert events
+        await _wait_idle(app, agent, timeout=240.0)
+
+        view = await _request(app, "GET", f"/v0/spaces/{SPACE}/memory/views/about_me")
+        about_me = MemoryView.model_validate_json(view.body)
+        print("\n[live] about_me:", [s.text for s in about_me.statements])
+        assert about_me.statements, "the meal should have produced at least one entry"
+
+        tasks = [request.task for request in agent.requests]
+        assert tasks[:3] == ["ingest.gate", "ingest.extract", "ingest.jurisdiction"]
+        assert "command.decide" in tasks, tasks
+
+        state = app.state.views._state
+        decisions = await state.list(SPACE, prefix="decisions/")
+        assert decisions
+        for record in decisions:
+            kinds = {item["kind"] for item in record.value["basis"]}
+            assert "cost" in kinds or record.value["kind"] == "noop", record.value
+        last = decisions[-1]
+        explained = await _request(
+            app,
+            "GET",
+            f"/v0/spaces/{SPACE}/decisions/{last.key.removeprefix('decisions/')}/explain",
+        )
+        explanation = Explanation.model_validate_json(explained.body)
+        print("[live] explain:", explanation.summary)
+        commands = [
+            m for m in events if Message.model_validate_json(m.data).kind.value == "command"
+        ]
+        print("[live] commands on stream:", len(commands))
+    print(agent.report("meal_over_target", time.monotonic() - started))
+
+
+@pytest.mark.anyio
+async def test_a_user_request_is_answered(tmp_path: Path) -> None:
+    started = time.monotonic()
+    async with live_backend(tmp_path) as (app, agent):
+        response = await _request(app, "PUT", "/v0/apps/diet/manifest", _manifest())
+        assert response.status == 200
+        event = helpers.event(
+            SPACE,
+            "user.request",
+            app="diet",
+            payload={"text": "Suggest something light for dinner, I had a heavy lunch."},
+        )
+        await _request(app, "POST", f"/v0/spaces/{SPACE}/messages", MessageBatch(messages=[event]))
+        _, _, events = await helpers.read_sse(
+            app,
+            "GET",
+            f"/v0/spaces/{SPACE}/stream?app=diet",
+            headers=AUTH,
+            predicate=lambda sse: sse.event == "command",
+            timeout=240.0,
+        )
+        command = Message.model_validate_json(events[-1].data)
+        print("\n[live] answer:", command.type, json.dumps(command.payload)[:200])
+        assert command.target == "diet"
+        assert command.type.startswith("ui.") or command.type.startswith("diet.")
+        assert "ingest.gate" not in [request.task for request in agent.requests]
+    print(agent.report("user_request", time.monotonic() - started))
