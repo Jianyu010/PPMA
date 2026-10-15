@@ -46,8 +46,6 @@ def test_unavailable_scanner_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert scan(tmp_path) == 1
 
 
-
-
 def test_bare_nosec_cannot_hide_finding(tmp_path: Path) -> None:
     sources(tmp_path)
     (tmp_path / "src/example.py").write_text("eval(input())  # nosec\n")
