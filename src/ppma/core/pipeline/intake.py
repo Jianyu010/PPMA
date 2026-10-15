@@ -22,6 +22,7 @@ from ppma.core.memory.reducer import ReductionResult, apply_operations
 from ppma.core.memory.surface import DEFAULT_SURFACE_POLICIES
 from ppma.core.memory.types import Origin, Provenance, SourceRef, Tier
 from ppma.core.pipeline.context_select import Selected, full_context, select_context
+from ppma.core.pipeline.intake_schema import batch_schema
 from ppma.core.pipeline.pending import Entry, appended, event_cause
 from ppma.core.pipeline.plans import BatchIntakePlan, IntakePlan
 from ppma.core.pipeline.surface import surface_deltas
@@ -265,6 +266,7 @@ class BatchCache:
     plans: dict[tuple[str, str], dict[str, IntakePlan]] = field(default_factory=dict)
     model: dict[tuple[str, str], ModelProvenance] = field(default_factory=dict)
     remaining: dict[tuple[str, str], set[str]] = field(default_factory=dict)
+    questions: dict[tuple[str, str], Selected] = field(default_factory=dict)
 
 
 def _category_vocabulary() -> list[dict[str, Any]]:
@@ -386,10 +388,15 @@ async def _batch_plan(
             cache.plans.pop(key, None)
             cache.model.pop(key, None)
             cache.remaining.pop(key, None)
+            cache.questions.pop(key, None)
         return plan, model, ref
-    question.context["events"] = [message.model_dump(mode="json") for message in batch]
+    question.context["events"] = [
+        {**message.model_dump(mode="json"), **({"index": index} if not question.full else {})}
+        for index, message in enumerate(batch)
+    ]
+    schema = BatchIntakePlan if question.full else batch_schema(batch)
     extraction = await extractor.extract(
-        json.dumps(question.context), BatchIntakePlan, task="memory.interpret"
+        json.dumps(question.context, separators=(",", ":")), schema, task="memory.interpret"
     )
     model = extraction.provenance
     known = {message.id for message in batch}
@@ -407,6 +414,7 @@ async def _batch_plan(
         cache.plans[key] = fresh
         cache.model[key] = model
         cache.remaining[key] = remaining
+        cache.questions[key] = question
     return plan, model, ref
 
 
@@ -437,7 +445,14 @@ async def intake(
     """
     decision_id = ids()
     context["event"] = trigger.message.model_dump(mode="json")
-    if bounded:
+    cached_question = None
+    if trigger.batch and batch_cache is not None:
+        cached_question = batch_cache.questions.get((trigger.space, trigger.batch[0].id))
+    if cached_question is not None:
+        # Later members consume the original model question, not a newly selected question
+        # that no model ever saw. The fresh full context below still drives all reductions.
+        question = cached_question
+    elif bounded:
         # The category vocabulary is a fixed part of the question, so its characters are reserved
         # before selection: the sent context (plus categories) stays inside the task budget.
         categories = _category_vocabulary()

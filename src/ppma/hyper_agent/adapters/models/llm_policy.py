@@ -24,7 +24,8 @@ class LLMPolicy(BaseModel):
     default: TaskPolicy = TaskPolicy()
     tasks: dict[str, TaskPolicy] = Field(
         default_factory=lambda: {
-            "surface.action": TaskPolicy(effort="low"),
+            # Live reviews exhausted the cap on hidden reasoning before producing an action.
+            "surface.action": TaskPolicy(),
             "dispatch.run": TaskPolicy(effort="low"),
             "converse.reply": TaskPolicy(effort="low"),
             # A batch contains up to 25 independent plans, not one small classification.

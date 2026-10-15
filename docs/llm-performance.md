@@ -10,7 +10,8 @@ that work without introducing suite rules into the Core.
 | `surface.action_plan` | none | 4096 |
 | `surface.command` | none | 512 |
 | `runtime.triage` | none | 256 |
-| `surface.action`, `dispatch.run`, `converse.reply` | low | 4096 |
+| surface.action | none | 4096 |
+| dispatch.run, converse.reply | low | 4096 |
 | Other tasks | none | 4096 |
 
 Caps cover the provider's total completion allocation, including hidden reasoning. A smaller
@@ -32,7 +33,7 @@ use `TaskPolicy` defaults). Invalid fields, nonpositive caps or unsupported styl
 `reasoning_style = "auto"` recognizes DeepSeek in the configured model name and otherwise omits
 reasoning fields for compatibility. Explicit styles are `deepseek`, `effort` and `omit`.
 DeepSeek sends `thinking.type=disabled` for `none`, with no conflicting `reasoning_effort`;
-judgment tasks send `thinking.type=enabled` and `reasoning_effort=low`. These are the
+The remaining low-effort tasks send `thinking.type=enabled` and `reasoning_effort=low`. These are the
 [provider's documented controls](https://api-docs.deepseek.com/guides/thinking_mode/).
 `effort` sends only `reasoning_effort`; `omit` sends neither field. Output caps always apply.
 Gateway/model aliases that hide the provider must select a style explicitly. No retry silently
@@ -104,3 +105,28 @@ If the gateway ignores the switch, reports no reasoning usage, or the take still
 retain the measured report and track the remaining gap on #263. Call amplification remains in
 #225/#251/#254, decay calls in #196, context size in #204/#258/#260. No claim that the 10-second,
 2-minute and 5-minute targets are met follows merely from these defaults or from offline tests.
+
+## Live follow-up: bounded batch proposals and tool schemas
+
+Live S1 verification found that low-effort surface reviews could exhaust 4096 tokens on hidden
+reasoning. Surface action reviews now disable thinking by default; policy overrides remain
+available. This changes model behavior and requires outcome checks, including a perturbed world,
+before quality acceptance.
+
+Batched live intake omits operation provenance and observation source/observed_at that admission
+unconditionally replaces. A call-local schema uses event indexes on the model wire and restores
+actual event ids and metadata before ordinary typed validation. Episode source/occurrence_id
+defaults match existing admission defaults. Semantic claim data, operation types, confidence and
+authority checks remain intact; the memory kernel still requires full provenance. Invalid wire
+indexes are rejected. Full-context built-in inference retains its original schema.
+
+Action-plan extraction receives the review together with registered manifests, the clock and the
+selected hubs. Both review and extraction also receive standard command schemas derived from the
+north contract, including ui.notify. Standard commands do not need to be redeclared as app
+tools. The model must preserve meaningful query results and review unfinished guide procedures;
+a quiet drain after query-only commands does not establish photo-to-notice acceptance.
+
+Compact JSON, omitted defaults and short claim labels reduce serialization without dropping
+events or operations. LLM request framing and bounded batch schemas change cassette request
+keys: old recordings are not timing evidence for the new path and must be recorded again. These
+internal changes do not alter the north contract.

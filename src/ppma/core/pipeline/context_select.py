@@ -128,6 +128,10 @@ def select_context(context: dict[str, Any], task: str, *, reserve: int = 0) -> S
     selected: dict[str, Any] = {
         key: copy.deepcopy(context[key]) for key in ("trigger", "clock") if key in context
     }
+    if task != "memory.interpret" and "standard_commands" in context:
+        # Reserved commands are part of the north contract, not any app manifest. Keep their
+        # actual schemas alongside app tools so a bounded review can propose valid notices.
+        selected["standard_commands"] = copy.deepcopy(context["standard_commands"])
     for key in ("event", "diff"):
         if key in context:
             selected[key] = copy.deepcopy(context[key])

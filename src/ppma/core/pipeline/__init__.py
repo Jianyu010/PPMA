@@ -47,7 +47,9 @@ from ppma.hyper_agent.ports.models import (
     Generator,
 )
 from ppma.storage.ports.read import StateReader
+from ppma_contracts.envelope import Kind
 from ppma_contracts.ids import new_ulid
+from ppma_contracts.standard import STANDARD_TYPES
 
 ACTION_CURSOR = "surface/action_cursor"
 
@@ -83,6 +85,15 @@ class Pipeline:
         self._ids = ids
         self._bounded = bounded_context
         self._batch_cache = BatchCache()
+        self._standard_commands: list[dict[str, Any]] = (
+            [
+                {"name": name, "input_schema": spec.payload_model.model_json_schema()}
+                for name, spec in STANDARD_TYPES.items()
+                if spec.kind is Kind.COMMAND
+            ]
+            if bounded_context
+            else []
+        )
 
     def _question(self, context: dict[str, Any], task: str) -> Selected:
         """Bound and record the context for one model question (PPMA#112)."""
@@ -114,6 +125,7 @@ class Pipeline:
             "trigger": trigger,
             "guide": self._guide,
             "clock": self._clock().isoformat(),
+            **({"standard_commands": self._standard_commands} if self._bounded else {}),
         }
 
     async def run(self, trigger: Trigger, profile: Profile) -> ActivationDecision | None:
@@ -170,8 +182,22 @@ class Pipeline:
                 task="surface.action",
             )
         )
+        # The prose review is not a tool contract. Preserve the registered argument schemas
+        # through the second model question instead of asking it to invent argument names.
+        plan_content = generation.text
+        if self._bounded and context["manifests"]:
+            plan_content = json.dumps(
+                {
+                    "review": generation.text,
+                    "clock": context["clock"],
+                    "manifests": context["manifests"],
+                    "standard_commands": context["standard_commands"],
+                    "hubs": action_question.context["hubs"],
+                },
+                separators=(",", ":"),
+            )
         plan = (
-            await self._extractor.extract(generation.text, ActionPlan, task="surface.action_plan")
+            await self._extractor.extract(plan_content, ActionPlan, task="surface.action_plan")
         ).value
         commands: list[CommandDraft] = []
         scores: list[BasisRef] = []

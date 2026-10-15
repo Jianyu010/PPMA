@@ -40,6 +40,8 @@ class DemoInference:
         self, content: str, schema: type[T], *, task: str
     ) -> Extraction[T]:
         context = json.loads(content)
+        if task == "surface.action_plan" and "review" in context:
+            context = json.loads(context["review"])
         value = interpret(context) if task == "memory.interpret" else context
         return Extraction(
             value=schema.model_validate(value),

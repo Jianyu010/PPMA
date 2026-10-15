@@ -5,11 +5,12 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from ppma.core.decisions import ActivationDecision, DecisionKind
 from ppma.core.memory.categories import DEFAULT_REGISTRY
 from ppma.core.memory.item import Claim, MemoryItem
+from ppma.core.memory.operations import Observe
 from ppma.core.memory.types import Origin, Tier
 from ppma.core.memory.types import Provenance as MemoryProvenance
 from ppma.core.pipeline import Pipeline
@@ -88,7 +89,7 @@ class Stub:
         self, content: str, schema: type[T], *, task: str
     ) -> Extraction[T]:
         payload = json.loads(content)
-        if schema is BatchIntakePlan:
+        if issubclass(schema, BatchIntakePlan):
             self.extracts += 1
             self.sent = payload
             events = payload["events"][:1] if self.only_first else payload["events"]
@@ -156,6 +157,8 @@ async def test_a_batch_intake_makes_one_call_with_per_event_decisions() -> None:
         decisions.append(decision)
 
     assert stub.extracts == 1  # one shared memory.interpret call for the whole batch
+    contexts = [next(ref.ref for ref in d.basis if ref.kind == "context") for d in decisions]
+    assert len(set(contexts)) == 1  # all members must cite the actual shared model question
     assert stub.sent is not None
     assert {event["id"] for event in stub.sent["events"]} == {m.id for m in messages}
     assert stub.sent["event"]["id"] == messages[0].id  # this trigger's event is still "event"
@@ -355,3 +358,55 @@ async def test_one_action_pass_reviews_the_whole_batch_and_the_rest_are_noop() -
     assert again.kind is DecisionKind.NOOP
     assert again.rationale == "Surface already reviewed"
     assert stub.generates == 1
+
+
+def test_bound_batch_omits_only_metadata_and_restores_real_event_bindings() -> None:
+    from ppma.core.pipeline.intake_schema import batch_schema
+
+    event = message(1)
+    schema = batch_schema((event,))
+    document = schema.model_json_schema()
+    definitions = document["$defs"]
+    for definition in definitions.values():
+        properties = definition.get("properties", {})
+        if "op" in properties:
+            assert "provenance" not in properties
+        if "category" in properties and "claim" in properties:
+            assert "source" not in properties
+            assert "observed_at" not in properties
+    answer = _observe_plan(event.id)
+    answer["event_id"] = 0
+    operation = answer["operations"][0]
+    del operation["provenance"]
+    del operation["observation"]["source"]
+    del operation["observation"]["observed_at"]
+    del operation["observation"]["claim"]["data"]["source"]
+    del operation["observation"]["claim"]["data"]["occurrence_id"]
+    proposal = schema.model_validate({"plans": [answer]})
+    first_operation = proposal.plans[0].operations[0]
+    assert isinstance(first_operation, Observe)
+    observation = first_operation.observation
+    assert proposal.plans[0].event_id == event.id
+    assert observation.claim.data["occurrence_id"] == event.id
+    assert observation.source.event_id == event.id
+    assert observation.source.app == event.source.app
+    assert observation.observed_at == event.occurred_at
+    assert observation.claim.text == f"page {event.id}"
+    # The kernel and ordinary full proposal schema still require metadata.
+    assert "provenance" in BatchIntakePlan.model_json_schema()["$defs"]["Observe"]["required"]
+    # Another call's source must never leak into this schema's local event bindings.
+    other = message(2)
+    second = _observe_plan(other.id)
+    second["operations"][0]["observation"]["source"] = {"app": "forged", "event_id": event.id}
+    second_proposal = batch_schema((other,)).model_validate({"plans": [second]})
+    second_operation = second_proposal.plans[0].operations[0]
+    assert isinstance(second_operation, Observe)
+    assert second_operation.observation.source.event_id == other.id
+
+
+@pytest.mark.parametrize("event_id", [-1, 1, True])
+def test_bound_batch_rejects_an_invalid_wire_index(event_id: Any) -> None:
+    from ppma.core.pipeline.intake_schema import batch_schema
+
+    with pytest.raises(ValidationError):
+        batch_schema((message(1),)).model_validate({"plans": [{"event_id": event_id}]})

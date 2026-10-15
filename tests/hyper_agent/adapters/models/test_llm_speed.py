@@ -24,15 +24,18 @@ from tests.hyper_agent.adapters.models.test_llm import (
 
 
 def test_deepseek_fast_tasks_disable_thinking_and_judgment_is_bounded() -> None:
-    transport = FakeTransport([_response("{}"), _response("review")])
+    transport = FakeTransport([_response("{}"), _response("review"), _response("dispatch")])
     client = LLMClient(base_url="http://x", model="DeepSeek-V4.1-Flash", post=transport)
 
     async def run() -> None:
         await client.complete("surface.action_plan", [], json_mode=True)
         await client.complete("surface.action", [], json_mode=False)
+        await client.complete("dispatch.run", [], json_mode=False)
 
     asyncio.run(run())
-    fast, slow = [call[2] for call in transport.calls]
+    fast, action, slow = [call[2] for call in transport.calls]
+    assert action["thinking"] == {"type": "disabled"}
+    assert "reasoning_effort" not in action
     assert fast["thinking"] == {"type": "disabled"}
     assert "reasoning_effort" not in fast
     assert slow["thinking"] == {"type": "enabled"}

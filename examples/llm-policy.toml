@@ -17,7 +17,7 @@ effort = "none"
 max_tokens = 512
 
 [tasks."surface.action"]
-effort = "low"
+effort = "none"
 max_tokens = 4096
 
 [tasks."dispatch.run"]

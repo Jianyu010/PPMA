@@ -22,9 +22,16 @@ Questions that go through the selector:
 | `surface.action` | `generate` | `Pipeline._action` (action) |
 | `surface.command` | `decide` | `Pipeline._action` (per candidate) |
 
-`surface.action_plan` parses the generation's own output (not the compiled context), and dispatch
-review (`pipeline.dispatch`) already sends only the authorized scope and the candidate; neither
-needs the selector. Both still have budgets defined.
+`surface.action_plan` parses the generation's review. On the bounded LLM path it also receives
+registered tool contracts, standard command contracts, the clock and selected hubs, so argument
+schemas are not lost between review and extraction. This wrapper does not use the selector's
+`surface.action_plan` budget; it preserves whole contracts rather than truncating schemas.
+Dispatch review (`pipeline.dispatch`) sends the authorized scope and candidate separately.
+
+Bounded action/scoring questions retain the contract-derived `standard_commands` catalog as a
+fixed field alongside app tools. `memory.interpret` does not include this command catalog.
+Batch intake's model-facing schema binds event indexes and generated proposals back to actual
+events; see `docs/llm-performance.md`. Full-context built-in inference remains unchanged.
 
 ## Selection rule
 

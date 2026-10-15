@@ -292,7 +292,7 @@ class LLMInference:
         """Extract ``schema`` from ``content``; a schema-invalid answer is retried once."""
         system = (
             f"{framing_for(task)}\n\nJSON schema:\n"
-            f"{json.dumps(schema.model_json_schema(), sort_keys=True)}"
+            f"{json.dumps(schema.model_json_schema(), sort_keys=True, separators=(',', ':'))}"
         )
         messages: list[dict[str, str]] = [
             {"role": "system", "content": system},

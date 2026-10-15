@@ -202,3 +202,44 @@ def test_question_helper_bounds_and_is_deterministic() -> None:
     second = pipe._question(context, "surface.command")
     assert first.chars <= BUDGETS["surface.command"]
     assert json.dumps(first.context) == json.dumps(second.context)
+
+
+@pytest.mark.anyio
+async def test_action_extraction_receives_the_registered_tool_schema() -> None:
+    class ReviewCapture(StubInference):
+        async def extract[T: BaseModel](
+            self, content: str, schema: type[T], *, task: str
+        ) -> Extraction[T]:
+            self.extract_content = content
+            return Extraction(
+                value=schema.model_validate({"rationale": "no effect"}),
+                confidence=None,
+                calibrated=False,
+                provenance=_prov(),
+            )
+
+    state = InMemoryStateStore(clock=lambda: NOW)
+    manifest = {
+        "app": "notes",
+        "tools": [
+            {
+                "name": "notes.move",
+                "input_schema": {
+                    "type": "object",
+                    "required": ["destination"],
+                    "properties": {"destination": {"type": "string"}},
+                    "additionalProperties": False,
+                },
+            }
+        ],
+    }
+    await state.commit("_ppma", (StateChange(key="apps/notes", value=manifest),), PROVENANCE)
+    capture = ReviewCapture()
+    pipe = Pipeline(state, capture, capture, capture, clock=lambda: NOW)
+    await pipe.run(SurfaceChangedTrigger("demo", (), NOW, 1), BACKGROUND)
+    payload = json.loads(capture.extract_content)
+    assert payload["manifests"] == [manifest]
+    assert json.loads(payload["review"])["rationale"] == "stub"
+    assert payload["clock"] == NOW.isoformat()
+    notice = next(tool for tool in payload["standard_commands"] if tool["name"] == "ui.notify")
+    assert "body" in notice["input_schema"].get("properties", {})
