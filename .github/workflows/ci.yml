@@ -67,7 +67,9 @@ jobs:
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: make ci-integrity
 
-      # Acceptance probe: security step deliberately removed.
+      - name: Security (make security)
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: make security
 
       - name: Tests (make test)
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
