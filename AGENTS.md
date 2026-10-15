@@ -285,7 +285,8 @@ The contract is what app repos depend on. Treat every change as a public API cha
 
 Rules: new fields are optional with defaults; never rename or retype a field in place (add new,
 deprecate old); new message types use a namespace (`<app>.*`, or reserved `ppma.*`, `command.*`,
-`user.*`, `policy.*`, `ui.*`, `resources.*`, `converse.*`); one tool per effect (`add_block` / `delete_block`).
+`user.*`, `policy.*`, `import.*`, `ui.*`, `resources.*`, `converse.*`); one tool per effect
+(`add_block` / `delete_block`).
 
 ## 7. Working on core
 

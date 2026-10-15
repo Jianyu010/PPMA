@@ -1,0 +1,36 @@
+{
+  "description": "An app opened an import session (``import.started``; docs/contract.md §4).\n\nThe envelope's ``correlation_id`` is the ``import_id``: every message carrying it belongs\nto the session until ``import.finished`` or the idle timeout closes it.",
+  "properties": {
+    "expected": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Expected item count.",
+      "title": "Expected"
+    },
+    "import_id": {
+      "minLength": 1,
+      "title": "Import Id",
+      "type": "string"
+    },
+    "source": {
+      "description": "What is imported, free text (``diet history``).",
+      "minLength": 1,
+      "title": "Source",
+      "type": "string"
+    }
+  },
+  "required": [
+    "import_id",
+    "source"
+  ],
+  "title": "ImportStartedPayload",
+  "type": "object"
+}
