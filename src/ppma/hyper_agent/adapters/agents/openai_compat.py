@@ -1,0 +1,90 @@
+"""``OpenAIAgent``: the ``ask`` port over the existing OpenAI-compatible ``LLMClient``.
+
+One chat completion per ask: the instructions as the system message and the rendered body
+(context sections, attachments, tools, question, shape) as the user message; JSON mode for a
+``JsonShape``. A shape failure is re-asked once with the previous answer and the prompts doc §9
+text appended to the conversation (spec §15). ``LLMTransientError`` passes through (it is a
+``TransientInferenceError``); every other ``LLMError`` is permanent. The client is unchanged: no
+multimodal input, so a binary attachment is described, never sent. Stdlib only (invariant 5).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import datetime
+from typing import TYPE_CHECKING
+
+from ppma.hyper_agent.adapters.agents._render import (
+    RawAnswer,
+    ReAsk,
+    answer_with_reask,
+    render_body,
+)
+from ppma.hyper_agent.adapters.models.llm import LLMClient, LLMError, LLMTransientError
+from ppma.hyper_agent.ports import (
+    AskAnswer,
+    AskRequest,
+    JsonShape,
+    ModelProvenance,
+    PermanentInferenceError,
+)
+
+if TYPE_CHECKING:
+    from ppma.hyper_agent.ports import Agent
+
+
+class OpenAIAgent:
+    """An OpenAI-compatible chat model as an ``Agent``; see the module docstring."""
+
+    def __init__(self, client: LLMClient, *, clock: Callable[[], datetime]) -> None:
+        self._client = client
+        self._clock = clock
+
+    @property
+    def name(self) -> str:
+        """The adapter id."""
+        return "openai"
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        """One chat completion; re-ask once on a shape failure."""
+        base: list[dict[str, str]] = [
+            {"role": "system", "content": request.instructions},
+            {"role": "user", "content": render_body(request)},
+        ]
+        json_mode = isinstance(request.shape, JsonShape)
+
+        async def call(reask: ReAsk | None) -> RawAnswer:
+            messages = list(base)
+            if reask is not None:
+                messages.append({"role": "assistant", "content": reask.previous})
+                messages.append({"role": "user", "content": reask.text})
+            try:
+                completion = await self._client.complete(
+                    request.task,
+                    messages,
+                    json_mode=json_mode,
+                    max_tokens=request.budget.max_tokens,
+                    timeout=request.budget.max_seconds,
+                )
+            except LLMTransientError:
+                raise
+            except LLMError as exc:
+                raise PermanentInferenceError(str(exc)) from exc
+            return RawAnswer(
+                text=completion.text,
+                usage=completion.usage,
+                provenance=ModelProvenance(
+                    adapter="openai",
+                    model=completion.model,
+                    at=self._clock(),
+                    request_id=completion.request_id,
+                ),
+            )
+
+        return await answer_with_reask(request, call)
+
+
+if TYPE_CHECKING:
+    _check_agent: Agent = OpenAIAgent(
+        LLMClient(base_url="http://127.0.0.1", model="m"), clock=datetime.now
+    )

@@ -1,0 +1,267 @@
+"""Prompt rendering and answer parsing shared by the real ``ask`` adapters.
+
+``render_prompt`` turns an ``AskRequest`` into one text: the instructions, one ``### LABEL``
+section per context block, the attachments, the tools, the question and the shape instruction.
+``parse_shape`` reads a raw answer back into the requested shape (JSON extraction tolerant of a
+fenced block or surrounding prose, schema validation, option matching) and raises
+``AnswerShapeError`` when it does not fit. ``answer_with_reask`` is the one re-ask rule of spec
+§15: a shape failure is re-asked once with the prompts doc §9 wording; a second failure is
+permanent. Nothing here knows which agent runs the prompt.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from ppma.hyper_agent.adapters.agents._schema import validate
+from ppma.hyper_agent.ports import (
+    AnswerShapeError,
+    AskAnswer,
+    AskRequest,
+    Attachment,
+    JsonShape,
+    ModelProvenance,
+    OptionsShape,
+    TextShape,
+    Usage,
+)
+
+_TEXT_MIME_PREFIXES = ("text/",)
+_TEXT_MIME_TYPES = frozenset({"application/json", "application/xml", "application/x-yaml"})
+_FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
+
+
+def is_text_attachment(attachment: Attachment) -> bool:
+    """Whether an attachment's bytes can be shown inline as text."""
+    mime = attachment.mime_type.split(";", 1)[0].strip().lower()
+    return mime.startswith(_TEXT_MIME_PREFIXES) or mime in _TEXT_MIME_TYPES
+
+
+def render_prompt(request: AskRequest, *, files: Mapping[str, str] | None = None) -> str:
+    """The whole prompt: instructions, then the body (``render_body``)."""
+    return f"{request.instructions.rstrip()}\n\n{render_body(request, files=files)}"
+
+
+def render_body(request: AskRequest, *, files: Mapping[str, str] | None = None) -> str:
+    """Everything after the instructions: context sections, attachments, tools, question, shape.
+
+    ``files`` maps an attachment name to the path an agent with file access can read it from;
+    a binary attachment with no path is described, never dumped.
+    """
+    parts: list[str] = []
+    for block in request.context:
+        parts.append(f"### {block.label}\n{block.content.rstrip()}")
+    if request.attachments:
+        lines = [_render_attachment(item, files) for item in request.attachments]
+        parts.append("### ATTACHMENTS\n" + "\n".join(lines))
+    if request.tools:
+        tools = [
+            {"name": tool.name, "description": tool.description, "schema": dict(tool.schema)}
+            for tool in request.tools
+        ]
+        parts.append("### TOOLS\n" + json.dumps(tools, sort_keys=True, ensure_ascii=False))
+    parts.append(f"### QUESTION\n{request.question.rstrip()}")
+    parts.append(shape_instruction(request))
+    return "\n\n".join(parts)
+
+
+def _render_attachment(attachment: Attachment, files: Mapping[str, str] | None) -> str:
+    head = f"- {attachment.name} ({attachment.mime_type})"
+    if attachment.uri is not None:
+        return f"{head}: {attachment.uri}"
+    data = attachment.data if attachment.data is not None else b""
+    if is_text_attachment(attachment):
+        text = data.decode("utf-8", errors="replace")
+        return f"{head}:\n```\n{text.rstrip()}\n```"
+    path = files.get(attachment.name) if files else None
+    if path is not None:
+        return f"{head}, {len(data)} bytes: read the file at {path}"
+    return f"{head}, {len(data)} bytes: binary, not readable by this agent"
+
+
+def shape_instruction(request: AskRequest) -> str:
+    """The closing instruction telling the agent what shape to answer in."""
+    shape = request.shape
+    if isinstance(shape, JsonShape):
+        schema = json.dumps(dict(shape.schema), sort_keys=True, ensure_ascii=False)
+        return f"Answer with JSON matching this schema, and nothing else:\n{schema}"
+    if isinstance(shape, OptionsShape):
+        options = ", ".join(json.dumps(option) for option in shape.options)
+        return f"Answer with exactly one of these options, and nothing else: {options}"
+    return "Answer in plain text."
+
+
+def reask_text(error: str) -> str:
+    """The prompts doc §9 wording appended to a re-ask after a shape failure."""
+    return (
+        f"Your previous answer did not match the required shape: {error}. "
+        "Answer again with JSON in exactly the requested shape."
+    )
+
+
+def extract_json(raw_text: str) -> Any:
+    """Parse the JSON in a raw answer, tolerating a fenced block or surrounding prose."""
+    text = raw_text.strip()
+    try:
+        return json.loads(text)
+    except ValueError:
+        pass
+    fenced = _FENCE.search(text)
+    if fenced is not None:
+        try:
+            return json.loads(fenced.group(1).strip())
+        except ValueError:
+            pass
+    decoder = json.JSONDecoder()
+    for index, char in enumerate(text):
+        if char not in "{[":
+            continue
+        try:
+            value, _end = decoder.raw_decode(text, index)
+        except ValueError:
+            continue
+        return value
+    raise ValueError("no JSON value found in the answer")
+
+
+def match_option(value: str, options: tuple[str, ...]) -> str | None:
+    """Map an answer onto an option, ignoring whitespace, surrounding quotes and case.
+
+    Returns the option only when the normalised answer matches exactly one option, so an
+    ambiguous answer (two options differing only by case) is still rejected.
+    """
+    candidate = value.strip().rstrip(".")
+    while len(candidate) >= 2 and candidate[0] == candidate[-1] and candidate[0] in "\"'`":
+        candidate = candidate[1:-1].strip()
+    matches = [option for option in options if option.lower() == candidate.lower()]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _option_candidate(raw_text: str) -> str:
+    """The text to match against the options: the raw answer, or the string inside its JSON."""
+    try:
+        parsed = extract_json(raw_text)
+    except ValueError:
+        return raw_text
+    if isinstance(parsed, str):
+        return parsed
+    if isinstance(parsed, Mapping) and len(parsed) == 1:
+        (inner,) = parsed.values()
+        if isinstance(inner, str):
+            return inner
+    return raw_text
+
+
+@dataclass(frozen=True, slots=True)
+class Parsed:
+    """An answer read into its shape: exactly one of the three fields is set."""
+
+    text: str | None = None
+    json: Any | None = None
+    options: dict[str, float] | None = None
+
+
+def parse_shape(request: AskRequest, raw_text: str, *, structured: Any | None = None) -> Parsed:
+    """Read ``raw_text`` into ``request.shape``; ``AnswerShapeError`` names what is wrong.
+
+    ``structured`` is a JSON value the backend already parsed (Claude Code's
+    ``structured_output``); when given it is validated instead of the text.
+    """
+    shape = request.shape
+    if isinstance(shape, TextShape):
+        return Parsed(text=raw_text)
+    if isinstance(shape, JsonShape):
+        if structured is not None:
+            value = structured
+        else:
+            try:
+                value = extract_json(raw_text)
+            except ValueError as exc:
+                raise AnswerShapeError(f"$: {exc}") from exc
+        problems = validate(shape.schema, value)
+        if problems:
+            raise AnswerShapeError("; ".join(problems))
+        return Parsed(json=value)
+    chosen = match_option(_option_candidate(raw_text), shape.options)
+    if chosen is None:
+        raise AnswerShapeError(
+            f"$: the answer must be exactly one of {list(shape.options)!r}, "
+            f"got {raw_text.strip()[:80]!r}"
+        )
+    return Parsed(options={option: 1.0 if option == chosen else 0.0 for option in shape.options})
+
+
+@dataclass(frozen=True, slots=True)
+class RawAnswer:
+    """One model call's result before shape parsing."""
+
+    text: str
+    usage: Usage
+    provenance: ModelProvenance
+    structured: Any | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReAsk:
+    """The second call after a shape failure: the previous answer and the §9 instruction."""
+
+    previous: str
+    text: str
+
+
+Call = Callable[[ReAsk | None], Awaitable[RawAnswer]]
+
+
+def add_usage(first: Usage, second: Usage) -> Usage:
+    """Sum two usages (tokens and cost)."""
+    return Usage(
+        input_tokens=first.input_tokens + second.input_tokens,
+        output_tokens=first.output_tokens + second.output_tokens,
+        cost_usd=first.cost_usd + second.cost_usd,
+    )
+
+
+def to_answer(
+    parsed: Parsed, *, provenance: ModelProvenance, usage: Usage, calls: int
+) -> AskAnswer:
+    """Build the port's answer from a parsed shape; never calibrated (invariant 10)."""
+    return AskAnswer(
+        text=parsed.text,
+        json=parsed.json,
+        options=parsed.options,
+        calibrated=False,
+        provenance=provenance,
+        usage=usage,
+        calls=calls,
+    )
+
+
+async def answer_with_reask(request: AskRequest, call: Call) -> AskAnswer:
+    """Run ``call`` once; on a shape failure re-ask once (spec §15), then give up.
+
+    ``call(None)`` is the first model call; ``call(ReAsk(...))`` the second, which the adapter
+    turns into "the same request plus the previous answer and the §9 text". Usage is summed over
+    both calls and the provenance is the last call's.
+    """
+    first = await call(None)
+    try:
+        parsed = parse_shape(request, first.text, structured=first.structured)
+    except AnswerShapeError as exc:
+        second = await call(ReAsk(previous=first.text, text=reask_text(str(exc))))
+        try:
+            parsed = parse_shape(request, second.text, structured=second.structured)
+        except AnswerShapeError as retry_exc:
+            raise AnswerShapeError(
+                f"task={request.task}: answer broke its shape twice: {retry_exc}"
+            ) from retry_exc
+        return to_answer(
+            parsed,
+            provenance=second.provenance,
+            usage=add_usage(first.usage, second.usage),
+            calls=2,
+        )
+    return to_answer(parsed, provenance=first.provenance, usage=first.usage, calls=1)
