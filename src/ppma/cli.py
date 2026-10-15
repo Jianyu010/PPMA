@@ -15,6 +15,24 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     serve = commands.add_parser("serve", help="Run a PPMA backend.")
     serve.add_argument("--profile", default="fake", choices=["fake", "demo"])
+    serve.add_argument(
+        "--core",
+        default="legacy",
+        choices=["legacy", "v0"],
+        help="The Epistemic Core: the legacy pipeline (default) or v0 (spec epistemic-core-v0).",
+    )
+    serve.add_argument(
+        "--agent",
+        default="fake",
+        choices=["fake", "claude-code", "openai"],
+        help="The agent behind every model question under --core v0 (default fake).",
+    )
+    serve.add_argument(
+        "--agent-model", help="Model for --agent claude-code (default claude-sonnet-5-5)."
+    )
+    serve.add_argument(
+        "--plugins", type=Path, help="Directory of suite plug-ins registered at startup (v0)."
+    )
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--suite-guide", type=Path, help="UTF-8 Markdown suite guide (demo only).")
@@ -92,6 +110,10 @@ def main(argv: list[str] | None = None) -> int:
             settle_timeout=args.settle_timeout,
             intake_batch_size=args.intake_batch_size,
             take_dir=args.take_dir,
+            core=args.core,
+            agent=args.agent,
+            agent_model=args.agent_model,
+            plugins=args.plugins,
             resume=args.resume,
         )
         uvicorn.run(app, host=args.host, port=args.port, log_level="info")

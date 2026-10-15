@@ -1,0 +1,455 @@
+"""Import sessions and batch intake (spec §6.5 and §6.6; plan §9.1, §12 deviation 7).
+
+An ``import.started`` opens a session: its record, an idle timer, and an in-memory flag the v0
+router reads so the apps' events recorded meanwhile are held (no lane). ``import.finished`` (or
+the idle timer) closes it: the members are the app events recorded between the session's start
+and its close, chunked once and stored on the session record, then ingested one chunk per commit
+with the chunk count written alongside, so a lane retry resumes where it stopped. The last commit
+closes the session, discards the idle timer and leaves one ``batch_finished`` wake record.
+"""
+
+import logging
+from collections.abc import Callable, Sequence
+from datetime import timedelta
+from typing import Any
+
+from ppma.core.commander.plan_timers import timer_record
+from ppma.core.commit import PPMA_TRIGGER_FAILED, emitted_id
+from ppma.core.core import Handled
+from ppma.core.decisions import ActivationDecision, BasisRef, Delta
+from ppma.core.ingestor.ingestor import Ingestor
+from ppma.core.ingestor.proposal import SurfaceProposal
+from ppma.core.surface.chunking import DEFAULT_TARGET_CHARS, chunk
+from ppma.core.triggers import TimerTrigger
+from ppma.core.v0.commits import Commit, decision
+from ppma.core.v0.timers import wake_delta
+from ppma.storage.ports.read import EventLedgerReader
+from ppma_contracts.envelope import Message
+from ppma_contracts.standard import (
+    COMMAND_OUTCOME,
+    IMPORT_FINISHED,
+    IMPORT_STARTED,
+    PPMA_IMPORT_FINISHED,
+    PPMA_IMPORT_PROGRESS,
+    ImportStartedPayload,
+)
+
+logger = logging.getLogger(__name__)
+
+IMPORTS_PREFIX = "imports/"
+IMPORT_IDLE = "import_idle"
+PAGE = 200
+
+
+def import_key(import_id: str) -> str:
+    """``imports/<import_id>``."""
+    return f"{IMPORTS_PREFIX}{import_id}"
+
+
+def idle_timer_id(import_id: str) -> str:
+    """``import_idle:<import_id>``."""
+    return f"{IMPORT_IDLE}:{import_id}"
+
+
+def is_member(message: Message) -> bool:
+    """An app event an open session holds: not a user event, an outcome or a session message."""
+    return (
+        message.source.app != "ppma"
+        and not message.type.startswith("user.")
+        and message.type != COMMAND_OUTCOME
+        and not message.type.startswith("import.")
+    )
+
+
+class Imports:
+    """Import sessions for the v0 facade: open, hold, close, batch-ingest."""
+
+    def __init__(
+        self,
+        commit: Commit,
+        ingestor: Ingestor,
+        ledger: EventLedgerReader,
+        *,
+        ids: Callable[[], str],
+        idle: timedelta = timedelta(minutes=10),
+        target_chars: int = DEFAULT_TARGET_CHARS,
+    ) -> None:
+        self._commit = commit
+        self._ingestor = ingestor
+        self._ledger = ledger
+        self._ids = ids
+        self._idle = idle
+        self._target_chars = target_chars
+        self._open: dict[str, str] = {}
+
+    # ------------------------------------------------------------------ the flag
+    def is_open(self, space: str) -> bool:
+        """Whether ``space`` has an open session (the v0 router holds its app events)."""
+        return space in self._open
+
+    def note_recorded(self, message: Message) -> None:
+        """Track the session from the ledger append itself (before any handle runs)."""
+        if message.type == IMPORT_STARTED:
+            self._open[message.space] = str(message.payload.get("import_id", ""))
+        elif message.type == IMPORT_FINISHED:
+            self._open.pop(message.space, None)
+
+    async def restore(self, space: str) -> None:
+        """Rebuild the flag from state after a restart."""
+        for record in await self._commit.state.list(space, prefix=IMPORTS_PREFIX):
+            if record.value.get("status") == "open":
+                self._open[space] = record.key.removeprefix(IMPORTS_PREFIX)
+
+    # ------------------------------------------------------------------ open
+    async def started(self, space: str, message: Message, *, seq: int) -> Handled:
+        """Open the session: its record and the idle timer (one commit)."""
+        payload = ImportStartedPayload.model_validate(message.payload)
+        now = self._commit.clock()
+        self._open[space] = payload.import_id
+        value: dict[str, Any] = {
+            "status": "open",
+            "source": payload.source,
+            "expected": payload.expected,
+            "started_seq": seq,
+            "started_app": message.source.app,
+            "started_at": now.isoformat(),
+            "closed_at": None,
+            "chunks": [],
+            "chunks_done": 0,
+            "events": 0,
+            "entries_created": 0,
+            "failures": [],
+        }
+        deltas = [
+            Delta(key=import_key(payload.import_id), value=value),
+            timer_record(
+                idle_timer_id(payload.import_id),
+                now + self._idle,
+                "pending",
+                {"kind": IMPORT_IDLE, "import_id": payload.import_id},
+            ),
+        ]
+        decision_id = self._ids()
+
+        async def build(version: int) -> ActivationDecision:
+            return decision(
+                decision_id,
+                rationale=f"import session {payload.import_id} opened ({payload.source})",
+                basis=(BasisRef("event", message.id), BasisRef("import", payload.import_id)),
+                deltas=deltas,
+                expected_version=version,
+            )
+
+        return await self._commit.apply(
+            space,
+            build,
+            trigger=message.id,
+            causation_id=message.id,
+            correlation_id=message.correlation_id,
+        )
+
+    # ------------------------------------------------------------------ close
+    async def finished(self, space: str, message: Message, *, seq: int) -> Handled:
+        """``import.finished``: close the session at this message's ledger position."""
+        import_id = str(message.payload.get("import_id", ""))
+        self._open.pop(space, None)
+        return await self.close(
+            space, import_id, close_seq=seq, trigger=message.id, causation=message
+        )
+
+    async def idle(self, trigger: TimerTrigger) -> Handled:
+        """The idle timer: re-arm while members keep arriving, else close at the ledger head."""
+        space = trigger.space
+        import_id = str(trigger.payload.get("import_id", ""))
+        record = await self._commit.state.get(space, import_key(import_id))
+        key = trigger.payload.get("timer_key")
+        fired = await self._commit.state.get(space, key) if isinstance(key, str) else None
+        if record is None or record.value.get("status") != "open":
+            deltas = (
+                [
+                    Delta(
+                        key=fired.key,
+                        value=self._commit.timer_done(
+                            dict(fired.value), status="discarded", at=self._commit.clock()
+                        ),
+                    )
+                ]
+                if fired is not None
+                else []
+            )
+            return await self._small_commit(
+                space,
+                deltas,
+                rationale=f"stale idle timer for import {import_id}",
+                trigger=f"timer:{trigger.timer_id}",
+            )
+        head = await self._ledger.head(space)
+        last = await self._ledger.read(space, after=max(head - 1, 0), limit=1)
+        now = self._commit.clock()
+        if last and is_member(last[0].message) and now - last[0].recorded_at < self._idle:
+            due = last[0].recorded_at + self._idle
+            deltas = [
+                timer_record(
+                    idle_timer_id(import_id),
+                    due,
+                    "pending",
+                    {"kind": IMPORT_IDLE, "import_id": import_id},
+                )
+            ]
+            return await self._small_commit(
+                space,
+                deltas,
+                rationale=f"import {import_id} still receiving; idle timer re-armed",
+                trigger=f"timer:{trigger.timer_id}",
+            )
+        self._open.pop(space, None)
+        return await self.close(
+            space,
+            import_id,
+            close_seq=head + 1,
+            trigger=f"timer:{trigger.timer_id}",
+            causation=None,
+        )
+
+    async def fail(self, space: str, import_id: str, reason: str) -> None:
+        """Close a session whose batch failed for good, so nothing stays held (plan §9.1)."""
+        record = await self._commit.state.get(space, import_key(import_id))
+        if record is None or record.value.get("status") != "open":
+            return
+        self._open.pop(space, None)
+        value = {**record.value, "status": "failed", "closed_at": self._commit.clock().isoformat()}
+        value["failures"] = [*list(record.value.get("failures", [])), reason]
+        timer = await self._commit.state.get(space, f"scheduler/timers/{idle_timer_id(import_id)}")
+        deltas = [Delta(key=record.key, value=value)]
+        if timer is not None and timer.value.get("status") == "pending":
+            deltas.append(
+                Delta(
+                    key=timer.key,
+                    value=self._commit.timer_done(
+                        dict(timer.value), status="discarded", at=self._commit.clock()
+                    ),
+                )
+            )
+        await self._small_commit(
+            space,
+            deltas,
+            rationale=f"import {import_id} failed: {reason}",
+            trigger=f"import:{import_id}",
+        )
+        await self._finished_event(space, import_id, value)
+
+    # ------------------------------------------------------------------ batch
+    async def close(
+        self, space: str, import_id: str, *, close_seq: int, trigger: str, causation: Message | None
+    ) -> Handled:
+        """Chunk the members once, ingest one chunk per commit (resumable), then close."""
+        record = await self._commit.state.get(space, import_key(import_id))
+        if record is None:
+            decision_id = self._ids()
+            return await self._small_commit(
+                space,
+                [],
+                rationale=f"no import session {import_id}",
+                trigger=trigger,
+                decision_id=decision_id,
+            )
+        value = dict(record.value)
+        if value.get("status") != "open":
+            return await self._small_commit(
+                space,
+                [],
+                rationale=f"import {import_id} is already {value.get('status')}",
+                trigger=trigger,
+            )
+        chunks: list[list[str]] = [list(ids) for ids in value.get("chunks", [])]
+        if not chunks:
+            members = await self._members(space, int(value["started_seq"]), close_seq, import_id)
+            chunks = [
+                [message.id for message in part]
+                for part in chunk(members, target_chars=self._target_chars)
+            ]
+            value["chunks"] = chunks
+            value["events"] = len(members)
+        done = int(value.get("chunks_done", 0))
+        created: set[str] = set()
+        handled: Handled | None = None
+        for index in range(done, len(chunks)):
+            messages = await self._messages(space, chunks[index])
+            decision_id = self._ids()
+            proposal = await self._ingestor.ingest_chunk(
+                space, messages, import_id=import_id, decision_id=decision_id
+            )
+            value["chunks_done"] = index + 1
+            if proposal.skipped is not None:
+                value["failures"] = [
+                    *list(value.get("failures", [])),
+                    f"chunk {index + 1}: {proposal.skipped}",
+                ]
+                handled = await self._small_commit(
+                    space,
+                    [Delta(key=record.key, value=dict(value))],
+                    rationale=(
+                        f"could not ingest chunk {index + 1} of import {import_id} "
+                        f"because {proposal.skipped}"
+                    ),
+                    trigger=trigger,
+                    decision_id=decision_id,
+                )
+                await self._commit.committer.emit(
+                    space,
+                    PPMA_TRIGGER_FAILED,
+                    {"trigger": trigger, "reason": proposal.skipped, "decision_id": decision_id},
+                )
+            else:
+                created.update(proposal.changed)
+                handled = await self._chunk_commit(
+                    space,
+                    proposal,
+                    Delta(key=record.key, value=dict(value)),
+                    decision_id=decision_id,
+                    trigger=trigger,
+                )
+            await self._commit.committer.emit(
+                space,
+                PPMA_IMPORT_PROGRESS,
+                {"import_id": import_id, "chunks_done": index + 1, "chunks_total": len(chunks)},
+                target=str(value.get("started_app") or "") or None,
+                message_id=emitted_id(f"import:{import_id}", PPMA_IMPORT_PROGRESS, index),
+            )
+        value["status"] = "closed"
+        value["closed_at"] = self._commit.clock().isoformat()
+        value["entries_created"] = int(value.get("entries_created", 0)) + len(created)
+        decision_id = self._ids()
+        deltas = [
+            Delta(key=record.key, value=dict(value)),
+            wake_delta(decision_id, ("batch_finished",), (import_id,), self._commit.clock()),
+        ]
+        timer = await self._commit.state.get(space, f"scheduler/timers/{idle_timer_id(import_id)}")
+        if timer is not None and timer.value.get("status") == "pending":
+            deltas.append(
+                Delta(
+                    key=timer.key,
+                    value=self._commit.timer_done(
+                        dict(timer.value), status="discarded", at=self._commit.clock()
+                    ),
+                )
+            )
+        handled = await self._small_commit(
+            space,
+            deltas,
+            rationale=(
+                f"import {import_id} finished: {len(chunks)} chunk(s), {len(created)} entries"
+            ),
+            trigger=trigger,
+            decision_id=decision_id,
+            basis=(BasisRef("import", import_id),),
+            causation=causation,
+        )
+        await self._finished_event(space, import_id, value)
+        return handled
+
+    async def _chunk_commit(
+        self,
+        space: str,
+        proposal: SurfaceProposal,
+        session: Delta,
+        *,
+        decision_id: str,
+        trigger: str,
+    ) -> Handled:
+        """Commit one chunk's proposal with the session record; reapply on a newer version."""
+        current = proposal
+
+        async def build(version: int) -> ActivationDecision:
+            nonlocal current
+            if current.replay is not None and version != await self._commit.state.version(space):
+                current = await self._ingestor.reapply(
+                    current, fresh=await self._commit.entries(space)
+                )
+            return decision(
+                decision_id,
+                rationale=current.rationale,
+                basis=current.basis,
+                deltas=(*current.deltas, session),
+                expected_version=version,
+            )
+
+        return await self._commit.apply(space, build, trigger=trigger, attempts=3)
+
+    async def _finished_event(self, space: str, import_id: str, value: dict[str, Any]) -> None:
+        await self._commit.committer.emit(
+            space,
+            PPMA_IMPORT_FINISHED,
+            {
+                "import_id": import_id,
+                "events": int(value.get("events", 0)),
+                "entries_created": int(value.get("entries_created", 0)),
+                "failures": list(value.get("failures", [])),
+            },
+            target=str(value.get("started_app") or "") or None,
+            message_id=emitted_id(f"import:{import_id}", PPMA_IMPORT_FINISHED),
+        )
+
+    async def _members(
+        self, space: str, started_seq: int, close_seq: int, import_id: str
+    ) -> list[Message]:
+        members: list[Message] = []
+        after = started_seq
+        while True:
+            page = await self._ledger.read(space, after=after, limit=PAGE)
+            if not page:
+                break
+            for entry in page:
+                if entry.seq >= close_seq:
+                    return members
+                message = entry.message
+                if is_member(message) or (
+                    message.correlation_id == import_id and is_member(message)
+                ):
+                    members.append(message)
+            after = page[-1].seq
+        return members
+
+    async def _messages(self, space: str, ids: Sequence[str]) -> list[Message]:
+        found: list[Message] = []
+        for message_id in ids:
+            entry = await self._ledger.get(space, message_id)
+            if entry is not None:
+                found.append(entry.message)
+        return found
+
+    async def _small_commit(
+        self,
+        space: str,
+        deltas: list[Delta],
+        *,
+        rationale: str,
+        trigger: str,
+        decision_id: str | None = None,
+        basis: tuple[BasisRef, ...] = (),
+        causation: Message | None = None,
+    ) -> Handled:
+        from ppma.core.commit import Applied
+        from ppma.core.v0.wake import noop
+
+        chosen = decision_id or self._ids()
+        if not deltas:
+            return Handled(
+                decision=noop(chosen, rationale, basis=basis),
+                applied=Applied(
+                    version=await self._commit.state.version(space), commands=(), events=()
+                ),
+            )
+
+        async def build(version: int) -> ActivationDecision:
+            return decision(
+                chosen, rationale=rationale, basis=basis, deltas=deltas, expected_version=version
+            )
+
+        return await self._commit.apply(
+            space,
+            build,
+            trigger=trigger,
+            causation_id=causation.id if causation else None,
+            correlation_id=causation.correlation_id if causation else None,
+        )

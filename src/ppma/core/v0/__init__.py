@@ -1,0 +1,314 @@
+"""Epistemic Core v0: the facade the Runtime holds under ``--core v0`` (spec; plan §9.1).
+
+``EpistemicCoreV0`` duck-types the legacy ``EpistemicCore`` (the ``Core`` Protocol) and routes
+every trigger to one handler: events to the Ingestor side (``events``, ``imports``), timers to
+``timers``, a surface change to one Commander wake (``wake``), a dispatch result to the mission
+report path. Two locks per space keep intake sequential and wakes one at a time; every handler
+commits once through the ``Committer`` with an optimistic version (``commits``). It never imports
+an adapter or a write port, and it never issues a raw model confidence (the ``Commit`` toolbox
+calibrates every command).
+"""
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable, Mapping
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from ppma.core.calibration import Calibrator
+from ppma.core.commander.commander import Commander
+from ppma.core.commander.plan_timers import PLAN_END, PLAN_STEP
+from ppma.core.commit import Applied, Committer, emitted_id
+from ppma.core.core import Handled, Ingested
+from ppma.core.expiry import ExpiryPolicy
+from ppma.core.ingestor.ingestor import Ingestor
+from ppma.core.plugins.records import PluginKind
+from ppma.core.plugins.registry import PluginRegistry
+from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD
+from ppma.core.triggers import (
+    COMMAND_EXPIRY,
+    DispatchResultTrigger,
+    EventTrigger,
+    Profile,
+    SurfaceChangedTrigger,
+    TimerTrigger,
+    Trigger,
+    UserMessageTrigger,
+)
+from ppma.core.v0.commits import Commit
+from ppma.core.v0.events import PPMA_MISSION_REPORTED, Events, mission_message
+from ppma.core.v0.imports import IMPORT_IDLE, Imports
+from ppma.core.v0.timers import Timers
+from ppma.core.v0.wake import Wake, noop
+from ppma.hyper_agent.ports.ask import Agent
+from ppma.storage.ports.read import EventLedgerReader, StateReader, StateRecord
+from ppma_contracts.dispatches import DispatchStatus
+from ppma_contracts.envelope import Message
+from ppma_contracts.ids import new_ulid
+from ppma_contracts.manifest import AppManifest, ManifestReceipt
+from ppma_contracts.standard import COMMAND_OUTCOME, IMPORT_FINISHED, IMPORT_STARTED
+
+logger = logging.getLogger(__name__)
+
+UNTIL = "until"
+WAKE_ROUNDS = 5
+"""How many consecutive wakes one surface-change trigger may run (coalesced records)."""
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class EpistemicCoreV0:
+    """The v0 Core: Ingestor and Commander behind the ``Core`` Protocol."""
+
+    def __init__(
+        self,
+        committer: Committer,
+        state: StateReader,
+        ledger: EventLedgerReader,
+        ingestor: Ingestor,
+        commander: Commander,
+        registry: PluginRegistry,
+        agent: Agent,
+        *,
+        calibrator: Calibrator,
+        expiry: ExpiryPolicy | None = None,
+        clock: Callable[[], datetime] = _utcnow,
+        ids: Callable[[], str] = new_ulid,
+        horizon: Callable[[], datetime] | None = None,
+        trim_threshold: int = DEFAULT_TRIM_THRESHOLD,
+        import_idle: timedelta = timedelta(minutes=10),
+    ) -> None:
+        self._committer = committer
+        self._state = state
+        self._clock = clock
+        self._ids = ids
+        commit = Commit(
+            committer,
+            state,
+            registry,
+            calibrator=calibrator,
+            expiry=expiry or ExpiryPolicy(),
+            clock=clock,
+            horizon=horizon or clock,
+        )
+        self._commit = commit
+        self._events = Events(commit, ingestor, agent, ids=ids, trim_threshold=trim_threshold)
+        self._wake = Wake(commit, commander, ids=ids)
+        self._timers = Timers(commit, ingestor, commander, self._wake, ids=ids)
+        self._imports = Imports(commit, ingestor, ledger, ids=ids, idle=import_idle)
+        self._ingest_locks: dict[str, asyncio.Lock] = {}
+        self._command_locks: dict[str, asyncio.Lock] = {}
+        self._restored: set[str] = set()
+
+    # ------------------------------------------------------------------ Core Protocol
+    async def ingest(self, message: Message) -> Ingested:
+        """Record an inbound app event; note an import session's start or end."""
+        result = await self._committer.record_inbound(message)
+        if not result.duplicate:
+            self._imports.note_recorded(message)
+        return Ingested(entry=result.entry, duplicate=result.duplicate)
+
+    async def hold_inbound(self, message: Message, arrival: int) -> bool:
+        """Durably stage an accepted message before it is recorded (the demo sequencer)."""
+        return await self._committer.hold_inbound(message, arrival)
+
+    async def release_inbound(self, space: str, message_id: str) -> None:
+        """Drop a staged message the ledger has recorded."""
+        await self._committer.release_inbound(space, message_id)
+
+    async def held_inbound(self) -> list[tuple[int, Message]]:
+        """Staged messages not yet released, in arrival order."""
+        return await self._committer.held_inbound()
+
+    async def register_manifest(self, manifest: AppManifest) -> ManifestReceipt:
+        """Store an app manifest and return its receipt (docs/contract.md §8)."""
+        record = await self._committer.register_manifest(manifest)
+        return ManifestReceipt(
+            app=manifest.app, version=manifest.version, registered_at=record.updated_at
+        )
+
+    async def register_plugin(
+        self, kind: str, name: str, body: Mapping[str, Any], *, registered_by: str
+    ) -> StateRecord:
+        """Register or update a plug-in (spec §12); each version is recorded."""
+        return await self._committer.register_plugin(
+            PluginKind(kind), name, dict(body), registered_by=registered_by
+        )
+
+    def import_open(self, space: str) -> bool:
+        """Whether ``space`` has an open import session (the v0 router holds its app events)."""
+        return self._imports.is_open(space)
+
+    async def dispatch_status(
+        self,
+        space: str,
+        dispatch_id: str,
+        status: DispatchStatus,
+        *,
+        progress: float | None = None,
+        summary: str | None = None,
+    ) -> Applied:
+        """Advance a dispatch record to ``status`` and emit ``ppma.dispatch_updated``."""
+        return await self._committer.update_dispatch(
+            space, dispatch_id, status=status, progress=progress, summary=summary
+        )
+
+    async def record_failure(self, trigger: Trigger, reason: str, *, permanent: bool) -> Applied:
+        """Record a trigger the lanes gave up on; a failed import session is closed (plan §9.1)."""
+        space, causation_id, correlation_id, ref = self._context(trigger)
+        timer_key: str | None = None
+        timer_version: int | None = None
+        if permanent and isinstance(trigger, TimerTrigger):
+            raw = trigger.payload.get("timer_key")
+            timer_key = str(raw) if raw else None
+            fired = trigger.payload.get("timer_version")
+            timer_version = fired if isinstance(fired, int) else None
+        applied = await self._committer.record_failure(
+            space,
+            decision_id=self._ids(),
+            trigger=ref,
+            reason=reason,
+            timer_key=timer_key,
+            timer_version=timer_version,
+            causation_id=causation_id,
+            correlation_id=correlation_id,
+        )
+        if permanent:
+            import_id = self._import_of(trigger)
+            if import_id:
+                try:
+                    await self._imports.fail(space, import_id, reason)
+                except Exception:
+                    logger.exception("v0: could not close the failed import %s", import_id)
+        return applied
+
+    # ------------------------------------------------------------------ handle
+    async def handle(
+        self,
+        trigger: Trigger,
+        profile: Profile,
+        *,
+        on_delta: Callable[[str], Awaitable[None]] | None = None,
+    ) -> Handled:
+        """Route one trigger to its handler; one commit per handle (plan §9.1 rule 1)."""
+        space = trigger.space
+        if space not in self._restored:
+            self._restored.add(space)
+            await self._imports.restore(space)
+        match trigger:
+            case EventTrigger(message=message, seq=seq):
+                return await self._event(space, message, seq)
+            case UserMessageTrigger(turn_id=turn_id, request=request):
+                return await self._events.converse(space, turn_id, request)
+            case TimerTrigger():
+                return await self._timer(trigger)
+            case SurfaceChangedTrigger():
+                return await self._surface_changed(trigger)
+            case DispatchResultTrigger(dispatch_id=dispatch_id, result=result):
+                async with self._ingest_lock(space):
+                    message_id = emitted_id(f"dispatch:{dispatch_id}", PPMA_MISSION_REPORTED)
+                    message = mission_message(
+                        dispatch_id, result, message_id=message_id, space=space, now=self._clock()
+                    )
+                    handled = await self._events.mission_report(
+                        space, dispatch_id, result, message=message
+                    )
+                await self._committer.emit(
+                    space,
+                    PPMA_MISSION_REPORTED,
+                    dict(message.payload),
+                    correlation_id=dispatch_id,
+                    message_id=message_id,
+                )
+                return handled
+        raise TypeError(f"unhandled trigger type: {type(trigger).__name__}")
+
+    async def _event(self, space: str, message: Message, seq: int) -> Handled:
+        if message.type == IMPORT_STARTED:
+            return await self._imports.started(space, message, seq=seq)
+        if message.type == IMPORT_FINISHED:
+            async with self._ingest_lock(space):
+                return await self._imports.finished(space, message, seq=seq)
+        async with self._ingest_lock(space):
+            if message.type == COMMAND_OUTCOME:
+                return await self._events.outcome(space, message)
+            return await self._events.ingest(space, message)
+
+    async def _timer(self, trigger: TimerTrigger) -> Handled:
+        space = trigger.space
+        kind = trigger.payload.get("kind")
+        if kind == COMMAND_EXPIRY:
+            async with self._ingest_lock(space):
+                return await self._timers.command_expiry(trigger)
+        if kind == PLAN_STEP:
+            async with self._command_lock(space):
+                return await self._timers.plan_step(trigger)
+        if kind == PLAN_END:
+            async with self._command_lock(space):
+                return await self._timers.plan_end(trigger)
+        if kind == UNTIL:
+            async with self._ingest_lock(space):
+                return await self._timers.until(trigger)
+        if kind == IMPORT_IDLE:
+            async with self._ingest_lock(space):
+                return await self._imports.idle(trigger)
+        return Handled(
+            decision=noop(self._ids(), f"timer {trigger.timer_id} has no v0 rule"),
+            applied=await self._nothing(space),
+        )
+
+    async def _surface_changed(self, trigger: SurfaceChangedTrigger) -> Handled:
+        space = trigger.space
+        lock = self._command_lock(space)
+        if lock.locked():
+            return Handled(
+                decision=noop(self._ids(), "a wake is running; this change joins the next one"),
+                applied=await self._nothing(space),
+            )
+        async with lock:
+            handled: Handled | None = None
+            for _ in range(WAKE_ROUNDS):
+                result = await self._wake.run(space, trigger=f"surface:{trigger.version}")
+                if result is None:
+                    break
+                handled = result
+            if handled is None:
+                return Handled(
+                    decision=noop(self._ids(), "no wake is due"), applied=await self._nothing(space)
+                )
+            return handled
+
+    # ------------------------------------------------------------------ helpers
+    async def _nothing(self, space: str) -> Applied:
+        return Applied(version=await self._state.version(space), commands=(), events=())
+
+    def _ingest_lock(self, space: str) -> asyncio.Lock:
+        return self._ingest_locks.setdefault(space, asyncio.Lock())
+
+    def _command_lock(self, space: str) -> asyncio.Lock:
+        return self._command_locks.setdefault(space, asyncio.Lock())
+
+    @staticmethod
+    def _context(trigger: Trigger) -> tuple[str, str | None, str | None, str]:
+        match trigger:
+            case EventTrigger(space=space, message=message):
+                return space, message.id, message.correlation_id, message.id
+            case UserMessageTrigger(space=space, turn_id=turn_id, request=request):
+                return space, turn_id, request.correlation_id, turn_id
+            case DispatchResultTrigger(space=space, dispatch_id=dispatch_id):
+                return space, None, None, f"dispatch:{dispatch_id}"
+            case TimerTrigger(space=space, timer_id=timer_id):
+                return space, None, None, f"timer:{timer_id}"
+            case SurfaceChangedTrigger(space=space, version=version):
+                return space, None, None, f"surface:{version}"
+        raise TypeError(f"unhandled trigger type: {type(trigger).__name__}")
+
+    @staticmethod
+    def _import_of(trigger: Trigger) -> str | None:
+        if isinstance(trigger, EventTrigger) and trigger.message.type == IMPORT_FINISHED:
+            return str(trigger.message.payload.get("import_id", "")) or None
+        if isinstance(trigger, TimerTrigger) and trigger.payload.get("kind") == IMPORT_IDLE:
+            return str(trigger.payload.get("import_id", "")) or None
+        return None

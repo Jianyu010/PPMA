@@ -30,14 +30,24 @@ from fastapi import FastAPI
 from ppma.api.app import create_app
 from ppma.api.auth import DevTokenAuth
 from ppma.bootstrap.demo_config import SuiteGuide, load_guide
+from ppma.bootstrap.v0 import (
+    AGENTS,
+    PluginFile,
+    build_agent,
+    is_live,
+    load_plugin_dir,
+    register_plugins,
+    wire_v0,
+)
 from ppma.core.calibration import FixedCalibrator
 from ppma.core.commit import Committer
-from ppma.core.core import EpistemicCore
+from ppma.core.core import Core, EpistemicCore
 from ppma.core.deliberation import Deliberation
 from ppma.core.expiry import ExpiryPolicy
 from ppma.core.gate import Gate
 from ppma.core.observations import Observation, Observer, StateObserved
 from ppma.core.pipeline import Pipeline
+from ppma.core.v0 import EpistemicCoreV0
 from ppma.core.views import Views
 from ppma.hyper_agent.adapters.harnesses.demo import DemoHarness
 from ppma.hyper_agent.adapters.harnesses.fake import FakeHarness
@@ -57,6 +67,7 @@ from ppma.hyper_agent.ports import (
     Generator,
     Harness,
 )
+from ppma.hyper_agent.ports.ask import Agent
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.demo.activity import DemoActivity
 from ppma.runtime.demo.clock import LIVE_SETTLE_TIMEOUT_S, SETTLE_TIMEOUT_S, DemoClock
@@ -64,8 +75,8 @@ from ppma.runtime.demo.controller import DemoController, Generation
 from ppma.runtime.demo.ids import SequentialIds
 from ppma.runtime.demo.owed import OwedAnswers
 from ppma.runtime.demo.tap import DemoTap
-from ppma.runtime.ingress.router import Router
-from ppma.runtime.lanes import RetryPolicy
+from ppma.runtime.ingress.router import Router, Routing
+from ppma.runtime.lanes import DEFAULT_RETRY, RetryPolicy
 from ppma.runtime.service import Runtime
 from ppma.runtime.take import TakeDirectory
 from ppma.runtime.timers.activation import Sleeper, default_sleep
@@ -74,6 +85,7 @@ from ppma.storage.adapters.sqlite import SqliteEventLedger, SqliteStateStore, ma
 from ppma_contracts.ids import new_ulid
 
 _PROFILES = ("fake", "demo")
+_CORES = ("legacy", "v0")
 _INFERENCE_MODES = ("builtin", "llm", "record", "replay")
 
 _LLM_MODES = frozenset({"llm", "record", "replay"})
@@ -97,6 +109,12 @@ DEFAULT_LLM_TIMEOUT = 300.0
 """Seconds before a chat-completions request is abandoned (``PPMA_LLM_TIMEOUT``)."""
 
 LLM_LANE_RETRY = RetryPolicy(max_attempts=6, base_delay=4.0)
+
+V0_LIVE_SETTLE_TIMEOUT_S = 1800.0
+"""Settle bound of a demo clock move under ``--core v0`` with a live agent (plan §9.2)."""
+
+V0_LIVE_MAX_HOLD_S = 600.0
+"""How long the demo sequencer may hold a message under a live v0 agent before forcing it."""
 """Lane backoff for the live LLM demo modes: waits of 4, 8, 16, 32 and 64 s (about two minutes).
 
 A short network drop (the ssh tunnel to the model needs 5-30 s to reconnect) must not exhaust a
@@ -182,7 +200,11 @@ def _wire(
     bounded_context: bool = True,
     intake_batch_size: int = 1,
     after_id: str | None = None,
-) -> tuple[Runtime, EpistemicCore, Views]:
+    core: str = "legacy",
+    agent: Agent | None = None,
+    live: bool = False,
+    inbound_max_hold: float = 60.0,
+) -> tuple[Runtime, Core, Views]:
     """Wire one generation: real Core + Runtime over profile-specific ports and storage.
 
     ``clock``/``sleep`` are the shared time source (the demo clock for the demo profile); lane
@@ -192,6 +214,9 @@ def _wire(
     ``bounded_context`` enables the per-task context selector (PPMA#112); the hand-written demo
     inference scans the whole history, so the demo profile turns it off unless the LLM adapter
     answers (``demo_bounded_context``).
+    ``core="v0"`` wires the Epistemic Core v0 (Ingestor, Commander, plug-ins, skeleton) over
+    the same stores, with ``agent`` behind every model question (plan 2026-10-16 §9.2); the
+    legacy pipeline is untouched.
     """
     ledger: InMemoryEventLedger | SqliteEventLedger
     state: InMemoryStateStore | SqliteStateStore
@@ -208,6 +233,26 @@ def _wire(
         SequentialIds(clock, generation=generation, after=after_id) if demo else new_ulid
     )
     committer = Committer(ledger, state, clock=clock, observe=observer, ids=ids)
+    if core == "v0":
+        if agent is None:
+            raise ValueError("--core v0 needs an agent")
+        return _wire_v0(
+            sandbox_root,
+            ledger,
+            state,
+            committer,
+            agent,
+            clock=clock,
+            horizon=horizon,
+            parked=parked,
+            sleep=sleep,
+            demo=demo,
+            close=close,
+            ids=ids,
+            calibrator=calibrator,
+            live=live,
+            inbound_max_hold=inbound_max_hold,
+        )
     gate = Gate(state)
     inference = DemoInference(clock=clock)
     decider: Decider = inference
@@ -273,7 +318,7 @@ def _wire(
         generator if demo and inference_mode in _LLM_MODES else FakeGenerator(clock=clock)
     )
     deliberation = Deliberation(deliberation_generator, state, gate, ids=ids, pipeline=pipeline)
-    core = EpistemicCore(
+    legacy_core = EpistemicCore(
         deliberation,
         gate,
         calibrator if calibrator is not None else FixedCalibrator(),
@@ -295,7 +340,7 @@ def _wire(
         {"retry": LLM_LANE_RETRY} if demo and inference_mode in _LLM_MODES else {}
     )
     runtime = Runtime(
-        core,
+        legacy_core,
         router,
         ledger,
         harness,
@@ -311,7 +356,61 @@ def _wire(
         activity=activity,
         **retry_kwargs,
     )
-    return runtime, core, Views(state)
+    return runtime, legacy_core, Views(state)
+
+
+def _wire_v0(
+    sandbox_root: Path,
+    ledger: InMemoryEventLedger | SqliteEventLedger,
+    state: InMemoryStateStore | SqliteStateStore,
+    committer: Committer,
+    agent: Agent,
+    *,
+    clock: Callable[[], datetime],
+    horizon: Callable[[], datetime] | None,
+    parked: Callable[[asyncio.Task[Any]], bool] | None,
+    sleep: Sleeper,
+    demo: bool,
+    close: tuple[Callable[[], Awaitable[None]], ...],
+    ids: Callable[[], str],
+    calibrator: FixedCalibrator | None,
+    live: bool,
+    inbound_max_hold: float,
+) -> tuple[Runtime, Core, Views]:
+    """The v0 half of ``_wire``: the facade, its views and harness, a Runtime with the
+    scheduler on in every profile (plans and ``until`` checks are committed timers)."""
+    wired = wire_v0(
+        committer,
+        state,
+        ledger,
+        agent,
+        calibrator=calibrator if calibrator is not None else FixedCalibrator(),
+        clock=clock,
+        ids=ids,
+        horizon=horizon,
+    )
+    activity = DemoActivity(sim_clock=clock, wall_clock=_utcnow, state=state) if demo else None
+    router: Routing = wired.router
+    runtime = Runtime(
+        wired.core,
+        router,
+        ledger,
+        wired.harness,
+        Sandbox(sandbox_root),
+        clock=clock,
+        sleep=sleep,
+        retry_sleep=default_sleep,
+        state=state,
+        recovery_spaces=("demo",) if demo else (),
+        close=close,
+        inbound_quiet=DEMO_INBOUND_QUIET if demo else None,
+        inbound_max_hold=inbound_max_hold,
+        intake_batch_size=1,
+        parked=parked or (lambda task: False),
+        activity=activity,
+        retry=LLM_LANE_RETRY if live else DEFAULT_RETRY,
+    )
+    return runtime, wired.core, wired.views
 
 
 def _llm_ports(
@@ -351,18 +450,26 @@ def _llm_ports(
     )
 
 
-def _build_fake(sandbox_root: Path) -> FastAPI:
-    runtime, core, views = _wire(sandbox_root)
+def _build_fake(
+    sandbox_root: Path,
+    *,
+    core: str = "legacy",
+    agent: Agent | None = None,
+    plugins: list[PluginFile] | None = None,
+) -> FastAPI:
+    runtime, built_core, views = _wire(sandbox_root, core=core, agent=agent)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if plugins and isinstance(built_core, EpistemicCoreV0):
+            await register_plugins(built_core, plugins)
         await runtime.start()
         try:
             yield
         finally:
             await runtime.stop()
 
-    return create_app(runtime, views, core, auth=DevTokenAuth(), lifespan=lifespan)
+    return create_app(runtime, views, built_core, auth=DevTokenAuth(), lifespan=lifespan)
 
 
 def _build_demo(
@@ -378,6 +485,11 @@ def _build_demo(
     intake_batch_size: int = 1,
     take: TakeDirectory | None = None,
     resume_start: datetime | None = None,
+    core: str = "legacy",
+    agent: Agent | None = None,
+    plugins: list[PluginFile] | None = None,
+    live: bool = False,
+    inbound_max_hold: float = 60.0,
 ) -> FastAPI:
     # The first take of a process is generation 0; each reset builds the next (ids stay unique).
     generations = itertools.count()
@@ -409,7 +521,7 @@ def _build_demo(
             tap.observe(observation)
 
         owed = OwedAnswers(clock.answer_horizon, lambda: runtime.delivery.listening)
-        runtime, core, views = _wire(
+        runtime, built_core, views = _wire(
             root,
             clock=clock.now,
             horizon=clock.horizon,
@@ -428,6 +540,10 @@ def _build_demo(
             bounded_context=demo_bounded_context(inference_mode),
             intake_batch_size=intake_batch_size,
             after_id=after_id,
+            core=core,
+            agent=agent,
+            live=live,
+            inbound_max_hold=inbound_max_hold,
         )
 
         runtime.attach_owed(owed)
@@ -439,7 +555,7 @@ def _build_demo(
             epoch=epoch,
             clock=clock,
             runtime=runtime,
-            core=core,
+            core=built_core,
             views=views,
             tap=tap,
             activity=activity,
@@ -456,6 +572,8 @@ def _build_demo(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await controller.start()
+        if plugins and isinstance(controller.current.core, EpistemicCoreV0):
+            await register_plugins(controller.current.core, plugins)
         try:
             yield
         finally:
@@ -486,6 +604,11 @@ def build(
     intake_batch_size: int | None = None,
     take_dir: Path | None = None,
     resume: bool = False,
+    core: str = "legacy",
+    agent: str = "fake",
+    agent_model: str | None = None,
+    plugins: Path | None = None,
+    agent_instance: Agent | None = None,
 ) -> FastAPI:
     """Wire the requested profile into a ready-to-serve FastAPI app.
 
@@ -497,7 +620,15 @@ def build(
     defaults to 1 for the built-in fixtures and 25 for ``llm``/``record``/``replay`` (PPMA#168).
     ``take_dir``/``resume`` (demo only) put the take in a fixed directory that survives a restart
     and can be reopened with ``resume`` (PPMA#227).
+    ``core="v0"`` runs the Epistemic Core v0 with ``agent`` (``fake``, ``claude-code``,
+    ``openai``; ``agent_model`` for the first) behind every model question, ``plugins`` a
+    directory of suite plug-ins registered at startup, and ``agent_instance`` an already-built
+    agent (tests); ``inference`` ``record``/``replay`` then wrap the agent in a cassette.
     """
+    if core not in _CORES:
+        raise ValueError(f"unknown core {core!r}; known: {', '.join(_CORES)}")
+    if agent not in AGENTS:
+        raise ValueError(f"unknown agent {agent!r}; known: {', '.join(AGENTS)}")
     if profile not in _PROFILES:
         raise ValueError(f"unknown profile {profile!r}; known profiles: {', '.join(_PROFILES)}")
     if inference not in _INFERENCE_MODES:
@@ -525,10 +656,32 @@ def build(
     if intake_batch_size < 1:
         raise ValueError(f"intake_batch_size must be at least 1, got {intake_batch_size!r}")
 
+    plugin_files = load_plugin_dir(plugins) if plugins is not None else None
+    v0_agent: Agent | None = None
+    live = False
+    if core == "v0":
+        live = is_live(agent, inference)
+        v0_cassette: CassetteStore | None = None
+        if inference in {"record", "replay"}:
+            assert cassette is not None
+            v0_cassette = CassetteStore.open(
+                cassette, mode="replay" if inference == "replay" else "record"
+            )
+        v0_client = build_llm_client() if agent == "openai" and inference != "replay" else None
+        v0_agent = agent_instance or build_agent(
+            agent,
+            clock=_utcnow,
+            model=agent_model,
+            client=v0_client,
+            cassette=v0_cassette,
+            inference_mode=inference,
+        )
+        if settle_timeout == SETTLE_TIMEOUT_S and live:
+            settle_timeout = V0_LIVE_SETTLE_TIMEOUT_S
     if profile != "demo":
         sandbox_root = sandbox_root or Path(tempfile.mkdtemp(prefix="ppma-sandbox-"))
         sandbox_root.mkdir(parents=True, exist_ok=True)
-        return _build_fake(sandbox_root)
+        return _build_fake(sandbox_root, core=core, agent=v0_agent, plugins=plugin_files)
 
     take = TakeDirectory(take_dir) if take_dir is not None else None
     resume_start = take.prepare(resume=resume) if take is not None else None
@@ -537,12 +690,12 @@ def build(
     if sandbox_root is not None:
         sandbox_root.mkdir(parents=True, exist_ok=True)
 
-    client = build_llm_client() if inference in {"llm", "record"} else None
+    client = build_llm_client() if inference in {"llm", "record"} and core == "legacy" else None
     store: CassetteStore | None = None
-    if inference == "record":
+    if inference == "record" and core == "legacy":
         assert cassette is not None
         store = CassetteStore.open(cassette, mode="record")
-    elif inference == "replay":
+    elif inference == "replay" and core == "legacy":
         assert cassette is not None
         store = CassetteStore.open(cassette, mode="replay")
     calibrator = load_calibration(calibration) if calibration is not None else None
@@ -559,4 +712,9 @@ def build(
         intake_batch_size,
         take=take,
         resume_start=resume_start,
+        core=core,
+        agent=v0_agent,
+        plugins=plugin_files,
+        live=live,
+        inbound_max_hold=V0_LIVE_MAX_HOLD_S if live else 60.0,
     )

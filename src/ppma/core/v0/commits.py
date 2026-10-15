@@ -1,0 +1,238 @@
+"""How a v0 handler turns a proposal into one committed decision (plan §9.1 rules 1 to 9).
+
+The facade's handlers build an ``ActivationDecision`` from an Ingestor or Commander proposal,
+commit it once through the ``Committer`` with ``expected_version`` (rule 4), and retry a
+``StaleDecision`` the way their rule says. ``Commit`` is the small toolbox they share: the decision
+assembly, the optimistic commit loop, the work records, the surface size after a commit and the
+``ppma.memory_updated`` announcement. It never writes state itself.
+"""
+
+import logging
+from collections.abc import Awaitable, Callable, Iterable, Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime
+
+from ppma.core import records
+from ppma.core.calibration import Calibrator
+from ppma.core.commander.work import WorkRecord, parse_work
+from ppma.core.commit import Applied, Committer, emitted_id
+from ppma.core.core import Handled
+from ppma.core.decisions import (
+    ActivationDecision,
+    BasisRef,
+    CommandDraft,
+    DecisionKind,
+    Delta,
+    DispatchRequest,
+    StaleDecision,
+)
+from ppma.core.expiry import ExpiryPolicy
+from ppma.core.gate import Gate
+from ppma.core.ingestor.surfaces import Thresholds
+from ppma.core.plugins.registry import PluginRegistry
+from ppma.core.skeleton.links import node_key, skeleton_deltas
+from ppma.core.skeleton.nodes import Node
+from ppma.core.surface.entry import Entry
+from ppma.core.surface.render import DEFAULT_THRESHOLD, render_surface, split
+from ppma.core.surface.size import measure
+from ppma.storage.ports.read import StateReader
+from ppma_contracts.memory import ABOUT_ME
+from ppma_contracts.standard import PPMA_MEMORY_UPDATED
+
+logger = logging.getLogger(__name__)
+
+ENTRIES_PREFIX = "surface/entries/"
+WORK_PREFIX = "surface/work/"
+ATTEMPTS = 8
+"""Retries of a commit that found a newer version (as ``EpistemicCore.handle``)."""
+
+
+def decision_kind(
+    deltas: Sequence[Delta], commands: Sequence[CommandDraft], dispatch: DispatchRequest | None
+) -> DecisionKind:
+    """The Activation Decision kind the content implies."""
+    if commands:
+        return DecisionKind.ISSUE_COMMAND
+    if dispatch is not None:
+        return DecisionKind.DISPATCH
+    if deltas:
+        return DecisionKind.UPDATE_STATE
+    return DecisionKind.NOOP
+
+
+def decision(
+    decision_id: str,
+    *,
+    rationale: str,
+    basis: Iterable[BasisRef],
+    deltas: Sequence[Delta] = (),
+    commands: Sequence[CommandDraft] = (),
+    dispatch: DispatchRequest | None = None,
+    expected_version: int | None = None,
+    reply: str | None = None,
+) -> ActivationDecision:
+    """An ``ActivationDecision`` of the kind its content implies, deduplicating delta keys."""
+    unique = tuple({delta.key: delta for delta in deltas}.values())
+    kind = decision_kind(unique, commands, dispatch)
+    return ActivationDecision(
+        decision_id=decision_id,
+        kind=kind,
+        rationale=rationale or "no rationale given",
+        basis=tuple(basis) or (BasisRef("trigger", decision_id),),
+        deltas=unique,
+        commands=tuple(commands),
+        dispatch=dispatch,
+        reply=reply,
+        expected_version=expected_version,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Issued:
+    """The commands a decision issues after the deadline filter, with their calibrated confidence
+    and the reasons the withheld ones were dropped."""
+
+    commands: tuple[CommandDraft, ...]
+    confidences: tuple[float, ...]
+    withheld: tuple[str, ...]
+
+
+class Commit:
+    """The commit toolbox shared by the v0 handlers (holds no state of its own)."""
+
+    def __init__(
+        self,
+        committer: Committer,
+        state: StateReader,
+        registry: PluginRegistry,
+        *,
+        calibrator: Calibrator,
+        expiry: ExpiryPolicy,
+        clock: Callable[[], datetime],
+        horizon: Callable[[], datetime],
+        threshold: float = DEFAULT_THRESHOLD,
+    ) -> None:
+        self.committer = committer
+        self.state = state
+        self.registry = registry
+        self._calibrator = calibrator
+        self._expiry = expiry
+        self.clock = clock
+        self.horizon = horizon
+        self.threshold = threshold
+
+    # ------------------------------------------------------------------ commands
+    def issue(self, drafts: Sequence[CommandDraft]) -> Issued:
+        """Fill missing deadlines, withhold commands already past theirs, calibrate the rest."""
+        now = self.clock()
+        filled = [
+            replace(draft, expires_at=self._expiry.deadline(draft, now))
+            if draft.expires_at is None
+            else draft
+            for draft in drafts
+        ]
+        reasons = Gate.expired(filled, self.horizon())
+        kept = [draft for draft, reason in zip(filled, reasons, strict=True) if reason is None]
+        withheld = tuple(reason for reason in reasons if reason is not None)
+        return Issued(
+            commands=tuple(kept),
+            confidences=tuple(self._calibrator.calibrate(draft) for draft in kept),
+            withheld=withheld,
+        )
+
+    # ------------------------------------------------------------------ commit loop
+    async def apply(
+        self,
+        space: str,
+        build: Callable[[int], Awaitable[ActivationDecision]],
+        *,
+        trigger: str,
+        confidences: Sequence[float] = (),
+        dispatch_id: str | None = None,
+        requested_by: str | None = None,
+        causation_id: str | None = None,
+        correlation_id: str | None = None,
+        attempts: int = ATTEMPTS,
+    ) -> Handled:
+        """Commit the decision ``build(version)`` returns, rebuilding it on a stale version.
+
+        ``build`` reads state at ``version`` and returns a decision with
+        ``expected_version=version``; a ``StaleDecision`` re-reads and rebuilds (rule 4). The
+        space is marked first (rule 8).
+        """
+        await self.committer.mark_space(space)
+        for attempt in range(attempts):
+            version = await self.state.version(space)
+            built = await build(version)
+            try:
+                applied = await self.committer.apply(
+                    space,
+                    built,
+                    trigger=trigger,
+                    confidences=confidences,
+                    dispatch_id=dispatch_id,
+                    requested_by=requested_by,
+                    causation_id=causation_id,
+                    correlation_id=correlation_id,
+                )
+            except StaleDecision:
+                if attempt == attempts - 1:
+                    raise
+                logger.info("v0 commit of %s found a newer version; rebuilding", trigger)
+                continue
+            return Handled(decision=built, applied=applied, dispatch_id=dispatch_id)
+        raise AssertionError("unreachable")
+
+    async def announce(self, space: str, applied: Applied, *, trigger: str) -> None:
+        """Tell the apps ``about_me`` changed (rule 7); idempotent per trigger and version."""
+        await self.committer.emit(
+            space,
+            PPMA_MEMORY_UPDATED,
+            {"view": ABOUT_ME, "version": applied.version},
+            message_id=emitted_id(trigger, PPMA_MEMORY_UPDATED, applied.version),
+        )
+
+    # ------------------------------------------------------------------ surface reads
+    async def entries(self, space: str) -> dict[str, Entry]:
+        """Every stored entry of ``space`` by id (retired ones included)."""
+        return {
+            record.key.removeprefix(ENTRIES_PREFIX): Entry.model_validate(record.value)
+            for record in await self.state.list(space, prefix=ENTRIES_PREFIX)
+        }
+
+    async def work(self, space: str) -> dict[str, WorkRecord]:
+        """The open-work records of ``space`` by id."""
+        return parse_work(await self.state.list(space, prefix=WORK_PREFIX))
+
+    async def size(self, space: str) -> int:
+        """The rendered size of both surfaces, in estimated tokens (plan §9.1 rule 6)."""
+        entries = await self.entries(space)
+        thresholds = await self.registry.thresholds()
+        external, internal = split(entries.values(), Thresholds(thresholds, self.threshold))
+        return measure(render_surface(external, {}), render_surface(internal, {}))
+
+    async def nodes_deltas(self, space: str, nodes: Sequence[Node]) -> tuple[Delta, ...]:
+        """Skeleton deltas for ``nodes``, merged onto what the space already holds."""
+        existing: dict[str, Node] = {}
+        for node in nodes:
+            record = await self.state.get(space, node_key(node.node_id))
+            if record is not None:
+                existing[node.node_id] = Node.model_validate(record.value)
+        return skeleton_deltas(nodes, existing=existing)
+
+    @staticmethod
+    def work_delta(record: WorkRecord) -> Delta:
+        """The state delta of one open-work record."""
+        return Delta(key=record.key, value=record.model_dump(mode="json"))
+
+    @staticmethod
+    def timer_done(
+        record_value: dict[str, object], *, status: str, at: datetime
+    ) -> dict[str, object]:
+        """A fired timer's record rewritten as ``completed`` or ``discarded`` (rule 3)."""
+        return {**record_value, "status": status, "fired_at": at.isoformat()}
+
+
+def label_delta(command_id: str, *, status: str, path: str, outcome_id: str) -> Delta:
+    """The calibration label of an outcome (as the legacy pipeline records it)."""
+    return records.label_delta(command_id, status=status, path=path, outcome_id=outcome_id)
