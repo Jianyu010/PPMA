@@ -138,3 +138,13 @@ has been removed after prior red/green acceptance.
 
 Opt-in LLM review is incorporated into PR #230 as advisory-only (issue #275)
 (ADR-0025), without changing required contexts or autonomous `ready` approval.
+CI Integrity also checks the advisory AI workflow's trusted base checkout, opt-in,
+least-privilege permissions, secret scope, allowed executable steps and cancel policy;
+negative mutation tests demonstrate failure when these safeguards are removed.
+This is a workflow-structure guarantee, not a proof of model quality or data privacy.
+
+For the staged Agent-CICD G0-G6 mapping (local checks, PR, Ready, main, nightly,
+release and canary), quality oracles, dashboards and rollout plan, see
+[PPMA Agent CI/CD Gate Design](agent-ci-gate-design.md).
+Future Actionlint / ShellCheck / documentation tools are proposals, not yet
+required checks and not claimed to be installed or passing.
