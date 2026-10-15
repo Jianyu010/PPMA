@@ -143,7 +143,11 @@ def validate(root: Path) -> list[str]:
         ):
             step = by_id.get(name, {})
             require(
-                re.fullmatch(r"actions/checkout@(?:v[1-9][0-9]*|[a-fA-F0-9]{40})", str(step.get("uses", ""))) is not None
+                re.fullmatch(
+                    r"actions/checkout@(?:v[1-9][0-9]*|[a-fA-F0-9]{40})",
+                    str(step.get("uses", "")),
+                )
+                is not None
                 and step.get("with")
                 == {
                     "ref": ref,
@@ -177,7 +181,8 @@ def validate(root: Path) -> list[str]:
         require(
             "pull_request_target" in revoke
             and "workflow_run.pull_requests[0].head.sha" in revoke
-            and "pull_request_target" in str(gate["jobs"]["revoke"]["steps"][-1].get("env", {}).get("SHA", "")),
+            and "pull_request_target"
+            in str(gate["jobs"]["revoke"]["steps"][-1].get("env", {}).get("SHA", "")),
             "gate.yml: pull_request_target revocation must resolve the candidate head, not base",
         )
         integrity_revoke = workflows["integrity.yml"]["jobs"].get("revoke-on-failure", {})
@@ -193,7 +198,7 @@ def validate(root: Path) -> list[str]:
                 and step.get("env", {}).get("GH_TOKEN") == "${{ github.token }}"
                 for step in integrity_revoke.get("steps", [])
             ),
-            "integrity.yml: failed pull_request_target check must directly revoke merge-gate on PR head",
+            "integrity.yml: failed PR-target check must revoke merge-gate on PR head",
         )
         for name in ("guard", "finish"):
             values = [
