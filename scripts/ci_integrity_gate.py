@@ -114,6 +114,83 @@ def validate(root: Path) -> list[str]:
                 )
         except (OSError, ValueError, yaml.YAMLError, AttributeError, TypeError) as exc:
             problems.append(f"{filename}: unreadable/invalid workflow: {exc}")
+    # Protect the optional model workflow, which handles an external API credential.
+    # Untrusted candidate code and patch content must never be executed with that secret.
+    try:
+        ai = load_workflow(root / ".github/workflows/ai-review.yml")
+        require(
+            set(ai.get("on", {})) == {"pull_request_target"}
+            and set(ai["on"]["pull_request_target"].get("types", []))
+            >= {"opened", "reopened", "synchronize", "ready_for_review"},
+            "ai-review.yml: require pull_request_target and all PR update events",
+        )
+        require(
+            ai.get("permissions") == {"contents": "read"}
+            and not any(k in ai for k in ("env", "defaults", "continue-on-error")),
+            "ai-review.yml: workflow must not elevate permissions or override execution",
+        )
+        concurrency = ai.get("concurrency", {})
+        require(
+            concurrency.get("cancel-in-progress") is True
+            and concurrency.get("group") == "ai-review-${{ github.event.pull_request.number }}",
+            "ai-review.yml: cancel stale PR model reviews",
+        )
+        require(
+            set(ai["jobs"]) == {"ai-review"},
+            "ai-review.yml: no unreviewed jobs may inherit AI review permissions",
+        )
+        job = ai["jobs"]["ai-review"]
+        require(
+            job.get("if")
+            == "${{ vars.AI_REVIEW_ENABLED == 'true' && !github.event.pull_request.draft }}"
+            and job.get("permissions") == {"contents": "read", "pull-requests": "write"}
+            and job.get("runs-on") == "ubuntu-latest"
+            and not any(
+                k in job
+                for k in ("env", "defaults", "continue-on-error", "environment", "container", "services")
+            ),
+            "ai-review.yml: require explicit opt-in, bounded write access and no job overrides",
+        )
+        steps = job["steps"]
+        require(
+            isinstance(steps, list) and len(steps) == 2,
+            "ai-review.yml: only trusted checkout and bounded reviewer may run",
+        )
+        if isinstance(steps, list) and len(steps) == 2:
+            checkout, review = steps
+            require(
+                re.fullmatch(
+                    r"actions/checkout@(?:v[1-9][0-9]*|[a-fA-F0-9]{40})",
+                    str(checkout.get("uses", "")),
+                )
+                is not None
+                and checkout.get("with")
+                == {"ref": "${{ github.sha }}", "persist-credentials": False}
+                and not _unsafe_step(checkout)
+                and "if" not in checkout,
+                "ai-review.yml: checkout must use base SHA with credentials disabled",
+            )
+            expected_env = {
+                "AI_REVIEW_ENABLED": "${{ vars.AI_REVIEW_ENABLED }}",
+                "AI_REVIEW_API_KEY": "${{ secrets.AI_REVIEW_API_KEY }}",
+                "AI_REVIEW_MODEL": "${{ vars.AI_REVIEW_MODEL }}",
+                "GH_TOKEN": "${{ github.token }}",
+                "GITHUB_REPOSITORY": "${{ github.repository }}",
+                "PR_NUMBER": "${{ github.event.pull_request.number }}",
+                "PR_HEAD_SHA": "${{ github.event.pull_request.head.sha }}",
+            }
+            require(
+                review.get("run") == "python3 scripts/ci_ai_review.py"
+                and review.get("env") == expected_env
+                and not any(
+                    k in review
+                    for k in ("if", "uses", "continue-on-error", "shell", "working-directory")
+                ),
+                "ai-review.yml: model secret must reach only the base-branch advisory script",
+            )
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as exc:
+        problems.append(f"ai-review.yml: unreadable/invalid trusted-review structure: {exc}")
+
     try:
         ci = workflows["ci.yml"]["jobs"]["check"]
         steps = ci["steps"]
