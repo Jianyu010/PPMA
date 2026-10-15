@@ -1,0 +1,245 @@
+"""Tests for ``ReplayAgent`` in ``ppma.hyper_agent.adapters.agents.replay`` and ``AskRecord``."""
+
+import asyncio
+import logging
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.adapters.agents.replay import ReplayAgent, ask_request_key
+from ppma.hyper_agent.adapters.replay.cassette import (
+    AskPayload,
+    AskRecord,
+    CassetteError,
+    CassetteFile,
+    CassetteStore,
+    ProvenancePayload,
+    ReplayMiss,
+    UsagePayload,
+)
+from ppma.hyper_agent.ports import (
+    AskAnswer,
+    AskBudget,
+    AskRequest,
+    Attachment,
+    ContextBlock,
+    JsonShape,
+    ModelProvenance,
+    OptionsShape,
+    TextShape,
+    ToolSpec,
+    Usage,
+)
+
+FIXED_TIME = datetime(2026, 10, 16, 8, 0, 0, tzinfo=UTC)
+SCHEMA = {"type": "object", "properties": {"verdict": {"enum": ["digest", "noise"]}}}
+
+
+def _fixed_clock() -> datetime:
+    return FIXED_TIME
+
+
+def _store(path: Path, mode: str) -> CassetteStore:
+    return CassetteStore.open(path, mode=mode)  # type: ignore[arg-type]
+
+
+def _request(**overrides: object) -> AskRequest:
+    fields: dict[str, object] = {
+        "task": "ingest.gate",
+        "instructions": "i",
+        "question": "q",
+        "shape": JsonShape(SCHEMA),
+        "context": (ContextBlock("NOW", '"t"'),),
+    }
+    fields.update(overrides)
+    return AskRequest(**fields)  # type: ignore[arg-type]
+
+
+class _Sentinel:
+    @property
+    def name(self) -> str:
+        return "sentinel"
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        raise AssertionError("replay must not call the inner agent")
+
+
+class _Counting:
+    def __init__(self) -> None:
+        self.calls = 0
+        self._inner = FakeAgent({"ingest.gate": {"verdict": "noise"}}, clock=_fixed_clock)
+
+    @property
+    def name(self) -> str:
+        return "counting"
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        self.calls += 1
+        return await self._inner.ask(request)
+
+
+def _record(key: str = "k") -> AskRecord:
+    return AskRecord(
+        key=key,
+        task="ingest.gate",
+        response=AskPayload(
+            value={"verdict": "digest"},
+            calibrated=False,
+            usage=UsagePayload(input_tokens=3, output_tokens=1, cost_usd=0.01),
+            provenance=ProvenancePayload(adapter="claude_code", model="m", at=FIXED_TIME),
+            calls=2,
+        ),
+    )
+
+
+# ---------------------------------------------------------------- record
+
+
+def test_record_delegates_and_persists(tmp_path: Path) -> None:
+    path = tmp_path / "ask.json"
+    inner = _Counting()
+    wrapper = ReplayAgent(_store(path, "record"), inner, clock=_fixed_clock)
+    answer = asyncio.run(wrapper.ask(_request()))
+    assert answer.json == {"verdict": "noise"}
+    assert answer.provenance.adapter == "replay:fake"
+    assert wrapper.name == "replay"
+    document = CassetteFile.model_validate_json(path.read_text(encoding="utf-8"))
+    assert len(document.records) == 1
+    record = document.records[0]
+    assert isinstance(record, AskRecord)
+    assert record.port == "ask"
+    assert record.task == "ingest.gate"
+    assert record.key == ask_request_key(_request())
+    assert record.response.value == {"verdict": "noise"}
+
+
+def test_record_reuses_an_already_recorded_answer(tmp_path: Path) -> None:
+    inner = _Counting()
+    wrapper = ReplayAgent(_store(tmp_path / "ask.json", "record"), inner)
+    asyncio.run(wrapper.ask(_request()))
+    asyncio.run(wrapper.ask(_request()))
+    assert inner.calls == 1
+    asyncio.run(wrapper.ask(_request(question="other")))
+    assert inner.calls == 2
+
+
+def test_record_mode_requires_an_inner_agent(tmp_path: Path) -> None:
+    with pytest.raises(CassetteError, match="requires an inner agent"):
+        ReplayAgent(_store(tmp_path / "ask.json", "record"))
+
+
+# ---------------------------------------------------------------- replay
+
+
+def test_replay_returns_the_recorded_answer_and_marks_provenance(tmp_path: Path) -> None:
+    path = tmp_path / "ask.json"
+    asyncio.run(_store(path, "record").put(_record()))
+    wrapper = ReplayAgent(_store(path, "replay"), _Sentinel(), key=lambda request: "k")
+    answer = asyncio.run(wrapper.ask(_request()))
+    assert answer.json == {"verdict": "digest"}
+    assert answer.text is None
+    assert answer.options is None
+    assert answer.calibrated is False
+    assert answer.calls == 2
+    assert answer.usage == Usage(input_tokens=3, output_tokens=1, cost_usd=0.01)
+    assert answer.provenance.adapter == "replay:claude_code"
+    assert answer.provenance.model == "m"
+    assert answer.provenance.at == FIXED_TIME
+
+
+def test_replay_miss_raises_and_logs_error(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    wrapper = ReplayAgent(_store(tmp_path / "ask.json", "replay"))
+    with caplog.at_level(logging.ERROR), pytest.raises(ReplayMiss, match=r"ingest\.gate"):
+        asyncio.run(wrapper.ask(_request()))
+    assert any("replay miss" in message for message in caplog.messages)
+
+
+def test_replay_ignores_records_of_other_ports(tmp_path: Path) -> None:
+    path = tmp_path / "ask.json"
+    wrapper = ReplayAgent(_store(path, "replay"), key=lambda request: "k")
+    with pytest.raises(ReplayMiss):
+        asyncio.run(wrapper.ask(_request()))
+
+
+def test_round_trip_record_then_replay(tmp_path: Path) -> None:
+    path = tmp_path / "ask.json"
+    inner = FakeAgent({"runtime.triage": {"attend": 0.7, "ignore": 0.3}}, clock=_fixed_clock)
+    request = _request(task="runtime.triage", shape=OptionsShape(("attend", "ignore")))
+    recorded = asyncio.run(ReplayAgent(_store(path, "record"), inner).ask(request))
+    replayed = asyncio.run(ReplayAgent(_store(path, "replay"), _Sentinel()).ask(request))
+    assert replayed.options == recorded.options == {"attend": 0.7, "ignore": 0.3}
+    assert replayed.provenance == recorded.provenance
+
+
+# ---------------------------------------------------------------- keys
+
+
+def test_key_covers_the_semantic_fields_only() -> None:
+    base = ask_request_key(_request())
+    assert ask_request_key(_request()) == base
+    assert ask_request_key(_request(budget=AskBudget(max_seconds=1.0))) == base
+    assert ask_request_key(_request(deadline=FIXED_TIME)) == base
+    assert ask_request_key(_request(task="ingest.extract")) != base
+    assert ask_request_key(_request(instructions="other")) != base
+    assert ask_request_key(_request(question="other")) != base
+    assert ask_request_key(_request(shape=TextShape())) != base
+    assert ask_request_key(_request(shape=OptionsShape(("a", "b")))) != base
+    assert ask_request_key(_request(context=(ContextBlock("NOW", '"u"'),))) != base
+    assert ask_request_key(_request(tools=(ToolSpec("t", "d", {}),))) != base
+    with_data = ask_request_key(_request(attachments=(Attachment("a", "image/png", data=b"1"),)))
+    other_data = ask_request_key(_request(attachments=(Attachment("a", "image/png", data=b"2"),)))
+    with_uri = ask_request_key(_request(attachments=(Attachment("a", "image/png", uri="u"),)))
+    assert len({base, with_data, other_data, with_uri}) == 4
+
+
+# ---------------------------------------------------------------- cassette records
+
+
+def test_ask_record_round_trips_through_the_cassette_file(tmp_path: Path) -> None:
+    path = tmp_path / "ask.json"
+    asyncio.run(_store(path, "record").put(_record()))
+    loaded = _store(path, "replay").get("ask", "k")
+    assert loaded == _record()
+    assert _store(path, "replay").get("decide", "k") is None
+
+
+def test_ask_payload_is_strict() -> None:
+    provenance = ProvenancePayload(adapter="a", at=FIXED_TIME)
+    with pytest.raises(ValidationError):
+        AskPayload(calibrated=False, usage=UsagePayload(), provenance=provenance, calls=0)
+    with pytest.raises(ValidationError):
+        AskPayload(
+            options={"a": 1.5}, calibrated=False, usage=UsagePayload(), provenance=provenance
+        )
+    with pytest.raises(ValidationError):
+        AskPayload(options={}, calibrated=False, usage=UsagePayload(), provenance=provenance)
+    with pytest.raises(ValidationError):
+        AskPayload.model_validate(
+            {"calibrated": False, "usage": {}, "provenance": provenance.model_dump(), "x": 1}
+        )
+
+
+def test_inner_answer_that_is_not_recordable_is_a_cassette_error(tmp_path: Path) -> None:
+    class _Bad:
+        @property
+        def name(self) -> str:
+            return "bad"
+
+        async def ask(self, request: AskRequest) -> AskAnswer:
+            return AskAnswer(
+                text=None,
+                json=None,
+                options={"a": 2.0},
+                calibrated=False,
+                provenance=ModelProvenance(adapter="bad", model=None, at=FIXED_TIME),
+                usage=Usage(),
+            )
+
+    wrapper = ReplayAgent(_store(tmp_path / "ask.json", "record"), _Bad())
+    with pytest.raises(CassetteError, match="not recordable"):
+        asyncio.run(wrapper.ask(_request()))

@@ -1,0 +1,262 @@
+"""``ClaudeCodeAgent``: the ``ask`` port over the headless Claude Code CLI (``claude -p``).
+
+One call per ask (plus the one re-ask of spec §15). The prompt goes in on **stdin** (prompts
+can be 100k+ characters), the result is one JSON object on stdout (``--output-format json``):
+``structured_output`` when a ``--json-schema`` was given, ``result`` (text), ``is_error``,
+``session_id``, ``total_cost_usd``, ``usage`` and ``modelUsage``. The child runs with no tools,
+no session persistence, no settings, no MCP servers and no skills, in a private temporary
+directory, with the ``CLAUDECODE``/``CLAUDE_CODE_ENTRYPOINT`` variables scrubbed so it also works
+from inside a Claude Code session. ``--bare`` is deliberately not passed: it drops the login.
+
+``--max-budget-usd`` (from ``AskBudget.max_cost_usd``) is checked by the CLI after the turn: a
+single-turn ask that costs more than the cap ends as ``error_max_budget_usd`` with ``is_error``
+set (permanent), so callers set it generously or leave it unset. Measured on 2026-10-16: a gate
+question with ~1k characters of context costs ~0.001 USD and ~5 s wall on ``haiku``, ~0.11 USD on
+the default model.
+
+The subprocess runner is injectable (``run``) so tests use a stub; no test calls the CLI
+(invariant 12). ``is_error``, a non-zero exit or unparseable stdout is a
+``PermanentInferenceError`` whose message never contains the prompt; a timeout kills the process
+and is a ``TransientInferenceError`` (the lane retries). Stdlib only (invariant 5).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import tempfile
+from collections.abc import Callable, Mapping
+from datetime import datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from ppma.hyper_agent.adapters.agents._render import (
+    RawAnswer,
+    ReAsk,
+    answer_with_reask,
+    is_text_attachment,
+    render_prompt,
+)
+from ppma.hyper_agent.adapters.agents._subprocess import (
+    SCRUBBED_ENV,
+    CompletedRun,
+    Invocation,
+    Runner,
+    run_subprocess,
+    scrub_env,
+)
+from ppma.hyper_agent.ports import (
+    AskAnswer,
+    AskRequest,
+    JsonShape,
+    ModelProvenance,
+    PermanentInferenceError,
+    TransientInferenceError,
+    Usage,
+)
+
+if TYPE_CHECKING:
+    from ppma.hyper_agent.ports import Agent
+
+__all__ = [
+    "SCRUBBED_ENV",
+    "ClaudeCodeAgent",
+    "CompletedRun",
+    "Invocation",
+    "Runner",
+    "run_subprocess",
+    "scrub_env",
+]
+
+_STDERR_TAIL = 400
+
+
+class ClaudeCodeAgent:
+    """Headless Claude Code as an ``Agent``; see the module docstring."""
+
+    def __init__(
+        self,
+        *,
+        model: str | None = None,
+        command: str = "claude",
+        clock: Callable[[], datetime],
+        timeout: float | None = None,
+        cwd: Path | None = None,
+        run: Runner = run_subprocess,
+        environ: Mapping[str, str] | None = None,
+    ) -> None:
+        self._model = model
+        self._command = command
+        self._clock = clock
+        self._timeout = timeout
+        self._cwd = cwd
+        self._run = run
+        self._environ = environ
+
+    @property
+    def name(self) -> str:
+        """The adapter id."""
+        return "claude_code"
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        """Run ``claude -p`` for the request; re-ask once on a shape failure."""
+        limit = self._limit(request)
+        workdir = self._cwd if self._cwd is not None else Path(tempfile.mkdtemp(prefix="ppma-ask-"))
+        try:
+            files = _write_binary_attachments(request, workdir)
+            prompt = render_prompt(request, files=files)
+            argv = self._argv(request, workdir, with_files=bool(files))
+            env = scrub_env(self._environ if self._environ is not None else os.environ)
+
+            async def call(reask: ReAsk | None) -> RawAnswer:
+                text = prompt
+                if reask is not None:
+                    text = f"{prompt}\n\n### PREVIOUS ANSWER\n{reask.previous}\n\n{reask.text}"
+                invocation = Invocation(
+                    argv=argv, stdin=text.encode("utf-8"), timeout=limit, env=env, cwd=workdir
+                )
+                return self._parse(await self._invoke(invocation, request.task))
+
+            return await answer_with_reask(request, call)
+        finally:
+            if self._cwd is None:
+                shutil.rmtree(workdir, ignore_errors=True)
+
+    def _limit(self, request: AskRequest) -> float:
+        limit = self._timeout if self._timeout is not None else request.budget.max_seconds
+        if request.deadline is not None:
+            remaining = (request.deadline - self._clock()).total_seconds()
+            if remaining <= 0:
+                raise PermanentInferenceError(
+                    f"claude code task={request.task}: the deadline has already passed"
+                )
+            limit = min(limit, remaining)
+        return limit
+
+    def _argv(self, request: AskRequest, workdir: Path, *, with_files: bool) -> tuple[str, ...]:
+        argv = [
+            self._command,
+            "-p",
+            "--output-format",
+            "json",
+            "--no-session-persistence",
+            "--tools",
+            "Read" if with_files else "",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+            "--disable-slash-commands",
+        ]
+        if with_files:
+            argv += ["--add-dir", str(workdir)]
+        if isinstance(request.shape, JsonShape):
+            argv += ["--json-schema", json.dumps(dict(request.shape.schema), sort_keys=True)]
+        if self._model is not None:
+            argv += ["--model", self._model]
+        if request.budget.max_cost_usd is not None:
+            argv += ["--max-budget-usd", repr(float(request.budget.max_cost_usd))]
+        return tuple(argv)
+
+    async def _invoke(self, invocation: Invocation, task: str) -> CompletedRun:
+        try:
+            return await self._run(invocation)
+        except TimeoutError as exc:
+            raise TransientInferenceError(
+                f"claude code task={task} timed out after {invocation.timeout:g}s"
+            ) from exc
+        except OSError as exc:
+            raise PermanentInferenceError(
+                f"claude code task={task} could not start {self._command!r}: {type(exc).__name__}"
+            ) from exc
+
+    def _parse(self, run: CompletedRun) -> RawAnswer:
+        stdout = run.stdout.decode("utf-8", errors="replace")
+        try:
+            result = json.loads(stdout)
+        except ValueError:
+            result = None
+        if not isinstance(result, Mapping):
+            tail = run.stderr.decode("utf-8", errors="replace").strip()[-_STDERR_TAIL:]
+            raise PermanentInferenceError(
+                f"claude code exited {run.returncode} with no JSON result"
+                + (f": {tail}" if tail else "")
+            )
+        if run.returncode != 0 or result.get("is_error"):
+            raise PermanentInferenceError(
+                f"claude code exited {run.returncode} (is_error={bool(result.get('is_error'))}):"
+                f" {_error_detail(result)[:_STDERR_TAIL]}"
+            )
+        text = result.get("result")
+        session = result.get("session_id")
+        return RawAnswer(
+            text=text if isinstance(text, str) else "",
+            usage=_usage(result),
+            provenance=ModelProvenance(
+                adapter="claude_code",
+                model=_model_name(result.get("modelUsage")),
+                at=self._clock(),
+                request_id=session if isinstance(session, str) else None,
+            ),
+            structured=result.get("structured_output"),
+        )
+
+
+def _error_detail(result: Mapping[str, Any]) -> str:
+    """What the CLI says went wrong: ``result`` text, else ``errors``, else the ``subtype``."""
+    text = result.get("result")
+    if isinstance(text, str) and text.strip():
+        return text.strip()
+    errors = result.get("errors")
+    if isinstance(errors, list) and errors:
+        return "; ".join(str(item) for item in errors)
+    subtype = result.get("subtype")
+    return str(subtype) if isinstance(subtype, str) and subtype else "no detail"
+
+
+def _write_binary_attachments(request: AskRequest, workdir: Path) -> dict[str, str]:
+    """Write inline binary attachments into ``workdir``; return name → path for the prompt."""
+    files: dict[str, str] = {}
+    for index, attachment in enumerate(request.attachments):
+        if attachment.data is None or is_text_attachment(attachment):
+            continue
+        safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in attachment.name) or "file"
+        path = workdir / f"{index}-{safe}"
+        path.write_bytes(attachment.data)
+        files[attachment.name] = str(path)
+    return files
+
+
+def _count(value: Any) -> int:
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _usage(result: Mapping[str, Any]) -> Usage:
+    raw = result.get("usage")
+    usage = raw if isinstance(raw, Mapping) else {}
+    cost = result.get("total_cost_usd")
+    try:
+        cost_usd = max(0.0, float(cost)) if cost is not None else 0.0
+    except (TypeError, ValueError):
+        cost_usd = 0.0
+    return Usage(
+        input_tokens=_count(usage.get("input_tokens"))
+        + _count(usage.get("cache_creation_input_tokens"))
+        + _count(usage.get("cache_read_input_tokens")),
+        output_tokens=_count(usage.get("output_tokens")),
+        cost_usd=cost_usd,
+    )
+
+
+def _model_name(model_usage: Any) -> str | None:
+    if not isinstance(model_usage, Mapping) or not model_usage:
+        return None
+    names = [name for name in model_usage if isinstance(name, str)]
+    return "+".join(sorted(names)) if names else None
+
+
+if TYPE_CHECKING:
+    _check_agent: Agent = ClaudeCodeAgent(clock=datetime.now)
