@@ -110,3 +110,31 @@ demo drain/recovery fixes. Obsolete `app` projection, a new top-level `ppma.cont
 runtime admission prototypes and `PIN_REQUIRED` bridge gates are not part of the final change.
 Their earlier commits remain recoverable in #230's history; the actual bridge work is #137.
 No public schema, scenario pins or golden traces are changed by this consolidation.
+
+
+## Review ownership decision (#277) and remaining blind spots
+
+The deployable Ruleset template currently requires code-owner GitHub approval in
+addition to ADR-0021's maintainer `ready` label. That is not yet an adopted policy:
+#277 requests an explicit owner decision and a backup/absence procedure. Do not deploy
+this template without resolving the governance conflict and aligning the ADR.
+
+The integrity validator is a structural guard, not a full proof that every Python
+script or Makefile target remains semantically effective. It now rejects removal of
+required targets, no-op replacements of primary commands and `override RUN` changes,
+while permitting additive `make check` targets and reviewed checkout Action upgrades.
+A malicious rewrite inside an otherwise intact Python gate, indirect Makefile
+substitutions or a changed dependency implementation can still escape static policy.
+CODEOWNERS review, full `make check`, scenario tests and the maintainer decision are
+distinct controls, not interchangeable with the YAML validator.
+
+The integrity workflow runs from main and uses read-only candidate access. Its
+separate fail-only revocation job uses `github.event.pull_request.head.sha`; a
+`pull_request_target` workflow_run's `head_sha` can instead point at the base.
+The workflow_run revoker uses a candidate SHA only when GitHub supplied a PR
+association. Ruleset activation, run rerun behaviour and real denied-merge acceptance
+remain to be demonstrated by an administrator (#163). The personal-branch trigger
+has been removed after prior red/green acceptance.
+
+LLM-assisted review is separately proposed as advisory-only in #275 / PR #276
+(ADR-0025), without changing required contexts or autonomous `ready` approval.
