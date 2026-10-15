@@ -63,6 +63,14 @@ jobs:
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: make arch
 
+      - name: CI structure (make ci-integrity)
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: make ci-integrity
+
+      - name: Security (make security)
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: make security
+
       - name: Tests (make test)
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: make test
