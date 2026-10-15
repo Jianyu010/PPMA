@@ -131,8 +131,13 @@ class Agent(Protocol):
   semantics; key = sha256 of the canonical request (task, instructions, question, shape, context,
   tools, attachment digests); cassette gains `AskRecord(port="ask", key, task, response: AskPayload)`
   (additive to `cassette.Record`). A replay miss raises `ReplayMiss` (permanent) and logs ERROR.
-- `routing.py`: `RoutingAgent(table: Mapping[str, Agent], default: Agent)`: exact task, then the
-  longest dotted prefix (`ingest.`), then `default`. Built in `bootstrap` (one table).
+- `routing.py`: `RoutingAgent(table: Mapping[str, Agent], default: Agent)`: `"<task>@<media>"`
+  (media class derived from the attachments' mime types: `image`, `pdf`, `text`; omitted when
+  there are none), then the exact task, then the longest dotted prefix (`ingest.`), then
+  `default`. Built in `bootstrap` (one table). A multi-modal event is therefore routed to an
+  agent that can read it by configuration, not by a Core rule (spec §13.3).
+- `_media.py` (wave 2, M1b): `resolve_attachments(request) -> AskRequest` turns `data:` URIs into
+  bytes and leaves other schemes as named references; the real adapters call it first.
 - Codex and opencode adapters are follow-ups (noted in the PR).
 
 ## 4. Entries, surfaces, primitives, verbs, categories (M2) — `core/surface/`, pure
@@ -161,7 +166,9 @@ Entries = dict[str, Entry]   # a working copy of a space's entries by id
 
 ```python
 class Actor:  # derived from the event by the Core, never from a model answer
-    event_id: str; at: datetime; source_app: str | None; user: bool
+    event_id: str; at: datetime; source_app: str | None; user: bool; core: bool = False
+    # core=True is the Core acting on its own (an until timer, a trimming pass): event_id is the
+    # trigger ref ("timer:<id>", the surface_oversize message id)
 def derive_origin(actor, *, from_record: bool, asserted: bool) -> tuple[Origin, str | None]
     # user.* event → (USER, None); app event, record asserted by the app → (APP, actor.source_app);
     # app event, record from content → (EXTRACTED, None); no record (jurisdiction created it) → (INFERRED, None)
@@ -180,9 +187,11 @@ Rules (each has a unit test):
    to or replaced by a new one.
 2. `origin` and `source_app` come from `derive_origin` (the Actor), never from model args.
 3. USER and APP origin entries are created with confidence 1.0 whatever was asked.
-4. An APP entry's claim, confidence, lifecycle and `until`: changed only by an actor whose
-   `source_app` is the entry's `source_app`, or by the user (`NotAuthorized`). A USER entry: only by
-   the user. Links and evidence may be added by anyone.
+4. An APP entry's claim and confidence: changed only by an actor whose `source_app` is the
+   entry's `source_app`, or by the user (`NotAuthorized`). A USER entry's claim and confidence:
+   only by the user. `retire` (with a reason) and `set_until` on a **situation** are also allowed
+   to the Core actor (`core=True`), whatever the origin: letting go retires attention, not truth
+   (spec §9). Links and evidence may be added by anyone.
 5. `until` only on situations (`InvalidValue` on a profile entry); confidence in [0, 1].
 6. `add_link` requires `to` to exist; a link is never duplicated.
 7. Every change stamps `times.last_changed` (evidence stamps `last_seen`).
@@ -221,7 +230,7 @@ one without a record is INFERRED. Preconditions are strings the engine knows: `a
 ### 4.4 `categories.py`
 
 ```python
-class Category(BaseModel): name: str; description: str; identity_hint: tuple[str,...]; default_tier: Tier|None; data_fields: tuple[str,...]=(); extraction_hints: str=""; threshold: float|None=None; own_call: bool=False; namespace: str|None=None
+class Category(BaseModel): name: str; description: str; identity_hint: tuple[str,...]; default_tier: Tier|None; data_fields: tuple[str,...]=(); extraction_hints: str=""; threshold: float|None=None; namespace: str|None=None
 BUILTIN_CATEGORIES: tuple[Category,...]   # the ten of spec §7.3, descriptions verbatim; `fact` has default_tier=None (per entry; falls back to situation)
 def render_categories(categories, *, full: bool) -> list[dict]   # names + one line (gate) or full descriptions (extract, jurisdiction)
 ```
@@ -270,7 +279,7 @@ State records in `SYSTEM_SPACE` (like manifests): `plugins/categories/<name>`,
 
 ```python
 class NodeKind(StrEnum):
-    EVENT, ENTRY, DECISION, COMMAND, OUTCOME, MISSION, PLUGIN_VERSION
+    EVENT, ENTRY, DECISION, COMMAND, OUTCOME, MISSION, PLAN, PLUGIN_VERSION
 
 
 class SkeletonLink(BaseModel):
@@ -288,7 +297,8 @@ class Node(BaseModel):
 ```
 
 - Key `skeleton/nodes/<node_id>`; `node_id` is the thing's own id (message id, entry id, decision
-  id, command id, outcome message id, dispatch id, plug-in version ref). Link kinds (from → to):
+  id, command id, outcome message id, dispatch id, plan id, plug-in version ref); a PLAN node's
+  summary is refreshed on each version (`refs={"version": n}`). Link kinds (from → to):
   `caused` (event → decision), `produced` (decision → entry | command | mission | plan),
   `evidence` (entry → event), `about` (command | mission → entry), `answered` (outcome → command),
   `reported` (mission → event), `used` (decision → plugin_version), `replaced` (entry → entry),
@@ -312,18 +322,22 @@ Every v0 commit that changes something writes its skeleton nodes in the **same**
 
 ```python
 class Cost: calls: int; input_tokens: int; output_tokens: int; cost_usd: float      # summed per decision
+class WakeNote(BaseModel): kinds: tuple[str,...]; refs: tuple[str,...]; at: datetime   # the surface/wake/<decision_id> record
 class SurfaceProposal:   # what one Ingestor run wants committed; the facade commits it
-    deltas: tuple[Delta,...]            # surface/entries/*, skeleton/nodes/*, (metrics/*)
+    deltas: tuple[Delta,...]            # surface/entries/*, skeleton/nodes/*, scheduler/timers/until:*, surface/wake/*
     rationale: str; basis: tuple[BasisRef,...]; cost: Cost
     changed: tuple[str,...]             # entry ids created/changed/retired
-    external_changed: bool              # any change visible on the external surface (before or after)
+    external_changed: bool              # a change visible on the external surface (before or after)
+    wake: WakeNote | None               # set when the Commander should wake (external change, user request)
     skipped: str | None                 # set when a stage failed for good (recorded, nothing applied)
 class Ingestor:
     def __init__(self, state: StateReader, agent: Agent, registry: PluginRegistry, *, clock, ids, threshold=0.5)
-    async def ingest(self, space, message: Message, *, skip_gate: bool) -> SurfaceProposal
-    async def ingest_chunk(self, space, messages: Sequence[Message], *, import_id) -> SurfaceProposal     # M6
-    async def trim(self, space, *, measured: int, threshold: int) -> SurfaceProposal                      # M10
-    async def let_go(self, space, entry_id, reason) -> SurfaceProposal                                    # exit check "let_go"
+    async def ingest(self, space, message: Message, *, skip_gate: bool, decision_id: str) -> SurfaceProposal
+    async def ingest_chunk(self, space, messages: Sequence[Message], *, import_id, decision_id) -> SurfaceProposal   # M6
+    async def trim(self, space, *, measured: int, threshold: int, decision_id) -> SurfaceProposal                  # M10
+    async def let_go(self, space, entry_id, reason, *, decision_id) -> SurfaceProposal                               # exit check "let_go"
+    async def keep(self, space, entry_id, until, reason, *, decision_id) -> SurfaceProposal                          # exit check "keep"
+    async def reapply(self, proposal, *, fresh: Entries) -> SurfaceProposal   # same verb applications on a fresh working copy (no model call); used on a commit conflict
 ```
 
 - Stages, each one `ask` with the prompts doc's framing, context blocks and answer shape (Pydantic
@@ -331,45 +345,71 @@ class Ingestor:
   (`ingest.gate`) → extract (`ingest.extract`; a non-empty `other_categories` runs one second pass)
   → jurisdiction (`ingest.jurisdiction`). The surface blocks come from `render.py` over the space's
   active entries (`state.list(space, prefix="surface/entries/")`) and the open work records
-  (`surface/work/`). `NOW` is the clock.
+  (`surface/work/`). `NOW` is the clock. The `Actor` for the primitives is derived from the message
+  (`user.*` → `user=True`; an app event → `source_app`); `let_go`, `keep` and `trim` use the Core
+  actor (`Actor(core=True)`, §4.2).
+- Attachments: every `ResourceRef` of the event becomes `Attachment(name=title or uri, mime_type,
+  uri=uri)` on the gate and extract requests; the adapter layer resolves `data:` URIs to bytes and
+  leaves other schemes as named references (plan §3, `_media.py`). `import.item` carries its
+  material the same way.
 - `skip_gate` is decided by the facade (rule 1): `user.*`, `command.outcome`,
-  `ppma.mission_reported`, `import.item` and batch members; those go to extract with all categories.
+  `ppma.mission_reported` and import members (§6.5) go to extract with all categories.
 - Noise: the proposal has no entry deltas; the event's skeleton node carries the gate's reason;
   rationale `noise: <reason>`.
-- Extract records (`answers.ExtractRecord`): `category`, `text`, `data`, `asserted: bool = False`
-  (§12 deviation 1), `event_id` (batch only).
+- Extract records (`ExtractRecord` in `core/surface/verbs.py`): `category`, `text`, `data`,
+  `asserted: bool = False` (§12 deviation 1; the prompts doc §2 names it), `event_id` (batch only).
 - Jurisdiction applies each `VerbApplication` with `apply_verb` on a working copy; a `Dropped`
   application is listed in the rationale (`dropped <verb>: <reason>`) and the rest still apply.
   `deviations` lines go into the rationale. Then the fixed rule 2 fallback: a `user.request` that
   left no active entry with evidence from this event gets an `episode` situation entry
   (`User asked: <text>`, origin user, confidence 1, `until` now + 24 h).
+- **`until` timers.** Every proposal whose changes set or move a situation's `until` includes, in
+  the same commit, the delta `scheduler/timers/until:<entry_id>` = `{"timer_id": "until:<entry_id>",
+  "due_at": <until>, "status": "pending", "payload": {"kind": "until", "entry_id": <id>}}` (the
+  same key again moves it: a new version, which the scheduler re-arms). Retiring an entry (any
+  verb, `let_go`, trim) rewrites that record with `status: "discarded"` when it exists. A fired
+  `until` timer whose entry is retired, or whose entry's `until` now lies after the timer's
+  `due_at`, is stale (§9.1).
+- **Wake records.** When a proposal changes the external surface (an entry created, changed or
+  retired on it, or crossing the threshold) or comes from a `user.request`, it includes
+  `surface/wake/<decision_id>` = `WakeNote` (kinds ⊆ {`surface_change`, `user_request`}, refs = the
+  entry ids and the event id). The Commander reads every `surface/wake/*` record of the space,
+  renders `WOKE_BY` from them and deletes the ones it read in its own commit; coalescing and
+  restart recovery follow from state (§9.1), not from an in-memory set.
 - A stage whose `ask` raises `AnswerShapeError` (after the adapter's one re-ask) or any permanent
   error returns a proposal with `skipped` set and the failure in the rationale; the facade records
   it as a NOOP decision plus `ppma.trigger_failed` (existing `record_failure`) and continues. A
-  `TransientInferenceError` propagates (the lane retries).
+  `TransientInferenceError` propagates (the lane retries the whole `handle`; §9.1 says why that is
+  safe).
 - Batch (M6, `batch.py` + pure `surface/chunking.py`): `chunk(messages, *, target_chars=60_000)
   -> list[list[Message]]`: sort by `occurred_at`; pack whole UTC days while the rendered size fits;
   split a day only when it alone exceeds the target; never cut an event (an oversized event is its
-  own chunk). Per chunk: `ingest.batch_extract` (all categories) then `ingest.batch_jurisdiction`
-  over both surfaces as they stand, one proposal per chunk (the facade commits between chunks).
-- Trim (M10, `trim.py`): the `ingest.trim` ask with `VERBS`, the size and threshold; same apply path.
+  own chunk). The facade computes the chunk list **once**, stores it in `imports/<id>.chunks` (lists
+  of message ids) with `chunks_done = 0`, and commits one proposal per chunk; each chunk's commit
+  also writes `chunks_done`, so a lane retry resumes at the first unfinished chunk instead of
+  re-ingesting earlier ones. Per chunk: `ingest.batch_extract` (all categories) then
+  `ingest.batch_jurisdiction` over both surfaces as they stand. A chunk whose stage fails
+  permanently is recorded (NOOP + `ppma.trigger_failed`, `skipped` proposal), appended to
+  `imports/<id>.failures`, and the loop continues; only a transient error propagates.
+- Trim (M10, `trim.py`): the `ingest.trim` ask with `VERBS`, the size and threshold; same apply
+  path; its own decision with `BasisRef("size", "before=<tokens> after=<tokens> threshold=<n>")`.
   `surface/size.py` (pure): `measure(rendered_external, rendered_internal) -> int` tokens.
 
 ## 8. The Commander (M7, M8) — `core/commander/`
 
 ```python
-class WokeBy(BaseModel): kind: Literal["surface_change","answer","outcome","plan_step","until","batch_finished","user_request"]; refs: tuple[str,...]; text: str   # rendered WOKE_BY block
+class WokeBy(BaseModel): kinds: tuple[str,...]; refs: tuple[str,...]; text: str   # rendered WOKE_BY block; kinds ⊆ {surface_change, user_request, answer, outcome, mission_report, plan_step, until, batch_finished}
 class PlanOp(BaseModel): op: Literal["install","amend","stop"]; plan_id: str; about: tuple[str,...]=(); ends: datetime|None=None; steps: tuple[Step,...]=()
 class CommandProposal:
     review: str; commands: tuple[CommandDraft,...]; unmet: tuple[str,...]; dispatch: DispatchRequest|None
     plans: tuple[PlanOp,...]; silence: str|None; basis: tuple[BasisRef,...]; cost: Cost
-    relied_on: tuple[tuple[str,int],...]      # (entry id, state version read) for the §15 check
+    relied_on: tuple[str,...]              # keys whose version the facade re-checks before commit (§9.1)
     skipped: str|None
 class Commander:
-    def __init__(self, state, agent, registry, *, clock, ids, expiry: ExpiryPolicy)
+    def __init__(self, state, agent, registry, *, clock, ids, expiry: ExpiryPolicy, mission_seconds: int = 600)
     async def wake(self, space, woke_by: WokeBy) -> CommandProposal          # one ask: command.decide
     async def exit_check(self, space, entry_id) -> ExitVerdict               # command.exit_check: keep(until) | act | let_go
-    async def effect_step(self, space, plan: Plan, step: Step, at: datetime) -> CommandProposal   # no model call
+    def effect_step(self, plan: Plan, step: Step, at: datetime) -> CommandDraft   # no model call
 ```
 
 - The call (`call.py`): context `NOW`, `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_WORK`, `TOOLS`, `GUIDE`.
@@ -377,20 +417,29 @@ class Commander:
   `SYSTEM_SPACE`): per app its tools with argument schemas plus the app's usage instructions
   (plug-in), and the standard `ui.*` commands (`ui.notify`, `ui.ask`, `ui.deliver_brief`) for every
   app. Answer model `answers.CommanderAnswer` = prompts doc §5 verbatim.
-- Each answered command: `(target, type)` must be a declared manifest tool or a standard
-  command for a registered app; otherwise it is an **unmet capability** (kept in `unmet`, cited in
-  the decision basis as `BasisRef("unmet", "<target>.<type>", reason)`), and the other commands still
-  issue (rule 9). A command becomes `CommandDraft(target, type, args, confidence=<model's>,
-  calibrated=False, rationale=reason, expires_at=<model's or None>, about=about)`. The facade
-  calibrates (`FixedCalibrator`, rule 8) and fills missing deadlines (`ExpiryPolicy`), and withholds
-  commands already past their deadline (rule 9), as `EpistemicCore` does today.
-- `dispatch` → `DispatchRequest(title=goal[:60], goal, completion_criteria=(), context=(ContextItem("context", context),), budget=Budget(max_wall_seconds=…), tool_scope=tools, deadline, sources=about)`.
+- **Per-command validation, never a whole-decision gate** (`tools.py`; the legacy
+  `Gate.check_commands` is not used): an unknown `(target, type)` (no manifest for the app, or a
+  type that is neither one of its declared tools nor a standard command) is an **unmet
+  capability**: kept in `unmet`, cited in the basis as `BasisRef("unmet", "<target>.<type>",
+  reason)`, and the other commands still issue (rule 9). A standard `ui.*`/`resources.*` command
+  whose args fail its `STANDARD_TYPES` payload model is unmet too (the app could not execute it),
+  with the validation error as the reason. A manifest tool issues as-is (arg shape is the app's
+  concern). A valid command becomes `CommandDraft(target, type, args, confidence=<model's>,
+  calibrated=False, rationale=reason, expires_at=<model's or None>, about=about)`; the facade
+  calibrates (`FixedCalibrator`, rule 8), fills missing deadlines (`ExpiryPolicy`) and withholds
+  commands already past their deadline (`Gate.expired`, rule 9).
+- `dispatch` → `DispatchRequest(title=goal[:60], goal, completion_criteria=(), context=(ContextItem("context", context),),
+  tool_scope=tools, deadline, budget=Budget(max_wall_seconds=min(seconds until deadline, mission_seconds)), sources=about)`
+  (§12 deviation 8: the prompts doc's `deadline` is the budget's source).
 - `about` binding is the item-grain provenance: the decision basis cites each `about` entry as
   `BasisRef("memory", entry_id)`; the command's work record carries `about`.
-- Rule 2 fallback: a wake whose `woke_by.kind == "user_request"` (or whose causes include a
-  `user.request` event) that yields no `ui.*` command to the requesting app gets a core
-  `ui.notify` acknowledgement draft (gated and calibrated like any command).
-- `exit_check.py`: the prompts doc §6 ask; `ExitVerdict(verdict, until, reason)`.
+- `relied_on` = the state keys of every `about` entry (commands, dispatch, plan ops), every entry id
+  that appears verbatim in `review`, and every `surface/work/*` record rendered in `OPEN_WORK`.
+- Rule 2 fallback: a wake whose `woke_by.kinds` include `user_request` that yields no `ui.*`
+  command to the requesting app gets a core `ui.notify` acknowledgement draft (validated and
+  calibrated like any command).
+- `exit_check.py`: the prompts doc §6 ask; `ExitVerdict(verdict, until, reason)`. A permanent
+  failure of the ask is contained by the facade (§9.1): recorded, and the entry re-checked later.
 - Cost: every ask's usage is summed into `cost`; the facade records it as
   `BasisRef("cost", "calls=<n> in=<tokens> out=<tokens> usd=<x>")`.
 
@@ -401,18 +450,23 @@ class Step(BaseModel):  step_id: str; kind: Literal["effect","review"]; at: date
 class Plan(BaseModel):  plan_id: str; version: int; about: tuple[str,...]; ends: datetime|None; steps: tuple[Step,...]; status: Literal["active","stopped","ended"]; installed_by: str; installed_at: datetime; updated_at: datetime
 def parse_duration(text) -> timedelta           # PnDTnHnMnS subset
 def next_occurrence(step, *, after: datetime) -> datetime | None
-def install(plan, *, now) -> tuple[Delta,...]   # surface/plans/<id> + one pending timer per step's first occurrence (+ plan_end)
-def amend(plan, op, *, now) -> tuple[Delta,...] # version+1, steps replaced, pending timers of the old version marked "discarded", new timers
-def stop(plan, *, now) -> tuple[Delta,...]      # status stopped, pending timers discarded
-def fire(plan, step, at, *, now) -> Fired        # the effect command (pre-approved) or the review question, plus the next occurrence's timer delta
+def install(plan, *, now) -> tuple[Delta,...]   # surface/plans/<id> + one pending timer per step's first occurrence (+ plan_end when `ends` is set)
+def amend(plan, op, *, now, pending: Sequence[StateRecord]) -> tuple[Delta,...]   # version+1, steps replaced, the old version's pending timers marked "discarded", new timers
+def stop(plan, *, now, pending) -> tuple[Delta,...]      # status stopped, pending timers discarded
+def fire(plan, step, at, *, now) -> Fired        # the effect command (pre-approved) or the review question, plus the next occurrence's timer delta and the fired record's completion
 ```
 
-Timer records use the Runtime's existing shape (`scheduler/timers/<id>`: `timer_id`, `due_at`,
-`status`, `payload`); ids `plan:<plan_id>:<step_id>:<occurrence>`; payload
-`{"kind": "plan_step", "plan_id", "plan_version", "step_id", "at"}`, `{"kind": "plan_end", "plan_id", "plan_version"}`,
-`{"kind": "until", "entry_id"}` (M7 exit check), `{"kind": "import_idle", "import_id"}` (M6). A fired
-timer whose `plan_version` is not the plan's current version, or whose plan is not `active`, is a
-stale NOOP (rule 10) and the timer record is marked `discarded`.
+- Effect steps are **validated at install and amend** with the same per-command check as §8: a
+  step whose `(target, type)` no registered app can execute is dropped from the installed version
+  with a `BasisRef("unmet", ...)`; an op left with no valid step is dropped with the reason. A plan
+  therefore never issues to a target that cannot answer (rules 9 and 10).
+- Timer records use the Runtime's existing shape (`scheduler/timers/<id>`: `timer_id`, `due_at`,
+  `status`, `payload`); ids `plan:<plan_id>:<step_id>:<occurrence>`; payload
+  `{"kind": "plan_step", "plan_id", "plan_version", "step_id", "at"}`, `{"kind": "plan_end", "plan_id", "plan_version"}`,
+  `{"kind": "until", "entry_id"}` (§7), `{"kind": "import_idle", "import_id"}` (§9.1),
+  `{"kind": "command_expiry", "command_id"}` (§9.2). A fired timer whose `plan_version` is not the
+  plan's current version, or whose plan is not `active`, is stale: its record is marked `discarded`
+  and nothing issues (rule 10).
 
 ## 9. The facade and the seams (M11, plus small additive changes landed early)
 
@@ -420,67 +474,109 @@ stale NOOP (rule 10) and the timer record is marked `discarded`.
 
 Duck-types `EpistemicCore` (the `Core` Protocol in `core/core.py`): `ingest`, `hold_inbound`,
 `release_inbound`, `held_inbound`, `register_manifest`, `register_plugin`, `handle`,
-`record_failure`, `dispatch_status`. Commits only through the `Committer`.
+`record_failure`, `dispatch_status`, plus `import_open(space) -> bool` (read by the v0 router).
+Commits only through the `Committer`.
 
-Constructor: `EpistemicCoreV0(committer, state, ingestor, commander, registry, *, calibrator, expiry, clock, ids, horizon=None, trim_threshold=64_000)`.
+Constructor: `EpistemicCoreV0(committer, state, ledger: EventLedgerReader, ingestor, commander, registry, *, calibrator, expiry, clock, ids, horizon=None, trim_threshold=64_000, import_idle=timedelta(minutes=10))`.
 
-Locks per space: `ingest_lock` (Ingestor runs sequentially; also `until` checks and trims, since
-they change entries) and `command_lock` (one wake at a time; triggers arriving during a wake are
-coalesced: their diff is added to a pending set, they return a NOOP "coalesced into the next
-wake", and the running wake loops once more if the set is non-empty).
+**Rules every handler follows** (they are what makes lane retries, restarts and two workers safe):
+
+1. **One `handle`, one commit** — `handle` commits exactly once, through `Committer.apply`, and
+   returns that commit's `Handled` (`applied.commands` aligned with `decision.commands`). The two
+   documented exceptions are resumable: batch intake (one commit per chunk, progress in
+   `imports/<id>`, so a retry resumes) and the post-commit trim (its own decision, see 6). Nothing
+   may raise after the first commit of a `handle`: post-commit steps catch transient errors and
+   defer them (the next commit re-triggers them).
+2. **Deterministic ids for anything a retry could repeat**: `committer.emit(..., message_id=...)`
+   derives the id from `(trigger ref, type[, index])` like `command_id`, so a retried emit is a
+   ledger duplicate, not a second event.
+3. **Every fired timer completes its record**: the handler of a `TimerTrigger` rewrites the fired
+   record (`payload["timer_key"]`, guarded by `payload["timer_version"]`) with `status: completed`
+   (or `discarded` when stale/closed) in its commit, as `pipeline/timers.py` does today, so the
+   scheduler never re-arms it. Such a decision is `UPDATE_STATE` even when nothing else changed.
+4. **Optimistic commits**: every `apply` passes `expected_version` = the version the handler read.
+   On `StaleDecision` a handler without a model call re-reads and retries (8 attempts, as
+   `EpistemicCore.handle`); the Ingestor re-applies its cached verb applications on the fresh
+   entries (`ingestor.reapply`, no new model call, 3 attempts); the Commander re-reads its
+   `relied_on` keys: unchanged → retry the commit at the new version; changed → rerun the ask (3
+   attempts). `ingest_lock` (per space) still serialises Ingestor runs so each jurisdiction sees
+   the previous commit; `command_lock` serialises wakes; lock order is ingest → command and no
+   handler holds `ingest_lock` across a Commander call.
+5. **Wakes are state**: a wake is due while `surface/wake/*` records exist (§7). A
+   `SurfaceChangedTrigger` arriving while a wake runs returns NOOP ("a wake is running"); after its
+   commit the running wake re-lists `surface/wake/*` (inside `command_lock`) and loops while any
+   remain. A decision that leaves wake records pending lists their keys in its deltas, so the
+   Runtime queues the trigger; `start()` queues one for every marked space with wake records.
+6. **Size after every entry commit**: after any commit that touched `surface/entries/*`
+   (per-chunk commits included) the facade measures the rendered surfaces; above the threshold it
+   emits `ppma.surface_oversize` and runs one `ingestor.trim` (own decision; at most one running
+   per space; the next commit re-checks). When a trim ran, `handle` returns the trim's `Handled`,
+   whose deltas re-list any pending wake records.
+7. **`about_me` changes are announced**: after a commit with `external_changed`, the facade emits
+   `ppma.memory_updated` `{view: "about_me", version: <space version>}` (deterministic id).
+8. **Space marker first**: `committer.mark_space(space)` before a space's first `apply`
+   (idempotent).
+9. **Rule 11**: a permanent model failure in any stage is contained in the handler that asked:
+   recorded (`record_failure`: NOOP decision + `ppma.trigger_failed`), the fired timer completed or
+   re-armed, and `handle` returns normally. Only `TransientInferenceError` propagates, before the
+   first commit.
 
 `handle(trigger, profile)`:
 
 | Trigger | Does |
 |---|---|
-| `EventTrigger` `import.started` | writes `imports/<import_id>` open (+ `import_idle` timer); NOOP |
-| `EventTrigger` with `correlation_id` of an open import (not `import.finished`) | adds the id to `imports/<id>.members`, re-arms the idle timer; NOOP ("held for batch intake") |
-| `EventTrigger` `import.finished` / `TimerTrigger import_idle` | batch intake (§7): chunks, one `committer.apply` per chunk (decision kind UPDATE_STATE), `ppma.import_progress` after each, `ppma.import_finished` at the end; the returned decision writes `imports/<id>` closed and `surface/batch/<id>` (the Runtime's surface-changed trigger carries it → wake `batch_finished`) |
-| `EventTrigger` `command.outcome` | under `ingest_lock`: label delta (as today), `surface/work/<command_id>` → `answered` with the outcome's `result`/`status`; then `ingestor.ingest(skip_gate=True)`; one commit |
-| other `EventTrigger` | under `ingest_lock`: `ingestor.ingest(skip_gate=<rule 1>)`; commit (`apply`) → then size check: above the threshold → `ppma.surface_oversize` (emit) + one `ingestor.trim` commit (its deltas are appended to the returned decision's deltas so the Runtime sees them) |
-| `UserMessageTrigger` | `converse.reply` ask over the external surface; NOOP with `reply` |
-| `TimerTrigger command_expiry` | label `no_outcome` (as today) + `surface/work/<id>` settled; commit |
-| `TimerTrigger plan_step` | under `command_lock`: stale check; effect → calibrated command commit + next timer; review → `commander.wake(plan_step)` |
-| `TimerTrigger plan_end` | plan `ended`, pending timers discarded |
-| `TimerTrigger until` | under `ingest_lock`: `commander.exit_check`; keep → `set_until` delta + new timer; let_go → `ingestor.let_go`; act → then a wake under `command_lock` |
-| `SurfaceChangedTrigger` | decides whether a wake is due from the diff: an entry change that touches the external surface (before or after), a `surface/work/*` record newly `answered`/`settled`, or a `surface/batch/*` key → `commander.wake(woke_by)`; otherwise NOOP without a model call. Before committing, re-reads the `relied_on` entries' versions; if one changed, reruns (max 3), else commits via `apply` with calibrated confidences, work records (`surface/work/<command_id>` for each issued command, `surface/work/<dispatch_id>` for a dispatch) and plan deltas |
-| `DispatchResultTrigger` | `dispatch_status` → completed/failed; `committer.emit(space, "ppma.mission_reported", {dispatch_id, outcome, report, evidence, proposed})`; `ingestor.ingest(that message, skip_gate=True)` + `surface/work/<dispatch_id>` answered with the report and proposals; commit (→ wake `outcome`) |
+| `EventTrigger` `import.started` | writes `imports/<import_id>` = `{status: open, source, expected, started_seq, started_app, chunks: [], chunks_done: 0, failures: []}` + an `import_idle` timer (due now + `import_idle`); `UPDATE_STATE` |
+| `EventTrigger` import member | never reaches `handle`: the v0 router routes members to no lane (record only, §9.2) |
+| `EventTrigger` `import.finished` / `TimerTrigger import_idle` | `import_idle`: if the newest member was recorded less than `import_idle` ago, re-arm (complete this record, write the next) and stop; else close. Closing: members = the space's ledger entries with `started_seq < seq < close seq` that are app events (not `user.*`, `command.outcome`, `import.*`, `ppma.*`), plus any with `correlation_id == import_id`; chunk them once (§7), store `chunks`, then one `apply` per chunk (UPDATE_STATE; `chunks_done`), `ppma.import_progress` after each (targeted at `started_app`), `ppma.import_finished` at the end; the last commit writes `imports/<id>` closed, discards the idle timer, and `surface/wake/<decision_id>` with kind `batch_finished`. If the trigger's retries are exhausted, `record_failure` also closes the import as `failed` and emits `ppma.import_finished` with `failures`, so no event is ever held by a dead session |
+| `EventTrigger` `command.outcome` | under `ingest_lock`: label delta (as today), `surface/work/<command_id>` → `answered` with the outcome's `result`/`status`, `scheduler/timers/expiry:<command_id>` discarded; then `ingestor.ingest(skip_gate=True)`; the wake record carries kind `answer`; one commit |
+| other `EventTrigger` | under `ingest_lock`: `ingestor.ingest(skip_gate=<rule 1>)`; one commit (`apply`); then rule 6 |
+| `UserMessageTrigger` | `converse.reply` ask (prompts doc §10) over the external surface and open work; NOOP with `reply` |
+| `TimerTrigger command_expiry` | label `no_outcome` (as today), `surface/work/<id>` settled, timer completed; wake record kind `outcome` |
+| `TimerTrigger plan_step` | under `command_lock`: stale → `discarded`; effect → calibrated command commit (+ work record, next occurrence's timer, this record completed); review → `commander.wake` with kind `plan_step` and the step's question (same commit as the record's completion) |
+| `TimerTrigger plan_end` | plan `ended`, pending timers of that version discarded, record completed |
+| `TimerTrigger until` | under `ingest_lock`: stale (entry retired or `until` moved later) → `discarded`; else `commander.exit_check`: `keep` → `ingestor.keep` (new `until`, new timer); `let_go` → `ingestor.let_go`; `act` → `ingestor.keep` with `until` + 24 h and a wake record of kind `until`; the record is completed in the same commit. A failed check is recorded and the entry re-checked 24 h later |
+| `SurfaceChangedTrigger` | if `command_lock` is held → NOOP; else under it: read `surface/wake/*`; none → NOOP without a model call; else `commander.wake(woke_by)` and commit (rule 4) with calibrated confidences, the work records (`surface/work/<command_id>` for each issued command, `surface/work/<dispatch_id>` for a dispatch), plan deltas, `scheduler/timers/expiry:<command_id>` per issued command, and the deletion of the wake records read; then loop (rule 5) |
+| `DispatchResultTrigger` | one commit: `dispatches/<id>` → completed/failed (as the legacy `_handle_dispatch_result` does), `surface/work/<dispatch_id>` answered with the report and proposals, the Ingestor's deltas for the report (`ingestor.ingest` over a synthetic `ppma.mission_reported` message, skip gate), a wake record of kind `mission_report`; the `ppma.mission_reported` event itself is emitted with a deterministic id after the commit |
 
 Decision records carry the usual fields plus `basis` entries of kinds `event`, `memory` (entry
-ids), `plugin` (version refs), `unmet`, `cost`, `timer`, `dispatch`. `record_failure` is reused for
-rule 11 (a permanent stage failure never escapes `handle`; the lane's retry/failure path is kept
-for transient errors).
+ids), `plugin` (version refs), `unmet`, `cost`, `size`, `timer`, `dispatch`.
 
 ### 9.2 Seams in existing modules (additive; legacy behaviour unchanged)
 
-- `core/core.py`: `class Core(Protocol)` with the methods above; `Runtime`, `Doorbell`,
-  `DispatchRunner`, `DemoActivity`, `api.app` and `bootstrap` type against it. `EpistemicCore`
-  gains a `register_plugin` that raises `NotImplementedError("legacy core has no plug-ins")`.
-- `core/triggers.py`: `SURFACE_TRIGGER_PREFIXES = ("surface/hubs/", "surface/entries/", "surface/work/", "surface/batch/")`;
-  `runtime/service.py` uses it where it tested `surface/hubs/` (legacy writes only `surface/hubs/`
-  there, so the fixture take is unchanged).
-- `runtime/service.py`: `start()` also refreshes the scheduler for every space listed under
-  `spaces/` in `SYSTEM_SPACE` (written by v0 commits; legacy writes none).
-- `core/commit.py`: public `command_id(decision_id, index)` (today `_command_id`);
-  `emit(space, type_, payload, *, target=None, causation_id=None, correlation_id=None) -> LedgerEntry`
-  (a PPMA-originated ledger event, observed like the others); `register_plugin(...)` (§5);
-  `apply` writes `about` into `commands/<id>` from `CommandDraft.about: tuple[str, ...] = ()` (new
-  optional field) and, when the decision carries `work_records`, those `surface/work/*` deltas;
-  on a space's first v0 commit, `spaces/<space>` in `SYSTEM_SPACE`.
-- `core/decisions.py`: `CommandDraft.about: tuple[str, ...] = ()`.
+- `core/core.py`: `class Core(Protocol)` (landed, 9d5f2e0) gains `import_open(space) -> bool`
+  (legacy returns `False`). `EpistemicCore.register_plugin` raises `NotImplementedError`.
+- `core/triggers.py`: `SURFACE_TRIGGER_PREFIXES` (landed) gains `"surface/wake/"`.
+- `core/commit.py` (landed: public `command_id`, `emit`, `commit_system`, `mark_space`, `about` on
+  commands): `emit` gains `message_id: str | None = None` (a duplicate id returns the existing
+  entry).
+- `runtime/ingress/router.py`: the legacy `Router` routes `import.*` to no lane (record only), so
+  the fixture take never runs intake on an import session; a new `V0Router(core)` for `--core v0`:
+  `user.*` → interactive; `command.outcome`, `import.*`, `ppma.*`-less standard types → background;
+  an app event while `core.import_open(space)` → no lane; everything else → background (no
+  `decide` call: the gate is in the Ingestor).
+- `runtime/service.py`: `start()` also refreshes the scheduler for every space under `spaces/`
+  (landed) and queues a `SurfaceChangedTrigger` for a marked space that has `surface/wake/*`
+  records; `_schedule_command_expiries` skips a command whose decision committed
+  `scheduler/timers/expiry:<command_id>` (v0 keeps expiries as committed timers, so they survive a
+  restart); `Runtime(inbound_max_hold=...)` is passed to the sequencer.
+- `core/decisions.py`: `CommandDraft.about` (landed).
 - `runtime/demo/tap.py`: `surface/entries/<id>` changes render as `memory` entries (`view:
   "about_me"`, `statement_id: <entry id>`, `op: added|updated|retired`, `text`, `confidence`,
-  `origin`); `surface/plans/*` as `timer`-like `plan` entries; `surface/work/*` ignored.
-- `core/views_v0.py`: `ViewsV0(Views)`: `memory_views` lists `about_me`; `memory_view("about_me")`
-  renders the external surface (statement id = entry id, text = claim text, origin
-  user→`user`, app→`app`, else `inferred`, confidence; `updated_at` = `last_changed`); `explanation`
-  via `skeleton.explain`.
-- `bootstrap`: `_wire(..., core="legacy"|"v0", agent: Agent | None)`; v0 wires `Router(AttendGate)`
-  (the gate is in the Ingestor), `Runtime(state=state)` (scheduler on in every profile),
-  `harness=AskHarness(agent)`, `ViewsV0`; `build(profile, core=..., agent=..., agent_model=..., plugins=...)`;
-  `cli.py`: `--core {legacy,v0}` (default legacy), `--agent {fake,claude-code,openai}` (default
-  `fake`; `openai` uses the `PPMA_LLM_*` env), `--agent-model`, `--plugins <dir>`.
-  `--inference record|replay` with v0 wraps the agent in `ReplayAgent`.
+  `origin`); `surface/plans/*` as `plan` entries; `surface/work/*` and `surface/wake/*` ignored.
+- `core/views_v0.py`: `ViewsV0(Views)`: `memory_views` lists `about_me` when the space has any
+  entry; `memory_view("about_me")` renders the external surface (statement id = entry id, text =
+  claim text, origin user→`user`, app→`app`, else `inferred`, confidence, `editable=False`,
+  `updated_at` = `last_changed`, `version` = the space version); `explanation` via
+  `skeleton.explain`.
+- `bootstrap`: `_wire(..., core="legacy"|"v0", agent: Agent | None)`; v0 wires `V0Router(core)`,
+  `Runtime(state=state)` (scheduler on in every profile), `harness=AskHarness(agent)`, `ViewsV0`,
+  `intake_batch_size=1` (the facade ignores `EventTrigger.batch`; batching is the import's job).
+  The demo profile's timing knobs follow **whether the agent is live** (not `--inference`): with a
+  live agent `settle_timeout` = 1800 s, the lane retry = `LLM_LANE_RETRY`, `inbound_max_hold` =
+  600 s. `build(profile, core=..., agent=..., agent_model=..., plugins=...)`; `cli.py`: `--core
+  {legacy,v0}` (default legacy), `--agent {fake,claude-code,openai}` (default `fake`; `openai`
+  uses the `PPMA_LLM_*` env), `--agent-model`, `--plugins <dir>`. `--inference record|replay` with
+  v0 wraps the agent in `ReplayAgent`.
 
 ## 10. Missions (M9) — `hyper_agent/adapters/harnesses/ask.py`
 
@@ -490,7 +586,8 @@ for transient errors).
 `budget` from the envelope; answer shape = prompts doc §8. Returns `DispatchResult(outcome, report,
 evidence, artifacts=(), log, proposed_delta={"commands": [...], "plan": {...}})`. A shape failure or
 error → `FAILED` with the reason in `log`, never an exception (the worker also guards). The
-`authorized_scope` rule language is not used.
+`authorized_scope` rule language is not used. The `Harness` port and `DispatchEnvelope` stay as
+the Runtime ↔ Missions seam (§12 deviation 9).
 
 ## 11. Verification (spec §17)
 
@@ -498,42 +595,67 @@ error → `FAILED` with the reason in `log`, never an exception (the worker also
   plug-in validation, skeleton/explain, each adapter with an injected runner/transport).
 - `tests/api/test_v0_system.py`: the real API on `--core v0` with a scripted `FakeAgent`
   (`bootstrap.build("fake", core="v0", agent=FakeAgent(script))`): events → entries on the right
-  surface; the Commander issues commands that reach `/stream`; a plan installs, its effect step
-  fires on the scheduler and its outcome returns; a dispatch runs through `AskHarness` and its
-  report comes back; `explain` reads well; an import session runs batch intake and emits
-  `ppma.import_finished`.
+  surface and a `ppma.memory_updated` on `/stream`; the Commander issues commands that reach
+  `/stream`; a plan installs, its effect step fires on the scheduler and its outcome returns; a
+  dispatch runs through `AskHarness` and its report comes back; `explain` reads well; an import
+  session runs batch intake, resumes after a transient failure at chunk 2 of 3 with one evidence
+  replica per source event, and emits `ppma.import_finished`.
 - `tests/api/test_v0_rules.py`: one test per §14 rule whose fake answer tries to break it (rule
-  11: malformed answers, a timeout, an unknown tool, a failed mission, an oversize surface).
+  11: malformed answers, a timeout, an unknown tool beside a valid one, a failed mission, an
+  oversize surface, a failed exit check).
 - `tests/live/test_v0_live.py` (`@pytest.mark.live`): the same system flows on `ClaudeCodeAgent`;
   prints calls, tokens and wall time per test.
 - `--core legacy`: `make check` and `make scenarios` unchanged.
 
 ## 12. Deviations from the spec (so far) and why
 
-1. **Extract records carry `asserted`** (prompts doc §2 shape gains one boolean). The spec says
-   `origin: app` is "what an app reported about itself", derived from the event's real source,
-   never claimed by the model. The Core cannot tell mechanically whether a record is the app's own
-   record (a logged meal, a goal it holds) or content the app carries (a mail body, a document), so
-   extract says which; the Core still derives the origin from the event's source and only ever
-   grants `app` to a record of that app's own event. A `user.*` event is `user` whatever the flag.
+1. **Extract records carry `asserted`** (prompts doc §2 shape gains one boolean with guidance).
+   The spec says `origin: app` is "what an app reported about itself", derived from the event's
+   real source, never claimed by the model. The Core cannot tell mechanically whether a record is
+   the app's own record (a logged meal, a goal it holds) or content the app carries (a mail body,
+   a document), so extract says which; the Core still derives the origin from the event's source
+   and only ever grants `app` to a record of that app's own event. A `user.*` event is `user`
+   whatever the flag.
 2. **USER entries are protected like APP entries** (§7.1 names only `app`): only the user changes
-   what the user stated; the model may contradict or supersede with a new entry.
+   what the user stated; the model may contradict or supersede with a new entry. **The Core actor
+   may retire any situation and move its `until`** (let go, keep, trim): retiring attention is not
+   changing the app's record (spec §9).
 3. **The mission report enters the Ingestor as a PPMA-internal ledger event**
    (`ppma.mission_reported`, appended by the Committer), not through the HTTP doorbell, which
    rejects PPMA-sourced messages by contract. Same path through the Ingestor and the Commander.
 4. **Surface size is estimated** as `ceil(chars / 4)` tokens; the threshold stays 64k "tokens".
 5. **Plug-in registration surface**: `--plugins <dir>` at startup and the demo-only
    `PUT /_demo/plugins/{kind}/{name}`; the bridge path comes later (#137).
-6. **Coalescing and the relied-on check** are implemented with two per-space locks (intake,
-   command) and a re-read of the `relied_on` entries' versions before commit (≤3 reruns), not with
-   the store's `expected_version` (which would discard a wake on any change, against §15).
+6. **Coalescing and the relied-on check** use state: wake records (`surface/wake/*`) consumed by
+   the Commander's commit, and an optimistic commit at the version observed after re-reading the
+   relied-on keys; a stale commit reruns the model only when a relied-on key changed (§15).
+7. **Import membership is a ledger range, not only a `correlation_id`**: the demo apps load
+   history through `/_sim/load` and stay unchanged (spec §6.6), so their historical events carry
+   no `correlation_id`. A member is an app event recorded between `import.started` and the
+   session's close (or one carrying the `import_id`); `user.*` and `command.outcome` keep the
+   per-event path meanwhile. The sender in the demo is the `megaentrance` app (the PPMA app, one of
+   the two import paths the spec names) behind a `/_sim/import` poke, because the suite's director
+   never posts in an app's name (suite AGENTS.md invariant 6); the director flushes the apps and
+   drains PPMA before `import.finished`, and the idle timer is only the safety net.
+8. **A dispatch's budget derives from its `deadline`** (the prompts doc replaced the spec's
+   `budget` field): `max_wall_seconds = min(seconds until deadline, mission_seconds)`.
+9. **The `Harness` port and `DispatchEnvelope` stay** as the Runtime ↔ Missions seam; v0
+   implements them over `ask` (`AskHarness`). The six model ports are unused by v0 code and go
+   with the legacy pipeline (#278).
+10. **Per-category extract calls are not in v0** (`Category.own_call` is not implemented); a
+    multi-modal event routes by its attachments' media class instead (plan §3).
+11. **`converse.reply`** is a tenth prompt (prompts doc §10): the west door of ADR-0020 is not
+    built, so the API's `/converse` keeps answering, from the external surface.
+12. **Command expiries are committed timers under v0** (`scheduler/timers/expiry:<id>`), so a
+    restart cannot leave open work pending forever; the legacy in-memory `ExpiryTimers` path stays
+    for `--core legacy`.
 
 ## 13. Milestone order and parallelism
 
 | Wave | Milestones | Depends on |
 |---|---|---|
 | 1 | M1 (`ask`), M2 (surface), M6a (`import.*` contract) | this plan |
-| 2 | M3 (plug-ins), M4 (skeleton, explain), seams §9.2 | M2 |
+| 2 | M3 (plug-ins), M4 (skeleton, explain), M1b (media), seams §9.2 | M2 |
 | 3 | M5 + M6b + M10 (Ingestor, batch, trim), M7 + M8 (Commander, plans) | waves 1–2 |
 | 4 | M9 (missions), M11 (facade, bootstrap, CLI, views, tap, demo routes), system and rule tests | wave 3 |
 | 5 | review, docs (spec deviations, ARCHITECTURE.md, AGENTS.md §2, contract.md), live tests, PR | wave 4 |

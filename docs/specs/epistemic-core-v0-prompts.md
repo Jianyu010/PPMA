@@ -72,13 +72,18 @@ gate picked). No surface.
 >
 > One record per distinct thing. Give each a one-line `text` a person could read, and the
 > structured `data` that matters (including the category's identity hint fields where the event
-> gives them). If the event clearly contains things of other categories than those offered, name
-> them in `other_categories`.
+> gives them). Set `asserted` to true when the record is the source app's own record: something
+> it logged, measured, set or holds (a meal it logged, a goal it stores). Set it to false for
+> content the app merely carries, such as the body of a mail or a document. If the event clearly
+> contains things of other categories than those offered, name them in `other_categories`.
 
 ```json
-{"records": [{"category": "...", "text": "...", "data": {}}],
+{"records": [{"category": "...", "text": "...", "data": {}, "asserted": false}],
  "other_categories": ["..."]}
 ```
+
+`asserted` only ever grants `origin: app` to a record of that app's own event, and never
+overrides a `user.*` event (plan §12 deviation 1).
 
 ## 3. Jurisdiction (`ingest.jurisdiction`)
 
@@ -225,3 +230,14 @@ Appended to the same request once (spec §15):
 
 > Your previous answer did not match the required shape: {validation error}. Answer again with
 > JSON in exactly the requested shape.
+
+## 10. Converse (`converse.reply`)
+
+Context: `NOW`, `SURFACE_EXTERNAL`, `OPEN_WORK`, the user's turn (`TURN`, plain text).
+
+> The user is talking to PPMA. Answer in a few sentences from what the surface and the open
+> work show. Do not promise actions: PPMA acts through its own decisions, not through this
+> reply. Say what you do not know.
+
+Answer shape: free text. (ADR-0020 moves chat to agents using PPMA's memory; until that door
+exists, the API's `/converse` is answered here.)
