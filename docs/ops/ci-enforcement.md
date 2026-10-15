@@ -1,64 +1,112 @@
-# P0: GitHub CI enforcement runbook (PPMA #163)
+# CI enforcement and cross-repository compatibility
 
-The CI workflows are not sufficient until GitHub **runs** them and **blocks merges**
-when checks are missing or failing. A code-write GitHub connector cannot modify
-organization Actions policy, repository secrets, or rulesets.
+Follow-up to [PR #230](https://github.com/ThinkFlowLab/PPMA/pull/230) and
+[its compatibility review](https://github.com/ThinkFlowLab/PPMA/pull/230#issuecomment-6165778476).
+ADR-0012 and ADR-0021 retain separate contract and scenario backend pins.
 
-## Activate (organization / repository administrator only)
+## Which repository checks what?
 
-1. Enable GitHub Actions for **both** ThinkFlowLab/PPMA and
-   ThinkFlowLab/ppma-health-suite in the organization policy, then confirm
-   Settings > Actions > General for each repo. Enable workflows CI, PR hygiene,
-   Gate and Nightly.
-2. Provide PPMA's SUITE_DEPLOY_KEY Actions secret as a read-only deploy key for
-   ppma-health-suite. The suite also needs PPMA_DEPLOY_KEY. Never put credentials
-   in source control, issues, PR logs or rule configuration.
-3. Keep PPMA's existing active "no force push" ruleset. Create the additional
-   active main-branch ruleset described by ci/main-ruleset.json. In repository
-   Settings > Rules > Rulesets, require pull requests, at least one review and
-   the up-to-date checks "check", "hygiene" and "merge-gate", without bypass
-   actors. Alternatively, from an admin shell:
+| Change | Blocking evidence | What does not block the PR |
+|---|---|---|
+| PPMA PR | `make check`: published contract compatibility against the latest `contracts-v*`; tier 3 fixture S1+S2 against `ci/suite.ref` | Whether suite main has adopted the newest PPMA commit |
+| Suite PR | Its declared published `ppma-contracts` and pinned backend `ci/ppma.ref`; independent-app checks in the suite | A newer PPMA release merely existing |
+| Main/main drift | Tier 5 nightly reports failures and opens the nightly issue | Drift does not change another PR's `merge-gate` |
+| Pin advance | Deliberate PR with lockfile, scenarios and reviewed golden diff when behaviour changes | No automatic follow-latest update |
 
-       gh api --method POST repos/ThinkFlowLab/PPMA/rulesets \
-         --input ci/main-ruleset.json
+PPMA protects shipped consumers. A suite proves it works with its declared dependencies.
+These are complementary checks, not a requirement to synchronize both repositories' HEADs.
+The release/tag pin is the north-contract dependency; `ci/ppma.ref` is the scenario backend.
+They serve different purposes and need not have the same SHA.
 
-   Before POST, check Settings for an equivalent existing rule to avoid
-   duplicates. Do not replace the independent no-force-push rule.
-4. Configure the same checks and branch requirements for the suite repository,
-   using its own admin settings; the JSON in PPMA applies **only** to PPMA.
-5. Review/accept ADR-0021, which is still recorded as Proposed.
+No newest-core or newest-contract equality gate is added. The nightly main/main job may fail;
+it is advisory with respect to PR admission and is not a required PR check. The existing
+workflows and byte-identical `ci_*.py` copies are retained.
 
-## Verify effective settings
+## Contract evolution and future runtime admission
 
-Use a repository-admin token that can read Actions permissions, workflow states,
-Actions secret **metadata** and branch rulesets. The audit never reads token values
-or alters settings:
+ADR-0024 (#247) makes enum additions extensible with a documented tolerant-reader fallback.
+The `app` origin retains its meaning on the wire. Do not revive #230's `app` to `inferred`
+projection or test every enum addition as breaking. Required-field removal and incompatible
+type changes still need the release/migration process.
 
-    GH_TOKEN="$(gh auth token)" make ci-audit
+Bridge runtime negotiation is **planned** under #137. A future host advertises explicitly
+supported contract versions and capabilities. It can accept a connector requiring 0.2.0 while
+running 0.3.0 if 0.2.0 is supported and required capabilities exist. A different version string
+alone cannot justify rejection. Reject unsupported versions or missing required capabilities.
+An unknown contract is not automatically supported just because it is older.
 
-Expected: PASS: main's CI enforcement settings are present.
+A supported-window policy (for example current and previous minor) needs a separate reviewed
+decision and consumer tests before enforcement. Age within that window should warn, not force
+an upgrade. No window or runtime handshake is implemented by this tooling change.
+Do not wire #230's `PIN_REQUIRED` bridge-sync placeholder into a blocking job: VERSION/SHA
+equality cannot prove protocol semantics or real connector behaviour.
 
-Run outside CI. Do not inject an administrator token into a pull_request runner
-or weaken the audit on 403/404. A passed settings audit is not proof of execution.
+## Reproducible security checks (#268, consolidated into #230)
 
-## Prove merge blocking before closing #163
+`uv sync --locked` installs `bandit[toml]==1.8.6` and its dependencies from `uv.lock`.
+`make security` runs `scripts/security_gate.py` in that interpreter. `make check` and the
+existing `check` job both run it. There is no additional required status to configure.
 
-1. Create/update a non-draft PR and observe check and hygiene succeeding at its
-   **current head SHA**. On a reviewed green PR, a maintainer adds the ready
-   label; observe S1+S2 scenario success and merge-gate success at that SHA.
-2. Open a disposable PR with a deliberately failing test. Verify check fails
-   and GitHub visibly **blocks Merge**. Do not merge it.
-3. On an otherwise green PR, remove ready: Merge must remain blocked. Re-add
-   only after maintainer review and tier 1 passing.
-4. After merge-gate passes, push a new commit. Verify ready is cleared and
-   the new head cannot merge without renewed review and passing gate.
-5. Manually run Nightly in both repositories, retain run URLs, and add green
-   and red verification links and exact SHAs to PPMA #163.
+- Sources: `src`, `contracts/src`, `conformance/src`. Tests are not production scan targets.
+- Medium/high severity findings at every confidence level block. Low severity findings are
+  outside this threshold; the scan is not a claim that every security issue is excluded.
+- Missing source packages, syntax/scan errors, unavailable tools and invalid reports also fail.
+  Bandit can return zero despite skipping a syntax-error file, so its JSON `errors` is checked.
+- No baseline file or globally disabled rule. The HTTP transport has one local B310 suppression
+  after explicitly allowing only HTTP(S). SQLite uses literal parameterized SQL.
+- `uv run --locked pytest tests/ci/test_security_gate.py` executes the real scanner on unsafe
+  input in each production distribution, safe code and malformed Python.
 
-If a check is skipped or never appears, investigate Actions organization
-permission, required secret, draft status, workflow trigger and failing
-actions logs. Do not remove required checks to unblock a PR. If all workflows
-pass but an unapproved PR can merge, fix the **Ruleset**, not the YAML.
+## Structured CI integrity (#270, consolidated into #230)
 
-Rollback only a misconfigured rule using repository-admin settings; never
-remove all protections or force-push main as a shortcut.
+`make ci-integrity` parses YAML with a locked PyYAML dependency (including Actions' `on`
+key), rejecting duplicate keys and aliases. It checks actual jobs, events, commands, skip
+conditions, failure propagation, locked Makefile recipes and the one Ruleset template at
+`.github/rulesets/ppma-main.json`. The duplicate `ci/main-ruleset.json` is removed.
+Negative tests cover removing/commenting a step, `if: false`, `continue-on-error`, shell/env
+overrides, `|| true`, deleting a Make prerequisite and redirecting policy execution to PR code.
+
+`check` runs this offline validator. Once merged into the default branch, `integrity.yml`
+also runs trusted default-branch policy against the PR checkout as data, with read-only
+contents permission and no persisted checkout credentials. It never imports, installs or
+executes code from the candidate. `ci-integrity` joins `check` and `hygiene` in the reviewed
+merge gate; a failed integrity run revokes a previously green `merge-gate`.
+The shared `ci_*.py` scripts stay byte-identical to the suite; this extra control-plane
+workflow is currently PPMA-specific.
+
+GitHub resolves `pull_request_target` workflow definitions from the default branch.
+This trusted control-plane workflow cannot be activated merely by editing a personal branch.
+See [GitHub's trust model](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target).
+Until that workflow lands, personal-branch CI tests the local validator and its mutations;
+it does not prove a malicious PR cannot delete its own validator.
+
+The single template requires `check`, `hygiene`, `ci-integrity`, `merge-gate`, an up-to-date
+branch, a code-owner approval and resolved review threads. No bypass actors are configured.
+It is a deployment artifact, not an assertion that the server has enabled those protections.
+
+## Personal-branch acceptance and remaining P0 evidence
+
+This change does not deploy repository policy. Templates, local tests and an effective GitHub
+ruleset are separate evidence. On 2026-10-15 the accessible ruleset listing returned only
+`no force push`. Actions are enabled: #269's check and hygiene completed successfully.
+The local CLI credential has push permission, but no admin/maintain permission. Track
+effective policy deployment and real merge-denial acceptance in #163.
+
+1. File-level P0-3/4 are implemented above. A push trigger scoped to #230's exact personal
+   branch exercises full tier 1 even while the PR is a draft. Record the green, deliberately
+   removed security-step red, and restored green Actions runs separately.
+2. An administrator applies/audits the main ruleset after trusted workflows are available
+   on the default branch. Do not deploy a required check before it can report on PRs.
+3. Record a failing PR's HEAD, check runs, effective ruleset and denied merge; repair it and
+   repeat at the new HEAD. Agents never add `ready`. A red test alone does not prove merge denial.
+4. Keep bridge host, connector conformance, supported-window admission and crash/retry effect
+   invariants under #137 until the actual implementation can be exercised.
+
+## PR consolidation
+
+At the user's request, #269's security changes are incorporated into #230 along with #270.
+The merge preserves both histories and the current main tree, including ADR-0024/#247 and
+demo drain/recovery fixes. Obsolete `app` projection, a new top-level `ppma.contracts` package,
+runtime admission prototypes and `PIN_REQUIRED` bridge gates are not part of the final change.
+Their earlier commits remain recoverable in #230's history; the actual bridge work is #137.
+No public schema, scenario pins or golden traces are changed by this consolidation.

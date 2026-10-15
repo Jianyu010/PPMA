@@ -21,6 +21,18 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-15 — **CI integrity and consolidated #230 (#270):** one Ruleset template, structured
+  YAML/Makefile checks and negative mutation tests run through `make ci-integrity` / `make check`.
+  A separate read-only integrity workflow executes only default-branch policy against PR data;
+  it becomes effective after the workflow lands on main. The #230 personal branch also runs
+  tier 1 on push for red/green acceptance. No main protection is activated by these files.
+
+- 2026-10-15 — **Reproducible security gate (#268, follow-up to #230):** locked Bandit scans
+  all three production distributions in `make check` and the existing CI `check` job; medium/high
+  findings and scan errors block. Cross-repo checks retain declared contract/backend pins, with
+  main/main drift advisory to PR admission. Bridge admission and live ruleset acceptance remain
+  pending; see `docs/ops/ci-enforcement.md`.
+
 - 2026-10-09 — **Phase 1 done** (1a layout, 1b contents). North contract v0 is real: Pydantic
   models, route table, exported OpenAPI + JSON Schemas (`contracts/`). Gateway and persistence
   ports are Protocols. Acceptance verified (vendor SDK in runtime, persistence in agents, and
@@ -122,10 +134,9 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - 2026-10-13 — **App-reported goals show their source (PPMA#87)**: an app-held record reported by
   its authoritative app (the `goal` category's identity source, e.g. `health.goal_set`,
   `diet.target_set`, `workout.plan_set`) is a memory item with origin `app` and the source's
-  authority in its confidence, not an observation count. The internal state and demo-only ledger
-  retain `app`, which the stage renders as "from the apps"; the published v0.2.0 `StatementOrigin`
-  remains `user|inferred` (the memory view represents app authority as `inferred` until a
-  versioned contract update). Inferred patterns keep their growing count confidence.
+  authority in its confidence, not an observation count. The wire `StatementOrigin` gains `app`
+  (additive, `contracts/CHANGELOG.md` Unreleased); `about_me` renders those as "from the apps" and
+  inferred patterns keep their growing count confidence.
 - 2026-10-13 — **`app` origin is derived, never extractor-supplied (PPMA#139)**: admission turns a
   proposed `origin: app` into `app_fact` and re-authenticates it against the reporting app, so a
   model cannot forge an authoritative app record for a user event, an inference or a mismatched
@@ -145,6 +156,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   core category vocabulary, and an operation naming an unknown category or a non-active item is
   dropped with the reason in the decision. `user.*` events stay unbatched; the built-in/fixture path
   is byte-identical.
+- 2026-10-14 — **Demo drain barrier (PPMA#224)**: `POST /_demo/drain` replaces guessing "quiet"
+  with an acknowledgement: apps deliver their outboxes first, then PPMA records the held messages
+  without the quiet window and settles; `/_demo/clock` and `/_demo/drain` report `unsettled`
+  (settle waits that gave up) and drain reports `issued` commands per app. Demo-only; the north
+  contract is unchanged. The suite director/apps side is in the suite repo.
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - 2026-10-13 — **Layered CI drafted (ADR-0021, Proposed; #117–#121)**: tier 1 `make check` +
@@ -156,13 +172,19 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   API, Runtime, Epistemic Core (with its memory kernel), Missions (was Agents, #172), Storage (was
   Persistence + storage adapters), HyperAgent (gateway + model/harness adapters, #162), Common (#152).
   Packages keep their old names until renamed. The bridge is a package in this repo (#137). CI
-  workflows exist but have never run on GitHub: Actions is disabled at the org level (#163).
+  workflows exist. Actions `check` and `hygiene` ran successfully on #269 on 2026-10-15;
+  effective main Ruleset and real merge-denial acceptance still require #163.
 - 2026-10-13 — **Package layout follows the component map (#186, ADR-0023)**: `src/ppma/` holds
   exactly `api/`, `runtime/`, `core/` (the Epistemic Core, memory kernel in `core/memory/`),
   `missions/`, `storage/` (`ports/` + `adapters/`), `hyper_agent/` (`ports/` + `adapters/`),
   `common/` (empty until #152), plus `bootstrap/` and `cli.py`; `tests/` mirrors it. Moves only:
   import-linter contracts restated for the new tree, no behaviour change (the scenario trace is
   the gate). Old→new paths: `ARCHITECTURE.md` §3 "Path translation".
+- 2026-10-14 — **Enum values are extensible (ADR-0024, Proposed)**: the tolerant-reader rule covers
+  enum values (an unknown value reads as the enum's documented fallback; `StatementOrigin` →
+  `inferred`), so an added value is additive; `breaking.py` lowers oasdiff's
+  `response-property-enum-value-added` to `info` (`contracts/oasdiff-levels.txt`). `app` is back on
+  the public `StatementOrigin` (reverting the #243 stopgap).
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).

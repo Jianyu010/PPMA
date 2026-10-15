@@ -17,6 +17,13 @@ published contract yet. See `ARCHITECTURE.md` §South ports.
 
 ## 1. Roles
 
+Suites pin a published contract and verify their declared backend combination (ADR-0012,
+ADR-0021). A newer PPMA release alone does not invalidate an older suite. PPMA checks backward
+compatibility with its released contract and pinned consumers; main/main drift is nightly
+evidence, not a newest-core requirement. See `ops/ci-enforcement.md` for the check matrix and
+the separately planned bridge supported-version negotiation. The public schema is unchanged.
+CI Integrity validates the check wiring; it adds no newest-core rule or runtime version gate.
+
 | | App | PPMA |
 |---|---|---|
 | Is | actuator + sensor | decision core + initiator |
@@ -63,8 +70,10 @@ receiver's obligations differ (ADR-0004).
 `ResourceRef = {uri, mime_type?, title?}`. Small content may be inlined in `payload`; files are
 referenced, and PPMA reads them on demand (§5).
 
-**Tolerant reader rule:** consumers MUST ignore unknown fields and unknown `type`s.
-This is what makes additive changes non-breaking.
+**Tolerant reader rule:** consumers MUST ignore unknown fields and unknown `type`s, and MUST accept
+an unknown enum value, reading it as that enum's documented fallback (an enum without one reads as
+if the field were absent). This is what makes additive changes, including a new enum value,
+non-breaking (ADR-0024). Removing or renaming a value stays breaking.
 
 PPMA-generated identifiers — `decision_id` (also on `converse.done`, `Explanation`), `dispatch_id` and
 `DispatchView.dispatch_id` — are ULIDs. `Statement.id` stays a plain string: apps may supply it.
@@ -174,7 +183,7 @@ full basis on demand via `explain` (ADR-0007).
 | `POST` | `/v0/spaces/{space}/messages` | App → PPMA events, always as a `MessageBatch` (batch-only, even for one). `202 IngestResult`. Rejects `kind: command`. |
 | `GET` | `/v0/spaces/{space}/stream?app={app}` | PPMA → App events + commands over SSE. SSE id = ledger cursor; resume with `Last-Event-ID`. |
 | `POST` | `/v0/spaces/{space}/converse` | User ↔ PPMA chat. Streams `converse.delta` … `converse.done{decision_id}`. Commands issued during a reply are delivered on `/stream`, never inline. |
-| `GET` | `/v0/spaces/{space}/memory/views` · `/memory/views/{view}` | Snapshot reads. `MemoryView{view, version, statements[{id, text, confidence, origin: user\|app\|inferred, editable, updated_at}]}`. Views: `about_me`, `project:{id}`. |
+| `GET` | `/v0/spaces/{space}/memory/views` · `/memory/views/{view}` | Snapshot reads. `MemoryView{view, version, statements[{id, text, confidence, origin: user\|app\|inferred, editable, updated_at}]}`; an unknown `origin` reads as `inferred`. Views: `about_me`, `project:{id}`. |
 | `GET` | `/v0/spaces/{space}/dispatches` · `/dispatches/{id}` | Bounded dispatch status. |
 | `GET` | `/v0/spaces/{space}/decisions/{decision_id}/explain` | `{decision_id, rationale, basis[{kind, ref, note}]}`. |
 
@@ -285,6 +294,15 @@ loopback proxy). The `fake` profile mounts none of them. Contract routes keep th
   yet (and is unexpired) or a dispatch is still in flight, else `idle`; `current` is the newest
   running activity (or `null`); `recent` is the last 20 activities oldest-first and `head` their
   newest `seq` in this take. It never changes state and never adds a ledger entry.
+
+- `POST /_demo/drain` (optional body `{timeout}` wall seconds) → `{head, issued, now, epoch,
+  unsettled}`. The acknowledge-then-settle barrier (PPMA#224): the director first makes every app
+  deliver what it holds (so everything sent is admitted, `202`), then calls this. PPMA records the
+  held messages without the 0.1 s quiet window and returns once they and the work they caused are
+  done or parked on the clock; `504` if the take does not go idle within `timeout` (default: the
+  settle bound). `issued` counts commands issued per target app, so an app can check that none is
+  still on the wire to it. `unsettled` (also on `/_demo/clock`) counts settle waits that gave up
+  in this take: anything above 0 means its ledger order is not firm, and a gate must fail it.
 
 **Time policy.** The clock is UTC and freezes between director moves. Forward moves are always
 allowed. Exactly one initial rewind is allowed — from the deterministic default

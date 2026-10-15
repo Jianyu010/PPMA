@@ -102,6 +102,17 @@ so it would be ignored).
 
 ## Consequences
 
+### PPMA control-plane integrity rollout (#230 / #270, 2026-10-15)
+
+PPMA adds `make ci-integrity` to tier 1 and a separate read-only `CI integrity` workflow.
+After the latter lands on the default branch, `ci-integrity` becomes a required tier-1
+context alongside `check` and `hygiene`. The default branch's validator inspects PR files
+as YAML/data, never executing candidate code. The existing gate revokes on its failure.
+This workflow is initially PPMA-specific; the three shared `ci_*.py` scripts are unchanged.
+The one Ruleset template declares those contexts plus `merge-gate`; live deployment remains
+an admin acceptance step (#163). Personal-branch red/green CI cannot prove live merge denial.
+No newer-core equality rule is introduced. See `docs/ops/ci-enforcement.md` for rollout limits.
+
 - A PR merges only after a human accepted the exact commit and that commit played full takes
   correctly. Drafts cost nothing.
 - A behaviour change shows up as a golden diff in the PR, reviewed like code.

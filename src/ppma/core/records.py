@@ -8,7 +8,7 @@ timestamps come from ``StateRecord.updated_at``; the one stored exception is a d
 """
 
 from collections.abc import Mapping
-from typing import Any, Literal
+from typing import Any
 
 from ppma.core.decisions import BasisRef, DecisionKind, Delta
 from ppma_contracts.dispatches import DispatchStatus
@@ -88,14 +88,14 @@ def statement_delta(
     statement_id: str,
     *,
     text: str,
-    origin: StatementOrigin | Literal["app"],
+    origin: StatementOrigin,
     confidence: float,
     editable: bool = True,
 ) -> Delta:
     """Add or replace one statement in a memory view."""
     value = {
         "text": text,
-        "origin": origin.value if isinstance(origin, StatementOrigin) else origin,
+        "origin": origin.value,
         "confidence": confidence,
         "editable": editable,
     }

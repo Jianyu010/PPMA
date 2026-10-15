@@ -9,7 +9,7 @@ on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
   push:
-    branches: [main]
+    branches: [main, lh913137941/fix-contract-origin-compat-20261014]
   workflow_call:
 
 concurrency:
@@ -62,6 +62,14 @@ jobs:
       - name: Architecture boundaries (make arch)
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: make arch
+
+      - name: CI structure (make ci-integrity)
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: make ci-integrity
+
+      - name: Security (make security)
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: make security
 
       - name: Tests (make test)
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}

@@ -7,7 +7,7 @@ stream SSE. Every non-2xx body is a contract ``ErrorResponse`` — framework val
 HTTP exceptions, auth failures and ingress rejections are all translated here.
 """
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager
 from typing import Annotated, Any, cast
 
@@ -22,7 +22,6 @@ from ppma.api.demo import router as demo_router
 from ppma.api.sse import frame, with_heartbeats
 from ppma.core.core import EpistemicCore
 from ppma.core.views import Views
-from ppma.runtime.contract_admission import ManifestAdmissionPolicy, admit_manifest
 from ppma.runtime.demo.controller import DemoController, Generation
 from ppma.runtime.ingress.doorbell import IngestRejected
 from ppma.runtime.service import Runtime
@@ -104,10 +103,6 @@ def _get_heartbeat(request: Request) -> float:
     return cast(float, request.app.state.heartbeat_interval)
 
 
-def _manifest_policies(request: Request) -> Mapping[str, ManifestAdmissionPolicy]:
-    return cast(Mapping[str, ManifestAdmissionPolicy], request.app.state.manifest_policies)
-
-
 def _require_auth(auth: Authenticator) -> Callable[[Request], Awaitable[str]]:
     async def dependency(request: Request) -> str:
         principal = auth.check(_bearer_token(request))
@@ -125,15 +120,9 @@ async def put_manifest(
     app: str,
     body: AppManifest,
     core: Annotated[EpistemicCore, Depends(_get_core)],
-    policies: Annotated[Mapping[str, ManifestAdmissionPolicy], Depends(_manifest_policies)],
 ) -> ManifestReceipt:
     if body.app != app:
         raise ApiError(422, APP_MISMATCH, f"manifest app {body.app!r} differs from path {app!r}")
-    policy = policies.get(app)
-    if policy is not None:
-        admission = admit_manifest(body, policy)
-        if not admission.accepted:
-            raise ApiError(422, VALIDATION, admission.reason or "APP manifest admission rejected")
     return await core.register_manifest(body)
 
 
@@ -304,7 +293,6 @@ def create_app(
     heartbeat_interval: float = 15.0,
     lifespan: Callable[[FastAPI], AbstractAsyncContextManager[None]] | None = None,
     demo: DemoController | None = None,
-    manifest_policies: Mapping[str, ManifestAdmissionPolicy] | None = None,
 ) -> FastAPI:
     """Build the contract API, mounting handlers onto ``ppma_contracts.http.ROUTES``.
 
@@ -325,7 +313,6 @@ def create_app(
     app.state.views = views
     app.state.demo = demo
     app.state.heartbeat_interval = heartbeat_interval
-    app.state.manifest_policies = dict(manifest_policies or {})
 
     app.add_exception_handler(ApiError, _api_error_handler)
     app.add_exception_handler(IngestRejected, _ingest_rejected_handler)
