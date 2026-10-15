@@ -18,6 +18,7 @@ from ppma.epistemic.decisions import (
     Delta,
     scored_basis,
 )
+from ppma.epistemic.dispatch_diagnostics import failure_fields
 from ppma.epistemic.gate import Gate
 from ppma.epistemic.triggers import DispatchResultTrigger
 from ppma.gateway import Decider, DecideRequest
@@ -134,6 +135,7 @@ async def review_dispatch(
             else (finding or "Re-check found no new findings"),
             "progress": 1.0,
             "reviewed_at": clock().isoformat(),
+            **(failure_fields(result, reasons) if reasons else {}),
         },
     )
     deltas = [delta]

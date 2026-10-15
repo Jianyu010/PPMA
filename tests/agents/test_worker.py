@@ -204,7 +204,7 @@ def test_run_dispatch_cost_over_budget_is_budget_exceeded(tmp_path: Path) -> Non
     result = asyncio.run(run_dispatch(harness, envelope))
     assert result.outcome is DispatchOutcome.BUDGET_EXCEEDED
     assert "cost budget exceeded" in result.log
-    assert result.report == ""
+    assert result.report == "done"  # retained as diagnosis, not an accepted brief
     assert result.artifacts == ()
     assert result.proposed_delta is None
     assert result.usage == Usage(cost_usd=0.5)
@@ -238,7 +238,7 @@ def test_run_dispatch_budget_exceeded_preserves_usage_and_provenance(tmp_path: P
     assert result.usage == Usage(cost_usd=0.5)
     assert result.provenance == provenance
     assert result.evidence == ("e1",)
-    assert result.report == ""
+    assert result.report == "done"
     assert result.artifacts == ()
     assert result.proposed_delta is None
 

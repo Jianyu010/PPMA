@@ -52,31 +52,38 @@ def _budget_exceeded(result: DispatchResult, log: str) -> DispatchResult:
     """Demote a COMPLETED result to BUDGET_EXCEEDED, preserving spend accounting.
 
     The harness's ``usage`` and ``provenance`` are kept so the Core can account for the real
-    spend; only the outcome, log and accepted payload (report/artifacts/proposed_delta) change.
+    spend. Report/evidence remain diagnosis; artifacts and proposed effects are removed.
     """
     return replace(
         result,
         outcome=DispatchOutcome.BUDGET_EXCEEDED,
-        report="",
         artifacts=(),
         proposed_delta=None,
-        log=log,
+        log=f"{log}\n{result.log}" if result.log else log,
     )
 
 
 def _failure(
-    harness_name: str, dispatch_id: str, outcome: DispatchOutcome, log: str, at: datetime
+    harness_name: str,
+    dispatch_id: str,
+    outcome: DispatchOutcome,
+    log: str,
+    at: datetime,
+    *,
+    result: DispatchResult | None = None,
 ) -> DispatchResult:
     return DispatchResult(
         dispatch_id=dispatch_id,
         outcome=outcome,
-        report="",
-        evidence=(),
+        report=result.report if result else "",
+        evidence=result.evidence if result else (),
         artifacts=(),
-        log=log,
+        log=f"{log}\n{result.log}" if result and result.log else log,
         proposed_delta=None,
-        usage=Usage(),
-        provenance=ModelProvenance(adapter=harness_name, model=None, at=at),
+        usage=result.usage if result else Usage(),
+        provenance=result.provenance
+        if result
+        else ModelProvenance(adapter=harness_name, model=None, at=at),
     )
 
 
@@ -131,6 +138,7 @@ async def run_dispatch(
             f"harness returned dispatch_id {result.dispatch_id!r}, "
             f"expected {envelope.dispatch_id!r}",
             clock(),
+            result=result,
         )
     try:
         contained = await asyncio.to_thread(_artifacts_within_workspace, result, envelope.workspace)
@@ -141,6 +149,7 @@ async def run_dispatch(
             DispatchOutcome.FAILED,
             f"artifact path resolution failed: {type(exc).__name__}: {exc}",
             clock(),
+            result=result,
         )
     if not contained:
         return _failure(
@@ -149,6 +158,7 @@ async def run_dispatch(
             DispatchOutcome.FAILED,
             "artifact path escapes the dispatch workspace",
             clock(),
+            result=result,
         )
     if result.outcome is DispatchOutcome.COMPLETED:
         violation = _budget_violation(envelope, result)

@@ -314,6 +314,13 @@ message is staged durably in the take's store before the `202`, so `accepted` st
 failed record is retried, and a message staged when the process stopped is recovered by the next
 run over the same store (ledger dedupe on `id` makes the recovery idempotent).
 
+`/_demo/status.failed_dispatches` lists the latest 20 terminal failures with `id`, `title`,
+combined `summary`, `updated_at` and bounded internal `diagnostics`: outcome, Gate reasons,
+harness report, evidence, worker log and source provenance. They do not count as waiting work.
+Report/log bounds are 4096/2048 characters, evidence and Gate reasons at most eight entries of
+512 characters; truncation is marked explicitly. Demo ledger dispatch rows retain the same
+diagnostics. Published north schemas are unchanged (#253).
+
 **Ledger.** A diagnostic, append-only tap of *actually committed* records (never authoritative
 state). Common fields are `cursor`, `at` (demo time) and `kind`; `cursor` is per space, strictly
 ascending, within a take. Reset clears the head to zero and restarts cursors; the fresh string

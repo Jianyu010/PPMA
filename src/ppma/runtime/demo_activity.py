@@ -222,7 +222,7 @@ class DemoActivity:
         # activity is finished only after its commit, so a finished outcome is never rendered next
         # to its command still waiting. Keep this tail free of `await`.
         await self._label_hubs(space)
-        waiting_for = await self._waiting_for(space)
+        waiting_for, failed_dispatches = await self._waiting_for(space)
         waiting_for += self._retry_waits(space)
         running = list(self._running.get(space, {}).values())
         # `recent` is strictly the newest `window`; an activity that has aged out of it while
@@ -234,6 +234,7 @@ class DemoActivity:
             "state": state,
             "current": current,
             "waiting_for": waiting_for,
+            "failed_dispatches": copy.deepcopy(failed_dispatches),
             "head": self._heads.get(space, 0),
             "recent": copy.deepcopy([activity.render() for activity in recent]),
         }
@@ -347,7 +348,7 @@ class DemoActivity:
             )
         return waits
 
-    async def _waiting_for(self, space: str) -> list[Snapshot]:
+    async def _waiting_for(self, space: str) -> tuple[list[Snapshot], list[Snapshot]]:
         """Commands with no outcome yet (unexpired) and dispatches still running, via read ports.
 
         The labels, commands and dispatches are separate reads, so they are retried until the
@@ -356,16 +357,19 @@ class DemoActivity:
         wins if commits keep landing.
         """
         if self._state is None:
-            return []
+            return [], []
         waits: list[Snapshot] = []
+        failures: list[Snapshot] = []
         for _ in range(_READ_ATTEMPTS):
             before = await self._state.version(space)
-            waits = await self._read_waits(self._state, space)
+            waits, failures = await self._read_waits(self._state, space)
             if await self._state.version(space) == before:
                 break
-        return waits
+        return waits, failures
 
-    async def _read_waits(self, state: StateReader, space: str) -> list[Snapshot]:
+    async def _read_waits(
+        self, state: StateReader, space: str
+    ) -> tuple[list[Snapshot], list[Snapshot]]:
         now = self._sim_clock()
         settled = {
             record.key.removeprefix(_LABELS) for record in await state.list(space, prefix=_LABELS)
@@ -389,7 +393,19 @@ class DemoActivity:
                 }
             )
         in_flight = {status.value for status in _IN_FLIGHT}
+        failures: list[Snapshot] = []
         for record in await state.list(space, prefix=_DISPATCHES):
+            if record.value.get("status") == "failed":
+                failures.append(
+                    {
+                        "id": record.key.removeprefix(_DISPATCHES),
+                        "title": record.value.get("title"),
+                        "summary": record.value.get("summary"),
+                        "diagnostics": record.value.get("diagnostics"),
+                        "updated_at": record.updated_at.isoformat(),
+                    }
+                )
+                continue
             if record.value.get("status") not in in_flight:
                 continue
             waits.append(
@@ -400,4 +416,5 @@ class DemoActivity:
                     "since": record.value.get("created_at"),
                 }
             )
-        return waits
+        failures.sort(key=lambda item: (item["updated_at"], item["id"]), reverse=True)
+        return waits, failures[:ACTIVITY_WINDOW]
