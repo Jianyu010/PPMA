@@ -169,6 +169,21 @@ forbidden_modules = [
 ]
 
 [[tool.importlinter.contracts]]
+name = "Skeleton and plug-ins import only the surface, records, read ports and contracts"
+type = "forbidden"
+allow_indirect_imports = true
+source_modules = ["ppma.core.skeleton"]
+forbidden_modules = [
+    "ppma.core.core", "ppma.core.triggers", "ppma.core.observations", "ppma.core.deliberation",
+    "ppma.core.gate", "ppma.core.calibration", "ppma.core.expiry", "ppma.core.commit",
+    "ppma.core.views", "ppma.core.pipeline", "ppma.core.memory",
+    "ppma.api", "ppma.runtime", "ppma.missions", "ppma.storage.adapters",
+    "ppma.storage.ports.write", "ppma.hyper_agent", "ppma.bootstrap", "ppma.cli",
+    "anthropic", "openai", "claude_agent_sdk", "typesafe",
+    "mistralai", "cohere", "litellm", "langchain", "langchain_core", "ollama",
+]
+
+[[tool.importlinter.contracts]]
 name = "Common imports nothing from any component"
 type = "forbidden"
 source_modules = ["ppma.common"]
