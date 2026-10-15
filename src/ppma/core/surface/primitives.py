@@ -1,0 +1,271 @@
+"""The nine primitives: the only way an entry changes, and the only memory rules (spec §7.1).
+
+Each primitive works on a working copy of a space's entries, mutates it in place and returns the
+new entry. They know nothing about verbs, models or storage. The rules they enforce hold whatever
+a model answered, because ``origin`` and ``source_app`` come from the ``Actor`` the Core derived
+from the event, never from a model's arguments (spec §14 rules 4-6; plan §4.2 rules 1-7):
+
+1. ids must exist; a retired entry cannot be changed, only linked to or replaced;
+2. ``origin``/``source_app`` are consistent with the actor (``derive_origin``);
+3. USER and APP entries have confidence 1 whatever was asked;
+4. an APP entry's claim, confidence, lifecycle and ``until`` change only by that app or the user;
+   a USER entry's only by the user; links and evidence may be added by anyone;
+5. ``until`` only on situations; confidence in [0, 1];
+6. a link's target must exist and a link is never duplicated;
+7. every change stamps ``times.last_changed``; evidence stamps ``times.last_seen``.
+"""
+
+import math
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime
+
+from ppma.core.surface.entry import (
+    Claim,
+    Entries,
+    Entry,
+    Evidence,
+    Lifecycle,
+    Link,
+    LinkKind,
+    Origin,
+    Tier,
+    Times,
+)
+
+
+@dataclass(frozen=True)
+class Actor:
+    """Who is acting, derived from the event by the Core, never from a model answer."""
+
+    event_id: str
+    at: datetime
+    source_app: str | None
+    user: bool
+
+
+class SurfaceError(Exception):
+    """A primitive refused; the verb application that caused it is dropped as a whole."""
+
+
+class UnknownEntry(SurfaceError):
+    """An entry id that does not exist."""
+
+
+class RetiredEntry(SurfaceError):
+    """A retired entry cannot be changed (only linked to or replaced by a new one)."""
+
+
+class NotAuthorized(SurfaceError):
+    """The actor may not change this entry, or claimed an origin it does not have."""
+
+
+class InvalidValue(SurfaceError):
+    """A value outside the rules: confidence out of range, ``until`` on a profile entry, ..."""
+
+
+def derive_origin(actor: Actor, *, from_record: bool, asserted: bool) -> tuple[Origin, str | None]:
+    """The origin an entry gets from the actor that creates it (rule 2).
+
+    No record (jurisdiction made it up) → INFERRED; a record from a ``user.*`` event → USER; a
+    record the app asserted about its own event → APP with the app; any other record → EXTRACTED.
+    """
+    if not from_record:
+        return Origin.INFERRED, None
+    if actor.user:
+        return Origin.USER, None
+    if asserted and actor.source_app is not None:
+        return Origin.APP, actor.source_app
+    return Origin.EXTRACTED, None
+
+
+def _get(entries: Entries, entry_id: str) -> Entry:
+    try:
+        return entries[entry_id]
+    except KeyError:
+        raise UnknownEntry(f"unknown entry {entry_id!r}") from None
+
+
+def _changeable(entries: Entries, entry_id: str) -> Entry:
+    entry = _get(entries, entry_id)
+    if not entry.active:
+        raise RetiredEntry(f"entry {entry_id!r} is retired")
+    return entry
+
+
+def _authorized(entry: Entry, actor: Actor) -> None:
+    """Rule 4: the protected fields of USER and APP entries."""
+    if actor.user:
+        return
+    if entry.origin is Origin.USER:
+        raise NotAuthorized(f"entry {entry.entry_id!r} was stated by the user")
+    if entry.origin is Origin.APP and actor.source_app != entry.source_app:
+        raise NotAuthorized(
+            f"entry {entry.entry_id!r} is {entry.source_app!r}'s own record, "
+            f"not {actor.source_app!r}'s"
+        )
+
+
+def _check_origin(actor: Actor, origin: Origin, source_app: str | None) -> None:
+    """Rule 2: an origin is only what the actor can vouch for."""
+    if origin is Origin.USER and not actor.user:
+        raise NotAuthorized("only a user event creates a user entry")
+    if origin is Origin.APP and (
+        actor.user or source_app is None or source_app != actor.source_app
+    ):
+        raise NotAuthorized(f"only {source_app!r}'s own event creates its app entry")
+    if origin is not Origin.APP and source_app is not None:
+        raise InvalidValue("source_app is set only on an app entry")
+
+
+def _check_confidence(value: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        raise InvalidValue(f"confidence must be a number in [0, 1], not {value!r}")
+    if not 0.0 <= value <= 1.0:
+        raise InvalidValue(f"confidence {value!r} is outside [0, 1]")
+    return float(value)
+
+
+def _check_until(tier: Tier, until: datetime | None) -> None:
+    if until is not None and tier is not Tier.SITUATION:
+        raise InvalidValue("until is set only on a situation")
+
+
+def _put(entries: Entries, entry: Entry) -> Entry:
+    entries[entry.entry_id] = entry
+    return entry
+
+
+def _changed(entries: Entries, entry: Entry, actor: Actor, **update: object) -> Entry:
+    """Rule 7: write the update and stamp ``last_changed``."""
+    times = entry.times.model_copy(update={"last_changed": actor.at})
+    return _put(entries, entry.model_copy(update={**update, "times": times}))
+
+
+def create_entry(
+    entries: Entries,
+    actor: Actor,
+    *,
+    entry_id: str,
+    category: str,
+    claim: Claim,
+    confidence: float,
+    tier: Tier,
+    until: datetime | None,
+    origin: Origin,
+    source_app: str | None,
+    links: Iterable[Link] = (),
+    tier_reason: str | None = None,
+) -> Entry:
+    """Create an entry; ``origin``/``source_app`` must be what ``derive_origin`` gave."""
+    if entry_id in entries:
+        raise InvalidValue(f"entry {entry_id!r} already exists")
+    if not category:
+        raise InvalidValue("category is required")
+    _check_origin(actor, origin, source_app)
+    value = _check_confidence(confidence)
+    _check_until(tier, until)
+    kept: list[Link] = []
+    for link in links:
+        if link.to == entry_id:
+            raise InvalidValue("an entry cannot link to itself")
+        _get(entries, link.to)
+        if link not in kept:
+            kept.append(link)
+    fixed = 1.0 if origin in (Origin.USER, Origin.APP) else value
+    times = Times(first_seen=actor.at, last_seen=actor.at, last_changed=actor.at)
+    entry = Entry(
+        entry_id=entry_id,
+        category=category,
+        claim=claim,
+        origin=origin,
+        source_app=source_app,
+        confidence=fixed,
+        tier=tier,
+        tier_reason=tier_reason,
+        until=until,
+        links=tuple(kept),
+        times=times,
+    )
+    return _put(entries, entry)
+
+
+def set_claim(entries: Entries, actor: Actor, entry_id: str, claim: Claim) -> Entry:
+    """Overwrite the claim in place (the entry's value changed)."""
+    entry = _changeable(entries, entry_id)
+    _authorized(entry, actor)
+    return _changed(entries, entry, actor, claim=claim)
+
+
+def set_confidence(entries: Entries, actor: Actor, entry_id: str, value: float) -> Entry:
+    """Set the confidence; a USER or APP entry stays at 1 whatever was asked (rule 3)."""
+    entry = _changeable(entries, entry_id)
+    _authorized(entry, actor)
+    checked = _check_confidence(value)
+    fixed = 1.0 if entry.origin in (Origin.USER, Origin.APP) else checked
+    return _changed(entries, entry, actor, confidence=fixed)
+
+
+def set_tier(
+    entries: Entries, actor: Actor, entry_id: str, tier: Tier, reason: str | None
+) -> Entry:
+    """Move the entry between profile and situation; moving to profile drops its ``until``."""
+    entry = _changeable(entries, entry_id)
+    until = entry.until if tier is Tier.SITUATION else None
+    return _changed(entries, entry, actor, tier=tier, tier_reason=reason, until=until)
+
+
+def set_until(entries: Entries, actor: Actor, entry_id: str, until: datetime | None) -> Entry:
+    """Set when a situation is expected to stop mattering (rule 5: situations only)."""
+    entry = _changeable(entries, entry_id)
+    _authorized(entry, actor)
+    _check_until(entry.tier, until)
+    return _changed(entries, entry, actor, until=until)
+
+
+def add_evidence(entries: Entries, actor: Actor, entry_id: str, summary: str) -> Entry:
+    """Attach the actor's event as evidence and stamp ``last_seen`` (anyone may)."""
+    entry = _changeable(entries, entry_id)
+    evidence = Evidence(event_id=actor.event_id, at=actor.at, summary=summary)
+    times = entry.times.model_copy(update={"last_seen": actor.at})
+    return _put(
+        entries, entry.model_copy(update={"evidence": (*entry.evidence, evidence), "times": times})
+    )
+
+
+def add_link(entries: Entries, actor: Actor, entry_id: str, kind: LinkKind, to: str) -> Entry:
+    """Add ``kind -> to`` once (rule 6: ``to`` must exist, may be retired; no duplicates)."""
+    entry = _changeable(entries, entry_id)
+    if to == entry_id:
+        raise InvalidValue("an entry cannot link to itself")
+    _get(entries, to)
+    if entry.has_link(kind, to):
+        return entry
+    return _changed(entries, entry, actor, links=(*entry.links, Link(kind=kind, to=to)))
+
+
+def remove_link(entries: Entries, actor: Actor, entry_id: str, kind: LinkKind, to: str) -> Entry:
+    """Remove ``kind -> to`` if present; a missing link is not a change."""
+    entry = _changeable(entries, entry_id)
+    if not entry.has_link(kind, to):
+        return entry
+    links = tuple(link for link in entry.links if not (link.kind is kind and link.to == to))
+    return _changed(entries, entry, actor, links=links)
+
+
+def retire(
+    entries: Entries,
+    actor: Actor,
+    entry_id: str,
+    reason: str,
+    replaced_by: str | None = None,
+) -> Entry:
+    """Retire the entry with its reason and, when superseded, its successor (which must exist)."""
+    entry = _changeable(entries, entry_id)
+    _authorized(entry, actor)
+    if replaced_by is not None:
+        if replaced_by == entry_id:
+            raise InvalidValue("an entry cannot replace itself")
+        _get(entries, replaced_by)
+    lifecycle = Lifecycle(state="retired", replaced_by=replaced_by, reason=reason)
+    return _changed(entries, entry, actor, lifecycle=lifecycle)

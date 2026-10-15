@@ -1,0 +1,144 @@
+"""Surfaces: the threshold split and a rendering that never shows the evidence (spec §5, §14.6)."""
+
+import json
+
+from ppma.core.surface.entry import Entries, Link, LinkKind, Origin, Tier
+from ppma.core.surface.primitives import add_evidence, add_link, retire
+from ppma.core.surface.render import (
+    DEFAULT_THRESHOLD,
+    OpenWorkItem,
+    estimate_tokens,
+    render_entry,
+    render_surface,
+    split,
+)
+from tests.core.surface.helpers import T0, add, app_actor, at, core_actor
+
+SECRET_SUMMARY = "EVIDENCE-SUMMARY-MUST-NOT-RENDER"
+SECRET_EVENT = "EVENT-ID-MUST-NOT-RENDER"
+
+
+def _space() -> Entries:
+    entries: Entries = {}
+    add(entries, core_actor(), entry_id="hi", confidence=0.9, tier=Tier.PROFILE)
+    add(entries, core_actor(), entry_id="edge", confidence=0.5)
+    add(entries, core_actor(), entry_id="low", confidence=0.49, until=at(24))
+    add(entries, core_actor(), entry_id="gone", confidence=0.9)
+    retire(entries, core_actor(), "gone", "settled")
+    add(
+        entries,
+        app_actor("health"),
+        entry_id="goal",
+        category="goal",
+        text="70 kg by Dec 31",
+        confidence=0.3,
+        tier=Tier.PROFILE,
+        origin=Origin.APP,
+        source_app="health",
+    )
+    for entry_id in entries:
+        if entries[entry_id].active:
+            add_evidence(
+                entries,
+                app_actor("diet", event_id=SECRET_EVENT, when=at(1)),
+                entry_id,
+                SECRET_SUMMARY,
+            )
+    add_link(entries, core_actor(when=at(2)), "low", LinkKind.ABOUT, "goal")
+    return entries
+
+
+def test_split_by_default_threshold_keeps_only_active_entries() -> None:
+    external, internal = split(_space().values(), {})
+    assert [e.entry_id for e in external] == ["hi", "edge", "goal"]
+    assert [e.entry_id for e in internal] == ["low"]
+    assert DEFAULT_THRESHOLD == 0.5
+
+
+def test_split_honours_a_per_category_threshold() -> None:
+    external, internal = split(_space().values(), {"fact": 0.95, "goal": 0.2})
+    assert [e.entry_id for e in external] == ["goal"]
+    assert [e.entry_id for e in internal] == ["hi", "edge", "low"]
+
+
+def test_render_entry_shows_the_entry_and_counts_the_evidence() -> None:
+    entries = _space()
+    rendered = render_entry(entries["low"])
+    assert rendered == {
+        "id": "low",
+        "category": "fact",
+        "text": "Weight 78.4 kg",
+        "data": {},
+        "origin": "inferred",
+        "confidence": 0.49,
+        "tier": "situation",
+        "until": at(24).isoformat(),
+        "links": [{"kind": "about", "to": "goal"}],
+        "evidence_count": 1,
+        "first_seen": T0.isoformat(),
+        "last_seen": at(1).isoformat(),
+        "last_changed": at(2).isoformat(),
+    }
+    goal = render_entry(entries["goal"])
+    assert goal["source_app"] == "health"
+    assert "until" not in goal
+    assert "open_work" not in goal
+    assert "evidence" not in goal
+
+
+def test_render_entry_lists_open_work() -> None:
+    entries = _space()
+    work = [
+        OpenWorkItem(
+            kind="command",
+            id="c1",
+            title="calendar.add_block",
+            status="answered",
+            answer={"accepted": True},
+            since=at(3),
+        ),
+        OpenWorkItem(kind="plan", id="p1", title="ECG 3x/day", status="active", since=at(4)),
+    ]
+    rendered = render_entry(entries["low"], work)
+    assert rendered["open_work"] == [
+        {
+            "kind": "command",
+            "id": "c1",
+            "title": "calendar.add_block",
+            "status": "answered",
+            "answer": {"accepted": True},
+            "since": at(3).isoformat(),
+        },
+        {
+            "kind": "plan",
+            "id": "p1",
+            "title": "ECG 3x/day",
+            "status": "active",
+            "answer": None,
+            "since": at(4).isoformat(),
+        },
+    ]
+
+
+def test_render_surface_is_json_in_the_given_order_without_any_replica() -> None:
+    entries = _space()
+    external, internal = split(entries.values(), {})
+    work = {"low": [OpenWorkItem(kind="dispatch", id="d1", title="look", status="open", since=T0)]}
+    for surface in (external, internal, list(reversed(external))):
+        text = render_surface(surface, work)
+        assert SECRET_SUMMARY not in text
+        assert SECRET_EVENT not in text
+        assert "evidence_count" in text
+        parsed = json.loads(text)
+        assert [item["id"] for item in parsed] == [e.entry_id for e in surface]
+        assert all("evidence" not in item for item in parsed)
+    assert render_surface([], {}) == "[]"
+    assert json.loads(render_surface(internal, work))[0]["open_work"][0]["id"] == "d1"
+
+
+def test_estimate_tokens_rounds_up() -> None:
+    assert estimate_tokens("") == 0
+    assert estimate_tokens("abcd") == 1
+    assert estimate_tokens("abcde") == 2
+    assert estimate_tokens("x" * 64_000 * 4) == 64_000
+    assert Link(kind=LinkKind.ABOUT, to="x").to == "x"
