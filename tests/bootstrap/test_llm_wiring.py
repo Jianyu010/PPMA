@@ -29,6 +29,7 @@ from ppma.hyper_agent.ports import (
     DispatchEnvelope,
     GenerateRequest,
 )
+from ppma.runtime.ingress.router import Router
 from ppma_contracts.converse import ConverseRequest
 from tests.runtime import helpers
 
@@ -293,6 +294,7 @@ def test_llm_mode_triage_uses_the_attend_gate_without_a_model_call(tmp_path: Pat
     lane = asyncio.run(runtime._router.route(helpers.event("s1", "notes.page_saved")))
 
     assert lane == "background"
+    assert isinstance(runtime._router, Router)
     assert isinstance(runtime._router._decider, AttendGate)
     assert transport.calls == []
 
@@ -305,6 +307,7 @@ def test_builtin_mode_keeps_its_own_triage_decider(tmp_path: Path) -> None:
     lane = asyncio.run(runtime._router.route(helpers.event("s1", "notes.page_saved")))
 
     assert lane == "background"
+    assert isinstance(runtime._router, Router)
     assert not isinstance(runtime._router._decider, AttendGate)
     assert isinstance(runtime._router._decider, DemoInference)
 

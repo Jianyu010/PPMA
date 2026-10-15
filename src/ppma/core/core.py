@@ -117,6 +117,10 @@ class EpistemicCore:
         """Plug-ins are a v0 feature (spec §12); the legacy core has none."""
         raise NotImplementedError("the legacy core has no plug-ins; run with --core v0")
 
+    def import_open(self, space: str) -> bool:
+        """Import sessions are a v0 feature (spec §6.6); the legacy core holds none."""
+        return False
+
     async def handle(
         self,
         trigger: Trigger,
@@ -360,6 +364,8 @@ class Core(Protocol):
     async def register_plugin(
         self, kind: str, name: str, body: Mapping[str, Any], *, registered_by: str
     ) -> StateRecord: ...
+
+    def import_open(self, space: str) -> bool: ...
 
     async def handle(
         self,

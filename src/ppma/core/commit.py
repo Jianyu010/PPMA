@@ -92,6 +92,28 @@ def command_id(decision_id: str, index: int) -> str:
     return f"{decision_id[:10]}{''.join(chars)}"
 
 
+def emitted_id(trigger_ref: str, type_: str, index: int = 0) -> str:
+    """A deterministic ULID-shaped id for an event a v0 handler emits for ``trigger_ref``.
+
+    Built like ``command_id``: the entropy is ``sha256(f"{trigger_ref}:{type_}:{index}")``;
+    the timestamp prefix is the trigger ref's own when it is a ULID, else a fixed prefix, so a
+    retried emit appends the same id and the ledger dedupes it.
+    """
+    digest = hashlib.sha256(f"{trigger_ref}:{type_}:{index}".encode()).digest()
+    entropy = int.from_bytes(digest[:10], "big")
+    chars: list[str] = []
+    for _ in range(16):
+        chars.append(_CROCKFORD[entropy & 0x1F])
+        entropy >>= 5
+    chars.reverse()
+    prefix = trigger_ref[:10] if _is_ulid_prefix(trigger_ref) else "0000000000"
+    return f"{prefix}{''.join(chars)}"
+
+
+def _is_ulid_prefix(ref: str) -> bool:
+    return len(ref) >= 10 and all(char in _CROCKFORD for char in ref[:10])
+
+
 def _utcnow() -> datetime:
     return datetime.now(UTC)
 
@@ -582,9 +604,10 @@ class Committer:
         causation_id: str | None = None,
         correlation_id: str | None = None,
         target: str | None = None,
+        message_id: str | None = None,
     ) -> AppendResult:
         message = Message(
-            id=self._ids(),
+            id=message_id or self._ids(),
             kind=Kind.EVENT,
             type=type_,
             space=space,
@@ -610,11 +633,14 @@ class Committer:
         target: str | None = None,
         causation_id: str | None = None,
         correlation_id: str | None = None,
+        message_id: str | None = None,
     ) -> LedgerEntry:
         """Append one PPMA-originated event to the ledger (``ppma.*``: progress, reports, …).
 
         Observed like every other append; ``target`` addresses one app's stream (delivery filters
-        on it), ``None`` reaches every app. A duplicate id cannot occur (fresh ULIDs).
+        on it), ``None`` reaches every app. ``message_id`` makes the append idempotent: a v0
+        handler derives it from its trigger (``emitted_id``), so a lane retry that emits again
+        is a ledger duplicate, not a second event (plan §9.1 rule 2).
         """
         source = Source(app="ppma", app_version=self._ppma_version)
         result = await self._append_event(
@@ -625,6 +651,7 @@ class Committer:
             causation_id=causation_id,
             correlation_id=correlation_id,
             target=target,
+            message_id=message_id,
         )
         return result.entry
 

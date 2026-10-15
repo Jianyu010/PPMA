@@ -38,7 +38,7 @@ from ppma.runtime.demo.activity import DemoActivity
 from ppma.runtime.demo.owed import OwedAnswers
 from ppma.runtime.dispatches import DispatchRunner
 from ppma.runtime.ingress.doorbell import Doorbell
-from ppma.runtime.ingress.router import Router
+from ppma.runtime.ingress.router import Routing
 from ppma.runtime.ingress.sequencer import InboundSequencer
 from ppma.runtime.lanes import (
     DEFAULT_RETRY,
@@ -104,7 +104,7 @@ class Runtime:
     def __init__(
         self,
         core: Core,
-        router: Router,
+        router: Routing,
         ledger: EventLedgerReader,
         harness: Harness,
         sandbox: Sandbox,
@@ -117,6 +117,7 @@ class Runtime:
         recovery_spaces: tuple[str, ...] = ("demo",),
         close: tuple[Callable[[], Awaitable[None]], ...] = (),
         inbound_quiet: float | None = None,
+        inbound_max_hold: float = 60.0,
         intake_batch_size: int = 1,
         parked: Callable[[asyncio.Task[Any]], bool] = lambda task: False,
         retry: RetryPolicy = DEFAULT_RETRY,
@@ -188,6 +189,7 @@ class Runtime:
                 self.doorbell.record,
                 lambda: not self._working(parked),
                 quiet=inbound_quiet,
+                max_hold=inbound_max_hold,
                 batch_size=intake_batch_size,
                 record_batch=self.doorbell.record_batch,
             )
@@ -243,12 +245,15 @@ class Runtime:
             for space in spaces:
                 await self._scheduler.refresh(space)
                 hubs = await self._state.list(space, prefix="surface/hubs/")
-                if hubs:
+                # v0 wakes are state: a wake record left behind by a crash is re-queued here.
+                wakes = await self._state.list(space, prefix="surface/wake/")
+                pending = (*hubs, *wakes)
+                if pending:
                     self._lanes[BACKGROUND.name].submit_detached(
                         LaneItem(
                             trigger=SurfaceChangedTrigger(
                                 space,
-                                tuple(record.key for record in hubs),
+                                tuple(record.key for record in pending),
                                 self._clock(),
                                 await self._state.version(space),
                             )
@@ -390,10 +395,13 @@ class Runtime:
         ``handled.applied.commands`` holds the committed ledger entries aligned 1:1 with
         ``handled.decision.commands``; each entry's message id is the command id the timer keys on.
         """
+        committed = {delta.key for delta in handled.decision.deltas}
         for draft, entry in zip(handled.decision.commands, handled.applied.commands, strict=True):
             if draft.expires_at is None:
                 continue
             command_id = entry.message.id
+            if f"scheduler/timers/expiry:{command_id}" in committed:
+                continue  # v0 commits the expiry as a durable timer (plan §9.2)
             task = asyncio.create_task(
                 self._timers.run(space, command_id, draft.expires_at),
                 name=f"expiry:{command_id}",
