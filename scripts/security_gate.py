@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
+import tokenize
 from pathlib import Path
 
 SOURCES = ("src", "contracts/src", "conformance/src")
@@ -16,6 +18,22 @@ def scan(root: Path) -> int:
         if not (root / source).is_dir() or not any((root / source).rglob("*.py")):
             print(f"SECURITY_GATE_FAILED: missing Python sources: {source}")
             return 1
+    # Bandit honours unqualified '# nosec'. Require explicit, auditable rule IDs.
+    for source in SOURCES:
+        for path in (root / source).rglob("*.py"):
+            try:
+                with tokenize.open(path) as stream:
+                    for token in tokenize.generate_tokens(stream.readline):
+                        if token.type != tokenize.COMMENT:
+                            continue
+                        if re.search(r"\bnosec\b", token.string, flags=re.IGNORECASE) and not re.search(
+                            r"\bnosec\s+B\d{3}\b", token.string, flags=re.IGNORECASE
+                        ):
+                            print(f"SECURITY_GATE_FAILED: unqualified nosec at {path}:{token.start[0]}")
+                            return 1
+            except (OSError, SyntaxError, UnicodeError, tokenize.TokenError) as exc:
+                print(f"SECURITY_GATE_FAILED: cannot inspect suppressions in {path}: {exc}")
+                return 1
     try:
         result = subprocess.run(
             [
