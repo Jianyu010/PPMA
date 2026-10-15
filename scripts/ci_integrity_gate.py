@@ -238,6 +238,10 @@ def validate(root: Path) -> list[str]:
             re.findall(r"(?m)^RUN\s*:=\s*(.+)$", makefile) == ["uv run --locked"],
             "Makefile: RUN must use the locked interpreter",
         )
+        require(
+            not re.search(r"(?m)^\s*(?:override|export|private)\s+RUN\s*[:+?]?=", makefile),
+            "Makefile: RUN must not be overridden later",
+        )
         checks = re.findall(r"(?m)^check:\s*([^\n#]+)", makefile)
         require(
             len(checks) == 1 and set(TARGETS) <= set(checks[0].split()),
@@ -250,6 +254,27 @@ def validate(root: Path) -> list[str]:
             require(
                 len(recipe) == 1 and recipe[0].strip() == command,
                 f"Makefile: {name} must run the gate and propagate its failure",
+            )
+
+        # Verify the concrete recipes as well as the aggregate check dependencies.
+        required_recipes = {
+            "lint": ("$(RUN) ruff check .", "$(RUN) ruff format --check ."),
+            "types": ("$(RUN) mypy",),
+            "arch": ("$(RUN) lint-imports",),
+            "test": ("$(RUN) pytest",),
+            "conformance-fake": ("$(RUN) python scripts/conformance_fake.py",),
+            "contracts-check": ("$(RUN) python contracts/scripts/export.py --check",),
+            "contracts-breaking": ("$(RUN) python contracts/scripts/breaking.py",),
+        }
+        for target, commands in required_recipes.items():
+            recipes = re.findall(
+                rf"(?m)^{re.escape(target)}:[^\n]*\n((?:\t[^\n]*\n)+)",
+                makefile,
+            )
+            lines = recipes[0].splitlines() if len(recipes) == 1 else []
+            require(
+                all(command in [line.strip() for line in lines] for command in commands),
+                f"Makefile: {target} must run its required commands",
             )
 
         template = root / ".github/rulesets/ppma-main.json"
