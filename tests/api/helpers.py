@@ -18,12 +18,12 @@ from typing import Any
 import anyio
 from pydantic import BaseModel
 
-from ppma.adapters.storage.memory import InMemoryEventLedger, InMemoryStateStore
 from ppma.api.app import create_app
 from ppma.api.auth import DevTokenAuth
-from ppma.epistemic.core import EpistemicCore
-from ppma.epistemic.views import Views
+from ppma.core.core import EpistemicCore
+from ppma.core.views import Views
 from ppma.runtime.service import Runtime
+from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
 from ppma_conformance.sse import SseEvent, parse_sse
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid

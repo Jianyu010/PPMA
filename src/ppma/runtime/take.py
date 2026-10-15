@@ -17,7 +17,7 @@ import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ppma.agents.sandbox import is_dispatch_id
+from ppma.missions.sandbox import is_dispatch_id
 
 STORE_FILE = "take.sqlite"
 """The durable ledger and state of one take."""

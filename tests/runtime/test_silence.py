@@ -9,8 +9,8 @@ from pathlib import Path
 import anyio
 import pytest
 
-from ppma.epistemic import records
-from ppma.epistemic.expiry import ExpiryPolicy
+from ppma.core import records
+from ppma.core.expiry import ExpiryPolicy
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
 from ppma_contracts.ingest import MessageBatch

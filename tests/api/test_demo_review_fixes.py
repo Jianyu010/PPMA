@@ -8,8 +8,8 @@ from typing import Any
 import anyio
 import pytest
 
-from ppma.memory.hub import Hub
-from ppma.memory.surface import DEFAULT_SURFACE_POLICIES
+from ppma.core.memory.hub import Hub
+from ppma.core.memory.surface import DEFAULT_SURFACE_POLICIES
 from ppma_contracts.ingest import MessageBatch
 from tests.api import helpers
 from tests.api.test_demo import _post_clock, _wait_for, running_demo

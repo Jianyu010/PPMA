@@ -57,21 +57,21 @@ door will be the second. The south and east ports stay internal and unversioned.
 
 ### 2.2 Components
 
-| Component | Job in one line | Lives in today | Status |
+| Component | Job in one line | Package | Status |
 |---|---|---|---|
 | **API** | HTTP + SSE binding of the north contract (and later the west door); no logic | `api/` | Built |
 | **Runtime** | When and in what order: doorbell, System-1 triage, lanes, timers, delivery | `runtime/` | Built |
-| **Epistemic Core** | What PPMA believes and decides: intake, action, gate, calibration, commit, views; its **memory kernel** holds the pure rules for items and hubs | `epistemic/` + `memory/` (kernel) | Built for the demo |
-| **Missions** | Delegated work that can live for days: lifecycle, sandbox, supervision, routed inputs, staging of proposals | `agents/` (rename and scope: *ADR pending*, #169; tracker #172) | Bounded one-shot dispatches built; long-lived missions planned (#170, #171) |
-| **Storage** | Thin translation layer to storage backends: ledger, state, files, index; mechanical guarantees only | `persistence/` (ports) + `adapters/storage/` | Built (memory, SQLite) |
-| **HyperAgent** | PPMA's one formatted interface to every AI entity: model vendors (south) and third-party agents (east) | `gateway/` (ports) + `adapters/models/` + `adapters/harnesses/` | Ports and first adapters built; tracker #162, ADR pending (#153) |
-| **Common** | Types that cross a component boundary, Protocols, domain-free utilities; does no work | spread across components today | Planned (#152) |
+| **Epistemic Core** | What PPMA believes and decides: intake, action, gate, calibration, commit, views; its **memory kernel** holds the pure rules for items and hubs | `core/` (memory kernel: `core/memory/`) | Built for the demo |
+| **Missions** | Delegated work that can live for days: lifecycle, sandbox, supervision, routed inputs, staging of proposals | `missions/` (scope: *ADR pending*, #169; tracker #172) | Bounded one-shot dispatches built; long-lived missions planned (#170, #171) |
+| **Storage** | Thin translation layer to storage backends: ledger, state, files, index; mechanical guarantees only | `storage/` (`ports/` + `adapters/`) | Built (memory, SQLite) |
+| **HyperAgent** | PPMA's one formatted interface to every AI entity: model vendors (south) and third-party agents (east) | `hyper_agent/` (`ports/` + `adapters/`) | Ports and first adapters built; tracker #162, ADR pending (#153) |
+| **Common** | Types that cross a component boundary, Protocols, domain-free utilities; does no work | `common/` (empty until #152) | Planned (#152) |
 
 Also in this repo, outside `src/ppma`: `contracts/` (the published north contract), `conformance/`
 (black-box contract tests against any backend URL), and the planned `bridge/` package
 (`ppma-bridge`: connectors, the inbox, the vault; imports only `ppma_contracts`, #137).
 
-**Composition root.** `bootstrap.py` is not a component box. It is the one place that chooses which
+**Composition root.** `bootstrap/` is not a component box. It is the one place that chooses which
 concrete parts run (fake, SQLite, an LLM adapter; selected by `--profile`) and connects them. The
 core may never import adapters (invariant 6), so something above it must build them and hand them
 in. Under #152 it becomes the only module that imports implementations from more than one component.
@@ -152,7 +152,7 @@ The persistent, doorbell-triggered daemon.
 - **Doorbell & ingress** — validates app event batches before recording (ledger sequence, dedupe on
   `id`), enforces ingress rules (`check_inbound`) before anything is recorded (ADR-0011), then routes
   new events to lanes. Internal timers and dispatch results enter lanes as typed triggers; they do not
-  pass the app-message doorbell. In the demo profile an inbound sequencer (`runtime/sequencer.py`)
+  pass the app-message doorbell. In the demo profile an inbound sequencer (`runtime/ingress/sequencer.py`)
   stages accepted messages durably (the Core's inbound stage, before the `202`) and records them
   one per idle take, in a canonical order, so concurrent app answers cannot reorder the ledger
   between takes.
@@ -194,7 +194,7 @@ names, presents that cause as its trigger and removes them in its own commit, so
 cannot re-attribute it and the version cursor never skips an unreviewed cause. Commands and dispatches link only to accepted hubs. Outcome and expiry bookkeeping releases
 pending links. Memory support estimates never become command confidence.
 
-Domain reasoning is a declared hand-written south-port fixture adapter (`adapters.models.demo`),
+Domain reasoning is a declared hand-written south-port fixture adapter (`hyper_agent.adapters.models.demo`),
 replaceable with a complete readable replay pack (`docs/fixtures.md`) or a provider. Guide Markdown
 is supplied to the pipeline as configuration/context; its load source is preserved in the decision
 basis and it is never admitted as a memory item or an `about_me` statement. A qualifying received mail
@@ -223,7 +223,7 @@ Restarted schedulers can reconcile persisted timer records, but the demo CLI doe
 previous take automatically. For the Wed 2026-10-21 demo the south-port inference runs on real model
 calls, recorded and replayed (ADR-0022); learned calibration remains post-demo work.
 
-### Epistemic Core — `src/ppma/epistemic/` + memory kernel `src/ppma/memory/` (built for the demo; production inference planned)
+### Epistemic Core — `src/ppma/core/` (memory kernel `src/ppma/core/memory/`; built for the demo; production inference planned)
 
 Maintains *what PPMA believes, on what basis, and which changes are acceptable*. One reasoning entry,
 `Deliberation.run(trigger, profile)` (ADR-0009), split into two phases (ADR-0019):
@@ -258,7 +258,7 @@ Built today: fake-rule Deliberation, gate, commit, views, calibration, expiry. P
 `decompose/{categories,operations}`, surface, action — the whole of ADR-0016–0019.
 
 The **context compiler** (`Pipeline._context`) assembles a space's whole living state; each model
-question gets a **bounded, relevant** subset of it from `_context_select` (trigger, touched hubs,
+question gets a **bounded, relevant** subset of it from `pipeline.context_select` (trigger, touched hubs,
 their items, state records, manifests, the guide), under a per-task character budget, with the
 selection recorded in the decision basis (PPMA#112, `docs/specs/core-epistemic.md`). Fixed fields
 are always kept; if they alone overflow, long strings are truncated with a visible marker rather
@@ -274,14 +274,14 @@ reserved up front, and the basis records the size actually sent (PPMA#143).
 | `ISSUE_COMMAND` | Runtime delivers a command (app tool or `ui.*`) with calibrated confidence; a dispatch proposed with it is queued by the same decision |
 | `DISPATCH` | Runtime queues a bounded dispatch; its result returns through intake for review |
 
-**Memory kernel** — `src/ppma/memory/` (built for the demo). The Epistemic Core's pure rules: item
+**Memory kernel** — `src/ppma/core/memory/` (built for the demo). The Epistemic Core's pure rules: item
 and hub types, the memory verbs, lifecycle, support and confidence, surface maintenance, and the
 Protocols for categories, operations and policies (ADR-0016). No I/O and no data: memory items are
 stored by Storage and written only through `commit`. Only the Epistemic Core uses it, so it is part
-of that component, not a peer (decided 2026-10-13; under #152 it moves inside the Core). Details in
-§4 and §5.
+of that component, not a peer (decided 2026-10-13; moved inside `core/` by #186). Details in §4
+and §5.
 
-### Missions — today `src/ppma/agents/` (rename and scope: ADR pending, #169; tracker #172)
+### Missions — `src/ppma/missions/` (scope: ADR pending, #169; tracker #172)
 
 Delegated work that can live for days. A mission has a goal and a lifetime, its own sandbox, a budget
 and a supervisor; what it proposes goes back to the Epistemic Core for review. A one-shot dispatch is
@@ -302,11 +302,12 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
 
 Missions write their sandbox and staging only. Never authoritative state; never memory (invariant 4).
 
-### Storage — today `src/ppma/persistence/` (ports) + `src/ppma/adapters/storage/` (Built)
+### Storage — `src/ppma/storage/` (Built)
 
 A thin translation layer to storage backends, the counterpart of HyperAgent for bytes. It keeps and
-fetches; it never decides what is true or what to keep. Read ports in `persistence.read`, write
-ports in `persistence.write`; the latter is importable only by `epistemic.commit` (enforced in CI).
+fetches; it never decides what is true or what to keep. Read ports in `storage.ports.read`,
+write ports in `storage.ports.write`; the latter is importable only by `core.commit` (enforced in
+CI). The adapters live in `storage.adapters`.
 
 - **EventLedger** — append-only, sequenced, per space. Every message in or out is recorded here.
 - **StateStore** — authoritative current state, versions, topology, dispatch and command metadata.
@@ -321,7 +322,7 @@ numbers, idempotent append (a seen id is a duplicate, not an error), atomic comm
 version check, a follow cursor for `/stream`, and the demo's generation swap. Retention policy is the
 Core's open decision (#114); storage only executes it.
 
-### HyperAgent — today `src/ppma/gateway/` + `adapters/models/` + `adapters/harnesses/` (ADR pending, #153; tracker #162)
+### HyperAgent — `src/ppma/hyper_agent/` (ADR pending, #153; tracker #162)
 
 PPMA's one formatted interface to every AI entity: model vendors (south) and third-party agents
 (east). PPMA does not depend on any inference engine (ADR-0008); components call **capability ports**:
@@ -360,7 +361,7 @@ deadline; HyperAgent keeps separate pools per class so S2 load never delays S1, 
 deadline falls back to a rule. The core decides when to escalate; HyperAgent returns the signals
 (abstain, margin, `calibrated`).
 
-### Common — planned (#152)
+### Common — `src/ppma/common/` (empty; filled by #152)
 
 Types that cross a component boundary, the Protocols every component publishes, and domain-free
 utilities (ids, time). Nothing in it does work, and it imports nothing from any component. Under
@@ -374,13 +375,39 @@ import only `common` and the component's own `_common`). Until then, CI enforces
 | Component | Built modules | Planned |
 |---|---|---|
 | API | `api.app`, `api.sse`, `api.auth`, `api.demo` (`/_demo` only) | `recall` read route and MCP (ADR-0020, #94) |
-| Runtime | `runtime.doorbell`, `router`, `lanes`, `delivery`, `activation`, `dispatches`, `service`, `sequencer`, `scheduler`, `demo_clock`, `demo_tap`, `demo_activity`, `demo`, `demo_ids` | command delivery/expiry recovery (#92) |
-| Epistemic Core | `epistemic.core`, `triggers`, `decisions`, `records`, `observations`, `deliberation`, `gate`, `calibration`, `expiry`, `commit`, `views`, `pipeline`, `_pipeline_*`, `_context_select`, `_dispatch_scope`; memory kernel `memory.*` (item/replica/category types, reducer, verbs, support, policies, hub/surface) | production model-backed intake/action; flow-policy check (#137) |
-| Missions | `agents.sandbox`, `agents.worker`, `agents.staging` | rename to `missions` (#169); long-lived missions (#170); durability (#171); isolation (#164) |
-| Storage | `persistence.read`, `persistence.write`; `adapters.storage.memory`, `sqlite` | other backends; a derived index builder |
-| HyperAgent | `gateway.types`, `gateway.models`, `gateway.harness`, `gateway.errors`; `adapters.models.{fake, replay, demo, llm}`, `adapters.harnesses.{fake, replay, demo, llm}`, `adapters.cassette`, `adapters.fixtures` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
-| Common | — | `ppma.common` (#152) |
-| Composition | `bootstrap.build(profile)`, `cli` | category/operation/policy registration lists |
+| Runtime | `runtime.service`, `lanes`, `delivery`, `dispatches`; `runtime.ingress.{doorbell, router, sequencer}`; `runtime.timers.{activation, scheduler}`; `runtime.demo.{controller, clock, tap, activity, ids}` | command delivery/expiry recovery (#92) |
+| Epistemic Core | `core.core`, `triggers`, `decisions`, `records`, `observations`, `deliberation`, `gate`, `calibration`, `expiry`, `commit`, `views`; `core.pipeline` (`intake`, `surface`, `dispatch`, `pending`, `plans`, `sources`, `timers`, `context_select`, `dispatch_scope`); memory kernel `core.memory.*` (item/replica/category types, reducer, verbs, support, policies, hub/surface) | production model-backed intake/action; flow-policy check (#137) |
+| Missions | `missions.sandbox`, `worker`, `staging` | scope (#169); long-lived missions (#170); durability (#171); isolation (#164) |
+| Storage | `storage.ports.read`, `write`; `storage.adapters.memory`, `sqlite` | other backends; a derived index builder |
+| HyperAgent | `hyper_agent.ports.{types, models, harness, errors}`; `hyper_agent.adapters.models.{fake, replay, demo, llm, gate}`, `adapters.harnesses.{fake, replay, demo, llm}`, `adapters.replay.{cassette, fixtures, fixture_times}` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
+| Common | `common` (empty) | boundary types and Protocols (#152) |
+| Composition | `bootstrap.build(profile)`, `bootstrap.demo_config`, `cli` | category/operation/policy registration lists |
+
+### Path translation (#186, ADR-0023)
+
+One directory per component since 2026-10-13. Dated plans, specs and ADRs keep the old paths;
+read them through this table.
+
+| Before | Now |
+|---|---|
+| `bootstrap.py`, `demo_config.py` | `bootstrap/__init__.py`, `bootstrap/demo_config.py` |
+| `runtime/{doorbell,router,sequencer}.py` | `runtime/ingress/` |
+| `runtime/{activation,scheduler}.py` | `runtime/timers/` |
+| `runtime/demo.py`, `demo_clock.py`, `demo_tap.py`, `demo_activity.py`, `demo_ids.py` | `runtime/demo/controller.py`, `clock.py`, `tap.py`, `activity.py`, `ids.py` |
+| `epistemic/*.py` | `core/*.py` (`epistemic/core.py` → `core/core.py`) |
+| `epistemic/pipeline.py`, `_pipeline_<x>.py`, `_context_select.py`, `_dispatch_scope.py` | `core/pipeline/__init__.py`, `<x>.py`, `context_select.py`, `dispatch_scope.py` |
+| `memory/` | `core/memory/` |
+| `agents/` | `missions/` |
+| `persistence/{read,write}.py` | `storage/ports/` |
+| `adapters/storage/` | `storage/adapters/` |
+| `gateway/` | `hyper_agent/ports/` |
+| `adapters/models/*.py` | `hyper_agent/adapters/models/` |
+| `adapters/models/demo.py`, `_demo_<x>.py` | `hyper_agent/adapters/models/demo/__init__.py`, `<x>.py` |
+| `adapters/harnesses/` | `hyper_agent/adapters/harnesses/` |
+| `adapters/cassette.py`, `fixtures.py`, `_fixture_times.py` | `hyper_agent/adapters/replay/cassette.py`, `fixtures.py`, `fixture_times.py` |
+
+`tests/` mirrors the same tree (`tests/core/`, `tests/storage/adapters/`, …). Provenance actor
+strings follow the module path (`ppma.core.memory.surface`).
 
 ## 4. Memory
 
@@ -413,7 +440,7 @@ surface.
   claim, confidence, tier or lifecycle; only an explicit user revision can supersede or resolve them.
   The playbook's `procedure` items are the exception: always learnable, never pinned.
 
-**Verbs** (fixed; every memory change is one of them and goes through `epistemic.commit`): `observe`,
+**Verbs** (fixed; every memory change is one of them and goes through `core.commit`): `observe`,
 `replace`, `reinforce`, `contradict`, `promote`, `supersede`, `link`, `resolve`, `deactivate`. There is
 no delete; forgetting is `deactivate`.
 
@@ -489,7 +516,7 @@ underneath.
 - **Decide reads the surface, not raw events.** Action reads the surface diff and returns the decision;
   no surface change means `NOOP` or `UPDATE_STATE`. This holds for every trigger (ADR-0019).
 
-The surface is committed state (through `epistemic.commit`, with provenance), so it survives restarts
+The surface is committed state (through `core.commit`, with provenance), so it survives restarts
 and `explain` can cite it. Policies plug in; the shape does not: decay, bump sizes, band thresholds and
 the spawn rule are per-category policies configured in `bootstrap`. Importance is clamped to [0, 1].
 
@@ -614,12 +641,12 @@ is the health suite demo (`docs/plans/2026-10-09-route-a-health-demo.md`).
 |---|---|---|
 | 1 | Apps report facts; PPMA decides. Apps never send commands to PPMA. | contract (`/messages` rejects commands) |
 | 2 | One ingestion path: all app→PPMA traffic is events on `/messages`. | contract, conformance |
-| 3 | Only `epistemic.commit` writes authoritative state. | import-linter |
-| 4 | Missions (today `agents`) never touch Storage or the Epistemic Core; they propose via staging. Restated by the Missions ADR (#169). | import-linter |
-| 5 | Vendor SDKs only under `ppma.adapters`. | import-linter |
-| 6 | Core components never import adapters; only `bootstrap` wires them. | import-linter |
+| 3 | Only `core.commit` writes authoritative state (imports the storage write ports). | import-linter |
+| 4 | Missions (`missions`) never touch Storage or the Epistemic Core (memory included); they propose via staging. Restated by the Missions ADR (#169). | import-linter |
+| 5 | Vendor SDKs only under `hyper_agent.adapters` and `storage.adapters`. | import-linter |
+| 6 | No component imports an `adapters` package, and ports never import their adapters; only `bootstrap` wires them. | import-linter |
 | 7 | `ppma_contracts` depends on nothing in `ppma`. | import-linter |
-| 7a | Current layer order: api > runtime > (epistemic \| agents) > (gateway \| persistence \| memory); siblings never import each other; agents never import memory. Planned (#152): no cross-component imports at all; shared types and Protocols in `common`; star-shaped modules inside a component. | import-linter (current layers); #152 replaces them |
+| 7a | Current layer order: api > runtime > (core \| missions) > (hyper_agent \| storage) > common; siblings never import each other; `core.memory` imports no other `core` module and no other component; `common` imports nothing. Planned (#152): no cross-component imports at all; shared types and Protocols in `common`; star-shaped modules inside a component. | import-linter (current layers); #152 replaces them |
 | 8 | Contract changes are versioned; breaking ⇒ version bump. | CI contract check |
 | 9 | Provenance is always recorded internally. | review, tests |
 | 10 | Emitted confidence is calibrated. | review, tests |

@@ -5,9 +5,10 @@ Usage:
 
 Compares ``contracts/generated/openapi.json`` against the previous ``contracts-v*`` release (the
 highest-version tag reachable from HEAD that does not point at HEAD itself) using
-``oasdiff breaking --fail-on ERR``. Exits 0 when there is no previous release to compare against,
-when there are no breaking changes, or when a breaking change is accompanied by a MINOR version
-bump and a ``CHANGELOG.md`` section (0.x rule, AGENTS.md §6).
+``oasdiff breaking --fail-on ERR`` with the rule levels in ``contracts/oasdiff-levels.txt`` (an
+added response enum value is additive, ADR-0024). Exits 0 when there is no previous release to
+compare against, when there are no breaking changes, or when a breaking change is accompanied by a
+MINOR version bump and a ``CHANGELOG.md`` section (0.x rule, AGENTS.md §6).
 """
 
 from __future__ import annotations
@@ -26,6 +27,8 @@ CONTRACTS = ROOT / "contracts"
 OPENAPI = CONTRACTS / "generated" / "openapi.json"
 PYPROJECT = CONTRACTS / "pyproject.toml"
 CHANGELOG = CONTRACTS / "CHANGELOG.md"
+# oasdiff rule levels that encode the contract's compatibility policy (ADR-0024).
+SEVERITY_LEVELS = CONTRACTS / "oasdiff-levels.txt"
 
 TAG_PREFIX = "contracts-v"
 
@@ -197,7 +200,16 @@ def main() -> int:
         base.write_text(show.stdout)
         # `--fail-on ERR` exits non-zero only when ERR-level (breaking) changes exist.
         result = subprocess.run(
-            ["oasdiff", "breaking", str(base), str(OPENAPI), "--fail-on", "ERR"],
+            [
+                "oasdiff",
+                "breaking",
+                str(base),
+                str(OPENAPI),
+                "--fail-on",
+                "ERR",
+                "--severity-levels",
+                str(SEVERITY_LEVELS),
+            ],
             capture_output=True,
             text=True,
             check=False,
@@ -207,6 +219,18 @@ def main() -> int:
         return 0
 
     output = (result.stdout + result.stderr).strip()
+    # oasdiff uses 1 for detected breaking changes, but 101/102/103 for
+    # invalid flags/specs/input globs. A tool failure must not be treated as
+    # permission to bump and release a contract.
+    if result.returncode != 1:
+        print(
+            f"oasdiff failed with exit code {result.returncode}; "
+            "contract compatibility was not checked",
+            file=sys.stderr,
+        )
+        if output:
+            print(output, file=sys.stderr)
+        return 1
     if output:
         print(output, file=sys.stderr)
 

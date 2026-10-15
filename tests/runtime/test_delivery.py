@@ -4,8 +4,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from ppma.adapters.storage.memory import InMemoryEventLedger
 from ppma.runtime.delivery import Delivery
+from ppma.storage.adapters.memory import InMemoryEventLedger
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
 from tests.runtime import helpers
@@ -92,8 +92,8 @@ async def test_stream_never_yields_internal_or_unknown_event_types() -> None:
 async def test_closing_delivery_ends_idle_stream() -> None:
     import asyncio
 
-    from ppma.adapters.storage.memory import InMemoryEventLedger
     from ppma.runtime.delivery import Delivery
+    from ppma.storage.adapters.memory import InMemoryEventLedger
 
     delivery = Delivery(InMemoryEventLedger())
     iterator = delivery.stream("demo", "notes")
@@ -102,3 +102,17 @@ async def test_closing_delivery_ends_idle_stream() -> None:
     delivery.close()
     with pytest.raises(StopAsyncIteration):
         await asyncio.wait_for(pending, timeout=1)
+
+
+@pytest.mark.anyio
+async def test_listening_reports_apps_with_an_open_stream() -> None:
+    ledger = InMemoryEventLedger(clock=lambda: _NOW)
+    delivery = Delivery(ledger)
+    assert delivery.listening == frozenset()
+    stream = delivery.stream(_SPACE, "notes")
+    await ledger.append(_SPACE, _command(_SPACE, "notes.touch", target="notes"))
+    entry = await anext(stream)
+    assert entry.message.target == "notes"
+    assert delivery.listening == frozenset({(_SPACE, "notes")})
+    await stream.aclose()  # type: ignore[attr-defined]
+    assert delivery.listening == frozenset()
