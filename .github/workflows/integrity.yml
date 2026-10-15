@@ -35,3 +35,23 @@ jobs:
 
       - id: validate
         run: uv run --project policy --locked python policy/scripts/ci_integrity_gate.py --root candidate
+
+  # workflow_run.head_sha for pull_request_target points at the base, not the PR head.
+  # Revoke directly from the trusted event which carries the actual candidate SHA.
+  revoke-on-failure:
+    needs: ci-integrity
+    if: ${{ always() && !github.event.pull_request.draft && needs.ci-integrity.result != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: Fail merge-gate on the actual PR head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: >-
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA"
+          -f state=failure
+          -f context=merge-gate
+          -f description="CI integrity failed; maintainer must re-review this commit"
