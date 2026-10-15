@@ -11,7 +11,7 @@ enforces the budget and stages a proposal; nothing here commits state (invariant
 from collections.abc import Callable
 from datetime import UTC, datetime
 
-from ppma.core.core import EpistemicCore
+from ppma.core.core import Core
 from ppma.core.decisions import ActivationDecision
 from ppma.core.triggers import DispatchResultTrigger
 from ppma.hyper_agent.ports.harness import DispatchEnvelope, Harness
@@ -31,7 +31,7 @@ class DispatchRunner:
 
     def __init__(
         self,
-        core: EpistemicCore,
+        core: Core,
         harness: Harness,
         sandbox: Sandbox,
         lanes: Lanes,

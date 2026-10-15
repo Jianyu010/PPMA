@@ -15,7 +15,7 @@ lost event visible is not a resend path but the failure recorded through the Cor
 from collections.abc import Callable, Sequence
 from typing import Protocol
 
-from ppma.core.core import EpistemicCore
+from ppma.core.core import Core
 from ppma.core.triggers import BACKGROUND, EventTrigger
 from ppma.runtime.ingress.router import Router
 from ppma.runtime.ingress.sequencer import BatchRecordFailed
@@ -45,7 +45,7 @@ class Admits(Protocol):
 class Doorbell:
     """Validates, records and routes inbound messages (docs/contract.md §8)."""
 
-    def __init__(self, core: EpistemicCore, router: Router, lanes: Lanes) -> None:
+    def __init__(self, core: Core, router: Router, lanes: Lanes) -> None:
         self._core = core
         self._router = router
         self._lanes = lanes

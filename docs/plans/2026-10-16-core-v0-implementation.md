@@ -269,9 +269,22 @@ State records in `SYSTEM_SPACE` (like manifests): `plugins/categories/<name>`,
 ## 6. Skeleton and explain (M4) — `core/skeleton/`
 
 ```python
-class NodeKind(StrEnum): EVENT, ENTRY, DECISION, COMMAND, OUTCOME, MISSION, PLUGIN_VERSION
-class SkeletonLink(BaseModel): kind: str; to: str
-class Node(BaseModel): node_id: str; kind: NodeKind; summary: str; at: datetime; links: tuple[SkeletonLink,...]=(); refs: dict[str,str]={}
+class NodeKind(StrEnum):
+    EVENT, ENTRY, DECISION, COMMAND, OUTCOME, MISSION, PLUGIN_VERSION
+
+
+class SkeletonLink(BaseModel):
+    kind: str
+    to: str
+
+
+class Node(BaseModel):
+    node_id: str
+    kind: NodeKind
+    summary: str
+    at: datetime
+    links: tuple[SkeletonLink, ...] = ()
+    refs: dict[str, str] = {}
 ```
 
 - Key `skeleton/nodes/<node_id>`; `node_id` is the thing's own id (message id, entry id, decision

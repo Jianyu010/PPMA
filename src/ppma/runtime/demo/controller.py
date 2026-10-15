@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import uuid4
 
-from ppma.core.core import EpistemicCore
+from ppma.core.core import Core
 from ppma.core.views import Views
 from ppma.runtime.demo.activity import DemoActivity
 from ppma.runtime.demo.clock import DEFAULT_DEMO_START, SETTLE_TIMEOUT_S, DemoClock
@@ -35,7 +35,7 @@ class Generation:
     epoch: str
     clock: DemoClock
     runtime: Runtime
-    core: EpistemicCore
+    core: Core
     views: Views
     tap: DemoTap
     activity: DemoActivity

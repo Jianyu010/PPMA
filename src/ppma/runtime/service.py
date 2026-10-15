@@ -15,13 +15,15 @@ from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from ppma.core import records
 from ppma.core.commit import CONVERSE_TURN
-from ppma.core.core import EpistemicCore, Handled
+from ppma.core.core import Core, Handled
 from ppma.core.decisions import DecisionKind
 from ppma.core.triggers import (
     BACKGROUND,
     DISPATCHES,
     INTERACTIVE,
+    SURFACE_TRIGGER_PREFIXES,
     EventTrigger,
     Profile,
     SurfaceChangedTrigger,
@@ -101,7 +103,7 @@ class Runtime:
 
     def __init__(
         self,
-        core: EpistemicCore,
+        core: Core,
         router: Router,
         ledger: EventLedgerReader,
         harness: Harness,
@@ -230,7 +232,15 @@ class Runtime:
         if self._sequencer is not None:
             await self._sequencer.start()
         if self._scheduler is not None and self._state is not None:
-            for space in self._recovery_spaces:
+            # v0 marks every space it commits to (``spaces/`` in SYSTEM_SPACE); the legacy
+            # demo profile recovers its fixed demo space as before.
+            spaces = list(self._recovery_spaces)
+            marked = await self._state.list(records.SYSTEM_SPACE, prefix=records.SPACES_PREFIX)
+            for record in marked:
+                space = record.key.removeprefix(records.SPACES_PREFIX)
+                if space not in spaces:
+                    spaces.append(space)
+            for space in spaces:
                 await self._scheduler.refresh(space)
                 hubs = await self._state.list(space, prefix="surface/hubs/")
                 if hubs:
@@ -321,7 +331,7 @@ class Runtime:
                 changed = tuple(
                     delta.key
                     for delta in handled.decision.deltas
-                    if delta.key.startswith("surface/hubs/")
+                    if delta.key.startswith(SURFACE_TRIGGER_PREFIXES)
                 )
                 if (
                     isinstance(trigger, TimerTrigger)

@@ -73,6 +73,8 @@ class CommandDraft:
     sources: tuple[str, ...] = ()
     """Live statement ids this command relied on (PPMA#115). The Core cites them as ``memory``
     basis refs only if the command survives its final filtering and is actually issued."""
+    about: tuple[str, ...] = ()
+    """v0: the surface entries this command serves (spec §8.2); stored with the command."""
 
 
 @dataclass(frozen=True, slots=True)
