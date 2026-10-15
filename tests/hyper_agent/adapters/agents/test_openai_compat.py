@@ -17,6 +17,7 @@ from ppma.hyper_agent.ports import (
     AnswerShapeError,
     AskBudget,
     AskRequest,
+    Attachment,
     ContextBlock,
     JsonShape,
     OptionsShape,
@@ -80,6 +81,7 @@ def _agent(transport: FakeTransport) -> OpenAIAgent:
 def _request(
     shape: TextShape | JsonShape | OptionsShape = JSON_SHAPE,
     budget: AskBudget = DEFAULT_BUDGET,
+    attachments: tuple[Attachment, ...] = (),
 ) -> AskRequest:
     return AskRequest(
         task="ingest.gate",
@@ -87,8 +89,39 @@ def _request(
         question="Digest?",
         shape=shape,
         context=(ContextBlock("NOW", '"2026-10-16T08:00:00Z"'),),
+        attachments=attachments,
         budget=budget,
     )
+
+
+def test_data_uri_attachments_are_resolved_before_the_body_is_rendered() -> None:
+    transport = FakeTransport([_response("ok")])
+    agent = _agent(transport)
+    request = _request(
+        TextShape(),
+        attachments=(
+            Attachment("note.txt", "", uri="data:text/plain,hi%20there"),
+            Attachment("scan.png", "image/png", uri="data:image/png;base64,iVBORw0KGgo="),
+            Attachment("doc.pdf", "application/pdf", uri="file:///tmp/doc.pdf"),
+        ),
+    )
+    assert asyncio.run(agent.ask(request)).text == "ok"
+    (_url, _headers, body, _timeout) = transport.calls[0]
+    content = body["messages"][1]["content"]
+    assert "- note.txt (text/plain):\n```\nhi there\n```" in content
+    assert "- scan.png (image/png), 8 bytes: binary, not readable by this agent" in content
+    assert "- doc.pdf (application/pdf): file:///tmp/doc.pdf" in content
+    assert "data:" not in content
+
+
+def test_malformed_data_uri_is_permanent_and_makes_no_call() -> None:
+    transport = FakeTransport([_response("never")])
+    request = _request(
+        TextShape(), attachments=(Attachment("scan.png", "image/png", uri="data:image/png"),)
+    )
+    with pytest.raises(PermanentInferenceError, match=r"scan\.png"):
+        asyncio.run(_agent(transport).ask(request))
+    assert transport.calls == []
 
 
 def test_json_shape_uses_json_mode_and_splits_system_from_body() -> None:

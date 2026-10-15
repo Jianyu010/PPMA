@@ -14,6 +14,9 @@ set (permanent), so callers set it generously or leave it unset. Measured on 202
 question with ~1k characters of context costs ~0.001 USD and ~5 s wall on ``haiku``, ~0.11 USD on
 the default model.
 
+Attachments are resolved first (``_media.resolve_attachments``: a ``data:`` URI becomes inline
+bytes); a binary one is then written to the temp dir and named in the prompt.
+
 The subprocess runner is injectable (``run``) so tests use a stub; no test calls the CLI
 (invariant 12). ``is_error``, a non-zero exit or unparseable stdout is a
 ``PermanentInferenceError`` whose message never contains the prompt; a timeout kills the process
@@ -31,6 +34,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ppma.hyper_agent.adapters.agents._media import resolve_attachments
 from ppma.hyper_agent.adapters.agents._render import (
     RawAnswer,
     ReAsk,
@@ -101,6 +105,7 @@ class ClaudeCodeAgent:
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         """Run ``claude -p`` for the request; re-ask once on a shape failure."""
+        request = resolve_attachments(request)
         limit = self._limit(request)
         workdir = self._cwd if self._cwd is not None else Path(tempfile.mkdtemp(prefix="ppma-ask-"))
         try:

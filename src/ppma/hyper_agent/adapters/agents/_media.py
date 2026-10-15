@@ -1,0 +1,100 @@
+"""Media handling shared by the ``ask`` adapters (plan §3 "M1b"; spec §13.3).
+
+An event may carry images or PDFs with no text. Which agent can read them is configuration,
+not a Core rule: ``media_class`` names the request's media (``image``, ``pdf``, ``text`` or
+``None`` when there is nothing attached) so ``RoutingAgent`` can try ``"<task>@<media>"`` first.
+``resolve_attachments`` is what the real adapters call before rendering: an attachment whose
+``uri`` is a ``data:`` URI becomes inline bytes (its media type taken from the URI when the
+attachment names none); any other scheme stays a reference for the agent to fetch. A malformed
+``data:`` URI is a ``PermanentInferenceError`` that names the attachment, never its content.
+Stdlib only (invariant 5).
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import urllib.parse
+from dataclasses import replace
+
+from ppma.hyper_agent.ports import AskRequest, Attachment, PermanentInferenceError
+
+IMAGE = "image"
+PDF = "pdf"
+TEXT = "text"
+
+_DATA_SCHEME = "data:"
+_BASE64 = "base64"
+_DEFAULT_DATA_MEDIA_TYPE = "text/plain"  # RFC 2397: the media type when the URI omits it
+
+
+def _is_data_uri(uri: str | None) -> bool:
+    return uri is not None and uri[: len(_DATA_SCHEME)].lower() == _DATA_SCHEME
+
+
+def _split_data_uri(uri: str) -> tuple[str, bool, str]:
+    """``(media type or "", base64?, payload)`` of a ``data:`` URI; ``ValueError`` if malformed."""
+    header, sep, payload = uri[len(_DATA_SCHEME) :].partition(",")
+    if not sep:
+        raise ValueError("no comma")
+    tokens = [token.strip() for token in header.split(";")] if header else []
+    is_base64 = bool(tokens) and tokens[-1].lower() == _BASE64
+    if is_base64:
+        tokens = tokens[:-1]
+    media_type = tokens[0].lower() if tokens and "/" in tokens[0] else ""
+    return media_type, is_base64, payload
+
+
+def _mime(attachment: Attachment) -> str:
+    """The attachment's media type (parameters dropped), else its ``data:`` URI's, else ``""``."""
+    mime = attachment.mime_type.split(";", 1)[0].strip().lower()
+    uri = attachment.uri
+    if mime or uri is None or not _is_data_uri(uri):
+        return mime
+    try:
+        media_type, _, _ = _split_data_uri(uri)
+    except ValueError:
+        return ""
+    return media_type
+
+
+def media_class(request: AskRequest) -> str | None:
+    """``image`` if any attachment is ``image/*``, else ``pdf``, else ``text``, else ``None``."""
+    if not request.attachments:
+        return None
+    mimes = [_mime(attachment) for attachment in request.attachments]
+    if any(mime.startswith("image/") for mime in mimes):
+        return IMAGE
+    if any(mime == "application/pdf" for mime in mimes):
+        return PDF
+    return TEXT
+
+
+def _decode_data_uri(name: str, uri: str) -> tuple[str, bytes]:
+    """Decode a ``data:`` URI into ``(media type, bytes)``; a malformed one is permanent."""
+    try:
+        media_type, is_base64, payload = _split_data_uri(uri)
+        if is_base64:
+            data = base64.b64decode("".join(payload.split()), validate=True)
+        else:
+            data = urllib.parse.unquote_to_bytes(payload)
+    except (ValueError, binascii.Error) as exc:
+        raise PermanentInferenceError(
+            f"attachment {name!r}: malformed data: URI ({type(exc).__name__})"
+        ) from None
+    return media_type, data
+
+
+def resolve_attachments(request: AskRequest) -> AskRequest:
+    """Turn ``data:`` URI attachments into inline bytes; leave every other reference as it is."""
+    if not any(_is_data_uri(attachment.uri) for attachment in request.attachments):
+        return request
+    resolved: list[Attachment] = []
+    for attachment in request.attachments:
+        if attachment.uri is None or not _is_data_uri(attachment.uri):
+            resolved.append(attachment)
+            continue
+        media_type, data = _decode_data_uri(attachment.name, attachment.uri)
+        mime_type = attachment.mime_type.strip() or media_type or _DEFAULT_DATA_MEDIA_TYPE
+        resolved.append(Attachment(attachment.name, mime_type, data=data))
+    return replace(request, attachments=tuple(resolved))

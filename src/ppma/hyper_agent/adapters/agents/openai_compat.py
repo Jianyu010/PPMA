@@ -4,8 +4,10 @@ One chat completion per ask: the instructions as the system message and the rend
 (context sections, attachments, tools, question, shape) as the user message; JSON mode for a
 ``JsonShape``. A shape failure is re-asked once with the previous answer and the prompts doc §9
 text appended to the conversation (spec §15). ``LLMTransientError`` passes through (it is a
-``TransientInferenceError``); every other ``LLMError`` is permanent. The client is unchanged: no
-multimodal input, so a binary attachment is described, never sent. Stdlib only (invariant 5).
+``TransientInferenceError``); every other ``LLMError`` is permanent. Attachments are resolved
+first (``_media.resolve_attachments``: a ``data:`` URI becomes inline bytes, so a text one is
+shown inline). The client is unchanged: no multimodal input, so a binary attachment is described,
+never sent. Stdlib only (invariant 5).
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING
 
+from ppma.hyper_agent.adapters.agents._media import resolve_attachments
 from ppma.hyper_agent.adapters.agents._render import (
     RawAnswer,
     ReAsk,
@@ -47,6 +50,7 @@ class OpenAIAgent:
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         """One chat completion; re-ask once on a shape failure."""
+        request = resolve_attachments(request)
         base: list[dict[str, str]] = [
             {"role": "system", "content": request.instructions},
             {"role": "user", "content": render_body(request)},
