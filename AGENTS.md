@@ -21,18 +21,6 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
-- 2026-10-15 — **CI integrity and consolidated #230 (#270):** one Ruleset template, structured
-  YAML/Makefile checks and negative mutation tests run through `make ci-integrity` / `make check`.
-  A separate read-only integrity workflow executes only default-branch policy against PR data;
-  it becomes effective after the workflow lands on main. The #230 personal branch also runs
-  tier 1 on push for red/green acceptance. No main protection is activated by these files.
-
-- 2026-10-15 — **Reproducible security gate (#268, follow-up to #230):** locked Bandit scans
-  all three production distributions in `make check` and the existing CI `check` job; medium/high
-  findings and scan errors block. Cross-repo checks retain declared contract/backend pins, with
-  main/main drift advisory to PR admission. Bridge admission and live ruleset acceptance remain
-  pending; see `docs/ops/ci-enforcement.md`.
-
 - 2026-10-09 — **Phase 1 done** (1a layout, 1b contents). North contract v0 is real: Pydantic
   models, route table, exported OpenAPI + JSON Schemas (`contracts/`). Gateway and persistence
   ports are Protocols. Acceptance verified (vendor SDK in runtime, persistence in agents, and
@@ -188,6 +176,18 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
+
+- 2026-10-15 — **CI integrity and consolidated #230 (#270):** one Ruleset template, structured
+  YAML/Makefile checks and negative mutation tests run through `make ci-integrity` / `make check`.
+  A separate read-only integrity workflow executes only default-branch policy against PR data;
+  it becomes effective after the workflow lands on main. The temporary personal-branch push
+  trigger was removed after red/green acceptance. No main protection is activated by these files.
+
+- 2026-10-15 — **Reproducible security gate (#268, follow-up to #230):** locked Bandit scans
+  all three production distributions in `make check` and the existing CI `check` job; medium/high
+  findings and scan errors block. Cross-repo checks retain declared contract/backend pins, with
+  main/main drift advisory to PR admission. Bridge admission and live ruleset acceptance remain
+  pending; see `docs/ops/ci-enforcement.md`.
 
 ## 3. Read before working
 
