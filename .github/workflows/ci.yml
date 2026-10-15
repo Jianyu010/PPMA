@@ -9,7 +9,7 @@ on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
   push:
-    branches: [main, lh913137941/fix-contract-origin-compat-20261014]
+    branches: [main]
   workflow_call:
 
 concurrency:
