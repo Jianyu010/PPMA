@@ -1,0 +1,97 @@
+"""The Commander's task framings (prompts doc §5 and §6, verbatim) and its context blocks.
+
+Blocks: ``SURFACE_EXTERNAL`` (``render.split`` + ``render_surface`` with each entry's open
+work), ``WOKE_BY``, ``OPEN_WORK`` (the open ``surface/work/*`` records plus the active plans),
+``TOOLS``, ``GUIDE`` and, for the exit check, ``ENTRY``. ``NOW`` comes from ``core.asking``.
+"""
+
+from collections.abc import Mapping, Sequence
+
+from ppma.core.asking import json_block, text_block
+from ppma.core.commander.plans import Plan
+from ppma.core.commander.wakes import WokeBy, render_woke_by
+from ppma.core.commander.work import WorkRecord, render_work
+from ppma.core.surface.entry import Entry
+from ppma.core.surface.render import OpenWorkItem, render_entry, render_surface
+from ppma.hyper_agent.ports.ask import ContextBlock
+
+DECIDE_TASK = "command.decide"
+EXIT_TASK = "command.exit_check"
+
+DECIDE_FRAMING = """\
+You decide what PPMA does next for the user, through the user's apps. Something changed
+(`WOKE_BY`). Look at the whole surface and the open work, then decide: issue commands, ask the
+user, hand a larger piece of work to a mission, install or change a plan, or do nothing.
+
+- Act when acting helps the user now; doing nothing is a valid answer, with a reason.
+- Continue open work instead of starting it over: if commands are already out or answered, build
+  on their answers.
+- Use only tools listed in `TOOLS`, with exactly the app id as `target` and the tool name as
+  `type`. Read each app's usage instructions. If what you want no app can do, say so in `unmet`.
+- Ask the user (`ui.ask`) when the decision is theirs or you lack something only they know.
+- Use a mission for work that needs several steps, research or drafting.
+- Use a plan for work that runs over time: effect steps run on schedule without asking you
+  again; review steps wake you with a question.
+- Bind everything to the entries it serves with `about`.
+- Give each command your `confidence` that it is correct as issued (0–1).
+- Follow the guide's procedures where they apply.
+"""  # noqa: RUF001  (the en dash is the prompts doc's text, verbatim)
+"""The ``command.decide`` framing (prompts doc §5)."""
+
+DECIDE_QUESTION = (
+    "What does PPMA do next? Answer with the review, the commands, the dispatch (or null), the "
+    "plan operations, what is unmet, and `silence` with the reason when nothing is done."
+)
+
+EXIT_FRAMING = """\
+This situation was expected to stop mattering by now. Decide:
+- `keep`: it still matters; give a new `until` and why.
+- `act`: something should be done about it now (PPMA will run a full decision next).
+- `let_go`: it no longer needs attention. It leaves the surface; it is not deleted.
+"""
+"""The ``command.exit_check`` framing (prompts doc §6)."""
+
+EXIT_QUESTION = "Does the entry in `ENTRY` still matter? Answer with the verdict."
+
+
+def surface_block(
+    external: Sequence[Entry], open_work: Mapping[str, Sequence[OpenWorkItem]]
+) -> ContextBlock:
+    """``SURFACE_EXTERNAL``: the external surface with each entry's open work."""
+    return ContextBlock(label="SURFACE_EXTERNAL", content=render_surface(external, open_work))
+
+
+def woke_by_block(
+    woke_by: WokeBy,
+    *,
+    entries: Mapping[str, Entry],
+    work: Mapping[str, WorkRecord],
+    plans: Mapping[str, Plan],
+) -> ContextBlock:
+    """``WOKE_BY``: what woke the Commander, with its refs resolved."""
+    return ContextBlock(
+        label="WOKE_BY",
+        content=render_woke_by(woke_by, entries=entries, work=work, plans=plans),
+    )
+
+
+def open_work_block(work: Mapping[str, WorkRecord], plans: Mapping[str, Plan]) -> ContextBlock:
+    """``OPEN_WORK``: the open commands and dispatches (with answers) and the active plans."""
+    items = render_work(work)
+    items.extend(plans[plan_id].rendered() for plan_id in sorted(plans) if plans[plan_id].active)
+    return json_block("OPEN_WORK", items)
+
+
+def tools_block(rendered: str) -> ContextBlock:
+    """``TOOLS``: the block ``tools.render_tools`` built."""
+    return ContextBlock(label="TOOLS", content=rendered)
+
+
+def guide_block(guide: str) -> ContextBlock:
+    """``GUIDE``: the suite guide, plain text."""
+    return text_block("GUIDE", guide)
+
+
+def entry_block(entry: Entry, open_work: Sequence[OpenWorkItem]) -> ContextBlock:
+    """``ENTRY``: the entry whose ``until`` passed, with its links and open work."""
+    return json_block("ENTRY", render_entry(entry, open_work))

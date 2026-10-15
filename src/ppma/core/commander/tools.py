@@ -1,0 +1,138 @@
+"""Tools: the ``TOOLS`` block the Commander reads and the per-command check (plan §8).
+
+The block is built from the registered manifests (``apps/<app>/manifest`` in
+``records.SYSTEM_SPACE``): per app its tools with their argument schemas plus the app's usage
+instructions (a plug-in), and the standard ``ui.*`` commands every app accepts. The check is
+**per command, never a whole-decision gate** (spec §8.3): an unknown ``(target, type)`` or a
+standard command whose arguments its payload model rejects is an unmet capability; a manifest
+tool passes as declared (arg shape is the app's concern).
+"""
+
+import json
+import logging
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from pydantic import ValidationError
+
+from ppma.core import records
+from ppma.storage.ports.read import StateReader
+from ppma_contracts.base import RESERVED_NAMESPACES
+from ppma_contracts.envelope import Kind
+from ppma_contracts.manifest import AppManifest
+from ppma_contracts.standard import (
+    STANDARD_TYPES,
+    UI_ASK,
+    UI_DELIVER_BRIEF,
+    UI_NOTIFY,
+    Direction,
+)
+
+logger = logging.getLogger(__name__)
+
+MANIFESTS_PREFIX = "apps/"
+"""Prefix, in ``SYSTEM_SPACE``, of the manifest records (``apps/<app>/manifest``)."""
+
+STANDARD_COMMANDS: Mapping[str, str] = {
+    UI_NOTIFY: "Show the user a notification: a title, a body and a severity.",
+    UI_ASK: "Ask the user a question (free text or options); the answer comes back as the "
+    "command's outcome and wakes you.",
+    UI_DELIVER_BRIEF: "Deliver a longer brief to the user (markdown, optional resources).",
+}
+"""The standard commands shown for every app, with one line each."""
+
+
+async def load_manifests(state: StateReader) -> dict[str, AppManifest]:
+    """Every registered manifest, by app id; a record that does not parse is skipped."""
+    found: dict[str, AppManifest] = {}
+    for record in await state.list(records.SYSTEM_SPACE, prefix=MANIFESTS_PREFIX):
+        if not record.key.endswith("/manifest"):
+            continue
+        try:
+            manifest = AppManifest.model_validate(dict(record.value))
+        except ValidationError as exc:
+            logger.warning("Manifest %r does not parse; skipped: %s", record.key, exc)
+            continue
+        found[manifest.app] = manifest
+    return found
+
+
+def render_tools(manifests: Mapping[str, AppManifest], usage: Mapping[str, str]) -> str:
+    """The ``TOOLS`` block: JSON text, apps by id with their tools and usage, then the standard
+    commands every app accepts."""
+    apps: list[dict[str, Any]] = []
+    for app in sorted(manifests):
+        manifest = manifests[app]
+        apps.append(
+            {
+                "app": app,
+                "display_name": manifest.display_name,
+                "usage": usage.get(app, ""),
+                "tools": [
+                    {
+                        "name": tool.name,
+                        "description": tool.description,
+                        "args": tool.input_schema,
+                        "effect": tool.effect.value,
+                        "requires_confirmation": tool.requires_confirmation,
+                    }
+                    for tool in manifest.tools
+                ],
+            }
+        )
+    standard = [
+        {
+            "name": name,
+            "description": description,
+            "args": STANDARD_TYPES[name].payload_model.model_json_schema(),
+        }
+        for name, description in STANDARD_COMMANDS.items()
+    ]
+    block = {
+        "apps": apps,
+        "standard_commands": standard,
+        "note": (
+            "Every app listed accepts the standard commands; `target` is the app id and `type` "
+            "the tool or standard command name."
+        ),
+    }
+    return json.dumps(block, ensure_ascii=False, sort_keys=True)
+
+
+def check_command(
+    target: str, type_: str, args: Mapping[str, Any], manifests: Mapping[str, AppManifest]
+) -> str | None:
+    """Why ``target`` cannot execute ``type_`` with ``args``, or ``None`` when it can.
+
+    No manifest for the app, a type that is neither one of its declared tools nor a standard
+    command, or a standard command whose args fail its payload model: an unmet capability.
+    """
+    manifest = manifests.get(target)
+    if manifest is None:
+        return f"no app '{target}' is registered"
+    standard = STANDARD_TYPES.get(type_)
+    if (
+        standard is not None
+        and standard.kind is Kind.COMMAND
+        and standard.direction is Direction.PPMA_TO_APP
+    ):
+        try:
+            standard.payload_model.model_validate(dict(args))
+        except ValidationError as exc:
+            return f"invalid args for {type_}: {_first_error(exc)}"
+        return None
+    if type_.partition(".")[0] in RESERVED_NAMESPACES:
+        return f"'{type_}' is not a standard command"
+    if manifest.tool(type_) is None:
+        return f"app '{target}' does not declare tool '{type_}'"
+    return None
+
+
+def _first_error(exc: ValidationError) -> str:
+    errors: Sequence[Mapping[str, Any]] = exc.errors()
+    if not errors:
+        return str(exc)
+    first = errors[0]
+    location = ".".join(str(part) for part in first.get("loc", ()))
+    message = str(first.get("msg", ""))
+    return f"{location}: {message}" if location else message
