@@ -1,0 +1,40 @@
+# Advisory AI review (ADR proposal for #275); NOT a required merge context.
+# Admin opt-in: repository variable AI_REVIEW_ENABLED=true and secret AI_REVIEW_API_KEY.
+# pull_request_target executes only trusted BASE code; candidate diff fetched as data.
+name: AI review (advisory)
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+concurrency:
+  group: ai-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ai-review:
+    if: ${{ vars.AI_REVIEW_ENABLED == 'true' && !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out trusted policy code only
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Review untrusted PR diff as data
+        env:
+          AI_REVIEW_ENABLED: ${{ vars.AI_REVIEW_ENABLED }}
+          AI_REVIEW_API_KEY: ${{ secrets.AI_REVIEW_API_KEY }}
+          AI_REVIEW_MODEL: ${{ vars.AI_REVIEW_MODEL }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/ci_ai_review.py
