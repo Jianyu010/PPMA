@@ -1,0 +1,145 @@
+"""What every Ingestor run shares: the registry snapshot, the surfaces, the finish step.
+
+``Runner`` holds the injected pieces (state reader, ``Asks``, registry, clock, ids, threshold)
+and the one step every path ends with: apply the pending verb applications on the working copy,
+run the rule 2 fallback, build the proposal. ``ingestor``, ``batch`` and ``trim`` each put their
+stages in front of it; ``Ingestor.reapply`` runs it again on fresh entries from a proposal's
+replay, with no model call.
+"""
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+
+from ppma.core.asking import Asks, Cost
+from ppma.core.decisions import BasisRef
+from ppma.core.ingestor.applying import Pending, apply_all, user_request_fallback
+from ppma.core.ingestor.proposal import Replay, SurfaceProposal, build
+from ppma.core.ingestor.surfaces import Surfaces, Thresholds, load, load_open_work
+from ppma.core.plugins.registry import PluginRegistry
+from ppma.core.surface.categories import Category
+from ppma.core.surface.entry import Entries
+from ppma.core.surface.primitives import Actor
+from ppma.core.surface.verb_types import Verb
+from ppma.hyper_agent.ports.ask import Agent
+from ppma.storage.ports.read import StateReader
+from ppma_contracts.envelope import Message
+
+NO_COST = Cost()
+"""The cost of a run that asked nothing (``let_go``, ``keep``)."""
+
+
+@dataclass(frozen=True)
+class Registered:
+    """The registry as one run read it: categories, verbs, thresholds, version refs."""
+
+    categories: dict[str, Category]
+    verbs: dict[str, Verb]
+    thresholds: dict[str, float]
+    versions: tuple[str, ...]
+
+
+class Runner:
+    """The shared machinery of one Ingestor: reads, asks, applies, builds."""
+
+    def __init__(
+        self,
+        state: StateReader,
+        agent: Agent,
+        registry: PluginRegistry,
+        *,
+        clock: Callable[[], datetime],
+        ids: Callable[[], str],
+        threshold: float,
+    ) -> None:
+        self.state = state
+        self.asks = Asks(agent, clock=clock)
+        self.registry = registry
+        self.clock = clock
+        self.ids = ids
+        self.threshold = threshold
+
+    async def snapshot(self) -> Registered:
+        """The registry as it stands now (plug-ins are read fresh on every run)."""
+        return Registered(
+            categories=await self.registry.categories(),
+            verbs=await self.registry.verbs(),
+            thresholds=await self.registry.thresholds(),
+            versions=await self.registry.versions(),
+        )
+
+    async def surfaces(self, space: str, registered: Registered) -> Surfaces:
+        """The space's entries and open work as a working copy."""
+        return await load(
+            self.state, space, thresholds=registered.thresholds, default=self.threshold
+        )
+
+    async def fresh_surfaces(self, space: str, registered: Registered, fresh: Entries) -> Surfaces:
+        """A working copy over entries the facade re-read (``reapply``)."""
+        open_work = await load_open_work(self.state, space)
+        return Surfaces(dict(fresh), open_work, Thresholds(registered.thresholds, self.threshold))
+
+    async def finish(
+        self,
+        surfaces: Surfaces,
+        registered: Registered,
+        *,
+        space: str,
+        decision_id: str,
+        caused_by: str,
+        events: Sequence[Message] = (),
+        summaries: Sequence[str] = (),
+        pending: Sequence[Pending] = (),
+        fallback: tuple[Message, Actor] | None = None,
+        wake_kinds: Sequence[str] = (),
+        basis: Sequence[BasisRef] = (),
+        cost: Cost = NO_COST,
+        notes: Sequence[str] = (),
+        extra_basis: Callable[[Surfaces], tuple[BasisRef, ...]] | None = None,
+        may_wake: bool = True,
+    ) -> SurfaceProposal:
+        """Apply the pending applications and the fallback, then build the proposal."""
+        replay = Replay(
+            space=space,
+            decision_id=decision_id,
+            caused_by=caused_by,
+            events=tuple(events),
+            event_summaries=tuple(summaries),
+            pending=tuple(pending),
+            fallback=fallback,
+            wake_kinds=tuple(wake_kinds),
+            basis=tuple(basis),
+            cost=cost,
+            notes=tuple(notes),
+            extra_basis=extra_basis,
+            may_wake=may_wake,
+        )
+        return await self.replay(replay, surfaces, registered)
+
+    async def replay(
+        self, replay: Replay, surfaces: Surfaces, registered: Registered
+    ) -> SurfaceProposal:
+        """Run a replay's applications on ``surfaces`` and build its proposal."""
+        now = self.clock()
+        applications = apply_all(
+            surfaces.entries,
+            replay.pending,
+            verbs=registered.verbs,
+            categories=registered.categories,
+            ids=self.ids,
+        )
+        lines = [*replay.notes, *applications.lines()]
+        if replay.fallback is not None:
+            message, actor = replay.fallback
+            entry = user_request_fallback(surfaces.entries, message, actor, ids=self.ids, now=now)
+            if entry is not None:
+                lines.append(f"rule 2: episode {entry.entry_id} holds the user's request")
+        return await build(
+            self.state,
+            surfaces,
+            replay,
+            now=now,
+            rationale="; ".join(lines) if lines else "nothing changed",
+            used=registered.versions,
+            relied_on=applications.relied_on,
+        )
