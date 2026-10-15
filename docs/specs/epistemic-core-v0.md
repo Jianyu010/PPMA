@@ -131,7 +131,8 @@ is sequential, so each decision sees the surface the previous one committed.
 - **Asks:** is this noise, or worth digesting? If worth digesting, which categories does it touch?
 - **Answer shape:** `{"verdict": "noise" | "digest", "categories": [...], "reason": "..."}`.
 - **Fixed rules:** `user.*` events, answers to PPMA's asks, outcomes of PPMA's commands and
-  mission reports are never noise.
+  mission reports are never noise. The Core does not send them to the gate; they go straight to
+  extract with all categories.
 - **Noise:** recorded in the skeleton with its summary; the raw payload has no pointer (§11).
 - Route A: an LLM. Route B: a System-1 model with a closed-options answer.
 
@@ -175,10 +176,42 @@ Ingestor:
   chunks committed.
 - **No Commander wakes during the batch.** When the batch ends, the Commander wakes once, with
   "batch intake finished" and the surface as it stands.
-- **Opening a batch:** a batch intake session is opened and closed explicitly. In the demo, a
-  `/_demo` request around the history beat; for real use, a connector's first sync (the bridge,
-  #137). Events that arrive while a session is open belong to it. The dedicated import module
-  (#251) grows from this path.
+- Batch intake is entered only through an **import** (§6.6). The dedicated import module (#251)
+  grows from this path.
+
+### 6.6 Import
+
+PPMA owns a thin import layer. Anything handed to PPMA as a bulk, past or present, is an
+import: app histories now, and later whatever the user uploads (documents, photos, exports) that
+a multi-modal model can read. Two input paths will use it: the PPMA app ("import to PPMA"), and
+the bridge, through which an app can export to PPMA directly (#137). The demo uses it for the
+apps' histories.
+
+**It stays on the one ingestion path** (invariant 2): an import is a session of ordinary messages
+on `POST /v0/spaces/{space}/messages`, grouped by `correlation_id`. A new reserved namespace,
+`import.*`, carries the session (an additive contract change; §16):
+
+| Message (app → PPMA) | Payload | Meaning |
+|---|---|---|
+| `import.started` | `import_id`, `source` (what is imported, free text), optional `expected` count | Opens a session. Its `correlation_id` is the `import_id` |
+| any app event with `correlation_id = import_id` | the app's own type and payload | A historical fact, e.g. last month's `diet.meal_logged` |
+| `import.item` | optional `text`; `resources` on the envelope (`ResourceRef`: URI + media type) | Material with no app event type: an uploaded file, a note, an export |
+| `import.finished` | `import_id`, optional `count` | Closes the session; batch intake runs |
+
+| Message (PPMA → app) | Payload | Meaning |
+|---|---|---|
+| `ppma.import_progress` | `import_id`, chunks done / total | On the importing app's `/stream` |
+| `ppma.import_finished` | `import_id`, counts (events, entries created), failures | Ends the session |
+
+- **PPMA side.** The doorbell records each message as usual and holds those with an open
+  `import_id` for batch intake instead of the per-event path. `import.finished` (or a configurable
+  idle timeout, default 10 min, which closes the session with a recorded note) starts the chunks
+  (§6.5). An `import.item`'s resources are fetched like any attachment (§13.3): `data:` URIs inline
+  in v0; other schemes as the fetcher supports them.
+- **Demo.** The suite director wraps the history beat in `import.started` / `import.finished` with
+  one `correlation_id`. That is a small director change; the apps are unchanged.
+- **Not in v0:** a file upload route (the PPMA app will need one for large files), and resuming an
+  interrupted import.
 
 ## 7. Kernel primitives and verbs
 
@@ -219,14 +252,23 @@ Suites may add verbs (§12).
 
 ### 7.3 Categories
 
-The **built-in set is today's ten categories** (ADR-0017 §3a, `core/memory/categories.py`):
-`fact`, `goal`, `preference`, `pattern`, `relation`, `commitment`, `episode`, `decision`,
-`procedure`, `concept`. Each gains a description for the model, written from ADR-0017's table
-(its examples and admission boundaries, e.g. "a `pattern` is observed regularity; a `preference`
-asserts a desire"). The identity fields stay as a hint for jurisdiction, not as a deterministic
-merge rule. Promotion, TTL, salience and pin policies go. The default tier: `goal`, `preference`,
-`pattern`, `relation`, `procedure`, `concept` are profile; `episode`, `commitment`, `decision` are
-situations; `fact` is decided per entry.
+The **built-in set is today's ten categories** (ADR-0017 §3a, `core/memory/categories.py`). All
+ten stay: each has a boundary the others don't cover. The description column is the text the
+model reads (extract and jurisdiction); the identity hint helps jurisdiction match an existing
+entry and is not a deterministic merge rule. Promotion, TTL, salience and pin policies go.
+
+| Category | Tier | Description (what the model reads) | Identity hint |
+|---|---|---|---|
+| `fact` | per entry | The current value of something in the user's world: a measurement, status, setting or attribute. It has one value now and can change. *Weight 78.4 kg; lives in Berlin.* Not something that happened (`episode`) or a target (`goal`). | subject, attribute |
+| `goal` | profile | An aim with a measure and a target, usually set in the app that owns it or by the user. *70 kg by Dec 31; B+ in physics.* Not a scheduled obligation (`commitment`) or a liking without a measure (`preference`). | owner, source, goal id |
+| `preference` | profile | What the user wants or likes better, stated by the user or shown by repeated choices between options. *Prefers morning runs; avoids meetings before 10.* Not what the user merely tends to do (`pattern`). | person, dimension, context |
+| `pattern` | profile | A regularity in what the user actually does, seen across many occurrences. *Runs Mon–Sat around 07:00; reviews the night before quizzes.* Not a stated wish (`preference`) or one occurrence (`episode`). | subject, behaviour, context |
+| `relation` | profile | A lasting link between the user and a person, place or thing, or between two of them. *Alex is a tennis partner; Lin is the lab partner.* | subject, relation, object |
+| `commitment` | situation | Something the user or PPMA is obliged to do or attend, with a time. *Tennis with Alex Sat 14:00; problem set due Fri.* Not an aim (`goal`) or something already done (`episode`). | owner, what |
+| `episode` | situation | Something that happened, at a time. *An over-target lunch; a heart-rhythm anomaly at 02:14; a failed quiz.* Not a current value (`fact`) or a regularity (`pattern`). | source, occurrence |
+| `decision` | situation | A settled choice between options, with its reason, that later reasoning should build on rather than reopen. *Saturday tennis chosen over Sunday; elective Physics 201 chosen.* Not the act itself (`episode`) or what it schedules (`commitment`). | owner, question |
+| `procedure` | profile | How to act: when something happens, do or check something, possibly across apps. *On a third over-target meal in a week, ask for the energy gap and plan recovery runs.* Not what the user does (`pattern`). | trigger, action |
+| `concept` | profile | A piece of knowledge the user is learning or working with, independent of the user's own state. *Gauss's law; aerobic endurance; the thesis's main argument.* | name |
 
 ## 8. The Commander
 
@@ -323,10 +365,10 @@ running mission come later (#170, #279).
   trimming pass uses the same verbs and primitives, so it is recorded like any memory change.
   It runs in the Ingestor, not the Commander: only the Ingestor changes entries (ADR-0019 keeps
   action from changing memory).
-- **Threshold:** configurable. Default **64k tokens**. 200k tokens (about 20% of a 1M window) is
-  acceptable as an upper setting, but every gate, jurisdiction and Commander call carries the whole
-  surface, so a high threshold multiplies the cost and latency of every call. The rehearsal
-  surfaces measured 52–80k characters *with* replicas, roughly 13–20k tokens.
+- **Threshold:** configurable, default **64k tokens** (owner decision). Every gate, jurisdiction
+  and Commander call carries the whole surface, so a higher threshold raises the cost and latency
+  of every call. The rehearsal surfaces measured 52–80k characters *with* replicas, roughly
+  13–20k tokens.
 - One trimming pass at a time; if it does not bring the surface under the threshold, the next
   commit triggers another. Each trimming pass is recorded with the size before and after.
 
@@ -441,7 +483,9 @@ These hold whatever the model answers. They are the guarantee tests (§17).
 
 ## 16. What changes outside the Core
 
-- **North contract:** no breaking change. `about_me` statements render the external surface.
+- **North contract:** additive only. The `import.*` namespace and its three types, plus
+  `ppma.import_progress` / `ppma.import_finished` (§6.6). Reserving `import` means no app may use
+  it as its id; no app does today. `about_me` statements render the external surface.
   "Why?" (`explain`) gains readable summaries from the skeleton (additive, #255).
   `user.correction` keeps its shape and becomes plain user input.
 - **`/_demo/*`** (demo-only, outside the contract): the routes keep their current shapes, filled
@@ -491,11 +535,9 @@ This replaces the scenario-trace criteria in #278 and suite#169 (comment there).
 
 ## 19. Still open
 
-1. **Category descriptions:** the first wording for the ten built-in categories, derived from
-   ADR-0017's table. Drafted with the implementation; the owner reviews them.
-2. **Batch session control in the demo:** the exact `/_demo` request that opens and closes a batch
-   intake session around the history beat (§6.5), and the suite director's call to it.
-3. **Default trim threshold:** 64k tokens proposed; the owner suggested up to 200k (§10).
-4. **Prompts:** the task framing for each stage. They are adapter-independent text owned by the
-   Core (the answer shapes) plus the plug-in descriptions; first versions come with the
-   implementation.
+1. **Prompts** are drafted in [`epistemic-core-v0-prompts.md`](epistemic-core-v0-prompts.md).
+   They are the Core's task framing and answer shapes, independent of any agent; they will change
+   with the first live runs.
+2. **Import contract change:** the `import.*` models, `docs/contract.md`, a CHANGELOG entry and
+   conformance tests come with the implementing PR (AGENTS.md §6). A file upload route for the
+   PPMA app comes later.
