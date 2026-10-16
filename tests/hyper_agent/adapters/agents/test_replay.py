@@ -31,6 +31,7 @@ from ppma.hyper_agent.ports import (
     OptionsShape,
     TextShape,
     ToolSpec,
+    TransientInferenceError,
     Usage,
 )
 
@@ -162,16 +163,43 @@ class _Slow(_Counting):
         return await super().ask(request)
 
 
-def test_identical_racing_answers_still_report_the_second_as_a_hit(tmp_path: Path) -> None:
+def test_identical_racing_asks_make_one_live_call_and_one_hit(tmp_path: Path) -> None:
+    inner = _Slow()
+
     async def race() -> tuple[AskAnswer, AskAnswer]:
-        agent = ReplayAgent(_store(tmp_path / "take.json", "record"), _Slow())
+        agent = ReplayAgent(_store(tmp_path / "take.json", "record"), inner)
         first, second = await asyncio.gather(agent.ask(_request()), agent.ask(_request()))
         return first, second
 
     first, second = asyncio.run(race())
-    assert first.json == second.json, "a deterministic inner agent answers the same twice"
+    assert inner.calls == 1, "the second ask waits for the first instead of calling again"
+    assert first.json == second.json
     adapters = sorted(answer.provenance.adapter for answer in (first, second))
     assert adapters == ["record:fake", "replay:fake"]
+
+
+class _FailsOnce(_Slow):
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        answer = await super().ask(request)
+        if self.calls == 1:
+            raise TransientInferenceError("timeout")
+        return answer
+
+
+def test_a_waiting_ask_asks_for_itself_when_the_first_fails(tmp_path: Path) -> None:
+    inner = _FailsOnce()
+
+    async def race() -> tuple[AskAnswer | BaseException, AskAnswer | BaseException]:
+        agent = ReplayAgent(_store(tmp_path / "take.json", "record"), inner)
+        return await asyncio.gather(
+            agent.ask(_request()), agent.ask(_request()), return_exceptions=True
+        )
+
+    first, second = asyncio.run(race())
+    assert isinstance(first, TransientInferenceError)
+    assert isinstance(second, AskAnswer)
+    assert second.provenance.adapter == "record:fake"
+    assert inner.calls == 2
 
 
 def test_record_mode_requires_an_inner_agent(tmp_path: Path) -> None:

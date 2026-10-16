@@ -11,10 +11,15 @@ Every answer says where it came from (invariant 9, PPMA#324): a live answer in r
 the inner agent's provenance with its adapter marked ``record:`` (``record:claude-code``), and a
 hit, in either mode, keeps the recorded provenance with its adapter marked ``replay:``. The
 cassette stores the inner provenance unmarked. Confidence is never promoted (invariant 10).
+
+In record mode an identical request that arrives while the first is still being answered waits
+for it instead of calling the model again, and is then a hit: the take makes one live call per
+key, so the live/hit counts match the calls actually made.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from collections.abc import Callable
@@ -124,6 +129,7 @@ class ReplayAgent:
         self._cassette = cassette
         self._inner = inner
         self._key = key if key is not None else ask_request_key
+        self._in_flight: dict[str, asyncio.Future[AskRecord | None]] = {}
 
     @property
     def name(self) -> str:
@@ -142,12 +148,36 @@ class ReplayAgent:
         if self._cassette.mode == "replay":
             _logger.error("replay miss: task=%s key=%s", request.task, key[:12])
             raise ReplayMiss(f"no recorded ask for task {request.task!r} (key {key})")
+        pending = self._in_flight.get(key)
+        if pending is not None:
+            # The same question is being answered right now: wait for that answer.
+            waited = await asyncio.shield(pending)
+            if waited is None:  # the first ask failed; this one asks for itself
+                return await self.ask(request)
+            _logger.info(
+                "cassette hit: task=%s key=%s (asked concurrently)", request.task, key[:12]
+            )
+            return self._replay(waited)
+        future: asyncio.Future[AskRecord | None] = asyncio.get_running_loop().create_future()
+        self._in_flight[key] = future
+        try:
+            return await self._record(request, key, future)
+        finally:
+            if not future.done():
+                future.set_result(None)
+            self._in_flight.pop(key, None)
+
+    async def _record(
+        self, request: AskRequest, key: str, future: asyncio.Future[AskRecord | None]
+    ) -> AskAnswer:
+        """Ask the inner agent, store the answer and hand it to any identical request waiting."""
         assert self._inner is not None
         answer = await self._inner.ask(request)
         payload = _payload(answer)
         record = AskRecord(key=key, task=request.task, response=payload)
         stored = await self._cassette.put(record)
         assert isinstance(stored, AskRecord)
+        future.set_result(stored)
         if stored is not record:
             # A concurrent identical request was recorded first (``put`` returns that record):
             # the cassette, and so a later replay, holds that answer, so this take uses it too and
