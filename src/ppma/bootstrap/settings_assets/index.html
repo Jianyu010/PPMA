@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>PPMA · 模型设置</title>
+  <link rel="stylesheet" href="/settings.css">
+  <script defer src="/settings.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand"><div class="brand-mark">P</div><span>PPMA</span></div>
+      <div class="nav-label">工作空间</div>
+      <a class="nav-link current" href="/" aria-current="page"><span>⚙</span> 设置</a>
+      <div class="nav-label secondary-label">配置分组</div>
+      <a class="nav-link" href="#primary">主推理模型</a>
+      <a class="nav-link" href="#system1">System 1</a>
+      <a class="nav-link" href="#security">安全与生效</a>
+      <div class="sidebar-foot">本地管理控制台<br>独立于 PPMA 对外 API</div>
+    </aside>
+
+    <main class="content">
+      <header class="heading">
+        <div><div class="eyebrow">偏好设置 / 模型</div><h1>模型与推理设置</h1>
+        <p class="intro">分别管理通用推理模型和快速决策模型。配置保存在当前设备，不会写入代码仓。</p></div>
+        <div class="header-state">● 本地控制台</div>
+      </header>
+
+      <section id="connect" class="card auth-card">
+        <div class="section-title"><div><h2>访问验证</h2><p>在运行 PPMA settings 的终端复制访问口令。页面不会记住口令。</p></div><span class="step">01</span></div>
+        <div class="inline-fields">
+          <label class="field grow"><span>本地访问口令</span><input id="access-token" type="password" placeholder="粘贴终端显示的临时口令" autocomplete="off"></label>
+          <button type="button" class="button button-dark align-bottom" id="unlock">连接设置</button>
+        </div>
+        <p id="connection-status" class="status muted" role="status">尚未连接。配置操作需要先验证。</p>
+      </section>
+
+      <form id="model-form" aria-label="模型设置" hidden>
+        <section id="primary" class="card">
+          <div class="section-title"><div><span class="kicker">默认模型</span><h2>通用推理模型</h2>
+            <p>用于 extract、generate、decide 和任务执行；目前可运行的是 OpenAI 兼容接口。</p></div><span class="step">02</span></div>
+
+          <fieldset class="choice-grid">
+            <legend class="sr-only">选择通用推理方式</legend>
+            <label class="choice"><input type="radio" name="primary_mode" value="cli"><span class="choice-icon">⌘</span><strong>已登录 CLI</strong><small>Claude / Codex / Gemini</small><span class="chip">接入预留</span></label>
+            <label class="choice"><input type="radio" name="primary_mode" value="api" checked><span class="choice-icon">↗</span><strong>URL + API Key</strong><small>OpenAI 兼容协议</small><span class="chip supported">已支持</span></label>
+            <label class="choice"><input type="radio" name="primary_mode" value="local"><span class="choice-icon">▣</span><strong>本地模型</strong><small>Ollama / vLLM 等</small><span class="chip">暂未接入</span></label>
+          </fieldset>
+
+          <div class="panel" data-primary="api">
+            <div class="form-grid">
+              <label class="field wide"><span>API Base URL</span><input id="primary_base_url" type="url" placeholder="https://model.example.com/v1" autocomplete="off"><small>推荐 HTTPS；仅本机地址支持 HTTP</small></label>
+              <label class="field"><span>模型标识</span><input id="primary_model" placeholder="DeepSeek-V4.1-Flash" maxlength="256"></label>
+              <label class="field"><span>API Key <em id="primary-key-state">未配置</em></span><input id="primary_api_key" type="password" placeholder="留空则保留已有密钥" autocomplete="new-password"><small>仅发送至本地后台；刷新页面不会显示已保存密钥</small></label>
+            </div>
+          </div>
+
+          <div class="panel" data-primary="cli" hidden>
+            <label class="field"><span>选择已安装的 CLI</span><select id="cli_tool"><option value="claude">Claude Code CLI</option><option value="codex">Codex CLI</option><option value="gemini">Gemini CLI</option></select></label>
+            <button type="button" class="button button-outline" id="check-cli">检查本机 CLI</button>
+            <p id="cli-result" class="status muted">仅检测可执行文件是否存在，不读取 CLI 凭据或运行登录命令。</p>
+            <div class="notice">CLI 凭据调用桥接尚未实现。这里可以预先记录偏好，但不能直接用于 PPMA 推理。</div>
+          </div>
+
+          <div class="panel" data-primary="local" hidden>
+            <label class="field"><span>本地模型名称或路径</span><input id="local_model_path" placeholder="例如：/models/your-model（预留）" maxlength="256"></label>
+            <div class="notice">本地模型加载器尚未接入；当前不会下载、启动或调用模型。</div>
+          </div>
+        </section>
+
+        <section id="system1" class="card">
+          <div class="section-title"><div><span class="kicker">快速决策</span><h2>System 1 模型</h2>
+            <p>面向低延迟的分类、路由与 typed choice。独立 JEV 等适配器仍在规划中。</p></div><span class="step">03</span></div>
+          <div class="form-grid">
+            <label class="field"><span>运行方式</span><select id="system1_mode"><option value="inherit">沿用主模型（当前行为）</option><option value="jev">JEV 模型（预留）</option><option value="api">独立兼容接口（预留）</option><option value="local">本地 System 1（预留）</option></select></label>
+            <label class="field"><span>模型名称</span><input id="system1_model" value="JEV" maxlength="256"></label>
+            <label class="field"><span>System 1 API Base URL</span><input id="system1_base_url" type="url" placeholder="https://fast-model.example.com/v1" autocomplete="off"></label>
+            <label class="field"><span>System 1 API Key <em id="system1-key-state">未配置</em></span><input id="system1_api_key" type="password" placeholder="留空则保留已有密钥" autocomplete="new-password"></label>
+          </div>
+          <div class="notice" id="system1-hint">当前沿用 PPMA 已有的单模型决策路径。独立 System 1 调度尚未实现。</div>
+        </section>
+
+        <section id="security" class="card">
+          <div class="section-title"><div><span class="kicker">使用说明</span><h2>安全与生效范围</h2></div><span class="step">04</span></div>
+          <div class="information">
+            <p><strong>密钥不会回显。</strong> 保存后仅返回是否已配置，不在浏览器 localStorage、cookie 或代码仓中持久化。</p>
+            <p><strong>应用需要重启。</strong> URL 模式在重新启动 PPMA 并使用 --inference llm 时才会加载；不会热切换正在运行的任务。</p>
+            <p><strong>环境变量优先。</strong> 如果已经配置 PPMA_LLM_* 环境变量，会覆盖这里的对应运行参数。</p>
+          </div>
+          <label class="check-row"><input type="checkbox" id="clear_keys"> 同时清除已保存的两组 API Key（谨慎）</label>
+        </section>
+
+        <div class="actions">
+          <div><p id="save-message" role="status" aria-live="polite">没有未保存的修改</p><small>本地设置 · 不会影响 GitHub 仓库</small></div>
+          <div class="action-buttons"><button type="button" class="button button-outline" id="reset">重新加载</button><button type="submit" class="button button-dark" id="save">保存设置</button></div>
+        </div>
+      </form>
+      <footer>PPMA · Model Settings · 本地管理页面</footer>
+    </main>
+  </div>
+</body>
+</html>
