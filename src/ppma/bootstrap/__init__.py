@@ -43,7 +43,7 @@ from ppma.core.core import Core
 from ppma.core.observations import Observation, Observer, StateObserved
 from ppma.core.v0 import PluginSeed
 from ppma.core.views import Views
-from ppma.hyper_agent.adapters.models.llm import LLMClient
+from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.missions.sandbox import Sandbox

@@ -1,6 +1,6 @@
 """``ReplayAgent``: record/replay for the ``ask`` port over a cassette.
 
-Same semantics as the model-port wrappers (``adapters.models.replay``): in ``record`` mode a
+In ``record`` mode a
 request whose key is already recorded is answered from the cassette, otherwise the inner agent
 answers and the answer is appended; in ``replay`` mode the inner agent is never called and a
 request with no recorded answer raises ``ReplayMiss`` (permanent) after an ERROR log. The key is

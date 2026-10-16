@@ -5,7 +5,7 @@
 - On acceptance, supersedes: ADR-0017 (decomposition inside the one Deliberation), ADR-0019
   (intake and action as phases of Deliberation), ADR-0022 (the demo's temporary inference
   ladder); amends ADR-0009 (the single entry point is `EpistemicCoreV0.handle`, not
-  `Deliberation.run`) and ADR-0008 (`ask` replaces the six capability ports; the ports go with
+  `Deliberation.run`) and ADR-0008 (`ask` replaces the six capability ports, removed with
   #278 S3)
 - Spec: `docs/specs/epistemic-core-v0.md` §3, §6, §8, §13–§15
 
@@ -56,7 +56,7 @@ and is the default since #307; the pipeline goes with #278.
 ## Consequences
 
 - `core/deliberation.py`, `core/gate.py`, `core/pipeline/` and the legacy facade are removed
-  (#278 S1); the six model ports, their adapters and the hand-written fixtures follow (S3).
+  (#278 S1); the six model ports, their adapters and the hand-written fixtures with S3.
 - AGENTS.md §7 names `EpistemicCoreV0.handle` and `ask`; ARCHITECTURE.md §6 (action) is
   rewritten around the Commander (S5).
 - The demo profile keeps its runtime (clock, director, sequencer, `/_demo`) and runs the same

@@ -1,5 +1,5 @@
-"""Record/replay for the HyperAgent ports: cassettes, readable fixture packs, fixture times.
+"""Record/replay for the HyperAgent ``ask`` port: the cassette.
 
-``cassette`` stores and matches recorded answers; ``fixtures`` reads hand-written packs
-(``docs/fixtures.md``); ``fixture_times`` resolves epoch-relative times in them.
+``cassette`` stores recorded ``ask`` answers keyed by the canonical request and matches them on
+replay; ``agents.replay.ReplayAgent`` is the wrapper that uses it.
 """

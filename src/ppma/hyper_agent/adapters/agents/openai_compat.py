@@ -23,7 +23,7 @@ from ppma.hyper_agent.adapters.agents._render import (
     answer_with_reask,
     render_body,
 )
-from ppma.hyper_agent.adapters.models.llm import LLMClient, LLMError, LLMTransientError
+from ppma.hyper_agent.adapters.agents.llm_client import LLMClient, LLMError, LLMTransientError
 from ppma.hyper_agent.ports import (
     AskAnswer,
     AskRequest,

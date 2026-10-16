@@ -1,0 +1,55 @@
+"""The ``Harness`` port: a structural Protocol any mission runner satisfies."""
+
+import asyncio
+from datetime import UTC, datetime
+from pathlib import Path
+
+from ppma.hyper_agent.ports import (
+    Budget,
+    DispatchEnvelope,
+    DispatchOutcome,
+    DispatchResult,
+    Harness,
+    ModelProvenance,
+    Usage,
+)
+
+
+class _StubHarness:
+    @property
+    def name(self) -> str:
+        return "stub"
+
+    async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
+        return DispatchResult(
+            dispatch_id=envelope.dispatch_id,
+            outcome=DispatchOutcome.COMPLETED,
+            report="done",
+            evidence=(),
+            artifacts=(),
+            log="",
+            proposed_delta=None,
+            usage=Usage(),
+            provenance=ModelProvenance(adapter="stub", model=None, at=datetime.now(UTC)),
+        )
+
+
+async def use_harness(harness: Harness, envelope: DispatchEnvelope) -> DispatchResult:
+    return await harness.run(envelope)
+
+
+def test_harness_protocol_runs(tmp_path: Path) -> None:
+    envelope = DispatchEnvelope(
+        dispatch_id="j1",
+        goal="goal",
+        completion_criteria=("c",),
+        context=(),
+        tool_scope=(),
+        budget=Budget(max_wall_seconds=60),
+        deadline=None,
+        stop_conditions=(),
+        workspace=tmp_path,
+    )
+    result = asyncio.run(use_harness(_StubHarness(), envelope))
+    assert result.dispatch_id == "j1"
+    assert result.outcome is DispatchOutcome.COMPLETED

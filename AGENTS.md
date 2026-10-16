@@ -70,7 +70,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   routes are implemented. `fake` remains the conformance backend. Health demo inference is an
   explicitly attributed hand-written fixture substitute; no empirical confidence learning or real
   model/harness calls are claimed. A server launch starts a fresh take; diagnostic tap and command
-  delivery/expiry recovery are not durable. Details: `docs/fixtures.md` and the integration plan.
+  delivery/expiry recovery are not durable. Details: `docs/fixtures.md` (removed with #278 S3) and the integration plan.
 - 2026-10-12 — **Demo review fixes** (stacked on PR #70): clock moves step through deadlines in
   order; demo ids are deterministic per take; a decision may issue commands and queue a dispatch;
   action passes are attributed to the change they review; built-in fixtures report
@@ -125,7 +125,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   under the demo profile's `--inference {builtin,llm,record,replay}`. `record`/`replay` key the
   cassette by the exact request content (the replay wrappers' default keys); a replay miss logs
   ERROR. `--calibration` loads suite TOML
-  confidence into the `FixedCalibrator` (ADR-0013). `fake` is unchanged. Details: `docs/fixtures.md`.
+  confidence into the `FixedCalibrator` (ADR-0013). `fake` is unchanged. Details: `docs/fixtures.md` (removed with #278 S3).
 - 2026-10-13 — **App-reported goals show their source (PPMA#87)**: an app-held record reported by
   its authoritative app (the `goal` category's identity source, e.g. `health.goal_set`,
   `diet.target_set`, `workout.plan_set`) is a memory item with origin `app` and the source's
@@ -209,6 +209,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   hub-linking of commands and dispatches in `commit`; `SURFACE_TRIGGER_PREFIXES` names only
   `surface/entries/`, `surface/work/` and `surface/wake/`; the activity board no longer reads hub
   names (`hub_id` stays `null` in `/_demo/status`, spec §16). ADR-0025 records the model.
+- 2026-10-16 — **Six model ports and the fixture adapters removed (#278 S3)**: `hyper_agent/ports/
+  models.py` (`decide`, `extract`, `perceive`, `generate`, `embed`), `adapters/models/` (the
+  built-in health inference `builtin:demo-health`, fake, replay, the attend gate, the LLM prompt
+  framing), `adapters/harnesses/{fake,replay,demo,llm}`, `adapters/replay/{fixtures,
+  fixture_times}` (the version-1 hand-written fixture format), `examples/*.json` and
+  `docs/fixtures.md` are gone; the cassette holds `ask` records only; the OpenAI-compatible client
+  lives in `adapters/agents/llm_client.py`. `ask` and `Harness` are the ports (ADR-0026).
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
@@ -221,7 +228,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 | Contract / API | `docs/contract.md`, ADR-0003…0007, ADR-0011 |
 | Core components | `ARCHITECTURE.md`, ADR-0008, 0009 |
 | Models, harnesses, storage | `ARCHITECTURE.md` §3, ADR-0008 |
-| Demo inference behaviour | `docs/specs/demo-inference-rules.md` (PPMA#106) |
+| The Core's model questions | `docs/specs/epistemic-core-v0.md` §13 and `epistemic-core-v0-prompts.md` |
 | CI, tooling | ADR-0010, §10–11 below |
 | Product intent ("why") | `docs/vision/wavefront.md`, `docs/vision/concept-v13.md` |
 
@@ -298,8 +305,9 @@ src/ppma/            one directory per component (ADR-0023); ARCHITECTURE.md §3
   missions/          Missions (scope: #169): sandbox, worker, result staging
   storage/           Storage: ports/ (read.py / write.py — write ports importable only by core.commit)
     adapters/          in-memory, SQLite
-  hyper_agent/       HyperAgent: ports/ (ask, Harness; the six model ports go with #278 S3)
-    adapters/          models/ harnesses/ replay/ — with storage/adapters, the only home of vendor SDKs
+  hyper_agent/       HyperAgent: ports/ (ask, Harness, errors, types)
+    adapters/          agents/ (fake, claude_code, openai_compat + llm_client, replay, routing), harnesses/ (ask),
+                       replay/ (cassette) — with storage/adapters, the only home of vendor SDKs
   common/            boundary types and Protocols (empty until #152)
   bootstrap/         composition root: config → adapters (demo_config.py: suite guide)
   cli.py             `ppma` command
@@ -344,14 +352,15 @@ deprecate old); new message types use a namespace (`<app>.*`, or reserved `ppma.
 
 ## 8. Adding an adapter (model, harness, storage)
 
-1. Implement the port's Protocol in `src/ppma/hyper_agent/adapters/<models|harnesses>/<name>.py`
-   (models, harnesses) or `src/ppma/storage/adapters/<name>.py` (storage).
+1. Implement the port's Protocol in `src/ppma/hyper_agent/adapters/agents/<name>.py` (an
+   `Agent` behind `ask`; a harness is `AskHarness` over an agent) or
+   `src/ppma/storage/adapters/<name>.py` (storage).
 2. Import the vendor SDK there only. Add the SDK as an **optional extra** in `pyproject.toml`
    (e.g. `ppma[anthropic]`), never a core dependency.
 3. Register it in `bootstrap/` config. Secrets come from env vars (document them in `.env.example`).
 4. Unit-test it against recorded/fake responses. Real calls only in `@pytest.mark.live` tests.
-5. Models whose confidence is not calibrated must say so (`calibrated=False`); the Epistemic
-   Core's calibration layer handles it.
+5. An answer's confidence is never calibrated by the agent (`AskAnswer.calibrated=False` unless
+   a System-1 model says otherwise); the Epistemic Core's calibration layer handles it.
 
 ## 9. Tests
 
