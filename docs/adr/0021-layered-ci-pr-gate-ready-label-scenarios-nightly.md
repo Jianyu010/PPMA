@@ -171,8 +171,12 @@ and its model use drifting.
    Nothing schedules it, and the MacBook's `claude` is not wired into any CI.
 
 **Consequences.**
-- `.github/workflows/{ci,hygiene,gate,nightly,opencode-review}.yml` are GitHub Actions jobs. They
-  are retired or reduced to triggers as planned in #342; this amendment changes none of them.
+- `.github/workflows/{ci,hygiene,gate,nightly}.yml` are GitHub Actions jobs. They are retired as
+  planned in #342; this amendment changes none of them. `opencode-review.yml` is not part of the
+  CI chain: it is the owner's own advisory review (decision 9 unchanged) and stays.
+- The chain is meant to run end to end without a person, releases included (version bump,
+  CHANGELOG, `contracts-v*` tag); how is settled in #342, since AGENTS.md §6 still has a
+  human push the release tag.
 - A night costs model calls. The soak is kept small (one history, three operations, two clock
   moves), and its call counts are reported every night.
 - Thresholds are first guesses and are tuned on real nights before any rollback reads them.
