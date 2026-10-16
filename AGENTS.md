@@ -224,6 +224,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   has no job left. `ci/` (the S1+S2 golden and the suite pin), `make scenarios`/`scenarios-bless`,
   the gate's scenario job and the nightly's takes are gone; `merge-gate` follows `ready` and tier
   1; the nightly is tier 1. ADR-0021 is amended (Proposed). Verification is functional (spec §17).
+- 2026-10-16 — **Runtime seams of the legacy path removed (#319)**: the in-memory command-expiry
+  timers (`ExpiryTimers`, `Runtime(expiry_grace=…)`; every expiry is a committed timer, its grace
+  is `ExpiryPolicy.grace`), the sequencer's intake batches and `Doorbell.record_batch` (PPMA#168;
+  batching is the import session's job), `EventTrigger.batch` and the legacy `hub_action` timer
+  case. `runtime/timers/activation.py` only names the sleep seam.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).

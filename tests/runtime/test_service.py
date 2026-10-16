@@ -15,12 +15,11 @@ import anyio
 import pytest
 
 from ppma.core.expiry import ExpiryPolicy
-from ppma.core.triggers import EventTrigger
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma.hyper_agent.ports.harness import DispatchEnvelope, DispatchResult
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.demo.clock import DemoClock
-from ppma.runtime.service import Runtime, _causes
+from ppma.runtime.service import Runtime
 from ppma_contracts.converse import ConverseDelta, ConverseDone, ConverseRequest
 from ppma_contracts.ingest import MessageBatch
 from ppma_contracts.manifest import AppManifest
@@ -381,11 +380,3 @@ async def test_an_app_event_is_recorded_and_decided(tmp_path: Path) -> None:
         assert any(request.task == "ingest.gate" for request in built.agent.requests)
     finally:
         await built.runtime.stop()
-
-
-def test_a_batched_event_trigger_causes_the_whole_batch() -> None:
-    messages = tuple(helpers.event(_SPACE, "notes.page_saved") for _ in range(3))
-    single = EventTrigger(_SPACE, 1, messages[0])
-    batched = EventTrigger(_SPACE, 1, messages[0], batch=messages)
-    assert _causes(single) == (messages[0].id,)
-    assert _causes(batched) == tuple(message.id for message in messages)
