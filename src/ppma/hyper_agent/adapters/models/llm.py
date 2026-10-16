@@ -18,6 +18,7 @@ import asyncio
 import json
 import math
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
@@ -59,13 +60,16 @@ def post_json(
     url: str, headers: dict[str, str], body: dict[str, Any], timeout: float
 ) -> dict[str, Any]:
     """Default transport: a single stdlib POST returning the decoded JSON object."""
+    if urllib.parse.urlsplit(url).scheme not in {"http", "https"}:
+        raise LLMError("chat-completions URL must use http or https")
     request = urllib.request.Request(
         url,
         data=json.dumps(body).encode("utf-8"),
         headers={"Content-Type": "application/json", **headers},
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    # The scheme is checked above; urllib also rejects redirects to non-HTTP(S) schemes.
+    with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310
         decoded = json.loads(response.read().decode("utf-8"))
     if not isinstance(decoded, dict):
         raise LLMError("chat-completions response is not a JSON object")

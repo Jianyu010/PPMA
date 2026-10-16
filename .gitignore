@@ -29,3 +29,4 @@ node_modules/
 
 # Local runtime data (fake/dev profiles)
 .ppma/
+.data/

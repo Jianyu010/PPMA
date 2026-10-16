@@ -63,13 +63,30 @@ jobs:
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: make arch
 
-      - name: Tests (make test)
+      - name: Security (make security)
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
-        run: make test
+        run: make security
 
       - name: Conformance vs fake backend (make conformance-fake)
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: make conformance-fake
+
+      - name: Offline coverage budgets
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: make coverage
+
+      - name: Offline API performance budget
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: make performance
+
+      - name: Upload quality evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: offline-quality-${{ github.sha }}
+          path: .data/ci
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Contract drift (make contracts-check)
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}

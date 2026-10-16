@@ -7,7 +7,11 @@ RUN := uv run --locked
 .DEFAULT_GOAL := check
 .PHONY: check lint fmt types arch test hygiene secrets scenarios scenarios-bless nightly conformance-fake contracts contracts-check contracts-breaking conformance contracts-ts
 
-check: lint types arch test conformance-fake contracts-check contracts-breaking ## Full gate = CI
+check: lint types arch security coverage performance conformance-fake contracts-check contracts-breaking ## Full gate = CI
+
+.PHONY: security
+security: ## Bandit medium/high findings and scanner errors in all production packages
+	$(RUN) python scripts/security_gate.py
 
 lint: ## Lint + formatting check (ruff)
 	$(RUN) ruff check .
@@ -23,8 +27,15 @@ types: ## Static types (mypy --strict)
 arch: ## Import boundaries (AGENTS.md §4 invariants 3-7, layer order)
 	$(RUN) lint-imports
 
-test: ## Unit + integration tests, fake adapters only
-	$(RUN) pytest
+test: ## Unit + integration tests with coverage, fake adapters only
+	$(RUN) pytest --cov=ppma --cov=ppma_contracts --cov=scripts --cov-branch --cov-report=json:.data/ci/coverage.json --cov-report=xml:.data/ci/coverage.xml --cov-report=term:skip-covered
+
+.PHONY: coverage performance
+coverage: test ## Validate fresh test evidence: line >=90%, branch >=85%
+	$(RUN) python scripts/coverage_gate.py
+
+performance: ## Offline API P95 <=100ms; 200 events plus warmup and bounded drain
+	$(RUN) python -m scripts.performance_gate
 
 # ---- Layered CI beyond `make check` (ADR-0021). Tier 1 also runs `hygiene` and `secrets`;
 # tier 3 (`scenarios`) runs when a maintainer adds `ready`; tier 5 (`nightly`) runs on main.
