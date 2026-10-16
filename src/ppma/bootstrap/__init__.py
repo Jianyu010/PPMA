@@ -50,6 +50,7 @@ from ppma.core.facade import PluginSeed
 from ppma.core.observations import Observation
 from ppma.core.views import Views
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
+from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.agents.tally import TallyAgent
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import Agent
@@ -394,14 +395,18 @@ def build(
         directory = DataDir((data_dir or default_data_dir()).expanduser())
         directory.prepare()
         files = DiskFileStore(directory.files)
-    inner = agent_instance or build_agent(
-        agent,
-        clock=_utcnow,
-        model=agent_model,
-        client=client,
-        cassette=store,
-        inference_mode=inference,
-        files=files.resolve,
+    inner = (
+        _with_cassette(agent_instance, store, inference)
+        if agent_instance
+        else build_agent(
+            agent,
+            clock=_utcnow,
+            model=agent_model,
+            client=client,
+            cassette=store,
+            inference_mode=inference,
+            files=files.resolve,
+        )
     )
     built_agent = TallyAgent(inner, mode=inference, cassette=store)
     calibrator = load_calibration(calibration) if calibration is not None else None
@@ -416,6 +421,16 @@ def build(
         live=live,
     )
     return _app(wired, auth=authenticator, data_dir=directory, inference=_tally(built_agent))
+
+
+def _with_cassette(agent: Agent, store: CassetteStore | None, inference: str) -> Agent:
+    """A handed-in agent (tests) behind the same cassette ``build_agent`` would give a built one:
+    ``record`` records its answers, ``replay`` answers from the cassette and never calls it."""
+    if store is None:
+        return agent
+    if inference == "replay":
+        return ReplayAgent(store, clock=_utcnow)
+    return ReplayAgent(store, inner=agent, clock=_utcnow)
 
 
 def _tally(agent: Agent) -> Callable[[], Any] | None:

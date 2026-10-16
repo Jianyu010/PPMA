@@ -190,3 +190,21 @@ def test_strict_auth_over_the_in_memory_fake_profile_warns(
     with caplog.at_level("WARNING", logger="ppma.bootstrap"):
         build("fake", auth="strict")
     assert any("app tokens" in record.getMessage() for record in caplog.records)
+
+
+def test_a_handed_in_agent_records_into_and_replays_from_the_cassette(tmp_path: Path) -> None:
+    import asyncio
+
+    from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+    from ppma.hyper_agent.ports.ask import AskRequest, TextShape
+
+    cassette = tmp_path / "night.json"
+    request = AskRequest(task="t", instructions="i", question="q", shape=TextShape())
+    recorder = build("fake", agent_instance=FakeAgent(), inference="record", cassette=cassette)
+    asyncio.run(recorder.state.core._events._asks._agent.ask(request))
+    assert cassette.is_file(), "a handed-in agent's answers are recorded"
+    replayed = build("fake", agent_instance=FakeAgent(), inference="replay", cassette=cassette)
+    agent = replayed.state.core._events._asks._agent
+    asyncio.run(agent.ask(request))
+    assert agent.snapshot()["hits"]["asks"] == 1
+    assert agent.snapshot()["live"]["asks"] == 0

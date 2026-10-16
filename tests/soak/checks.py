@@ -76,18 +76,30 @@ def failed_trigger_entries(seen: Observation) -> list[dict[str, Any]]:
 
     The ledger tap shows a ``ppma.trigger_failed`` as a ``failure`` entry
     (``runtime/observe/tap.py``); an ``event`` of that type is matched too, in case a tap ever
-    records it as an event.
+    records it as an event. The Core records one failure both ways (the event names the NOOP
+    decision), so entries are counted once per decision id.
     """
-    return [
-        entry
-        for entry in seen.ledger
-        if entry.get("kind") == "failure"
-        or (entry.get("kind") == "event" and entry.get("type") == TRIGGER_FAILED)
-        or (
-            entry.get("kind") == "decision"
-            and str(entry.get("rationale") or "").startswith(FAILURE_RATIONALE)
+    found: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for entry in seen.ledger:
+        failed = (
+            entry.get("kind") == "failure"
+            or (entry.get("kind") == "event" and entry.get("type") == TRIGGER_FAILED)
+            or (
+                entry.get("kind") == "decision"
+                and str(entry.get("rationale") or "").startswith(FAILURE_RATIONALE)
+            )
         )
-    ]
+        if not failed:
+            continue
+        payload = entry.get("payload") or {}
+        decision = entry.get("decision_id") or payload.get("decision_id")
+        if decision is not None:
+            if decision in seen_ids:
+                continue
+            seen_ids.add(str(decision))
+        found.append(entry)
+    return found
 
 
 def failed_triggers(seen: Observation) -> Check:

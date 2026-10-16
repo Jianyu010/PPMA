@@ -141,3 +141,16 @@ def test_a_ui_ask_or_an_expired_command_is_not_owed() -> None:
         _command(11, "c5", expires_at="2026-10-14T00:00:00+00:00"),
     ]
     assert _failed(seen) == {}
+
+
+def test_one_failed_trigger_is_counted_once() -> None:
+    from tests.soak.checks import failed_trigger_entries
+
+    seen = Observation(
+        ledger=[
+            {"kind": "failure", "cursor": 1, "decision_id": "d1", "reason": "boom"},
+            {"kind": "decision", "cursor": 2, "decision_id": "d1", "rationale": "could not x"},
+            {"kind": "decision", "cursor": 3, "decision_id": "d2", "rationale": "could not y"},
+        ]
+    )
+    assert [entry["cursor"] for entry in failed_trigger_entries(seen)] == [1, 3]
