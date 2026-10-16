@@ -3,15 +3,19 @@
 A pass-through wrapper over the agent the Core asks. Each answer is classified by its provenance
 (``ReplayAgent`` marks a cassette hit ``replay:``; anything else was answered live) and added to
 that side's tally of asks, calls and tokens; a ``ReplayMiss`` is counted as a miss and
-re-raised. ``snapshot`` renders the tally for ``/_demo/status``. The wrapper changes no request
-and no answer.
+re-raised. Any other failed ask is counted by kind and re-raised: ``transient`` (the lane retries
+it) or ``permanent``. ``tasks`` counts each task's live answers, hits, calls and failures, which is
+what the nightly soak compares night to night (PPMA#330). ``snapshot`` renders the tally for
+``/_demo/status``. The wrapper changes no request and no answer.
 """
 
 from dataclasses import dataclass
 from typing import Any
 
 from ppma.hyper_agent.adapters.replay.cassette import REPLAY_MARK, CassetteStore, ReplayMiss
-from ppma.hyper_agent.ports import Agent, AskAnswer, AskRequest
+from ppma.hyper_agent.ports import Agent, AskAnswer, AskRequest, TransientInferenceError
+
+_TASK_COUNTS = ("live", "hits", "calls", "transient", "permanent")
 
 
 @dataclass(slots=True)
@@ -53,6 +57,8 @@ class TallyAgent:
         self._live = _Side()
         self._hits = _Side()
         self._misses = 0
+        self._failures = {"transient": 0, "permanent": 0}
+        self._tasks: dict[str, dict[str, int]] = {}
 
     @property
     def name(self) -> str:
@@ -61,17 +67,25 @@ class TallyAgent:
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         """Ask the inner agent and count the answer by where it came from."""
+        task = self._tasks.setdefault(request.task, dict.fromkeys(_TASK_COUNTS, 0))
         try:
             answer = await self._inner.ask(request)
         except ReplayMiss:
             self._misses += 1
             raise
-        side = self._hits if answer.provenance.adapter.startswith(REPLAY_MARK) else self._live
-        side.add(answer)
+        except Exception as exc:
+            kind = "transient" if isinstance(exc, TransientInferenceError) else "permanent"
+            self._failures[kind] += 1
+            task[kind] += 1
+            raise
+        hit = answer.provenance.adapter.startswith(REPLAY_MARK)
+        (self._hits if hit else self._live).add(answer)
+        task["hits" if hit else "live"] += 1
+        task["calls"] += answer.calls
         return answer
 
     def snapshot(self) -> dict[str, Any]:
-        """The tally, JSON-ready: ``mode``, ``cassette``, ``live``, ``hits`` and ``misses``."""
+        """The tally, JSON-ready: mode, cassette, live, hits, misses, failures, per-task counts."""
         cassette = (
             {"path": str(self._cassette.path), "records": len(self._cassette)}
             if self._cassette is not None
@@ -83,4 +97,6 @@ class TallyAgent:
             "live": self._live.render(),
             "hits": self._hits.render(),
             "misses": self._misses,
+            "failures": dict(self._failures),
+            "tasks": {task: dict(counts) for task, counts in sorted(self._tasks.items())},
         }

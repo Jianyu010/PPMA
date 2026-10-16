@@ -247,6 +247,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `--inference record` starts a fresh cassette (an existing one with records is refused unless
   `--cassette-reuse`), `replay` refuses a missing cassette, startup logs the mode and record count,
   and `/_demo/status` has `inference`: live calls against cassette hits, with call and token counts.
+- 2026-10-16 — **Nightly becomes a live-model soak (#330, draft)**: `make soak` (by hand, never
+  scheduled, not in CI) imports a light history and posts a diet photo, a tennis mail and a 3 h
+  run in parallel to stand-in apps on `claude-code` with recording on. It fails only on errors,
+  no response or a silent dead end, and writes a JSON report of call metrics compared with the
+  previous night (`.ppma/soak/`). The semantic replay key and the replayed nightly (#329) are
+  dropped. ADR-0021 Amendment 2 (CI on a dedicated machine, no Actions jobs) is Proposed.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
@@ -413,6 +419,7 @@ make contracts                       # re-export contracts/generated/ (contracts
 uv run ppma serve --profile fake     # local backend: v0 Core on the fake agent (app-dev mock)
 make hygiene | secrets               # tier 1 PR rules (needs gh) / secrets scan (needs gitleaks)
 make nightly                         # tier 5 locally: tier 1 on main
+make soak [SOAK_ARGS=...]            # live soak by hand (claude-code, spends tokens); report in .ppma/soak/
 uv run pytest -m live                # live-model system tests (needs an agent; never in PR CI)
 ```
 

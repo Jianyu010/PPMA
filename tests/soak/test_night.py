@@ -1,0 +1,96 @@
+"""A whole soak night on the fake agent (#330; no real model call, invariant 12).
+
+The driver, the stand-in apps, the checks and the metrics together: a night where the Commander
+issues a command passes and counts it; a night whose Commander always fails is reported as failed
+triggers; the meal photo reaches the model questions as an image attachment.
+"""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ppma.bootstrap import build
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.ports import AskRequest, PermanentInferenceError
+from tests.api import system_helpers as v0
+from tests.soak import driver, scenario
+from tests.soak.__main__ import main
+from tests.soak.checks import run_checks
+from tests.soak.metrics import measure
+
+FAST = {"stall_seconds": 5.0, "phase_timeout": 60.0, "drain_timeout": 30.0}
+
+
+def _notify_diet(request: AskRequest) -> dict[str, Any]:
+    return v0.decide([v0.notify_in_view(request, target="diet")])
+
+
+async def _night(tmp_path: Path, agent: FakeAgent) -> driver.Observation:
+    app = build(
+        "demo",
+        sandbox_root=tmp_path / "sandbox",
+        agent_instance=agent,
+        inference="record",
+        cassette=tmp_path / "night.cassette.json",
+    )
+    async with app.router.lifespan_context(app):
+        return await driver.play(app, **FAST)
+
+
+@pytest.mark.anyio
+async def test_a_night_with_a_command_passes_and_is_measured(tmp_path: Path) -> None:
+    agent = FakeAgent({"command.decide": [_notify_diet, v0.SILENT_DECIDE]}, clock=v0.utcnow)
+    seen = await _night(tmp_path, agent)
+    assert [check.name for check in run_checks(seen) if not check.ok] == []
+    commands = [entry for entry in seen.ledger if entry["kind"] == "command"]
+    outcomes = [entry for entry in seen.ledger if entry["kind"] == "outcome"]
+    assert commands
+    assert {o["command_id"] for o in outcomes} >= {c["command_id"] for c in commands}
+    metrics = measure(seen)
+    assert metrics["model_calls"] == len(agent.requests) > 0
+    assert metrics["commands"] == len(commands)
+    assert metrics["events"] == len(outcomes) + sum(len(i.messages) for i in scenario.HISTORY) + 3
+    assert set(seen.phases) == {"history", "operations", "clock-1"}
+
+
+@pytest.mark.anyio
+async def test_the_meal_photo_reaches_the_model_as_an_image(tmp_path: Path) -> None:
+    agent = FakeAgent({}, clock=v0.utcnow)
+    await _night(tmp_path, agent)
+    photo = [
+        request
+        for request in agent.requests
+        if (v0.block(request, "EVENT") or {}).get("id") == scenario.PHOTO.id
+    ]
+    gate_and_extract = [r for r in photo if r.task in ("ingest.gate", "ingest.extract")]
+    assert {r.task for r in gate_and_extract} == {"ingest.gate", "ingest.extract"}
+    for request in gate_and_extract:
+        assert [a.mime_type for a in request.attachments] == ["image/png"]
+        assert request.attachments[0].uri == scenario.PHOTO.resources[0].uri
+
+
+@pytest.mark.anyio
+async def test_a_commander_that_always_fails_fails_the_night(tmp_path: Path) -> None:
+    agent = FakeAgent({"command.decide": PermanentInferenceError("broken")}, clock=v0.utcnow)
+    seen = await _night(tmp_path, agent)
+    failed = {check.name for check in run_checks(seen) if not check.ok}
+    assert failed == {"failed_triggers", "failed_asks"}
+    assert measure(seen)["failed_decisions"] > 0
+    assert measure(seen)["failed_asks"] > 0
+
+
+def test_the_cli_writes_a_report_and_compares_the_next_night(tmp_path: Path) -> None:
+    args = ["--agent", "fake", "--out", str(tmp_path), "--stall-seconds", "5"]
+    args += ["--phase-timeout", "60"]
+    assert main(args) == 0
+    assert main(args) == 0
+    reports = sorted(p for p in tmp_path.glob("soak-*.json") if ".cassette" not in p.name)
+    assert len(reports) == 2, reports
+    first, second = (json.loads(path.read_text()) for path in reports)
+    assert first["passed"]
+    assert first["previous"] is None
+    assert second["previous"] == str(reports[0])
+    assert second["comparison"]["breaches"] == []
+    assert Path(second["run"]["cassette"]).is_file()

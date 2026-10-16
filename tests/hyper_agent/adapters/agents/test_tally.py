@@ -10,7 +10,15 @@ from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.agents.tally import TallyAgent
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore, ReplayMiss
-from ppma.hyper_agent.ports import AskAnswer, AskRequest, ContextBlock, JsonShape, Usage
+from ppma.hyper_agent.ports import (
+    AnswerShapeError,
+    AskAnswer,
+    AskRequest,
+    ContextBlock,
+    JsonShape,
+    TransientInferenceError,
+    Usage,
+)
 
 FIXED_TIME = datetime(2026, 10, 16, 8, 0, 0, tzinfo=UTC)
 
@@ -62,6 +70,10 @@ def test_live_mode_counts_every_answer_as_live() -> None:
     }
     assert snapshot["hits"]["asks"] == 0
     assert snapshot["misses"] == 0
+    assert snapshot["failures"] == {"transient": 0, "permanent": 0}
+    assert snapshot["tasks"] == {
+        "ingest.gate": {"live": 2, "hits": 0, "calls": 2, "transient": 0, "permanent": 0}
+    }
     assert tally.name == "costly"
 
 
@@ -80,6 +92,8 @@ def test_record_mode_counts_live_calls_and_hits_apart(tmp_path: Path) -> None:
         "input_tokens": 10,
         "output_tokens": 2,
     }
+    assert snapshot["tasks"]["ingest.gate"]["live"] == 2
+    assert snapshot["tasks"]["ingest.gate"]["hits"] == 1
 
 
 def test_replay_mode_counts_hits_and_misses(tmp_path: Path) -> None:
@@ -94,3 +108,26 @@ def test_replay_mode_counts_hits_and_misses(tmp_path: Path) -> None:
     assert snapshot["live"]["asks"] == 0
     assert snapshot["hits"]["asks"] == 1
     assert snapshot["misses"] == 1
+
+
+def test_failed_asks_are_counted_by_kind_and_re_raised() -> None:
+    agent = FakeAgent(
+        {"ingest.gate": [TransientInferenceError("timeout"), AnswerShapeError("bad"), {"x": 1}]},
+        clock=lambda: FIXED_TIME,
+    )
+    tally = TallyAgent(agent)
+    with pytest.raises(TransientInferenceError):
+        asyncio.run(tally.ask(_request()))
+    with pytest.raises(AnswerShapeError):
+        asyncio.run(tally.ask(_request()))
+    asyncio.run(tally.ask(_request()))
+    snapshot = tally.snapshot()
+    assert snapshot["failures"] == {"transient": 1, "permanent": 1}
+    assert snapshot["live"]["asks"] == 1
+    assert snapshot["tasks"]["ingest.gate"] == {
+        "live": 1,
+        "hits": 0,
+        "calls": 1,
+        "transient": 1,
+        "permanent": 1,
+    }
