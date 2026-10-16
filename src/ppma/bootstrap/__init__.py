@@ -7,11 +7,14 @@ them in the contract API with a lifespan that starts and stops the Runtime.
 
 Profiles:
 
-- ``fake`` — deterministic fake inference over in-memory storage (docs/plans/2026-10-09-phase2-
-  fake-backend.md); no ``/_demo`` routes.
-- ``demo`` — typed memory intake and surface action over SQLite, with declared hand-written
-  inference fixtures, optional suite-authored replay, a shared director-controlled clock,
-  bounded proposal-only dispatches, and demo operational routes (PPMA#54).
+- ``fake`` — the Epistemic Core v0 on the fake agent over in-memory storage
+  (docs/plans/2026-10-09-phase2-fake-backend.md); no ``/_demo`` routes.
+- ``demo`` — the same Core over SQLite with a shared director-controlled clock, bounded
+  proposal-only dispatches, the suite guide as a plug-in and demo operational routes (PPMA#54);
+  ``--agent`` picks the agent, ``--inference record|replay`` wraps it in a cassette.
+
+``--core legacy`` selects the pipeline of ADR-0016 to ADR-0019 with the hand-written fixture
+inference, kept for one PR cycle (#305).
 """
 
 import asyncio
@@ -83,7 +86,8 @@ from ppma.storage.adapters.sqlite import SqliteEventLedger, SqliteStateStore, ma
 from ppma_contracts.ids import new_ulid
 
 _PROFILES = ("fake", "demo")
-_CORES = ("legacy", "v0")
+_CORES = ("v0", "legacy")
+"""The Cores ``--core`` can name; ``v0`` is the default, ``legacy`` stays one PR cycle (#305)."""
 _INFERENCE_MODES = ("builtin", "llm", "record", "replay")
 
 _LLM_MODES = frozenset({"llm", "record", "replay"})
@@ -198,7 +202,7 @@ def _wire(
     bounded_context: bool = True,
     intake_batch_size: int = 1,
     after_id: str | None = None,
-    core: str = "legacy",
+    core: str = "v0",
     agent: Agent | None = None,
     plugins: Sequence[PluginSeed] = (),
     live: bool = False,
@@ -213,9 +217,10 @@ def _wire(
     ``bounded_context`` enables the per-task context selector (PPMA#112); the hand-written demo
     inference scans the whole history, so the demo profile turns it off unless the LLM adapter
     answers (``demo_bounded_context``).
-    ``core="v0"`` wires the Epistemic Core v0 (Ingestor, Commander, plug-ins, skeleton) over
-    the same stores, with ``agent`` behind every model question (plan 2026-10-16 §9.2); the
-    legacy pipeline is untouched.
+    ``core="v0"`` (the default) wires the Epistemic Core v0 (Ingestor, Commander, plug-ins,
+    skeleton) over the same stores, with ``agent`` behind every model question (plan 2026-10-16
+    §9.2; a missing agent is the fake one). ``core="legacy"`` wires the legacy pipeline, kept for
+    one PR cycle (#305).
     """
     ledger: InMemoryEventLedger | SqliteEventLedger
     state: InMemoryStateStore | SqliteStateStore
@@ -233,14 +238,12 @@ def _wire(
     )
     committer = Committer(ledger, state, clock=clock, observe=observer, ids=ids)
     if core == "v0":
-        if agent is None:
-            raise ValueError("--core v0 needs an agent")
         return _wire_v0(
             sandbox_root,
             ledger,
             state,
             committer,
-            agent,
+            agent if agent is not None else build_agent("fake", clock=clock),
             clock=clock,
             horizon=horizon,
             parked=parked,
@@ -456,7 +459,7 @@ def _llm_ports(
 def _build_fake(
     sandbox_root: Path,
     *,
-    core: str = "legacy",
+    core: str = "v0",
     agent: Agent | None = None,
     plugins: Sequence[PluginSeed] = (),
 ) -> FastAPI:
@@ -486,7 +489,7 @@ def _build_demo(
     intake_batch_size: int = 1,
     take: TakeDirectory | None = None,
     resume_start: datetime | None = None,
-    core: str = "legacy",
+    core: str = "v0",
     agent_factory: Callable[[Callable[[], datetime]], Agent] | None = None,
     plugins: Sequence[PluginSeed] = (),
     live: bool = False,
@@ -606,7 +609,7 @@ def build(
     intake_batch_size: int | None = None,
     take_dir: Path | None = None,
     resume: bool = False,
-    core: str = "legacy",
+    core: str = "v0",
     agent: str = "fake",
     agent_model: str | None = None,
     plugins: Path | None = None,
@@ -623,10 +626,11 @@ def build(
     defaults to 1 for the built-in fixtures and 25 for ``llm``/``record``/``replay`` (PPMA#168).
     ``take_dir``/``resume`` (demo only) put the take in a fixed directory that survives a restart
     and can be reopened with ``resume`` (PPMA#227).
-    ``core="v0"`` runs the Epistemic Core v0 with ``agent`` (``fake``, ``claude-code``,
-    ``openai``; ``agent_model`` for the first) behind every model question, ``plugins`` a
-    directory of suite plug-ins registered at startup, and ``agent_instance`` an already-built
-    agent (tests); ``inference`` ``record``/``replay`` then wrap the agent in a cassette.
+    ``core="v0"`` (the default) runs the Epistemic Core v0 with ``agent`` (``fake``,
+    ``claude-code``, ``openai``; ``agent_model`` for the first) behind every model question,
+    ``plugins`` a directory of suite plug-ins registered at startup, and ``agent_instance`` an
+    already-built agent (tests); ``inference`` ``record``/``replay`` then wrap the agent in a
+    cassette. ``core="legacy"`` runs the legacy pipeline (one PR cycle, #305).
     """
     if core not in _CORES:
         raise ValueError(f"unknown core {core!r}; known: {', '.join(_CORES)}")

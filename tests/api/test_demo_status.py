@@ -28,7 +28,7 @@ async def _status(app: Any, *, space: str = DEMO) -> dict[str, Any]:
 
 @pytest.mark.anyio
 async def test_fake_profile_serves_no_status_route(tmp_path: Path) -> None:
-    app = build("fake", sandbox_root=tmp_path)
+    app = build("fake", core="legacy", sandbox_root=tmp_path)
     response = await helpers.request(app, "GET", "/_demo/status")
     assert response.status == 404
 

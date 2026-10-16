@@ -29,7 +29,11 @@ async def running_demo(
 ) -> AsyncIterator[Any]:
     """Build the demo app and run its lifespan (starts/stops the controller)."""
     app = build(
-        "demo", sandbox_root=tmp_path, inference_fixtures=fixtures, settle_timeout=settle_timeout
+        "demo",
+        core="legacy",
+        sandbox_root=tmp_path,
+        inference_fixtures=fixtures,
+        settle_timeout=settle_timeout,
     )
     async with app.router.lifespan_context(app):
         yield app
@@ -105,7 +109,7 @@ async def _settled(app: Any) -> None:
 
 @pytest.mark.anyio
 async def test_fake_profile_serves_no_demo_routes(tmp_path: Path) -> None:
-    app = build("fake", sandbox_root=tmp_path)
+    app = build("fake", core="legacy", sandbox_root=tmp_path)
     response = await helpers.request(app, "GET", "/_demo/clock")
     assert response.status == 404
 

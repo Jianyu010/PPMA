@@ -32,7 +32,7 @@ _ULID_KEYS = ("decision_id", "statement_id", "command_id")
 @asynccontextmanager
 async def running_take(take_dir: Path, *, resume: bool = False) -> AsyncIterator[Any]:
     """Build a demo app over ``take_dir`` and run its lifespan (starts/stops the controller)."""
-    app = build("demo", take_dir=take_dir, resume=resume)
+    app = build("demo", core="legacy", take_dir=take_dir, resume=resume)
     async with app.router.lifespan_context(app):
         yield app
 

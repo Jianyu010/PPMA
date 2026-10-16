@@ -385,6 +385,9 @@ in the user view. The architecture of event-to-memory promotion is under review 
 `--demo-epoch`
 (or `PPMA_DEMO_EPOCH`, date default 2026-10-13) must match the suite epoch configuration. It sets
 the initial demo clock to that date at 06:00 UTC and anchors readable fixtures' relative times.
+The default Core is v0 on the fake agent (`--core v0 --agent fake`, #307); `--agent` names the
+agent behind every model question and `--inference record|replay` wraps it in a cassette. The
+rest of this paragraph is the legacy pipeline, reached with `--core legacy` for one PR cycle:
 `--inference-fixtures` selects a complete author-written replay pack; missing or ambiguous calls
 fail explicitly, with no live-call fallback. Without a pack, the declared hand-written health
 inference and bounded draft/review harness fixtures are used. See `docs/fixtures.md`.
