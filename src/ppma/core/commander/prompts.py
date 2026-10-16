@@ -14,9 +14,10 @@ from ppma.core.commander.work import WorkRecord, render_work
 from ppma.core.surface.entry import Entry
 from ppma.core.surface.render import OpenWorkItem, render_entry, render_surface
 from ppma.hyper_agent.ports.ask import ContextBlock
+from ppma.hyper_agent.ports.tasks import Task
 
-DECIDE_TASK = "command.decide"
-EXIT_TASK = "command.exit_check"
+DECIDE_TASK = Task.COMMAND_DECIDE
+EXIT_TASK = Task.COMMAND_EXIT_CHECK
 
 DECIDE_FRAMING = """\
 You decide what PPMA does next for the user, through the user's apps. Something changed
