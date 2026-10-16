@@ -56,9 +56,14 @@ def build_report(
     if previous is not None:
         try:
             loaded = json.loads(previous.read_text(encoding="utf-8"))
-            before = loaded.get("metrics") if isinstance(loaded, dict) else None
         except (OSError, ValueError) as exc:
             previous_error = f"{previous}: {exc!r}"
+        else:
+            metrics_before = loaded.get("metrics") if isinstance(loaded, dict) else None
+            if isinstance(metrics_before, dict):
+                before = metrics_before
+            else:
+                previous_error = f"{previous}: no metrics object"
     return {
         "format": FORMAT,
         "run": run,

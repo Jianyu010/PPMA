@@ -88,7 +88,8 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    # Microseconds: two nights started in the same second must not share a report or a cassette.
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     report_path = args.out / f"{PREFIX}{stamp}.json"
     report = asyncio.run(night(args, report_path=report_path))
     print(summary(report))

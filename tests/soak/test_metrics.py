@@ -112,7 +112,11 @@ def test_an_unreadable_previous_report_costs_no_report(tmp_path: Path) -> None:
     ok = [Check("error_logs", "errors", True)]
     broken = tmp_path / "soak-20261016T000000Z.json"
     broken.write_text('{"metrics": {"model_calls"')
-    for previous in (broken, tmp_path / "missing.json"):
+    not_metrics = tmp_path / "soak-20261016T000001Z.json"
+    not_metrics.write_text('{"metrics": ["model_calls"]}')
+    not_a_report = tmp_path / "soak-20261016T000002Z.json"
+    not_a_report.write_text("[]")
+    for previous in (broken, not_metrics, not_a_report, tmp_path / "missing.json"):
         report = build_report(run={}, checks=ok, metrics=_metrics(), previous=previous)
         assert report["passed"] is True
         assert report["previous"] is None
