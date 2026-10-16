@@ -239,6 +239,9 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   the Commander, `ask`) are accepted; they supersede ADR-0016, 0017, 0018, 0019 and 0022 and amend
   ADR-0008, 0009 and 0013. ADR-0021 (layered CI) is accepted as amended (no scenario gate).
   Record/replay for demos and a replayed nightly: #324.
+- 2026-10-16 — **Contracts 0.3.0 released** (`contracts-v0.3.0`, #296): `import.*` session types,
+  `Explanation.summary`/`steps`, `StatementOrigin.app`, and `import` as a reserved namespace.
+  Suites pin the tag; the suite's move to it waits for the bridge (#137).
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
