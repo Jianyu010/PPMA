@@ -37,6 +37,7 @@ from __future__ import annotations
 import asyncio
 import warnings
 from dataclasses import dataclass
+from datetime import timedelta
 from enum import StrEnum
 from typing import Any, Protocol
 
@@ -159,7 +160,11 @@ class EngineScript:
 
     @classmethod
     def bad_config(cls) -> EngineScript:
-        """The request cannot be served as configured (an unresolvable attachment)."""
+        """The request cannot be served as configured (an unresolvable attachment).
+
+        The engine itself would answer validly, so an adapter that ignores the broken attachment
+        returns an answer and fails the check, instead of passing on a malformed reply.
+        """
         return cls(EngineBehaviour.BAD_CONFIG)
 
 
@@ -310,11 +315,11 @@ def check_one_reask(agent_factory: ScriptedAgentFactory) -> None:
     answer = _ask(agent, _request(JsonShape(SCHEMA)))
     assert answer.json == VALID_JSON, f"one re-ask: json={answer.json!r}, expected {VALID_JSON!r}"
     assert answer.calls == 2, f"one re-ask: calls={answer.calls}, expected 2"
-    _expect_answer_shape_error(
-        agent_factory(EngineScript.invalid_twice(INVALID_JSON)),
-        _request(JsonShape(SCHEMA)),
-        "one re-ask (twice invalid)",
-    )
+    try:
+        twice = agent_factory(EngineScript.invalid_twice(INVALID_JSON))
+    except UnsupportedScript as exc:
+        pytest.skip(f"two invalid answers cannot be expressed by this adapter: {exc.reason}")
+    _expect_answer_shape_error(twice, _request(JsonShape(SCHEMA)), "one re-ask (twice invalid)")
 
 
 def check_failure_classes(agent_factory: ScriptedAgentFactory) -> None:
@@ -359,8 +364,8 @@ def check_honesty(agent_factory: ScriptedAgentFactory) -> None:
         "honesty: provenance.adapter must be stable across calls"
     )
     assert first.provenance.at.tzinfo is not None, "honesty: provenance.at must be timezone-aware"
-    assert first.provenance.at.utcoffset() is not None, (
-        "honesty: provenance.at must carry a UTC offset"
+    assert first.provenance.at.utcoffset() == timedelta(0), (
+        f"honesty: provenance.at must be UTC, got offset {first.provenance.at.utcoffset()}"
     )
     for usage in (first.usage, second.usage):
         assert usage.input_tokens >= 0, "honesty: input_tokens must be non-negative"

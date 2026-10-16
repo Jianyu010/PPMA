@@ -19,6 +19,7 @@ import pytest
 from ppma.hyper_agent.adapters.agents._subprocess import CompletedRun, Invocation
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from tests.hyper_agent.conformance.kit import (
+    VALID_JSON,
     AgentConformance,
     EngineBehaviour,
     EngineScript,
@@ -76,6 +77,9 @@ class ScriptedRunner:
             if seconds is not None and invocation.timeout < seconds:
                 raise TimeoutError("conformance: the CLI exceeded the budget")
             return _run(text="late")
+        if behaviour is EngineBehaviour.BAD_CONFIG:
+            # The engine would answer; the adapter must refuse the request itself.
+            return _run(structured=VALID_JSON)
         return _run(text="unused")
 
 

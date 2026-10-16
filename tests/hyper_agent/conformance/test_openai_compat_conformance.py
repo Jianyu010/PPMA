@@ -19,6 +19,7 @@ import pytest
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from tests.hyper_agent.conformance.kit import (
+    VALID_JSON,
     AgentConformance,
     EngineBehaviour,
     EngineScript,
@@ -80,6 +81,10 @@ class ScriptedTransport:
             raise _http_error(status)
         if behaviour is EngineBehaviour.CONNECTION_DROPPED:
             raise ConnectionResetError("conformance: connection reset")
+        if behaviour is EngineBehaviour.BAD_CONFIG:
+            return _response(
+                json.dumps(VALID_JSON)
+            )  # the engine would answer; the adapter must refuse
         return _response("unused")
 
 
