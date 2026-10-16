@@ -336,10 +336,10 @@ async def test_reset_waits_for_inflight_ingress(
         old = app.state.demo.current
         original = old.runtime.doorbell.ingest
 
-        async def paused(space: str, batch: MessageBatch) -> Any:
+        async def paused(space: str, batch: MessageBatch, **kwargs: Any) -> Any:
             entered.set()
             await release.wait()
-            return await original(space, batch)
+            return await original(space, batch, **kwargs)
 
         monkeypatch.setattr(old.runtime.doorbell, "ingest", paused)
         sending = asyncio.create_task(_ingest(app, DEMO, helpers.event(DEMO, "notes.ping")))

@@ -33,7 +33,11 @@ a live backend answered (hover for which): engines, apps, feed and imports.
   and tiles for design review.
 - `desktop/`: the Electron shell (ADR-0027). It starts or attaches to PPMA, opens `/app/`, hides on
   close, quits from the tray, and hands the page the setup token over IPC (`window.ppmaShell`) —
-  only while the server is the sidecar it started. A 200 on `/app/` doesn't prove who is listening,
+  only while the server is the sidecar it started. The setup token is the owner token of auth v0
+  (ADR-0030): a new install's sidecar runs `ppma serve --auth strict` (`"auth": "dev"` in
+  `desktop.json` or `PPMA_AUTH=dev` for app development; a config from before `auth` stays on dev), the shell reads the token as the server does
+  (`PPMA_OWNER_TOKEN`, else `~/.config/ppma/setup-token`), and the page sends it as
+  `X-PPMA-Setup-Token` and as `Authorization: Bearer`, so it is the owner on the contract routes too. A 200 on `/app/` doesn't prove who is listening,
   so an attached PPMA gets no token (`PPMA_TRUST_ATTACHED=1` for development). A proper handshake
   (PPMA proving it holds the token) can replace this once #325's routes exist.
 - Errors from a live route are shown in plain words: the JSON body's `detail` string is displayed

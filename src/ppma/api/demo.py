@@ -1,15 +1,17 @@
 """Demo-only operational routes: clock, reset and ledger (outside the north contract; PPMA#54).
 
 Mounted only for the ``demo`` profile. These routes are the suite director's control surface and
-the PPMA stage's diagnostic feed; they carry **no auth** (the demo runs behind a loopback proxy)
-and add nothing to the v0 contract, so no contract release is needed. The contract routes keep
-their auth.
+the PPMA stage's diagnostic feed; they carry **no app auth** and add nothing to the v0 contract,
+so no contract release is needed. The contract routes keep their auth. Because of that, they
+serve loopback clients only, whatever ``--auth`` says, and ``ppma serve`` refuses to bind a
+server that mounts them to a non-loopback address (ADR-0030 decision 7).
 """
 
+import ipaddress
 from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -19,7 +21,29 @@ from ppma.runtime.demo.controller import DemoController
 DEFAULT_DEMO_SPACE = "demo"
 """The space the director and stage use unless they pass another."""
 
-router = APIRouter(tags=["demo"])
+
+def is_loopback(host: str | None) -> bool:
+    """Whether ``host`` (an address, or ``localhost``) is this machine's loopback."""
+    if host is None:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped.is_loopback
+    return address.is_loopback
+
+
+def _loopback_only(request: Request) -> None:
+    host = request.client.host if request.client is not None else None
+    if not is_loopback(host):
+        raise HTTPException(status_code=403, detail="demo routes serve loopback clients only")
+
+
+router = APIRouter(tags=["demo"], dependencies=[Depends(_loopback_only)])
 
 
 class ClockPatch(BaseModel):

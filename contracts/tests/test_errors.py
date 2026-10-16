@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from ppma_contracts.errors import (
     APP_MISMATCH,
     COMMANDS_NOT_ACCEPTED,
+    FORBIDDEN,
     NOT_FOUND,
     SPACE_MISMATCH,
     UNAUTHORIZED,
@@ -36,3 +37,4 @@ def test_error_codes_match_contract() -> None:
     assert NOT_FOUND == "not_found"
     assert UNAUTHORIZED == "unauthorized"
     assert VALIDATION == "validation_error"
+    assert FORBIDDEN == "forbidden"

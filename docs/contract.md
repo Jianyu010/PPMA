@@ -195,7 +195,9 @@ a command, …). Both are optional and may be absent or empty; consumers tolerat
 
 | Method | Path | Purpose |
 |---|---|---|
-| `PUT` | `/v0/apps/{app}/manifest` | Register / update an app manifest. |
+| `PUT` | `/v0/apps/{app}/manifest` | Register / update an app manifest. Never issues a credential. |
+| `POST` | `/v0/apps/{app}/token` | Owner only: mint (or rotate) the app's bearer token; returned once. |
+| `DELETE` | `/v0/apps/{app}/token` | Owner only: revoke every token of the app at once. |
 | `POST` | `/v0/spaces/{space}/messages` | App → PPMA events, always as a `MessageBatch` (batch-only, even for one). `202 IngestResult`. Rejects `kind: command`. |
 | `GET` | `/v0/spaces/{space}/stream?app={app}` | PPMA → App events + commands over SSE. SSE id = ledger cursor; resume with `Last-Event-ID`. |
 | `POST` | `/v0/spaces/{space}/converse` | User ↔ PPMA chat. Streams `converse.delta` … `converse.done{decision_id}`. Commands issued during a reply are delivered on `/stream`, never inline. |
@@ -208,6 +210,10 @@ Corrections are not an endpoint: they are `user.correction` events on `/messages
 **Request / response bodies**
 
 - `PUT /v0/apps/{app}/manifest` takes an `AppManifest` and returns `200 ManifestReceipt`.
+- `POST /v0/apps/{app}/token` takes `AppTokenRequest{revoke_previous=false}` and returns `200
+  AppToken{app, token, issued_at, previous_valid_until?}`; `404 not_found` when the app has no
+  registered manifest. `DELETE /v0/apps/{app}/token` returns `200 AppTokenRevocation{app,
+  revoked, revoked_at}`.
 - `POST /v0/spaces/{space}/messages` takes a `MessageBatch` — always a batch of 1..100
   `Message`s, never a bare `Message` (one schema, no union). It returns `202
   IngestResult{accepted, duplicates}`: `accepted` lists ids newly recorded, `duplicates` lists
@@ -237,7 +243,7 @@ Unknown app-namespace types are accepted (tolerant reader, §3).
 **Errors**
 
 Every error response has one shape — `ErrorResponse{error, detail, ids[]}` — where `error` is a
-machine-readable code. Codes: `unauthorized` (401); `not_found` (404); `validation_error`,
+machine-readable code. Codes: `unauthorized` (401); `forbidden` (403); `not_found` (404); `validation_error`,
 `commands_not_accepted`, `space_mismatch`, `app_mismatch` (422). `ids` carries the offending
 message ids when relevant. The published spec exposes only `ErrorResponse`; framework validation
 errors are translated to it server-side.
@@ -261,11 +267,42 @@ errors are translated to it server-side.
   (persist executed command ids).
 - Ordering: per-space, by PPMA ledger sequence.
 
-**Auth (v0):** static per-app bearer token, development only. Real auth is an open question.
+**Auth (v0, ADR-0030)**
+
+Every route takes `Authorization: Bearer <token>`; a missing, unknown or revoked token gets `401
+unauthorized`. There are two principals:
+
+- the **owner** of the install (one space per install). Its token is the per-install owner
+  secret: `PPMA_OWNER_TOKEN` if set, else `~/.config/ppma/setup-token`, created owner-only (0600)
+  on first start. Only the owner registers apps, mints and revokes their tokens.
+- an **app**, holding a token minted for its app id by `POST /v0/apps/{app}/token`. PPMA stores
+  only a hash. Calling the route again rotates: the previous tokens stay valid for a short grace
+  period (`previous_valid_until`, 5 minutes) so a bridge can swap without dropping events;
+  `revoke_previous: true` (a lost or leaked token) ends them at once. `DELETE` revokes them all
+  and ends the app's open streams (checked on every frame and heartbeat). Credentials are
+  committed state: over durable storage a rotation or revocation survives a restart; the
+  in-memory `fake` profile keeps nothing across a restart, tokens included (it warns at start).
+
+What each may do (`403 forbidden` otherwise):
+
+| Route | Owner | App token for `X` |
+|---|---|---|
+| `PUT /apps/{app}/manifest` | any app (registers or updates) | `app == X` (updates) |
+| `POST`/`DELETE /apps/{app}/token` | yes | no |
+| `POST /messages` | no (not an app) | every message's `source.app == X`, else the whole batch is rejected and nothing is recorded |
+| `GET /stream?app=` | no | `app == X` |
+| memory views, dispatches, explain, `converse` | yes | no (they draw on every app's data) |
+
+A backend serves this **strict** mode with `ppma serve --auth strict`. The default `--auth dev`
+(for app development against `ppma serve --profile fake`) accepts any non-empty token as the owner
+and every app at once, and checks no binding. Demo-only operational routes (`/_demo/*`) carry no
+app auth: a server that mounts them binds a loopback address only and serves loopback clients
+only, whatever `--auth` says. Not in v0: user accounts, several users per install, OAuth,
+per-tool scopes on app tokens.
 
 ## 9. Out of scope for v0 (open questions)
 
-Auth and accounts · offline sync · shared spaces · silence beyond `expired` outcomes and PPMA's
+Accounts and several users per install (auth v0 is §8) · offline sync · shared spaces · silence beyond `expired` outcomes and PPMA's
 own timers · Route-A / Orbit binding · publishing the south contract.
 
 ## 10. Python package map

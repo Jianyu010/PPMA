@@ -20,8 +20,9 @@ from ppma_contracts.explain import Explanation
 from ppma_contracts.ingest import IngestResult, MessageBatch
 from ppma_contracts.manifest import AppManifest, ManifestReceipt
 from ppma_contracts.memory import MemoryView, MemoryViewList
+from ppma_contracts.tokens import AppToken, AppTokenRequest, AppTokenRevocation
 
-Method = Literal["GET", "POST", "PUT"]
+Method = Literal["GET", "POST", "PUT", "DELETE"]
 
 
 @dataclass(frozen=True)
@@ -60,7 +61,26 @@ ROUTES: tuple[Route, ...] = (
         request_model=AppManifest,
         response_model=ManifestReceipt,
         status_code=200,
-        errors=(401, 422),
+        errors=(401, 403, 422),
+    ),
+    Route(
+        method="POST",
+        path="/v0/apps/{app}/token",
+        operation_id="issue_app_token",
+        summary="Mint (or rotate) an app's bearer token; owner only. Returned once.",
+        request_model=AppTokenRequest,
+        response_model=AppToken,
+        status_code=200,
+        errors=(401, 403, 404, 422),
+    ),
+    Route(
+        method="DELETE",
+        path="/v0/apps/{app}/token",
+        operation_id="revoke_app_token",
+        summary="Revoke every token of an app at once; owner only.",
+        response_model=AppTokenRevocation,
+        status_code=200,
+        errors=(401, 403),
     ),
     Route(
         method="POST",
@@ -70,7 +90,7 @@ ROUTES: tuple[Route, ...] = (
         request_model=MessageBatch,
         response_model=IngestResult,
         status_code=202,
-        errors=(401, 422),
+        errors=(401, 403, 422),
     ),
     Route(
         method="GET",
@@ -93,7 +113,7 @@ ROUTES: tuple[Route, ...] = (
             ),
         ),
         stream=Message,
-        errors=(401,),
+        errors=(401, 403),
     ),
     Route(
         method="POST",
@@ -103,7 +123,7 @@ ROUTES: tuple[Route, ...] = (
         request_model=ConverseRequest,
         stream=CONVERSE_FRAME_ADAPTER,
         status_code=200,
-        errors=(401, 422),
+        errors=(401, 403, 422),
     ),
     Route(
         method="GET",
@@ -112,7 +132,7 @@ ROUTES: tuple[Route, ...] = (
         summary="List memory view snapshots.",
         response_model=MemoryViewList,
         status_code=200,
-        errors=(401,),
+        errors=(401, 403),
     ),
     Route(
         method="GET",
@@ -121,7 +141,7 @@ ROUTES: tuple[Route, ...] = (
         summary="Read one memory view snapshot.",
         response_model=MemoryView,
         status_code=200,
-        errors=(401, 404),
+        errors=(401, 403, 404),
     ),
     Route(
         method="GET",
@@ -130,7 +150,7 @@ ROUTES: tuple[Route, ...] = (
         summary="List bounded dispatches.",
         response_model=DispatchList,
         status_code=200,
-        errors=(401,),
+        errors=(401, 403),
     ),
     Route(
         method="GET",
@@ -139,7 +159,7 @@ ROUTES: tuple[Route, ...] = (
         summary="Read one bounded dispatch's status.",
         response_model=DispatchView,
         status_code=200,
-        errors=(401, 404),
+        errors=(401, 403, 404),
     ),
     Route(
         method="GET",
@@ -148,7 +168,7 @@ ROUTES: tuple[Route, ...] = (
         summary="Explain a decision's full basis.",
         response_model=Explanation,
         status_code=200,
-        errors=(401, 404),
+        errors=(401, 403, 404),
     ),
 )
 

@@ -22,7 +22,11 @@ NOT_FOUND = "not_found"
 """The referenced view, dispatch or decision does not exist (404)."""
 
 UNAUTHORIZED = "unauthorized"
-"""Missing or invalid bearer token (401)."""
+"""Missing, invalid or revoked bearer token (401)."""
+
+FORBIDDEN = "forbidden"
+"""The token is valid but not for this: another app's ``source.app`` or stream, an owner-only
+route called with an app token, or app traffic sent with the owner token (403, ADR-0030)."""
 
 VALIDATION = "validation_error"
 """A request failed contract validation (422)."""

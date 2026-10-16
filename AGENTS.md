@@ -272,6 +272,23 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `--inference record` starts a fresh cassette (an existing one with records is refused unless
   `--cassette-reuse`), `replay` refuses a missing cassette, startup logs the mode and record count,
   and `/_demo/status` has `inference`: live calls against cassette hits, with call and token counts.
+- 2026-10-17 — **Auth v0 (#332, ADR-0030)**: `ppma serve --auth strict` checks the owner token
+  (`PPMA_OWNER_TOKEN` or `~/.config/ppma/setup-token`, read by `api.auth.owner_token()`, created
+  0600) and app tokens minted by `POST /v0/apps/{app}/token` (owner only; rotation keeps the old
+  token 5 minutes unless `revoke_previous`; `DELETE` revokes). The Core commits token hashes
+  (`core/credentials.py`), so revocation survives a restart. An app posts, streams and updates its
+  manifest only as itself (a foreign `source.app` rejects the whole batch, 403 `forbidden`,
+  nothing recorded); memory views, dispatches, explain and converse are owner-only. `--auth dev`
+  stays the default. `/_demo` serves loopback only. Contracts `0.4.0` (unreleased); `make
+  conformance-fake` runs the suite in dev and strict mode.
+- 2026-10-17 — **Contracts 0.4.0 released** (`contracts-v0.4.0`, auth v0). **The PPMA app is the
+  owner (#332 follow-up)**: the GUI sends the owner token as the bearer and as
+  `X-PPMA-Setup-Token`; the desktop shell starts a new install's sidecar with `--auth strict` (`"auth"`
+  in `desktop.json` / `PPMA_AUTH`; `dev` for app development and for configs that predate `auth`) and reads the token as the server does.
+- 2026-10-17 — **Auth v0 review fixes (Codex on #352)**: revoking an app's token ends its open
+  `/stream` (rechecked per frame and heartbeat); the owner token is scrubbed from agent
+  subprocess environments; a malformed app id on the token routes is a 422; strict auth over the
+  in-memory `fake` profile warns that tokens do not survive a restart.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).

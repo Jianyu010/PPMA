@@ -1,4 +1,12 @@
-"""Fixtures for the conformance suite. Tests are skipped unless ``PPMA_BASE_URL`` is set."""
+"""Fixtures for the conformance suite. Tests are skipped unless ``PPMA_BASE_URL`` is set.
+
+The runner chooses the auth mode with ``PPMA_CONFORMANCE_AUTH`` (ADR-0030 decision 8; never
+detected from the backend):
+
+- ``dev`` (default): every test uses one static token (``PPMA_TOKEN``) for every app and read.
+- ``strict``: the runner gives the owner token (``PPMA_OWNER_TOKEN``) and the suite mints app
+  tokens itself. Only the strict-auth module and the route-requires-auth test run.
+"""
 
 import os
 from collections.abc import Iterator
@@ -7,6 +15,33 @@ import pytest
 
 from ppma_conformance.builders import new_space
 from ppma_conformance.client import ConformanceClient
+
+STRICT_MODULES = frozenset({"test_strict_auth"})
+"""Modules that run only in strict mode."""
+
+BOTH_MODES = frozenset({"test_auth"})
+"""Modules that run in either mode."""
+
+
+def auth_mode() -> str:
+    """The runner's chosen auth mode: ``dev`` or ``strict``."""
+    mode = os.environ.get("PPMA_CONFORMANCE_AUTH", "dev")
+    if mode not in {"dev", "strict"}:
+        raise pytest.UsageError(f"PPMA_CONFORMANCE_AUTH must be dev or strict, got {mode!r}")
+    return mode
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Skip what the chosen auth mode does not cover."""
+    mode = auth_mode()
+    for item in items:
+        module = item.path.stem
+        if module in BOTH_MODES:
+            continue
+        if mode == "strict" and module not in STRICT_MODULES:
+            item.add_marker(pytest.mark.skip(reason="dev-auth test; runner chose strict"))
+        elif mode == "dev" and module in STRICT_MODULES:
+            item.add_marker(pytest.mark.skip(reason="strict-auth test; runner chose dev"))
 
 
 @pytest.fixture(scope="session")
@@ -20,6 +55,14 @@ def base_url() -> str:
 @pytest.fixture(scope="session")
 def token() -> str:
     return os.environ.get("PPMA_TOKEN", "conformance")
+
+
+@pytest.fixture(scope="session")
+def owner_token() -> str:
+    token = os.environ.get("PPMA_OWNER_TOKEN")
+    if not token:
+        pytest.fail("PPMA_CONFORMANCE_AUTH=strict needs the owner token in PPMA_OWNER_TOKEN")
+    return token
 
 
 @pytest.fixture(scope="session")

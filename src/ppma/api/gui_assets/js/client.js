@@ -18,7 +18,12 @@ const SETUP_HEADER = "X-PPMA-Setup-Token";
 
 let setupToken = null;
 
-/** The local setup credential (PR #325). The desktop shell hands it over; never put it in a URL. */
+/**
+ * The owner token (ADR-0030; the setup token of PR #325 is the same secret). The desktop shell
+ * hands it over; never put it in a URL. It goes as `X-PPMA-Setup-Token` for the local routes and
+ * as the bearer for the north contract's routes, where it makes the page the owner under
+ * `ppma serve --auth strict`.
+ */
 export function setSetupToken(token) {
   setupToken = token || null;
 }
@@ -74,7 +79,10 @@ async function detailOf(response) {
 
 function headersFor(body) {
   const headers = { Accept: "application/json" };
-  if (setupToken) headers[SETUP_HEADER] = setupToken;
+  if (setupToken) {
+    headers[SETUP_HEADER] = setupToken;
+    headers.Authorization = `Bearer ${setupToken}`;
+  }
   // FormData sets its own multipart Content-Type (with the boundary).
   if (body !== undefined && !(body instanceof FormData)) headers["Content-Type"] = "application/json";
   return headers;

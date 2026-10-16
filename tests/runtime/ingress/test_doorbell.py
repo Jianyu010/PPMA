@@ -7,7 +7,7 @@ import pytest
 
 from ppma.runtime.ingress.doorbell import IngestRejected
 from ppma_contracts.envelope import Kind, Message, Source
-from ppma_contracts.errors import COMMANDS_NOT_ACCEPTED, SPACE_MISMATCH, VALIDATION
+from ppma_contracts.errors import COMMANDS_NOT_ACCEPTED, FORBIDDEN, SPACE_MISMATCH, VALIDATION
 from ppma_contracts.ids import new_ulid
 from ppma_contracts.ingest import MessageBatch
 from tests.runtime import helpers
@@ -154,3 +154,32 @@ async def test_doorbell_rejects_whole_batch_when_one_message_is_invalid(tmp_path
     assert exc.value.code == VALIDATION
     assert exc.value.ids == [invalid.id]
     assert list(await built.ledger.read(_SPACE, after=0, limit=100)) == []
+
+
+@pytest.mark.anyio
+async def test_doorbell_rejects_a_batch_from_another_app_and_records_nothing(
+    tmp_path: Path,
+) -> None:
+    built = helpers.build_runtime(tmp_path)
+    own = helpers.event(_SPACE, "notes.page_saved", app="notes")
+    forged = helpers.event(_SPACE, "mail.received", app="mail")
+
+    with pytest.raises(IngestRejected) as exc:
+        await built.runtime.doorbell.ingest(
+            _SPACE, MessageBatch(messages=[own, forged]), source_app="notes"
+        )
+
+    assert (exc.value.status, exc.value.code, exc.value.ids) == (403, FORBIDDEN, [forged.id])
+    assert list(await built.ledger.read(_SPACE, after=0, limit=100)) == []
+
+
+@pytest.mark.anyio
+async def test_doorbell_accepts_a_bound_apps_own_messages(tmp_path: Path) -> None:
+    built = helpers.build_runtime(tmp_path)
+    own = helpers.event(_SPACE, "notes.page_saved", app="notes")
+
+    result = await built.runtime.doorbell.ingest(
+        _SPACE, MessageBatch(messages=[own]), source_app="notes"
+    )
+
+    assert result.accepted == [own.id]
