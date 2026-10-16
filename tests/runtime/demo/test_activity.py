@@ -204,20 +204,13 @@ async def test_waiting_for_skips_settled_and_expired_commands_and_finished_dispa
 
 
 @pytest.mark.anyio
-async def test_summaries_names_a_hub_for_an_action_and_a_kind_for_a_timer() -> None:
-    state = InMemoryStateStore()
-    board = _board(state)
-    await _commit(
-        state,
-        StateChange(key="surface/hubs/h1", value={"hub_id": "h1", "summary": "Weekly tennis"}),
-    )
-    action = board.start(SurfaceChangedTrigger(SPACE, ("surface/hubs/h1",), NOW, 1), "background")
-    timer = board.start(TimerTrigger(SPACE, "t1", NOW, {"kind": "hub_action"}), "background")
-    assert (timer.phase, timer.summary) == ("timer", "timer: hub_action")
-    # The hub's name is read when a snapshot is taken, never on the lane's path.
-    snapshot = await board.snapshot(SPACE)
-    assert action.phase == "action"
-    assert snapshot["recent"][0]["summary"] == "reviewing Weekly tennis"
+async def test_summaries_name_the_surface_for_an_action_and_a_kind_for_a_timer() -> None:
+    board = _board(InMemoryStateStore())
+    action = board.start(SurfaceChangedTrigger(SPACE, ("surface/wake/w1",), NOW, 1), "background")
+    timer = board.start(TimerTrigger(SPACE, "t1", NOW, {"kind": "plan_step"}), "background")
+    assert (timer.phase, timer.summary) == ("timer", "timer: plan_step")
+    assert (action.phase, action.summary) == ("action", "reviewing the surface")
+    assert action.hub_id is None  # no v0 meaning; the field stays in the status shape
 
 
 @pytest.mark.anyio
@@ -237,47 +230,32 @@ async def test_a_fresh_board_starts_idle_at_head_zero() -> None:
     }
 
 
-class _SlowHubs(InMemoryStateStore):
-    """A state store whose hub lookups block until released (a slow read during ``start``)."""
+class _SlowStore(InMemoryStateStore):
+    """A state store whose reads block until released (a slow read during ``start``)."""
 
     def __init__(self) -> None:
         super().__init__()
         self.release = asyncio.Event()
 
     async def get(self, space: str, key: str) -> StateRecord | None:
-        if key.startswith("surface/hubs/"):
-            await self.release.wait()
+        await self.release.wait()
         return await super().get(space, key)
+
+    async def list(self, space: str, *, prefix: str = "") -> Sequence[StateRecord]:
+        await self.release.wait()
+        return await super().list(space, prefix=prefix)
 
 
 @pytest.mark.anyio
 async def test_start_never_waits_on_the_store() -> None:
-    # Codex review on #131: the board is diagnostic; a slow hub lookup must not delay the lane's
+    # Codex review on #131: the board is diagnostic; a slow store must not delay the lane's
     # hand-off to the Core. start() reads nothing, so it returns at once with seqs in order.
-    state = _SlowHubs()
+    state = _SlowStore()
     board = _board(state)
-    surface = board.start(SurfaceChangedTrigger(SPACE, ("surface/hubs/h1",), NOW, 1), "background")
+    surface = board.start(SurfaceChangedTrigger(SPACE, ("surface/wake/w1",), NOW, 1), "background")
     event = board.start(_event(1), "interactive")
     assert (surface.seq, event.seq) == (1, 2)
     assert surface.summary == "reviewing the surface"
-
-
-class _BrokenHubs(InMemoryStateStore):
-    """A state store whose hub lookups fail."""
-
-    async def get(self, space: str, key: str) -> StateRecord | None:
-        if key.startswith("surface/hubs/"):
-            raise RuntimeError("store down")
-        return await super().get(space, key)
-
-
-@pytest.mark.anyio
-async def test_a_failing_hub_lookup_never_breaks_start_or_status() -> None:
-    board = _board(_BrokenHubs())
-    activity = board.start(SurfaceChangedTrigger(SPACE, ("surface/hubs/h1",), NOW, 1), "x")
-    snapshot = await board.snapshot(SPACE)
-    assert snapshot["current"]["seq"] == activity.seq
-    assert snapshot["current"]["summary"] == "reviewing the surface"
 
 
 @pytest.mark.anyio

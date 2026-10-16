@@ -61,7 +61,7 @@ door will be the second. The south and east ports stay internal and unversioned.
 |---|---|---|---|
 | **API** | HTTP + SSE binding of the north contract (and later the west door); no logic | `api/` | Built |
 | **Runtime** | When and in what order: doorbell, System-1 triage, lanes, timers, delivery | `runtime/` | Built |
-| **Epistemic Core** | What PPMA believes and decides: intake, action, gate, calibration, commit, views; its **memory kernel** holds the pure rules for items and hubs | `core/` (memory kernel: `core/memory/`) | Built for the demo |
+| **Epistemic Core** | What PPMA believes and decides: the Ingestor, the Commander, calibration, commit, views; its pure **surface** module holds the entry shape and the only memory rules | `core/` (surface: `core/surface/`) | Built (v0) |
 | **Missions** | Delegated work that can live for days: lifecycle, sandbox, supervision, routed inputs, staging of proposals | `missions/` (scope: *ADR pending*, #169; tracker #172) | Bounded one-shot dispatches built; long-lived missions planned (#170, #171) |
 | **Storage** | Thin translation layer to storage backends: ledger, state, files, index; mechanical guarantees only | `storage/` (`ports/` + `adapters/`) | Built (memory, SQLite) |
 | **HyperAgent** | PPMA's one formatted interface to every AI entity: model vendors (south) and third-party agents (east) | `hyper_agent/` (`ports/` + `adapters/`) | Ports and first adapters built; tracker #162, ADR pending (#153) |
@@ -123,7 +123,7 @@ Planned splits, each cheap once components are reached through Protocols (#152):
 
 | If you are adding… | It goes in |
 |---|---|
-| A new kind of thing PPMA should remember or notice | Epistemic Core, memory kernel: a category, operation or surface policy (ADR-0017 scope rule) |
+| A new kind of thing PPMA should remember or notice | A category or verb plug-in (namespaced, registered by the suite; ADR-0025), never a Core change |
 | Domain maths (kcal, free slots, anomalies) | The app, or its connector (from that app's own data only) |
 | Deciding auto-execute vs ask the user | Whoever executes the command: the app, or the bridge executor (policy table, ADR-0006) |
 | How confident a command is | Epistemic Core, `calibration` |
@@ -211,7 +211,7 @@ The Core rebuilt around one idea (spec `docs/specs/epistemic-core-v0.md`, PPMA#2
 surface is everything a model ever sees, and every model call goes through one boundary**,
 `ask` (`hyper_agent/ports/ask.py`). It is the one Core (ADR-0025, ADR-0026): the legacy
 Deliberation pipeline of ADR-0016–0019 was removed with #278 S1 (plan
-`docs/plans/2026-10-16-main-swap.md`); its memory kernel `core/memory/` goes with S2.
+`docs/plans/2026-10-16-main-swap.md`) and its memory kernel `core/memory/` with S2.
 The implementation plan (`docs/plans/2026-10-16-core-v0-implementation.md`) is the map of the
 modules and their record shapes; its §12 lists where the code deviates from the spec and why.
 
@@ -352,7 +352,7 @@ import only `common` and the component's own `_common`). Until then, CI enforces
 |---|---|---|
 | API | `api.app`, `api.sse`, `api.auth`, `api.demo` (`/_demo` only) | `recall` read route and MCP (ADR-0020, #94) |
 | Runtime | `runtime.service`, `lanes`, `delivery`, `dispatches`; `runtime.ingress.{doorbell, router, sequencer}`; `runtime.timers.{activation, scheduler}`; `runtime.demo.{controller, clock, tap, activity, ids}` | command delivery/expiry recovery (#92) |
-| Epistemic Core | `core.core` (the `Core` seam), `triggers`, `decisions`, `records`, `observations`, `calibration`, `expiry`, `commit`, `dispatch_diagnostics`, `asking`, `views`; `core.v0` (facade: `commits`, `events`, `wake`, `timers`, `imports`); `core.surface.*` (entry, primitives, verbs, categories, render, chunking, size); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, tools, wakes, work); `core.memory.*` (legacy kernel, removed by #278 S2) | flow-policy check (#137); media routing live; Codex/opencode agents |
+| Epistemic Core | `core.core` (the `Core` seam), `triggers`, `decisions`, `records`, `observations`, `calibration`, `expiry`, `commit`, `dispatch_diagnostics`, `asking`, `views`; `core.v0` (facade: `commits`, `events`, `wake`, `timers`, `imports`); `core.surface.*` (entry, primitives, verbs, categories, render, chunking, size); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, tools, wakes, work) | flow-policy check (#137); media routing live; Codex/opencode agents |
 | Missions | `missions.sandbox`, `worker`, `staging` | scope (#169); long-lived missions (#170); durability (#171); isolation (#164) |
 | Storage | `storage.ports.read`, `write`; `storage.adapters.memory`, `sqlite` | other backends; a derived index builder |
 | HyperAgent | `hyper_agent.ports.{types, harness, errors, ask}`; `hyper_agent.adapters.agents.{fake, claude_code, openai_compat, replay, routing}`, `adapters.harnesses.ask`, `adapters.replay.cassette`; the `LLMClient` in `adapters.models.llm`. Legacy, removed by #278 S3: `ports.models` (the six ports), `adapters.models.{fake, replay, demo, gate}`, `adapters.harnesses.{fake, replay, demo, llm}`, `adapters.replay.{fixtures, fixture_times}` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
@@ -388,7 +388,7 @@ strings follow the module path (`ppma.core.memory.surface`).
 ## 4. Memory
 
 > **Being rewritten (#278 S5).** §4–§6 still describe the memory model of ADR-0016–0019 (items,
-> hubs, decay, the intake/action phases), whose code was removed with #278 S1 and S2. The Core
+> hubs, decay, the intake/action phases), whose code is gone (#278 S1 and S2). The Core
 > that runs is the one of §3 "Epistemic Core" and ADR-0025/ADR-0026: entries, two surfaces by
 > confidence, `until`, the Ingestor and the Commander. Read `docs/specs/epistemic-core-v0.md`
 > §4–§9 for the current model until this section is rewritten.
@@ -636,7 +636,7 @@ accepted as an effect, and the published dispatch event schema remains unchanged
 | 5 | Vendor SDKs only under `hyper_agent.adapters` and `storage.adapters`. | import-linter |
 | 6 | No component imports an `adapters` package, and ports never import their adapters; only `bootstrap` wires them. | import-linter |
 | 7 | `ppma_contracts` depends on nothing in `ppma`. | import-linter |
-| 7a | Current layer order: api > runtime > (core \| missions) > (hyper_agent \| storage) > common; siblings never import each other; `core.memory` imports no other `core` module and no other component; `common` imports nothing. Planned (#152): no cross-component imports at all; shared types and Protocols in `common`; star-shaped modules inside a component. | import-linter (current layers); #152 replaces them |
+| 7a | Current layer order: api > runtime > (core \| missions) > (hyper_agent \| storage) > common; siblings never import each other; `core.surface` imports no other `core` module and no other component; `common` imports nothing. Planned (#152): no cross-component imports at all; shared types and Protocols in `common`; star-shaped modules inside a component. | import-linter (current layers); #152 replaces them |
 | 8 | Contract changes are versioned; breaking ⇒ version bump. | CI contract check |
 | 9 | Provenance is always recorded internally. | review, tests |
 | 10 | Emitted confidence is calibrated. | review, tests |

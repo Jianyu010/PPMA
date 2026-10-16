@@ -164,12 +164,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   the same commands, but full ledgers still differ (app reports race the director's clock moves).
 - 2026-10-13 — **Whole-system map (#173)**: `ARCHITECTURE.md` §2 has the picture (north apps, west
   consulting agents, east third-party agents, south engines and storage) and the component names:
-  API, Runtime, Epistemic Core (with its memory kernel), Missions (was Agents, #172), Storage (was
+  API, Runtime, Epistemic Core, Missions (was Agents, #172), Storage (was
   Persistence + storage adapters), HyperAgent (gateway + model/harness adapters, #162), Common (#152).
   Packages keep their old names until renamed. The bridge is a package in this repo (#137). CI
   workflows exist but have never run on GitHub: Actions is disabled at the org level (#163).
 - 2026-10-13 — **Package layout follows the component map (#186, ADR-0023)**: `src/ppma/` holds
-  exactly `api/`, `runtime/`, `core/` (the Epistemic Core, memory kernel in `core/memory/`),
+  exactly `api/`, `runtime/`, `core/` (the Epistemic Core),
   `missions/`, `storage/` (`ports/` + `adapters/`), `hyper_agent/` (`ports/` + `adapters/`),
   `common/` (empty until #152), plus `bootstrap/` and `cli.py`; `tests/` mirrors it. Moves only:
   import-linter contracts restated for the new tree, no behaviour change (the scenario trace is
@@ -204,6 +204,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `live|record|replay`. `core/core.py` is the `Core` seam only. ADR-0025 and ADR-0026 (Proposed)
   record the decisions. Still to go: `core/memory/` (S2), the six model ports, the model/harness
   adapters and the hand-written fixtures (S3), the fixture golden (S4), the docs sweep (S5).
+- 2026-10-16 — **Memory kernel removed (#278 S2)**: `core/memory/` (items, hubs, reducer,
+  policies, support) is gone with its tests, the "Memory is pure" import-linter contract and the
+  hub-linking of commands and dispatches in `commit`; `SURFACE_TRIGGER_PREFIXES` names only
+  `surface/entries/`, `surface/work/` and `surface/wake/`; the activity board no longer reads hub
+  names (`hub_id` stays `null` in `/_demo/status`, spec §16). ADR-0025 records the model.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
@@ -254,7 +259,7 @@ Do not work around them (no import-linter ignores, no "temporary" bypasses).
 Invariants 3–7 are enforced by `lint-imports` (config: `[tool.importlinter]` in `pyproject.toml`),
 plus the layer order `api > runtime > (core | missions) > (hyper_agent | storage) > common`: a
 layer may import layers below it, never above; `|` siblings may not import each other.
-`ppma.core.memory` imports no other `core` module and no other component; `common` imports
+`ppma.core.surface` imports no other `core` module and no other component; `common` imports
 nothing. #152 replaces the layers with independence contracts. 8 is enforced by the contract step
 in CI.
 
@@ -290,7 +295,6 @@ src/ppma/            one directory per component (ADR-0023); ARCHITECTURE.md §3
     commander/         wakes, plans, tools, the exit check
     surface/           entries, primitives, verbs, categories, rendering (pure)
     plugins/ skeleton/ categories, verbs, usage, the guide as state records; the permanent record + explain
-    memory/            the legacy memory kernel (removed with #278 S2)
   missions/          Missions (scope: #169): sandbox, worker, result staging
   storage/           Storage: ports/ (read.py / write.py — write ports importable only by core.commit)
     adapters/          in-memory, SQLite

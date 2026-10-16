@@ -94,7 +94,7 @@ markers = ["live: calls a real model provider; needs secrets; excluded by defaul
 # ---------------------------------------------------------------- import-linter
 # Mechanical enforcement of AGENTS.md §4 invariants 3-7 and the layer order in ARCHITECTURE.md §11.
 # One package per component (ADR-0023): api, runtime, core (the Epistemic Core, with its memory
-# kernel core.memory), missions, storage (ports + adapters), hyper_agent (ports + adapters), common.
+# surface core.surface), missions, storage (ports + adapters), hyper_agent (ports + adapters), common.
 [tool.importlinter]
 root_packages = ["ppma", "ppma_contracts", "ppma_conformance"]
 include_external_packages = true
@@ -139,22 +139,6 @@ source_modules = ["ppma.missions"]
 forbidden_modules = ["ppma.storage", "ppma.core"]
 
 [[tool.importlinter.contracts]]
-name = "Memory is pure: core.memory imports no other core module, no other component, no vendor SDK"
-type = "forbidden"
-source_modules = ["ppma.core.memory"]
-forbidden_modules = [
-    "ppma.core.core", "ppma.core.triggers", "ppma.core.decisions", "ppma.core.records",
-    "ppma.core.observations", "ppma.core.calibration",
-    "ppma.core.expiry", "ppma.core.commit", "ppma.core.views", 
-    "ppma.core.surface", "ppma.core.plugins", "ppma.core.skeleton", "ppma.core.ingestor",
-    "ppma.core.commander", "ppma.core.asking", "ppma.core.v0",
-    "ppma.api", "ppma.runtime", "ppma.missions", "ppma.storage", "ppma.hyper_agent",
-    "ppma.bootstrap", "ppma.cli",
-    "anthropic", "openai", "claude_agent_sdk", "typesafe",
-    "mistralai", "cohere", "litellm", "langchain", "langchain_core", "ollama",
-]
-
-[[tool.importlinter.contracts]]
 name = "Surface is pure: core.surface imports no other core module, no other component, no vendor SDK"
 type = "forbidden"
 source_modules = ["ppma.core.surface"]
@@ -162,7 +146,7 @@ forbidden_modules = [
     "ppma.core.core", "ppma.core.triggers", "ppma.core.decisions", "ppma.core.records",
     "ppma.core.observations", "ppma.core.calibration",
     "ppma.core.expiry", "ppma.core.commit", "ppma.core.views", 
-    "ppma.core.memory", "ppma.core.plugins", "ppma.core.skeleton", "ppma.core.ingestor",
+    "ppma.core.plugins", "ppma.core.skeleton", "ppma.core.ingestor",
     "ppma.core.commander", "ppma.core.asking", "ppma.core.v0",
     "ppma.api", "ppma.runtime", "ppma.missions", "ppma.storage", "ppma.hyper_agent",
     "ppma.bootstrap", "ppma.cli",
@@ -178,7 +162,7 @@ source_modules = ["ppma.core.skeleton", "ppma.core.plugins"]
 forbidden_modules = [
     "ppma.core.core", "ppma.core.triggers", "ppma.core.observations",
     "ppma.core.calibration", "ppma.core.expiry", "ppma.core.commit",
-    "ppma.core.views", "ppma.core.memory",
+    "ppma.core.views",
     "ppma.api", "ppma.runtime", "ppma.missions", "ppma.storage.adapters",
     "ppma.storage.ports.write", "ppma.hyper_agent", "ppma.bootstrap", "ppma.cli",
     "anthropic", "openai", "claude_agent_sdk", "typesafe",
