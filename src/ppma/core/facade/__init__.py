@@ -27,6 +27,7 @@ from ppma.core.expiry import ExpiryPolicy
 from ppma.core.facade.commits import Commit, decision
 from ppma.core.facade.events import PPMA_MISSION_REPORTED, Events, mission_message
 from ppma.core.facade.imports import IMPORT_IDLE, Imports
+from ppma.core.facade.recovery import Recovery
 from ppma.core.facade.timers import Timers
 from ppma.core.facade.wake import Wake
 from ppma.core.ingestor.ingestor import Ingestor
@@ -45,7 +46,7 @@ from ppma.core.triggers import (
     UserMessageTrigger,
 )
 from ppma.hyper_agent.ports.ask import Agent
-from ppma.storage.ports.read import EventLedgerReader, StateReader, StateRecord
+from ppma.storage.ports.read import EventLedgerReader, LedgerEntry, StateReader, StateRecord
 from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Message
 from ppma_contracts.ids import new_ulid
@@ -119,6 +120,7 @@ class EpistemicCore:
         )
         self._ingest_locks: dict[str, asyncio.Lock] = {}
         self._command_locks: dict[str, asyncio.Lock] = {}
+        self._recovery = Recovery(committer, state, ledger)
         self._rewake: set[str] = set()
 
     # ------------------------------------------------------------------ Core Protocol
@@ -132,7 +134,9 @@ class EpistemicCore:
         skipped. No model is asked.
         """
         for record in await self._state.list(SYSTEM_SPACE, prefix=SPACES_PREFIX):
-            await self._imports.restore(record.key.removeprefix(SPACES_PREFIX))
+            space = record.key.removeprefix(SPACES_PREFIX)
+            await self._imports.restore(space)
+            await self._recovery.interrupt_dispatches(space)
         for seed in self._plugins:
             try:
                 await self._seed(seed)
@@ -206,6 +210,14 @@ class EpistemicCore:
         return await self._committer.update_dispatch(
             space, dispatch_id, status=status, progress=progress, summary=summary
         )
+
+    async def unhandled(self, space: str) -> list[LedgerEntry]:
+        """Accepted events a restart must still handle (``recovery``); no model call."""
+        return await self._recovery.unhandled(space)
+
+    async def mark_recovered(self, space: str, owed: Sequence[LedgerEntry]) -> None:
+        """Move the space's recovery cursor past what is handled (``recovery``)."""
+        await self._recovery.mark(space, owed)
 
     async def record_failure(self, trigger: Trigger, reason: str, *, permanent: bool) -> Applied:
         """Record a trigger the lanes gave up on; a failed import session is closed (plan §9.1)."""

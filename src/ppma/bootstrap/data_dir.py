@@ -1,6 +1,8 @@
 """The default path's data directory: where a PPMA install keeps everything (#113, ADR-0031).
 
 One fixed per-user directory, ``~/.local/share/ppma``; ``--data-dir`` overrides it for tests only.
+It holds a person's memory, so it is private: the directories are ``0700`` and the database files
+``0600`` (SQLite gives its ``-wal``/``-shm`` files the database file's mode).
 
 ```text
 <data dir>/
@@ -50,11 +52,23 @@ class DataDir:
         """Dispatch workspaces."""
         return self.path / "sandbox"
 
-    def acquire(self) -> None:
-        """Create the layout and take the lock; ``DataDirInUse`` if another server holds it."""
+    def prepare(self) -> None:
+        """Create the layout owner-only, before any store opens it (idempotent)."""
         for directory in (self.path, self.files, self.sandbox):
-            directory.mkdir(parents=True, exist_ok=True)
-        handle = (self.path / "ppma.lock").open("a+", encoding="utf-8")
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            directory.chmod(0o700)
+        for name in ("ppma.sqlite", "ppma.sqlite-wal", "ppma.sqlite-shm"):
+            database = self.path / name
+            if name == "ppma.sqlite" and not database.exists():
+                os.close(os.open(database, os.O_CREAT | os.O_WRONLY, 0o600))
+            if database.exists():
+                database.chmod(0o600)
+
+    def acquire(self) -> None:
+        """Take the lock; ``DataDirInUse`` if another server holds it."""
+        self.prepare()
+        lock = self.path / "ppma.lock"
+        handle = os.fdopen(os.open(lock, os.O_CREAT | os.O_RDWR, 0o600), "r+", encoding="utf-8")
         try:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:

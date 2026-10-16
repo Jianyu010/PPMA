@@ -85,3 +85,14 @@ async def test_fake_keeps_nothing_between_boots(tmp_path: Path) -> None:
                     MessageBatch(messages=[helpers.event(SPACE, "notes.page_saved")])
                 ),
             )
+
+
+@pytest.mark.anyio
+async def test_the_data_dir_is_private(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    app = build("default", data_dir=data)
+    async with app.router.lifespan_context(app):
+        for directory in (data, data / "files", data / "sandbox"):
+            assert directory.stat().st_mode & 0o777 == 0o700, directory
+        for name in ("ppma.sqlite", "ppma.lock"):
+            assert (data / name).stat().st_mode & 0o777 == 0o600, name

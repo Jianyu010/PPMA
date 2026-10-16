@@ -208,11 +208,16 @@ chmod 700 "$CONFIG_DIR"
 # agent (no model calls) until you configure one. An upgrade keeps the user's port, auth and agent
 # (a "profile" from before ADR-0031 is dropped); only the ppma path is refreshed.
 AUTH="strict"
-if command -v claude >/dev/null 2>&1 || [ -x "$HOME/.local/bin/claude" ]; then
-  AGENT="claude-code"
-else
-  AGENT="fake"
+AGENT_MODEL=""
+# The directory `claude` lives in, recorded so the app finds it when opened from Finder or a menu
+# (which get a minimal PATH): nvm, npm prefixes and the like are only on the shell's PATH.
+CLAUDE_DIR=""
+if command -v claude >/dev/null 2>&1; then
+  CLAUDE_DIR="$(dirname "$(command -v claude)")"
+elif [ -x "$HOME/.local/bin/claude" ]; then
+  CLAUDE_DIR="$HOME/.local/bin"
 fi
+if [ -n "$CLAUDE_DIR" ]; then AGENT="claude-code"; else AGENT="fake"; fi
 if [ -f "$CONFIG_DIR/desktop.json" ]; then
   old_port="$(sed -n 's/.*"port": *\([0-9][0-9]*\).*/\1/p' "$CONFIG_DIR/desktop.json")"
   [ -z "${PPMA_PORT:-}" ] && [ -n "$old_port" ] && PORT="$old_port"
@@ -221,13 +226,19 @@ if [ -f "$CONFIG_DIR/desktop.json" ]; then
   if [ -n "$old_auth" ]; then AUTH="$old_auth"; else AUTH="dev"; fi
   old_agent="$(sed -n 's/.*"agent": *"\([a-z-]*\)".*/\1/p' "$CONFIG_DIR/desktop.json")"
   [ -n "$old_agent" ] && AGENT="$old_agent"
+  AGENT_MODEL="$(sed -n 's/.*"agent_model": *"\([A-Za-z0-9._:-]*\)".*/\1/p' "$CONFIG_DIR/desktop.json")"
 fi
+EXTRA=""
+[ -n "$AGENT_MODEL" ] && EXTRA="$EXTRA,
+  \"agent_model\": \"$AGENT_MODEL\""
+[ -n "$CLAUDE_DIR" ] && EXTRA="$EXTRA,
+  \"path\": \"$CLAUDE_DIR\""
 cat >"$CONFIG_DIR/desktop.json" <<EOF
 {
   "ppma": "$PPMA_BIN",
   "port": $PORT,
   "auth": "$AUTH",
-  "agent": "$AGENT"
+  "agent": "$AGENT"$EXTRA
 }
 EOF
 

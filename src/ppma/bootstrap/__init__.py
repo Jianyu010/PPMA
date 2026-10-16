@@ -239,7 +239,11 @@ def _app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if data_dir is not None:
-            data_dir.acquire()
+            try:
+                data_dir.acquire()
+            except BaseException:
+                await wired.runtime.close_storage()  # refused: release what build() opened
+                raise
         try:
             await wired.runtime.start()
             try:
@@ -347,8 +351,7 @@ def build(
         return _app(wired, auth=authenticator, inference=_tally(built_agent))
 
     directory = DataDir((data_dir or default_data_dir()).expanduser())
-    directory.path.mkdir(parents=True, exist_ok=True)
-    directory.sandbox.mkdir(parents=True, exist_ok=True)
+    directory.prepare()
     wired = _wire(
         directory.sandbox,
         store=directory.store,

@@ -212,8 +212,9 @@ class Runtime:
 
         The Core goes first: it rebuilds the in-memory flags the router reads (an open import
         session) and seeds its configured plug-ins before any message can be routed. Then every
-        space marked in the system space is recovered: its committed timers are re-armed and a
-        wake record left behind by a crash is re-queued. None of this asks a model.
+        space marked in the system space is recovered: its committed timers are re-armed, an
+        accepted event no decision names is routed again, and a wake record left behind by a
+        crash is re-queued. None of this asks a model.
         """
         await self._core.start()
         self.delivery.open()
@@ -225,6 +226,19 @@ class Runtime:
             for record in marked:
                 space = record.key.removeprefix(records.SPACES_PREFIX)
                 await self._scheduler.refresh(space)
+                # An event accepted (202) but not handled when PPMA stopped is routed again.
+                owed = await self._core.unhandled(space)
+                for entry in owed:
+                    lane_name = await self._router.route(entry.message)
+                    if lane_name is not None:
+                        self._lanes[lane_name].submit_detached(
+                            LaneItem(
+                                trigger=EventTrigger(
+                                    space=space, seq=entry.seq, message=entry.message
+                                )
+                            )
+                        )
+                await self._core.mark_recovered(space, owed)
                 # v0 wakes are state: a wake record left behind by a crash is re-queued here.
                 pending = await self._state.list(space, prefix="surface/wake/")
                 if pending:
@@ -269,6 +283,11 @@ class Runtime:
                 quiet += 1
                 await asyncio.sleep(SETTLE_POLL_S if quiet > 1 else 0)
         return True
+
+    async def close_storage(self) -> None:
+        """Close the stores without starting (a server that may not run, e.g. a refused lock)."""
+        for close in self._close:
+            await close()
 
     async def stop(self) -> None:
         """Stop every lane's worker pool, then cancel and await any outstanding dispatch tasks."""

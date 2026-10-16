@@ -40,10 +40,11 @@ function serveArgs({ port, auth, agent, agentModel }) {
 /**
  * PATH for the sidecar. An app opened from Finder or a menu gets a minimal PATH, so the agent's
  * CLI (`claude` in ~/.local/bin or Homebrew) would not be found; the usual user bin directories go
- * first, then whatever PATH the shell had.
+ * first (after the directory the installer found the CLI in, desktop.json "path"), then whatever
+ * PATH the shell had.
  */
-function sidecarPath(home, currentPath) {
-  const extra = [`${home}/.local/bin`, "/opt/homebrew/bin", "/usr/local/bin"];
+function sidecarPath(home, currentPath, configured) {
+  const extra = [...(configured ? [configured] : []), `${home}/.local/bin`, "/opt/homebrew/bin", "/usr/local/bin"];
   const seen = new Set();
   return [...extra, ...(currentPath || "").split(":")]
     .filter((entry) => entry && !seen.has(entry) && seen.add(entry))

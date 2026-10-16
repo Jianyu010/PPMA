@@ -170,6 +170,7 @@ class Committer:
         self._ids = ids
         self._ppma_version = ppma_version
         self._observe = observe
+        self._marked: set[str] = set()
 
     def _observed(self, observation: Observation) -> None:
         """Hand ``observation`` to the configured observer, if any (diagnostic; never mutates)."""
@@ -184,9 +185,12 @@ class Committer:
 
         PPMA never feeds its own messages back through the ingress path, so a
         ``source.app == "ppma"`` message is rejected. Only a newly recorded entry is observed.
+        The space is marked first, so an event accepted in a new space is found by restart
+        recovery even when no decision for it was ever committed.
         """
         if message.source.app == "ppma":
             raise ValueError("PPMA-originated messages do not enter through record_inbound")
+        await self.mark_space(message.space)
         result = await self._ledger.append(message.space, message)
         if not result.duplicate:
             self._observed(LedgerObserved(entry=result.entry))
@@ -660,15 +664,17 @@ class Committer:
 
     async def mark_space(self, space: str) -> None:
         """Record ``space`` under ``spaces/`` in ``SYSTEM_SPACE`` once, for restart recovery."""
-        if space == records.SYSTEM_SPACE:
+        if space == records.SYSTEM_SPACE or space in self._marked:
             return
         key = records.space_key(space)
         if await self._state.get(records.SYSTEM_SPACE, key) is not None:
+            self._marked.add(space)
             return
         await self.commit_system(
             (Delta(key=key, value={"space": space, "first_commit_at": self._clock().isoformat()}),),
             trigger=f"space:{space}",
         )
+        self._marked.add(space)
 
     async def update_dispatch(
         self,

@@ -14,8 +14,9 @@ Guarantees:
   :class:`CursorPool`; they start again at 1 when the server restarts.
 - Repeated polling and concurrent commits cannot duplicate a cursor: allocation is synchronous
   within the single event loop, and a read never allocates.
-- Bounded: a space keeps its newest ``limit`` entries (``first`` names the oldest one kept), so a
-  long-running server does not grow without end. ``issued`` counts every command regardless.
+- Bounded: a space keeps its newest ``limit`` entries (``first`` names the oldest one kept), and
+  the id lookups behind them keep the newest ``limit`` ids, so a long-running server does not grow
+  without end. ``issued`` counts every command regardless.
 
 The ``timer`` kind describes committed scheduler intents and their lifecycle changes; the
 ``failure`` kind renders a ``ppma.trigger_failed`` event (a trigger PPMA could not decide).
@@ -40,6 +41,12 @@ _STATEMENT_FIELDS = ("text", "confidence", "origin", "decision_id")
 
 Entry = dict[str, Any]
 """One rendered ledger entry (JSON-serializable)."""
+
+
+def _bound(seen: dict[str, Any], limit: int) -> None:
+    """Drop the oldest keys of an insertion-ordered map beyond ``limit`` (the tap's id lookups)."""
+    while len(seen) > limit:
+        del seen[next(iter(seen))]
 
 
 TAP_LIMIT = 10_000
@@ -72,7 +79,7 @@ class LedgerTap:
         self._entries: dict[str, list[Entry]] = {}
         self._issued: dict[str, dict[str, int]] = {}
         self._statements: dict[str, set[tuple[str, str]]] = {}
-        self._outcome_ids: set[str] = set()
+        self._outcome_ids: dict[str, None] = {}
         self._command_types: dict[str, str] = {}
 
     # ------------------------------------------------------------------ observe
@@ -121,6 +128,7 @@ class LedgerTap:
 
     def _observe_command(self, message: Message, at: str) -> None:
         self._command_types[message.id] = message.type
+        _bound(self._command_types, self._limit)
         self._append(
             message.space,
             {
@@ -151,7 +159,8 @@ class LedgerTap:
         )
 
     def _observe_outcome(self, message: Message, at: str) -> None:
-        self._outcome_ids.add(message.id)
+        self._outcome_ids[message.id] = None
+        _bound(self._outcome_ids, self._limit)
         payload = dict(message.payload)
         command_id = message.causation_id
         entry: Entry = {

@@ -89,6 +89,9 @@ def test_the_sidecar_runs_the_default_path_with_the_configured_agent() -> None:
     assert _sidecar('s.sidecarPath("/h", "/usr/bin:/h/.local/bin")') == (
         "/h/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin"
     )
+    assert _sidecar('s.sidecarPath("/h", "/usr/bin", "/h/.nvm/bin")') == (
+        "/h/.nvm/bin:/h/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin"
+    )
 
 
 def test_the_shell_reads_the_token_the_server_reads(tmp_path: Path) -> None:

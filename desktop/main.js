@@ -13,6 +13,7 @@
 //   PPMA_PORT     port PPMA listens on (loopback)   (default 8765)
 //   PPMA_AGENT    agent for a sidecar it starts     ("agent"; claude-code, openai or fake)
 //   PPMA_AGENT_MODEL  its model                     ("agent_model"; optional)
+//   "path" in desktop.json: a directory put first on the sidecar's PATH (where `claude` is)
 //   PPMA_AUTH     auth for a sidecar it starts      (default "strict"; "dev" for app development)
 //   PPMA_TRUST_ATTACHED=1  hand the setup token to a PPMA this shell didn't start (development)
 
@@ -103,7 +104,7 @@ async function ensurePpma() {
   const args = serveArgs({ port: PORT, auth: AUTH, agent: AGENT, agentModel: AGENT_MODEL });
   try {
     fs.writeSync(log, `\n--- ${new Date().toISOString()} starting: ${command} ${args.join(" ")}\n`);
-    const env = { ...process.env, PATH: sidecarPath(os.homedir(), process.env.PATH) };
+    const env = { ...process.env, PATH: sidecarPath(os.homedir(), process.env.PATH, config.path) };
     sidecar = spawn(command, args, { stdio: ["ignore", log, log], env });
   } catch (error) {
     return { ok: false, logPath, reason: String(error) };
