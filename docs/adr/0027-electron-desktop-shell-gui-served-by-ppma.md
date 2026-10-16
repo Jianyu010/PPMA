@@ -1,6 +1,6 @@
 # ADR-0027: An Electron desktop shell around a GUI that PPMA serves
 
-- Status: Proposed
+- Status: Accepted (2026-10-17, owner, #285)
 - Date: 2026-10-16
 
 ## Context
