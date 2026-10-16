@@ -246,7 +246,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `record:<agent>` and every cassette answer `replay:<agent>` (it used to say `replay:` for both);
   `--inference record` starts a fresh cassette (an existing one with records is refused unless
   `--cassette-reuse`), `replay` refuses a missing cassette, startup logs the mode and record count,
-  and `/_demo/status` has `inference`: live calls against cassette hits, with tokens and cost.
+  and `/_demo/status` has `inference`: live calls against cassette hits, with call and token counts.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).

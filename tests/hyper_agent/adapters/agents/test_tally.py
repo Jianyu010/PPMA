@@ -59,7 +59,6 @@ def test_live_mode_counts_every_answer_as_live() -> None:
         "calls": 2,
         "input_tokens": 20,
         "output_tokens": 4,
-        "cost_usd": 0.02,
     }
     assert snapshot["hits"]["asks"] == 0
     assert snapshot["misses"] == 0
@@ -80,7 +79,6 @@ def test_record_mode_counts_live_calls_and_hits_apart(tmp_path: Path) -> None:
         "calls": 1,
         "input_tokens": 10,
         "output_tokens": 2,
-        "cost_usd": 0.01,
     }
 
 

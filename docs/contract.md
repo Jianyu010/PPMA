@@ -321,8 +321,8 @@ loopback proxy). The `fake` profile mounts none of them. Contract routes keep th
   These fields are demo/internal provenance only; published north schemas are unchanged (#253).
   `inference` reports the take's model calls (PPMA#324): `mode` (`live`/`record`/`replay`),
   `cassette` (`{path, records}` or `null`), `live` and `hits` (each `{asks, calls, input_tokens,
-  output_tokens, cost_usd}`; a hit's cost is what the recorded call cost, i.e. what the cassette
-  saved) and `misses` (replay misses). It counts since the take started; a reset starts it again.
+  output_tokens}`; a hit's calls and tokens are what the recorded call used, i.e. what the
+  cassette saved; no dollar cost is reported) and `misses` (replay misses). It counts since the take started; a reset starts it again.
 
 - `POST /_demo/drain` (optional body `{timeout}` wall seconds) → `{head, issued, now, epoch,
   unsettled}`. The acknowledge-then-settle barrier (PPMA#224): the director first makes every app
