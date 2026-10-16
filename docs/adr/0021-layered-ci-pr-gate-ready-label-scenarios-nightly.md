@@ -1,13 +1,13 @@
 # ADR-0021: Layered CI — PR gate, `ready` label, scenario gate, nightly
 
-- Status: Accepted (2026-10-16, owner), as amended below (#117, #318)
+- Status: Accepted (2026-10-16, owner), as amended below (#117, #318, #330)
 - Date: 2026-10-13
 - Amends: ADR-0010 ("CI runs `make check` and nothing else")
 - Amended 2026-10-16 (#318, owner): tier 3 (the scenario gate) and the nightly's takes are
   removed with the fixture backend (#278). See "Amendment" at the end.
-- Amendment 2 **proposed** 2026-10-16 (#330): tier 5 becomes a live-model soak judged on errors,
-  liveness and metrics, and CI moves to a dedicated machine that GitHub only triggers. See
-  "Amendment 2" at the end; nothing changes until the owner accepts it.
+- Amended 2026-10-16 (#330, owner): tier 5 becomes a live-model soak judged on errors, liveness
+  and metrics, and CI moves to a dedicated machine that GitHub only triggers. See "Amendment 2"
+  at the end.
 
 ## Context
 
@@ -135,10 +135,10 @@ takes in decision 1's tiers 3 and 5 are withdrawn:
 - `scripts/ci_*.py` stay byte-identical with the suite's, so `ci_gate.py`'s wording still names a
   scenario gate; the suite's own tier 3 is its decision (ppma-health-suite#169).
 
-## Amendment 2 (Proposed, 2026-10-16, #330)
+## Amendment 2 (Accepted 2026-10-16, owner, #330)
 
-Status: **Proposed**. It takes effect when the owner accepts it; until then the workflows and the
-tiers stay as amended above.
+Status: **Accepted** by the owner on 2026-10-16. Moving off the workflows is planned in its own
+issue; until that lands, they run as they are.
 
 **Why.** A replayed recording (proposed in #324) breaks on every prompt, rendering or schema
 change and never tests real model behaviour, and with a model backend an exact trace is never
@@ -171,9 +171,8 @@ and its model use drifting.
    Nothing schedules it, and the MacBook's `claude` is not wired into any CI.
 
 **Consequences.**
-- `.github/workflows/{ci,hygiene,gate,nightly,opencode-review}.yml` are GitHub Actions jobs. On
-  acceptance they are retired or reduced to triggers; which, and when, is the owner's decision,
-  and none is changed by the PR that proposes this amendment.
+- `.github/workflows/{ci,hygiene,gate,nightly,opencode-review}.yml` are GitHub Actions jobs. They
+  are retired or reduced to triggers as planned in #342; this amendment changes none of them.
 - A night costs model calls. The soak is kept small (one history, three operations, two clock
   moves), and its call counts are reported every night.
 - Thresholds are first guesses and are tuned on real nights before any rollback reads them.

@@ -252,7 +252,8 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   run in parallel to stand-in apps on `claude-code` with recording on. It fails only on errors,
   no response or a silent dead end, and writes a JSON report of call metrics compared with the
   previous night (`.ppma/soak/`). The semantic replay key and the replayed nightly (#329) are
-  dropped. ADR-0021 Amendment 2 (CI on a dedicated machine, no Actions jobs) is Proposed.
+  dropped. ADR-0021 Amendment 2 (CI on a dedicated machine, no Actions jobs) is accepted; moving the
+  workflows off Actions is planned in #342.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
