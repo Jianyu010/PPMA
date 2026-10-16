@@ -97,12 +97,21 @@ jobs:
       - name: Scenario takes (make scenarios repeat=${{ steps.plan.outputs.repeat }})
         run: make -C ppma scenarios SUITE_DIR="$GITHUB_WORKSPACE/suite" repeat=${{ steps.plan.outputs.repeat }}
 
+      - name: Verify paired S1+S2 trace, ledger and exact checkout evidence
+        run: >-
+          python3 ppma/scripts/ci_scenario_evidence.py
+          --ppma-dir ppma --suite-dir suite
+          --out suite/.data/ci/scenarios
+          --golden ppma/ci/golden/s1+s2.json
+          --repeat ${{ steps.plan.outputs.repeat }}
+
       - name: Upload takes
         if: ${{ always() }}
         uses: actions/upload-artifact@v7
         with:
           name: scenarios-${{ matrix.suite }}
           path: suite/.data/ci/scenarios
+          if-no-files-found: error
           retention-days: 30
 
   report:

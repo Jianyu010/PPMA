@@ -1,0 +1,46 @@
+# Separate protected acceptance. Never executes PR code with provider credentials.
+name: Live external E2E
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-external-e2e
+  cancel-in-progress: false
+
+jobs:
+  live-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    environment: live-e2e
+    steps:
+      - name: Require the default branch
+        env:
+          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: test "$REF" = "refs/heads/$DEFAULT_BRANCH"
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - name: Real provider and read-only third-party acceptance
+        env:
+          PPMA_LLM_BASE_URL: ${{ vars.LIVE_LLM_BASE_URL }}
+          PPMA_LLM_MODEL: ${{ vars.LIVE_LLM_MODEL }}
+          PPMA_LLM_API_KEY: ${{ secrets.LIVE_LLM_API_KEY }}
+          PPMA_LIVE_SERVICE_URL: ${{ vars.LIVE_SERVICE_URL }}
+          PPMA_LIVE_SERVICE_JSON_KEY: ${{ vars.LIVE_SERVICE_JSON_KEY }}
+        run: make live-e2e
+      - name: Upload sanitized evidence only
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: live-e2e-${{ github.sha }}
+          path: .data/ci/live-e2e.json
+          if-no-files-found: error
+          retention-days: 14

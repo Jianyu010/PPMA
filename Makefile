@@ -34,12 +34,15 @@ arch: ## Import boundaries (AGENTS.md §4 invariants 3-7, layer order)
 test: ## Unit + integration tests with coverage, fake adapters only
 	$(RUN) pytest --cov=ppma --cov=ppma_contracts --cov=scripts --cov-branch --cov-report=json:.data/ci/coverage.json --cov-report=xml:.data/ci/coverage.xml --cov-report=term:skip-covered
 
-.PHONY: coverage performance
+.PHONY: coverage performance live-e2e
 coverage: test ## Validate fresh test evidence: line >=90%, branch >=85%
 	$(RUN) python scripts/coverage_gate.py
 
 performance: ## Offline API P95 <=100ms; 200 events plus warmup and bounded drain
 	$(RUN) python -m scripts.performance_gate
+
+live-e2e: ## Explicit external calls, never part of check or PR CI; missing config fails
+	$(RUN) pytest tests/live -m live -q --tb=short --junitxml=.data/ci/live-e2e.xml
 
 # ---- Layered CI beyond `make check` (ADR-0021). Tier 1 also runs `hygiene` and `secrets`;
 # tier 3 (`scenarios`) runs when a maintainer adds `ready`; tier 5 (`nightly`) runs on main.

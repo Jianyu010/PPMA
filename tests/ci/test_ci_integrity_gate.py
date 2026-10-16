@@ -42,6 +42,49 @@ def test_baseline_and_reformatted_yaml_pass(checkout: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    "mutation",
+    [
+        "pr_event",
+        "unprotected",
+        "candidate_checkout",
+        "skip_preflight",
+        "skip_live",
+        "soft_failure",
+        "leak_artifacts",
+        "extra_secret_step",
+        "no_secret",
+        "no_budget",
+    ],
+)
+def test_live_acceptance_trust_boundary(checkout: Path, mutation: str) -> None:
+    path, data = workflow(checkout, "live-e2e.yml")
+    job = data["jobs"]["live-e2e"]
+    steps = job["steps"]
+    if mutation == "pr_event":
+        data["on"] = {"pull_request": None}
+    elif mutation == "unprotected":
+        del job["environment"]
+    elif mutation == "candidate_checkout":
+        steps[1]["with"]["ref"] = "${{ github.event.pull_request.head.sha }}"
+    elif mutation == "skip_preflight":
+        steps[0]["if"] = "false"
+    elif mutation == "skip_live":
+        steps[4]["if"] = "false"
+    elif mutation == "soft_failure":
+        steps[4]["continue-on-error"] = True
+    elif mutation == "leak_artifacts":
+        steps[5]["with"]["path"] = "."
+    elif mutation == "extra_secret_step":
+        steps.append({"run": "echo secret", "env": steps[4]["env"]})
+    elif mutation == "no_secret":
+        del steps[4]["env"]["PPMA_LLM_API_KEY"]
+    else:
+        del job["timeout-minutes"]
+    save(path, data)
+    assert validate(checkout)
+
+
+@pytest.mark.parametrize(
     "mutation", ["delete", "comment", "false", "soft_fail", "shell", "env", "cwd", "suffix"]
 )
 def test_security_step_cannot_be_removed_skipped_or_have_failure_swallowed(
@@ -324,6 +367,69 @@ def test_ai_workflow_checkout_action_upgrade_keeps_trust_boundary(checkout: Path
     path, data = workflow(checkout, "ai-review.yml")
     data["jobs"]["ai-review"]["steps"][0]["uses"] = "actions/checkout@v8"
     save(path, data)
+    assert validate(checkout) == []
+
+
+@pytest.mark.parametrize(
+    ("filename", "mutation"),
+    [
+        ("gate.yml", "remove_evidence"),
+        ("gate.yml", "skip_evidence"),
+        ("gate.yml", "soft_fail"),
+        ("gate.yml", "artifact_warning"),
+        ("gate.yml", "remove_scenarios"),
+        ("gate.yml", "tamper_pr_head"),
+        ("gate.yml", "tamper_suite_pin"),
+        ("gate.yml", "disable_scenario_job"),
+        ("nightly.yml", "tamper_suite_pin"),
+        ("nightly.yml", "disable_scenario_job"),
+        ("nightly.yml", "remove_evidence"),
+        ("nightly.yml", "skip_evidence"),
+        ("nightly.yml", "wrong_repeat"),
+        ("nightly.yml", "artifact_warning"),
+        ("nightly.yml", "remove_pin"),
+        ("nightly.yml", "remove_reporting"),
+    ],
+)
+def test_e2e_and_nightly_evidence_is_non_bypassable(
+    checkout: Path, filename: str, mutation: str
+) -> None:
+    path, data = workflow(checkout, filename)
+    steps = data["jobs"]["scenarios"]["steps"]
+    evidence_step = next(s for s in steps if "ci_scenario_evidence.py" in str(s.get("run", "")))
+    artifact = next(
+        s for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact@")
+    )
+    if mutation == "remove_evidence":
+        steps.remove(evidence_step)
+    elif mutation == "skip_evidence":
+        evidence_step["if"] = "${{ false }}"
+    elif mutation == "soft_fail":
+        evidence_step["continue-on-error"] = True
+    elif mutation == "wrong_repeat":
+        evidence_step["run"] = evidence_step["run"].replace("--repeat ", "--bad-repeat ")
+    elif mutation == "artifact_warning":
+        artifact["with"]["if-no-files-found"] = "warn"
+    elif mutation == "remove_scenarios":
+        steps[:] = [s for s in steps if "make -C ppma scenarios" not in str(s.get("run", ""))]
+    elif mutation == "tamper_pr_head":
+        next(s for s in steps if s.get("with", {}).get("path") == "ppma")["with"]["ref"] = "main"
+    elif mutation == "tamper_suite_pin":
+        next(s for s in steps if s.get("with", {}).get("path") == "suite")["with"]["ref"] = "main"
+    elif mutation == "disable_scenario_job":
+        data["jobs"]["scenarios"]["if"] = "${{ false }}"
+    elif mutation == "remove_pin":
+        data["jobs"]["scenarios"]["strategy"]["matrix"]["suite"] = ["main"]
+    else:
+        data["jobs"]["report"]["needs"] = ["check"]
+    save(path, data)
+    assert any(filename in issue for issue in validate(checkout))
+
+
+def test_reformatted_e2e_policy_keeps_working(checkout: Path) -> None:
+    for filename in ("gate.yml", "nightly.yml"):
+        path, data = workflow(checkout, filename)
+        save(path, data)
     assert validate(checkout) == []
 
 

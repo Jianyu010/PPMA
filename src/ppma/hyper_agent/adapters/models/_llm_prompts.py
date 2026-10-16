@@ -2,16 +2,22 @@
 
 Each string names what the task is and the real keys of the JSON context the pipeline compiles
 (``trigger``/``event``, ``memory`` items, ``hubs``/surface, ``manifests``/tools, the suite
-``guide``, ``clock``, ``diff``, ``candidate``). The suite guide is the playbook; only tools
-present in the manifests may be proposed; times are timezone-aware ISO 8601. Any health or
+``guide``, ``clock``, ``diff``, ``candidate``). App-defined tools require manifests; standard
+commands use the published contract's schemas. Times are timezone-aware ISO 8601. Any health or
 cross-app procedure belongs in the suite guide, never here.
 """
 
 from __future__ import annotations
 
+import json
+
+from ppma_contracts.envelope import Kind
+from ppma_contracts.standard import STANDARD_TYPES
+
 _SHARED = (
     "The suite guide in the context (`guide`) is the playbook: follow its procedures and "
-    "defaults. Propose an effect only if its tool is declared in the app `manifests`. Every "
+    "defaults. App-defined effects require a tool declared in the target app `manifests`; "
+    "contract-standard commands are distinct and follow the supplied contract schemas. Every "
     "timestamp is timezone-aware ISO 8601. Answer only in the requested format, with no extra "
     "prose."
 )
@@ -37,7 +43,7 @@ _TASK_FRAMES: dict[str, str] = {
         "You turn a prose action review into a typed action plan for one project. Return JSON "
         "with `commands` (each `target`, `type`, `args`, `rationale`, and optionally "
         "`expires_at`, `hub_id`, `effect_key`), an optional `dispatch`, optional `timers`, and a "
-        "`rationale`. Only propose tools declared in the app `manifests`."
+        "`rationale`. Use declared app tools or contract-standard commands with valid arguments."
     ),
     "surface.command": (
         "You score one candidate command for one project. The JSON state holds the context and "
@@ -64,6 +70,23 @@ _TASK_FRAMES: dict[str, str] = {
 _DEFAULT_FRAME = "You are PPMA's model adapter. Use the JSON context to answer the current task."
 
 TASK_FRAMING: dict[str, str] = {task: f"{frame} {_SHARED}" for task, frame in _TASK_FRAMES.items()}
+
+_STANDARD_SCHEMAS = json.dumps(
+    {
+        name: entry.payload_model.model_json_schema()
+        for name, entry in STANDARD_TYPES.items()
+        if entry.kind is Kind.COMMAND
+    },
+    sort_keys=True,
+)
+for _task in ("surface.action", "surface.action_plan", "surface.command"):
+    TASK_FRAMING[_task] += (
+        " Contract-standard commands below may target registered apps without manifest.tools "
+        "entries. Their args must match the schema exactly; do not invent alternative field "
+        "names. The Core still validates, authorizes, calibrates and commits every proposal. "
+        "Dispatches remain bounded by their tool_scope.\n\n"
+        f"Standard command argument schemas:\n{_STANDARD_SCHEMAS}"
+    )
 
 DEFAULT_FRAMING = f"{_DEFAULT_FRAME} {_SHARED}"
 

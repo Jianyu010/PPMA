@@ -236,6 +236,26 @@ def test_memory_interpret_framing_names_events_and_plans_for_a_batch() -> None:
     assert "plans" in framing
 
 
+@pytest.mark.parametrize("task", ["surface.action", "surface.action_plan", "surface.command"])
+def test_effect_framing_carries_authoritative_standard_command_schemas(task: str) -> None:
+    from ppma_contracts.envelope import Kind
+    from ppma_contracts.standard import STANDARD_TYPES
+
+    framing = framing_for(task)
+    assert "without manifest.tools entries" in framing
+    schemas = json.loads(framing.split("Standard command argument schemas:\n", 1)[1])
+    assert schemas == {
+        name: entry.payload_model.model_json_schema()
+        for name, entry in STANDARD_TYPES.items()
+        if entry.kind is Kind.COMMAND
+    }
+    assert "title" in schemas["ui.notify"]["required"]
+
+
+def test_memory_intake_does_not_pay_for_command_schemas() -> None:
+    assert "Standard command argument schemas:" not in framing_for("memory.interpret")
+
+
 def test_generate_does_not_send_json_mode() -> None:
     transport = FakeTransport([_response("ok")])
     inference = LLMInference(_client(transport), clock=_fixed_clock)

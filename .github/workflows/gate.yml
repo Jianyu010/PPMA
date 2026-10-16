@@ -113,12 +113,21 @@ jobs:
       - name: Scenario gate (make scenarios)
         run: make -C ppma scenarios SUITE_DIR="$GITHUB_WORKSPACE/suite"
 
+      - name: Verify paired S1+S2 trace, ledger and exact checkout evidence
+        run: >-
+          python3 ppma/scripts/ci_scenario_evidence.py
+          --ppma-dir ppma --suite-dir suite
+          --out suite/.data/ci/scenarios
+          --golden ppma/ci/golden/s1+s2.json
+          --repeat 1
+
       - name: Upload takes (ledger, trace, director output, logs)
         if: ${{ always() }}
         uses: actions/upload-artifact@v7
         with:
           name: scenario-takes
           path: suite/.data/ci/scenarios
+          if-no-files-found: error
           retention-days: 14
 
   finish:

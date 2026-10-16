@@ -199,6 +199,184 @@ def validate(root: Path) -> list[str]:
     except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as exc:
         problems.append(f"ai-review.yml: unreadable/invalid trusted-review structure: {exc}")
 
+    # External acceptance is main-only, explicitly dispatched and environment-protected.
+    try:
+        live = load_workflow(root / ".github/workflows/live-e2e.yml")
+        job = live["jobs"]["live-e2e"]
+        steps = job["steps"]
+        require(
+            set(live["on"]) == {"workflow_dispatch"}
+            and set(live["jobs"]) == {"live-e2e"}
+            and live.get("permissions") == {"contents": "read"}
+            and job.get("environment") == "live-e2e"
+            and job.get("runs-on") == "ubuntu-latest"
+            and 0 < job.get("timeout-minutes", 0) <= 8
+            and len(steps) == 6
+            and not any(
+                k in scope
+                for scope in (live, job)
+                for k in (
+                    "if",
+                    "env",
+                    "defaults",
+                    "continue-on-error",
+                    "container",
+                    "services",
+                    "strategy",
+                )
+            ),
+            "live-e2e.yml: main-only protected manual acceptance cannot be bypassed",
+        )
+        require(
+            steps[0].get("run") == 'test "$REF" = "refs/heads/$DEFAULT_BRANCH"'
+            and steps[0].get("env")
+            == {
+                "REF": "${{ github.ref }}",
+                "DEFAULT_BRANCH": "${{ github.event.repository.default_branch }}",
+            }
+            and _checkout(steps[1], {"ref": "${{ github.sha }}"})
+            and str(steps[2].get("uses", "")).startswith("astral-sh/setup-uv@")
+            and steps[3].get("run") == "uv sync --locked"
+            and steps[4].get("run") == "make live-e2e"
+            and steps[4].get("env")
+            == {
+                "PPMA_LLM_BASE_URL": "${{ vars.LIVE_LLM_BASE_URL }}",
+                "PPMA_LLM_MODEL": "${{ vars.LIVE_LLM_MODEL }}",
+                "PPMA_LLM_API_KEY": "${{ secrets.LIVE_LLM_API_KEY }}",
+                "PPMA_LIVE_SERVICE_URL": "${{ vars.LIVE_SERVICE_URL }}",
+                "PPMA_LIVE_SERVICE_JSON_KEY": "${{ vars.LIVE_SERVICE_JSON_KEY }}",
+            }
+            and all(
+                not _has_keys(step, "if", "continue-on-error", "shell", "working-directory")
+                for step in steps[:5]
+            )
+            and all("env" not in steps[i] for i in (1, 2, 3, 5))
+            and steps[5].get("if") == "${{ always() }}"
+            and str(steps[5].get("uses", "")).startswith("actions/upload-artifact@")
+            and steps[5].get("with", {}).get("path") == ".data/ci/live-e2e.json"
+            and steps[5].get("with", {}).get("if-no-files-found") == "error",
+            "live-e2e.yml: secrets, default-branch preflight and sanitized evidence are required",
+        )
+    except (OSError, KeyError, ValueError, IndexError, TypeError, yaml.YAMLError) as exc:
+        problems.append(f"live-e2e.yml: invalid protected acceptance: {exc}")
+
+    # A successful process exit alone is insufficient evidence of an S1+S2 take.
+    # Guard the independent artifact/provenance check against future CI edits.
+    for filename, repeat_expr in (
+        ("gate.yml", "1"),
+        ("nightly.yml", "${{ steps.plan.outputs.repeat }}"),
+    ):
+        try:
+            workflow = (
+                workflows["gate.yml"]
+                if filename == "gate.yml"
+                else load_workflow(root / ".github/workflows/nightly.yml")
+            )
+            scenario = workflow["jobs"]["scenarios"]
+            steps = scenario["steps"]
+            require(
+                not _has_keys(
+                    scenario, "env", "defaults", "continue-on-error", "container", "services"
+                )
+                and (
+                    scenario.get("if") == "${{ needs.guard.outputs.proceed == 'true' }}"
+                    if filename == "gate.yml"
+                    else "if" not in scenario
+                ),
+                f"{filename}: scenarios job may not bypass evidence or failure",
+            )
+            command = (
+                "python3 ppma/scripts/ci_scenario_evidence.py "
+                "--ppma-dir ppma --suite-dir suite "
+                "--out suite/.data/ci/scenarios "
+                "--golden ppma/ci/golden/s1+s2.json "
+                f"--repeat {repeat_expr}"
+            )
+            evidence = [
+                step for step in steps if "ci_scenario_evidence.py" in str(step.get("run", ""))
+            ]
+            # Optional additional CLI flags are allowed: the safety-critical
+            # executable and required arguments must remain unchanged.
+            evidence_run = str(evidence[0].get("run", "")) if len(evidence) == 1 else ""
+            require(
+                (evidence_run == command or evidence_run.startswith(command + " --"))
+                and not any(symbol in evidence_run for symbol in ("||", "&&", ";", "$(", "\\n"))
+                and len(evidence) == 1
+                and "if" not in evidence[0]
+                and not _unsafe_step(evidence[0]),
+                f"{filename}: independent scenario evidence cannot be skipped",
+            )
+            uploads = [
+                step
+                for step in steps
+                if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+            ]
+            require(
+                len(uploads) == 1
+                and uploads[0].get("if") == "${{ always() }}"
+                and uploads[0].get("with", {}).get("path") == "suite/.data/ci/scenarios"
+                and uploads[0].get("with", {}).get("if-no-files-found") == "error"
+                and not _unsafe_step(uploads[0]),
+                f"{filename}: missing scenario artifacts must fail closed",
+            )
+            runner = [
+                step
+                for step in steps
+                if str(step.get("run", "")).startswith("make -C ")
+                and "scenarios" in str(step.get("run", ""))
+            ]
+            require(
+                len(runner) == 1
+                and "SUITE_DIR" in str(runner[0].get("run", ""))
+                and (filename != "nightly.yml" or "repeat=" in runner[0]["run"])
+                and "if" not in runner[0]
+                and not _unsafe_step(runner[0]),
+                f"{filename}: paired real-app scenario must execute",
+            )
+            # Guard both checkout identities, not just the S1+S2 command.
+            checkouts = [
+                step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@")
+            ]
+            ppma_checkout = [
+                step for step in checkouts if step.get("with", {}).get("path") == "ppma"
+            ]
+            suite_checkout = [
+                step for step in checkouts if step.get("with", {}).get("path") == "suite"
+            ]
+            ppma_options = {"path": "ppma"}
+            suite_options = {
+                "path": "suite",
+                "repository": "ThinkFlowLab/ppma-health-suite",
+                "ssh-key": "${{ secrets.SUITE_DEPLOY_KEY }}",
+            }
+            if filename == "gate.yml":
+                ppma_options["ref"] = "${{ needs.guard.outputs.sha }}"
+                suite_options["ref"] = "${{ steps.suite.outputs.ref }}"
+            else:
+                suite_options["ref"] = "${{ steps.plan.outputs.ref }}"
+            require(
+                len(ppma_checkout) == len(suite_checkout) == 1
+                and _checkout(ppma_checkout[0], ppma_options)
+                and _checkout(suite_checkout[0], suite_options)
+                and any(
+                    "ppma/ci/suite.ref" in str(step.get("run", ""))
+                    and (filename == "gate.yml" or "ref=main" in str(step.get("run", "")))
+                    for step in steps
+                ),
+                f"{filename}: preserve PPMA HEAD and pinned/main Suite checkout",
+            )
+            if filename == "nightly.yml":
+                require(
+                    set(scenario["strategy"]["matrix"]["suite"]) == {"pinned", "main"}
+                    and "schedule" in workflow["on"]
+                    and "workflow_dispatch" in workflow["on"]
+                    and set(workflow["jobs"]["report"]["needs"]) >= {"check", "scenarios"}
+                    and "always()" in workflow["jobs"]["report"]["if"],
+                    "nightly.yml: preserve pinned/main matrix and failure reporting",
+                )
+        except (KeyError, OSError, TypeError, ValueError, AttributeError, yaml.YAMLError) as exc:
+            problems.append(f"{filename}: invalid paired scenario policy: {exc}")
+
     try:
         ci = workflows["ci.yml"]["jobs"]["check"]
         steps = ci["steps"]
@@ -341,6 +519,9 @@ def validate(root: Path) -> list[str]:
             ),
             "coverage": ("$(RUN) python scripts/coverage_gate.py",),
             "performance": ("$(RUN) python -m scripts.performance_gate",),
+            "live-e2e": (
+                "$(RUN) pytest tests/live -m live -q --tb=short --junitxml=.data/ci/live-e2e.xml",
+            ),
             "conformance-fake": ("$(RUN) python scripts/conformance_fake.py",),
             "contracts-check": ("$(RUN) python contracts/scripts/export.py --check",),
             "contracts-breaking": ("$(RUN) python contracts/scripts/breaking.py",),
