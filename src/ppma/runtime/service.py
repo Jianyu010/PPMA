@@ -12,13 +12,12 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractContextManager, nullcontext
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 from ppma.core import records
 from ppma.core.commit import CONVERSE_TURN
 from ppma.core.core import Core, Handled
-from ppma.core.decisions import DecisionKind
 from ppma.core.triggers import (
     BACKGROUND,
     DISPATCHES,
@@ -48,7 +47,7 @@ from ppma.runtime.lanes import (
     RetryCallback,
     RetryPolicy,
 )
-from ppma.runtime.timers.activation import ExpiryTimers, Sleeper, default_sleep
+from ppma.runtime.timers.activation import Sleeper, default_sleep
 from ppma.runtime.timers.scheduler import MAX_TRANSIENT_REFIRES, Scheduler
 from ppma.storage.ports.read import EventLedgerReader, StateReader
 from ppma_contracts.converse import (
@@ -71,13 +70,9 @@ def _utcnow() -> datetime:
 
 
 def _causes(trigger: Trigger) -> tuple[str, ...]:
-    """The cause ids under which intake recorded a trigger's surface change for review.
-
-    A batched ``EventTrigger`` names its whole batch, so the first member's action pass can review
-    everything the batch produced and the later members find it reviewed (PPMA#168).
-    """
+    """The cause ids a ``SurfaceChangedTrigger`` carries: the event or timer that changed it."""
     if isinstance(trigger, EventTrigger):
-        return tuple(message.id for message in trigger.batch) or (trigger.message.id,)
+        return (trigger.message.id,)
     if isinstance(trigger, TimerTrigger):
         return (f"timer:{trigger.timer_id}",)
     return ()
@@ -93,10 +88,11 @@ def _observe[T](call: Callable[[], T]) -> T | None:
 
 
 class Runtime:
-    """Wires the doorbell, router, lanes, delivery, expiry timers and dispatch runner together.
+    """Wires the doorbell, router, lanes, delivery, the scheduler and dispatch runner together.
 
-    ``expiry_grace`` is added to each issued command's deadline before its expiry timer fires
-    (ADR-0011); ``clock`` and ``sleep`` are injectable so tests can shorten the wait.
+    Every timer is committed state the scheduler reads back (command expiries, plan steps,
+    ``until`` checks, import idle checks); ``clock`` and ``sleep`` are injectable so tests can
+    shorten the wait.
     ``retry_sleep`` waits out a lane's transient-failure backoff on wall time, deliberately
     separate from the domain/demo clock ``sleep`` (PPMA#140).
     """
@@ -109,7 +105,6 @@ class Runtime:
         harness: Harness,
         sandbox: Sandbox,
         *,
-        expiry_grace: timedelta = timedelta(seconds=60),
         clock: Callable[[], datetime] = _utcnow,
         sleep: Sleeper = default_sleep,
         retry_sleep: Sleeper = default_sleep,
@@ -118,7 +113,6 @@ class Runtime:
         close: tuple[Callable[[], Awaitable[None]], ...] = (),
         inbound_quiet: float | None = None,
         inbound_max_hold: float = 60.0,
-        intake_batch_size: int = 1,
         parked: Callable[[asyncio.Task[Any]], bool] = lambda task: False,
         retry: RetryPolicy = DEFAULT_RETRY,
         activity: DemoActivity | None = None,
@@ -176,9 +170,6 @@ class Runtime:
         }
         self._lanes: Lanes = lanes
         self._dispatches = DispatchRunner(core, harness, sandbox, lanes, clock=clock, sleep=sleep)
-        self._timers = ExpiryTimers(
-            grace=expiry_grace, clock=clock, sleep=sleep, submit=self._submit_timer_trigger
-        )
         self.doorbell = Doorbell(core, router, lanes)
         self.delivery = Delivery(ledger)
         # Demo profile: record concurrent app messages in a deterministic order (plan §9).
@@ -190,8 +181,6 @@ class Runtime:
                 lambda: not self._working(parked),
                 quiet=inbound_quiet,
                 max_hold=inbound_max_hold,
-                batch_size=intake_batch_size,
-                record_batch=self.doorbell.record_batch,
             )
             if inbound_quiet is not None
             else None
@@ -335,7 +324,6 @@ class Runtime:
             )
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
-        self._schedule_command_expiries(trigger.space, handled)
         if self._scheduler is not None:
             await self._scheduler.refresh(trigger.space)
             if not isinstance(trigger, SurfaceChangedTrigger):
@@ -344,13 +332,6 @@ class Runtime:
                     for delta in handled.decision.deltas
                     if delta.key.startswith(SURFACE_TRIGGER_PREFIXES)
                 )
-                if (
-                    isinstance(trigger, TimerTrigger)
-                    and trigger.payload.get("timer_key")
-                    and trigger.payload.get("kind") == "hub_action"
-                    and handled.decision.kind is not DecisionKind.NOOP  # a stale timer is NOOP
-                ):
-                    changed = (*changed, str(trigger.payload["timer_key"]))
                 if changed:
                     lane = self._lanes.get(profile.name, self._lanes[BACKGROUND.name])
                     lane.submit_detached(
@@ -394,26 +375,6 @@ class Runtime:
             logger.exception("could not record a failed trigger %r", trigger)
         if self._scheduler is not None and isinstance(trigger, TimerTrigger):
             await self._scheduler.refresh(trigger.space)
-
-    def _schedule_command_expiries(self, space: str, handled: Handled) -> None:
-        """Schedule one expiry timer per issued command (ADR-0011).
-
-        ``handled.applied.commands`` holds the committed ledger entries aligned 1:1 with
-        ``handled.decision.commands``; each entry's message id is the command id the timer keys on.
-        """
-        committed = {delta.key for delta in handled.decision.deltas}
-        for draft, entry in zip(handled.decision.commands, handled.applied.commands, strict=True):
-            if draft.expires_at is None:
-                continue
-            command_id = entry.message.id
-            if f"scheduler/timers/expiry:{command_id}" in committed:
-                continue  # v0 commits the expiry as a durable timer (plan §9.2)
-            task = asyncio.create_task(
-                self._timers.run(space, command_id, draft.expires_at),
-                name=f"expiry:{command_id}",
-            )
-            self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
 
     def _submit_timer_trigger(self, trigger: TimerTrigger) -> None:
         self._lanes[BACKGROUND.name].submit_detached(LaneItem(trigger=trigger))

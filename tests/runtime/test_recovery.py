@@ -1,12 +1,11 @@
 """Restart recovery and the v0 seams in ``ppma.runtime.service`` (plan §9.2).
 
-``start()`` re-queues a marked space's pending wake records; a command whose decision committed
-its expiry as a durable timer is not scheduled in memory as well; ``inbound_max_hold`` reaches
-the demo sequencer. No model call, no wall-clock wait: the lane's ``submit_detached`` is replaced
+``start()`` re-queues a marked space's pending wake records; ``inbound_max_hold`` reaches the
+demo sequencer. No model call, no wall-clock wait: the lane's ``submit_detached`` is replaced
 by a recorder so nothing queued is ever handled.
 """
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -14,9 +13,7 @@ import pytest
 from ppma.bootstrap.v0 import wire_v0
 from ppma.core import records
 from ppma.core.calibration import FixedCalibrator
-from ppma.core.commit import Committer, command_id
-from ppma.core.core import Handled
-from ppma.core.decisions import ActivationDecision, BasisRef, CommandDraft, DecisionKind, Delta
+from ppma.core.commit import Committer
 from ppma.core.triggers import BACKGROUND, SurfaceChangedTrigger
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.missions.sandbox import Sandbox
@@ -124,49 +121,6 @@ async def test_start_queues_nothing_for_a_marked_space_without_wake_records(
         assert [record.key for record in marked] == [records.space_key("s1")]
     finally:
         await runtime.stop()
-
-
-# ---------------------------------------------------------------- durable expiries
-
-
-def _draft() -> CommandDraft:
-    return CommandDraft(
-        target="calendar",
-        type="calendar.add_block",
-        args={},
-        confidence=0.9,
-        calibrated=False,
-        rationale="r",
-        expires_at=NOW + timedelta(hours=1),
-    )
-
-
-@pytest.mark.anyio
-async def test_schedule_command_expiries_skips_a_command_with_a_committed_expiry_timer() -> None:
-    state = InMemoryStateStore(clock=lambda: NOW)
-    runtime, committer = _build(state)
-    durable, in_memory = command_id(DECISION_ID, 0), command_id(DECISION_ID, 1)
-    decision = ActivationDecision(
-        decision_id=DECISION_ID,
-        kind=DecisionKind.ISSUE_COMMAND,
-        rationale="why",
-        basis=(BasisRef(kind="event", ref="m1"),),
-        deltas=(
-            Delta(
-                key=f"scheduler/timers/expiry:{durable}",
-                value={"status": "pending", "due_at": (NOW + timedelta(hours=1)).isoformat()},
-            ),
-        ),
-        commands=(_draft(), _draft()),
-    )
-    applied = await committer.apply("s1", decision, trigger="m1", confidences=(0.5, 0.5))
-    assert [entry.message.id for entry in applied.commands] == [durable, in_memory]
-    try:
-        runtime._schedule_command_expiries("s1", Handled(decision=decision, applied=applied))
-        assert {task.get_name() for task in runtime._tasks} == {f"expiry:{in_memory}"}
-    finally:
-        await runtime.stop()
-    assert runtime._tasks == set()
 
 
 # ---------------------------------------------------------------- sequencer knobs

@@ -177,11 +177,12 @@ The persistent, doorbell-triggered daemon.
   is marked, never a newer reschedule of the same key; restart recovery skips `failed` timers. An app resending the same event id is
   still a duplicate (doorbell dedupe), so the recorded failure is how a lost event stays visible.
 - **Delivery** — `/stream?app=X` carries only commands targeted at X plus untargeted PPMA→App events
-  (`ppma.*`); tracks command expiry.
-- **Activation & timers** — built: one expiry timer per issued command; when it fires unanswered the
-  Core records `no_outcome` (app silence, ADR-0011). Every timer is committed state (command
-  expiries, plan steps, `until` checks, import idle checks): the scheduler reads them back, discards
-  stale versions and re-arms pending ones after a restart. Delivery recovery remains in-memory.
+  (`ppma.*`). Stream delivery state is not durable (an app resumes with `Last-Event-ID`).
+- **Timers** — every timer is committed state the Core writes in the decision that needs it:
+  one expiry timer per issued command (due at `expires_at` plus the grace; when it fires
+  unanswered the Core records `no_outcome`, ADR-0011), plan steps, `until` checks and import idle
+  checks. The scheduler (`runtime/timers/scheduler.py`) reads them back, discards stale versions
+  and re-arms pending ones after a restart. There is no in-memory timer.
 
 Runtime executes routing and lifecycle. It never decides domain truth or commits state.
 

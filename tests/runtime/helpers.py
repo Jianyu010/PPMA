@@ -7,7 +7,7 @@ model or network call.
 
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -77,14 +77,12 @@ def build_runtime(
     agent: FakeAgent | None = None,
     harness: Harness | None = None,
     expiry: ExpiryPolicy | None = None,
-    expiry_grace: timedelta = timedelta(seconds=60),
     clock: Callable[[], datetime] = utcnow,
 ) -> Built:
     """Wire the real Core + Runtime over fresh in-memory stores and the fake agent.
 
     ``agent`` is the (scripted) ``FakeAgent`` behind every model question; ``expiry`` overrides
-    the Core's command-deadline policy; ``expiry_grace`` is the Runtime's extra wait before a
-    command-expiry timer fires (ADR-0011).
+    the Core's command-deadline policy (its ``grace`` delays the committed expiry timer, ADR-0011).
     """
     ledger = InMemoryEventLedger(clock=clock)
     state = InMemoryStateStore(clock=clock)
@@ -109,7 +107,6 @@ def build_runtime(
         clock=clock,
         state=state,
         recovery_spaces=(),
-        expiry_grace=expiry_grace,
     )
     return Built(
         runtime=runtime,

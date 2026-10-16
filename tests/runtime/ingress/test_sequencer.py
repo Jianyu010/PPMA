@@ -1,13 +1,12 @@
 """Unit tests for ``ppma.runtime.ingress.sequencer``: held inbound, recorded in canonical order."""
 
 import asyncio
-from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
 import anyio
 import pytest
 
-from ppma.runtime.ingress.sequencer import BatchRecordFailed, InboundSequencer
+from ppma.runtime.ingress.sequencer import InboundSequencer
 from ppma.storage.adapters.memory import InMemoryEventLedger
 from ppma_contracts.envelope import Kind, Message, Source
 
@@ -239,118 +238,6 @@ async def test_max_hold_is_enforced_under_continuous_inbound_traffic() -> None:
         assert recorded, "max_hold must force a message out while traffic never pauses"
     finally:
         await sequencer.stop()
-
-
-@pytest.mark.anyio
-async def test_a_batch_flush_records_all_held_messages_in_canonical_order() -> None:
-    flushes: list[list[int]] = []
-
-    async def record(space: str, message: Message) -> bool:
-        raise AssertionError("batch_size > 1 must use record_batch")
-
-    async def record_batch(space: str, messages: Sequence[Message]) -> None:
-        flushes.append([int(message.payload["n"]) for message in messages])
-
-    idle = [False]
-    sequencer = InboundSequencer(
-        InMemoryEventLedger(),
-        _Stage(),
-        record,
-        lambda: idle[0],
-        quiet=0.02,
-        max_hold=1.0,
-        batch_size=3,
-        record_batch=record_batch,
-    )
-    await sequencer.start()
-    try:
-        for number, app in ((1, "health"), (2, "calendar"), (3, "diet")):
-            assert await sequencer.admit("demo", _message(number, app))
-            await anyio.sleep(0.005)
-        await anyio.sleep(0.1)
-        assert flushes == []
-        idle[0] = True
-        with anyio.fail_after(1):
-            while sequencer.busy:
-                await anyio.sleep(0.01)
-    finally:
-        await sequencer.stop()
-    assert flushes == [[2, 3, 1]]  # one flush, canonical: calendar < diet < health at one instant
-
-
-@pytest.mark.anyio
-async def test_a_user_message_is_flushed_alone() -> None:
-    flushes: list[list[int]] = []
-
-    async def record(space: str, message: Message) -> bool:
-        flushes.append([int(message.payload["n"])])
-        return True
-
-    async def record_batch(space: str, messages: Sequence[Message]) -> None:
-        flushes.append([int(message.payload["n"]) for message in messages])
-
-    sequencer = InboundSequencer(
-        InMemoryEventLedger(),
-        _Stage(),
-        record,
-        lambda: True,
-        quiet=0.02,
-        batch_size=3,
-        record_batch=record_batch,
-    )
-    await sequencer.start()
-    try:
-        user = _message(1, "megaentrance", minutes=-1, type_="user.request")
-        assert await sequencer.admit("demo", user)
-        await anyio.sleep(0.005)
-        assert await sequencer.admit("demo", _message(2, "calendar"))
-        await anyio.sleep(0.005)
-        assert await sequencer.admit("demo", _message(3, "diet"))
-        await _drain(sequencer)
-    finally:
-        await sequencer.stop()
-    assert flushes == [[1], [2, 3]]  # the user event goes alone, then the app events batch
-
-
-@pytest.mark.anyio
-async def test_a_mid_batch_failure_keeps_the_rest_held_in_order() -> None:
-    stage = _Stage()
-    calls: list[list[int]] = []
-    staged_at_call: list[set[str]] = []
-
-    async def record(space: str, message: Message) -> bool:
-        raise AssertionError("batch_size > 1 must use record_batch")
-
-    async def record_batch(space: str, messages: Sequence[Message]) -> None:
-        calls.append([int(message.payload["n"]) for message in messages])
-        staged_at_call.append(set(stage.held))
-        if len(calls) == 1:
-            raise BatchRecordFailed((messages[0].id,), RuntimeError("store hiccup"))
-
-    sequencer = InboundSequencer(
-        InMemoryEventLedger(),
-        stage,
-        record,
-        lambda: True,
-        quiet=0.02,
-        max_hold=1.0,
-        batch_size=3,
-        record_batch=record_batch,
-    )
-    await sequencer.start()
-    try:
-        for number, app in ((1, "calendar"), (2, "diet"), (3, "health")):
-            assert await sequencer.admit("demo", _message(number, app))
-        await _drain(sequencer)
-    finally:
-        await sequencer.stop()
-    assert calls == [[1, 2, 3], [2, 3]]  # the retry holds only the not-yet-recorded rest, in order
-    # Message 1 was recorded, so it was released before the retry; 2 and 3 stayed staged.
-    assert staged_at_call[1] == {
-        "01JX0000000000000000000002",
-        "01JX0000000000000000000003",
-    }
-    assert stage.held == {}
 
 
 @pytest.mark.anyio

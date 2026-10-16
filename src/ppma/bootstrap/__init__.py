@@ -214,7 +214,6 @@ def _wire(
         close=close,
         inbound_quiet=DEMO_INBOUND_QUIET if demo else None,
         inbound_max_hold=inbound_max_hold,
-        intake_batch_size=1,
         parked=parked or (lambda task: False),
         activity=activity,
         retry=LLM_LANE_RETRY if live else DEFAULT_RETRY,

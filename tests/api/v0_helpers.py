@@ -238,7 +238,6 @@ async def v0_backend_tuned(
         clock=utcnow,
         state=state,
         recovery_spaces=(),
-        intake_batch_size=1,
     )
     app = create_app(runtime, wired.views, wired.core, auth=DevTokenAuth())
     await runtime.start()
