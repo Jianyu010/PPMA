@@ -1,0 +1,104 @@
+# ADR-0027: HyperAgent: scope, a shared port contract, failures and one retry level
+
+- Status: Proposed
+- Date: 2026-10-16
+- Issues: #153 (this ADR), #331 (port rules), #333 (task registry), #157 (call policy),
+  #161 (conformance kit), #159 (trust levels); tracker #162
+- Amends: `docs/specs/epistemic-core-v0.md` §15 (who retries a transport failure), once #157's
+  call policy exists
+
+## Context
+
+ADR-0026 made `ask` the one south boundary: every model question the Epistemic Core puts is an
+`AskRequest` answered by an `Agent`, and missions run as one `mission.run` ask behind the
+`Harness` port. The two ports live in `hyper_agent/ports/`; the adapters in
+`hyper_agent/adapters/`. The HyperAgent tracker (#162) lists the work that will fill the layer:
+routing and fallback (#156), the answer contract (#155), timeouts, retries and budgets (#157),
+record/replay (#158), trust levels (#159), a conformance kit (#161).
+
+That work is starting in parallel with the Core and the bridge. Four things are not written down
+anywhere, and each is a way for the layer to stop being thin or for its edge to blur:
+
+- **Who owns the ports.** They sit in HyperAgent's package, but they describe what the Core and
+  Missions need. An adapter-side change to a port is a change to the Core's interface.
+- **Who retries.** On `main` the OpenAI-compatible client retries a call once, and the lane then
+  retries the whole trigger (six attempts with a live agent). #157 warns the two levels must not
+  multiply; spec §15 says the lane retries transport failures.
+- **Where prompts live.** The Core holds the task framings (`epistemic-core-v0-prompts.md`);
+  adapters render them (`_render.py`). Nothing says what an adapter may add.
+- **The task names.** The task on a request is the routing key, but the names are spelled in
+  several modules and a misspelt routing key silently reaches the default agent.
+
+Alternatives considered: putting HyperAgent inside the Runtime (rejected: the Core calls `ask`
+in the middle of deliberating, so the Runtime would sit in every model call or the Core would
+import upward; the Runtime owns *when*, HyperAgent owns *how to talk to an engine*); a "sans-IO"
+Core that emits ask-intents for the Runtime to perform (not rejected on merit, but a larger
+redesign than this ADR; it would need its own).
+
+## Decision
+
+1. **Scope.** HyperAgent is PPMA's one formatted interface to every AI entity: model vendors
+   (south) and third-party agents (east). **In:** the `ask` and `Harness` ports, routing by task
+   and media, vendor translation and rendering, answer validation and the one re-ask, the call
+   policy (timeouts, retries, rate limits, budgets), record/replay, provenance and usage stamping,
+   engine trust levels. **Never in:** deciding what is true, committing, calibration
+   (invariant 10), context selection, the System-1 → System-2 escalation decision, a mission's
+   lifecycle and sandbox (Missions, ADR-0028), storage adapters. External memory systems (Mem0
+   and similar) plug in only as Storage's derived `Index`, never through HyperAgent.
+
+2. **The ports are a shared contract.** `hyper_agent/ports/` (`ask`, `harness`, `errors`,
+   `types`, `tasks`) changes only in a PR the Core side reviews, and a port change updates the
+   conformance kit in the same PR. Adapters change freely as long as they pass the kit. When #152
+   lands the ports move into `common` and this rule becomes structural.
+
+3. **Task names are a registry.** Every task the Core or Missions ask is a member of one
+   `StrEnum` in `hyper_agent/ports/tasks.py` (#333). A routing key must name a task, or a dotted
+   prefix of one, with an optional media class; an unknown key fails at startup. Adding a task is
+   a Core change plus a registry entry.
+
+4. **Prompts: the Core says what, HyperAgent says how, domain knowledge is in neither.** The Core
+   owns each task's framing, its question and its answer shape (the prompts doc). An adapter owns
+   only the rendering for its engine: chat roles, CLI flags, how a schema is shown, the repair
+   message of the one re-ask. An adapter adds no task-specific or domain text. What an app's data
+   means reaches the model through plug-in descriptions and memory (ADR-0013, ADR-0025), never
+   through adapter prompts.
+
+5. **Adapters classify failures; they don't hide them.** Every adapter raises
+   `TransientInferenceError` (a retry may succeed: timeout, 429, 5xx, dropped connection),
+   `PermanentInferenceError` (it won't), or a subclass. Anything else counts as permanent
+   (`is_transient`). Budget exhaustion is its own permanent class, `BudgetExhaustedError`, so the
+   Core can tell "out of budget" from "engine down" and decide what to do. Error messages never
+   contain request content.
+
+6. **One retry level per call.** HyperAgent's call policy (#157) owns retries of one engine call:
+   bounded, with backoff, inside the request's `deadline` and `AskBudget`, never after a reply
+   delta was forwarded. Adapters do not retry on their own. The lane keeps a trigger-level retry
+   only for outages longer than one call's budget, with a small attempt count (two, for live
+   agents), so the worst case is documented and bounded. Until #157's policy exists, today's
+   behaviour (spec §15) stands.
+
+7. **Answers are honest.** `calibrated` is `True` only when the engine really is calibrated (a
+   JEV-class model on a closed-option ask); every LLM answer says `False` and the Core
+   calibrates. Provenance names the agent that actually answered (the router passes it through);
+   a replayed answer is labelled replay, a live one never is (#328).
+
+8. **Trust levels are a second check, not the first.** What may leave PPMA, and to which engine,
+   is the Core's gate (flow policy, #137, #159). HyperAgent re-checks it per engine and refuses,
+   with a permanent error, a request whose labels the engine is not cleared for, the way the
+   bridge re-checks what goes to an app.
+
+9. **The conformance kit is the admission test.** An adapter is part of PPMA when it passes the
+   kit (#161) in `make check`: answer shapes, the one re-ask, failure classes, honesty, budget.
+   The kit runs against fake transports; no real model calls (invariant 12).
+
+## Consequences
+
+- HyperAgent work and Core work can proceed in parallel against a written edge: the port files
+  and the kit are the meeting point; anything else on either side is that side's business.
+- `LLMClient`'s own retry goes once #157's call policy lands, and the lane's live-agent attempt
+  count drops to match (Runtime side, #331). Spec §15 is updated in that PR.
+- `ports/errors.py` gains `BudgetExhaustedError` (#331, raised under #157).
+- `ARCHITECTURE.md` (HyperAgent section) and `AGENTS.md` §4 point here. Invariant 5 (engine
+  independence) and 6 (no adapter imports) are unchanged.
+- An adapter that wants a domain hint in its prompt is the signal that a plug-in description or a
+  memory entry is missing; that is fixed on the Core side, not in the adapter.

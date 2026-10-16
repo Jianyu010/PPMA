@@ -242,6 +242,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - 2026-10-16 — **Contracts 0.3.0 released** (`contracts-v0.3.0`, #296): `import.*` session types,
   `Explanation.summary`/`steps`, `StatementOrigin.app`, and `import` as a reserved namespace.
   Suites pin the tag; the suite's move to it waits for the bridge (#137).
+- 2026-10-16 — **Boundary ADRs proposed**: ADR-0027 (HyperAgent: scope, the ports as a shared
+  contract, failure classes, one retry level, prompts carry no domain text; #153, #331), ADR-0028
+  (Missions: scope, invariant 4 restated, the Harness edge; #169) and ADR-0029 (auth v0: one owner
+  per install, app tokens bound to `source_app`; #93, #332). Proposed until the owner accepts.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
@@ -524,7 +528,7 @@ failure locally with the same target.
 
 ## 15. Open questions — ask, don't guess
 
-Orbit integration shape (postponed until after the demo) · auth and accounts · offline sync for tablet apps · shared spaces ·
+Orbit integration shape (postponed until after the demo) · auth and accounts (v0 proposed: ADR-0029) · offline sync for tablet apps · shared spaces ·
 how a suite guide reaches PPMA (demo: config) · when to publish south ports ·
 which agents may read a space's memory (ADR-0020).
 
