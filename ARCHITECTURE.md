@@ -242,7 +242,7 @@ modules and their record shapes; its §12 lists where the code deviates from the
   per-command validation records an unknown tool as an unmet capability and issues the rest;
   `about` binds commands, dispatches and plans to entries; plans are committed timers (effect
   steps issue with no model call); the exit check decides keep, act or let go.
-- **Facade** (`core/v0/`) ─ `EpistemicCoreV0` behind the `Core` Protocol the Runtime holds: one
+- **Facade** (`core/facade/`) ─ `EpistemicCore` behind the `Core` Protocol the Runtime holds: one
   commit per handle with an optimistic version, wakes as `surface/wake/*` records consumed by the
   Commander's commit (coalescing and restart recovery follow from state), fired timers completed
   in their own commit, durable command expiries, import sessions resumable across a lane retry,
@@ -348,12 +348,12 @@ import only `common` and the component's own `_common`). Until then, CI enforces
 |---|---|---|
 | API | `api.app`, `api.sse`, `api.auth`, `api.demo` (`/_demo` only) | `recall` read route and MCP (ADR-0020, #94) |
 | Runtime | `runtime.service`, `lanes`, `delivery`, `dispatches`; `runtime.ingress.{doorbell, router, sequencer}`; `runtime.timers.{activation, scheduler}`; `runtime.demo.{controller, clock, tap, activity, ids}` | command delivery/expiry recovery (#92) |
-| Epistemic Core | `core.core` (the `Core` seam), `triggers`, `decisions`, `records`, `observations`, `calibration`, `expiry`, `commit`, `dispatch_diagnostics`, `asking`, `views`; `core.v0` (facade: `commits`, `events`, `wake`, `timers`, `imports`); `core.surface.*` (entry, primitives, verbs, categories, render, chunking, size); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, tools, wakes, work) | flow-policy check (#137); media routing live; Codex/opencode agents |
+| Epistemic Core | `core.core` (the `Core` seam), `triggers`, `decisions`, `records`, `observations`, `calibration`, `expiry`, `commit`, `dispatch_diagnostics`, `asking`, `views`; `core.facade` (facade: `commits`, `events`, `wake`, `timers`, `imports`); `core.surface.*` (entry, primitives, verbs, categories, render, chunking, size); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, tools, wakes, work) | flow-policy check (#137); media routing live; Codex/opencode agents |
 | Missions | `missions.sandbox`, `worker`, `staging` | scope (#169); long-lived missions (#170); durability (#171); isolation (#164) |
 | Storage | `storage.ports.read`, `write`; `storage.adapters.memory`, `sqlite` | other backends; a derived index builder |
 | HyperAgent | `hyper_agent.ports.{types, harness, errors, ask}`; `hyper_agent.adapters.agents.{fake, claude_code, openai_compat, llm_client, replay, routing}`, `adapters.harnesses.ask`, `adapters.replay.cassette` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
 | Common | `common` (empty) | boundary types and Protocols (#152) |
-| Composition | `bootstrap.build(profile)`, `bootstrap.v0` (agents, the object graph, plug-in dirs), `bootstrap.demo_config`, `cli` | the agent routing table as configuration |
+| Composition | `bootstrap.build(profile)`, `bootstrap.wiring` (agents, the object graph, plug-in dirs), `bootstrap.demo_config`, `cli` | the agent routing table as configuration |
 
 ### Path translation (#186, ADR-0023)
 
@@ -442,7 +442,7 @@ enter prompts as untrusted text; the primitives bound what they can cause.
 ## 6. The Ingestor and the Commander
 
 Two modules of the Core that run asynchronously (ADR-0026). Both commit only through
-`core.commit`; the facade `EpistemicCoreV0.handle` is the single entry point and commits once per
+`core.commit`; the facade `EpistemicCore.handle` is the single entry point and commits once per
 call with an optimistic version (plan §9.1).
 
 - **Ingestor** — one event at a time per space, in ledger order: **gate** (noise or digest, which

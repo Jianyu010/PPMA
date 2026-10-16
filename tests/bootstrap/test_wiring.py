@@ -9,7 +9,7 @@ import pytest
 
 import ppma.bootstrap as bootstrap
 from ppma.bootstrap import build
-from ppma.bootstrap.v0 import build_agent
+from ppma.bootstrap.wiring import build_agent
 from ppma.core.plugins.records import PluginKind, plugin_key
 from ppma.core.records import SYSTEM_SPACE
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
@@ -63,7 +63,7 @@ def _settle_timeout(app: Any) -> float:
     return float(app.state.demo.current.clock.settle_timeout)
 
 
-def test_v0_settle_default_follows_the_live_agent_not_the_inference_flag(tmp_path: Path) -> None:
+def test_settle_default_follows_the_live_agent_not_the_inference_flag(tmp_path: Path) -> None:
     fake = build("demo", sandbox_root=tmp_path / "fake", agent="fake")
     assert _settle_timeout(fake) == 5.0
     live = build("demo", sandbox_root=tmp_path / "live", agent="claude-code")
@@ -114,14 +114,14 @@ def test_a_handed_in_agent_keeps_its_own_clock(tmp_path: Path) -> None:
 
 def test_build_wires_the_core_on_the_fake_agent(tmp_path: Path) -> None:
     from ppma.bootstrap import _wire
-    from ppma.core.v0 import EpistemicCoreV0
+    from ppma.core.facade import EpistemicCore
     from ppma.hyper_agent.adapters.agents.fake import FakeAgent
     from ppma.hyper_agent.adapters.agents.routing import RoutingAgent
 
     app = build("fake", sandbox_root=tmp_path / "fake")
-    assert isinstance(app.state.core, EpistemicCoreV0)
+    assert isinstance(app.state.core, EpistemicCore)
     _, core, _ = _wire(tmp_path / "wired")
-    assert isinstance(core, EpistemicCoreV0)
+    assert isinstance(core, EpistemicCore)
     agent = core._events._asks._agent
     assert isinstance(agent, RoutingAgent)
     assert isinstance(agent._default, FakeAgent)

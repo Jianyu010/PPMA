@@ -20,7 +20,7 @@ from pydantic import BaseModel
 
 from ppma.api.app import create_app
 from ppma.api.auth import DevTokenAuth
-from ppma.core.v0 import EpistemicCoreV0
+from ppma.core.facade import EpistemicCore
 from ppma.core.views import Views
 from ppma.runtime.service import Runtime
 from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
@@ -40,7 +40,7 @@ class AppBuilt:
 
     app: Any
     runtime: Runtime
-    core: EpistemicCoreV0
+    core: EpistemicCore
     ledger: InMemoryEventLedger
     state: InMemoryStateStore
     views: Views

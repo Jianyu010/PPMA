@@ -403,8 +403,6 @@ class Committer:
                         key=key,
                         value={
                             **change.value,
-                            "effect_key": decision.dispatch.effect_key,
-                            "hub_id": decision.dispatch.hub_id,
                             "tool_scope": list(decision.dispatch.tool_scope),
                             "context": [
                                 {"ref": item.ref, "content": item.content}
@@ -435,9 +433,6 @@ class Committer:
                         "type": draft.type,
                         "args": dict(draft.args),
                         "expires_at": draft.expires_at.isoformat() if draft.expires_at else None,
-                        "hub_id": draft.hub_id,
-                        "effect_key": draft.effect_key,
-                        "scored_by": draft.scored_by,
                         "about": list(draft.about),
                     },
                 )
@@ -634,7 +629,7 @@ class Committer:
         """Commit ``deltas`` to ``SYSTEM_SPACE`` with provenance (plug-in records, space markers).
 
         The manifest path (``register_manifest``) stays as it is; this is the generic form for
-        the v0 records that live beside the manifests. Observed like a state commit.
+        the Core's records that live beside the manifests. Observed like a state commit.
         """
         if not deltas:
             raise ValueError("commit_system needs at least one delta")

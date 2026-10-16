@@ -4,7 +4,7 @@ Every test scripts a ``FakeAgent`` answer that tries to break its rule (spec §1
 that calls everything noise, a jurisdiction answer that claims user authority, an app that edits
 another app's record, a Commander that reports confidence 0.99, a malformed answer in every
 stage. Rule 2 (a ``user.request`` is answered even when the model is silent) is covered by
-``test_v0_system.test_user_request_is_answered_even_when_the_model_is_silent``; the variant here
+``test_system.test_user_request_is_answered_even_when_the_model_is_silent``; the variant here
 also empties the extract.
 """
 
@@ -30,8 +30,8 @@ from ppma_contracts.dispatches import DispatchList
 from ppma_contracts.envelope import Message
 from ppma_contracts.standard import UI_ASK, UI_NOTIFY
 from tests.api import helpers
-from tests.api import v0_helpers as v0
-from tests.api.v0_helpers import AUTH, SPACE
+from tests.api import system_helpers as v0
+from tests.api.system_helpers import AUTH, SPACE
 
 ADD_BLOCK = "notes.add_block"
 TRIGGER_FAILED = "ppma.trigger_failed"

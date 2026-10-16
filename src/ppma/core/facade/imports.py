@@ -19,12 +19,12 @@ from ppma.core.commander.plan_timers import timer_record
 from ppma.core.commit import PPMA_TRIGGER_FAILED, emitted_id
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
+from ppma.core.facade.commits import Commit, decision
+from ppma.core.facade.timers import wake_delta
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.ingestor.proposal import SurfaceProposal
 from ppma.core.surface.chunking import DEFAULT_TARGET_CHARS, chunk
 from ppma.core.triggers import TimerTrigger
-from ppma.core.v0.commits import Commit, decision
-from ppma.core.v0.timers import wake_delta
 from ppma.storage.ports.read import EventLedgerReader, LedgerEntry
 from ppma_contracts.envelope import Message
 from ppma_contracts.standard import (
@@ -64,7 +64,7 @@ def is_member(message: Message) -> bool:
 
 
 class Imports:
-    """Import sessions for the v0 facade: open, hold, close, batch-ingest."""
+    """Import sessions for the facade: open, hold, close, batch-ingest."""
 
     def __init__(
         self,
@@ -89,7 +89,7 @@ class Imports:
 
     # ------------------------------------------------------------------ the flag
     def is_open(self, space: str) -> bool:
-        """Whether ``space`` has an open session (the v0 router holds its app events)."""
+        """Whether ``space`` has an open session (the router holds its app events)."""
         return space in self._open
 
     def open_id(self, space: str) -> str | None:

@@ -2,7 +2,7 @@
 
 Part of the composition root: the only place that builds agent adapters and hands them to the
 v0 Core (invariant 6). ``build_agent`` picks the adapter (``fake``, ``claude-code``, ``openai``)
-and wraps it for record/replay; ``wire_v0`` builds the registry, Ingestor, Commander and the
+and wraps it for record/replay; ``wire_core`` builds the registry, Ingestor, Commander and the
 facade over the shared stores; ``load_plugin_dir`` reads a suite's plug-ins (``*.json`` with
 ``kind``/``name``/``registered_by``/``body``, and ``guide.md``) for registration at startup.
 """
@@ -18,10 +18,10 @@ from ppma.core.calibration import Calibrator
 from ppma.core.commander.commander import Commander
 from ppma.core.commit import Committer
 from ppma.core.expiry import ExpiryPolicy
+from ppma.core.facade import EpistemicCore, PluginSeed
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD
-from ppma.core.v0 import EpistemicCoreV0, PluginSeed
 from ppma.core.views import Views
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
@@ -85,16 +85,16 @@ def build_agent(
 
 
 @dataclass(frozen=True, slots=True)
-class WiredV0:
-    """The v0 Core with its views, harness and router, ready for the Runtime."""
+class WiredCore:
+    """The Core with its views, harness and router, ready for the Runtime."""
 
-    core: EpistemicCoreV0
+    core: EpistemicCore
     views: Views
     harness: Harness
     router: Router
 
 
-def wire_v0(
+def wire_core(
     committer: Committer,
     state: StateReader,
     ledger: EventLedgerReader,
@@ -107,8 +107,8 @@ def wire_v0(
     expiry: ExpiryPolicy | None = None,
     trim_threshold: int = DEFAULT_TRIM_THRESHOLD,
     plugins: Sequence[PluginSeed] = (),
-) -> WiredV0:
-    """Build the v0 object graph over the shared stores (plan §9.2).
+) -> WiredCore:
+    """Build the object graph over the shared stores (plan §9.2).
 
     ``trim_threshold`` is the facade's surface size limit (tests lower it to exercise the trim);
     ``plugins`` are the seeds the Core registers at every start (``--plugins``, the suite guide).
@@ -117,7 +117,7 @@ def wire_v0(
     policy = expiry or ExpiryPolicy()
     ingestor = Ingestor(state, agent, registry, clock=clock, ids=ids)
     commander = Commander(state, agent, registry, clock=clock, ids=ids, expiry=policy)
-    core = EpistemicCoreV0(
+    core = EpistemicCore(
         committer,
         state,
         ledger,
@@ -133,7 +133,7 @@ def wire_v0(
         trim_threshold=trim_threshold,
         plugins=plugins,
     )
-    return WiredV0(
+    return WiredCore(
         core=core,
         views=Views(state, registry),
         harness=AskHarness(agent, clock=clock),

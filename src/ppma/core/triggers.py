@@ -1,4 +1,4 @@
-"""What starts a Deliberation, and the budget it runs under (ADR-0009).
+"""What starts a ``Core.handle``, and the budget it runs under (ADR-0009).
 
 ``Core.handle(trigger, profile)`` is the single reasoning entry point. A user question and
 a self-posed question are the same call with a different ``Trigger``; latency, routing and

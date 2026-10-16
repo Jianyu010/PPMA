@@ -21,8 +21,8 @@ from ppma.core.commander.work import WorkRecord
 from ppma.core.commit import PPMA_TRIGGER_FAILED, command_id
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, DecisionKind, Delta
+from ppma.core.facade.commits import Commit, decision, decision_kind
 from ppma.core.records import SYSTEM_SPACE
-from ppma.core.v0.commits import Commit, decision, decision_kind
 from ppma.storage.ports.read import StateRecord
 
 logger = logging.getLogger(__name__)

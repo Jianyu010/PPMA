@@ -47,10 +47,8 @@ _ID_JSON_FIELDS = frozenset(
         "decision_id",
         "command_id",
         "statement_id",
-        "item_id",
         "dispatch_id",
-        "hub_id",
-        "replica_id",
+        "entry_id",
         "message_id",
         "id",
     }
@@ -61,9 +59,7 @@ _ID_KEY_PREFIXES = (
     "commands/",
     "decisions/",
     "dispatches/",
-    "memory/items/",
-    "memory/operations/",
-    "surface/hubs/",
+    "surface/entries/",
     "calibration/labels/",
 )
 """State keys whose trailing path segment is an id PPMA issues."""

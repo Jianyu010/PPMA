@@ -24,7 +24,7 @@ from ppma_contracts.converse import ConverseDelta, ConverseDone, ConverseRequest
 from ppma_contracts.ingest import MessageBatch
 from ppma_contracts.manifest import AppManifest
 from ppma_contracts.standard import PPMA_DISPATCH_UPDATED, PPMA_MEMORY_UPDATED, UI_NOTIFY
-from tests.api import v0_helpers as v0
+from tests.api import system_helpers as v0
 from tests.runtime import helpers
 
 _SPACE = "space1"

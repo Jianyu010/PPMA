@@ -101,7 +101,7 @@ class Issued:
 
 
 class Commit:
-    """The commit toolbox shared by the v0 handlers (holds no state of its own)."""
+    """The commit toolbox shared by the facade handlers (holds no state of its own)."""
 
     def __init__(
         self,

@@ -26,7 +26,7 @@ class Routing(Protocol):
 
 
 class ImportSessions(Protocol):
-    """What the v0 router asks the Core: the space's open import session, if any."""
+    """What the router asks the Core: the space's open import session, if any."""
 
     def import_open(self, space: str) -> bool: ...
 

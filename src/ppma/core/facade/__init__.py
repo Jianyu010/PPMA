@@ -1,6 +1,6 @@
 """Epistemic Core v0: the facade the Runtime holds (spec; plan §9.1).
 
-``EpistemicCoreV0`` duck-types the legacy ``EpistemicCore`` (the ``Core`` Protocol) and routes
+``EpistemicCore`` duck-types the legacy ``EpistemicCore`` (the ``Core`` Protocol) and routes
 every trigger to one handler: events to the Ingestor side (``events``, ``imports``), timers to
 ``timers``, a surface change to one Commander wake (``wake``), a dispatch result to the mission
 report path. Two locks per space keep intake sequential and wakes one at a time; every handler
@@ -23,6 +23,11 @@ from ppma.core.commit import Applied, Committer, emitted_id
 from ppma.core.core import Handled, Ingested
 from ppma.core.decisions import ActivationDecision, BasisRef
 from ppma.core.expiry import ExpiryPolicy
+from ppma.core.facade.commits import Commit, decision
+from ppma.core.facade.events import PPMA_MISSION_REPORTED, Events, mission_message
+from ppma.core.facade.imports import IMPORT_IDLE, Imports
+from ppma.core.facade.timers import Timers
+from ppma.core.facade.wake import Wake
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.plugins.records import PluginKind, plugin_key
 from ppma.core.plugins.registry import PluginRegistry
@@ -38,11 +43,6 @@ from ppma.core.triggers import (
     Trigger,
     UserMessageTrigger,
 )
-from ppma.core.v0.commits import Commit, decision
-from ppma.core.v0.events import PPMA_MISSION_REPORTED, Events, mission_message
-from ppma.core.v0.imports import IMPORT_IDLE, Imports
-from ppma.core.v0.timers import Timers
-from ppma.core.v0.wake import Wake
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.storage.ports.read import EventLedgerReader, StateReader, StateRecord
 from ppma_contracts.dispatches import DispatchStatus
@@ -72,8 +72,8 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
-class EpistemicCoreV0:
-    """The v0 Core: Ingestor and Commander behind the ``Core`` Protocol."""
+class EpistemicCore:
+    """The Core: Ingestor and Commander behind the ``Core`` Protocol."""
 
     def __init__(
         self,
@@ -134,7 +134,7 @@ class EpistemicCoreV0:
             try:
                 await self._seed(seed)
             except ValueError:
-                logger.exception("v0: plug-in %s/%s was rejected", seed.kind, seed.name)
+                logger.exception("core: plug-in %s/%s was rejected", seed.kind, seed.name)
 
     async def _seed(self, seed: PluginSeed) -> None:
         stored = await self._state.get(SYSTEM_SPACE, plugin_key(PluginKind(seed.kind), seed.name))
@@ -183,7 +183,7 @@ class EpistemicCoreV0:
         )
 
     def import_open(self, space: str) -> bool:
-        """Whether ``space`` has an open import session (the v0 router holds its app events)."""
+        """Whether ``space`` has an open import session (the router holds its app events)."""
         return self._imports.is_open(space)
 
     def open_import_id(self, space: str) -> str | None:
@@ -230,7 +230,7 @@ class EpistemicCoreV0:
                 try:
                     await self._imports.fail(space, import_id, reason)
                 except Exception:
-                    logger.exception("v0: could not close the failed import %s", import_id)
+                    logger.exception("core: could not close the failed import %s", import_id)
         return applied
 
     # ------------------------------------------------------------------ handle

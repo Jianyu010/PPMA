@@ -82,7 +82,6 @@ class Activity:
     lane: str | None
     trigger_kind: str
     trigger_ref: str | None
-    hub_id: str | None
     summary: str
     started_at: datetime
     started_wall: datetime
@@ -97,7 +96,7 @@ class Activity:
             "phase": self.phase,
             "lane": self.lane,
             "trigger": {"kind": self.trigger_kind, "ref": self.trigger_ref},
-            "hub_id": self.hub_id,
+            "hub_id": None,  # no meaning since the hubs went (spec §16); the status shape keeps it
             "summary": self.summary,
             "started_at": self.started_at.isoformat(),
             "started_wall": self.started_wall.isoformat(),
@@ -150,7 +149,6 @@ class DemoActivity:
             lane=lane,
             trigger_kind=kind,
             trigger_ref=ref,
-            hub_id=None,  # no v0 meaning (spec §16): the field stays for the status shape
             summary=self._summary(trigger),
             started_at=self._sim_clock(),
             started_wall=self._wall_clock(),

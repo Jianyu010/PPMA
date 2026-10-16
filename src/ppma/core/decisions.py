@@ -14,7 +14,6 @@ from enum import StrEnum
 from typing import Any
 
 from ppma.hyper_agent.ports.harness import Budget, ContextItem
-from ppma.hyper_agent.ports.types import ModelProvenance
 
 
 class StaleDecision(Exception):
@@ -66,15 +65,8 @@ class CommandDraft:
     calibrated: bool
     rationale: str
     expires_at: datetime | None = None
-    hub_id: str | None = None
-    effect_key: str | None = None
-    scored_by: str | None = None
-    """The adapter whose ``decide`` produced ``confidence`` (invariant 9), when one did."""
-    sources: tuple[str, ...] = ()
-    """Live statement ids this command relied on (PPMA#115). The Core cites them as ``memory``
-    basis refs only if the command survives its final filtering and is actually issued."""
     about: tuple[str, ...] = ()
-    """v0: the surface entries this command serves (spec §8.2); stored with the command."""
+    """The surface entries this command serves (spec §8.2); stored with the command."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,11 +81,8 @@ class DispatchRequest:
     tool_scope: tuple[str, ...] = ()
     stop_conditions: tuple[str, ...] = ()
     deadline: datetime | None = None
-    return_to: str | None = None
-    effect_key: str | None = None
-    hub_id: str | None = None
     sources: tuple[str, ...] = ()
-    """Live statement ids the dispatch relied on (PPMA#115); cited as ``memory`` basis refs."""
+    """The surface entries the dispatch serves (its ``about``, spec §8.6)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,10 +122,3 @@ class ActivationDecision:
             DecisionKind.ISSUE_COMMAND,
         ):
             raise ValueError("only DISPATCH or ISSUE_COMMAND carries a dispatch request")
-
-
-def scored_basis(task: str, provenance: ModelProvenance) -> BasisRef:
-    """The basis entry attributing a command's confidence to the ``decide`` call that scored it."""
-    return BasisRef(
-        "model", provenance.adapter, f"{task}: {provenance.request_id or provenance.model}"
-    )

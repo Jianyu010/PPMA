@@ -203,9 +203,9 @@ def test_max_ulid_reads_only_ids_ppma_issues(tmp_path: Path) -> None:
     space = "space1"
     request_id = "02179196363590870224062686"
     factory = SequentialIds(lambda: FIXED_TIME)
-    message_id, decision_id, command_id, item_id = factory(), factory(), factory(), factory()
+    message_id, decision_id, command_id, entry_id = factory(), factory(), factory(), factory()
     assert message_id.startswith("01M")
-    highest = max(message_id, decision_id, command_id, item_id)
+    highest = max(message_id, decision_id, command_id, entry_id)
 
     async def seed() -> None:
         ledger = SqliteEventLedger(path, clock=lambda: FIXED_TIME)
@@ -226,7 +226,8 @@ def test_max_ulid_reads_only_ids_ppma_issues(tmp_path: Path) -> None:
                         "model": {"request_id": request_id, "at": FIXED_TIME.isoformat()},
                     },
                 ),
-                StateChange(key=f"memory/items/{item_id}", value={"item_id": item_id}),
+                # An entry id is issued by the same factory; the last id issued may be one.
+                StateChange(key=f"surface/entries/{entry_id}", value={"entry_id": entry_id}),
             ],
             CommitProvenance(
                 actor="epistemic.commit",

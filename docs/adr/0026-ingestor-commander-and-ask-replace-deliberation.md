@@ -4,7 +4,7 @@
 - Date: 2026-10-16
 - On acceptance, supersedes: ADR-0017 (decomposition inside the one Deliberation), ADR-0019
   (intake and action as phases of Deliberation), ADR-0022 (the demo's temporary inference
-  ladder); amends ADR-0009 (the single entry point is `EpistemicCoreV0.handle`, not
+  ladder); amends ADR-0009 (the single entry point is `EpistemicCore.handle`, not
   `Deliberation.run`) and ADR-0008 (`ask` replaces the six capability ports, removed with
   #278 S3)
 - Spec: `docs/specs/epistemic-core-v0.md` §3, §6, §8, §13–§15
@@ -28,7 +28,7 @@ and is the default since #307; the pipeline goes with #278.
    entry's `until` or a finished batch; one `ask` returns commands, a dispatch, plans or silence;
    per-command validation records an unknown tool as an unmet capability and issues the rest;
    plans are committed timers whose pre-approved steps run with no model call. The facade
-   `EpistemicCoreV0.handle(trigger, profile)` routes every trigger to one of them and commits
+   `EpistemicCore.handle(trigger, profile)` routes every trigger to one of them and commits
    exactly once per call through the `Committer`. **Never add a second reasoning path:** add a
    `Trigger` variant, a wake kind, or a Runtime lane/profile (ADR-0009's rule, restated).
 2. **One boundary south: `ask`.** Every model question is an `AskRequest` (task, instructions,
@@ -57,7 +57,7 @@ and is the default since #307; the pipeline goes with #278.
 
 - `core/deliberation.py`, `core/gate.py`, `core/pipeline/` and the legacy facade are removed
   (#278 S1); the six model ports, their adapters and the hand-written fixtures with S3.
-- AGENTS.md §7 names `EpistemicCoreV0.handle` and `ask`; ARCHITECTURE.md §6 (action) is
+- AGENTS.md §7 names `EpistemicCore.handle` and `ask`; ARCHITECTURE.md §6 (action) is
   rewritten around the Commander (S5).
 - The demo profile keeps its runtime (clock, director, sequencer, `/_demo`) and runs the same
   Core on `--agent fake|claude-code|openai`, optionally recorded and replayed through a cassette.

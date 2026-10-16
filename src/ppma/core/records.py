@@ -26,7 +26,7 @@ def manifest_key(app: str) -> str:
 
 
 SPACES_PREFIX = "spaces/"
-"""Prefix, in ``SYSTEM_SPACE``, of the spaces a v0 Core has committed to (restart recovery)."""
+"""Prefix, in ``SYSTEM_SPACE``, of the spaces the Core has committed to (restart recovery)."""
 
 
 def space_key(space: str) -> str:

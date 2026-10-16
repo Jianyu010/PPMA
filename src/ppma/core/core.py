@@ -1,6 +1,6 @@
 """The Core's seam with the Runtime and the API: ``Core``, ``Ingested`` and ``Handled``.
 
-The Runtime holds one ``Core`` (today ``ppma.core.v0.EpistemicCoreV0``, wired by ``bootstrap``)
+The Runtime holds one ``Core`` (today ``ppma.core.facade.EpistemicCore``, wired by ``bootstrap``)
 and calls it for every trigger; the API reaches it for manifests and plug-ins. Everything a Core
 does commits through the ``Committer`` (invariant 3). The Core never imports or touches Runtime.
 """
