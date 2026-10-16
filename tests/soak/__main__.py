@@ -1,11 +1,14 @@
 """``python -m tests.soak``: one soak night, by hand (``make soak``; #330).
 
-Builds the demo-profile app in process on the chosen agent (default ``claude-code``) with
-recording on, plays the scenario, writes the JSON report and compares it with the previous one.
+Builds the default-path app in process (SQLite in a temporary data directory) on the chosen
+agent (default ``claude-code``) with recording on, plays the scenario, writes the JSON report and
+compares it with the previous one.
 The exit code is 0 when every check passed, 1 when one failed; metric breaches never change it.
 
 Nothing schedules this. It is run by hand during development, and it is not wired into any CI.
-Replay a failed night locally with ``--inference replay --cassette <that night's cassette>``.
+The night's answers are recorded (``--inference record``), so they can be read later; a replay
+of a whole night no longer matches, since the default path's ids and times are fresh on every run
+(ADR-0031).
 """
 
 import argparse
@@ -49,10 +52,10 @@ async def night(args: argparse.Namespace, *, report_path: Path) -> dict[str, Any
         raise SystemExit("--inference replay needs --cassette")
     previous = args.previous or previous_report(report_path.parent, before=report_path)
     started = datetime.now(UTC)
-    with tempfile.TemporaryDirectory(prefix="ppma-soak-") as sandbox:
+    with tempfile.TemporaryDirectory(prefix="ppma-soak-") as data:
         app = build(
-            "demo",
-            sandbox_root=Path(sandbox),
+            "default",
+            data_dir=Path(data),
             agent=args.agent,
             agent_model=args.agent_model,
             inference=args.inference,

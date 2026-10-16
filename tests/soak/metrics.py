@@ -52,7 +52,7 @@ def _ratio(numerator: float, denominator: float) -> float:
 
 
 def measure(seen: Observation) -> dict[str, Any]:
-    """The night's metrics, from its ledger and its ``/_demo/status.inference`` tally."""
+    """The night's metrics, from its ledger and its ``/_local/status.inference`` tally."""
     tally = seen.status.get("inference") or {}
     live = tally.get("live") or {}
     hits = tally.get("hits") or {}

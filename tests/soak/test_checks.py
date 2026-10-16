@@ -60,8 +60,13 @@ def _healthy() -> Observation:
             _decision(8, "i0"),
             _decision(9, "i2"),
         ],
-        status={"state": "idle", "waiting_for": [], "failed_dispatches": []},
-        clock={"now": "2026-10-17T20:00:00+00:00", "unsettled": 0},
+        status={
+            "state": "idle",
+            "waiting_for": [],
+            "failed_dispatches": [],
+            "now": "2026-10-17T20:00:00+00:00",
+        },
+        unsettled=0,
     )
 
 
@@ -81,8 +86,8 @@ def test_errors_fail_group_a() -> None:
     seen.ledger.append({"cursor": 11, "kind": "dispatch", "dispatch_id": "d2", "status": "failed"})
     seen.ledger.append({**_decision(12, "e1"), "rationale": "could not decide on e1 because x"})
     seen.status["inference"] = {"tasks": {"command.decide": {"permanent": 1}}}
-    seen.clock["unsettled"] = 2
-    seen.problems = ["operations: /_demo/drain answered 504"]
+    seen.unsettled = 2
+    seen.problems = ["operations: /_local/settle answered 504"]
     failed = _failed(seen)
     assert set(failed) == {
         "error_logs",

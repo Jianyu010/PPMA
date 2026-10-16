@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from ppma.hyper_agent.adapters.agents._sandbox import SandboxUnavailable
 from ppma.hyper_agent.adapters.agents.claude_code import (
     SCRUBBED_ENV,
     ClaudeCodeAgent,
@@ -94,6 +95,7 @@ def _ok(stdout: bytes) -> CompletedRun:
 
 
 def _agent(runner: StubRunner, **kwargs: Any) -> ClaudeCodeAgent:
+    kwargs.setdefault("hidden", ())
     return ClaudeCodeAgent(clock=_fixed_clock, run=runner, environ=ENV, **kwargs)
 
 
@@ -352,3 +354,89 @@ def test_malformed_data_uri_is_permanent_and_never_starts_the_cli() -> None:
     with pytest.raises(PermanentInferenceError, match=r"scan\.png"):
         asyncio.run(_agent(runner).ask(request))
     assert runner.invocations == []
+
+
+def test_imported_files_reach_the_agent_as_files_it_reads(tmp_path: Path) -> None:
+    """#354: a ``files://`` attachment (an imported photo, PDF, JSON) is read from the file store
+    and handed over like inline bytes: binaries as files with Read access, JSON as text, a large
+    text file as a file to read."""
+    from ppma.storage.adapters.files import DiskFileStore, uri_of
+
+    store = DiskFileStore(tmp_path / "files")
+    png = asyncio.run(store.put("me", b"\x89PNG photo", mime_type="image/png"))
+    pdf = asyncio.run(store.put("me", b"%PDF-1.7 pages", mime_type="application/pdf"))
+    data = asyncio.run(store.put("me", b'{"runs": [5, 10]}', mime_type="application/json"))
+    big = asyncio.run(store.put("me", b"x" * (300 * 1024), mime_type="text/plain"))
+    seen: dict[str, bytes] = {}
+
+    class _Peeking(StubRunner):
+        async def __call__(self, invocation: Invocation) -> CompletedRun:
+            seen.update({p.name: p.read_bytes() for p in invocation.cwd.iterdir()})
+            return await super().__call__(invocation)
+
+    runner = _Peeking([_ok(_result(text="seen"))])
+    request = _request(
+        TextShape(),
+        attachments=(
+            Attachment("lunch.png", "image/png", uri=uri_of(png.file_id)),
+            Attachment("statement.pdf", "application/pdf", uri=uri_of(pdf.file_id)),
+            Attachment("runs.json", "application/json", uri=uri_of(data.file_id)),
+            Attachment("diary.txt", "text/plain", uri=uri_of(big.file_id)),
+        ),
+    )
+    asyncio.run(_agent(runner, files=store.resolve).ask(request))
+    (invocation,) = runner.invocations
+    prompt = invocation.stdin.decode("utf-8")
+    assert seen["0-lunch.png"] == b"\x89PNG photo"
+    assert seen["1-statement.pdf"] == b"%PDF-1.7 pages"
+    assert seen["3-diary.txt"] == b"x" * (300 * 1024), "a big text file is a file to read"
+    assert f"read the file at {invocation.cwd / '0-lunch.png'}" in prompt
+    assert f"read the file at {invocation.cwd / '1-statement.pdf'}" in prompt
+    assert '- runs.json (application/json):\n```\n{"runs": [5, 10]}\n```' in prompt
+    assert "files://" not in prompt
+    argv = list(invocation.argv)
+    assert argv[argv.index("--tools") + 1] == "Read"
+
+
+def test_a_stored_file_that_is_gone_is_a_permanent_failure(tmp_path: Path) -> None:
+    from ppma.storage.adapters.files import DiskFileStore
+
+    store = DiskFileStore(tmp_path / "files")
+    request = _request(
+        TextShape(),
+        attachments=(Attachment("x.png", "image/png", uri="files://sha256/" + "0" * 64),),
+    )
+    with pytest.raises(PermanentInferenceError, match=r"x\.png"):
+        asyncio.run(_agent(StubRunner([]), files=store.resolve).ask(request))
+
+
+def test_the_child_runs_inside_the_sandbox_hiding_the_given_paths(tmp_path: Path) -> None:
+    seen: list[tuple[tuple[str, ...], tuple[Path, ...]]] = []
+
+    def sandbox(argv: tuple[str, ...], hidden: Any, *, environ: Any) -> tuple[str, ...]:
+        seen.append((argv, tuple(hidden)))
+        return ("jail", *argv)
+
+    runner = StubRunner([_ok(_result(text="fine"))])
+    agent = _agent(runner, hidden=(tmp_path,), sandbox=sandbox)
+    asyncio.run(agent.ask(_request(TextShape())))
+    (invocation,) = runner.invocations
+    assert invocation.argv[0] == "jail"
+    assert seen[0][1] == (tmp_path,)
+
+
+def test_no_sandbox_is_a_permanent_failure_and_runs_nothing(tmp_path: Path) -> None:
+    def sandbox(argv: tuple[str, ...], hidden: Any, *, environ: Any) -> tuple[str, ...]:
+        raise SandboxUnavailable("no sandbox here")
+
+    runner = StubRunner([_ok(_result(text="fine"))])
+    agent = _agent(runner, hidden=(tmp_path,), sandbox=sandbox)
+    with pytest.raises(PermanentInferenceError, match="no sandbox"):
+        asyncio.run(agent.ask(_request(TextShape())))
+    assert runner.invocations == []
+
+
+def test_the_paths_to_hide_must_be_named() -> None:
+    # No silent default: a caller states what the child may not read (fail closed).
+    with pytest.raises(TypeError, match="hidden"):
+        ClaudeCodeAgent(clock=_fixed_clock)  # type: ignore[call-arg]

@@ -26,9 +26,29 @@ function authMode(config, env) {
   return AUTH_MODES.includes(wanted) ? wanted : "strict";
 }
 
-/** The `ppma` arguments of a sidecar: always loopback. */
-function serveArgs({ profile, port, auth }) {
-  return ["serve", "--profile", profile, "--host", "127.0.0.1", "--port", String(port), "--auth", auth];
+/**
+ * The `ppma` arguments of a sidecar: the default path (kept in ~/.local/share/ppma, ADR-0031),
+ * always loopback, with the configured agent when there is one (else PPMA's own default).
+ */
+function serveArgs({ port, auth, agent, agentModel }) {
+  const args = ["serve", "--host", "127.0.0.1", "--port", String(port), "--auth", auth];
+  if (agent) args.push("--agent", agent);
+  if (agentModel) args.push("--agent-model", agentModel);
+  return args;
+}
+
+/**
+ * PATH for the sidecar. An app opened from Finder or a menu gets a minimal PATH, so the agent's
+ * CLI (`claude` in ~/.local/bin or Homebrew) would not be found; the usual user bin directories go
+ * first (after the directory the installer found the CLI in, desktop.json "path"), then whatever
+ * PATH the shell had.
+ */
+function sidecarPath(home, currentPath, configured) {
+  const extra = [...(configured ? [configured] : []), `${home}/.local/bin`, "/opt/homebrew/bin", "/usr/local/bin"];
+  const seen = new Set();
+  return [...extra, ...(currentPath || "").split(":")]
+    .filter((entry) => entry && !seen.has(entry) && seen.add(entry))
+    .join(":");
 }
 
 /** The owner token the server uses, or null when there is none yet. */
@@ -42,4 +62,4 @@ function ownerToken(configDir, env) {
   }
 }
 
-module.exports = { AUTH_MODES, authMode, serveArgs, ownerToken };
+module.exports = { AUTH_MODES, authMode, serveArgs, sidecarPath, ownerToken };

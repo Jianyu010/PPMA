@@ -9,11 +9,14 @@ facade over the shared stores; ``load_plugin_dir`` reads a suite's plug-ins (``*
 
 import json
 import logging
+import os
+import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from ppma.api.auth import OWNER_TOKEN_PATH
 from ppma.core.calibration import Calibrator
 from ppma.core.commander.commander import Commander
 from ppma.core.commit import Committer
@@ -23,6 +26,8 @@ from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD
 from ppma.core.views import Views
+from ppma.hyper_agent.adapters.agents._media import FileResolver
+from ppma.hyper_agent.adapters.agents._sandbox import SANDBOX_ENV, SandboxUnavailable, sandboxed
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
@@ -48,8 +53,37 @@ LIVE_AGENTS = frozenset({"claude-code", "openai"})
 
 
 def is_live(agent: str, inference_mode: str) -> bool:
-    """Whether model calls really happen (sizes the demo's timing knobs)."""
+    """Whether model calls really happen (sizes the lanes' retry backoff)."""
     return agent in LIVE_AGENTS and inference_mode != "replay"
+
+
+AGENT_HIDDEN_PATHS = (OWNER_TOKEN_PATH.expanduser().parent,)
+"""What an agent's child process may not read: PPMA's config dir (the owner token, ADR-0030)."""
+
+
+def check_agent_sandbox() -> None:
+    """Run ``true`` inside the agent sandbox once, so a missing or unusable one fails at startup.
+
+    An installed sandbox can still be unusable (no unprivileged user namespaces, a bubblewrap
+    older than ``--disable-userns``); running it is the only real check. Raises ``ValueError``.
+    Skipped when the owner turned the sandbox off (``PPMA_AGENT_SANDBOX=off``).
+    """
+    if os.environ.get(SANDBOX_ENV) == "off":
+        return
+    try:
+        probe = sandboxed(("true",), AGENT_HIDDEN_PATHS, environ=os.environ)
+    except SandboxUnavailable as exc:
+        raise ValueError(f"--agent claude-code: {exc}") from exc
+    try:
+        ran = subprocess.run(probe, capture_output=True, check=False, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f"--agent claude-code: the agent sandbox does not run: {exc}") from exc
+    if ran.returncode != 0:
+        detail = ran.stderr.decode("utf-8", "replace").strip()[:200] or f"exit {ran.returncode}"
+        raise ValueError(
+            f"--agent claude-code: the agent sandbox does not run on this host ({detail}); "
+            "fix it or set PPMA_AGENT_SANDBOX=off"
+        )
 
 
 def build_agent(
@@ -60,8 +94,12 @@ def build_agent(
     client: LLMClient | None = None,
     cassette: CassetteStore | None = None,
     inference_mode: str = "live",
+    files: FileResolver | None = None,
 ) -> Agent:
-    """One agent per ``--agent`` kind, wrapped for record/replay when a cassette is given."""
+    """One agent per ``--agent`` kind, wrapped for record/replay when a cassette is given.
+
+    ``files`` reads the ``files://`` URIs of imported files (the data directory's file store).
+    """
     if kind not in AGENTS:
         raise ValueError(f"unknown agent {kind!r}; known: {', '.join(AGENTS)}")
     if cassette is not None and inference_mode == "replay":
@@ -71,13 +109,19 @@ def build_agent(
     if kind == "fake":
         inner = FakeAgent(clock=clock)
     elif kind == "claude-code":
-        inner = ClaudeCodeAgent(model=model or DEFAULT_CLAUDE_MODEL, clock=clock)
+        check_agent_sandbox()
+        inner = ClaudeCodeAgent(
+            model=model or DEFAULT_CLAUDE_MODEL,
+            clock=clock,
+            hidden=AGENT_HIDDEN_PATHS,
+            files=files,
+        )
     else:
         if client is None:
             raise ValueError(
                 "--agent openai needs PPMA_LLM_BASE_URL (an OpenAI-compatible endpoint)"
             )
-        inner = OpenAIAgent(client, clock=clock)
+        inner = OpenAIAgent(client, clock=clock, files=files)
     if cassette is not None:
         return ReplayAgent(cassette, inner=inner, clock=clock)
     # One routing table (spec §13.2): every task on the same agent until a second one is configured.
@@ -103,7 +147,6 @@ def wire_core(
     calibrator: Calibrator,
     clock: Callable[[], datetime],
     ids: Callable[[], str],
-    horizon: Callable[[], datetime] | None = None,
     expiry: ExpiryPolicy | None = None,
     trim_threshold: int = DEFAULT_TRIM_THRESHOLD,
     plugins: Sequence[PluginSeed] = (),
@@ -129,7 +172,6 @@ def wire_core(
         expiry=policy,
         clock=clock,
         ids=ids,
-        horizon=horizon,
         trim_threshold=trim_threshold,
         plugins=plugins,
     )

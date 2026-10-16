@@ -106,7 +106,6 @@ def build_runtime(
         Sandbox(root),
         clock=clock,
         state=state,
-        recovery_spaces=(),
     )
     return Built(
         runtime=runtime,

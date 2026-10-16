@@ -296,6 +296,38 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `/stream` (rechecked per frame and heartbeat); the owner token is scrubbed from agent
   subprocess environments; a malformed app id on the token routes is a 422; strict auth over the
   in-memory `fake` profile warns that tokens do not survive a restart.
+- 2026-10-17 — **Agents cannot read the owner token**: the Claude Code child process runs in an
+  OS sandbox that hides `~/.config/ppma` (macOS `sandbox-exec`; Linux `bwrap`, own PID namespace
+  so no `/proc/<ppma>/environ`); no sandbox means the ask fails unless `PPMA_AGENT_SANDBOX=off`.
+- 2026-10-17 — **One real default path, no demo profile (#113, ADR-0031)**: `ppma serve` keeps
+  everything in SQLite under `~/.local/share/ppma` (`--data-dir` for tests; a lock file keeps a
+  second server off it), on the wall clock with ULIDs, and recovers every marked space on start;
+  `--agent`, `--inference`, `--calibration`, `--suite-guide` apply there. `--profile fake` stays the
+  in-memory mock. Removed: `--profile demo`, the demo clock and `/_demo/*`, the inbound sequencer
+  and its inbound stage, `SequentialIds`, take dirs and `--resume`, `--settle-timeout`,
+  `--demo-epoch`. Observation moved to loopback, owner-only `GET /_local/ledger`,
+  `GET /_local/status` and `POST /_local/settle` (no clock; `runtime/observe/`). The desktop
+  sidecar runs the default path (`desktop.json` drops `profile`, names an `agent`). `make check`
+  adds `conformance-default` (the suite on a temporary data dir). The system tests run on the
+  default path.
+- 2026-10-17 — **Restart is model-free (#113 item 2, ADR-0031 point 4)**: `Core.start` catches up
+  on what fell due while PPMA was down (`core/facade/catch_up.py`): overdue plan steps and `until`
+  checks are marked `missed` (re-armed after now), overdue expiries record silence, one commit
+  and one wake record per space, so the Commander wakes once. An interrupted import resumes from
+  its last committed chunk; a finished one never runs again. The wake lock no longer drops a
+  record committed as a running wake ends. Tests: `tests/api/test_restart.py`.
+- 2026-10-17 — **File import from the app (#354)**: gear → Import takes several PDFs, JSON files and
+  photos at once. `POST /_local/imports` keeps each file content-addressed in
+  `~/.local/share/ppma/files/` and posts one import session as the app `files` (`import.started`,
+  an `import.item` per file with `files://sha256/<hex>` in `resources`, `import.finished`).
+  `import.item` is now a session member (router and batch intake). The agents resolve `files://`
+  through the file store (inlined up to 20 MB); Claude Code reads images and PDFs as files.
+- 2026-10-17 — **The soak runs on the default path (#330, ADR-0031)**: `make soak` builds the
+  default path in process on a temporary data directory, imports the prepared history as three
+  JSON files through `POST /_local/imports`, posts the three operations in parallel with wall-clock
+  times and settles with `POST /_local/settle`; no clock moves, no `/_demo` routes. The call tally
+  (`TallyAgent`, PPMA#324) wraps every agent and is reported by `/_local/status`. A recorded night
+  can no longer be replayed byte for byte (ids and times are fresh per run).
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
@@ -375,8 +407,8 @@ conformance/         dist `ppma-conformance` — black-box tests against any bac
 src/ppma/            one directory per component (ADR-0023); ARCHITECTURE.md §3 has the old→new table
   api/               API: FastAPI binding of the contract (thin, no domain logic); serves the GUI
                      at /app/ (gui.py, gui_assets/)
-  runtime/           Runtime: service, lanes, delivery, dispatches; ingress/ (doorbell, router,
-                     sequencer), timers/ (activation, scheduler), demo/ (director controls)
+  runtime/           Runtime: service, lanes, delivery, dispatches; ingress/ (doorbell, router),
+                     timers/ (activation, scheduler), observe/ (tap, activity, owed: /_local reads)
   core/              Epistemic Core: core.py (the Core seam), commit, calibration, expiry, asking, views;
     facade/            EpistemicCore, the facade the Runtime holds: one commit per handle
     ingestor/          gate → extract → jurisdiction, batch intake, trimming
@@ -390,7 +422,7 @@ src/ppma/            one directory per component (ADR-0023); ARCHITECTURE.md §3
     adapters/          agents/ (fake, claude_code, openai_compat + llm_client, replay, routing), harnesses/ (ask),
                        replay/ (cassette) — with storage/adapters, the only home of vendor SDKs
   common/            boundary types and Protocols (empty until #152)
-  bootstrap/         composition root: config → adapters (demo_config.py: suite guide)
+  bootstrap/         composition root: config → adapters (data_dir.py, suite_guide.py)
   cli.py             `ppma` command
 desktop/             Electron shell for PPMA's GUI (ADR-0027); installed by scripts/install.sh
 tests/               tests for src/ppma (fake adapters only); test_layout.py guards the component list
@@ -461,6 +493,7 @@ make check                           # full gate — identical to CI
 make lint | types | arch | test      # individual steps of the gate
 make fmt                             # auto-fix formatting and lint
 make contracts                       # re-export contracts/generated/ (contracts-check verifies)
+uv run ppma serve                    # the real path: SQLite in ~/.local/share/ppma (--data-dir DIR)
 uv run ppma serve --profile fake     # local backend: v0 Core on the fake agent (app-dev mock)
 open http://127.0.0.1:8765/app/      # PPMA's GUI, served by that backend (?sample=1 for samples)
 PPMA_SOURCE=. sh scripts/install.sh  # install this tree as the desktop app (macOS/Linux)
@@ -511,6 +544,7 @@ failure locally with the same target.
 | contracts-breaking | a breaking change vs the last `contracts-v*` tag lacks a MINOR bump + CHANGELOG section | bump version + CHANGELOG (§6), or make it additive |
 | conformance (Phase 2) | backend violates the contract | fix the backend, not the conformance test |
 | conformance-fake | the fake backend fails a conformance test, or the suite never boots in CI | fix the backend (or the test, if it contradicts docs/contract.md); `make conformance-fake` |
+| conformance-default | the default path (SQLite, temporary `--data-dir`) fails a conformance test | same fix; `make conformance-default` |
 
 ## 12. Git, PRs, decisions
 

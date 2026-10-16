@@ -38,6 +38,7 @@ KINDS = frozenset(
         "plan_step",
         "until",
         "batch_finished",
+        "missed",
     }
 )
 """The wake kinds (plan §8); an unknown kind in a record is kept as text."""

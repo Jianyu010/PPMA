@@ -24,9 +24,11 @@ from ppma.core.core import Handled, Ingested
 from ppma.core.credentials import Credentials, Issued, Revoked
 from ppma.core.decisions import ActivationDecision, BasisRef
 from ppma.core.expiry import ExpiryPolicy
+from ppma.core.facade.catch_up import CatchUp
 from ppma.core.facade.commits import Commit, decision
 from ppma.core.facade.events import PPMA_MISSION_REPORTED, Events, mission_message
 from ppma.core.facade.imports import IMPORT_IDLE, Imports
+from ppma.core.facade.recovery import Recovery
 from ppma.core.facade.timers import Timers
 from ppma.core.facade.wake import Wake
 from ppma.core.ingestor.ingestor import Ingestor
@@ -45,7 +47,13 @@ from ppma.core.triggers import (
     UserMessageTrigger,
 )
 from ppma.hyper_agent.ports.ask import Agent
-from ppma.storage.ports.read import EventLedgerReader, StateReader, StateRecord
+from ppma.storage.ports.read import (
+    EventLedgerReader,
+    FileRef,
+    LedgerEntry,
+    StateReader,
+    StateRecord,
+)
 from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Message
 from ppma_contracts.ids import new_ulid
@@ -114,11 +122,14 @@ class EpistemicCore:
         self._events = Events(commit, ingestor, agent, ids=ids, trim_threshold=trim_threshold)
         self._wake = Wake(commit, commander, ids=ids)
         self._timers = Timers(commit, ingestor, commander, self._wake, ids=ids)
+        self._catch_up = CatchUp(commit, self._timers)
         self._imports = Imports(
             commit, ingestor, ledger, ids=ids, idle=import_idle, after_entries=self._after_entries
         )
         self._ingest_locks: dict[str, asyncio.Lock] = {}
         self._command_locks: dict[str, asyncio.Lock] = {}
+        self._recovery = Recovery(committer, state, ledger)
+        self._rewake: set[str] = set()
 
     # ------------------------------------------------------------------ Core Protocol
     async def start(self) -> None:
@@ -126,17 +137,27 @@ class EpistemicCore:
 
         The Runtime calls this before it routes anything, on every start: an import session left
         open (a restart) holds the apps' events again from the first message, and the plug-ins
-        exist in this generation's store (a demo reset builds a new Core over a fresh one). A
-        seed whose stored record already carries the same body is left alone, so a resumed take
-        does not grow a plug-in version per restart; a rejected seed is logged and skipped.
+        exist in the store. A seed whose stored record already carries the same body is left
+        alone, so a restart does not grow a plug-in version; a rejected seed is logged and
+        skipped. Then each space catches up on what fell due while PPMA was down (ADR-0031 point
+        4, ``catch_up``) and an import whose close a restart interrupted is set to resume at once.
+        No model is asked.
         """
-        for record in await self._state.list(SYSTEM_SPACE, prefix=SPACES_PREFIX):
-            await self._imports.restore(record.key.removeprefix(SPACES_PREFIX))
+        spaces = [
+            record.key.removeprefix(SPACES_PREFIX)
+            for record in await self._state.list(SYSTEM_SPACE, prefix=SPACES_PREFIX)
+        ]
+        for space in spaces:
+            await self._imports.restore(space)
+            await self._recovery.interrupt_dispatches(space)
         for seed in self._plugins:
             try:
                 await self._seed(seed)
             except ValueError:
                 logger.exception("core: plug-in %s/%s was rejected", seed.kind, seed.name)
+        for space in spaces:
+            await self._catch_up.run(space)
+            await self._imports.resume_interrupted(space)
 
     async def _seed(self, seed: PluginSeed) -> None:
         stored = await self._state.get(SYSTEM_SPACE, plugin_key(PluginKind(seed.kind), seed.name))
@@ -156,18 +177,6 @@ class EpistemicCore:
         if not result.duplicate:
             self._imports.note_recorded(message)
         return Ingested(entry=result.entry, duplicate=result.duplicate)
-
-    async def hold_inbound(self, message: Message, arrival: int) -> bool:
-        """Durably stage an accepted message before it is recorded (the demo sequencer)."""
-        return await self._committer.hold_inbound(message, arrival)
-
-    async def release_inbound(self, space: str, message_id: str) -> None:
-        """Drop a staged message the ledger has recorded."""
-        await self._committer.release_inbound(space, message_id)
-
-    async def held_inbound(self) -> list[tuple[int, Message]]:
-        """Staged messages not yet released, in arrival order."""
-        return await self._committer.held_inbound()
 
     async def register_manifest(self, manifest: AppManifest) -> ManifestReceipt:
         """Store an app manifest and return its receipt (docs/contract.md §8)."""
@@ -217,6 +226,22 @@ class EpistemicCore:
         return await self._committer.update_dispatch(
             space, dispatch_id, status=status, progress=progress, summary=summary
         )
+
+    async def store_file(
+        self, space: str, data: bytes, *, mime_type: str, origin_uri: str | None = None
+    ) -> FileRef:
+        """Keep an imported file (content-addressed; no state, no ledger entry)."""
+        return await self._committer.store_file(
+            space, data, mime_type=mime_type, origin_uri=origin_uri
+        )
+
+    async def unhandled(self, space: str) -> list[LedgerEntry]:
+        """Accepted events a restart must still handle (``recovery``); no model call."""
+        return await self._recovery.unhandled(space)
+
+    async def mark_recovered(self, space: str, owed: Sequence[LedgerEntry]) -> None:
+        """Move the space's recovery cursor past what is handled (``recovery``)."""
+        await self._recovery.mark(space, owed)
 
     async def record_failure(self, trigger: Trigger, reason: str, *, permanent: bool) -> Applied:
         """Record a trigger the lanes gave up on; a failed import session is closed (plan §9.1)."""
@@ -331,19 +356,28 @@ class EpistemicCore:
         lock = self._command_lock(space)
         trigger_ref = f"surface:{trigger.version}"
         if lock.locked():
+            # The running wake runs once more before it lets go of the lock, so a wake record
+            # committed after its last round is not left behind. Flag and check happen with no
+            # ``await`` between the holder's last check and its release.
+            self._rewake.add(space)
             return await self._noop(
                 space, "a wake is running; this change joins the next one", trigger=trigger_ref
             )
         async with lock:
             handled: Handled | None = None
-            for _ in range(WAKE_ROUNDS):
+            rounds = 0
+            while rounds < WAKE_ROUNDS:
+                rounds += 1
+                self._rewake.discard(space)
                 result = await self._wake.run(space, trigger=trigger_ref)
-                if result is None:
+                if result is None and space not in self._rewake:
                     break
-                handled = result
-            if handled is None:
-                return await self._noop(space, "no wake is due", trigger=trigger_ref)
-            return handled
+                handled = result or handled
+        # The lock is released before the NOOP commit: a trigger that arrives meanwhile takes the
+        # lock and runs its own wake instead of joining one that has already ended.
+        if handled is None:
+            return await self._noop(space, "no wake is due", trigger=trigger_ref)
+        return handled
 
     # ------------------------------------------------------------------ helpers
     async def _noop(

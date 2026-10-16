@@ -97,6 +97,30 @@ class Timers:
             )
         ]
 
+    def new_id(self) -> str:
+        """A fresh decision id."""
+        return self._ids()
+
+    async def commit_deltas(
+        self,
+        space: str,
+        deltas: list[Delta],
+        *,
+        rationale: str,
+        trigger: str,
+        basis: tuple[BasisRef, ...],
+        decision_id: str | None = None,
+    ) -> Handled:
+        """Commit ``deltas`` as one decision (the restart catch-up's commit)."""
+        return await self._commit_deltas(
+            space,
+            deltas,
+            rationale=rationale,
+            trigger=trigger,
+            basis=basis,
+            decision_id=decision_id,
+        )
+
     async def _commit_deltas(
         self,
         space: str,
@@ -133,15 +157,33 @@ class Timers:
             return await self._stale(trigger, basis)
         key, value = timer.key, timer.value
         command_id_ = str(trigger.payload["command_id"])
-        if await self._commit.state.get(space, f"calibration/labels/{command_id_}") is not None:
-            deltas = self._done(key, value, "discarded")
+        deltas = await self.silence(space, key, value, command_id_)
+        if deltas is None:
             return await self._commit_deltas(
                 space,
-                deltas,
+                self._done(key, value, "discarded"),
                 rationale="Outcome already recorded",
                 trigger=f"timer:{trigger.timer_id}",
                 basis=basis,
             )
+        decision_id = self._ids()
+        deltas.append(_wake_delta(decision_id, ("outcome",), (command_id_,), self._commit.clock()))
+        return await self._commit_deltas(
+            space,
+            deltas,
+            rationale="App silence: no outcome by the command's deadline",
+            trigger=f"timer:{trigger.timer_id}",
+            basis=basis,
+            decision_id=decision_id,
+        )
+
+    async def silence(
+        self, space: str, key: str | None, value: dict[str, object] | None, command_id_: str
+    ) -> list[Delta] | None:
+        """The deltas that record a command's silence (label ``no_outcome``, timer completed, work
+        settled), or ``None`` when its outcome is already recorded."""
+        if await self._commit.state.get(space, f"calibration/labels/{command_id_}") is not None:
+            return None
         deltas = [
             label_delta(command_id_, status="no_outcome", path="none", outcome_id=""),
             *self._done(key, value, "completed"),
@@ -155,16 +197,7 @@ class Timers:
                     )
                 )
             )
-        decision_id = self._ids()
-        deltas.append(_wake_delta(decision_id, ("outcome",), (command_id_,), self._commit.clock()))
-        return await self._commit_deltas(
-            space,
-            deltas,
-            rationale="App silence: no outcome by the command's deadline",
-            trigger=f"timer:{trigger.timer_id}",
-            basis=basis,
-            decision_id=decision_id,
-        )
+        return deltas
 
     # ------------------------------------------------------------------ plans
     async def plan_step(self, trigger: TimerTrigger) -> Handled:

@@ -1,15 +1,15 @@
-"""The soak driver: play the scenario on a demo-profile app and observe it (#330).
+"""The soak driver: play the scenario on the default path and observe it (#330, ADR-0031).
 
-``play`` runs one night against an app built by ``ppma.bootstrap.build("demo", ...)``:
+``play`` runs one night against an app built by ``ppma.bootstrap.build("default", ...)`` on a
+fresh data directory, through the routes users run (no demo routes, no clock moves):
 
 1. start the stand-in apps (one ``/stream`` reader each) and register their manifests;
-2. post the history, one import session per app, and settle;
-3. move the clock to the operations' instant, post the three operations **in parallel**, settle;
-4. move the clock to Saturday evening and settle;
-5. read the ledger, ``/_demo/status`` and ``/_demo/clock``.
+2. import the prepared history as files through ``POST /_local/imports``, and settle;
+3. post the three operations **in parallel**, and settle;
+4. read ``/_local/ledger`` and ``/_local/status``.
 
-The driver never branches on what PPMA answers. *Settling* is the drain barrier
-(``POST /_demo/drain``) after every stand-in has delivered its outcomes, repeated until the take
+The driver never branches on what PPMA answers. *Settling* is the settle barrier
+(``POST /_local/settle``) after every stand-in has delivered its outcomes, repeated until PPMA
 is idle and the ledger stops growing. While it waits, the driver watches for a **stall**: the
 take not idle and neither the status nor the ledger moving for ``stall_seconds``; a phase whose
 stall lasts twice that is given up. Any failure of the driver itself (a stream that never opens,
@@ -21,9 +21,11 @@ driver does not.
 import asyncio
 import logging
 import time
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, cast
 
 from tests.api import helpers
@@ -43,15 +45,29 @@ class Observation:
 
     ledger: list[dict[str, Any]] = field(default_factory=list)
     status: dict[str, Any] = field(default_factory=dict)
-    clock: dict[str, Any] = field(default_factory=dict)
+    unsettled: int = 0
+    """How many settle barriers gave up (``504``)."""
     errors: list[str] = field(default_factory=list)
     """ERROR (and above) log lines from any logger while the night ran."""
     stalls: list[dict[str, Any]] = field(default_factory=list)
     """Each wait that saw no progress for ``stall_seconds``: phase, state, waiting_for."""
     problems: list[str] = field(default_factory=list)
-    """Driver-side failures: a rejected post, a drain that timed out, a phase that never settled."""
+    """Driver-side failures: a rejected post or upload, a phase that never settled."""
     phases: dict[str, float] = field(default_factory=dict)
     """Wall seconds per phase."""
+
+
+def multipart(files: tuple[tuple[str, str, bytes], ...]) -> tuple[bytes, str]:
+    """A ``multipart/form-data`` body with one ``file`` part per file, as the PPMA app sends."""
+    boundary = uuid.uuid4().hex
+    body = b""
+    for name, mime, data in files:
+        head = (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+            f"Content-Type: {mime}\r\n\r\n"
+        )
+        body += head.encode() + data + b"\r\n"
+    return body + f"--{boundary}--\r\n".encode(), f"multipart/form-data; boundary={boundary}"
 
 
 class _Errors(logging.Handler):
@@ -82,8 +98,8 @@ async def _get(app: Any, path: str) -> dict[str, Any]:
 
 
 async def _post_json(app: Any, path: str, body: Any) -> helpers.Response:
-    # A clock move or a drain answers once the work it waits for is done: minutes on a live
-    # agent, so no bound on the response start here (each route has its own timeout).
+    # A settle answers once the work it waits for is done: minutes on a live agent, so no bound
+    # on the response start here (the route has its own timeout).
     return await helpers.request(
         app, "POST", path, headers=HEADERS, body=helpers.json_body(body), start_timeout=None
     )
@@ -94,7 +110,7 @@ async def ledger(app: Any) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     after = 0
     while True:
-        page = await _get(app, f"/_demo/ledger?space={scenario.SPACE}&after={after}&limit=10000")
+        page = await _get(app, f"/_local/ledger?space={scenario.SPACE}&after={after}&limit=10000")
         entries.extend(page["entries"])
         if not page["entries"] or page["entries"][-1]["cursor"] >= page["head"]:
             return entries
@@ -102,8 +118,8 @@ async def ledger(app: Any) -> list[dict[str, Any]]:
 
 
 async def status(app: Any) -> dict[str, Any]:
-    """``/_demo/status`` of the soak space."""
-    return await _get(app, f"/_demo/status?space={scenario.SPACE}")
+    """``/_local/status`` of the soak space."""
+    return await _get(app, f"/_local/status?space={scenario.SPACE}")
 
 
 class Night:
@@ -125,7 +141,7 @@ class Night:
             await asyncio.sleep(0.02)
 
     async def settle(self, phase: str) -> None:
-        """Drain until the take is idle and the ledger stops growing; record stalls."""
+        """Settle until PPMA is idle and the ledger stops growing; record stalls."""
         loop = asyncio.get_running_loop()
         started = loop.time()
         last_progress = started
@@ -133,19 +149,21 @@ class Night:
         stalled = False
         while True:
             await self._deliver()
-            drained = await self._bounded(
+            settled = await self._bounded(
                 phase,
-                "/_demo/drain",
+                f"/_local/settle?space={scenario.SPACE}",
                 {"timeout": self._drain_timeout},
                 self._drain_timeout + CLIENT_MARGIN_S,
             )
-            if drained is None:  # the route never answered: recorded, give the phase up
+            if settled is None:  # the route never answered: recorded, give the phase up
                 return
-            if drained.status != 200:
-                self.seen.problems.append(f"{phase}: /_demo/drain answered {drained.status}")
+            if settled.status == 504:
+                self.seen.unsettled += 1
+            if settled.status != 200:
+                self.seen.problems.append(f"{phase}: /_local/settle answered {settled.status}")
             await self._deliver()
             now_status = await status(self._app)
-            head = (await _get(self._app, f"/_demo/ledger?space={scenario.SPACE}&limit=1"))["head"]
+            head = (await _get(self._app, f"/_local/ledger?space={scenario.SPACE}&limit=1"))["head"]
             marks = (head, now_status.get("head"), now_status.get("state"))
             idle = now_status.get("state") == "idle"
             if idle and marks == last_marks:
@@ -196,12 +214,20 @@ class Night:
             self.seen.problems.append(f"{phase}: POST {path} did not answer in {bound:g}s")
             return None
 
-    async def _move(self, phase: str, now: str) -> None:
-        response = await self._bounded(
-            phase, "/_demo/clock", {"now": now}, self._phase_timeout + CLIENT_MARGIN_S
+    async def _import_history(self, phase: str) -> None:
+        """Upload the prepared history files through the PPMA app's import route."""
+        body, content_type = multipart(scenario.HISTORY_FILES)
+        response = await helpers.request(
+            self._app,
+            "POST",
+            f"/_local/imports?space={scenario.SPACE}",
+            headers={**helpers.AUTH, "content-type": content_type},
+            body=body,
         )
-        if response is not None and response.status != 200:
-            self.seen.problems.append(f"{phase}: clock move to {now} answered {response.status}")
+        if response.status != 202:
+            self.seen.problems.append(
+                f"{phase}: POST /_local/imports answered {response.status}: {response.body[:200]!r}"
+            )
 
     async def _phase(self, name: str, *steps: Any) -> None:
         started = time.monotonic()
@@ -233,14 +259,10 @@ class Night:
                 setattr(self.seen, name, await read(self._app))
             except Exception as exc:
                 self.seen.problems.append(f"could not read the {name}: {exc!r}")
-        try:
-            self.seen.clock = await _get(self._app, "/_demo/clock")
-        except Exception as exc:
-            self.seen.problems.append(f"could not read the clock: {exc!r}")
         return self.seen
 
     async def _play(self) -> None:
-        """The phases: stand-ins up, manifests, history, operations, clock moves."""
+        """The phases: stand-ins up, manifests, the history import, the operations."""
         for stand_in in self.apps.values():
             try:
                 await asyncio.wait_for(stand_in.connected.wait(), timeout=10)
@@ -256,17 +278,12 @@ class Night:
             )
             if response.status != 200:
                 self.seen.problems.append(f"manifest {manifest.app}: {response.status}")
-        await self._phase(
-            "history", *(self._post("history", *item.messages) for item in scenario.HISTORY)
-        )
-        first, *later = scenario.CLOCK_MOVES
-        await self._move("operations", first)
+        await self._phase("history", self._import_history("history"))
+        operations = scenario.operations(datetime.now(UTC))
         await self._phase(
             "operations",
-            asyncio.gather(*(self._post("operations", message) for message in scenario.OPERATIONS)),
+            asyncio.gather(*(self._post("operations", message) for message in operations)),
         )
-        for index, move in enumerate(later, start=1):
-            await self._phase(f"clock-{index}", self._move(f"clock-{index}", move))
 
 
 async def play(

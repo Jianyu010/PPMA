@@ -11,7 +11,6 @@ only — it never decides domain truth and never commits state.
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime
 from typing import Any
 
@@ -33,12 +32,9 @@ from ppma.core.triggers import (
 from ppma.hyper_agent.ports.harness import Harness
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.delivery import Delivery
-from ppma.runtime.demo.activity import DemoActivity
-from ppma.runtime.demo.owed import OwedAnswers
 from ppma.runtime.dispatches import DispatchRunner
 from ppma.runtime.ingress.doorbell import Doorbell
 from ppma.runtime.ingress.router import Routing
-from ppma.runtime.ingress.sequencer import InboundSequencer
 from ppma.runtime.lanes import (
     DEFAULT_RETRY,
     Lane,
@@ -47,6 +43,8 @@ from ppma.runtime.lanes import (
     RetryCallback,
     RetryPolicy,
 )
+from ppma.runtime.observe.activity import ActivityBoard
+from ppma.runtime.observe.owed import OwedAnswers
 from ppma.runtime.timers.activation import Sleeper, default_sleep
 from ppma.runtime.timers.scheduler import MAX_TRANSIENT_REFIRES, Scheduler
 from ppma.storage.ports.read import EventLedgerReader, StateReader
@@ -63,6 +61,12 @@ from ppma_contracts.ids import new_ulid
 logger = logging.getLogger(__name__)
 
 _UNKNOWN_APP_VERSION = "0.0.0"
+
+SETTLE_QUIET_CHECKS = 3
+"""Consecutive idle checks ``settle`` needs before it calls the work settled."""
+
+SETTLE_POLL_S = 0.005
+"""Wall seconds between ``settle``'s checks."""
 
 
 def _utcnow() -> datetime:
@@ -83,7 +87,7 @@ def _observe[T](call: Callable[[], T]) -> T | None:
     try:
         return call()
     except Exception:
-        logger.warning("demo activity board failed; processing continues", exc_info=True)
+        logger.warning("activity board failed; processing continues", exc_info=True)
         return None
 
 
@@ -93,8 +97,10 @@ class Runtime:
     Every timer is committed state the scheduler reads back (command expiries, plan steps,
     ``until`` checks, import idle checks); ``clock`` and ``sleep`` are injectable so tests can
     shorten the wait.
-    ``retry_sleep`` waits out a lane's transient-failure backoff on wall time, deliberately
-    separate from the domain/demo clock ``sleep`` (PPMA#140).
+    ``retry_sleep`` waits out a lane's transient-failure backoff, deliberately separate from the
+    domain ``sleep`` (PPMA#140). ``parked`` says whether a tracked task is asleep until a deadline
+    (``ParkingSleep.parked``), which ``settle`` treats as idle. ``owed`` tracks commands a
+    listening app has not answered yet; ``settle`` waits for them too.
     """
 
     def __init__(
@@ -109,13 +115,11 @@ class Runtime:
         sleep: Sleeper = default_sleep,
         retry_sleep: Sleeper = default_sleep,
         state: StateReader | None = None,
-        recovery_spaces: tuple[str, ...] = ("demo",),
         close: tuple[Callable[[], Awaitable[None]], ...] = (),
-        inbound_quiet: float | None = None,
-        inbound_max_hold: float = 60.0,
         parked: Callable[[asyncio.Task[Any]], bool] = lambda task: False,
         retry: RetryPolicy = DEFAULT_RETRY,
-        activity: DemoActivity | None = None,
+        activity: ActivityBoard | None = None,
+        owed: OwedAnswers | None = None,
     ) -> None:
         self._core = core
         self._router = router
@@ -125,7 +129,7 @@ class Runtime:
         self._tasks: set[asyncio.Task[None]] = set()
         self._state = state
         self.activity = activity
-        self._recovery_spaces = recovery_spaces
+        self._parked = parked
         self._close = close
         self._scheduler = (
             Scheduler(state, clock=clock, sleep=sleep, submit=self._submit_timer_trigger)
@@ -172,24 +176,12 @@ class Runtime:
         self._dispatches = DispatchRunner(core, harness, sandbox, lanes, clock=clock, sleep=sleep)
         self.doorbell = Doorbell(core, router, lanes)
         self.delivery = Delivery(ledger)
-        # Demo profile: record concurrent app messages in a deterministic order (plan §9).
-        self._sequencer = (
-            InboundSequencer(
-                ledger,
-                core,
-                self.doorbell.record,
-                lambda: not self._working(parked),
-                quiet=inbound_quiet,
-                max_hold=inbound_max_hold,
-            )
-            if inbound_quiet is not None
-            else None
-        )
-        self.doorbell.sequencer = self._sequencer
-        self._owed: OwedAnswers | None = None
+        self._owed = owed
+        if owed is not None:
+            self.doorbell.on_outcome = owed.answered
 
     def _retry_notice(self, lane_name: str) -> RetryCallback | None:
-        """A lane's retry callback into the demo board, or ``None`` when no board is wired.
+        """A lane's retry callback into the activity board, or ``None`` when no board is wired.
 
         Wrapped in ``_observe`` so a broken diagnostic board never breaks a lane (PPMA#202).
         """
@@ -209,7 +201,7 @@ class Runtime:
         return on_retry
 
     def _retry_clear(self, trigger: Trigger) -> None:
-        """Clear a lane's retry entry on the demo board once its backoff wait elapsed."""
+        """Clear a lane's retry entry on the activity board once its backoff wait elapsed."""
         board = self.activity
         if board is None:
             return
@@ -219,30 +211,36 @@ class Runtime:
         """Start every lane's worker pool.
 
         The Core goes first: it rebuilds the in-memory flags the router reads (an open import
-        session) and seeds its configured plug-ins before any message can be routed, on every
-        generation (a demo reset builds a new Core over a fresh store).
+        session) and seeds its configured plug-ins before any message can be routed. Then every
+        space marked in the system space is recovered: its committed timers are re-armed, an
+        accepted event no decision names is routed again, and a wake record left behind by a
+        crash is re-queued. None of this asks a model.
         """
         await self._core.start()
         self.delivery.open()
         for lane in self._lanes.values():
             await lane.start()
-        if self._sequencer is not None:
-            await self._sequencer.start()
         if self._scheduler is not None and self._state is not None:
-            # v0 marks every space it commits to (``spaces/`` in SYSTEM_SPACE); the legacy
-            # demo profile recovers its fixed demo space as before.
-            spaces = list(self._recovery_spaces)
+            # v0 marks every space it commits to (``spaces/`` in SYSTEM_SPACE).
             marked = await self._state.list(records.SYSTEM_SPACE, prefix=records.SPACES_PREFIX)
             for record in marked:
                 space = record.key.removeprefix(records.SPACES_PREFIX)
-                if space not in spaces:
-                    spaces.append(space)
-            for space in spaces:
                 await self._scheduler.refresh(space)
-                hubs = await self._state.list(space, prefix="surface/hubs/")
+                # An event accepted (202) but not handled when PPMA stopped is routed again.
+                owed = await self._core.unhandled(space)
+                for entry in owed:
+                    lane_name = await self._router.route(entry.message)
+                    if lane_name is not None:
+                        self._lanes[lane_name].submit_detached(
+                            LaneItem(
+                                trigger=EventTrigger(
+                                    space=space, seq=entry.seq, message=entry.message
+                                )
+                            )
+                        )
+                await self._core.mark_recovered(space, owed)
                 # v0 wakes are state: a wake record left behind by a crash is re-queued here.
-                wakes = await self._state.list(space, prefix="surface/wake/")
-                pending = (*hubs, *wakes)
+                pending = await self._state.list(space, prefix="surface/wake/")
                 if pending:
                     self._lanes[BACKGROUND.name].submit_detached(
                         LaneItem(
@@ -255,39 +253,45 @@ class Runtime:
                         )
                     )
 
-    def attach_owed(self, owed: OwedAnswers) -> None:
-        """Make held work and clock steps wait for the answers apps owe (demo profile)."""
-        self._owed = owed
-        self.doorbell.on_outcome = owed.answered
+    def busy(self) -> bool:
+        """Whether lane work, a running task or an owed answer is outstanding.
 
-    @property
-    def stranded(self) -> int:
-        """Accepted messages that could not be recorded and stay staged (demo profile)."""
-        return 0 if self._sequencer is None else self._sequencer.stranded
-
-    def draining(self) -> AbstractContextManager[None]:
-        """A scope in which held inbound messages are recorded without a quiet window."""
-        return nullcontext() if self._sequencer is None else self._sequencer.draining()
-
-    def busy(self, parked: Callable[[asyncio.Task[Any]], bool]) -> bool:
-        """Whether inbound is held, or lane work or a tracked task is outstanding and unparked."""
-        held = self._sequencer is not None and self._sequencer.busy
-        return held or self._working(parked)
-
-    def _working(self, parked: Callable[[asyncio.Task[Any]], bool]) -> bool:
-        """Whether lane work or a tracked task is outstanding and not parked on the clock."""
+        A timer or dispatch task asleep until a deadline is parked, so it does not count.
+        """
         tasks = (*self._tasks, *(self._scheduler.tasks() if self._scheduler else ()))
         if self._owed is not None and self._owed.count() > 0:
             return True
         return any(lane.busy for lane in self._lanes.values()) or any(
-            not task.done() and not parked(task) for task in tasks
+            not task.done() and not self._parked(task) for task in tasks
         )
+
+    async def settle(self, timeout: float) -> bool:
+        """Wait until the work accepted so far has settled (``busy`` is false several checks in a
+        row); ``False`` if it has not within ``timeout`` wall seconds. No clock moves: a timer
+        due later stays parked (``POST /_local/settle``)."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        quiet = 0
+        while quiet < SETTLE_QUIET_CHECKS:
+            await asyncio.sleep(0)
+            if self.busy():
+                quiet = 0
+                if loop.time() >= deadline:
+                    return False
+                await asyncio.sleep(SETTLE_POLL_S)
+            else:
+                quiet += 1
+                await asyncio.sleep(SETTLE_POLL_S if quiet > 1 else 0)
+        return True
+
+    async def close_storage(self) -> None:
+        """Close the stores without starting (a server that may not run, e.g. a refused lock)."""
+        for close in self._close:
+            await close()
 
     async def stop(self) -> None:
         """Stop every lane's worker pool, then cancel and await any outstanding dispatch tasks."""
         self.delivery.close()
-        if self._sequencer is not None:
-            await self._sequencer.stop()
         if self._scheduler is not None:
             await self._scheduler.stop()
         for lane in self._lanes.values():

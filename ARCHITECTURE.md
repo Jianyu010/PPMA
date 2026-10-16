@@ -154,11 +154,16 @@ per-install owner token, `PPMA_OWNER_TOKEN` or `~/.config/ppma/setup-token`, rea
 routes: memory views, dispatches, explain, converse and `POST`/`DELETE /v0/apps/{app}/token`. An
 app posts, streams and updates its manifest only as itself; the API hands the principal's app to
 `Doorbell.ingest`, which rejects a batch with a foreign `source.app` (403) before anything is
-recorded. `/_demo` routes serve loopback clients only, and `ppma serve --profile demo` refuses a
-non-loopback host.
+recorded. The `/_local` observation routes (`api/local.py`: ledger, status, settle; ADR-0031)
+serve loopback clients and the owner only.
 
 It also serves **PPMA's own GUI** (`api/gui.py`, static files in `api/gui_assets/`) at `/app/`: the
-feed, model setup, linked apps and import. The GUI is a client like any other (HTTP only, through
+feed, model setup, linked apps and import. **Import is live** (`api/imports.py`, #354): PPMA keeps
+uploaded files content-addressed in the data directory (`storage/adapters/files.py`, through
+`Core.store_file`, the Committer's only non-state write) and posts them as one import session of
+the app `files` on the doorbell (`import.item` per file, `files://sha256/<hex>` as its resource).
+The agents read such a URI through the file store's resolver that `bootstrap` hands them
+(`_media.resolve_attachments`, inlined up to 20 MB). The GUI is a client like any other (HTTP only, through
 `js/client.js`); the Electron shell in `desktop/` opens it (ADR-0027, `docs/specs/ppma-app.md`).
 The page is the owner: it sends the owner token as `X-PPMA-Setup-Token` and as the bearer, and the
 shell starts a new install's sidecar with `--auth strict` (`desktop/sidecar.js`).
@@ -171,10 +176,7 @@ The persistent, doorbell-triggered daemon.
   `id`), checks every message's `source.app` against the caller's app (ADR-0030, 403 `forbidden`)
   and enforces ingress rules (`check_inbound`) before anything is recorded (ADR-0011), then routes
   new events to lanes. Internal timers and dispatch results enter lanes as typed triggers; they do not
-  pass the app-message doorbell. In the demo profile an inbound sequencer (`runtime/ingress/sequencer.py`)
-  stages accepted messages durably (the Core's inbound stage, before the `202`) and records them
-  one per idle take, in a canonical order, so concurrent app answers cannot reorder the ledger
-  between takes.
+  pass the app-message doorbell.
 - **Router** — sorts recorded messages into lanes by kind; no model call (whether an event matters
   is the Ingestor's gate, ADR-0026). `user.*` events are never triaged away: a user is waiting, so
   they go to the `interactive` lane; an app event recorded during an open import session goes to
@@ -183,15 +185,14 @@ The persistent, doorbell-triggered daemon.
   `background`, `dispatches`. Queueing policy lives here, never in the Core (ADR-0009).
 - **Trigger failures** — a lane retries a *transient* south-port failure (`TransientInferenceError`:
   timeout, 429, dropped connection) with bounded exponential backoff measured on **wall time**
-  (`retry_sleep`), not the demo clock — the demo clock only advances when the director moves it, so
-  parking a retry on it would strand the lane; an attempt that already forwarded a reply delta is
+  (`retry_sleep`), never the domain sleeper a test may freeze; an attempt that already forwarded a reply delta is
   never retried (streaming a prefix twice would corrupt the client's reply). Any other exception
   (validation, `ReplayMiss`) is *permanent*. Once retries are exhausted the Runtime records the
   failure through the Core (never a silent drop): a `ppma.trigger_failed` ledger event — rendered
-  by the demo tap as kind `failure` with the trigger, reason and time — and a NOOP decision whose
+  by the ledger tap as kind `failure` with the trigger, reason and time — and a NOOP decision whose
   rationale reads ``could not decide on X because Y`` (readable through `explain`). A committed
   timer is re-armed on a transient failure (at most 3 times per timer version; then the failure
-  counts as permanent, so a persistent outage cannot re-fire it on every demo clock move) and
+  counts as permanent, so a persistent outage cannot re-fire it without end) and
   marked `failed` on a permanent one, so it is never stuck `pending`; only the version that fired
   is marked, never a newer reschedule of the same key; restart recovery skips `failed` timers. An app resending the same event id is
   still a duplicate (doorbell dedupe), so the recorded failure is how a lost event stays visible.
@@ -202,31 +203,35 @@ The persistent, doorbell-triggered daemon.
   unanswered the Core records `no_outcome`, ADR-0011), plan steps, `until` checks and import idle
   checks. The scheduler (`runtime/timers/scheduler.py`) reads them back, discards stale versions
   and re-arms pending ones after a restart. There is no in-memory timer.
+- **Restart (ADR-0031)** — model-free. `Core.start` restores open import sessions, seeds
+  plug-ins, marks a dispatch a restart interrupted failed, and catches up (`core/facade/catch_up.py`):
+  plan steps and `until` checks that fell due while PPMA was down are marked `missed` (a recurring
+  step re-armed at its next occurrence after now, an `until` re-checked a day later) and command
+  expiries record the silence, in one commit per space that leaves one wake record, so the
+  Commander wakes once. An import whose close was interrupted has its idle check set due now and
+  resumes from its last committed chunk; a finished import never runs again. `Runtime.start` then
+  re-arms the timers, routes again any accepted event no decision names (`core/facade/recovery.py`),
+  and re-queues the wake records.
 
 Runtime executes routing and lifecycle. It never decides domain truth or commits state.
 
-**Demo profile (built, PPMA#54).** `bootstrap.build("demo")` runs the same Core as `fake` over
-SQLite, with the director-controlled clock, the suite guide as a plug-in, bounded proposal-only
-dispatches and the `/_demo` routes. `--agent` picks the agent behind every model question
-(`fake`, `claude-code`, `openai`) and `--inference record|replay` wraps it in a cassette keyed by
-the exact request, so a recorded take replays with no model call (a replay miss logs ERROR).
+**Profiles (ADR-0031).** `ppma serve` runs the **default path**: SQLite in the data directory
+(`~/.local/share/ppma`: `ppma.sqlite`, `files/`, `sandbox/`, a lock file; `--data-dir` for tests),
+the wall clock, ULIDs, every marked space recovered on start. `--profile fake` is the same Core on
+in-memory stores with fresh state per boot (CI, conformance, app development). `--agent` picks the
+agent behind every model question (`fake`, `claude-code`, `openai`) and `--inference
+record|replay` wraps it in a cassette keyed by the exact request (a replay miss logs ERROR).
 Every answer says where it came from: `record:<agent>` live, `replay:<agent>` from the cassette;
-`record` starts a fresh cassette unless `--cassette-reuse`, and `/_demo/status` counts the take's
-live calls against its cassette hits (PPMA#324). The
-Core calibrates every command's confidence (`--calibration` loads the suite's priors, ADR-0013);
-app quantities remain app facts; mission results are proposals the Commander reviews.
+`record` starts a fresh cassette unless `--cassette-reuse`, and `/_local/status` counts live calls
+against cassette hits (PPMA#324). The
+Core calibrates every command's confidence (`--calibration` loads the suite's priors, ADR-0013).
 
-SQLite stores retain immutable events and versioned state with atomic optimistic commits. A shared
-`DemoClock` drives deadlines, scheduled action and dispatch budgets. `DemoTap` observes committed
-records, including timer intents. `DemoActivity` (PPMA#116) observes the Runtime instead: each time
-a lane hands a trigger to the Core it records an activity (phase, lane, trigger, summary, and
-the resulting decision when it returns), and it reads outstanding commands and dispatches from
-state; `GET /_demo/status` reports idle / working / waiting from it. It is read-only, demo-only
-and changes no ledger entry. Reset swaps disjoint generations and clears stream resume IDs.
-Every launch starts a fresh take; tap, stream delivery and command-expiry tasks are ephemeral.
-Restarted schedulers can reconcile persisted timer records, but the demo CLI does not resume a
-previous take automatically. For the Wed 2026-10-21 demo the south-port inference runs on real model
-calls, recorded and replayed (ADR-0022); learned calibration remains post-demo work.
+**Observation (`runtime/observe/`).** Read-only diagnostics behind `/_local/*`: the `LedgerTap`
+renders committed records (it observes the commit stream; bounded per space), the
+`ActivityBoard` (PPMA#116) records each trigger a lane hands to the Core and reads outstanding
+commands and dispatches from state, and `OwedAnswers` tracks commands a listening app has not
+answered. `Runtime.settle` waits until lanes, running tasks and owed answers are quiet; a task
+asleep on the `ParkingSleep` until a later deadline counts as parked. None of them writes state.
 
 ### Epistemic Core — `src/ppma/core/` (built; `{surface,plugins,skeleton,ingestor,commander,v0}/`)
 
@@ -317,7 +322,7 @@ CI). The adapters live in `storage.adapters`.
 
 The adapters (in-memory for tests, SQLite) provide only mechanical guarantees: per-space sequence
 numbers, idempotent append (a seen id is a duplicate, not an error), atomic commits with an optimistic
-version check, a follow cursor for `/stream`, and the demo's generation swap. Retention policy is the
+version check, and a follow cursor for `/stream`. Retention policy is the
 Core's open decision (#114); storage only executes it.
 
 ### HyperAgent — `src/ppma/hyper_agent/` (ADR-0028; tracker #162)
@@ -330,6 +335,15 @@ calls two ports:
 |---|---|---|
 | `Agent.ask` | `AskRequest` (task, instructions, question, labelled context blocks, attachments, tools, budget, an answer shape: text, JSON schema or closed options) → `AskAnswer` (text, JSON or option probabilities; `calibrated`; provenance; usage; calls) | `fake` (scriptable per task; every test), headless Claude Code (`claude -p`), OpenAI-compatible (`llm_client`), record/replay (cassette), a routing table by task and media class |
 | `Harness.run` | DispatchEnvelope → DispatchResult | `AskHarness`: one `mission.run` ask of the configured agent |
+
+An agent that runs as a child process (headless Claude Code) runs inside an OS sandbox
+(`adapters/agents/_sandbox.py`: macOS `sandbox-exec`; Linux `bwrap` with its own PID and user
+namespaces, nested ones disabled) that hides PPMA's config dir, where the owner token lives
+(ADR-0030), and its environment never carries `PPMA_OWNER_TOKEN`. On macOS a token in PPMA's
+environment cannot be hidden (same-user processes read each other's exec-time environment), so
+the agent refuses to run while `PPMA_OWNER_TOKEN` is set. Every caller names the paths to hide
+(`hidden` is required); with no sandbox the agent fails at startup (`build_agent`) unless the
+owner sets `PPMA_AGENT_SANDBOX=off`. Walling a tool-using harness off from PPMA's state is #164.
 
 A closed-option ask is the System-1 shape (a JEV-class model answers it with a calibrated
 probability, `calibrated=True`); an LLM answers `calibrated=False` and the Core's calibration
@@ -377,14 +391,14 @@ import only `common` and the component's own `_common`). Until then, CI enforces
 
 | Component | Built modules | Planned |
 |---|---|---|
-| API | `api.app`, `api.sse`, `api.auth`, `api.demo` (`/_demo` only) | `recall` read route and MCP (ADR-0020, #94) |
-| Runtime | `runtime.service`, `lanes`, `delivery`, `dispatches`; `runtime.ingress.{doorbell, router, sequencer}`; `runtime.timers.{activation, scheduler}`; `runtime.demo.{controller, clock, tap, activity, ids}` | command delivery/expiry recovery (#92) |
+| API | `api.app`, `api.sse`, `api.auth`, `api.local` (`/_local` observation), `api.gui` | `recall` read route and MCP (ADR-0020, #94) |
+| Runtime | `runtime.service`, `lanes`, `delivery`, `dispatches`; `runtime.ingress.{doorbell, router}`; `runtime.timers.{activation, scheduler}`; `runtime.observe.{tap, activity, owed}` | command delivery/expiry recovery (#92) |
 | Epistemic Core | `core.core` (the `Core` seam), `triggers`, `decisions`, `records`, `observations`, `calibration`, `expiry`, `commit`, `credentials` (app tokens as committed records, ADR-0030), `dispatch_diagnostics`, `asking`, `views`; `core.facade` (facade: `commits`, `events`, `wake`, `timers`, `imports`); `core.surface.*` (entry, primitives, verbs, categories, render, chunking, size); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, tools, wakes, work) | flow-policy check (#137); media routing live; Codex/opencode agents |
 | Missions | `missions.sandbox`, `worker`, `staging` | scope (#169); long-lived missions (#170); durability (#171); isolation (#164) |
 | Storage | `storage.ports.read`, `write`; `storage.adapters.memory`, `sqlite` | other backends; a derived index builder |
-| HyperAgent | `hyper_agent.ports.{types, harness, errors, ask, tasks}`; `hyper_agent.adapters.agents.{fake, claude_code, openai_compat, llm_client, replay, routing}`, `adapters.harnesses.ask`, `adapters.replay.cassette` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
+| HyperAgent | `hyper_agent.ports.{types, harness, errors, ask, tasks}`; `hyper_agent.adapters.agents.{fake, claude_code, _sandbox, openai_compat, llm_client, replay, routing}`, `adapters.harnesses.ask`, `adapters.replay.cassette` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
 | Common | `common` (empty) | boundary types and Protocols (#152) |
-| Composition | `bootstrap.build(profile)`, `bootstrap.wiring` (agents, the object graph, plug-in dirs), `bootstrap.demo_config`, `cli` | the agent routing table as configuration |
+| Composition | `bootstrap.build(profile)`, `bootstrap.wiring` (agents, the object graph, plug-in dirs), `bootstrap.data_dir`, `bootstrap.suite_guide`, `cli` | the agent routing table as configuration |
 
 ### Path translation (#186, ADR-0023)
 
@@ -393,10 +407,10 @@ read them through this table.
 
 | Before | Now |
 |---|---|
-| `bootstrap.py`, `demo_config.py` | `bootstrap/__init__.py`, `bootstrap/demo_config.py` |
+| `bootstrap.py`, `demo_config.py` | `bootstrap/__init__.py`, `bootstrap/suite_guide.py` (2026-10-17) |
 | `runtime/{doorbell,router,sequencer}.py` | `runtime/ingress/` |
 | `runtime/{activation,scheduler}.py` | `runtime/timers/` |
-| `runtime/demo.py`, `demo_clock.py`, `demo_tap.py`, `demo_activity.py`, `demo_ids.py` | `runtime/demo/controller.py`, `clock.py`, `tap.py`, `activity.py`, `ids.py` |
+| `runtime/demo.py`, `demo_clock.py`, `demo_tap.py`, `demo_activity.py`, `demo_ids.py` | `runtime/demo/…` until 2026-10-17; now `runtime/observe/{tap,activity,owed}.py` (the clock, controller and ids are gone, ADR-0031) |
 | `epistemic/*.py` | `core/*.py` (`epistemic/core.py` → `core/core.py`) |
 | `epistemic/pipeline.py`, `_pipeline_<x>.py`, `_context_select.py`, `_dispatch_scope.py` | `core/pipeline/__init__.py`, `<x>.py`, `context_select.py`, `dispatch_scope.py` |
 | `memory/` | `core/memory/` |
@@ -592,7 +606,7 @@ is the health suite demo (`docs/plans/2026-10-09-route-a-health-demo.md`).
 Failed dispatch review preserves the Gate verdict alongside bounded harness report/evidence and
 worker log in an internal `diagnostics` field (#253). Both the default and pipeline review paths
 commit it, and so does the v0 Core's mission-report handler (the mission outcome stands in for the
-Gate verdict); the demo tap projects it with a combined summary. Demo status lists the latest 20
+Gate verdict); the ledger tap projects it with a combined summary. `/_local/status` lists the latest 20
 `failed_dispatches`, without treating terminal failures as waiting work. No diagnostic text is
 accepted as an effect, and the published dispatch event schema remains unchanged.
 

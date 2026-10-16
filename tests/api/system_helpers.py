@@ -195,8 +195,8 @@ def extract_title(request: AskRequest) -> dict[str, Any]:
 # ------------------------------------------------------------------ the app
 @asynccontextmanager
 async def v0_backend(tmp_path: Path, agent: FakeAgent) -> AsyncIterator[FastAPI]:
-    """Build the fake-profile app on ``--core v0`` with ``agent`` and run its lifespan."""
-    app = build("fake", sandbox_root=tmp_path, agent_instance=agent)
+    """Build the default-path app (SQLite in a temp data dir) with ``agent``; run its lifespan."""
+    app = build("default", data_dir=tmp_path / "data", agent_instance=agent)
     async with app.router.lifespan_context(app):
         yield app
 
@@ -211,7 +211,7 @@ async def v0_backend_tuned(
 ) -> AsyncIterator[FastAPI]:
     """The same app, wired by hand so a facade knob (``trim_threshold``, the calibrator) can be set.
 
-    Mirrors ``bootstrap._wire`` + ``_build_fake`` over in-memory stores.
+    Mirrors ``bootstrap._wire`` over in-memory stores.
     """
     ledger = InMemoryEventLedger()
     state = InMemoryStateStore()
@@ -237,7 +237,6 @@ async def v0_backend_tuned(
         Sandbox(tmp_path),
         clock=utcnow,
         state=state,
-        recovery_spaces=(),
     )
     app = create_app(runtime, wired.views, wired.core, auth=DevTokenAuth())
     await runtime.start()

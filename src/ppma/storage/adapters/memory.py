@@ -246,6 +246,19 @@ class InMemoryFileStore:
     async def stat(self, space: str, file_id: str) -> FileRef | None:
         return self._refs.get(space, {}).get(file_id)
 
+    def resolve(self, uri: str) -> tuple[str, bytes] | None:
+        """``(media type, bytes)`` of a ``files://sha256/<hex>`` URI held in any space."""
+        prefix = "files://sha256/"
+        digest = uri[len(prefix) :] if uri.startswith(prefix) else None
+        # Called from a worker thread (the agents resolve attachments off the loop): read a
+        # snapshot, never iterate the live maps while the loop may insert into them.
+        for space, refs in list(self._refs.items()):
+            ref = refs.get(digest) if digest is not None else None
+            data = self._data.get(space, {}).get(digest) if digest is not None else None
+            if ref is not None and data is not None:
+                return ref.mime_type, data
+        return None
+
     async def read(self, space: str, file_id: str) -> bytes:
         space_data = self._data.get(space, {})
         if file_id not in space_data:

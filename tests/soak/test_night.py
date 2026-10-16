@@ -2,7 +2,8 @@
 
 The driver, the stand-in apps, the checks and the metrics together: a night where the Commander
 issues a command passes and counts it; a night whose Commander always fails is reported as failed
-triggers; the meal photo reaches the model questions as an image attachment.
+triggers; the history files and the meal photo reach the model questions as attachments. The
+night runs on the default path (SQLite in a temporary data directory), as users run PPMA.
 """
 
 import asyncio
@@ -30,8 +31,8 @@ def _notify_diet(request: AskRequest) -> dict[str, Any]:
 
 async def _night(tmp_path: Path, agent: FakeAgent) -> driver.Observation:
     app = build(
-        "demo",
-        sandbox_root=tmp_path / "sandbox",
+        "default",
+        data_dir=tmp_path / "data",
         agent_instance=agent,
         inference="record",
         cassette=tmp_path / "night.cassette.json",
@@ -52,24 +53,36 @@ async def test_a_night_with_a_command_passes_and_is_measured(tmp_path: Path) -> 
     metrics = measure(seen)
     assert metrics["model_calls"] == len(agent.requests) > 0
     assert metrics["commands"] == len(commands)
-    assert metrics["events"] == len(outcomes) + sum(len(i.messages) for i in scenario.HISTORY) + 3
-    assert set(seen.phases) == {"history", "operations", "clock-1"}
+    imported = 2 + len(scenario.HISTORY_FILES)  # import.started, an import.item each, finished
+    assert metrics["events"] == len(outcomes) + imported + 3
+    assert set(seen.phases) == {"history", "operations"}
 
 
 @pytest.mark.anyio
 async def test_the_meal_photo_reaches_the_model_as_an_image(tmp_path: Path) -> None:
     agent = FakeAgent({}, clock=v0.utcnow)
     await _night(tmp_path, agent)
+    expected = scenario.operations(v0.utcnow())[0]
     photo = [
         request
         for request in agent.requests
-        if (v0.block(request, "EVENT") or {}).get("id") == scenario.PHOTO.id
+        if (v0.block(request, "EVENT") or {}).get("id") == expected.id
     ]
     gate_and_extract = [r for r in photo if r.task in ("ingest.gate", "ingest.extract")]
     assert {r.task for r in gate_and_extract} == {"ingest.gate", "ingest.extract"}
     for request in gate_and_extract:
         assert [a.mime_type for a in request.attachments] == ["image/png"]
-        assert request.attachments[0].uri == scenario.PHOTO.resources[0].uri
+        assert request.attachments[0].uri == expected.resources[0].uri
+
+
+@pytest.mark.anyio
+async def test_the_history_files_reach_batch_intake_as_attachments(tmp_path: Path) -> None:
+    agent = FakeAgent({}, clock=v0.utcnow)
+    await _night(tmp_path, agent)
+    (extract,) = v0.requests_for(agent, "ingest.batch_extract")
+    assert [a.name for a in extract.attachments] == [name for name, _, _ in scenario.HISTORY_FILES]
+    assert {a.mime_type for a in extract.attachments} == {"application/json"}
+    assert all((a.uri or "").startswith("files://sha256/") for a in extract.attachments)
 
 
 @pytest.mark.anyio
@@ -120,26 +133,26 @@ async def test_a_stand_in_that_dies_is_reported(
 
 
 @pytest.mark.anyio
-async def test_a_drain_that_never_answers_ends_the_night_with_a_problem(
+async def test_a_settle_that_never_answers_ends_the_night_with_a_problem(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     post_json = driver._post_json
 
     async def hangs(app: Any, path: str, body: Any) -> Any:
-        if path == "/_demo/drain":
+        if path.startswith("/_local/settle"):
             await asyncio.Event().wait()
         return await post_json(app, path, body)
 
     monkeypatch.setattr(driver, "_post_json", hangs)
     monkeypatch.setattr(driver, "CLIENT_MARGIN_S", 0.2)
     app = build(
-        "demo",
-        sandbox_root=tmp_path / "sandbox",
+        "default",
+        data_dir=tmp_path / "data",
         agent_instance=FakeAgent({}, clock=v0.utcnow),
         inference="record",
         cassette=tmp_path / "night.cassette.json",
     )
     async with app.router.lifespan_context(app):
         seen = await driver.play(app, stall_seconds=5.0, phase_timeout=60.0, drain_timeout=0.1)
-    assert any("POST /_demo/drain did not answer" in problem for problem in seen.problems)
+    assert any("/_local/settle" in p and "did not answer" in p for p in seen.problems)
     assert seen.ledger, "the night is still read and reported"

@@ -68,10 +68,8 @@ def test_the_sidecar_starts_with_strict_auth_unless_told_otherwise() -> None:
     assert _sidecar('s.authMode({ auth: "dev" }, {})') == "dev"
     assert _sidecar('s.authMode({ auth: "dev" }, { PPMA_AUTH: "strict" })') == "strict"
     assert _sidecar('s.authMode({ auth: "open" }, {})') == "strict"
-    assert _sidecar('s.serveArgs({ profile: "fake", port: 8765, auth: "strict" })') == [
+    assert _sidecar('s.serveArgs({ port: 8765, auth: "strict" })') == [
         "serve",
-        "--profile",
-        "fake",
         "--host",
         "127.0.0.1",
         "--port",
@@ -79,6 +77,21 @@ def test_the_sidecar_starts_with_strict_auth_unless_told_otherwise() -> None:
         "--auth",
         "strict",
     ]
+
+
+def test_the_sidecar_runs_the_default_path_with_the_configured_agent() -> None:
+    args = _sidecar(
+        's.serveArgs({ port: 8765, auth: "strict", agent: "claude-code", agentModel: "m" })'
+    )
+    assert isinstance(args, list)
+    assert "--profile" not in args, "the sidecar runs the default path (ADR-0031)"
+    assert args[-4:] == ["--agent", "claude-code", "--agent-model", "m"]
+    assert _sidecar('s.sidecarPath("/h", "/usr/bin:/h/.local/bin")') == (
+        "/h/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin"
+    )
+    assert _sidecar('s.sidecarPath("/h", "/usr/bin", "/h/.nvm/bin")') == (
+        "/h/.nvm/bin:/h/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin"
+    )
 
 
 def test_the_shell_reads_the_token_the_server_reads(tmp_path: Path) -> None:

@@ -7,6 +7,9 @@ can be 100k+ characters), the result is one JSON object on stdout (``--output-fo
 no session persistence, no settings, no MCP servers and no skills, in a private temporary
 directory, with the ``CLAUDECODE``/``CLAUDE_CODE_ENTRYPOINT`` variables scrubbed so it also works
 from inside a Claude Code session. ``--bare`` is deliberately not passed: it drops the login.
+The child runs inside an OS sandbox (``_sandbox.sandboxed``) that hides ``hidden`` (bootstrap passes
+PPMA's config dir, which holds the owner token); with no sandbox available the ask fails
+permanently rather than run unsandboxed.
 
 ``--max-budget-usd`` (from ``AskBudget.max_cost_usd``) is checked by the CLI after the turn: a
 single-turn ask that costs more than the cap ends as ``error_max_budget_usd`` with ``is_error``
@@ -30,12 +33,12 @@ import json
 import os
 import shutil
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ppma.hyper_agent.adapters.agents._media import resolve_attachments
+from ppma.hyper_agent.adapters.agents._media import FileResolver, resolve_attachments
 from ppma.hyper_agent.adapters.agents._render import (
     RawAnswer,
     ReAsk,
@@ -43,6 +46,7 @@ from ppma.hyper_agent.adapters.agents._render import (
     is_text_attachment,
     render_prompt,
 )
+from ppma.hyper_agent.adapters.agents._sandbox import Sandboxer, SandboxUnavailable, sandboxed
 from ppma.hyper_agent.adapters.agents._subprocess import (
     SCRUBBED_ENV,
     CompletedRun,
@@ -76,6 +80,9 @@ __all__ = [
 
 _STDERR_TAIL = 400
 
+INLINE_TEXT = 256 * 1024
+"""A text attachment up to this many bytes goes in the prompt; a bigger one is a file to Read."""
+
 
 class ClaudeCodeAgent:
     """Headless Claude Code as an ``Agent``; see the module docstring."""
@@ -83,6 +90,7 @@ class ClaudeCodeAgent:
     def __init__(
         self,
         *,
+        hidden: Sequence[Path],
         model: str | None = None,
         command: str = "claude",
         clock: Callable[[], datetime],
@@ -90,6 +98,8 @@ class ClaudeCodeAgent:
         cwd: Path | None = None,
         run: Runner = run_subprocess,
         environ: Mapping[str, str] | None = None,
+        files: FileResolver | None = None,
+        sandbox: Sandboxer = sandboxed,
     ) -> None:
         self._model = model
         self._command = command
@@ -98,6 +108,14 @@ class ClaudeCodeAgent:
         self._cwd = cwd
         self._run = run
         self._environ = environ
+        self._files = files
+        self._hidden = tuple(hidden)
+        self._sandbox = sandbox
+
+    @property
+    def hidden(self) -> tuple[Path, ...]:
+        """The paths the child process cannot read."""
+        return self._hidden
 
     @property
     def name(self) -> str:
@@ -106,15 +124,23 @@ class ClaudeCodeAgent:
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         """Run ``claude -p`` for the request; re-ask once on a shape failure."""
-        request = resolve_attachments(request)
+        request = await asyncio.to_thread(resolve_attachments, request, self._files)
         limit = self._limit(request)
         workdir = self._cwd if self._cwd is not None else Path(tempfile.mkdtemp(prefix="ppma-ask-"))
         try:
             # File writes are blocking I/O; they run in a worker thread (AGENTS.md §7).
             files = await asyncio.to_thread(_write_binary_attachments, request, workdir)
             prompt = render_prompt(request, files=files)
-            argv = self._argv(request, workdir, with_files=bool(files))
-            env = scrub_env(self._environ if self._environ is not None else os.environ)
+            environ = self._environ if self._environ is not None else os.environ
+            try:
+                argv = self._sandbox(
+                    self._argv(request, workdir, with_files=bool(files)),
+                    self._hidden,
+                    environ=environ,
+                )
+            except SandboxUnavailable as exc:
+                raise PermanentInferenceError(f"claude code task={request.task}: {exc}") from exc
+            env = scrub_env(environ)
 
             async def call(reask: ReAsk | None) -> RawAnswer:
                 text = prompt
@@ -226,7 +252,8 @@ def _write_binary_attachments(request: AskRequest, workdir: Path) -> dict[int, s
     (by position: two attachments may carry the same name and must stay two files)."""
     files: dict[int, str] = {}
     for index, attachment in enumerate(request.attachments):
-        if attachment.data is None or is_text_attachment(attachment):
+        small_text = is_text_attachment(attachment) and len(attachment.data or b"") <= INLINE_TEXT
+        if attachment.data is None or small_text:
             continue
         safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in attachment.name) or "file"
         path = workdir / f"{index}-{safe}"
@@ -267,4 +294,4 @@ def _model_name(model_usage: Any) -> str | None:
 
 
 if TYPE_CHECKING:
-    _check_agent: Agent = ClaudeCodeAgent(clock=datetime.now)
+    _check_agent: Agent = ClaudeCodeAgent(clock=datetime.now, hidden=())

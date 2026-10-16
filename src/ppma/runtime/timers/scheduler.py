@@ -47,9 +47,8 @@ class _Armed:
 
 MAX_TRANSIENT_REFIRES = 3
 """How often one timer version is re-armed after a transient failure before the failure counts as
-permanent. The re-arm grace runs on the domain clock, so a single demo clock move can wake a
-re-armed timer again; this cap keeps a persistent outage (e.g. a long 429) from re-firing it
-without bound (PPMA#140 review)."""
+permanent. The re-arm grace is short, so a re-armed timer comes round again soon; this cap keeps a
+persistent outage (e.g. a long 429) from re-firing it without bound (PPMA#140 review)."""
 
 
 class Scheduler:

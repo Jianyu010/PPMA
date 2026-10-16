@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 
 from ppma.bootstrap import build
+from ppma.bootstrap.wiring import AGENT_HIDDEN_PATHS
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest
 from ppma_contracts.envelope import Message
@@ -74,8 +75,10 @@ class Counting:
 
 @asynccontextmanager
 async def live_backend(tmp_path: Path) -> AsyncIterator[tuple[Any, Counting]]:
-    agent = Counting(ClaudeCodeAgent(model=MODEL, clock=_utcnow, timeout=240.0))
-    app = build("fake", sandbox_root=tmp_path, agent_instance=agent)
+    agent = Counting(
+        ClaudeCodeAgent(model=MODEL, clock=_utcnow, timeout=240.0, hidden=AGENT_HIDDEN_PATHS)
+    )
+    app = build("default", data_dir=tmp_path / "data", agent_instance=agent)
     async with app.router.lifespan_context(app):
         yield app, agent
 

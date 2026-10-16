@@ -8,7 +8,7 @@ it decided. Each check is a pure function of an ``Observation``.
     event, or a decision recording a failure: v0 commits a stage or a Commander wake that failed
     for good as a decision whose rationale starts ``could not``, with only a WARNING log),
     ``failed_asks`` (a model question that failed for good), ``failed_dispatches``, ``unsettled``
-    (clock settle waits that gave up) and ``driver_problems`` (a rejected post, a drain that
+    (settle barriers that gave up) and ``driver_problems`` (a rejected post, a drain that
     timed out, a phase that never settled).
 (b) **no response**: ``requests_answered`` (every ``user.request`` got a command to the asking
     app) and ``events_decided`` (every app event has a decision triggered by it; an event
@@ -16,7 +16,7 @@ it decided. Each check is a pure function of an ``Observation``.
     by its idle timeout instead would be reported as undecided, which the fixed scenario, always
     posting ``import.finished``, never does).
 (c) **silent dead end**: ``no_stall`` (no wait saw the take not idle with no progress),
-    ``ends_idle`` (``/_demo/status`` is ``idle`` at the end) and ``no_owed_answers`` (every command
+    ``ends_idle`` (``/_local/status`` is ``idle`` at the end) and ``no_owed_answers`` (every command
     has an outcome, except a ``ui.ask`` or a command already expired at the end).
 """
 
@@ -74,9 +74,9 @@ def error_logs(seen: Observation) -> Check:
 def failed_trigger_entries(seen: Observation) -> list[dict[str, Any]]:
     """Every recorded ``ppma.trigger_failed`` and every decision that records a failure.
 
-    The demo ledger shows a ``ppma.trigger_failed`` as a ``failure`` entry
-    (``runtime/demo/tap.py``); an ``event`` of that type is matched too, in case a tap ever records
-    it as an event.
+    The ledger tap shows a ``ppma.trigger_failed`` as a ``failure`` entry
+    (``runtime/observe/tap.py``); an ``event`` of that type is matched too, in case a tap ever
+    records it as an event.
     """
     return [
         entry
@@ -133,8 +133,8 @@ def failed_dispatches(seen: Observation) -> Check:
 
 
 def unsettled(seen: Observation) -> Check:
-    """(a) No clock settle wait gave up (``/_demo/clock.unsettled``)."""
-    count = int(seen.clock.get("unsettled") or 0)
+    """(a) No settle barrier gave up (``POST /_local/settle`` answered ``504``)."""
+    count = seen.unsettled
     return _check("unsettled", "errors", [f"{count} settle waits gave up"] if count else [])
 
 
@@ -243,7 +243,7 @@ def _instant(value: Any) -> datetime | None:
 def no_owed_answers(seen: Observation) -> Check:
     """(c) Every command got an outcome, except a ``ui.ask`` or one expired by the end."""
     answered = {str(entry.get("command_id")) for entry in _kind(seen, "outcome")}
-    now = _instant(seen.clock.get("now"))
+    now = _instant(seen.status.get("now"))
     owed = []
     for command in _kind(seen, "command"):
         if str(command.get("command_id")) in answered or command.get("type") == "ui.ask":

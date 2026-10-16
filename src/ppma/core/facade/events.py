@@ -152,7 +152,7 @@ class Events:
         if record is not None:
             completed = result.outcome.value == "completed"
             # A failed mission keeps its bounded report, evidence and log on the record (#253):
-            # the diagnosis stays visible to `/_demo/status` and the ledger, never as an effect.
+            # the diagnosis stays visible to `/_local/status` and the ledger, never as an effect.
             diagnosis = (
                 {} if completed else failure_fields(result, (f"mission {result.outcome.value}",))
             )

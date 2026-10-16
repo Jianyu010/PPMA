@@ -1,18 +1,22 @@
-"""Demo ledger tap: an append-only, diagnostic view of actually committed records (PPMA#54).
+"""Ledger tap: an append-only, diagnostic view of actually committed records (PPMA#54, #113).
 
-The tap is wired by ``bootstrap`` as the ``Committer`` observation callback and stores one rendered
-entry per new ledger append or state change. It is **diagnostic, never authoritative**: it reads the
-commit stream and buffers entries; it holds no write port and cannot change state.
+The tap is wired by ``bootstrap`` as a ``Committer`` observation callback and stores one rendered
+entry per new ledger append or state change; ``GET /_local/ledger`` serves it. It is
+**diagnostic, never authoritative**: it reads the commit stream and buffers entries; it holds no
+write port and cannot change state. The durable record is the ledger and the skeleton; the tap
+covers what this server committed since it started.
 
 Guarantees:
 
 - Append-only: every commit is observed, so intermediate memory updates and retirements are kept,
   never collapsed to the latest state.
-- Cursors are per space and strictly ascending, allocated from a take-local
-  :class:`CursorPool`. Cursors reset with a fresh epoch, which lets the panel discard its
-  previous cursor.
+- Cursors are per space and strictly ascending, allocated from a server-local
+  :class:`CursorPool`; they start again at 1 when the server restarts.
 - Repeated polling and concurrent commits cannot duplicate a cursor: allocation is synchronous
   within the single event loop, and a read never allocates.
+- Bounded: a space keeps its newest ``limit`` entries (``first`` names the oldest one kept), and
+  the id lookups behind them keep the newest ``limit`` ids, so a long-running server does not grow
+  without end. ``issued`` counts every command regardless.
 
 The ``timer`` kind describes committed scheduler intents and their lifecycle changes; the
 ``failure`` kind renders a ``ppma.trigger_failed`` event (a trigger PPMA could not decide).
@@ -39,8 +43,18 @@ Entry = dict[str, Any]
 """One rendered ledger entry (JSON-serializable)."""
 
 
+def _bound(seen: dict[str, Any], limit: int) -> None:
+    """Drop the oldest keys of an insertion-ordered map beyond ``limit`` (the tap's id lookups)."""
+    while len(seen) > limit:
+        del seen[next(iter(seen))]
+
+
+TAP_LIMIT = 10_000
+"""Entries a space keeps in the tap; older ones are dropped (``first`` moves on)."""
+
+
 class CursorPool:
-    """Monotonic per-space cursors within one take; a fresh epoch resets the pool."""
+    """Monotonic per-space cursors for one server run."""
 
     def __init__(self) -> None:
         self._heads: dict[str, int] = {}
@@ -56,14 +70,16 @@ class CursorPool:
         return self._heads.get(space, 0)
 
 
-class DemoTap:
+class LedgerTap:
     """Renders committed records into diagnostic ledger entries for the PPMA stage (PPMA#54)."""
 
-    def __init__(self, cursors: CursorPool) -> None:
+    def __init__(self, cursors: CursorPool, *, limit: int = TAP_LIMIT) -> None:
         self._cursors = cursors
+        self._limit = limit
         self._entries: dict[str, list[Entry]] = {}
+        self._issued: dict[str, dict[str, int]] = {}
         self._statements: dict[str, set[tuple[str, str]]] = {}
-        self._outcome_ids: set[str] = set()
+        self._outcome_ids: dict[str, None] = {}
         self._command_types: dict[str, str] = {}
 
     # ------------------------------------------------------------------ observe
@@ -76,8 +92,14 @@ class DemoTap:
 
     def _append(self, space: str, entry: Entry) -> int:
         entry["cursor"] = self._cursors.next(space)
-        self._entries.setdefault(space, []).append(entry)
-        return len(self._entries[space]) - 1
+        entries = self._entries.setdefault(space, [])
+        entries.append(entry)
+        if entry["kind"] == "command":
+            counts = self._issued.setdefault(space, {})
+            counts[entry["target"]] = counts.get(entry["target"], 0) + 1
+        if len(entries) > self._limit:
+            del entries[: len(entries) - self._limit]
+        return len(entries) - 1
 
     def _observe_ledger(self, observation: LedgerObserved) -> None:
         message = observation.entry.message
@@ -106,6 +128,7 @@ class DemoTap:
 
     def _observe_command(self, message: Message, at: str) -> None:
         self._command_types[message.id] = message.type
+        _bound(self._command_types, self._limit)
         self._append(
             message.space,
             {
@@ -136,7 +159,8 @@ class DemoTap:
         )
 
     def _observe_outcome(self, message: Message, at: str) -> None:
-        self._outcome_ids.add(message.id)
+        self._outcome_ids[message.id] = None
+        _bound(self._outcome_ids, self._limit)
         payload = dict(message.payload)
         command_id = message.causation_id
         entry: Entry = {
@@ -361,11 +385,12 @@ class DemoTap:
         An app compares its own received count with this: equal means no command is still on
         the wire to it.
         """
-        counts: dict[str, int] = {}
-        for entry in self._entries.get(space, []):
-            if entry["kind"] == "command":
-                counts[entry["target"]] = counts.get(entry["target"], 0) + 1
-        return counts
+        return dict(self._issued.get(space, {}))
+
+    def first(self, space: str) -> int:
+        """The oldest cursor still kept in ``space`` (0 if none)."""
+        entries = self._entries.get(space)
+        return int(entries[0]["cursor"]) if entries else 0
 
     def snapshot(self, space: str, *, after: int, limit: int) -> tuple[int, list[Entry]]:
         """Return ``(head, page)``: ``space`` entries with ``cursor > after``, at most ``limit``."""

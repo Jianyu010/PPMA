@@ -77,10 +77,10 @@ def _render_attachment(index: int, attachment: Attachment, files: Mapping[int, s
     if attachment.uri is not None:
         return f"{head}: {attachment.uri}"
     data = attachment.data if attachment.data is not None else b""
-    if is_text_attachment(attachment):
+    path = files.get(index) if files else None
+    if is_text_attachment(attachment) and path is None:
         text = data.decode("utf-8", errors="replace")
         return f"{head}:\n```\n{text.rstrip()}\n```"
-    path = files.get(index) if files else None
     if path is not None:
         return f"{head}, {len(data)} bytes: read the file at {path}"
     return f"{head}, {len(data)} bytes: binary, not readable by this agent"

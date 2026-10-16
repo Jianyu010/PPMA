@@ -1,36 +1,32 @@
-"""The soak's fixed inputs: apps, a light imported history and three parallel operations (#330).
+"""The soak's fixed inputs: apps, a prepared history as files and three parallel operations (#330).
 
 Everything here is a constant, so every night plays the same thing whatever PPMA answers:
 
 - four stand-in apps (``diet``, ``mail``, ``workout``, ``calendar``) with one tool each;
-- a light history, one import session per app (``import.started``, a few of the app's own
-  events with the import's ``correlation_id``, ``import.finished``), dated the week before;
-- three independent operations, posted in parallel at the same instant: a meal photo uploaded in
-  diet (the image travels in the envelope's ``resources`` as a ``data:`` URI), a mail asking Sam
-  for tennis on Saturday, and a logged 3-hour run;
-- the clock moves: to the operations' instant, then on to Saturday evening, so timers, plan steps
-  and command expiries come due.
+- a light history as three JSON exports (``HISTORY_FILES``: diet, mail, workout), imported
+  through the same route the PPMA app uses (``POST /_local/imports``): one import session of the
+  ``files`` app;
+- three independent operations, posted in parallel: a meal photo uploaded in diet (the image
+  travels in the envelope's ``resources`` as a ``data:`` URI), a mail asking Sam for tennis on
+  Saturday, and a logged 3-hour run. They happen *now* (``operations(now)``): the night runs on
+  the default path's wall clock, with no clock moves (ADR-0031).
 
-Message ids and times are fixed, and the demo profile allocates sequential ids, so a recorded
-night can be replayed locally with the exact key (``--inference replay``).
+Message ids are fixed; each night runs on a fresh data directory, so they never collide.
 """
 
 import base64
+import json
 import struct
 import zlib
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
 from ppma_contracts.envelope import Kind, Message, ResourceRef, Source
 from ppma_contracts.manifest import AppManifest, ToolDecl
 
-SPACE = "demo"
+SPACE = "me"
+"""The PPMA app's space (``ppma.api.local.LOCAL_SPACE``), where the import route posts."""
 APPS = ("diet", "mail", "workout", "calendar")
-OPERATIONS_AT = "2026-10-13T12:30:00+00:00"
-"""The operations' instant: the epoch day (a Tuesday); the demo clock starts at 06:00."""
-CLOCK_MOVES = (OPERATIONS_AT, "2026-10-17T20:00:00+00:00")
-"""Where the driver moves the clock: before the operations, then to Saturday evening."""
 
 
 def _at(iso: str) -> datetime:
@@ -135,89 +131,67 @@ MANIFESTS: tuple[AppManifest, ...] = (
 )
 
 
-@dataclass(frozen=True)
-class Import:
-    """One app's history import: the session's messages in posting order."""
-
-    app: str
-    import_id: str
-    messages: tuple[Message, ...]
+def _export(app: str, items: tuple[tuple[str, dict[str, Any], str], ...]) -> bytes:
+    """One app's history export: its records as JSON, the way a user would download them."""
+    records = [{"type": type_, "at": at, **payload} for type_, payload, at in items]
+    return json.dumps({"export": f"{app} history", "records": records}, indent=2).encode()
 
 
-def _import(app: str, first: int, items: tuple[tuple[str, dict[str, Any], str], ...]) -> Import:
-    import_id = _id(first)
-    started = _message(
-        first,
-        app,
-        "import.started",
-        {"import_id": import_id, "source": f"{app} history", "expected": len(items)},
-        "2026-10-13T06:00:00+00:00",
-        correlation_id=import_id,
-    )
-    body = tuple(
-        _message(first + 1 + i, app, type_, payload, at, correlation_id=import_id)
-        for i, (type_, payload, at) in enumerate(items)
-    )
-    finished = _message(
-        first + 1 + len(items),
-        app,
-        "import.finished",
-        {"import_id": import_id, "count": len(items)},
-        "2026-10-13T06:00:00+00:00",
-        correlation_id=import_id,
-    )
-    return Import(app, import_id, (started, *body, finished))
-
-
-HISTORY: tuple[Import, ...] = (
-    _import(
-        "diet",
-        100,
-        (
+HISTORY_FILES: tuple[tuple[str, str, bytes], ...] = (
+    (
+        "diet-history.json",
+        "application/json",
+        _export(
+            "diet",
             (
-                "diet.target_set",
-                {"daily_target_kcal": 2400, "protein_g": 140},
-                "2026-10-05T08:00:00+00:00",
-            ),
-            (
-                "diet.meal_logged",
-                {"meal": "dinner", "kcal": 850, "items": ["salmon", "rice", "salad"]},
-                "2026-10-12T19:00:00+00:00",
+                ("target_set", {"daily_target_kcal": 2400, "protein_g": 140}, "2026-10-05T08:00Z"),
+                (
+                    "meal_logged",
+                    {"meal": "dinner", "kcal": 850, "items": ["salmon", "rice", "salad"]},
+                    "2026-10-12T19:00Z",
+                ),
             ),
         ),
     ),
-    _import(
-        "mail",
-        200,
-        (
+    (
+        "mail-history.json",
+        "application/json",
+        _export(
+            "mail",
             (
-                "mail.message_received",
-                {
-                    "from": "Sam Lee <sam@example.com>",
-                    "subject": "Tennis again soon?",
-                    "body": "That was fun last week. Let's play again, Saturdays work best for me.",
-                },
-                "2026-10-08T18:20:00+00:00",
+                (
+                    "message_received",
+                    {
+                        "from": "Sam Lee <sam@example.com>",
+                        "subject": "Tennis again soon?",
+                        "body": "That was fun last week. Let's play again, Saturdays work best.",
+                    },
+                    "2026-10-08T18:20Z",
+                ),
             ),
         ),
     ),
-    _import(
-        "workout",
-        300,
-        (
+    (
+        "workout-history.json",
+        "application/json",
+        _export(
+            "workout",
             (
-                "workout.plan_set",
-                {"goal": "marathon", "race_date": "2026-11-22", "long_run_day": "Tuesday"},
-                "2026-10-01T07:00:00+00:00",
-            ),
-            (
-                "workout.session_logged",
-                {"activity": "run", "duration_min": 150, "distance_km": 25.0},
-                "2026-10-06T09:30:00+00:00",
+                (
+                    "plan_set",
+                    {"goal": "marathon", "race_date": "2026-11-22", "long_run_day": "Tuesday"},
+                    "2026-10-01T07:00Z",
+                ),
+                (
+                    "session_logged",
+                    {"activity": "run", "duration_min": 150, "distance_km": 25.0},
+                    "2026-10-06T09:30Z",
+                ),
             ),
         ),
     ),
 )
+"""The prepared history: one upload of three files, one import session."""
 
 
 def _png(width: int, height: int, pixel: Any) -> bytes:
@@ -260,37 +234,40 @@ def _plate(x: int, y: int) -> tuple[int, int, int]:
 MEAL_PHOTO = _png(128, 128, _plate)
 """A synthetic meal photo: the soak checks that PPMA handles an image, not what it recognises."""
 
-PHOTO = _message(
-    400,
-    "diet",
-    "diet.photo_uploaded",
-    {"meal": "lunch", "caption": "Lunch at the canteen"},
-    OPERATIONS_AT,
-    resources=(
-        ResourceRef(
-            uri="data:image/png;base64," + base64.b64encode(MEAL_PHOTO).decode("ascii"),
-            mime_type="image/png",
-            title="lunch.png",
+
+def operations(now: datetime) -> tuple[Message, ...]:
+    """The three operations at ``now``: independent of each other, posted at once, one per app."""
+    at = now.isoformat()
+    photo = _message(
+        400,
+        "diet",
+        "diet.photo_uploaded",
+        {"meal": "lunch", "caption": "Lunch at the canteen"},
+        at,
+        resources=(
+            ResourceRef(
+                uri="data:image/png;base64," + base64.b64encode(MEAL_PHOTO).decode("ascii"),
+                mime_type="image/png",
+                title="lunch.png",
+            ),
         ),
-    ),
-)
-TENNIS_MAIL = _message(
-    401,
-    "mail",
-    "mail.message_sent",
-    {
-        "to": "Sam Lee <sam@example.com>",
-        "subject": "Tennis on Saturday?",
-        "body": "Hi Sam, are you up for tennis this Saturday at 10:00 at the club? Two hours?",
-    },
-    OPERATIONS_AT,
-)
-LONG_RUN = _message(
-    402,
-    "workout",
-    "workout.session_logged",
-    {"activity": "run", "duration_min": 180, "distance_km": 30.5, "avg_hr": 151},
-    OPERATIONS_AT,
-)
-OPERATIONS: tuple[Message, ...] = (PHOTO, TENNIS_MAIL, LONG_RUN)
-"""Independent of each other: the driver posts all three at once, one per app."""
+    )
+    tennis_mail = _message(
+        401,
+        "mail",
+        "mail.message_sent",
+        {
+            "to": "Sam Lee <sam@example.com>",
+            "subject": "Tennis on Saturday?",
+            "body": "Hi Sam, are you up for tennis this Saturday at 10:00 at the club? Two hours?",
+        },
+        at,
+    )
+    long_run = _message(
+        402,
+        "workout",
+        "workout.session_logged",
+        {"activity": "run", "duration_min": 180, "distance_km": 30.5, "avg_hr": 151},
+        at,
+    )
+    return (photo, tennis_mail, long_run)

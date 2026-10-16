@@ -40,12 +40,13 @@ from ppma.core.observations import (
 )
 from ppma.core.plugins import records as plugins
 from ppma.core.plugins.validate import problems as plugin_problems
-from ppma.storage.ports.read import CommitProvenance, LedgerEntry, StateRecord
+from ppma.storage.ports.read import CommitProvenance, FileRef, LedgerEntry, StateRecord
 from ppma.storage.ports.write import (
     AppendResult,
     CommitResult,
     ConflictError,
     EventLedger,
+    FileStore,
     StateChange,
     StateStore,
 )
@@ -63,7 +64,7 @@ CONVERSE_TURN = "converse.turn"
 PPMA_TRIGGER_FAILED = "ppma.trigger_failed"
 """PPMA-internal ledger event recording a trigger it could not decide (PPMA#109).
 
-It is not a registered standard type, so delivery never streams it to apps; the demo ledger tap
+It is not a registered standard type, so delivery never streams it to apps; the ledger tap
 renders it as a ``failure`` entry and its decision record is readable through ``explain``.
 """
 
@@ -163,13 +164,16 @@ class Committer:
         ids: Callable[[], str] = new_ulid,
         ppma_version: str = PPMA_VERSION,
         observe: Observer | None = None,
+        files: FileStore | None = None,
     ) -> None:
         self._ledger = ledger
         self._state = state
+        self._files = files
         self._clock = clock
         self._ids = ids
         self._ppma_version = ppma_version
         self._observe = observe
+        self._marked: set[str] = set()
 
     def _observed(self, observation: Observation) -> None:
         """Hand ``observation`` to the configured observer, if any (diagnostic; never mutates)."""
@@ -184,49 +188,29 @@ class Committer:
 
         PPMA never feeds its own messages back through the ingress path, so a
         ``source.app == "ppma"`` message is rejected. Only a newly recorded entry is observed.
+        The space is marked first, so an event accepted in a new space is found by restart
+        recovery even when no decision for it was ever committed.
         """
         if message.source.app == "ppma":
             raise ValueError("PPMA-originated messages do not enter through record_inbound")
+        await self.mark_space(message.space)
         result = await self._ledger.append(message.space, message)
         if not result.duplicate:
             self._observed(LedgerObserved(entry=result.entry))
         return result
 
-    # ------------------------------------------------------------ inbound stage (demo sequencer)
-    # Accepted messages the demo profile records later, in a canonical order, are staged here
-    # first, so ``accepted`` means durably kept (docs/contract.md §8). The stage is transport
-    # bookkeeping in ``SYSTEM_SPACE``, not take state: it is never observed (the ledger tap and
-    # the clock never see it) and never touches a user space's version.
+    async def store_file(
+        self, space: str, data: bytes, *, mime_type: str, origin_uri: str | None = None
+    ) -> FileRef:
+        """Keep an imported file in the content-addressed file store (#354).
 
-    async def hold_inbound(self, message: Message, arrival: int) -> bool:
-        """Durably stage an accepted ``message``; ``False`` if it is already staged."""
-        key = records.inbound_hold_key(message.space, message.id)
-        if await self._state.get(records.SYSTEM_SPACE, key) is not None:
-            return False
-        value = {"arrival": arrival, "message": message.model_dump(mode="json")}
-        await self._commit_stage(StateChange(key=key, value=value), f"hold:{message.id}")
-        return True
-
-    async def release_inbound(self, space: str, message_id: str) -> None:
-        """Drop a staged message once the ledger has recorded it (idempotent)."""
-        key = records.inbound_hold_key(space, message_id)
-        if await self._state.get(records.SYSTEM_SPACE, key) is not None:
-            await self._commit_stage(StateChange(key=key, value=None), f"release:{message_id}")
-
-    async def held_inbound(self) -> list[tuple[int, Message]]:
-        """Every staged message with its arrival number, in arrival order (for recovery)."""
-        staged = await self._state.list(records.SYSTEM_SPACE, prefix=records.INBOUND_HOLD_PREFIX)
-        held = [
-            (int(record.value["arrival"]), Message.model_validate(record.value["message"]))
-            for record in staged
-        ]
-        return sorted(held, key=lambda pair: pair[0])
-
-    async def _commit_stage(self, change: StateChange, trigger: str) -> None:
-        provenance = CommitProvenance(
-            actor="epistemic.commit", trigger=trigger, decision_id=None, basis=(), at=self._clock()
-        )
-        await self._state.commit(records.SYSTEM_SPACE, (change,), provenance)
+        A file is material, not a belief: storing it changes no state and no ledger entry. What
+        PPMA learns from it comes from the ``import.item`` event that names it, on the one
+        ingestion path. ``RuntimeError`` when this Core was built without a file store.
+        """
+        if self._files is None:
+            raise RuntimeError("this PPMA keeps no files")
+        return await self._files.put(space, data, mime_type=mime_type, origin_uri=origin_uri)
 
     async def register_manifest(self, manifest: AppManifest) -> StateRecord:
         """Store an app manifest under ``records.manifest_key(app)`` in ``SYSTEM_SPACE``."""
@@ -272,7 +256,7 @@ class Committer:
 
         Commits a NOOP decision whose rationale reads ``could not decide on <trigger> because
         <reason>`` (readable through ``explain``) and appends a ``ppma.trigger_failed`` event
-        (rendered by the demo tap as ``failure``). When ``timer_key`` names a still-pending
+        (rendered by the ledger tap as ``failure``). When ``timer_key`` names a still-pending
         committed timer, that timer is marked ``failed`` in the same commit so it is never stuck
         ``pending``.
         """
@@ -696,15 +680,17 @@ class Committer:
 
     async def mark_space(self, space: str) -> None:
         """Record ``space`` under ``spaces/`` in ``SYSTEM_SPACE`` once, for restart recovery."""
-        if space == records.SYSTEM_SPACE:
+        if space == records.SYSTEM_SPACE or space in self._marked:
             return
         key = records.space_key(space)
         if await self._state.get(records.SYSTEM_SPACE, key) is not None:
+            self._marked.add(space)
             return
         await self.commit_system(
             (Delta(key=key, value={"space": space, "first_commit_at": self._clock().isoformat()}),),
             trigger=f"space:{space}",
         )
+        self._marked.add(space)
 
     async def update_dispatch(
         self,

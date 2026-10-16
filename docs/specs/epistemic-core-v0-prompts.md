@@ -23,7 +23,7 @@ then the answer shape. Context blocks are JSON unless noted.
 | `CATEGORIES` | the descriptions of the categories offered (built-in and plug-in) |
 | `RECORDS` | extract's output |
 | `VERBS` | the descriptions and arguments of the registered verbs |
-| `WOKE_BY` | what woke the Commander: the changed entries, the outcome or answer, the due plan step, the entry whose `until` passed |
+| `WOKE_BY` | what woke the Commander: the changed entries, the outcome or answer, the due plan step, the entry whose `until` passed; after a restart, kind `missed` names the plans and entries whose timers fell due while PPMA was down (ADR-0031) |
 | `TOOLS` | per app: its tools with their argument schemas and the app's usage instructions; plus the standard `ui.*` commands |
 | `GUIDE` | the suite guide (plain text) |
 | `OPEN_WORK` | open commands (with answers so far) and active plans of the entries in view |

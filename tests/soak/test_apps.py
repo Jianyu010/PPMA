@@ -14,7 +14,7 @@ def _event() -> Message:
         id="01J00000000000000000000999",
         kind=Kind.EVENT,
         type="ppma.memory_updated",
-        space="demo",
+        space="me",
         source=Source(app="ppma", app_version="1.0.0"),
         occurred_at=datetime(2026, 10, 13, 12, 30, tzinfo=UTC),
         payload={"view": "about_me", "version": 1, "note": "café"},
