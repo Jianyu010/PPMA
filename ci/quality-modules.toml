@@ -1,0 +1,106 @@
+# Explicit isolated UT catalogue; API round-trips, SQLite integration, scenarios and live are excluded.
+# Floors are initial non-regression baselines. Target: 90% lines / 85% branches per module.
+
+[[modules]]
+id = "api"
+sources = ["src/ppma/api"]
+exclude = []
+tests = ["tests/api/test_sse.py"]
+line_floor = 46.9
+branch_floor = 17.8
+
+[[modules]]
+id = "runtime"
+sources = ["src/ppma/runtime"]
+exclude = []
+tests = ["tests/runtime/test_lanes.py", "tests/runtime/ingress/test_router.py", "tests/runtime/timers/test_activation.py", "tests/runtime/demo/test_clock.py", "tests/runtime/demo/test_ids.py", "tests/runtime/demo/test_tap.py", "tests/runtime/demo/test_activity.py"]
+line_floor = 57.2
+branch_floor = 33.7
+
+[[modules]]
+id = "core"
+sources = ["src/ppma/core"]
+exclude = ["src/ppma/core/memory"]
+tests = ["tests/core/test_calibration.py", "tests/core/test_decisions.py", "tests/core/test_records.py", "tests/core/test_gate.py", "tests/core/test_dispatch_diagnostics_unit.py", "tests/core/pipeline/test_context_select.py"]
+line_floor = 49.6
+branch_floor = 24.6
+
+[[modules]]
+id = "memory"
+sources = ["src/ppma/core/memory"]
+exclude = []
+tests = ["tests/core/memory/test_categories.py", "tests/core/memory/test_hub.py", "tests/core/memory/test_item.py", "tests/core/memory/test_policies.py", "tests/core/memory/test_reducer.py", "tests/core/memory/test_surface.py", "tests/core/memory/test_types.py"]
+line_floor = 95.0
+branch_floor = 82.5
+
+[[modules]]
+id = "missions"
+sources = ["src/ppma/missions"]
+exclude = []
+tests = ["tests/missions/test_worker.py", "tests/missions/test_sandbox.py"]
+line_floor = 100.0
+branch_floor = 95.4
+
+[[modules]]
+id = "storage"
+sources = ["src/ppma/storage"]
+exclude = []
+tests = ["tests/storage/test_ports.py", "tests/storage/test_boundaries.py", "tests/storage/adapters/test_memory.py"]
+line_floor = 68.2
+branch_floor = 41.1
+
+[[modules]]
+id = "hyper_agent"
+sources = ["src/ppma/hyper_agent"]
+exclude = []
+tests = ["tests/hyper_agent/adapters/harnesses/test_fake.py", "tests/hyper_agent/adapters/harnesses/test_llm.py", "tests/hyper_agent/adapters/harnesses/test_replay.py", "tests/hyper_agent/adapters/models/demo/test_brief.py", "tests/hyper_agent/adapters/models/demo/test_copy.py", "tests/hyper_agent/adapters/models/demo/test_inference.py", "tests/hyper_agent/adapters/models/demo/test_meal_source.py", "tests/hyper_agent/adapters/models/demo/test_replies.py", "tests/hyper_agent/adapters/models/demo/test_running.py", "tests/hyper_agent/adapters/models/demo/test_tennis.py", "tests/hyper_agent/adapters/models/demo/test_training.py", "tests/hyper_agent/adapters/models/demo/test_weekend.py", "tests/hyper_agent/adapters/models/test_fake.py", "tests/hyper_agent/adapters/models/test_gate.py", "tests/hyper_agent/adapters/models/test_llm.py", "tests/hyper_agent/adapters/models/test_replay.py", "tests/hyper_agent/adapters/replay/test_cassette.py", "tests/hyper_agent/adapters/replay/test_fixtures.py", "tests/hyper_agent/test_ports.py"]
+line_floor = 91.0
+branch_floor = 76.0
+
+[[modules]]
+id = "common"
+sources = ["src/ppma/common"]
+exclude = []
+tests = []
+line_floor = 0.0
+branch_floor = 0.0
+
+[[modules]]
+id = "bootstrap"
+sources = ["src/ppma/bootstrap"]
+exclude = []
+tests = ["tests/bootstrap/test_demo_config.py"]
+line_floor = 37.6
+branch_floor = 5.5
+
+[[modules]]
+id = "cli"
+sources = ["src/ppma/cli.py", "src/ppma/__init__.py"]
+exclude = []
+tests = ["tests/unit/test_cli.py"]
+line_floor = 97.2
+branch_floor = 83.3
+
+[[modules]]
+id = "contracts"
+sources = ["contracts/src"]
+exclude = []
+tests = ["contracts/tests/test_base.py", "contracts/tests/test_converse.py", "contracts/tests/test_dispatches.py", "contracts/tests/test_envelope.py", "contracts/tests/test_errors.py", "contracts/tests/test_explain.py", "contracts/tests/test_http.py", "contracts/tests/test_ids.py", "contracts/tests/test_ingest.py", "contracts/tests/test_ingress.py", "contracts/tests/test_manifest.py", "contracts/tests/test_memory.py", "contracts/tests/test_policy.py", "contracts/tests/test_standard.py"]
+line_floor = 100.0
+branch_floor = 100.0
+
+[[modules]]
+id = "conformance"
+sources = ["conformance/src"]
+exclude = []
+tests = ["conformance/tests/test_builders.py", "conformance/tests/test_client.py", "conformance/tests/test_sse.py"]
+line_floor = 17.7
+branch_floor = 27.9
+
+[[modules]]
+id = "ci"
+sources = ["scripts"]
+exclude = []
+tests = ["tests/ci/test_ai_review_gate.py", "tests/ci/test_ai_review_orchestration.py", "tests/ci/test_ci_gate.py", "tests/ci/test_ci_hygiene.py", "tests/ci/test_ci_integrity_gate.py", "tests/ci/test_ci_nightly.py", "tests/ci/test_ci_scenario_evidence.py", "tests/ci/test_quality_dashboard.py"]
+line_floor = 69.1
+branch_floor = 67.8

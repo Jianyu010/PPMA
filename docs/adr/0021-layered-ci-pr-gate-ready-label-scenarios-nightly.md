@@ -56,6 +56,17 @@ so it would be ignored).
    Agents act through the owner's GitHub account, so GitHub itself cannot tell them apart; a
    separate bot identity for agents is a follow-up.
 
+   **Owner clarification (#277, 2026-10-15):** retain maintainer-applied `ready` as the
+   human-review signal, with the deterministic checks and scenario gate. Do not add a
+   second GitHub approval or CODEOWNER approval requirement: the Ruleset specifies
+   `required_approving_review_count: 0`, `require_code_owner_review: false` and
+   `require_last_push_approval: false`. CODEOWNERS routes review requests; it does not
+   grant approval/merge authority. Keep resolved threads, same-HEAD checks and up-to-date
+   protection. Reconsider mandatory owner approval only after owners and absence/backup
+   arrangements have been decided. This records the
+   [owner's decision](https://github.com/Jianyu010/PPMA/issues/277#issuecomment-6189277514);
+   deployment and an actual denied-merge acceptance remain separate (#163).
+
 3. **The gate runs from `main`.** `gate.yml` runs on `pull_request_target`, so the workflow and
    `ci_gate.py` that judge a PR come from `main`, not from the PR. The PR's code runs only in the
    scenario job, only after an accepted `ready`, with a read-only token and the read-only deploy

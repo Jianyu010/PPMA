@@ -1,0 +1,14 @@
+# Explicit attribution for existing issues without module:<id> labels.
+# New or ambiguous issues stay visible as unassigned until reviewed.
+# Multi-module issues may appear in multiple rows; overall count remains unique.
+[issues]
+"224" = ["runtime"]
+"236" = ["api"]
+"220" = ["hyper_agent"]
+"242" = ["contracts"]
+"246" = ["contracts"]
+"163" = ["ci"]
+"268" = ["ci"]
+"270" = ["ci"]
+"275" = ["ci"]
+"277" = ["ci"]

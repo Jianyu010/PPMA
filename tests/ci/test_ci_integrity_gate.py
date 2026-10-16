@@ -41,6 +41,21 @@ def test_baseline_and_reformatted_yaml_pass(checkout: Path) -> None:
     assert validate(checkout) == []
 
 
+@pytest.mark.parametrize("mutation", ["event", "permissions", "ref", "head"])
+def test_issue_dashboard_trust_boundary(checkout: Path, mutation: str) -> None:
+    path, data = workflow(checkout, "quality-metrics.yml")
+    if mutation == "event":
+        data["on"] = {"pull_request_target": {}}
+    elif mutation == "permissions":
+        data["permissions"]["issues"] = "write"
+    elif mutation == "ref":
+        data["jobs"]["metrics"]["if"] = "${{ true }}"
+    else:
+        data["jobs"]["metrics"]["steps"][0]["with"]["ref"] = "${{ github.head_ref }}"
+    save(path, data)
+    assert any("quality-metrics.yml" in error for error in validate(checkout))
+
+
 @pytest.mark.parametrize(
     "mutation",
     [
@@ -168,7 +183,18 @@ def test_merge_admission_requires_integrity(checkout: Path, job: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "mutation", ["duplicate", "missing", "bypass", "not_strict", "wrong_check", "no_review"]
+    "mutation",
+    [
+        "duplicate",
+        "missing",
+        "bypass",
+        "not_strict",
+        "wrong_check",
+        "extra_approval",
+        "code_owner",
+        "last_push",
+        "unresolved_threads",
+    ],
 )
 def test_ruleset_is_unique_and_matches_real_contexts(checkout: Path, mutation: str) -> None:
     path = checkout / ".github/rulesets/ppma-main.json"
@@ -183,8 +209,14 @@ def test_ruleset_is_unique_and_matches_real_contexts(checkout: Path, mutation: s
         data["rules"][1]["parameters"]["strict_required_status_checks_policy"] = False
     elif mutation == "wrong_check":
         data["rules"][1]["parameters"]["required_status_checks"][0]["context"] = "invented"
+    elif mutation == "extra_approval":
+        data["rules"][0]["parameters"]["required_approving_review_count"] = 1
+    elif mutation == "code_owner":
+        data["rules"][0]["parameters"]["require_code_owner_review"] = True
+    elif mutation == "last_push":
+        data["rules"][0]["parameters"]["require_last_push_approval"] = True
     else:
-        data["rules"][0]["parameters"]["required_approving_review_count"] = 0
+        data["rules"][0]["parameters"]["required_review_thread_resolution"] = False
     if mutation != "missing":
         path.write_text(json.dumps(data), encoding="utf-8")
     assert validate(checkout)
@@ -451,3 +483,29 @@ def test_coverage_cannot_trust_a_stale_report(checkout: Path) -> None:
     path = checkout / "Makefile"
     path.write_text(path.read_text().replace("coverage: test", "coverage:"))
     assert any("fresh tests" in problem for problem in validate(checkout))
+
+
+@pytest.mark.parametrize(
+    ("filename", "job_name", "position", "mutation"),
+    [
+        ("quality-metrics.yml", "metrics", 0, "action"),
+        ("live-e2e.yml", "live-e2e", 1, "skip"),
+        ("ai-review.yml", "ai-review", 0, "env"),
+        ("integrity.yml", "ci-integrity", 0, "extra_option"),
+    ],
+)
+def test_shared_checkout_policy_rejects_execution_overrides(
+    checkout: Path, filename: str, job_name: str, position: int, mutation: str
+) -> None:
+    path, data = workflow(checkout, filename)
+    step = data["jobs"][job_name]["steps"][position]
+    if mutation == "action":
+        step["uses"] = "untrusted/checkout@v1"
+    elif mutation == "skip":
+        step["if"] = "${{ false }}"
+    elif mutation == "env":
+        step["env"] = {"GIT_CONFIG_COUNT": "1"}
+    else:
+        step["with"]["token"] = "${{ secrets.UNREVIEWED_TOKEN }}"
+    save(path, data)
+    assert any(filename in error for error in validate(checkout))

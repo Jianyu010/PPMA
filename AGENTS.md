@@ -21,11 +21,6 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
-- 2026-10-15 — **Failed dispatch diagnostics (#253):** rejected results keep a bounded harness
-  report, evidence, worker log and Gate verdict in the dispatch record and demo ledger. Worker
-  rejection removes effects while preserving diagnostic text. `/_demo/status.failed_dispatches`
-  lists the latest 20 failures independently of the activity window. North schemas are unchanged.
-
 - 2026-10-09 — **Phase 1 done** (1a layout, 1b contents). North contract v0 is real: Pydantic
   models, route table, exported OpenAPI + JSON Schemas (`contracts/`). Gateway and persistence
   ports are Protocols. Acceptance verified (vendor SDK in runtime, persistence in agents, and
@@ -165,7 +160,8 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   API, Runtime, Epistemic Core (with its memory kernel), Missions (was Agents, #172), Storage (was
   Persistence + storage adapters), HyperAgent (gateway + model/harness adapters, #162), Common (#152).
   Packages keep their old names until renamed. The bridge is a package in this repo (#137). CI
-  workflows exist but have never run on GitHub: Actions is disabled at the org level (#163).
+  workflows exist. Actions `check` and `hygiene` ran successfully on #269 on 2026-10-15;
+  effective main Ruleset and real merge-denial acceptance still require #163.
 - 2026-10-13 — **Package layout follows the component map (#186, ADR-0023)**: `src/ppma/` holds
   exactly `api/`, `runtime/`, `core/` (the Epistemic Core, memory kernel in `core/memory/`),
   `missions/`, `storage/` (`ports/` + `adapters/`), `hyper_agent/` (`ports/` + `adapters/`),
@@ -181,6 +177,45 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
 
+- 2026-10-15 — **Failed dispatch diagnostics (#253):** rejected results keep a bounded harness
+  report, evidence, worker log and Gate verdict in the dispatch record and demo ledger. Worker
+  rejection removes effects while preserving diagnostic text. `/_demo/status.failed_dispatches`
+  lists the latest 20 failures independently of the activity window. North schemas are unchanged.
+
+- 2026-10-15 — **PR #230 quality supplement (local):** `make coverage` enforces offline line
+  coverage >=90% and branch coverage >=85%; `make performance` measures 200 fake-backed API
+  admissions with a P95/settlement budget. Both join tier 1. `make live-e2e` is a separate
+  explicit, protected default-branch acceptance workflow with real model/service calls and
+  sanitized evidence; it never runs in PR CI. Scope, setup and remaining limits:
+  `docs/ops/quality-and-live-e2e.md`. Hosted rollout is not yet verified.
+  Follow-up fixes bind normalized trace semantics to raw ledger evidence and supply the live
+  action/planning/scoring adapters with standard-command argument schemas from the contract.
+  Standard commands need a registered target, not an app-defined manifest.tools declaration.
+
+- 2026-10-15 — **CI integrity and consolidated #230 (#270):** one Ruleset template, structured
+  YAML/Makefile checks and negative mutation tests run through `make ci-integrity` / `make check`.
+  A separate read-only integrity workflow executes only default-branch policy against PR data;
+  it becomes effective after the workflow lands on main. The temporary personal-branch push
+  trigger was removed after red/green acceptance. No main protection is activated by these files.
+
+- 2026-10-15 — **Reproducible security gate (#268, follow-up to #230):** locked Bandit scans
+  all three production distributions in `make check` and the existing CI `check` job; medium/high
+  findings and scan errors block. Cross-repo checks retain declared contract/backend pins, with
+  main/main drift advisory to PR admission. Bridge admission and live ruleset acceptance remain
+  pending; see `docs/ops/ci-enforcement.md`.
+
+- 2026-10-15 — **Module quality evidence (#230):** `make module-ut` runs the isolated UT
+  catalogue and per-module ratchets; `make quality-dashboard` adds read-only Issue closure/age
+  cohorts. Targets 90/85 remain visible as debt; mixed-suite coverage is not UT coverage.
+  Definitions and ignored outputs: `docs/ops/module-quality-dashboard.md`.
+
+- 2026-10-16 — **CI consolidation (#230):** full-suite tests generate coverage once per gate;
+  coverage validation requires that fresh run. Shared checkout/recipe policy replaces repeated
+  validation. Design entry: `docs/ops/agent-ci-gate-design.md`; metric floors and protected live
+  acceptance remain enforced separately. The owner #277 decision keeps `ready` as the review
+  signal; ADR-0021, the Ruleset and validator are aligned.
+  Hosted merge-denial acceptance still needs #163.
+
 ## 3. Read before working
 
 | Task | Read |
@@ -190,7 +225,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 | Core components | `ARCHITECTURE.md`, ADR-0008, 0009 |
 | Models, harnesses, storage | `ARCHITECTURE.md` §3, ADR-0008 |
 | Demo inference behaviour | `docs/specs/demo-inference-rules.md` (PPMA#106) |
-| CI, tooling | ADR-0010, §10–11 below |
+| CI, tooling | ADR-0010, ADR-0021, §10–11 below, `docs/ops/ci-enforcement.md` |
 | Product intent ("why") | `docs/vision/wavefront.md`, `docs/vision/concept-v13.md` |
 
 `docs/vision/*.html|.pptx` are bundled originals agents cannot read; use their `.md` extractions.
@@ -349,7 +384,8 @@ CI is layered (ADR-0021, amending ADR-0010); every tier is a `make` target, so r
 failure locally with the same target.
 
 1. **Tier 1** on a PR that is ready for review and every push to it (drafts skipped): `check`
-   (`make check`, table below) and `hygiene` (PR rules, secrets).
+   (`make check`, table below), `hygiene` (PR rules, secrets) and trusted `ci-integrity`
+   (default-branch policy validates candidate workflow/Makefile data).
 2. **Tier 2**: a maintainer reviews and adds `ready`. Only admins/maintainers; only on a green,
    non-draft, conflict-free head; new commits and title/body/base edits remove it.
 3. **Tier 3** on `ready`: `make scenarios` — S1+S2 takes on `--profile demo` with the suite at

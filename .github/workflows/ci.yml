@@ -83,6 +83,10 @@ jobs:
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: make performance
 
+      - name: Per-module isolated UT ratchets and dashboard
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: make module-ut
+
       - name: Upload quality evidence
         if: ${{ always() }}
         uses: actions/upload-artifact@v7

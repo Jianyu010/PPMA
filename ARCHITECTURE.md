@@ -643,6 +643,10 @@ commit it; the demo tap projects it with a combined summary. Demo status lists t
 `failed_dispatches`, without treating terminal failures as waiting work. No diagnostic text is
 accepted as an effect, and the published dispatch event schema remains unchanged.
 
+CI layers and trust boundaries: `docs/ops/agent-ci-gate-design.md`.
+Execution/deployment: `docs/ops/ci-enforcement.md`; coverage, performance and external acceptance:
+`docs/ops/quality-and-live-e2e.md`; module UT/Issue metrics: `docs/ops/module-quality-dashboard.md`.
+
 | # | Invariant | Enforced by |
 |---|---|---|
 | 1 | Apps report facts; PPMA decides. Apps never send commands to PPMA. | contract (`/messages` rejects commands) |

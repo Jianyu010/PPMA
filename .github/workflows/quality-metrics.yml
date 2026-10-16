@@ -1,0 +1,44 @@
+# Read-only main-branch reporting. External Issue API is never a dependency of PR CI.
+name: Module quality dashboard
+on:
+  schedule:
+    - cron: "30 18 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: read
+jobs:
+  metrics:
+    if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - run: make module-ut
+      - name: Read all Issue pages and compute closure cohorts
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: make issue-metrics
+      - name: Render current-source dashboard
+        if: ${{ always() }}
+        run: uv run --locked python -m scripts.quality_dashboard
+      - uses: actions/upload-artifact@v7
+        if: ${{ always() }}
+        with:
+          name: module-quality-${{ github.sha }}
+          path: |
+            .data/ci/dashboard.html
+            .data/ci/dashboard.md
+            .data/ci/module-ut.json
+            .data/ci/module-ut-coverage.json
+            .data/ci/module-ut-coverage.xml
+            .data/ci/module-ut.xml
+            .data/ci/issue-metrics.json
+          if-no-files-found: error
+          retention-days: 30

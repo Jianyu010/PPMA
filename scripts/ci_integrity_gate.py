@@ -26,6 +26,7 @@ TARGETS = (
     "ci-integrity",
     "security",
     "coverage",
+    "module-ut",
     "performance",
     "conformance-fake",
     "contracts-check",
@@ -95,6 +96,26 @@ def validate(root: Path) -> list[str]:
             problems.append(message)
 
     workflows: dict[str, dict[str, Any]] = {}
+    # Online issue observation never runs candidate code with an issue token on a PR event.
+    try:
+        metrics = load_workflow(root / ".github/workflows/quality-metrics.yml")
+        job = metrics["jobs"]["metrics"]
+        require(
+            set(metrics["on"]) == {"schedule", "workflow_dispatch"}
+            and metrics.get("permissions") == {"contents": "read", "issues": "read"}
+            and job.get("if")
+            == "${{ github.ref == format('refs/heads/{0}', "
+            "github.event.repository.default_branch) }}"
+            and not _has_keys(job, "env", "permissions", "continue-on-error"),
+            "quality-metrics.yml: require read-only main-only observational reporting",
+        )
+        checkout = job["steps"][0]
+        require(
+            _checkout(checkout, {"ref": "${{ github.sha }}"}),
+            "quality-metrics.yml: checkout must use immutable trusted SHA",
+        )
+    except (OSError, KeyError, TypeError, ValueError, yaml.YAMLError) as exc:
+        problems.append(f"quality-metrics.yml: invalid observational workflow: {exc}")
     for filename, job_name in (
         ("ci.yml", "check"),
         ("hygiene.yml", "hygiene"),
@@ -519,6 +540,10 @@ def validate(root: Path) -> list[str]:
             ),
             "coverage": ("$(RUN) python scripts/coverage_gate.py",),
             "performance": ("$(RUN) python -m scripts.performance_gate",),
+            "module-ut": (
+                "$(RUN) python -m scripts.module_ut",
+                "$(RUN) python -m scripts.quality_dashboard",
+            ),
             "live-e2e": (
                 "$(RUN) pytest tests/live -m live -q --tb=short --junitxml=.data/ci/live-e2e.xml",
             ),
@@ -570,11 +595,12 @@ def validate(root: Path) -> list[str]:
         )
         review = rules["pull_request"]
         require(
-            review.get("required_approving_review_count", 0) >= 1
-            and review.get("require_code_owner_review") is True
+            review.get("required_approving_review_count") == 0
+            and review.get("require_code_owner_review") is False
+            and review.get("require_last_push_approval") is False
             and review.get("dismiss_stale_reviews_on_push") is True
             and review.get("required_review_thread_resolution") is True,
-            "ruleset: human/code-owner review must survive no unreviewed push",
+            "ruleset: maintainer ready is the review signal; no additional approval gate (#277)",
         )
         owners = (root / ".github/CODEOWNERS").read_text(encoding="utf-8")
         for path in (

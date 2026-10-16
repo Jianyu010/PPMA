@@ -1,4 +1,4 @@
-# CI-sensitive changes require a human review; deployment is a separate admin action.
+# Reviewer routing for CI-sensitive paths; maintainer ready is the review signal (#277).
 /contracts/ @lh913137941 @Jianyu010
 /ci/ @lh913137941 @Jianyu010
 /scripts/ @lh913137941 @Jianyu010

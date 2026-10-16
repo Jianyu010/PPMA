@@ -55,27 +55,6 @@ async def test_failure_is_saved_and_projected(pipeline: bool, outcome: DispatchO
     await check_saved(result(outcome), pipeline)
 
 
-def test_diagnostics_are_bounded_and_mark_truncation() -> None:
-    from ppma.core.dispatch_diagnostics import failure_fields
-
-    value = replace(
-        result(DispatchOutcome.FAILED),
-        report="r" * 10000,
-        log="l" * 10000,
-        evidence=tuple("e" * 1000 for _ in range(20)),
-    )
-    fields = failure_fields(value, ["g" * 1000] * 20)
-    diagnosis = fields["diagnostics"]
-    assert len(fields["summary"]) <= 1024
-    assert len(diagnosis["report"]) <= 4096
-    assert len(diagnosis["log"]) <= 2048
-    assert len(diagnosis["evidence"]) == 8
-    assert all(len(line) <= 512 for line in diagnosis["evidence"])
-    assert len(diagnosis["gate_reasons"]) == 8
-    assert diagnosis["truncated"] is True
-    assert diagnosis["report"].endswith("[truncated]")
-
-
 async def check_saved(value: DispatchResult, pipeline: bool) -> None:
     state = InMemoryStateStore(clock=lambda: NOW)
     ledger = InMemoryEventLedger(clock=lambda: NOW)

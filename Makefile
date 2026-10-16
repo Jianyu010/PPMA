@@ -7,7 +7,7 @@ RUN := uv run --locked
 .DEFAULT_GOAL := check
 .PHONY: check lint fmt types arch test hygiene secrets scenarios scenarios-bless nightly conformance-fake contracts contracts-check contracts-breaking conformance contracts-ts
 
-check: lint types arch ci-integrity security coverage performance conformance-fake contracts-check contracts-breaking ## Full gate = CI
+check: lint types arch ci-integrity security coverage module-ut performance conformance-fake contracts-check contracts-breaking ## Full gate = CI
 
 .PHONY: ci-integrity
 ci-integrity: ## Validate executable CI structure and the single deployable ruleset
@@ -40,6 +40,18 @@ coverage: test ## Validate fresh test evidence: line >=90%, branch >=85%
 
 performance: ## Offline API P95 <=100ms; 200 events plus warmup and bounded drain
 	$(RUN) python -m scripts.performance_gate
+
+.PHONY: module-ut issue-metrics quality-dashboard
+module-ut: ## Explicit isolated UT catalogue, per-module ratchets and offline dashboard
+	$(RUN) python -m scripts.module_ut
+	$(RUN) python -m scripts.quality_dashboard
+
+issue-metrics: ## Read-only online Issue collection, outside make check and PR CI
+	$(RUN) python -m scripts.issue_metrics collect
+	$(RUN) python -m scripts.issue_metrics report
+
+quality-dashboard: module-ut issue-metrics ## Full local dashboard, including online Issue cohorts
+	$(RUN) python -m scripts.quality_dashboard
 
 live-e2e: ## Explicit external calls, never part of check or PR CI; missing config fails
 	$(RUN) pytest tests/live -m live -q --tb=short --junitxml=.data/ci/live-e2e.xml
