@@ -398,8 +398,10 @@ the initial demo clock to that date at 06:00 UTC.
 `fake`; `--agent-model` for Claude Code; `openai` reads `PPMA_LLM_*`), `--plugins <dir>` registers
 a suite's plug-ins at startup, and `--inference record|replay --cassette <file>` records the
 agent's answers or replays them with no model call (a miss fails the trigger loudly). `record`
-starts a fresh cassette, so every answer is live; an existing cassette with records is refused
-unless `--cassette-reuse` (then a repeated question is answered from it). A live answer's adapter
+starts a fresh cassette, so every answer is live until the first `/_demo/reset`; an existing
+cassette with records is refused unless `--cassette-reuse` (then a repeated question is answered
+from it). One cassette spans the server's run: after a reset, a question already recorded in an
+earlier take is answered from it, marked `replay:` and counted as a hit. A live answer's adapter
 reads `record:<agent>`, a cassette answer's `replay:<agent>`; startup logs the mode and the
 cassette's record count (PPMA#324). The
 hand-written fixture inference of the legacy pipeline is gone (#278 S1, S3).

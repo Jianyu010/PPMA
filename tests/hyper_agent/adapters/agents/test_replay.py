@@ -29,6 +29,7 @@ from ppma.hyper_agent.ports import (
     JsonShape,
     ModelProvenance,
     OptionsShape,
+    PermanentInferenceError,
     TextShape,
     ToolSpec,
     TransientInferenceError,
@@ -200,6 +201,43 @@ def test_a_waiting_ask_asks_for_itself_when_the_first_fails(tmp_path: Path) -> N
     assert isinstance(second, AskAnswer)
     assert second.provenance.adapter == "record:fake"
     assert inner.calls == 2
+
+
+class _FailsForGood(_Slow):
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        await super().ask(request)
+        raise PermanentInferenceError("bad config")
+
+
+def test_a_permanent_failure_is_shared_with_the_waiting_ask(tmp_path: Path) -> None:
+    inner = _FailsForGood()
+
+    async def race() -> tuple[AskAnswer | BaseException, AskAnswer | BaseException]:
+        agent = ReplayAgent(_store(tmp_path / "take.json", "record"), inner)
+        first, second = await asyncio.gather(
+            agent.ask(_request()), agent.ask(_request()), return_exceptions=True
+        )
+        return first, second
+
+    first, second = asyncio.run(race())
+    assert isinstance(first, PermanentInferenceError)
+    assert isinstance(second, PermanentInferenceError)
+    assert inner.calls == 1, "a failure that can't be fixed is not asked again"
+
+
+def test_two_agents_on_one_cassette_each_report_their_live_call(tmp_path: Path) -> None:
+    store = _store(tmp_path / "take.json", "record")
+    inner = _Slow()
+
+    async def race() -> tuple[AskAnswer, AskAnswer]:
+        one, two = ReplayAgent(store, inner), ReplayAgent(store, inner)
+        first, second = await asyncio.gather(one.ask(_request()), two.ask(_request()))
+        return first, second
+
+    first, second = asyncio.run(race())
+    assert inner.calls == 2
+    assert [first.provenance.adapter, second.provenance.adapter] == ["record:fake", "record:fake"]
+    assert len(store) == 1, "the cassette keeps the first answer"
 
 
 def test_record_mode_requires_an_inner_agent(tmp_path: Path) -> None:
