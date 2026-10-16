@@ -7,7 +7,11 @@ RUN := uv run --locked
 .DEFAULT_GOAL := check
 .PHONY: check lint fmt types arch test hygiene secrets scenarios scenarios-bless nightly conformance-fake contracts contracts-check contracts-breaking conformance contracts-ts
 
-check: lint types arch security coverage performance conformance-fake contracts-check contracts-breaking ## Full gate = CI
+check: lint types arch ci-integrity security coverage performance conformance-fake contracts-check contracts-breaking ## Full gate = CI
+
+.PHONY: ci-integrity
+ci-integrity: ## Validate executable CI structure and the single deployable ruleset
+	$(RUN) python scripts/ci_integrity_gate.py
 
 .PHONY: security
 security: ## Bandit medium/high findings and scanner errors in all production packages

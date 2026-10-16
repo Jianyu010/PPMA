@@ -1,0 +1,8 @@
+# CI-sensitive changes require a human review; deployment is a separate admin action.
+/contracts/ @lh913137941 @Jianyu010
+/ci/ @lh913137941 @Jianyu010
+/scripts/ @lh913137941 @Jianyu010
+/.github/ @lh913137941 @Jianyu010
+/Makefile @lh913137941 @Jianyu010
+/pyproject.toml @lh913137941 @Jianyu010
+/uv.lock @lh913137941 @Jianyu010
