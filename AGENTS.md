@@ -251,7 +251,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   *Configure your model*, *Link your apps*; plain HTML/CSS/ES modules in `api/gui_assets/`). Each
   area runs on a live `/_local/*` route when one exists, else a labelled preview: engines target
   PR #325's API, apps and feed are proposed for the bridge (#290, #137) in `docs/specs/ppma-app.md`.
-  Electron shell in `desktop/` (ADR-0027, Proposed); `scripts/install.sh` is the one-step install
+  Electron shell in `desktop/` (ADR-0027, accepted 2026-10-17, closes #285); `scripts/install.sh` is the one-step install
   (macOS/Linux; uv + `ppma` + Electron runtime, no Node). Sidecar profile is `fake` until #113.
   Gear → **Import** (#345): drop a file; the importer (bridge) posts its facts as events on the one
   ingestion path with their original `occurred_at` (`/_local/imports`, spec §3.4).
