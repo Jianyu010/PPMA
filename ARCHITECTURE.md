@@ -64,7 +64,7 @@ door will be the second. The south and east ports stay internal and unversioned.
 | **Epistemic Core** | What PPMA believes and decides: the Ingestor, the Commander, calibration, commit, views; its pure **surface** module holds the entry shape and the only memory rules | `core/` (surface: `core/surface/`) | Built (v0) |
 | **Missions** | Delegated work that can live for days: lifecycle, sandbox, supervision, routed inputs, staging of proposals | `missions/` (scope: *ADR pending*, #169; tracker #172) | Bounded one-shot dispatches built; long-lived missions planned (#170, #171) |
 | **Storage** | Thin translation layer to storage backends: ledger, state, files, index; mechanical guarantees only | `storage/` (`ports/` + `adapters/`) | Built (memory, SQLite) |
-| **HyperAgent** | PPMA's one formatted interface to every AI entity: model vendors (south) and third-party agents (east) | `hyper_agent/` (`ports/` + `adapters/`) | Ports and first adapters built; tracker #162, ADR-0027 (Proposed) |
+| **HyperAgent** | PPMA's one formatted interface to every AI entity: model vendors (south) and third-party agents (east) | `hyper_agent/` (`ports/` + `adapters/`) | Ports and first adapters built; tracker #162, ADR-0028 (Proposed) |
 | **Common** | Types that cross a component boundary, Protocols, domain-free utilities; does no work | `common/` (empty until #152) | Planned (#152) |
 
 Also in this repo, outside `src/ppma`: `contracts/` (the published north contract), `conformance/`
@@ -257,7 +257,7 @@ modules and their record shapes; its §12 lists where the code deviates from the
   headless Claude Code (`claude -p`, the development agent), OpenAI-compatible, record/replay, a
   routing table by task and media class; missions run as one `mission.run` ask (`AskHarness`).
 
-### Missions — `src/ppma/missions/` (scope: ADR-0028, Proposed; tracker #172)
+### Missions — `src/ppma/missions/` (scope: ADR-0029, Proposed; tracker #172)
 
 Delegated work that can live for days. A mission has a goal and a lifetime, its own sandbox, a budget
 and a supervisor; what it proposes goes back to the Epistemic Core for review. A one-shot dispatch is
@@ -298,7 +298,7 @@ numbers, idempotent append (a seen id is a duplicate, not an error), atomic comm
 version check, a follow cursor for `/stream`, and the demo's generation swap. Retention policy is the
 Core's open decision (#114); storage only executes it.
 
-### HyperAgent — `src/ppma/hyper_agent/` (ADR-0027, Proposed; tracker #162)
+### HyperAgent — `src/ppma/hyper_agent/` (ADR-0028, Proposed; tracker #162)
 
 PPMA's one formatted interface to every AI entity: model vendors (south) and third-party agents
 (east). PPMA does not depend on any inference engine (ADR-0008, amended by ADR-0026); the Core
@@ -327,7 +327,7 @@ escalation decision, calibration (invariant 10), context selection, deciding wha
 The core says *what* it asks (task, schema, structured context); HyperAgent decides *how* to phrase it
 for each engine.
 
-**The edge (ADR-0027, Proposed).** The ports are a shared contract: `hyper_agent/ports/` changes only
+**The edge (ADR-0028, Proposed).** The ports are a shared contract: `hyper_agent/ports/` changes only
 with a Core-side review and an updated conformance kit; adapters change freely if they pass the kit
 (#161). Task names are one registry (#333). Adapters classify failures (transient, permanent,
 `BudgetExhaustedError`) and never retry on their own; one call is retried at one level, by the call

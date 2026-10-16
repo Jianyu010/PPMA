@@ -1,11 +1,11 @@
-# ADR-0028: Missions: scope, invariant 4 restated, and the Harness edge
+# ADR-0029: Missions: scope, invariant 4 restated, and the Harness edge
 
 - Status: Proposed
 - Date: 2026-10-16
 - Issues: #169 (this ADR), #172 (Missions tracker), #170 (long-lived missions), #171 (mission
   state across restarts), #164 (isolation outside PPMA's process)
 - Related: ADR-0014 ("dispatch" is the wire term), ADR-0026 (missions run as one `mission.run`
-  ask), ADR-0027 (HyperAgent)
+  ask), ADR-0028 (HyperAgent)
 
 ## Context
 
@@ -53,7 +53,7 @@ what it may never do, and what a harness must guarantee.
    - stop when Missions cancels it (deadline, budget, kill) and return what it has;
    - report how it ended as one `DispatchOutcome` (`completed`, `failed`, `stopped`,
      `budget_exceeded`, `timed_out`), with usage and provenance;
-   - classify its own failures as ADR-0027 says.
+   - classify its own failures as ADR-0028 says.
 
    Missions enforces the budget and deadline itself as well, so a harness that ignores them is
    still cut off. Every ending is a staged result, never an exception: a partial run returns its

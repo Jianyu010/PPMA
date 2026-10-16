@@ -1,4 +1,4 @@
-# ADR-0027: HyperAgent: scope, a shared port contract, failures and one retry level
+# ADR-0028: HyperAgent: scope, a shared port contract, failures and one retry level
 
 - Status: Proposed
 - Date: 2026-10-16
@@ -43,7 +43,7 @@ redesign than this ADR; it would need its own).
    policy (timeouts, retries, rate limits, budgets), record/replay, provenance and usage stamping,
    engine trust levels. **Never in:** deciding what is true, committing, calibration
    (invariant 10), context selection, the System-1 → System-2 escalation decision, a mission's
-   lifecycle and sandbox (Missions, ADR-0028), storage adapters. External memory systems (Mem0
+   lifecycle and sandbox (Missions, ADR-0029), storage adapters. External memory systems (Mem0
    and similar) plug in only as Storage's derived `Index`, never through HyperAgent.
 
 2. **The ports are a shared contract.** `hyper_agent/ports/` (`ask`, `harness`, `errors`,

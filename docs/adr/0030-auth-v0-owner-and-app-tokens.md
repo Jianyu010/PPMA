@@ -1,4 +1,4 @@
-# ADR-0029: Auth v0: one owner per install, app tokens bound to `source_app`
+# ADR-0030: Auth v0: one owner per install, app tokens bound to `source_app`
 
 - Status: Proposed
 - Date: 2026-10-16
@@ -59,6 +59,8 @@ connection and ingress can check the binding).
 - Invariant 1 becomes enforced, not only conventional: an app can report only as itself.
 - The bridge keeps one app token per connector in its vault, next to the third-party tokens; the
   user's consent to connect a connector is the owner registering its manifest.
+- In the PPMA app (#335, `docs/specs/ppma-app.md`), *Link your apps* is that owner step: linking an
+  app registers its manifest with the owner token and hands the app its token; *Unlink* revokes it.
 - Implementation stays behind the existing `Authenticator` port in `api/`, wired by `bootstrap`;
   nothing above the API changes.
 - Not in v0: user accounts, several users per install (#166), OAuth for PPMA itself, per-tool
