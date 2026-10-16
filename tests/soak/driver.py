@@ -217,13 +217,21 @@ class Night:
     async def _import_history(self, phase: str) -> None:
         """Upload the prepared history files through the PPMA app's import route."""
         body, content_type = multipart(scenario.HISTORY_FILES)
-        response = await helpers.request(
-            self._app,
-            "POST",
-            f"/_local/imports?space={scenario.SPACE}",
-            headers={**helpers.AUTH, "content-type": content_type},
-            body=body,
-        )
+        try:
+            response = await asyncio.wait_for(
+                helpers.request(
+                    self._app,
+                    "POST",
+                    f"/_local/imports?space={scenario.SPACE}",
+                    headers={**helpers.AUTH, "content-type": content_type},
+                    body=body,
+                    start_timeout=None,
+                ),
+                timeout=CLIENT_MARGIN_S,
+            )
+        except TimeoutError:
+            self.seen.problems.append(f"{phase}: POST /_local/imports did not answer")
+            return
         if response.status != 202:
             self.seen.problems.append(
                 f"{phase}: POST /_local/imports answered {response.status}: {response.body[:200]!r}"

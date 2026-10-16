@@ -156,3 +156,22 @@ async def test_a_settle_that_never_answers_ends_the_night_with_a_problem(
         seen = await driver.play(app, stall_seconds=5.0, phase_timeout=60.0, drain_timeout=0.1)
     assert any("/_local/settle" in p and "did not answer" in p for p in seen.problems)
     assert seen.ledger, "the night is still read and reported"
+
+
+@pytest.mark.anyio
+async def test_an_import_that_never_answers_is_a_problem_not_a_hang(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.api import helpers
+
+    request = helpers.request
+
+    async def hangs(app: Any, method: str, path: str, **kwargs: Any) -> Any:
+        if path.startswith("/_local/imports"):
+            await asyncio.Event().wait()
+        return await request(app, method, path, **kwargs)
+
+    monkeypatch.setattr(helpers, "request", hangs)
+    monkeypatch.setattr(driver, "CLIENT_MARGIN_S", 0.2)
+    seen = await _night(tmp_path, FakeAgent({}, clock=v0.utcnow))
+    assert any("/_local/imports did not answer" in problem for problem in seen.problems)
