@@ -12,7 +12,8 @@ posts, streams and updates its manifest only as itself, and the doorbell checks 
 ``source.app`` against the token's app before anything is recorded.
 """
 
-from collections.abc import AsyncIterator, Callable, Sequence
+import re
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager
 from typing import Annotated, Any, cast
 
@@ -30,6 +31,7 @@ from ppma.core.core import Core
 from ppma.core.views import Views
 from ppma.runtime.ingress.doorbell import IngestRejected
 from ppma.runtime.service import Runtime
+from ppma_contracts.base import APP_ID_PATTERN
 from ppma_contracts.converse import ConverseRequest
 from ppma_contracts.dispatches import DispatchList, DispatchView
 from ppma_contracts.errors import (
@@ -151,11 +153,17 @@ async def put_manifest(
     return await core.register_manifest(body)
 
 
+def _check_app_id(app: str) -> None:
+    if re.fullmatch(APP_ID_PATTERN, app) is None:
+        raise ApiError(422, VALIDATION, f"app id {app!r} does not match {APP_ID_PATTERN}")
+
+
 async def issue_app_token(
     app: str,
     body: AppTokenRequest,
     core: Annotated[Core, Depends(_get_core)],
 ) -> AppToken:
+    _check_app_id(app)
     try:
         issued = await core.issue_app_token(app, revoke_previous=body.revoke_previous)
     except LookupError as exc:
@@ -172,6 +180,7 @@ async def revoke_app_token(
     app: str,
     core: Annotated[Core, Depends(_get_core)],
 ) -> AppTokenRevocation:
+    _check_app_id(app)
     revoked = await core.revoke_app_tokens(app)
     return AppTokenRevocation(app=app, revoked=revoked.revoked, revoked_at=revoked.revoked_at)
 
@@ -197,9 +206,16 @@ def _parse_last_event_id(value: str | None) -> int:
 
 
 async def _delivery_bytes(
-    runtime: Runtime, space: str, app: str, after: int
+    runtime: Runtime,
+    space: str,
+    app: str,
+    after: int,
+    *,
+    allowed: Callable[[], Awaitable[bool]] | None = None,
 ) -> AsyncIterator[bytes]:
     async for entry in runtime.delivery.stream(space, app, after=after):
+        if allowed is not None and not await allowed():
+            return
         yield frame(
             data=entry.message.model_dump_json(),
             event=entry.message.kind.value,
@@ -218,15 +234,39 @@ async def stream(
     if not principal.may_act_as(app):
         raise ApiError(403, FORBIDDEN, f"this token cannot read app {app!r}'s stream")
     after = _parse_last_event_id(request.headers.get("Last-Event-ID"))
+    allowed = _still_valid(request, principal)
+
+    async def ended() -> bool:
+        return await request.is_disconnected() or (allowed is not None and not await allowed())
+
     return StreamingResponse(
         with_heartbeats(
-            _delivery_bytes(runtime, space, app, after),
+            _delivery_bytes(
+                runtime,
+                space,
+                app,
+                after,
+                allowed=allowed,
+            ),
             interval=heartbeat_interval,
-            is_disconnected=request.is_disconnected,
+            is_disconnected=ended,
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+def _still_valid(request: Request, principal: Principal) -> Callable[[], Awaitable[bool]] | None:
+    """For an app token, a check that it is still valid (revocation ends an open stream)."""
+    if principal.role is not Role.APP:
+        return None
+    token = _bearer_token(request) or ""
+    core = _get_core(request)
+
+    async def check() -> bool:
+        return await core.app_for_token(token) == principal.app
+
+    return check
 
 
 async def _converse_bytes(

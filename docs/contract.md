@@ -278,8 +278,10 @@ unauthorized`. There are two principals:
 - an **app**, holding a token minted for its app id by `POST /v0/apps/{app}/token`. PPMA stores
   only a hash. Calling the route again rotates: the previous tokens stay valid for a short grace
   period (`previous_valid_until`, 5 minutes) so a bridge can swap without dropping events;
-  `revoke_previous: true` (a lost or leaked token) ends them at once. `DELETE` revokes them all.
-  Credentials are committed state, so a rotation or revocation survives a restart.
+  `revoke_previous: true` (a lost or leaked token) ends them at once. `DELETE` revokes them all
+  and ends the app's open streams (checked on every frame and heartbeat). Credentials are
+  committed state: over durable storage a rotation or revocation survives a restart; the
+  in-memory `fake` profile keeps nothing across a restart, tokens included (it warns at start).
 
 What each may do (`403 forbidden` otherwise):
 

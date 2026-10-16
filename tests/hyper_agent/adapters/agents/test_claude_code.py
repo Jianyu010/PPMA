@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from ppma.hyper_agent.adapters.agents._sandbox import SandboxUnavailable
 from ppma.hyper_agent.adapters.agents.claude_code import (
     SCRUBBED_ENV,
     ClaudeCodeAgent,
@@ -94,6 +95,7 @@ def _ok(stdout: bytes) -> CompletedRun:
 
 
 def _agent(runner: StubRunner, **kwargs: Any) -> ClaudeCodeAgent:
+    kwargs.setdefault("hidden", ())
     return ClaudeCodeAgent(clock=_fixed_clock, run=runner, environ=ENV, **kwargs)
 
 
@@ -164,6 +166,11 @@ def test_env_is_scrubbed_and_cwd_is_a_private_temp_dir() -> None:
     assert invocation.env["HOME"] == "/h"
     assert not invocation.cwd.exists()
     assert scrub_env({"CLAUDECODE": "1", "X": "y"}) == {"X": "y"}
+
+
+def test_the_owner_token_never_reaches_an_agent_process() -> None:
+    # ADR-0030: the owner token reads every space and mints app tokens; no agent may hold it.
+    assert scrub_env({"PPMA_OWNER_TOKEN": "secret", "X": "y"}) == {"X": "y"}
 
 
 def test_explicit_cwd_is_kept(tmp_path: Path) -> None:
@@ -401,3 +408,35 @@ def test_a_stored_file_that_is_gone_is_a_permanent_failure(tmp_path: Path) -> No
     )
     with pytest.raises(PermanentInferenceError, match=r"x\.png"):
         asyncio.run(_agent(StubRunner([]), files=store.resolve).ask(request))
+
+
+def test_the_child_runs_inside_the_sandbox_hiding_the_given_paths(tmp_path: Path) -> None:
+    seen: list[tuple[tuple[str, ...], tuple[Path, ...]]] = []
+
+    def sandbox(argv: tuple[str, ...], hidden: Any, *, environ: Any) -> tuple[str, ...]:
+        seen.append((argv, tuple(hidden)))
+        return ("jail", *argv)
+
+    runner = StubRunner([_ok(_result(text="fine"))])
+    agent = _agent(runner, hidden=(tmp_path,), sandbox=sandbox)
+    asyncio.run(agent.ask(_request(TextShape())))
+    (invocation,) = runner.invocations
+    assert invocation.argv[0] == "jail"
+    assert seen[0][1] == (tmp_path,)
+
+
+def test_no_sandbox_is_a_permanent_failure_and_runs_nothing(tmp_path: Path) -> None:
+    def sandbox(argv: tuple[str, ...], hidden: Any, *, environ: Any) -> tuple[str, ...]:
+        raise SandboxUnavailable("no sandbox here")
+
+    runner = StubRunner([_ok(_result(text="fine"))])
+    agent = _agent(runner, hidden=(tmp_path,), sandbox=sandbox)
+    with pytest.raises(PermanentInferenceError, match="no sandbox"):
+        asyncio.run(agent.ask(_request(TextShape())))
+    assert runner.invocations == []
+
+
+def test_the_paths_to_hide_must_be_named() -> None:
+    # No silent default: a caller states what the child may not read (fail closed).
+    with pytest.raises(TypeError, match="hidden"):
+        ClaudeCodeAgent(clock=_fixed_clock)  # type: ignore[call-arg]

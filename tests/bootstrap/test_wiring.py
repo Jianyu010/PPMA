@@ -105,3 +105,60 @@ def test_cli_serve_defaults_to_the_default_path_on_the_fake_agent(
     assert seen["agent"] == "fake"
     assert seen["inference"] == "live"
     assert "core" not in seen
+
+
+def test_the_claude_code_agent_hides_ppmas_config_dir() -> None:
+    from datetime import UTC, datetime
+
+    from ppma.api.auth import OWNER_TOKEN_PATH
+    from ppma.bootstrap.wiring import build_agent
+    from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
+
+    agent = build_agent("claude-code", clock=lambda: datetime.now(UTC))
+    inner = agent._default  # type: ignore[attr-defined]
+    assert isinstance(inner, ClaudeCodeAgent)
+    assert OWNER_TOKEN_PATH.expanduser().parent in inner.hidden
+
+
+def test_a_missing_sandbox_stops_the_claude_code_agent_at_startup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    import ppma.bootstrap.wiring as wiring
+    from ppma.hyper_agent.adapters.agents._sandbox import SandboxUnavailable
+
+    def unavailable(*args: object, **kwargs: object) -> tuple[str, ...]:
+        raise SandboxUnavailable("no sandbox here")
+
+    monkeypatch.delenv("PPMA_AGENT_SANDBOX", raising=False)
+    monkeypatch.setattr(wiring, "sandboxed", unavailable)
+    with pytest.raises(ValueError, match="no sandbox here"):
+        wiring.build_agent("claude-code", clock=lambda: datetime.now(UTC))
+
+
+def test_a_sandbox_that_does_not_run_stops_the_agent_at_startup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    import ppma.bootstrap.wiring as wiring
+
+    # Installed but unusable (no user namespaces, an old bwrap): the probe runs and fails.
+    monkeypatch.delenv("PPMA_AGENT_SANDBOX", raising=False)
+    monkeypatch.setattr(wiring, "sandboxed", lambda argv, hidden, *, environ: ("false",))
+    with pytest.raises(ValueError, match="does not run"):
+        wiring.build_agent("claude-code", clock=lambda: datetime.now(UTC))
+
+
+def test_the_opt_out_skips_the_startup_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    import ppma.bootstrap.wiring as wiring
+
+    def no_process(*args: object, **kwargs: object) -> object:
+        raise AssertionError("the probe ran although the sandbox is off")
+
+    monkeypatch.setenv("PPMA_AGENT_SANDBOX", "off")
+    monkeypatch.setattr(subprocess, "run", no_process)
+    wiring.check_agent_sandbox()

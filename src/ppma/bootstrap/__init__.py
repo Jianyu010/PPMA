@@ -315,6 +315,11 @@ def build(
     if auth not in AUTH_MODES:
         raise ValueError(f"unknown auth {auth!r}; known: {', '.join(AUTH_MODES)}")
     authenticator: Authenticator = StrictAuth(owner_token()) if auth == "strict" else DevTokenAuth()
+    if auth == "strict" and profile == "fake":
+        logger.warning(
+            "--auth strict over the fake profile's in-memory store: manifests and app tokens "
+            "are lost when PPMA stops; re-register and re-mint every app after a restart"
+        )
     if agent not in AGENTS:
         raise ValueError(f"unknown agent {agent!r}; known: {', '.join(AGENTS)}")
     if profile not in PROFILES:
