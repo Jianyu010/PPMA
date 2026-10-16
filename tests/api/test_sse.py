@@ -39,10 +39,13 @@ async def test_with_heartbeats_does_not_lose_items() -> None:
 
 @pytest.mark.anyio
 async def test_with_heartbeats_stops_when_disconnected() -> None:
+    # The source never yields on its own (#236: a timed source raced the hang-up under load), so
+    # only heartbeats arrive; after the first, the client hangs up and the next one stops it.
+    never = anyio.Event()
+
     async def source() -> AsyncIterator[bytes]:
-        while True:
-            await anyio.sleep(0.05)
-            yield b"data\n\n"
+        await never.wait()
+        yield b"data\n\n"
 
     hang_up = False
 
