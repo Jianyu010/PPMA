@@ -123,12 +123,23 @@ class Commit:
 
     # ------------------------------------------------------------------ commands
     def issue(self, drafts: Sequence[CommandDraft]) -> Issued:
-        """Fill missing deadlines, withhold commands already past theirs, calibrate the rest."""
+        """Fill missing deadlines and reasons, withhold commands already past their deadline,
+        calibrate the rest.
+
+        A command's ``rationale`` is non-empty on the wire; a model that gave no reason must not
+        make the commit fail after the state is written (rule 1), so an empty one is filled here.
+        """
         now = self.clock()
         filled = [
-            replace(draft, expires_at=self._expiry.deadline(draft, now))
-            if draft.expires_at is None
-            else draft
+            replace(
+                draft,
+                expires_at=(
+                    self._expiry.deadline(draft, now)
+                    if draft.expires_at is None
+                    else draft.expires_at
+                ),
+                rationale=draft.rationale.strip() or f"{draft.type} to {draft.target}",
+            )
             for draft in drafts
         ]
         reasons = Gate.expired(filled, self.horizon())
