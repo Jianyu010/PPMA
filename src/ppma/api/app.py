@@ -167,12 +167,11 @@ async def put_manifest(
 
 async def issue_app_token(
     app: str,
+    body: AppTokenRequest,
     core: Annotated[Core, Depends(_get_core)],
-    body: AppTokenRequest | None = None,
 ) -> AppToken:
-    request = body or AppTokenRequest()
     try:
-        issued = await core.issue_app_token(app, revoke_previous=request.revoke_previous)
+        issued = await core.issue_app_token(app, revoke_previous=body.revoke_previous)
     except LookupError as exc:
         raise ApiError(404, NOT_FOUND, str(exc)) from exc
     return AppToken(
