@@ -170,8 +170,9 @@ ImportJob    { import_id, file_name, format_id, status: queued | importing | don
 - Status: `queued` (recorded, not chunked yet), `importing` (`detail`: "reading part N of M"),
   `done` (`events` files read; `detail` how many entries carry evidence from them), `failed`
   (`detail` says why). A finished import is listed after a restart and never runs again.
-- Refused before anything is posted: a file PPMA can't read (`415`), a file over 20 MB or an
-  upload over 100 MB (`413`). The `detail` names the file.
+- Refused before anything is posted: a file PPMA can't read (`415`), a file over 20 MB, more
+  than 98 files or an upload over 100 MB (`413`). The `detail` names the file. Uploads to one
+  space run one at a time, so two import sessions never interleave.
 - Open (#345): import exports of other apps as their own events (the bridge, #137), progress
   within a big file, undo per import, a stable id per file so a re-import dedupes.
 

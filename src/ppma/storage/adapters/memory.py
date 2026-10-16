@@ -250,9 +250,13 @@ class InMemoryFileStore:
         """``(media type, bytes)`` of a ``files://sha256/<hex>`` URI held in any space."""
         prefix = "files://sha256/"
         digest = uri[len(prefix) :] if uri.startswith(prefix) else None
-        for space, refs in self._refs.items():
-            if digest is not None and digest in refs:
-                return refs[digest].mime_type, self._data[space][digest]
+        # Called from a worker thread (the agents resolve attachments off the loop): read a
+        # snapshot, never iterate the live maps while the loop may insert into them.
+        for space, refs in list(self._refs.items()):
+            ref = refs.get(digest) if digest is not None else None
+            data = self._data.get(space, {}).get(digest) if digest is not None else None
+            if ref is not None and data is not None:
+                return ref.mime_type, data
         return None
 
     async def read(self, space: str, file_id: str) -> bytes:

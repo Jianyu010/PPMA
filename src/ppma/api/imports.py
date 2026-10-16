@@ -17,6 +17,7 @@ PDFs, JSON, plain text and Markdown, and images are accepted, each at most
 ``MAX_FILE_BYTES``.
 """
 
+import asyncio
 import mimetypes
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -49,6 +50,10 @@ MAX_FILE_BYTES = 20 * 1024 * 1024
 
 MAX_REQUEST_BYTES = 100 * 1024 * 1024
 """The largest upload (all files of one import)."""
+
+MAX_FILES = 98
+"""Files per upload: with ``import.started`` and ``import.finished`` one session is one batch of
+at most 100 messages, the contract's batch limit."""
 
 SOURCE_PREFIX = "the PPMA app: "
 
@@ -184,6 +189,7 @@ def imports_router(dependencies: Sequence[Depends]) -> APIRouter:
     """``/_local/imports``: formats, past imports, a new import (loopback, owner)."""
     router = APIRouter(tags=["local"], dependencies=list(dependencies))
     registered: set[int] = set()
+    uploading: dict[str, asyncio.Lock] = {}
 
     @router.get("/_local/imports/formats")
     async def formats() -> list[dict[str, Any]]:
@@ -214,6 +220,10 @@ def imports_router(dependencies: Sequence[Depends]) -> APIRouter:
         parts = _parts(body, content_type)
         if not parts:
             raise HTTPException(status_code=422, detail="choose at least one file")
+        if len(parts) > MAX_FILES:
+            raise HTTPException(
+                status_code=413, detail=f"choose at most {MAX_FILES} files at a time"
+            )
         files: list[tuple[str, str, bytes]] = []
         for part in parts:
             name = PurePath(str(part.get_filename())).name or "file"
@@ -231,43 +241,58 @@ def imports_router(dependencies: Sequence[Depends]) -> APIRouter:
 
         core = cast(Core, request.app.state.core)
         runtime = cast(Runtime, request.app.state.runtime)
-        if id(core) not in registered:
-            await core.register_manifest(MANIFEST)
-            registered.add(id(core))
-        resources: list[tuple[str, ResourceRef]] = []
-        for name, media, data in files:
-            stored = await core.store_file(space, data, mime_type=media, origin_uri=None)
-            uri = f"{IMPORTER}://sha256/{stored.file_id}"
-            resources.append((name, ResourceRef(uri=uri, mime_type=media, title=name)))
-
-        import_id = new_ulid()
-        names = ", ".join(name for name, _ in resources)
-        messages = [
-            _event(
-                space,
-                IMPORT_STARTED,
-                import_id,
-                {
-                    "import_id": import_id,
-                    "source": f"{SOURCE_PREFIX}{names}",
-                    "expected": len(files),
-                },
-            ),
-            *(
-                _event(space, IMPORT_ITEM, import_id, {"text": name}, resources=[resource])
-                for name, resource in resources
-            ),
-            _event(space, IMPORT_FINISHED, import_id, {"import_id": import_id}),
-        ]
-        await runtime.doorbell.ingest(space, MessageBatch(messages=messages), source_app=IMPORTER)
-        job = _job(
-            import_id,
-            {
-                "status": "open",
-                "source": f"{SOURCE_PREFIX}{names}",
-                "started_at": _now().isoformat(),
-            },
-        )
+        # One upload at a time per space: the Core holds one open import per space and reads its
+        # members from the ledger range, so two sessions must never interleave.
+        async with uploading.setdefault(space, asyncio.Lock()):
+            job = await _post(core, runtime, space, files, registered)
         return JSONResponse(job, status_code=202, headers={"Cache-Control": "no-store"})
 
     return router
+
+
+async def _post(
+    core: Core,
+    runtime: Runtime,
+    space: str,
+    files: list[tuple[str, str, bytes]],
+    registered: set[int],
+) -> dict[str, Any]:
+    """Keep the files and post one import session for them; the job as first listed."""
+    if id(core) not in registered:
+        await core.register_manifest(MANIFEST)
+        registered.add(id(core))
+    resources: list[tuple[str, ResourceRef]] = []
+    for name, media, data in files:
+        stored = await core.store_file(space, data, mime_type=media, origin_uri=None)
+        uri = f"{IMPORTER}://sha256/{stored.file_id}"
+        resources.append((name, ResourceRef(uri=uri, mime_type=media, title=name)))
+
+    import_id = new_ulid()
+    names = ", ".join(name for name, _ in resources)
+    messages = [
+        _event(
+            space,
+            IMPORT_STARTED,
+            import_id,
+            {
+                "import_id": import_id,
+                "source": f"{SOURCE_PREFIX}{names}",
+                "expected": len(files),
+            },
+        ),
+        *(
+            _event(space, IMPORT_ITEM, import_id, {"text": name}, resources=[resource])
+            for name, resource in resources
+        ),
+        _event(space, IMPORT_FINISHED, import_id, {"import_id": import_id}),
+    ]
+    await runtime.doorbell.ingest(space, MessageBatch(messages=messages), source_app=IMPORTER)
+    job = _job(
+        import_id,
+        {
+            "status": "open",
+            "source": f"{SOURCE_PREFIX}{names}",
+            "started_at": _now().isoformat(),
+        },
+    )
+    return job

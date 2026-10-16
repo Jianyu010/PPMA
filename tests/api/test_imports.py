@@ -195,3 +195,41 @@ async def test_an_unreadable_or_oversize_file_is_refused_and_nothing_is_posted(
         assert name in response.json()["detail"]
         assert await v0.ledger_messages(app, space=SPACE) == []
         assert await _jobs(app) == []
+
+
+@pytest.mark.anyio
+async def test_too_many_files_are_refused_before_anything_is_stored(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    async with serving(data, FakeAgent(clock=v0.utcnow)) as app:
+        files = [(f"n{i}.txt", "text/plain", f"note {i}".encode()) for i in range(99)]
+        response = await _upload(app, files)
+        assert response.status == 413
+        assert "98" in response.json()["detail"]
+        assert not (data / "files" / "sha256").exists() or not any(
+            (data / "files" / "sha256").iterdir()
+        )
+        assert await v0.ledger_messages(app, space=SPACE) == []
+
+
+@pytest.mark.anyio
+async def test_concurrent_uploads_never_interleave_their_sessions(tmp_path: Path) -> None:
+    agent = FakeAgent(
+        {"ingest.batch_extract": _one_record_per_event, "command.decide": v0.SILENT_DECIDE},
+        clock=v0.utcnow,
+    )
+    async with serving(tmp_path / "data", agent) as app:
+        first, second = await asyncio.gather(
+            _upload(app, [(f"a{i}.txt", "text/plain", f"a {i}".encode()) for i in range(5)]),
+            _upload(app, [(f"b{i}.txt", "text/plain", f"b {i}".encode()) for i in range(5)]),
+        )
+        assert first.status == second.status == 202
+        assert await app.state.runtime.settle(10.0)
+        inbound = [m for m in await v0.ledger_messages(app, space=SPACE) if m.source.app == "files"]
+        runs = [m.correlation_id for m in inbound]
+        # each session's seven messages are contiguous in the ledger
+        assert runs == sorted(runs, key=runs.index)
+        assert len(set(runs)) == 2
+        assert all(runs.count(r) == 7 for r in set(runs))
+        jobs = await _jobs(app)
+        assert sorted(j["status"] for j in jobs) == ["done", "done"]
+        assert sorted(j["events"] for j in jobs) == [5, 5]

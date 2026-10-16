@@ -17,6 +17,7 @@ I/O runs in a worker thread.
 """
 
 import asyncio
+import base64
 import hashlib
 import json
 import os
@@ -49,6 +50,10 @@ def file_id_of(uri: str) -> str | None:
     return digest if _HEX.match(digest) else None
 
 
+def _encoded(space: str) -> str:
+    return "b64-" + base64.urlsafe_b64encode(space.encode("utf-8")).decode("ascii").rstrip("=")
+
+
 def _utcnow() -> datetime:
     return datetime.now(UTC)
 
@@ -79,9 +84,10 @@ class DiskFileStore:
         return self._root / "sha256" / digest
 
     def _held(self, space: str, digest: str) -> Path:
-        if not _SPACE.match(space):
-            raise ValueError(f"space {space!r} cannot name a directory")
-        return self._root / "spaces" / space / f"{digest}.json"
+        # Any space name is valid in the contract; one that is not a safe directory name is kept
+        # under its encoded form (``b64-`` and URL-safe base64 of its UTF-8), never rejected.
+        name = space if _SPACE.match(space) and not space.startswith("b64-") else _encoded(space)
+        return self._root / "spaces" / name / f"{digest}.json"
 
     async def put(
         self, space: str, data: bytes, *, mime_type: str, origin_uri: str | None = None
@@ -109,9 +115,12 @@ class DiskFileStore:
         blob = self._blob(digest)
         if not blob.exists():
             _write(blob, data)
+        meta_path = blob.with_suffix(".json")
+        if not meta_path.exists():
+            # Also repairs a blob a crash left without its metadata.
             meta = {"mime_type": mime_type, "size": len(data), "sha256": digest}
             meta["created_at"] = now.isoformat()
-            _write(blob.with_suffix(".json"), json.dumps(meta).encode("utf-8"))
+            _write(meta_path, json.dumps(meta).encode("utf-8"))
         held = {"created_at": now.isoformat(), "origin_uri": origin_uri, "mime_type": mime_type}
         _write(self._held(space, digest), json.dumps(held).encode("utf-8"))
 
