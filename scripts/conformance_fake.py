@@ -5,11 +5,17 @@ with stdout/stderr captured, waits until ``GET /v0/spaces/ready-probe/dispatches
 200, runs ``pytest --pyargs ppma_conformance.suite`` against it, then always terminates the server
 (SIGTERM, then SIGKILL after a grace period). Exits with pytest's status; on failure it prints the
 last 100 lines of the server log. Standard library only.
+
+``--auth strict`` (ADR-0030) starts the backend with ``--auth strict`` and a fresh owner token in
+``PPMA_OWNER_TOKEN``, and runs the suite with ``PPMA_CONFORMANCE_AUTH=strict`` and that token, so
+the suite mints its own app tokens. ``make conformance-fake`` runs both modes.
 """
 
 from __future__ import annotations
 
+import argparse
 import os
+import secrets
 import signal
 import socket
 import subprocess
@@ -39,7 +45,9 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _start_server(port: int, log: BinaryIO, env: dict[str, str]) -> subprocess.Popen[bytes]:
+def _start_server(
+    port: int, log: BinaryIO, env: dict[str, str], auth: str
+) -> subprocess.Popen[bytes]:
     """Start ``ppma serve --profile fake`` in its own process group, output captured to ``log``."""
     return subprocess.Popen(
         [
@@ -53,6 +61,8 @@ def _start_server(port: int, log: BinaryIO, env: dict[str, str]) -> subprocess.P
             "127.0.0.1",
             "--port",
             str(port),
+            "--auth",
+            auth,
         ],
         start_new_session=True,
         stdout=log,
@@ -116,8 +126,12 @@ def _tail(path: Path, lines: int = 100) -> str:
     return "\n".join(_read(path).splitlines()[-lines:])
 
 
-def main() -> int:
-    token = os.environ.get("PPMA_TOKEN", "conformance")
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--auth", choices=["dev", "strict"], default="dev")
+    auth = parser.parse_args(argv).auth
+    owner = secrets.token_urlsafe(32)
+    token = owner if auth == "strict" else os.environ.get("PPMA_TOKEN", "conformance")
     port = _free_port()
     base_url = f"http://127.0.0.1:{port}"
 
@@ -127,11 +141,13 @@ def main() -> int:
 
     server_env = os.environ.copy()
     server_env["PYTHONUNBUFFERED"] = "1"
+    if auth == "strict":
+        server_env["PPMA_OWNER_TOKEN"] = owner
 
     code = 1
     try:
         with open(log_path, "wb") as log:
-            proc = _start_server(port, log, server_env)
+            proc = _start_server(port, log, server_env, auth)
             try:
                 if not _wait_ready(base_url, token, proc):
                     print(
@@ -145,6 +161,9 @@ def main() -> int:
                 env = os.environ.copy()
                 env["PPMA_BASE_URL"] = base_url
                 env.setdefault("PPMA_TOKEN", token)
+                env["PPMA_CONFORMANCE_AUTH"] = auth
+                if auth == "strict":
+                    env["PPMA_OWNER_TOKEN"] = owner
                 code = subprocess.call(
                     [sys.executable, "-m", "pytest", "--pyargs", "ppma_conformance.suite", "-q"],
                     env=env,

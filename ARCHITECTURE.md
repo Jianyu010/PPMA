@@ -88,9 +88,10 @@ In-process calls today. The arrows are allowed directions; under #152 each becom
 `common`, wired by `bootstrap`.
 
 ```
-API ──────► Runtime     doorbell.ingest(space, batch) → IngestResult
+API ──────► Runtime     doorbell.ingest(space, batch, source_app) → IngestResult
                         delivery.stream(space, app, after) → ledger entries
 API ──────► Core        register_manifest(manifest); views: memory_view · dispatch · explanation
+                        issue_app_token · revoke_app_tokens · app_for_token (ADR-0030)
 Runtime ──► Core        core.ingest(message)                   record an accepted message
                         core.handle(trigger, profile) → Handled{ActivationDecision}
                         triggers: Event · UserMessage · Timer · DispatchResult · SurfaceChanged
@@ -145,16 +146,30 @@ Planned splits, each cheap once components are reached through Protocols (#152):
 FastAPI binding of the north contract (`docs/contract.md` §8). Thin: validates with `ppma_contracts`
 models, hands events to the Runtime doorbell, serves snapshot reads and streams SSE. No domain logic.
 
+**Auth v0** (`api/auth.py`, ADR-0030) sits behind the `Authenticator` port, wired by `bootstrap`
+(`ppma serve --auth dev|strict`). A token resolves to a `Principal`: the **owner** (the
+per-install owner token, `PPMA_OWNER_TOKEN` or `~/.config/ppma/setup-token`, read by
+`owner_token()`), an **app** (a token the Core minted and has not revoked; looked up through
+`Core.app_for_token`), or, under the default dev auth, `DEV` (the owner and every app). Owner-only
+routes: memory views, dispatches, explain, converse and `POST`/`DELETE /v0/apps/{app}/token`. An
+app posts, streams and updates its manifest only as itself; the API hands the principal's app to
+`Doorbell.ingest`, which rejects a batch with a foreign `source.app` (403) before anything is
+recorded. `/_demo` routes serve loopback clients only, and `ppma serve --profile demo` refuses a
+non-loopback host.
+
 It also serves **PPMA's own GUI** (`api/gui.py`, static files in `api/gui_assets/`) at `/app/`: the
 feed, model setup, linked apps and import. The GUI is a client like any other (HTTP only, through
 `js/client.js`); the Electron shell in `desktop/` opens it (ADR-0027, `docs/specs/ppma-app.md`).
+The page is the owner: it sends the owner token as `X-PPMA-Setup-Token` and as the bearer, and the
+shell starts a new install's sidecar with `--auth strict` (`desktop/sidecar.js`).
 
 ### Runtime — `src/ppma/runtime/` (Built)
 
 The persistent, doorbell-triggered daemon.
 
 - **Doorbell & ingress** — validates app event batches before recording (ledger sequence, dedupe on
-  `id`), enforces ingress rules (`check_inbound`) before anything is recorded (ADR-0011), then routes
+  `id`), checks every message's `source.app` against the caller's app (ADR-0030, 403 `forbidden`)
+  and enforces ingress rules (`check_inbound`) before anything is recorded (ADR-0011), then routes
   new events to lanes. Internal timers and dispatch results enter lanes as typed triggers; they do not
   pass the app-message doorbell. In the demo profile an inbound sequencer (`runtime/ingress/sequencer.py`)
   stages accepted messages durably (the Core's inbound stage, before the `202`) and records them
@@ -364,7 +379,7 @@ import only `common` and the component's own `_common`). Until then, CI enforces
 |---|---|---|
 | API | `api.app`, `api.sse`, `api.auth`, `api.demo` (`/_demo` only) | `recall` read route and MCP (ADR-0020, #94) |
 | Runtime | `runtime.service`, `lanes`, `delivery`, `dispatches`; `runtime.ingress.{doorbell, router, sequencer}`; `runtime.timers.{activation, scheduler}`; `runtime.demo.{controller, clock, tap, activity, ids}` | command delivery/expiry recovery (#92) |
-| Epistemic Core | `core.core` (the `Core` seam), `triggers`, `decisions`, `records`, `observations`, `calibration`, `expiry`, `commit`, `dispatch_diagnostics`, `asking`, `views`; `core.facade` (facade: `commits`, `events`, `wake`, `timers`, `imports`); `core.surface.*` (entry, primitives, verbs, categories, render, chunking, size); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, tools, wakes, work) | flow-policy check (#137); media routing live; Codex/opencode agents |
+| Epistemic Core | `core.core` (the `Core` seam), `triggers`, `decisions`, `records`, `observations`, `calibration`, `expiry`, `commit`, `credentials` (app tokens as committed records, ADR-0030), `dispatch_diagnostics`, `asking`, `views`; `core.facade` (facade: `commits`, `events`, `wake`, `timers`, `imports`); `core.surface.*` (entry, primitives, verbs, categories, render, chunking, size); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, tools, wakes, work) | flow-policy check (#137); media routing live; Codex/opencode agents |
 | Missions | `missions.sandbox`, `worker`, `staging` | scope (#169); long-lived missions (#170); durability (#171); isolation (#164) |
 | Storage | `storage.ports.read`, `write`; `storage.adapters.memory`, `sqlite` | other backends; a derived index builder |
 | HyperAgent | `hyper_agent.ports.{types, harness, errors, ask, tasks}`; `hyper_agent.adapters.agents.{fake, claude_code, openai_compat, llm_client, replay, routing}`, `adapters.harnesses.ask`, `adapters.replay.cassette` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
@@ -600,7 +615,8 @@ accepted as an effect, and the published dispatch event schema remains unchanged
 ## 12. Open questions
 
 The open questions live in `AGENTS.md` §15. One addition from this document: **which agents may read a
-space's memory** (ADR-0020) — it belongs to the existing auth question.
+space's memory** (ADR-0020) — auth v0 (ADR-0030) makes those reads owner-only until reads are
+filtered by principal and flow policy (#137).
 
 Decided on 2026-10-13, ADRs still to write: the bridge and connectors (#137), flow policy (#137),
 HyperAgent's scope (#153), Missions (#169), component boundaries and `common` (#152).

@@ -58,8 +58,9 @@ contracts-ts: ## Generate the TS SDK types from openapi.json (not in make check)
 	npm --prefix contracts/ts ci
 	npm --prefix contracts/ts run build
 
-conformance-fake: ## Phase 2: boot the fake backend and run the conformance suite against it
-	$(RUN) python scripts/conformance_fake.py
+conformance-fake: ## Phase 2: boot the fake backend and run the conformance suite, dev then strict auth
+	$(RUN) python scripts/conformance_fake.py --auth dev
+	$(RUN) python scripts/conformance_fake.py --auth strict
 
 conformance: ## Phase 2: run the conformance suite against PPMA_BASE_URL
 	$(RUN) pytest --pyargs ppma_conformance.suite

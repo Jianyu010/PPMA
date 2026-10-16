@@ -8,7 +8,8 @@ from pathlib import Path
 
 import uvicorn
 
-from ppma.bootstrap import build
+from ppma.api.demo import is_loopback
+from ppma.bootstrap import AUTH_MODES, build
 
 
 def _log_to_stderr() -> None:
@@ -39,6 +40,15 @@ def main(argv: list[str] | None = None) -> int:
         "--plugins", type=Path, help="Directory of suite plug-ins registered at startup."
     )
     serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument(
+        "--auth",
+        default="dev",
+        choices=AUTH_MODES,
+        help=(
+            "dev: any bearer token is the owner and every app (app development); strict: the "
+            "owner token (PPMA_OWNER_TOKEN or ~/.config/ppma/setup-token) and minted app tokens."
+        ),
+    )
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--suite-guide", type=Path, help="UTF-8 Markdown suite guide (demo only).")
     serve.add_argument(
@@ -98,6 +108,10 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--cassette-reuse is only valid with --inference record")
         if args.settle_timeout is not None and args.settle_timeout <= 0:
             parser.error("--settle-timeout must be greater than 0")
+        if args.profile == "demo" and not is_loopback(args.host):
+            parser.error(
+                "--profile demo mounts unauthenticated /_demo routes; bind a loopback host"
+            )
         _log_to_stderr()
         app = build(
             args.profile,
@@ -113,6 +127,7 @@ def main(argv: list[str] | None = None) -> int:
             agent_model=args.agent_model,
             plugins=args.plugins,
             resume=args.resume,
+            auth=args.auth,
         )
         uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0

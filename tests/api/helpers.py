@@ -19,7 +19,7 @@ import anyio
 from pydantic import BaseModel
 
 from ppma.api.app import create_app
-from ppma.api.auth import DevTokenAuth
+from ppma.api.auth import Authenticator, DevTokenAuth
 from ppma.core.facade import EpistemicCore
 from ppma.core.views import Views
 from ppma.runtime.service import Runtime
@@ -66,14 +66,16 @@ class Response:
         return json.loads(self.body)
 
 
-def build_app(root: Path, *, heartbeat_interval: float = 0.05) -> AppBuilt:
-    """Wire the real Core + Runtime over in-memory stores and wrap them in the API."""
+def build_app(
+    root: Path, *, heartbeat_interval: float = 0.05, auth: Authenticator | None = None
+) -> AppBuilt:
+    """Wire the real Core + Runtime over in-memory stores and wrap them in the API (dev auth)."""
     built = runtime_helpers.build_runtime(root)
     app = create_app(
         built.runtime,
         built.views,
         built.core,
-        auth=DevTokenAuth(),
+        auth=auth or DevTokenAuth(),
         heartbeat_interval=heartbeat_interval,
     )
     return AppBuilt(
@@ -133,10 +135,10 @@ def command(space: str, type_: str, target: str, *, app: str = "notes") -> Messa
 
 @asynccontextmanager
 async def running_backend(
-    root: Path, *, heartbeat_interval: float = 0.05
+    root: Path, *, heartbeat_interval: float = 0.05, auth: Authenticator | None = None
 ) -> AsyncIterator[AppBuilt]:
     """Build a fake-backed app and start/stop its Runtime around the test."""
-    built = build_app(root, heartbeat_interval=heartbeat_interval)
+    built = build_app(root, heartbeat_interval=heartbeat_interval, auth=auth)
     await built.runtime.start()
     try:
         yield built
@@ -159,11 +161,13 @@ async def open_stream(
     headers: Mapping[str, str] | None = None,
     body: bytes = b"",
     start_timeout: float | None = 10.0,
+    client: tuple[str, int] = ("127.0.0.1", 50000),
 ) -> tuple[int, list[tuple[bytes, bytes]], AsyncGenerator[bytes, None]]:
     """Start one ASGI request and return its status, headers and a streaming body iterator.
 
     ``start_timeout`` bounds the wait for the response to start (``None``: no bound, for a route
-    that answers only once slow work is done, such as a live ``/_demo/drain``).
+    that answers only once slow work is done, such as a live ``/_demo/drain``). ``client`` is the
+    peer address; the default is loopback, as for a local app.
     """
     header_items = dict(headers or {})
     base, _, query = path.partition("?")
@@ -181,7 +185,7 @@ async def open_stream(
             for name, value in header_items.items()
         ],
         "server": ("testserver", 80),
-        "client": ("testclient", 50000),
+        "client": client,
         "root_path": "",
     }
 
@@ -241,11 +245,18 @@ async def request(
     headers: Mapping[str, str] | None = None,
     body: bytes = b"",
     start_timeout: float | None = 10.0,
+    client: tuple[str, int] = ("127.0.0.1", 50000),
 ) -> Response:
     """Run one request to completion and return the full response (``start_timeout``: as in
     ``open_stream``)."""
     status, header_list, body_iter = await open_stream(
-        app, method, path, headers=headers, body=body, start_timeout=start_timeout
+        app,
+        method,
+        path,
+        headers=headers,
+        body=body,
+        start_timeout=start_timeout,
+        client=client,
     )
     chunks: list[bytes] = []
     async for chunk in body_iter:

@@ -79,3 +79,11 @@ def test_no_token_omits_authorization_header() -> None:
     assert request.method == "GET"
     assert request.url.path == "/v0/spaces/conf-1/dispatches"
     assert "authorization" not in request.headers
+
+
+def test_token_routes_build_urls_from_the_route_table() -> None:
+    minted = _capture("owner", lambda c: c.issue_app_token("notes", revoke_previous=True))
+    assert (minted.method, minted.url.path) == ("POST", "/v0/apps/notes/token")
+    assert json.loads(minted.content) == {"revoke_previous": True}
+    revoked = _capture("owner", lambda c: c.revoke_app_token("notes"))
+    assert (revoked.method, revoked.url.path) == ("DELETE", "/v0/apps/notes/token")

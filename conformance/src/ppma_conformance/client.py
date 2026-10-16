@@ -65,6 +65,16 @@ class ConformanceClient:
         """``PUT /v0/apps/{app}/manifest`` (register / update an app manifest)."""
         return self._client.put(self._path("put_manifest", app=app), json=_json(body))
 
+    def issue_app_token(self, app: str, *, revoke_previous: bool = False) -> httpx.Response:
+        """``POST /v0/apps/{app}/token`` (owner only: mint or rotate an app token)."""
+        return self._client.post(
+            self._path("issue_app_token", app=app), json={"revoke_previous": revoke_previous}
+        )
+
+    def revoke_app_token(self, app: str) -> httpx.Response:
+        """``DELETE /v0/apps/{app}/token`` (owner only: revoke every token of the app)."""
+        return self._client.delete(self._path("revoke_app_token", app=app))
+
     def post_messages(self, space: str, body: JsonBody) -> httpx.Response:
         """``POST /v0/spaces/{space}/messages`` (ingest a batch of events)."""
         return self._client.post(self._path("post_messages", space=space), json=_json(body))

@@ -32,7 +32,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from ppma.api.app import create_app
-from ppma.api.auth import DevTokenAuth
+from ppma.api.auth import Authenticator, DevTokenAuth, StrictAuth, owner_token
 from ppma.bootstrap.demo_config import load_guide
 from ppma.bootstrap.wiring import (
     AGENTS,
@@ -69,6 +69,8 @@ from ppma_contracts.ids import new_ulid
 logger = logging.getLogger(__name__)
 
 _PROFILES = ("fake", "demo")
+AUTH_MODES = ("dev", "strict")
+"""``--auth``: dev accepts any token as the owner and every app; strict is ADR-0030."""
 INFERENCE_MODES = ("live", "record", "replay")
 """``--inference``: live agent calls, or a live agent recorded into / replayed from a cassette."""
 
@@ -242,6 +244,7 @@ def _build_fake(
     *,
     agent: Agent | None = None,
     plugins: Sequence[PluginSeed] = (),
+    auth: Authenticator | None = None,
 ) -> FastAPI:
     runtime, built_core, views = _wire(sandbox_root, agent=agent, plugins=plugins)
 
@@ -253,7 +256,7 @@ def _build_fake(
         finally:
             await runtime.stop()
 
-    return create_app(runtime, views, built_core, auth=DevTokenAuth(), lifespan=lifespan)
+    return create_app(runtime, views, built_core, auth=auth or DevTokenAuth(), lifespan=lifespan)
 
 
 def _build_demo(
@@ -268,6 +271,7 @@ def _build_demo(
     plugins: Sequence[PluginSeed] = (),
     live: bool = False,
     inbound_max_hold: float = DEFAULT_MAX_HOLD_S,
+    auth: Authenticator | None = None,
 ) -> FastAPI:
     # The first take of a process is generation 0; each reset builds the next (ids stay unique).
     # ``agent_factory`` builds the agent per generation on that generation's clock: the
@@ -354,7 +358,7 @@ def _build_demo(
         built.runtime,
         built.views,
         built.core,
-        auth=DevTokenAuth(),
+        auth=auth or DevTokenAuth(),
         lifespan=lifespan,
         demo=controller,
     )
@@ -402,6 +406,7 @@ def build(
     plugins: Path | None = None,
     agent_instance: Agent | None = None,
     cassette_reuse: bool = False,
+    auth: str = "dev",
 ) -> FastAPI:
     """Wire the requested profile into a ready-to-serve FastAPI app.
 
@@ -418,8 +423,17 @@ def build(
     confidence TOML. ``settle_timeout`` (demo only) bounds a clock move's settle wait: 5 s by
     default, 1800 s with a live agent; a value given explicitly is kept as it is.
     ``take_dir``/``resume`` (demo only) put the take in a fixed directory that survives a restart
-    and can be reopened with ``resume`` (PPMA#227).
+    and can be reopened with ``resume`` (PPMA#227). ``auth`` is ``dev`` (any token) or ``strict``
+    (ADR-0030: the owner token from ``ppma.api.auth.owner_token`` and minted app tokens).
     """
+    if auth not in AUTH_MODES:
+        raise ValueError(f"unknown auth {auth!r}; known: {', '.join(AUTH_MODES)}")
+    authenticator: Authenticator = StrictAuth(owner_token()) if auth == "strict" else DevTokenAuth()
+    if auth == "strict" and profile == "fake":
+        logger.warning(
+            "--auth strict over the fake profile's in-memory store: manifests and app tokens "
+            "are lost when PPMA stops; re-register and re-mint every app after a restart"
+        )
     if agent not in AGENTS:
         raise ValueError(f"unknown agent {agent!r}; known: {', '.join(AGENTS)}")
     if profile not in _PROFILES:
@@ -476,7 +490,9 @@ def build(
     if profile != "demo":
         sandbox_root = sandbox_root or Path(tempfile.mkdtemp(prefix="ppma-sandbox-"))
         sandbox_root.mkdir(parents=True, exist_ok=True)
-        return _build_fake(sandbox_root, agent=agent_factory(_utcnow), plugins=plugin_files)
+        return _build_fake(
+            sandbox_root, agent=agent_factory(_utcnow), plugins=plugin_files, auth=authenticator
+        )
 
     take = TakeDirectory(take_dir) if take_dir is not None else None
     resume_start = take.prepare(resume=resume) if take is not None else None
@@ -495,4 +511,5 @@ def build(
         plugins=plugin_files,
         live=live,
         inbound_max_hold=V0_LIVE_MAX_HOLD_S if live else DEFAULT_MAX_HOLD_S,
+        auth=authenticator,
     )
