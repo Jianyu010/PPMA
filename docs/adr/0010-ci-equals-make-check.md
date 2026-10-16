@@ -1,6 +1,6 @@
 # ADR-0010: CI runs `make check` and nothing else
 
-- Status: Accepted; amended by ADR-0021 (Proposed) — `make check` stays tier 1 of a layered CI
+- Status: Accepted; amended by ADR-0021 — `make check` stays tier 1 of a layered CI
 - Date: 2026-10-08
 
 ## Context

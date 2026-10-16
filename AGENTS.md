@@ -201,7 +201,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `--core`, `core/deliberation.py`, `core/gate.py`, `core/pipeline/`, the legacy `EpistemicCore`
   facade, the legacy `Views` and the System-1 `Router` (the v0 ones take their names),
   `--inference builtin`, `--inference-fixtures`, `--intake-batch-size`; `--inference` is
-  `live|record|replay`. `core/core.py` is the `Core` seam only. ADR-0025 and ADR-0026 (Proposed)
+  `live|record|replay`. `core/core.py` is the `Core` seam only. ADR-0025 and ADR-0026
   record the decisions. Still to go: `core/memory/` (S2), the six model ports, the model/harness
   adapters and the hand-written fixtures (S3), the fixture golden (S4), the docs sweep (S5).
 - 2026-10-16 — **Memory kernel removed (#278 S2)**: `core/memory/` (items, hubs, reducer,
@@ -223,7 +223,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - 2026-10-16 — **Scenario gate removed (#318)**: the demo video is recorded, so the fixture take
   has no job left. `ci/` (the S1+S2 golden and the suite pin), `make scenarios`/`scenarios-bless`,
   the gate's scenario job and the nightly's takes are gone; `merge-gate` follows `ready` and tier
-  1; the nightly is tier 1. ADR-0021 is amended (Proposed). Verification is functional (spec §17).
+  1; the nightly is tier 1. ADR-0021 is amended. Verification is functional (spec §17).
 - 2026-10-16 — **Runtime seams of the legacy path removed (#319)**: the in-memory command-expiry
   timers (`ExpiryTimers`, `Runtime(expiry_grace=…)`; every expiry is a committed timer, its grace
   is `ExpiryPolicy.grace`), the sequencer's intake batches and `Doorbell.record_batch` (PPMA#168;
@@ -235,6 +235,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   decision fields of the legacy pipeline are gone (`hub_id`, `effect_key`, `scored_by`,
   `CommandDraft.sources`, `return_to`); the resume id scan reads entry ids instead of hub and item
   ids (a resumed take could otherwise reissue an entry's id). "v0" stays the spec's name.
+- 2026-10-16 — **ADRs accepted (owner)**: ADR-0025 (entries and surfaces) and ADR-0026 (the Ingestor,
+  the Commander, `ask`) are accepted; they supersede ADR-0016, 0017, 0018, 0019 and 0022 and amend
+  ADR-0008, 0009 and 0013. ADR-0021 (layered CI) is accepted as amended (no scenario gate).
+  Record/replay for demos and a replayed nightly: #324.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).

@@ -1,8 +1,8 @@
 # ADR-0025: Entries and surfaces replace memory items and hubs
 
-- Status: Proposed (#305, with the strip of the legacy pipeline; drafted for the owner's review)
+- Status: Accepted (2026-10-16, owner, #305)
 - Date: 2026-10-16
-- On acceptance, supersedes: ADR-0016 (memory model: items, tiers, fixed shape), ADR-0018 (the
+- Supersedes: ADR-0016 (memory model: items, tiers, fixed shape), ADR-0018 (the
   surface: hubs and attention); amends ADR-0013 and ADR-0017's scope rule (categories and verbs
   are extension-only plug-ins, never overrides)
 - Spec: `docs/specs/epistemic-core-v0.md` §4, §5, §7, §9–§12

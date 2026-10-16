@@ -1,6 +1,6 @@
 # ADR-0022: Route A inference for the Wed 2026-10-21 demo
 
-- Status: Accepted
+- Status: Superseded by ADR-0026 (2026-10-16); was Accepted
 - Date: 2026-10-13
 - Related: ADR-0006 (calibrated confidence), ADR-0008 (ports and adapters), ADR-0009 (one
   Deliberation core), ADR-0013 (no domain modules)
