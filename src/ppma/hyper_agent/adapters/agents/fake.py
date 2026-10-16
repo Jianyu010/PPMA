@@ -23,6 +23,7 @@ from ppma.hyper_agent.ports import (
     AskRequest,
     ModelProvenance,
     OptionsShape,
+    Task,
     TextShape,
     Usage,
 )
@@ -97,13 +98,13 @@ def default_answer(request: AskRequest) -> Any:
     if isinstance(request.shape, OptionsShape):
         return request.shape.options[0]
     categories = _names(block_value(request, "CATEGORIES"))
-    if task == "ingest.gate":
+    if task == Task.INGEST_GATE:
         return {
             "verdict": "digest",
             "categories": categories[:1],
             "reason": "fake agent: digest into the first offered category",
         }
-    if task in ("ingest.extract", "ingest.batch_extract"):
+    if task in (Task.INGEST_EXTRACT, Task.INGEST_BATCH_EXTRACT):
         events = _events(request) or [{}]
         records: list[dict[str, Any]] = []
         for event in events:
@@ -114,11 +115,11 @@ def default_answer(request: AskRequest) -> Any:
                     "data": {},
                 }
                 event_id = _event_id(event)
-                if task == "ingest.batch_extract" and event_id is not None:
+                if task == Task.INGEST_BATCH_EXTRACT and event_id is not None:
                     record["event_id"] = event_id
                 records.append(record)
         return {"records": records, "other_categories": []}
-    if task in ("ingest.jurisdiction", "ingest.batch_jurisdiction"):
+    if task in (Task.INGEST_JURISDICTION, Task.INGEST_BATCH_JURISDICTION):
         offered = block_value(request, "RECORDS")
         count = len(offered) if isinstance(offered, list) else 0
         return {
@@ -132,9 +133,9 @@ def default_answer(request: AskRequest) -> Any:
             ],
             "deviations": [],
         }
-    if task == "ingest.trim":
+    if task == Task.INGEST_TRIM:
         return {"apply": [], "deviations": []}
-    if task == "command.decide":
+    if task == Task.COMMAND_DECIDE:
         return {
             "review": "fake agent: nothing to do.",
             "commands": [],
@@ -143,9 +144,9 @@ def default_answer(request: AskRequest) -> Any:
             "unmet": [],
             "silence": "fake agent: nothing to do",
         }
-    if task == "command.exit_check":
+    if task == Task.COMMAND_EXIT_CHECK:
         return {"verdict": "let_go", "until": None, "reason": "fake agent: let go"}
-    if task == "mission.run":
+    if task == Task.MISSION_RUN:
         return {
             "outcome": "completed",
             "report": "fake agent: the mission completed with nothing to report.",

@@ -242,6 +242,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - 2026-10-16 — **Contracts 0.3.0 released** (`contracts-v0.3.0`, #296): `import.*` session types,
   `Explanation.summary`/`steps`, `StatementOrigin.app`, and `import` as a reserved namespace.
   Suites pin the tag; the suite's move to it waits for the bridge (#137).
+- 2026-10-16 — **Task registry (#333)**: `hyper_agent/ports/tasks.py` holds `Task` and
+  `check_route_key`; every `AskRequest.task` (the Ingestor's, the Commander's, converse, missions)
+  comes from it, `RoutingAgent` checks each table key and `Profile.routing` each mapping key at
+  construction, and the core's old string constants stay as aliases, so a misspelt task or media
+  class fails at startup instead of routing silently to the default agent.
 - 2026-10-16 — **PPMA app shell (#283; #284–#288)**: PPMA serves its own GUI at `/app/` (feed,
   *Configure your model*, *Link your apps*; plain HTML/CSS/ES modules in `api/gui_assets/`). Each
   area runs on a live `/_local/*` route when one exists, else a labelled preview: engines target

@@ -6,7 +6,7 @@ implementations in ``ppma.hyper_agent.adapters``. Core code depends on these por
 vendor SDK.
 
 Modules: ``types`` (shared value types), ``ask`` (the agent port), ``harness`` (the
-agent-harness port), ``errors`` (failure classification).
+agent-harness port), ``errors`` (failure classification), ``tasks`` (the ask task registry).
 """
 
 from ppma.hyper_agent.ports.ask import (
@@ -38,9 +38,11 @@ from ppma.hyper_agent.ports.harness import (
     DispatchResult,
     Harness,
 )
+from ppma.hyper_agent.ports.tasks import MEDIA_CLASSES, Task, check_route_key
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
 __all__ = [
+    "MEDIA_CLASSES",
     "Agent",
     "AnswerShape",
     "AnswerShapeError",
@@ -61,9 +63,11 @@ __all__ = [
     "ModelProvenance",
     "OptionsShape",
     "PermanentInferenceError",
+    "Task",
     "TextShape",
     "ToolSpec",
     "TransientInferenceError",
     "Usage",
+    "check_route_key",
     "is_transient",
 ]
