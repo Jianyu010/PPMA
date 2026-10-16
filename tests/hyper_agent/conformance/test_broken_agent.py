@@ -1,0 +1,101 @@
+"""A deliberately broken in-test ``Agent`` that every conformance check must reject.
+
+The kit only has value if it bites. ``BrokenAgent`` breaks every rule at once: it reports
+``calibrated=True``, sets both ``text`` and ``json``, and raises a bare ``TimeoutError`` instead of
+a ``TransientInferenceError``. Each relevant check must raise ``AssertionError`` on it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import UTC, datetime
+
+import pytest
+
+from ppma.hyper_agent.ports import (
+    AskAnswer,
+    AskRequest,
+    ModelProvenance,
+    Usage,
+)
+from tests.hyper_agent.conformance.kit import (
+    AgentConformance,
+    EngineBehaviour,
+    EngineScript,
+    ScriptedAgentFactory,
+    check_budget,
+    check_failure_classes,
+    check_honesty,
+    check_json_shape,
+    check_one_reask,
+    check_options_shape,
+    check_text_shape,
+)
+
+FIXED_TIME = datetime(2026, 10, 16, 8, 0, 0, tzinfo=UTC)
+
+
+class BrokenAgent:
+    """An adapter that violates every ``ask``-port rule the kit checks."""
+
+    def __init__(self, script: EngineScript) -> None:
+        self._script = script
+
+    @property
+    def name(self) -> str:
+        return "broken"
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        if self._script.behaviour in (EngineBehaviour.TIMEOUT, EngineBehaviour.SLOW):
+            raise TimeoutError("bare, not a TransientInferenceError")
+        return AskAnswer(
+            text="both text and json are set",
+            json={"verdict": "digest"},
+            options={"attend": 1.0, "ignore": 0.0},
+            calibrated=True,
+            provenance=ModelProvenance(adapter="broken", model=None, at=FIXED_TIME),
+            usage=Usage(),
+            calls=1,
+        )
+
+
+def _broken_factory(script: EngineScript) -> BrokenAgent:
+    return BrokenAgent(script)
+
+
+def test_broken_factory_satisfies_the_protocol() -> None:
+    """The broken factory is a valid ``ScriptedAgentFactory`` (so the checks really run)."""
+    factory: ScriptedAgentFactory = _broken_factory
+    assert factory(EngineScript.ok_json({})).name == "broken"
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        check_json_shape,
+        check_text_shape,
+        check_options_shape,
+        check_one_reask,
+        check_failure_classes,
+        check_honesty,
+        check_budget,
+    ],
+    ids=[
+        "json_shape",
+        "text_shape",
+        "options_shape",
+        "one_reask",
+        "failure_classes",
+        "honesty",
+        "budget",
+    ],
+)
+def test_broken_agent_fails_the_check(check: Callable[[ScriptedAgentFactory], None]) -> None:
+    """Every check rejects the broken adapter (proving the kit bites)."""
+    with pytest.raises(AssertionError):
+        check(_broken_factory)
+
+
+def test_agent_conformance_base_is_not_collected() -> None:
+    """The base class is imported for subclassing only; pytest must not collect it."""
+    assert not AgentConformance.__name__.startswith("Test")
