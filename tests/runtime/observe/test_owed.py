@@ -2,6 +2,8 @@
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from ppma.core.observations import LedgerObserved
 from ppma.runtime.observe.owed import OwedAnswers
 from ppma.storage.ports.read import LedgerEntry
@@ -65,3 +67,22 @@ def test_a_listener_in_another_space_does_not_owe_this_spaces_command() -> None:
     owed = OwedAnswers(lambda: _AT, lambda: {("other", "notes")})
     _observe(owed, _command())
     assert owed.count() == 0
+
+
+def test_expired_commands_are_dropped_on_write_and_the_map_is_capped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ppma.runtime.observe import owed as module
+
+    monkeypatch.setattr(module, "OWED_LIMIT", 3)
+    now = [_AT]
+    owed = OwedAnswers(lambda: now[0], lambda: set())
+    first = _command().model_copy(update={"expires_at": _AT + timedelta(minutes=1)})
+    _observe(owed, first)
+    now[0] = _AT + timedelta(minutes=2)
+    _observe(owed, _command())
+    assert first.id not in owed._owed, "an expired command is dropped without a settle"
+    later = [_command() for _ in range(4)]
+    for message in later:
+        _observe(owed, message)
+    assert list(owed._owed) == [message.id for message in later[-3:]]

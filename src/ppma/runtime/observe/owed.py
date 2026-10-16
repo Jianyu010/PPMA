@@ -17,9 +17,16 @@ from ppma.core.observations import LedgerObserved, Observation
 from ppma_contracts.envelope import Kind
 from ppma_contracts.standard import UI_ASK
 
+OWED_LIMIT = 10_000
+"""Commands kept at most; past it the oldest go (a long-running server must not grow forever)."""
+
 
 class OwedAnswers:
-    """Commands issued and not yet answered, by id, with their target and deadline."""
+    """Commands issued and not yet answered, by id, with their target and deadline.
+
+    Pruned on every new command as well as on every read: an expired command is no longer owed,
+    and at most ``OWED_LIMIT`` are kept, so a server nobody settles does not grow without end.
+    """
 
     def __init__(
         self,
@@ -36,7 +43,15 @@ class OwedAnswers:
             return
         message = observation.entry.message
         if message.kind is Kind.COMMAND and message.source.app == "ppma" and message.type != UI_ASK:
+            self._prune(self._now())
             self._owed[message.id] = (message.space, message.target, message.expires_at)
+            while len(self._owed) > OWED_LIMIT:
+                del self._owed[next(iter(self._owed))]
+
+    def _prune(self, now: datetime) -> None:
+        for command_id, (_, _, expires) in list(self._owed.items()):
+            if expires is not None and expires <= now:
+                del self._owed[command_id]  # expiry records the silence; nothing is owed
 
     def answered(self, command_id: str | None) -> None:
         """An outcome for ``command_id`` was admitted."""
@@ -45,9 +60,7 @@ class OwedAnswers:
     def count(self) -> int:
         """How many commands a listening app still owes an outcome for, within their deadlines."""
         now, listening = self._now(), self._listening()
-        for command_id, (_, _, expires) in list(self._owed.items()):
-            if expires is not None and expires <= now:
-                del self._owed[command_id]  # expiry records the silence; nothing is owed
+        self._prune(now)
         return sum(
             1
             for space, target, expires in self._owed.values()
