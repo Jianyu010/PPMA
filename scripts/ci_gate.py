@@ -196,6 +196,14 @@ def auto_policy_problems(gh: GitHub, pr: dict[str, Any]) -> list[str]:
     author = (pr.get("user") or {}).get("login")
     if not isinstance(author, str) or not author or gh.role(author) not in AUTO_ROLES:
         reasons.append("author does not have repository write permission")
+    # Crossing private-repository boundaries needs separate owner authorization.
+    allowed = {
+        login.strip()
+        for login in os.environ.get("AUTO_ADMISSION_ALLOWED_AUTHORS", "").split(",")
+        if login.strip()
+    }
+    if author not in allowed:
+        reasons.append("author not approved for automated cross-repo source access")
     sha = (pr.get("head") or {}).get("sha")
     if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
         reasons.append("invalid PR head")

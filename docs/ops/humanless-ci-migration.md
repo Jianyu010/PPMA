@@ -98,3 +98,20 @@ Local no-provider tests:
 
 Until the paired deployment and validations complete, auto admission is
 implemented but not established as an effective hosted merge policy.
+
+## Cross-repository source disclosure safeguard
+
+AUTO_ADMISSION_ALLOWED_AUTHORS must be set to an explicit comma-separated
+allowlist of authors whom the owners have approved to run code with access
+to BOTH private repositories. Repository write permission alone is not
+sufficient. Missing/empty allowlist fails closed even if auto admission is
+enabled. The default is no automatically admitted authors.
+
+Source bundles uploaded as short-retention artifacts can be visible to
+users who can access Actions artifacts in the executing repository. Because
+they can contain private partner source (and its Git history), both owners
+must explicitly approve the artifact access audience, retention, and any
+cross-repository source-sharing implications before enabling this path.
+A future reduced-snapshot transfer is preferable to a full-history bundle.
+Do not enable automation if the partner source must not be exposed to
+the candidate execution environment or its artifact readers.

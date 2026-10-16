@@ -553,6 +553,12 @@ def validate(root: Path) -> list[str]:
             == "${{ vars.AUTO_ADMISSION_ENABLED }}"
             and finish_job["steps"][-1].get("env", {}).get("AUTO_ADMISSION_ENABLED")
             == "${{ vars.AUTO_ADMISSION_ENABLED }}"
+            and guard_job["steps"][-1].get("env", {}).get(
+                "AUTO_ADMISSION_ALLOWED_AUTHORS"
+            ) == "${{ vars.AUTO_ADMISSION_ALLOWED_AUTHORS }}"
+            and finish_job["steps"][-1].get("env", {}).get(
+                "AUTO_ADMISSION_ALLOWED_AUTHORS"
+            ) == "${{ vars.AUTO_ADMISSION_ALLOWED_AUTHORS }}"
             and "--mode ${{ needs.guard.outputs.mode }}" in str(
                 finish_job["steps"][-1].get("run", "")
             )

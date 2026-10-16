@@ -54,6 +54,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           REQUIRED_CHECKS: check,hygiene,ci-integrity
           AUTO_ADMISSION_ENABLED: ${{ vars.AUTO_ADMISSION_ENABLED }}
+          AUTO_ADMISSION_ALLOWED_AUTHORS: ${{ vars.AUTO_ADMISSION_ALLOWED_AUTHORS }}
         run: python3 scripts/ci_gate.py guard
 
   suite-source:
@@ -201,6 +202,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           REQUIRED_CHECKS: check,hygiene,ci-integrity
           AUTO_ADMISSION_ENABLED: ${{ vars.AUTO_ADMISSION_ENABLED }}
+          AUTO_ADMISSION_ALLOWED_AUTHORS: ${{ vars.AUTO_ADMISSION_ALLOWED_AUTHORS }}
         run: >-
           python3 scripts/ci_gate.py finish
           --pr ${{ needs.guard.outputs.pr }}

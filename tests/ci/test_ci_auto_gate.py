@@ -7,10 +7,17 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from scripts.ci_gate import GitHub, auto_guard, auto_policy_problems, finish, trusted_tier1
 
 SHA = "a" * 40
 REQUIRED = ["check", "hygiene", "ci-integrity"]
+
+
+@pytest.fixture(autouse=True)
+def approved_cross_repo_author(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AUTO_ADMISSION_ALLOWED_AUTHORS", "writer")
 
 
 class FakeAutoGitHub(GitHub):
@@ -149,3 +156,12 @@ def test_scenario_failure_blocks_even_if_all_other_facts_pass() -> None:
     gh = FakeAutoGitHub()
     finish(gh, 23, SHA, "failure", "run", REQUIRED, auto=True, auto_enabled=True)
     assert gh.statuses[-1][1] == "failure"
+
+
+def test_unapproved_author_cannot_access_cross_repo_sources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("AUTO_ADMISSION_ALLOWED_AUTHORS", raising=False)
+    gh = FakeAutoGitHub()
+    assert auto_policy_problems(gh, gh.pr)
+    assert not auto_guard(gh, 23, SHA, REQUIRED, "run")
