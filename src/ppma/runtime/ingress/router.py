@@ -3,9 +3,9 @@
 There is no model call here: whether an app event matters is the Core's question (the
 Ingestor's gate, spec §16). ``user.*`` events go straight to the interactive lane: a user is
 waiting, so they outrank app facts and are never triaged away. Standard types (``command.outcome``,
-``import.*``, …) go to the background lane; an app event recorded while the space has an open
-import session goes to **no lane** (record only: batch intake reads it from the ledger when the
-session closes); every other app event goes to the background lane.
+``import.*``, …) go to the background lane; an app event or an ``import.item`` recorded while the
+space has an open import session goes to **no lane** (record only: batch intake reads it from the
+ledger when the session closes); every other app event goes to the background lane.
 """
 
 from typing import Protocol
@@ -13,7 +13,7 @@ from typing import Protocol
 from ppma.core.triggers import BACKGROUND as BACKGROUND_PROFILE
 from ppma.core.triggers import INTERACTIVE as INTERACTIVE_PROFILE
 from ppma_contracts.envelope import Message
-from ppma_contracts.standard import IMPORT_FINISHED, IMPORT_STARTED, STANDARD_TYPES
+from ppma_contracts.standard import IMPORT_FINISHED, IMPORT_ITEM, IMPORT_STARTED, STANDARD_TYPES
 
 _USER_NAMESPACE = "user."
 _IMPORT_NAMESPACE = "import."
@@ -66,7 +66,7 @@ class Router:
             elif self._core.open_import_id(space) == import_id:
                 self._closing[space] = import_id
             return BACKGROUND_PROFILE.name
-        if message.type in STANDARD_TYPES:
+        if message.type in STANDARD_TYPES and message.type != IMPORT_ITEM:
             return BACKGROUND_PROFILE.name
         if self._open_session(space) is not None:
             return None

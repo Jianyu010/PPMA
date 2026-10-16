@@ -297,6 +297,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   and one wake record per space, so the Commander wakes once. An interrupted import resumes from
   its last committed chunk; a finished one never runs again. The wake lock no longer drops a
   record committed as a running wake ends. Tests: `tests/api/test_restart.py`.
+- 2026-10-17 — **File import from the app (#354)**: gear → Import takes several PDFs, JSON files and
+  photos at once. `POST /_local/imports` keeps each file content-addressed in
+  `~/.local/share/ppma/files/` and posts one import session as the app `files` (`import.started`,
+  an `import.item` per file with `files://sha256/<hex>` in `resources`, `import.finished`).
+  `import.item` is now a session member (router and batch intake). The agents resolve `files://`
+  through the file store (inlined up to 20 MB); Claude Code reads images and PDFs as files.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).

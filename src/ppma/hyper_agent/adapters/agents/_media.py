@@ -5,8 +5,11 @@ not a Core rule: ``media_class`` names the request's media (``image``, ``pdf``, 
 ``None`` when there is nothing attached) so ``RoutingAgent`` can try ``"<task>@<media>"`` first.
 ``resolve_attachments`` is what the real adapters call before rendering: an attachment whose
 ``uri`` is a ``data:`` URI becomes inline bytes (its media type taken from the URI when the
-attachment names none); any other scheme stays a reference for the agent to fetch. A malformed
-``data:`` URI is a ``PermanentInferenceError`` that names the attachment, never its content.
+attachment names none), and one whose ``uri`` is ``files://sha256/<hex>`` (a file the PPMA app
+imported, #354) is read through the ``files`` resolver ``bootstrap`` hands the agent (the data
+directory's file store) and inlined too, up to ``MAX_INLINE_BYTES``. Any other scheme stays a
+reference for the agent to fetch. A malformed ``data:`` URI, a stored file that is gone or one too
+big to inline is a ``PermanentInferenceError`` that names the attachment, never its content.
 Stdlib only (invariant 5).
 """
 
@@ -15,6 +18,7 @@ from __future__ import annotations
 import base64
 import binascii
 import urllib.parse
+from collections.abc import Callable
 from dataclasses import replace
 
 from ppma.hyper_agent.ports import AskRequest, Attachment, PermanentInferenceError
@@ -23,6 +27,13 @@ IMAGE = "image"
 PDF = "pdf"
 TEXT = "text"
 
+FileResolver = Callable[[str], "tuple[str, bytes] | None"]
+"""Reads a ``files://`` URI: ``(media type, bytes)``, or ``None`` when it names no stored file."""
+
+MAX_INLINE_BYTES = 20 * 1024 * 1024
+"""The largest stored file inlined into a question (the import route refuses bigger ones)."""
+
+_FILES_SCHEME = "files://"
 _DATA_SCHEME = "data:"
 _BASE64 = "base64"
 _DEFAULT_DATA_MEDIA_TYPE = "text/plain"  # RFC 2397: the media type when the URI omits it
@@ -85,12 +96,38 @@ def _decode_data_uri(name: str, uri: str) -> tuple[str, bytes]:
     return media_type, data
 
 
-def resolve_attachments(request: AskRequest) -> AskRequest:
-    """Turn ``data:`` URI attachments into inline bytes; leave every other reference as it is."""
-    if not any(_is_data_uri(attachment.uri) for attachment in request.attachments):
+def _is_stored(uri: str | None) -> bool:
+    return uri is not None and uri.startswith(_FILES_SCHEME)
+
+
+def _read_stored(name: str, uri: str, files: FileResolver | None) -> tuple[str, bytes]:
+    """Read a ``files://`` attachment; gone, unreadable or too big is permanent."""
+    found = files(uri) if files is not None else None
+    if found is None:
+        raise PermanentInferenceError(f"attachment {name!r}: the stored file is not available")
+    media_type, data = found
+    if len(data) > MAX_INLINE_BYTES:
+        raise PermanentInferenceError(
+            f"attachment {name!r}: {len(data)} bytes is more than {MAX_INLINE_BYTES} to inline"
+        )
+    return media_type, data
+
+
+def resolve_attachments(request: AskRequest, files: FileResolver | None = None) -> AskRequest:
+    """Inline ``data:`` and ``files://`` attachments; leave every other reference as it is."""
+    if not any(
+        _is_data_uri(attachment.uri) or _is_stored(attachment.uri)
+        for attachment in request.attachments
+    ):
         return request
     resolved: list[Attachment] = []
     for attachment in request.attachments:
+        if _is_stored(attachment.uri):
+            assert attachment.uri is not None
+            media_type, data = _read_stored(attachment.name, attachment.uri, files)
+            mime_type = attachment.mime_type.strip() or media_type
+            resolved.append(Attachment(attachment.name, mime_type, data=data))
+            continue
         if attachment.uri is None or not _is_data_uri(attachment.uri):
             resolved.append(attachment)
             continue

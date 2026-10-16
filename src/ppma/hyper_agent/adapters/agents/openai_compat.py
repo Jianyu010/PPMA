@@ -12,11 +12,12 @@ never sent. Stdlib only (invariant 5).
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from ppma.hyper_agent.adapters.agents._media import resolve_attachments
+from ppma.hyper_agent.adapters.agents._media import FileResolver, resolve_attachments
 from ppma.hyper_agent.adapters.agents._render import (
     RawAnswer,
     ReAsk,
@@ -39,9 +40,16 @@ if TYPE_CHECKING:
 class OpenAIAgent:
     """An OpenAI-compatible chat model as an ``Agent``; see the module docstring."""
 
-    def __init__(self, client: LLMClient, *, clock: Callable[[], datetime]) -> None:
+    def __init__(
+        self,
+        client: LLMClient,
+        *,
+        clock: Callable[[], datetime],
+        files: FileResolver | None = None,
+    ) -> None:
         self._client = client
         self._clock = clock
+        self._files = files
 
     @property
     def name(self) -> str:
@@ -50,7 +58,7 @@ class OpenAIAgent:
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         """One chat completion; re-ask once on a shape failure."""
-        request = resolve_attachments(request)
+        request = await asyncio.to_thread(resolve_attachments, request, self._files)
         base: list[dict[str, str]] = [
             {"role": "system", "content": request.instructions},
             {"role": "user", "content": render_body(request)},

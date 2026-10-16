@@ -52,8 +52,10 @@ action and checks errors, liveness and call counts.
    content-addressed under the data directory and posts, on the one ingestion path,
    `import.started`, one `import.item` per file (the file as a `ResourceRef` with URI
    `files://sha256/<hex>`) and `import.finished`. `files` is an ordinary app id with a registered
-   manifest, not the reserved `ppma`; its id is also its URI scheme, as for every app. The agents
-   read a `files://` URI from the data directory.
+   manifest, not the reserved `ppma`; its id is also its URI scheme, as for every app. Storing a
+   file goes through the Core (`Core.store_file`; only `core.commit` writes through a storage
+   port). The agents read a `files://` URI through a resolver `bootstrap` builds from the file
+   store (HyperAgent never imports Storage) and inline it up to 20 MB, the upload limit.
 
 ## Consequences
 

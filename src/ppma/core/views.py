@@ -9,6 +9,7 @@ manifests read their state records.
 
 from collections.abc import Mapping
 from datetime import datetime
+from typing import Any
 
 from ppma.core import records
 from ppma.core.plugins.registry import PluginRegistry
@@ -108,6 +109,13 @@ class Views:
         if await self._state.get(space, records.decision_key(decision_id)) is None:
             return None
         return await explain(self._state, space, decision_id)
+
+    async def import_sessions(self, space: str) -> list[tuple[str, dict[str, Any]]]:
+        """Every import session of ``space``: ``(import_id, its record)``, read only."""
+        return [
+            (record.key.removeprefix("imports/"), dict(record.value))
+            for record in await self._state.list(space, prefix="imports/")
+        ]
 
     async def manifest(self, app: str) -> AppManifest | None:
         """An app's manifest from the reserved ``SYSTEM_SPACE``, or ``None`` if unregistered."""

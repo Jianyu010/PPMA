@@ -1,6 +1,6 @@
-// Settings → Import (#345). Bring in what already exists: a calendar export, notes, a spreadsheet,
-// a PPMA backup. The importer (the bridge) turns the file into events on the one ingestion path;
-// this page only hands it the file and shows how each import went.
+// Settings → Import (#345, #354). Bring in what already exists: PDFs, JSON exports, photos, notes.
+// PPMA keeps the files and reads them as one import session on the one ingestion path; this page
+// only hands it the files and shows how each import went (it polls while one is being read).
 
 import { imports, PpmaError, sources } from "./client.js";
 import { ago, fill, h, icon } from "./dom.js";
@@ -15,7 +15,31 @@ const STATUS = {
 
 export function renderImport(root) {
   const state = { formats: [], jobs: [], busy: false, message: null };
-  const picker = h("input", { type: "file", hidden: true, onchange: (event) => send(event.target.files) });
+  const picker = h("input", { type: "file", multiple: true, hidden: true, onchange: (event) => send(event.target.files) });
+  let polling = null;
+
+  const watch = () => {
+    const busy = state.jobs.some((job) => job.status === "queued" || job.status === "importing");
+    if (busy && polling === null) {
+      polling = setInterval(async () => {
+        if (!root.isConnected) {
+          clearInterval(polling);
+          polling = null;
+          return;
+        }
+        try {
+          state.jobs = await imports.list();
+        } catch {
+          return;
+        }
+        draw();
+        watch();
+      }, 2000);
+    } else if (!busy && polling !== null) {
+      clearInterval(polling);
+      polling = null;
+    }
+  };
 
   const load = async () => {
     try {
@@ -24,6 +48,7 @@ export function renderImport(root) {
       state.message = describe(error);
     }
     draw();
+    watch();
   };
 
   const accept = () => state.formats.flatMap((f) => f.extensions).join(",");
@@ -83,7 +108,7 @@ export function renderImport(root) {
         },
       },
       icon("import", 30),
-      h("span", { class: "drop-title" }, state.busy ? "Sending…" : "Drop a file here, or choose one"),
+      h("span", { class: "drop-title" }, state.busy ? "Sending…" : "Drop files here, or choose some"),
       h("span", { class: "drop-sub" }, state.formats.length ? accept().replaceAll(",", "  ") : "Calendar, notes, spreadsheets, PPMA backups"),
     );
 
@@ -115,12 +140,10 @@ export function renderImport(root) {
     state.busy = true;
     state.message = null;
     draw();
-    for (const file of list) {
-      try {
-        await imports.upload(file);
-      } catch (error) {
-        state.message = `${file.name}: ${describe(error)}`;
-      }
+    try {
+      await imports.upload(list);
+    } catch (error) {
+      state.message = describe(error);
     }
     picker.value = "";
     try {
@@ -130,6 +153,7 @@ export function renderImport(root) {
     }
     state.busy = false;
     draw();
+    watch();
   };
 
   draw();

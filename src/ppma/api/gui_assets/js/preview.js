@@ -282,10 +282,10 @@ const jobs = sample
 export const imports = {
   formats: async () => clone(FORMATS),
   list: async () => clone(jobs).reverse(),
-  upload: async (file, formatId) => {
+  upload: async (files, formatId) => {
     const job = {
       import_id: `preview-${jobs.length + 1}`,
-      file_name: file.name,
+      file_name: files.map((file) => file.name).join(", "),
       format_id: formatId ?? null,
       status: "not_imported",
       detail: "Preview: not imported. The bridge isn't connected, so the file stayed in this window.",

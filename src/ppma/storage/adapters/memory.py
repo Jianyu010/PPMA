@@ -246,6 +246,15 @@ class InMemoryFileStore:
     async def stat(self, space: str, file_id: str) -> FileRef | None:
         return self._refs.get(space, {}).get(file_id)
 
+    def resolve(self, uri: str) -> tuple[str, bytes] | None:
+        """``(media type, bytes)`` of a ``files://sha256/<hex>`` URI held in any space."""
+        prefix = "files://sha256/"
+        digest = uri[len(prefix) :] if uri.startswith(prefix) else None
+        for space, refs in self._refs.items():
+            if digest is not None and digest in refs:
+                return refs[digest].mime_type, self._data[space][digest]
+        return None
+
     async def read(self, space: str, file_id: str) -> bytes:
         space_data = self._data.get(space, {})
         if file_id not in space_data:

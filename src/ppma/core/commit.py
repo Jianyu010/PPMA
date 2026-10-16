@@ -40,12 +40,13 @@ from ppma.core.observations import (
 )
 from ppma.core.plugins import records as plugins
 from ppma.core.plugins.validate import problems as plugin_problems
-from ppma.storage.ports.read import CommitProvenance, LedgerEntry, StateRecord
+from ppma.storage.ports.read import CommitProvenance, FileRef, LedgerEntry, StateRecord
 from ppma.storage.ports.write import (
     AppendResult,
     CommitResult,
     ConflictError,
     EventLedger,
+    FileStore,
     StateChange,
     StateStore,
 )
@@ -163,9 +164,11 @@ class Committer:
         ids: Callable[[], str] = new_ulid,
         ppma_version: str = PPMA_VERSION,
         observe: Observer | None = None,
+        files: FileStore | None = None,
     ) -> None:
         self._ledger = ledger
         self._state = state
+        self._files = files
         self._clock = clock
         self._ids = ids
         self._ppma_version = ppma_version
@@ -195,6 +198,19 @@ class Committer:
         if not result.duplicate:
             self._observed(LedgerObserved(entry=result.entry))
         return result
+
+    async def store_file(
+        self, space: str, data: bytes, *, mime_type: str, origin_uri: str | None = None
+    ) -> FileRef:
+        """Keep an imported file in the content-addressed file store (#354).
+
+        A file is material, not a belief: storing it changes no state and no ledger entry. What
+        PPMA learns from it comes from the ``import.item`` event that names it, on the one
+        ingestion path. ``RuntimeError`` when this Core was built without a file store.
+        """
+        if self._files is None:
+            raise RuntimeError("this PPMA keeps no files")
+        return await self._files.put(space, data, mime_type=mime_type, origin_uri=origin_uri)
 
     async def register_manifest(self, manifest: AppManifest) -> StateRecord:
         """Store an app manifest under ``records.manifest_key(app)`` in ``SYSTEM_SPACE``."""

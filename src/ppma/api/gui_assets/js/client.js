@@ -196,14 +196,16 @@ export const imports = {
   formats: () =>
     live("imports", () => call("GET", "/_local/imports/formats"), preview.imports.formats, PROBE),
   list: () => live("imports", () => call("GET", "/_local/imports"), preview.imports.list, PROBE),
-  upload: (file, formatId = null) => {
+  /** One import of one or more files: PPMA keeps them and reads them as one import session. */
+  upload: (files, formatId = null) => {
+    const list = [...files];
     const form = new FormData();
-    form.append("file", file, file.name);
+    for (const file of list) form.append("file", file, file.name);
     if (formatId) form.append("format_id", formatId);
     return live(
       "imports",
       () => call("POST", "/_local/imports", form),
-      () => preview.imports.upload(file, formatId),
+      () => preview.imports.upload(list, formatId),
     );
   },
 };

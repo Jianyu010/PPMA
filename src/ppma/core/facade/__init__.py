@@ -47,7 +47,13 @@ from ppma.core.triggers import (
     UserMessageTrigger,
 )
 from ppma.hyper_agent.ports.ask import Agent
-from ppma.storage.ports.read import EventLedgerReader, LedgerEntry, StateReader, StateRecord
+from ppma.storage.ports.read import (
+    EventLedgerReader,
+    FileRef,
+    LedgerEntry,
+    StateReader,
+    StateRecord,
+)
 from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Message
 from ppma_contracts.ids import new_ulid
@@ -219,6 +225,14 @@ class EpistemicCore:
         """Advance a dispatch record to ``status`` and emit ``ppma.dispatch_updated``."""
         return await self._committer.update_dispatch(
             space, dispatch_id, status=status, progress=progress, summary=summary
+        )
+
+    async def store_file(
+        self, space: str, data: bytes, *, mime_type: str, origin_uri: str | None = None
+    ) -> FileRef:
+        """Keep an imported file (content-addressed; no state, no ledger entry)."""
+        return await self._committer.store_file(
+            space, data, mime_type=mime_type, origin_uri=origin_uri
         )
 
     async def unhandled(self, space: str) -> list[LedgerEntry]:
