@@ -253,6 +253,8 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   PR #325's API, apps and feed are proposed for the bridge (#290, #137) in `docs/specs/ppma-app.md`.
   Electron shell in `desktop/` (ADR-0027, Proposed); `scripts/install.sh` is the one-step install
   (macOS/Linux; uv + `ppma` + Electron runtime, no Node). Sidecar profile is `fake` until #113.
+  Gear → **Import** (#345): drop a file; the importer (bridge) posts its facts as events on the one
+  ingestion path with their original `occurred_at` (`/_local/imports`, spec §3.4).
 - 2026-10-16 — **A mission waits for its decision's queries (#252)**: when one Commander answer
   issues a query (a tool with `effect: none`, or `resources.read`) or a `ui.ask` together with a
   dispatch, the dispatch is recorded as unmet ("held until the answers … are in"); the answers

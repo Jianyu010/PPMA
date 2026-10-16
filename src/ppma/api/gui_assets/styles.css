@@ -356,3 +356,33 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* import page */
+.drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 30px 16px;
+  border-radius: 18px;
+  border: 2px dashed color-mix(in srgb, var(--gray) 85%, transparent);
+  background: color-mix(in srgb, var(--gray) 14%, transparent);
+  color: var(--muted);
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.drop:hover, .drop.dragging { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.drop:disabled { cursor: progress; opacity: 0.7; }
+.drop-title { color: var(--ink); font-weight: 600; }
+.drop-sub { font: 12px var(--mono); color: var(--faint); }
+.formats, .jobs { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.formats li { display: grid; grid-template-columns: 110px 90px 1fr; gap: 8px; font-size: 13px; color: var(--muted); }
+.format-name { color: var(--ink); font-weight: 600; }
+.format-ext { font: 12px var(--mono); color: var(--faint); }
+.job { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.job-icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: var(--surface-2); color: var(--muted); flex: none; }
+.job-text { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.job-name { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job-meta, .job-detail { font-size: 12.5px; color: var(--muted); }
+@media (max-width: 560px) { .formats li { grid-template-columns: 1fr; gap: 0; } }

@@ -4,6 +4,7 @@
 //   engines  ->  HyperAgent   /_local/engines            (#289, shape from PR #325)
 //   apps     ->  bridge       /_local/apps               (#290, proposed here)
 //   feed     ->  bridge inbox /_local/feed               (#137/#286, megaentrance FeedItem shape)
+//   imports  ->  bridge       /_local/imports            (#345, proposed here)
 //
 // Each area is "live" when PPMA answers its collection route, and falls back to "preview" (in-memory
 // stand-in, labelled in the UI) when that route is missing (404/405) or PPMA is unreachable. Only
@@ -27,6 +28,7 @@ export const sources = {
   engines: { mode: "preview", reason: "not checked yet" },
   apps: { mode: "preview", reason: "not checked yet" },
   feed: { mode: "preview", reason: "not checked yet" },
+  imports: { mode: "preview", reason: "not checked yet" },
 };
 
 const listeners = new Set();
@@ -73,7 +75,8 @@ async function detailOf(response) {
 function headersFor(body) {
   const headers = { Accept: "application/json" };
   if (setupToken) headers[SETUP_HEADER] = setupToken;
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  // FormData sets its own multipart Content-Type (with the boundary).
+  if (body !== undefined && !(body instanceof FormData)) headers["Content-Type"] = "application/json";
   return headers;
 }
 
@@ -83,7 +86,7 @@ async function call(method, path, body) {
     response = await fetch(path, {
       method,
       headers: headersFor(body),
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined || body instanceof FormData ? body : JSON.stringify(body),
       cache: "no-store",
     });
   } catch {
@@ -171,6 +174,30 @@ export const apps = {
       () => call("DELETE", `/_local/apps/${encodeURIComponent(appId)}`),
       () => preview.apps.unlink(appId),
     ),
+};
+
+// ------------------------------------------------------------------ imports (bridge, #345)
+//
+// ImportFormat { format_id, label, extensions: string[], description }
+// ImportJob    { import_id, file_name, format_id, status: "queued"|"importing"|"done"|"failed",
+//                detail, events: number|null, created_at, finished_at }
+// An import never writes memory directly: the importer posts the file's facts as events on the
+// one ingestion path, with their original occurred_at (docs/specs/ppma-app.md §3.4).
+
+export const imports = {
+  formats: () =>
+    live("imports", () => call("GET", "/_local/imports/formats"), preview.imports.formats, PROBE),
+  list: () => live("imports", () => call("GET", "/_local/imports"), preview.imports.list, PROBE),
+  upload: (file, formatId = null) => {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    if (formatId) form.append("format_id", formatId);
+    return live(
+      "imports",
+      () => call("POST", "/_local/imports", form),
+      () => preview.imports.upload(file, formatId),
+    );
+  },
 };
 
 // ------------------------------------------------------------------ feed (bridge inbox, #286)

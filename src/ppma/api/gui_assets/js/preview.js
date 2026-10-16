@@ -252,3 +252,48 @@ export const feed = {
     ],
   }),
 };
+
+// ------------------------------------------------------------------ imports
+//
+// Preview never reads or sends the file: it records the name and says nothing was imported.
+
+const FORMATS = [
+  { format_id: "ics", label: "Calendar", extensions: [".ics"], description: "Events from any calendar's export." },
+  { format_id: "csv", label: "Spreadsheet", extensions: [".csv"], description: "Rows of dated facts: meals, runs, readings." },
+  { format_id: "text", label: "Notes", extensions: [".md", ".txt"], description: "Markdown or plain-text notes." },
+  { format_id: "ppma", label: "PPMA backup", extensions: [".ppma", ".json"], description: "A backup exported from another PPMA." },
+];
+
+const jobs = sample
+  ? [
+      {
+        import_id: "s-import",
+        file_name: "calendar-2026.ics",
+        format_id: "ics",
+        status: "done",
+        detail: null,
+        events: 312,
+        created_at: minutesAgo(60 * 26),
+        finished_at: minutesAgo(60 * 26 - 1),
+      },
+    ]
+  : [];
+
+export const imports = {
+  formats: async () => clone(FORMATS),
+  list: async () => clone(jobs).reverse(),
+  upload: async (file, formatId) => {
+    const job = {
+      import_id: `preview-${jobs.length + 1}`,
+      file_name: file.name,
+      format_id: formatId ?? null,
+      status: "not_imported",
+      detail: "Preview: not imported. The bridge isn't connected, so the file stayed in this window.",
+      events: null,
+      created_at: now(),
+      finished_at: null,
+    };
+    jobs.push(job);
+    return clone(job);
+  },
+};

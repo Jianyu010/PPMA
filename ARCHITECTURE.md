@@ -146,7 +146,7 @@ FastAPI binding of the north contract (`docs/contract.md` §8). Thin: validates 
 models, hands events to the Runtime doorbell, serves snapshot reads and streams SSE. No domain logic.
 
 It also serves **PPMA's own GUI** (`api/gui.py`, static files in `api/gui_assets/`) at `/app/`: the
-feed, model setup and linked apps. The GUI is a client like any other (HTTP only, through
+feed, model setup, linked apps and import. The GUI is a client like any other (HTTP only, through
 `js/client.js`); the Electron shell in `desktop/` opens it (ADR-0027, `docs/specs/ppma-app.md`).
 
 ### Runtime — `src/ppma/runtime/` (Built)
