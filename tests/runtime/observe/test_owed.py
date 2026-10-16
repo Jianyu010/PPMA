@@ -1,9 +1,9 @@
-"""Unit tests for ``ppma.runtime.demo.owed`` — the answers apps owe for issued commands."""
+"""Unit tests for ``ppma.runtime.observe.owed`` — the answers apps owe for issued commands."""
 
 from datetime import UTC, datetime, timedelta
 
 from ppma.core.observations import LedgerObserved
-from ppma.runtime.demo.owed import OwedAnswers
+from ppma.runtime.observe.owed import OwedAnswers
 from ppma.storage.ports.read import LedgerEntry
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid

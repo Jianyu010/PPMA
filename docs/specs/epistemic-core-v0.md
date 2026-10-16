@@ -500,7 +500,8 @@ These hold whatever the model answers. They are the guarantee tests (§17).
 - **`/_demo/*`** (demo-only, outside the contract): the routes keep their current shapes, filled
   from v0. Situations fill the places hubs had, and fields with no v0 meaning stay empty. The
   "PPMA Live" panel (`tools/live-panel`) keeps working with no suite change. It is replaced later
-  by an app interface for the Core.
+  by an app interface for the Core. *(2026-10-17: the demo profile is gone; the ledger and status
+  shapes live on at `/_local/ledger` and `/_local/status`, ADR-0031.)*
 - **Runtime:** the System-1 router's triage moves into the Ingestor's gate. The Runtime keeps the
   doorbell, lanes, the scheduler (now also running plan steps) and delivery.
 

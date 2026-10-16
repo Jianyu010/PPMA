@@ -1,10 +1,10 @@
-"""Demo guide configuration is explicit, readable data with early path validation."""
+"""Suite guide configuration is explicit, readable data with early path validation."""
 
 from pathlib import Path
 
 import pytest
 
-from ppma.bootstrap.demo_config import load_guide
+from ppma.bootstrap.suite_guide import load_guide
 
 
 def test_explicit_guide_preserves_markdown_and_frontmatter(tmp_path: Path) -> None:

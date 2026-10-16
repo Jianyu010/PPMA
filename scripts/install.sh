@@ -203,28 +203,35 @@ fi
 
 mkdir -p "$CONFIG_DIR"
 chmod 700 "$CONFIG_DIR"
-# An upgrade keeps the user's port, profile and auth; only the ppma path is refreshed.
-PROFILE="fake"
+# The app runs PPMA's default path: everything it learns is kept in ~/.local/share/ppma
+# (ADR-0031). The agent behind it is Claude Code when the `claude` CLI is installed, else the fake
+# agent (no model calls) until you configure one. An upgrade keeps the user's port, auth and agent
+# (a "profile" from before ADR-0031 is dropped); only the ppma path is refreshed.
 AUTH="strict"
+if command -v claude >/dev/null 2>&1 || [ -x "$HOME/.local/bin/claude" ]; then
+  AGENT="claude-code"
+else
+  AGENT="fake"
+fi
 if [ -f "$CONFIG_DIR/desktop.json" ]; then
   old_port="$(sed -n 's/.*"port": *\([0-9][0-9]*\).*/\1/p' "$CONFIG_DIR/desktop.json")"
-  old_profile="$(sed -n 's/.*"profile": *"\([A-Za-z0-9_-]*\)".*/\1/p' "$CONFIG_DIR/desktop.json")"
   [ -z "${PPMA_PORT:-}" ] && [ -n "$old_port" ] && PORT="$old_port"
   old_auth="$(sed -n 's/.*"auth": *"\([a-z]*\)".*/\1/p' "$CONFIG_DIR/desktop.json")"
-  [ -n "$old_profile" ] && PROFILE="$old_profile"
   # A config written before "auth" existed ran its sidecar on dev auth; keep that on upgrade.
   if [ -n "$old_auth" ]; then AUTH="$old_auth"; else AUTH="dev"; fi
+  old_agent="$(sed -n 's/.*"agent": *"\([a-z-]*\)".*/\1/p' "$CONFIG_DIR/desktop.json")"
+  [ -n "$old_agent" ] && AGENT="$old_agent"
 fi
 cat >"$CONFIG_DIR/desktop.json" <<EOF
 {
   "ppma": "$PPMA_BIN",
   "port": $PORT,
-  "profile": "$PROFILE",
-  "auth": "$AUTH"
+  "auth": "$AUTH",
+  "agent": "$AGENT"
 }
 EOF
 
-say "PPMA is installed."
+say "PPMA is installed (agent: $AGENT; data: ~/.local/share/ppma)."
 if [ "$PLATFORM" = darwin ]; then
   echo "    Open it from ~/Applications/PPMA.app (or Spotlight: PPMA)."
 else

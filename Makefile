@@ -5,9 +5,9 @@
 RUN := uv run --locked
 
 .DEFAULT_GOAL := check
-.PHONY: check lint fmt types arch test hygiene secrets nightly conformance-fake contracts contracts-check contracts-breaking conformance contracts-ts
+.PHONY: check lint fmt types arch test hygiene secrets nightly conformance-fake conformance-default contracts contracts-check contracts-breaking conformance contracts-ts
 
-check: lint types arch test conformance-fake contracts-check contracts-breaking ## Full gate = CI
+check: lint types arch test conformance-fake conformance-default contracts-check contracts-breaking ## Full gate = CI
 
 lint: ## Lint + formatting check (ruff)
 	$(RUN) ruff check .
@@ -52,8 +52,12 @@ contracts-ts: ## Generate the TS SDK types from openapi.json (not in make check)
 	npm --prefix contracts/ts run build
 
 conformance-fake: ## Phase 2: boot the fake backend and run the conformance suite, dev then strict auth
-	$(RUN) python scripts/conformance_fake.py --auth dev
-	$(RUN) python scripts/conformance_fake.py --auth strict
+	$(RUN) python scripts/conformance_serve.py --auth dev
+	$(RUN) python scripts/conformance_serve.py --auth strict
+
+conformance-default: ## The same suite against the default path (SQLite) on a temporary --data-dir
+	$(RUN) python scripts/conformance_serve.py --profile default --auth dev
+	$(RUN) python scripts/conformance_serve.py --profile default --auth strict
 
 conformance: ## Phase 2: run the conformance suite against PPMA_BASE_URL
 	$(RUN) pytest --pyargs ppma_conformance.suite

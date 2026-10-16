@@ -126,9 +126,9 @@ class EpistemicCore:
 
         The Runtime calls this before it routes anything, on every start: an import session left
         open (a restart) holds the apps' events again from the first message, and the plug-ins
-        exist in this generation's store (a demo reset builds a new Core over a fresh one). A
-        seed whose stored record already carries the same body is left alone, so a resumed take
-        does not grow a plug-in version per restart; a rejected seed is logged and skipped.
+        exist in the store. A seed whose stored record already carries the same body is left
+        alone, so a restart does not grow a plug-in version; a rejected seed is logged and
+        skipped. No model is asked.
         """
         for record in await self._state.list(SYSTEM_SPACE, prefix=SPACES_PREFIX):
             await self._imports.restore(record.key.removeprefix(SPACES_PREFIX))
@@ -156,18 +156,6 @@ class EpistemicCore:
         if not result.duplicate:
             self._imports.note_recorded(message)
         return Ingested(entry=result.entry, duplicate=result.duplicate)
-
-    async def hold_inbound(self, message: Message, arrival: int) -> bool:
-        """Durably stage an accepted message before it is recorded (the demo sequencer)."""
-        return await self._committer.hold_inbound(message, arrival)
-
-    async def release_inbound(self, space: str, message_id: str) -> None:
-        """Drop a staged message the ledger has recorded."""
-        await self._committer.release_inbound(space, message_id)
-
-    async def held_inbound(self) -> list[tuple[int, Message]]:
-        """Staged messages not yet released, in arrival order."""
-        return await self._committer.held_inbound()
 
     async def register_manifest(self, manifest: AppManifest) -> ManifestReceipt:
         """Store an app manifest and return its receipt (docs/contract.md §8)."""

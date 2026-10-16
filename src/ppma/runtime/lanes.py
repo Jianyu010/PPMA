@@ -7,12 +7,11 @@ in profile and concurrency; new kinds of work add a lane, never a new reasoning 
 Failure semantics (PPMA#109): the lane's handler is retried with bounded exponential backoff when
 it raises a **transient** south-port failure (``TransientInferenceError``; timeouts, 429s, dropped
 connections). Backoff waits on wall time (``retry_sleep``, ``asyncio.sleep`` by default), never the
-domain/demo clock: the demo clock only advances when the director moves it, so parking a retry on
-it would strand the lane. An attempt that has already forwarded a reply delta is never retried —
-streaming a prefix twice would corrupt the client's reply. Any other failure is **permanent**. Once
-retries are exhausted the lane reports the failure to its ``on_failure`` handler — the Runtime
-records it through the Core — and settles the item's future with the exception. A trigger failure
-is therefore never a silent drop.
+domain clock a test may freeze, so a retry is never stranded. An attempt that has already forwarded
+a reply delta is never retried — streaming a prefix twice would corrupt the client's reply. Any
+other failure is **permanent**. Once retries are exhausted the lane reports the failure to its
+``on_failure`` handler — the Runtime records it through the Core — and settles the item's future
+with the exception. A trigger failure is therefore never a silent drop.
 """
 
 import asyncio

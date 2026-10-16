@@ -1,8 +1,7 @@
 """Restart recovery and the v0 seams in ``ppma.runtime.service`` (plan §9.2).
 
-``start()`` re-queues a marked space's pending wake records; ``inbound_max_hold`` reaches the
-demo sequencer. No model call, no wall-clock wait: the lane's ``submit_detached`` is replaced
-by a recorder so nothing queued is ever handled.
+``start()`` re-queues a marked space's pending wake records. No model call, no wall-clock wait: the
+lane's ``submit_detached`` is replaced by a recorder so nothing queued is ever handled.
 """
 
 from datetime import UTC, datetime
@@ -28,12 +27,7 @@ NOW = datetime(2026, 10, 16, 8, tzinfo=UTC)
 DECISION_ID = "01K7Q0GRYV4F8E6PXZB6H0X9M0"
 
 
-def _build(
-    state: InMemoryStateStore,
-    *,
-    inbound_quiet: float | None = None,
-    inbound_max_hold: float = 60.0,
-) -> tuple[Runtime, Committer]:
+def _build(state: InMemoryStateStore) -> tuple[Runtime, Committer]:
     ledger = InMemoryEventLedger(clock=lambda: NOW)
     committer = Committer(ledger, state, clock=lambda: NOW)
     wired = wire_core(
@@ -53,9 +47,6 @@ def _build(
         Sandbox(Path("/nonexistent-sandbox")),
         clock=lambda: NOW,
         state=state,
-        recovery_spaces=(),
-        inbound_quiet=inbound_quiet,
-        inbound_max_hold=inbound_max_hold,
     )
     return runtime, committer
 
@@ -121,15 +112,3 @@ async def test_start_queues_nothing_for_a_marked_space_without_wake_records(
         assert [record.key for record in marked] == [records.space_key("s1")]
     finally:
         await runtime.stop()
-
-
-# ---------------------------------------------------------------- sequencer knobs
-
-
-def test_inbound_max_hold_reaches_the_sequencer() -> None:
-    state = InMemoryStateStore(clock=lambda: NOW)
-    runtime, _ = _build(state, inbound_quiet=0.01, inbound_max_hold=600.0)
-    assert runtime._sequencer is not None
-    assert runtime._sequencer._max_hold == 600.0
-    without, _ = _build(state)
-    assert without._sequencer is None

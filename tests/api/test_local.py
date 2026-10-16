@@ -1,0 +1,214 @@
+"""The loopback ``/_local`` observation routes: ledger, status, settle (#113, ADR-0031).
+
+Runs the real ``ppma.bootstrap.build`` app on both profiles over the fake agent and drives it
+over the ASGI test client. No model call, no clock move.
+"""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import ppma.cli as cli
+from ppma.bootstrap import build
+from ppma_contracts.ingest import MessageBatch
+from tests.api import helpers
+
+AUTH = helpers.AUTH
+JSON = helpers.JSON_HEADERS
+SPACE = "me"
+OWNER = "o" * 40
+
+
+@asynccontextmanager
+async def running(tmp_path: Path, profile: str = "default", **kwargs: Any) -> AsyncIterator[Any]:
+    """Build the app and run its lifespan."""
+    if profile == "default":
+        kwargs.setdefault("data_dir", tmp_path / "data")
+    app = build(profile, **kwargs)
+    async with app.router.lifespan_context(app):
+        yield app
+
+
+async def _register(app: Any, name: str = "notes") -> None:
+    response = await helpers.request(
+        app,
+        "PUT",
+        f"/v0/apps/{name}/manifest",
+        headers={**AUTH, **JSON},
+        body=helpers.json_body(helpers.manifest(name)),
+    )
+    assert response.status == 200, response.body
+
+
+async def _ingest(app: Any, message: Any) -> None:
+    response = await helpers.request(
+        app,
+        "POST",
+        f"/v0/spaces/{SPACE}/messages",
+        headers={**AUTH, **JSON},
+        body=helpers.json_body(MessageBatch(messages=[message])),
+    )
+    assert response.status == 202, response.body
+
+
+async def _get(app: Any, path: str) -> Any:
+    response = await helpers.request(app, "GET", path, headers=AUTH)
+    assert response.status == 200, response.body
+    return response.json()
+
+
+async def _settle(app: Any, timeout: float = 5.0) -> Any:
+    response = await helpers.request(
+        app,
+        "POST",
+        f"/_local/settle?space={SPACE}",
+        headers={**AUTH, **JSON},
+        body=helpers.json_body({"timeout": timeout}),
+    )
+    assert response.status == 200, response.body
+    return response.json()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("profile", ["default", "fake"])
+async def test_status_ledger_and_settle_follow_a_request(tmp_path: Path, profile: str) -> None:
+    async with running(tmp_path, profile) as app:
+        status = await _get(app, f"/_local/status?space={SPACE}")
+        assert status["state"] == "idle"
+        assert status["head"] == 0
+        assert status["inference"] is None  # the fake agent keeps no tally
+
+        await _register(app)
+        await _ingest(
+            app, helpers.event(SPACE, "user.request", payload={"text": "remind me to stretch"})
+        )
+        settled = await _settle(app)
+        assert settled["issued"].get("notes", 0) >= 1
+
+        ledger = await _get(app, f"/_local/ledger?space={SPACE}&limit=10000")
+        kinds = {entry["kind"] for entry in ledger["entries"]}
+        assert {"event", "decision", "command"} <= kinds
+        assert ledger["head"] == settled["head"] == ledger["entries"][-1]["cursor"]
+        assert ledger["first"] == 1
+
+        status = await _get(app, f"/_local/status?space={SPACE}")
+        phases = {activity["phase"] for activity in status["recent"]}
+        assert "intake" in phases
+        # The command waits for an outcome from notes, which holds no stream: nothing is owed,
+        # but the status still names it as waiting.
+        assert status["state"] == "waiting"
+        assert any(wait["kind"] == "command" for wait in status["waiting_for"])
+
+
+@pytest.mark.anyio
+async def test_settle_reports_504_when_work_never_settles(tmp_path: Path) -> None:
+    async with running(tmp_path, "fake") as app:
+        runtime = app.state.runtime
+        runtime.busy = lambda: True
+        response = await helpers.request(
+            app,
+            "POST",
+            "/_local/settle",
+            headers={**AUTH, **JSON},
+            body=helpers.json_body({"timeout": 0.05}),
+        )
+        assert response.status == 504
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("client", ["10.0.0.7", "192.168.1.20", "testclient"])
+async def test_local_routes_reject_a_non_loopback_client(tmp_path: Path, client: str) -> None:
+    async with running(tmp_path, "fake") as app:
+        for path in ("/_local/status", "/_local/ledger"):
+            response = await helpers.request(app, "GET", path, headers=AUTH, client=(client, 40000))
+            assert response.status == 403
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("client", ["127.0.0.1", "::1"])
+async def test_local_routes_serve_a_loopback_client(tmp_path: Path, client: str) -> None:
+    async with running(tmp_path, "fake") as app:
+        response = await helpers.request(
+            app, "GET", "/_local/status", headers=AUTH, client=(client, 40000)
+        )
+        assert response.status == 200
+
+
+@pytest.mark.anyio
+async def test_local_routes_need_the_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PPMA_OWNER_TOKEN", OWNER)
+    async with running(tmp_path, "fake", auth="strict") as app:
+        anonymous = await helpers.request(app, "GET", "/_local/status")
+        assert anonymous.status == 401
+        wrong = await helpers.request(
+            app, "GET", "/_local/status", headers={"authorization": "Bearer nope"}
+        )
+        assert wrong.status == 401
+        owner = await helpers.request(
+            app, "GET", "/_local/status", headers={"authorization": f"Bearer {OWNER}"}
+        )
+        assert owner.status == 200
+
+
+@pytest.mark.anyio
+async def test_no_demo_routes_remain(tmp_path: Path) -> None:
+    async with running(tmp_path) as app:
+        for path in ("/_demo/clock", "/_demo/status", "/_demo/ledger"):
+            response = await helpers.request(app, "GET", path, headers=AUTH)
+            assert response.status == 404
+
+
+# ------------------------------------------------------------------ the command
+
+
+def _capture(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    import uvicorn
+
+    seen: dict[str, Any] = {}
+
+    def fake_build(profile: str, **kwargs: Any) -> Any:
+        seen.clear()
+        seen.update(kwargs, profile=profile)
+        return object()
+
+    monkeypatch.setattr(cli, "build", fake_build)
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
+    return seen
+
+
+def test_cli_serves_the_default_path_unless_told_fake(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _capture(monkeypatch)
+    assert cli.main(["serve"]) == 0
+    assert seen["profile"] == "default"
+    assert seen["data_dir"] is None
+    assert cli.main(["serve", "--data-dir", "/tmp/x", "--calibration", "c.toml"]) == 0
+    assert seen["data_dir"] == Path("/tmp/x")
+    assert seen["calibration"] == Path("c.toml")
+    assert cli.main(["serve", "--profile", "fake"]) == 0
+    assert seen["profile"] == "fake"
+
+
+def test_cli_refuses_a_data_dir_for_fake(monkeypatch: pytest.MonkeyPatch) -> None:
+    _capture(monkeypatch)
+    with pytest.raises(SystemExit):
+        cli.main(["serve", "--profile", "fake", "--data-dir", "/tmp/x"])
+
+
+@pytest.mark.parametrize("flag", ["--take-dir", "--resume", "--settle-timeout", "--demo-epoch"])
+def test_cli_has_no_demo_flags(flag: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    _capture(monkeypatch)
+    with pytest.raises(SystemExit):
+        cli.main(["serve", flag, "1"])
+    with pytest.raises(SystemExit):
+        cli.main(["serve", "--profile", "demo"])
+
+
+def test_cli_threads_auth_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _capture(monkeypatch)
+    assert cli.main(["serve", "--host", "0.0.0.0", "--auth", "strict"]) == 0
+    assert seen["auth"] == "strict"
+    assert cli.main(["serve"]) == 0
+    assert seen["auth"] == "dev"

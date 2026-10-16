@@ -1,4 +1,4 @@
-"""Unit tests for ``ppma.runtime.demo.activity`` — the demo stage's activity board (PPMA#116)."""
+"""Unit tests for ``ppma.runtime.observe.activity`` — the activity board (PPMA#116)."""
 
 import asyncio
 from collections.abc import Sequence
@@ -11,7 +11,7 @@ from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, CommandDraft, DecisionKind
 from ppma.core.triggers import EventTrigger, SurfaceChangedTrigger, TimerTrigger
 from ppma.hyper_agent.ports import TransientInferenceError
-from ppma.runtime.demo.activity import DemoActivity
+from ppma.runtime.observe.activity import ActivityBoard
 from ppma.storage.adapters.memory import InMemoryStateStore
 from ppma.storage.ports.read import CommitProvenance, StateRecord
 from ppma.storage.ports.write import StateChange
@@ -46,8 +46,8 @@ def _handled(decision_id: str = "d1") -> Handled:
     return Handled(decision=decision, applied=Applied(version=1, commands=(), events=()))
 
 
-def _board(state: InMemoryStateStore | None = None) -> DemoActivity:
-    return DemoActivity(sim_clock=lambda: NOW, wall_clock=_Wall(), state=state)
+def _board(state: InMemoryStateStore | None = None) -> ActivityBoard:
+    return ActivityBoard(clock=lambda: NOW, state=state)
 
 
 async def _commit(state: InMemoryStateStore, *changes: StateChange) -> None:
@@ -261,7 +261,7 @@ async def test_start_never_waits_on_the_store() -> None:
 @pytest.mark.anyio
 async def test_a_running_activity_outlives_the_history_window() -> None:
     # Codex review on #131: newer finished activities must not evict one that is still running.
-    board = DemoActivity(sim_clock=lambda: NOW, wall_clock=_Wall(), state=None, window=2)
+    board = ActivityBoard(clock=lambda: NOW, state=None, window=2)
     running = board.start(_event(1), "interactive")
     for seq in (2, 3, 4):
         board.finish(board.start(_event(seq), "interactive"), _handled(f"d{seq}"))

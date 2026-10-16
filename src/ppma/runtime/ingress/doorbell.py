@@ -5,8 +5,7 @@ nothing (docs/contract.md §8): a message whose ``source.app`` is not the caller
 ``forbidden``, ADR-0030), a ``kind: command`` message, a space disagreement, or any message
 failing the contract's ingress rules raises ``IngestRejected`` with the matching error code.
 Accepted messages are recorded through the Core (dedupe on id); non-duplicates are then routed and
-submitted to a lane fire-and-forget, so the doorbell never awaits a decision. With a sequencer
-(demo profile), accepted messages are held and recorded later in a deterministic order instead.
+submitted to a lane fire-and-forget, so the doorbell never awaits a decision.
 
 Dedupe is kept even when a message's handling later fails: a resend is still dropped. What makes a
 lost event visible is not a resend path but the failure recorded through the Core (PPMA#109) — a
@@ -14,7 +13,6 @@ lost event visible is not a resend path but the failure recorded through the Cor
 """
 
 from collections.abc import Callable
-from typing import Protocol
 
 from ppma.core.core import Core
 from ppma.core.triggers import EventTrigger
@@ -37,12 +35,6 @@ class IngestRejected(Exception):
         super().__init__(f"{code}: {detail}")
 
 
-class Admits(Protocol):
-    """Holds an accepted message for later recording; ``False`` marks a duplicate."""
-
-    async def admit(self, space: str, message: Message) -> bool: ...
-
-
 class Doorbell:
     """Validates, records and routes inbound messages (docs/contract.md §8)."""
 
@@ -50,9 +42,8 @@ class Doorbell:
         self._core = core
         self._router = router
         self._lanes = lanes
-        self.sequencer: Admits | None = None
         self.on_outcome: Callable[[str | None], None] | None = None
-        """Told the causation id of every accepted ``command.outcome`` (the demo's owed answers)."""
+        """Told the causation id of every accepted ``command.outcome`` (the owed answers)."""
 
     async def ingest(
         self, space: str, batch: MessageBatch, *, source_app: str | None = None
@@ -101,10 +92,7 @@ class Doorbell:
         accepted: list[str] = []
         duplicates: list[str] = []
         for message in batch.messages:
-            if self.sequencer is not None:
-                fresh = await self.sequencer.admit(space, message)
-            else:
-                fresh = await self.record(space, message)
+            fresh = await self.record(space, message)
             if fresh and self.on_outcome is not None and message.type == COMMAND_OUTCOME:
                 self.on_outcome(message.causation_id)
             (accepted if fresh else duplicates).append(message.id)

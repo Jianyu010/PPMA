@@ -1,4 +1,4 @@
-"""Run the conformance suite against ``ppma serve --profile fake`` (make conformance-fake).
+"""Run the conformance suite against a ``ppma serve`` it starts (make conformance-fake/-default).
 
 Binds a free 127.0.0.1 port, launches the fake backend as a subprocess in its own process group
 with stdout/stderr captured, waits until ``GET /v0/spaces/ready-probe/dispatches`` returns
@@ -8,7 +8,9 @@ last 100 lines of the server log. Standard library only.
 
 ``--auth strict`` (ADR-0030) starts the backend with ``--auth strict`` and a fresh owner token in
 ``PPMA_OWNER_TOKEN``, and runs the suite with ``PPMA_CONFORMANCE_AUTH=strict`` and that token, so
-the suite mints its own app tokens. ``make conformance-fake`` runs both modes.
+the suite mints its own app tokens. ``--profile default`` runs the real path on a fresh temporary
+``--data-dir`` (removed afterwards); ``fake`` is the in-memory mock. ``make conformance-fake``
+and ``make conformance-default`` run both auth modes on their profile.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from __future__ import annotations
 import argparse
 import os
 import secrets
+import shutil
 import signal
 import socket
 import subprocess
@@ -46,9 +49,10 @@ def _free_port() -> int:
 
 
 def _start_server(
-    port: int, log: BinaryIO, env: dict[str, str], auth: str
+    port: int, log: BinaryIO, env: dict[str, str], auth: str, profile: str, data_dir: Path | None
 ) -> subprocess.Popen[bytes]:
-    """Start ``ppma serve --profile fake`` in its own process group, output captured to ``log``."""
+    """Start ``ppma serve`` in its own process group, output captured to ``log``."""
+    extra = ["--data-dir", str(data_dir)] if data_dir is not None else []
     return subprocess.Popen(
         [
             sys.executable,
@@ -56,7 +60,8 @@ def _start_server(
             "ppma.cli",
             "serve",
             "--profile",
-            "fake",
+            profile,
+            *extra,
             "--host",
             "127.0.0.1",
             "--port",
@@ -129,7 +134,12 @@ def _tail(path: Path, lines: int = 100) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--auth", choices=["dev", "strict"], default="dev")
-    auth = parser.parse_args(argv).auth
+    parser.add_argument("--profile", choices=["fake", "default"], default="fake")
+    args = parser.parse_args(argv)
+    auth, profile = args.auth, args.profile
+    data_dir = (
+        Path(tempfile.mkdtemp(prefix="ppma-conformance-data-")) if profile == "default" else None
+    )
     owner = secrets.token_urlsafe(32)
     token = owner if auth == "strict" else os.environ.get("PPMA_TOKEN", "conformance")
     port = _free_port()
@@ -147,11 +157,11 @@ def main(argv: list[str] | None = None) -> int:
     code = 1
     try:
         with open(log_path, "wb") as log:
-            proc = _start_server(port, log, server_env, auth)
+            proc = _start_server(port, log, server_env, auth, profile, data_dir)
             try:
                 if not _wait_ready(base_url, token, proc):
                     print(
-                        f"fake backend did not answer the readiness probe "
+                        f"{profile} backend did not answer the readiness probe "
                         f"within {READY_TIMEOUT:.0f}s; server log follows",
                         file=sys.stderr,
                     )
@@ -175,6 +185,8 @@ def main(argv: list[str] | None = None) -> int:
                 _terminate(proc)
     finally:
         log_path.unlink(missing_ok=True)
+        if data_dir is not None:
+            shutil.rmtree(data_dir, ignore_errors=True)
     return code
 
 

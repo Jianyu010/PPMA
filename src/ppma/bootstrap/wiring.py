@@ -48,7 +48,7 @@ LIVE_AGENTS = frozenset({"claude-code", "openai"})
 
 
 def is_live(agent: str, inference_mode: str) -> bool:
-    """Whether model calls really happen (sizes the demo's timing knobs)."""
+    """Whether model calls really happen (sizes the lanes' retry backoff)."""
     return agent in LIVE_AGENTS and inference_mode != "replay"
 
 
@@ -103,7 +103,6 @@ def wire_core(
     calibrator: Calibrator,
     clock: Callable[[], datetime],
     ids: Callable[[], str],
-    horizon: Callable[[], datetime] | None = None,
     expiry: ExpiryPolicy | None = None,
     trim_threshold: int = DEFAULT_TRIM_THRESHOLD,
     plugins: Sequence[PluginSeed] = (),
@@ -129,7 +128,6 @@ def wire_core(
         expiry=policy,
         clock=clock,
         ids=ids,
-        horizon=horizon,
         trim_threshold=trim_threshold,
         plugins=plugins,
     )

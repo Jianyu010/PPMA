@@ -1,18 +1,17 @@
-"""Diagnostic activity board: what the demo Runtime is doing right now (PPMA#116).
+"""Diagnostic activity board: what the Runtime is doing right now (PPMA#116, #113).
 
-The board is demo-only scenery. ``bootstrap`` builds one per generation and hands it to the
-:class:`~ppma.runtime.service.Runtime`; ``/_demo/reset`` builds a fresh board with the rest of the
-take. The Runtime asks it to record an :class:`Activity` as a lane starts handing a trigger to the
+``bootstrap`` builds one per server and hands it to the :class:`~ppma.runtime.service.Runtime`.
+The Runtime asks it to record an :class:`Activity` as a lane starts handing a trigger to the
 Epistemic Core and to close it when that call returns. It is **diagnostic, never authoritative**: it
 reads (never writes) the stores and holds no persistence write port. With no board wired the Runtime
 behaves exactly as before.
 
 Per space the board allocates a 1-based ascending ``seq``, keeps the last 20 activities and reports
-``head`` (the newest ``seq`` started in this take). ``snapshot`` renders the status payload the
-``GET /_demo/status`` route serves: ``working`` while an activity runs, else ``waiting`` while a
-command or dispatch is outstanding (or a lane is backing off a transient failure), else ``idle``.
-A retrying lane adds one ``retry`` entry to ``waiting_for`` naming its trigger, lane and error
-class.
+``head`` (the newest ``seq`` started since this server started). ``snapshot`` renders the status
+payload the ``GET /_local/status`` route serves: ``working`` while an activity runs, else
+``waiting`` while a command or dispatch is outstanding (or a lane is backing off a transient
+failure), else ``idle``. A retrying lane adds one ``retry`` entry to ``waiting_for`` naming its
+trigger, lane and error class.
 """
 
 import copy
@@ -49,7 +48,7 @@ _SUMMARY_LIMIT = 72
 _READ_ATTEMPTS = 5
 
 Snapshot = dict[str, Any]
-"""The rendered ``/_demo/status`` body fields the board owns (state, current, waiting_for, …)."""
+"""The rendered ``/_local/status`` body fields the board owns (state, current, waiting_for, …)."""
 
 
 def _clip(text: str, limit: int = _SUMMARY_LIMIT) -> str:
@@ -106,25 +105,21 @@ class Activity:
         }
 
 
-class DemoActivity:
-    """Per-space activity board for the demo stage (diagnostic; reads only).
+class ActivityBoard:
+    """Per-space activity board (diagnostic; reads only).
 
-    ``sim_clock`` and ``wall_clock`` are injected so tests are deterministic: ``sim_clock`` is the
-    take's :class:`~ppma.runtime.demo.clock.DemoClock` (activity and wait instants), ``wall_clock``
-    is a real UTC clock (when a call actually returned). ``state`` is only read, to report
+    ``clock`` is injected so tests are deterministic. ``state`` is only read, to report
     outstanding commands/dispatches.
     """
 
     def __init__(
         self,
         *,
-        sim_clock: Callable[[], datetime],
-        wall_clock: Callable[[], datetime],
+        clock: Callable[[], datetime],
         state: StateReader | None = None,
         window: int = ACTIVITY_WINDOW,
     ) -> None:
-        self._sim_clock = sim_clock
-        self._wall_clock = wall_clock
+        self._clock = clock
         self._state = state
         self._window = window
         self._recent: dict[str, list[Activity]] = {}
@@ -150,8 +145,8 @@ class DemoActivity:
             trigger_kind=kind,
             trigger_ref=ref,
             summary=self._summary(trigger),
-            started_at=self._sim_clock(),
-            started_wall=self._wall_clock(),
+            started_at=self._clock(),
+            started_wall=self._clock(),
         )
         # History is strictly the newest ``window`` by seq; running activities are tracked on
         # their own, so one that runs long is still reported as working (and never pushes a
@@ -164,7 +159,7 @@ class DemoActivity:
 
     def finish(self, activity: Activity, handled: Handled | None) -> None:
         """Close ``activity``: stamp the wall end and, when it committed, its decision and kind."""
-        activity.ended_wall = self._wall_clock()
+        activity.ended_wall = self._clock()
         if handled is not None:
             activity.decision_id = handled.decision.decision_id
             activity.activation = handled.decision.kind.value
@@ -194,7 +189,7 @@ class DemoActivity:
             max_attempts=max_attempts,
             delay=delay,
             error=type(exc).__name__,
-            since=self._wall_clock(),
+            since=self._clock(),
         )
 
     def retry_done(self, trigger: Trigger) -> None:
@@ -324,7 +319,7 @@ class DemoActivity:
     async def _read_waits(
         self, state: StateReader, space: str
     ) -> tuple[list[Snapshot], list[Snapshot]]:
-        now = self._sim_clock()
+        now = self._clock()
         settled = {
             record.key.removeprefix(_LABELS) for record in await state.list(space, prefix=_LABELS)
         }
