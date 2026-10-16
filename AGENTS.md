@@ -216,6 +216,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   fixture_times}` (the version-1 hand-written fixture format), `examples/*.json` and
   `docs/fixtures.md` are gone; the cassette holds `ask` records only; the OpenAI-compatible client
   lives in `adapters/agents/llm_client.py`. `ask` and `Harness` are the ports (ADR-0026).
+- 2026-10-16 — **Docs describe one Core (#278 S5)**: ARCHITECTURE.md §1 and §4–§9 are rewritten
+  for entries, surfaces, `until`, the Ingestor and the Commander; the ADR index marks what ADR-0025
+  and ADR-0026 supersede on acceptance; specs and plans of the removed pipeline carry a historical
+  banner. Status entries above this line describe what was true on their date.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).

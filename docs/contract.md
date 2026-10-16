@@ -382,15 +382,13 @@ run, initialize history once (`demo-fresh`), then advance chronologically; do no
 history or rewind between scenes. Core clock semantics need no relaxation.
 
 The demo loads a UTF-8 Markdown guide (including frontmatter) from `--suite-guide` or
-`PPMA_SUITE_GUIDE` and passes it to the pipeline as configuration/context; its load source is
-recorded in the decision basis, and it is never committed as a memory item or `about_me` statement.
-A qualifying received mail remains in the ledger and is also admitted as a non-`about_me`
-`episode` item with `always_surface` so it can drive the mail/action flow; its raw text is not rendered
-in the user view. The architecture of event-to-memory promotion is under review in #122.
+`PPMA_SUITE_GUIDE` and registers it as the guide plug-in: plug-in text in every Commander prompt,
+versioned in the skeleton and cited in each decision's basis, never an entry or an `about_me`
+statement. Replicas (an event's raw text, such as a mail body) never reach a surface or a view.
 
 `--demo-epoch`
 (or `PPMA_DEMO_EPOCH`, date default 2026-10-13) must match the suite epoch configuration. It sets
-the initial demo clock to that date at 06:00 UTC and anchors readable fixtures' relative times.
+the initial demo clock to that date at 06:00 UTC.
 `--agent {fake,claude-code,openai}` names the agent behind every model question (default
 `fake`; `--agent-model` for Claude Code; `openai` reads `PPMA_LLM_*`), `--plugins <dir>` registers
 a suite's plug-ins at startup, and `--inference record|replay --cassette <file>` records the

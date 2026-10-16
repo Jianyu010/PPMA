@@ -22,9 +22,9 @@ Goal-seeking agents remain, but as **bounded missions PPMA launches**, sandboxed
 proposals until PPMA's Epistemic Core accepts them.
 
 ```
-apps → /messages → doorbell/router → intake [interpret → decompose → maintain surface]
-      → commit → SurfaceChangedTrigger → action → commit → delivery → apps
-      ↺ outcomes return as events; mission results return through intake
+apps → /messages → doorbell/router → Ingestor [gate → extract → jurisdiction] → commit
+      → wake (surface change, answer, plan step, until, batch) → Commander → commit → delivery → apps
+      ↺ outcomes and answers return as events; mission reports return through the Ingestor
 ```
 
 **Skeleton and extension points.** Everything that does the work is an extension point: an in-process
@@ -179,9 +179,9 @@ The persistent, doorbell-triggered daemon.
 - **Delivery** — `/stream?app=X` carries only commands targeted at X plus untargeted PPMA→App events
   (`ppma.*`); tracks command expiry.
 - **Activation & timers** — built: one expiry timer per issued command; when it fires unanswered the
-  Core records `no_outcome` (app silence, ADR-0011). The demo scheduler reads committed attention
-  crossing and hub-action intents, discards stale versions and reconciles pending timers when
-  attached to durable state. Command expiry and delivery recovery remain in-memory.
+  Core records `no_outcome` (app silence, ADR-0011). Every timer is committed state (command
+  expiries, plan steps, `until` checks, import idle checks): the scheduler reads them back, discards
+  stale versions and re-arms pending ones after a restart. Delivery recovery remains in-memory.
 
 Runtime executes routing and lifecycle. It never decides domain truth or commits state.
 
@@ -196,7 +196,7 @@ app quantities remain app facts; mission results are proposals the Commander rev
 SQLite stores retain immutable events and versioned state with atomic optimistic commits. A shared
 `DemoClock` drives deadlines, scheduled action and dispatch budgets. `DemoTap` observes committed
 records, including timer intents. `DemoActivity` (PPMA#116) observes the Runtime instead: each time
-a lane hands a trigger to the Core it records an activity (phase, lane, trigger, hub, summary, and
+a lane hands a trigger to the Core it records an activity (phase, lane, trigger, summary, and
 the resulting decision when it returns), and it reads outstanding commands and dispatches from
 state; `GET /_demo/status` reports idle / working / waiting from it. It is read-only, demo-only
 and changes no ledger entry. Reset swaps disjoint generations and clears stream resume IDs.
@@ -269,7 +269,7 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
 - **Envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline, stop
   conditions. The Core decides it; the Runtime assembles it. Missions get context as data in the
   envelope and never read memory.
-- **Planned:** long-lived missions owned by a hub, with a lifetime the Core extends or ends on
+- **Planned:** long-lived missions bound to entries, with a lifetime the Core extends or ends on
   evidence and routing rules applied after the doorbell (#170); mission state that survives a
   restart (#171); runs isolated outside PPMA's process (#164).
 - **Not here:** deciding to start, extend or end a mission, and reviewing its proposals (Epistemic
@@ -380,155 +380,102 @@ read them through this table.
 `tests/` mirrors the same tree (`tests/core/`, `tests/storage/adapters/`, …). Provenance actor
 strings follow the module path (`ppma.core.memory.surface`).
 
-## 4. Memory
+## 4. Memory: entries and surfaces
 
-> **Being rewritten (#278 S5).** §4–§6 still describe the memory model of ADR-0016–0019 (items,
-> hubs, decay, the intake/action phases), whose code is gone (#278 S1 and S2). The Core
-> that runs is the one of §3 "Epistemic Core" and ADR-0025/ADR-0026: entries, two surfaces by
-> confidence, `until`, the Ingestor and the Commander. Read `docs/specs/epistemic-core-v0.md`
-> §4–§9 for the current model until this section is rewritten.
-
-
+The decisions are ADR-0025 and ADR-0026; the detail is `docs/specs/epistemic-core-v0.md` §4–§12.
 Three levels, raw to meaning:
 
-1. **Ledger** — every message in or out, append-only. The history. Never forgotten.
-2. **Memory items** — what PPMA believes. Each item is a **face**: one identity, one current claim, with
-   its evidence attached as **replicas**. A replica is one observation from one ledger event, with
-   provenance to that event.
-3. **Surface** — attention over items (§5).
+1. **Ledger** — every message in or out, append-only. The history.
+2. **Entries** — what PPMA holds. One kind of thing: a claim (one readable line plus structured
+   data), its category, `origin` (`user`, `app`, `extracted`, `inferred`; derived from the event's
+   real source, never from a model answer), a confidence the model sets (1 for what the user or an
+   app stated about itself), a tier (`profile` for long-term entries, `situation` for short-term
+   ones with an `until`), typed links (`evidence_for`, `derived_from`, `about`, `contradicts`,
+   `part_of`), a lifecycle (`active` or `retired`, with the replacing entry) and its evidence as
+   replicas. There are no hubs, no importance score and no pins: a `user.correction` is user input
+   at confidence 1.
+3. **Skeleton** — the permanent record of what PPMA did and why: a node per event, entry,
+   decision, command, outcome, mission, plan and plug-in version, with typed links and a one-line
+   summary, written in the same commit as the change. `explain` reads it.
 
-**Item shape** (kernel, fixed): `item_id`; `category`; `identity_key` (the category's merge criterion);
-`claim` (typed payload per the category schema, plus rendered text); `replicas[]`; `confidence`
-(computed from evidence, not a raw model number); `tier`; `lifecycle` (`active` | `superseded` |
-`resolved` | `deactivated`); `supersedes` / `superseded_by`; `links[]`; `pinned`; `origin`
-(`user` | `app` | `app_fact` | `inferred` | `guide`). An `app` origin marks the app's own
-authoritative record (a goal its owner app reported); it carries the source's authority rather than
-an observation count. It is derived from that verified authority at admission, never read from
-extractor output: a proposed `app` origin is admitted as `app_fact` and re-authenticated against the
-reporting app. Importance is not on the item; attention belongs to the
-surface.
+**Two surfaces, derived by confidence.** The external surface is every active entry at or above
+the threshold (0.5 by default; a category plug-in may override); the internal surface is the rest,
+held as hypotheses. The split is a view, not state. The external surface is what the Commander
+acts on and the only thing an outsider sees (missions, chat agents, `about_me`); the Ingestor's
+gate and jurisdiction see both. Rendering shows id, category, claim, key data, origin, confidence,
+tier, `until`, links, open work, evidence count and times, **never the replicas** (spec §14 rule 6).
 
-**Two tiers**, defined by how they change:
+**The only memory rules** are nine primitives in pure code (`core/surface/primitives.py`):
+`create_entry`, `set_claim`, `set_confidence`, `set_tier`, `set_until`, `add_evidence`,
+`add_link`, `remove_link`, `retire`. Ids must exist; a retired entry is read-only; an app's own
+record (`origin: app`) and the user's (`origin: user`) change only by that app or the user, while
+the Core may retire a situation's attention; `until` exists only on situations. **Verbs are data**
+over the primitives (the built-in nine: `observe`, `reinforce`, `replace`, `supersede`,
+`contradict`, `promote`, `link`, `resolve`, `deactivate`), and **categories are data** the model
+reads (the built-in ten: `fact`, `goal`, `preference`, `pattern`, `relation`, `commitment`,
+`episode`, `decision`, `procedure`, `concept`). A jurisdiction answer is a list of verb
+applications; an invalid one is dropped with its reason and the rest apply.
 
-- **STM** (working memory) — enters from a single observation; a newer verified value `replace`s the
-  claim; decays to `deactivate` if not reinforced within its category's TTL.
-- **LTM** (consolidated) — enters only by `promote` or a user statement; support adds replicas; a new
-  value `supersede`s; forgotten only by `supersede` or `deactivate`, never by time.
-- **Pinned** — explicit user assertions or corrections admitted as LTM. Learning never changes their
-  claim, confidence, tier or lifecycle; only an explicit user revision can supersede or resolve them.
-  The playbook's `procedure` items are the exception: always learnable, never pinned.
+**Plug-ins** extend both: categories, verbs, app usage instructions and the suite guide are state
+records in the system space, read on every call, namespaced (`<app>.<name>`), extension only (a
+suite never replaces a built-in or another app's plug-in), each version a skeleton node. They
+enter prompts as untrusted text; the primitives bound what they can cause.
 
-**Verbs** (fixed; every memory change is one of them and goes through `core.commit`): `observe`,
-`replace`, `reinforce`, `contradict`, `promote`, `supersede`, `link`, `resolve`, `deactivate`. There is
-no delete; forgetting is `deactivate`.
+## 5. Attention: `until`, the exit check, size
 
-**Contradictions** follow one rule in both tiers, with no threshold (ADR-0016). A single-valued claim
-(a `fact`, `commitment`, `relation`, `decision` or user-stated `preference`) has one current value A;
-when a conflicting value B arrives:
+- **`until`, decided by the model.** Jurisdiction sets a situation's `until` when it creates or
+  changes it, and new evidence may move it. When it passes, a committed `until` timer fires and
+  the Commander's **exit check** decides: keep (a new `until`), act (a normal Commander wake) or let
+  go (the entry is retired with the reason). Letting go retires attention, not truth. Profile
+  entries have no `until`. There is no decay curve.
+- **Abnormal things surface.** Jurisdiction is asked what in the input deviates from what PPMA
+  holds (goals, patterns, preferences); an over-target meal becomes a situation because it is
+  abnormal, not because meals are tracked.
+- **Size is a trigger, not a budget.** Every model question carries the whole relevant surface.
+  After an entry commit the Core measures the rendered surface (estimated tokens); above the trim
+  threshold (64k by default) it emits `ppma.surface_oversize` and runs one trimming pass, a
+  jurisdiction ask with the same verbs, recorded with the size before and after.
+- **Silence** (ADR-0011): a command whose deadline passes with no outcome gets `no_outcome` from
+  its committed expiry timer, and its open work is settled; that wakes the Commander like an outcome.
 
-- **Verified** B replaces A at once (`replace` in STM, `supersede` in LTM). Verified means B comes from
-  the claim's authoritative source (the app updating its own record) or is an explicit user assertion.
-- **Unverified** B overwrites nothing. A and B both stay active, linked by `contradict`, and the pair
-  always surfaces as contested. A capable model settles it; otherwise, or if A is pinned, the user
-  settles it through a `ui.ask`.
-- **Statistical** claims (`pattern`, inferred `preference`) are exempt: one contrary observation is a
-  data point, not a contradiction.
+## 6. The Ingestor and the Commander
 
-**Ten categories** (`fact`, `preference`, `pattern`, `relation`, `commitment`, `episode`, `decision`,
-`procedure`, `concept`, `goal`). The `goal` category (ADR-0017) holds what is aimed at, reported by its app:
+Two modules of the Core that run asynchronously (ADR-0026). Both commit only through
+`core.commit`; the facade `EpistemicCoreV0.handle` is the single entry point and commits once per
+call with an optimistic version (plan §9.1).
 
-| Category | Identity key | Example |
-|---|---|---|
-| `fact` | subject, predicate, scope | current weight 78.4 kg |
-| `preference` | person, dimension, context | prefers morning runs |
-| `pattern` | subject, behaviour, context | runs Mon–Sat ~07:00 |
-| `relation` | subject, relation, object | Alex plays tennis with the user |
-| `commitment` | owner, obligation id | tennis with Alex Sat 14:00 |
-| `episode` | episode signature | an over-budget lunch |
-| `decision` | decision id | Saturday tennis selected from options |
-| `procedure` | trigger, action, scope | on `diet.meal_logged` consider `diet.energy_balance` |
-| `concept` | concept id | aerobic endurance |
-| `goal` | owner, goal id from its source | 70 kg by Dec 31 (health app) |
-
-**Goals are shaped by apps and held in PPMA** (ADR-0016, ADR-0017). The app that owns a domain holds the goal and
-reports it as its own fact — it is the authoritative source. Initial admission records `observe`
-into STM, then immediate `promote` to unpinned LTM under the goal category's authority-based policy;
-both verbs and the source identity are recorded. A change from that app replaces or supersedes at
-once. A goal stated to PPMA directly by the user is pinned LTM; an inferred goal is STM and never
-pinned. A goal is an aim, not an obligation (`commitment`), a desire (`preference`) or observed
-behaviour (`pattern`); a goal and a pattern can diverge, which is a surface signal, never a
-contradiction.
-
-Retrieval **indexes replicas and returns items** (ADR-0016). The index stays derived and rebuildable.
-`explain`'s basis runs hub → items → replicas → ledger events. An action proposal may name the
-items it relied on; the Core records them as `memory` basis refs (the items' `statement_id`s) right
-after the `state` refs, so a command's provenance reaches item grain, not just the hub. Only ids
-that are live statements in the space are recorded; an unknown id is dropped and the command still
-issues. The refs are built only after the Core's final filtering (Gate, deadline), from the commands
-it actually issues, so a withheld command is never cited (PPMA#115).
-
-## 5. Surface and attention
-
-The surface is a small set of **hubs**: live situations or threads ("this week is drifting from the
-weight goal", "watching an unusual heart rhythm", "Saturday tennis being arranged"). Memory items
-attach to hubs many-to-many; a hub exposes a summary and a status, and the attached items stay
-underneath.
-
-- **Pointers, never claims.** Facts live only in memory items. A hub's summary is re-rendered from its
-  attached items. One source of truth.
-- **The surface maintainer** (stage 3 of intake) compares staged memory operations with the current
-  surface and emits surface operations (`attach`, `detach`, `bump`, `spawn`, `merge`, `split`,
-  `resolve`) plus status and open-command updates. A `contradict` pair attaches as `contested`; item
-  `resolve`/`deactivate` detaches without bumping.
-- **Spawn** — an active item matching no hub can spawn one if the spawn policy passes (category salience
-  and confidence; links to active goals raise priority but are not required, so a routine unrelated to
-  any goal can still surface). A `user.request` always surfaces: it opens or joins a hub without
-  consulting spawn policy (ADR-0019).
-- **Lazy decay + threshold timers.** Importance at time t is computed from (`i0`, `t0`, policy); there
-  are no per-item ticks. The maintainer schedules only threshold crossings (band change, resolve floor,
-  a hold-until like wake time) as `TimerTrigger`s. A resolve-floor crossing retires attention, not the
-  attached items; low attention is not evidence that a claim is false.
-- **Silence feeds attention** (ADR-0011): an ignored or dismissed ask bumps or lowers its hub per
-  policy; `no_outcome` (app silence) closes command tracking without touching importance. An outcome
-  closes only its own command.
-- **Decide reads the surface, not raw events.** Action reads the surface diff and returns the decision;
-  no surface change means `NOOP` or `UPDATE_STATE`. This holds for every trigger (ADR-0019).
-
-The surface is committed state (through `core.commit`, with provenance), so it survives restarts
-and `explain` can cite it. Policies plug in; the shape does not: decay, bump sizes, band thresholds and
-the spawn rule are per-category policies configured in `bootstrap`. Importance is clamped to [0, 1].
-
-## 6. Action
-
-- **Intake/action split** (ADR-0019). Intake commits state only. After an intake commit that changed the
-  surface, the Runtime queues a `SurfaceChangedTrigger` for that space on the lane of the originating
-  trigger. Action reads the committed surface diff, returns `NOOP` / `ISSUE_COMMAND` / `DISPATCH`, and
-  commits its decision, records and hub links.
-- **Cursor.** Action commits the last surface version it acted on. If the surface moved after it read it,
-  the commit is refused and action reruns on the newer version. One action run may cover several surface
-  versions. An intake commit is never left without an action pass.
-- **Action timers.** A hub may hold a committed action timer — a one-shot or recurring duty of PPMA
-  (e.g. the demo's 12-hourly analysis). It enters the action phase directly.
-- **A user request is always answered** (PPMA#110). A change caused by a `user.request` always has a
-  fallback `ui.notify` acknowledgement scored by `decide` for the requesting app (its items' hub when
-  one exists), with a rationale naming it the core fallback. The acknowledgement is added only after
-  the Gate and expiry filtering: it is dropped when a surviving command targets the requesting app or
-  is any `ui.*` command, and is itself gated, expired and calibrated like any other command. It is keyed
-  `request:<event id>` so it is issued at most once (PPMA#141).
-- **Command confidence** (ADR-0016). Action proposes candidate commands (rules or an LLM fill the args); each
-  is scored by the `decide` port (§3). Only already-calibrated adapter values pass through unchanged.
-  Without outcome labels, uncalibrated sources use a configured conservative default/per-tool mapping
-  (the current `FixedCalibrator`), never their raw scores; that fallback does not establish empirical
-  calibration. The demo emits only calibrated JEV values or their replay/fixtures (demo plan §3).
-  Learned calibration per (app, tool) from `command.outcome` labels follows when sufficient labels
-  exist. The app's execution-policy threshold decides auto vs ask. Item support is an input to
-  `decide`, never itself the command confidence.
-- **Target choice** (ADR-0018). Every command targets exactly one app. Choosing it is an ordinary action
-  decision, learned like any playbook knowledge (`procedure` items seeded by the suite guide, adjusted
-  by outcomes). There is no contract field and no designated UI host. The mega-entrance `shell` is not
-  connected to PPMA; it only arranges apps' own cards. A notification centre, if a suite wants one, is a
-  standalone app with a manifest for PPMA to target.
-- **PPMA's own proposals** (tentative blocks) are action-phase command state, never memory items (ADR-0019).
+- **Ingestor** — one event at a time per space, in ledger order: **gate** (noise or digest, which
+  categories; `user.*` events, outcomes, answers and mission reports skip it), **extract** (records
+  from the event alone, each marked `asserted` when it is the app's own record), **jurisdiction**
+  (verbs over both surfaces), one commit. A `user.request` always reaches the external surface: if
+  the model created nothing for it, the Core adds an `episode` situation itself (rule 2). **Batch
+  intake**: an import session (`import.started` … `import.finished`) is held record-only by the
+  router and ingested on close in chunks of whole days, extract and jurisdiction per chunk, each
+  chunk a resumable commit.
+- **Commander** — wakes on an external surface change, an answer or outcome tied to open work, a
+  due plan step, an `until` passing, or a finished batch. Wakes are `surface/wake/*` records, so
+  they coalesce and survive a restart. **One `ask`** with the external surface, what woke it, the
+  open work, the tools (manifests, usage instructions, the standard `ui.*` commands) and the guide
+  returns a review, commands, a dispatch, plans or a reason for silence. `about` binds each to the
+  entries it serves, and answers come back to those entries' open work, so the next wake continues
+  instead of re-deriving.
+- **Per-command validation, never a whole-decision gate.** An unknown `(target, type)`, or a
+  standard command whose args fail its payload model, is an **unmet capability**: recorded in the
+  basis, visible, and the other commands still issue (rule 9). A user request whose wake issued
+  nothing user-facing gets a Core `ui.notify` acknowledgement (rule 2).
+- **Confidence** (invariant 10): every command passes the calibrator before it is emitted (the
+  suite's priors per command type, `--calibration`; ADR-0013); the model's own number never leaves
+  PPMA. Deadlines come from `ExpiryPolicy`; a command already past its deadline is withheld.
+- **Plans** are versioned state with committed timers per step occurrence: an **effect** step
+  issues its pre-approved command with no model call (rechecked against the current manifests when
+  it fires), a **review** step wakes the Commander with its question. `amend` bumps the version and
+  discards the older timers; `stop` ends the plan. A plan's steps run only while it is active.
+- **Dispatches** are one `mission.run` ask with tools and a budget derived from the deadline, run
+  by Missions in a sandbox; the report returns as `ppma.mission_reported` through the Ingestor. A
+  failed mission keeps its bounded diagnosis on the dispatch record (#253).
+- **Failures** (rule 11): a malformed answer is re-asked once behind `ask`, then recorded
+  (`ppma.trigger_failed` plus an explainable NOOP decision) and PPMA continues; a transient error
+  is retried by the lane before the first commit.
 
 ## 7. Boundaries
 
@@ -558,52 +505,47 @@ the spawn rule are per-category policies configured in `bootstrap`. Importance i
   `user.request`. PPMA may still react to resulting app facts with distinct proactive work.
   On acceptance this supersedes ADR-0009's two-entrance
   bullet; after the demo the contract adds `recall` (additive) and deprecates `/converse`.
-- **Extending memory.** Adding a category or operation is a maintainer action with a scope rule: it names
-  no app, suite or domain; it has a concrete example in at least two suites; a category defines its
-  identity key, admission rule, merge rule and lifecycle; memory mutations use only the verbs. There is no
-  plugin API, and suites never ship categories or operations (ADR-0013); a suite with domain-specific
-  memory puts it in its app's events or its guide.
+- **Extending memory.** A suite adds categories and verbs as namespaced plug-ins (state records, never
+  code), registered at startup (`--plugins`) or at runtime; they extend PPMA's built-ins and never
+  replace them or another app's (ADR-0025, which supersedes ADR-0013/0017's scope rule). A verb may
+  only compose the nine primitives; logic beyond that is a PPMA release.
 
 ## 8. Domain knowledge
 
 Apps are the domain specialists; PPMA has no domain modules (ADR-0013). Domain computation lives in apps
 and is exposed as event facts or `effect: none` query tools. The cross-app **playbook** — beliefs about
-how plugged-in apps relate and when to poke which tool — is memory (`procedure` items): always learnable,
-never pinned, carrying provenance and morphing with outcomes. It is seeded by an optional suite **guide**
-(data, not code) or by scanning manifests; a suite can seed it but never ships code into PPMA. When
+how plugged-in apps relate and when to poke which tool — is plug-in text today: each app's usage
+instructions and the optional suite **guide**, both in every Commander prompt and versioned in the
+skeleton. Learning it as `procedure` entries from outcomes is a later feature (#146); a suite seeds
+it but never ships code into PPMA. When
 PPMA wants raw evidence an app never emitted, it records the miss instead of failing silently.
 
 ## 9. Data flow examples
 
-**A meal photo starts a chain** (health demo S1 beats 5–6).
+**A meal photo starts a chain** (health demo S1). Wording and figures come from the apps and the
+model; these are the kinds of steps, not a script.
 
 1. The diet app estimates a lunch and `POST /messages` `diet.meal_logged{over_target, kcal_est, photo}`.
-2. Doorbell validates and routes it to a lane; the System-1 router says "attend".
-3. Intake: interpret → an observation; decompose → an `episode` item (the meal, over target); maintain
-   surface → the weight-goal hub, which already holds this week's two over-target meals, attaches it
-   and bumps (new evidence). "3rd this week" is a count over those episodes, not a stored claim.
-4. Intake commits; the Runtime queues a `SurfaceChangedTrigger`.
-5. Action: reads the surface diff, proposes candidate query commands (`diet.energy_balance`,
-   `workout.estimate_duration`, `health.project_weight`), scores each with `decide`, and issues them.
-6. The query outcomes return as events with results; intake updates memory; action then issues
-   `calendar.add_block` ×3 and `ui.notify` "This week is drifting … I pencilled in 3 evening runs".
+2. The doorbell records it; the router puts it on the background lane.
+3. Ingestor: the gate says digest (`episode`); extract makes a record from the event (the photo is an
+   attachment); jurisdiction sees this week's two over-target meals on the surface and the weight
+   goal, `observe`s an `episode` and creates a derived situation ("this week is drifting from the
+   goal", `until` the end of the week). One commit; a wake record.
+4. Commander: one ask over the external surface returns query commands (`diet.energy_balance`,
+   `workout.estimate_duration`) about that situation; they are validated, calibrated and issued.
+5. The answers return as `command.outcome` events, settle the open work and wake the Commander,
+   which issues `calendar.add_block` ×3 and a `ui.notify` about the plan, bound to the same entries.
 
-**An abnormal heart rhythm, with no user input** (S2 beats 1–3, 6).
+**An abnormal heart rhythm, with no user input** (S2).
 
-1. Thu 02:14 the health app posts `health.anomaly_detected`.
-2. Intake admits an `episode`; maintain surface spawns a hub ("watching an unusual heart rhythm"),
-   importance 1.0, with a hold-until-wake-time timer.
-3. At 07:00 the hold-until crossing fires; action issues `ui.notify` + `ui.ask` and tags the upcoming
-   training blocks (`calendar.update_block`), without cancelling them.
-4. The user ignores it; at expiry the app reports `command.outcome{expired, asked}`; intake treats it as
-   bookkeeping and the ignore bumps the hub's importance (silence is a signal).
-5. Action acts on the increased importance: `health.set_monitoring{level: high, until: Tue 10:00}`
-   (five days, before the Wednesday evidence check) and a recurring analysis
-   `DISPATCH` (a hub action timer) every 12 hours.
-6. Wed the health app's `health.monitoring_completed{episodes: 0}` for that five-day period
-   is reviewed; intake resolves the anomaly item
-   (evidence, not decay), attention retires, and action issues `health.set_monitoring{normal}` and a
-   "all clear" `ui.notify`.
+1. Thu 02:14 the health app posts `health.anomaly_detected`; the Ingestor makes a situation entry.
+2. The Commander dispatches an investigation; the mission reports a warning and proposes a plan.
+3. The Commander installs a plan: review the readings every 12 h, `health.set_monitoring{high}` now,
+   a morning `ui.notify` + `ui.ask`. Effect steps run on their timers with no model call.
+4. The user ignores the ask: its expiry records `no_outcome`, which wakes the Commander.
+5. Wed `health.monitoring_completed{episodes: 0}` arrives; jurisdiction resolves the situation on that
+   evidence, and the Commander stops the plan and issues `health.set_monitoring{normal}` and an
+   all-clear `ui.notify`.
 
 ## 10. Route A / Route B
 
