@@ -195,11 +195,13 @@ def validate_review(
 ) -> tuple[str, list[dict[str, Any]]]:
     if not isinstance(result, dict) or not isinstance(result.get("findings"), list):
         raise ValueError("invalid model findings shape")
+    if len(result["findings"]) > MAX_FINDINGS:
+        raise ValueError("model exceeded the per-batch findings limit")
     summary = result.get("summary", "")
     if not isinstance(summary, str):
         raise ValueError("invalid model summary")
     findings: list[dict[str, Any]] = []
-    for entry in result["findings"][:MAX_FINDINGS]:
+    for entry in result["findings"]:
         if not isinstance(entry, dict):
             raise ValueError("invalid finding entry")
         severity, path, line = entry.get("severity"), entry.get("file"), entry.get("line")
@@ -293,6 +295,27 @@ def format_comment(
     return "\n".join(lines)[:16_000]
 
 
+def build_receipt(
+    sha: str,
+    patches: list[dict[str, str]],
+    findings: list[dict[str, Any]],
+    batches: int = 0,
+    total_findings: int = 0,
+    skip: str | None = None,
+) -> dict[str, Any]:
+    """Structured SHA-bound model evidence; caller must authenticate its provenance."""
+    complete = skip is None and batches > 0
+    return {
+        "sha": sha,
+        "coverage": "complete" if complete else "incomplete",
+        "reviewed_files": len(patches) if complete else 0,
+        "batches": batches if complete else 0,
+        "omitted_findings": max(0, total_findings - len(findings)) if complete else None,
+        "findings": findings if complete else [],
+        "reason": skip,
+    }
+
+
 def publish(repo: str, number: int, token: str, body: str) -> None:
     url = f"{API}/repos/{repo}/issues/{number}/comments"
     for page in range(1, 11):
@@ -336,6 +359,7 @@ def main() -> int:
     patches, skipped = collect_patches(repo, number, token)
     if skipped:
         comment = format_comment(sha, "", [], skip=skipped)
+        receipt = build_receipt(sha, patches, [], skip=skipped)
     else:
         try:
             summary, findings, batches, total = review_all(
@@ -345,20 +369,26 @@ def main() -> int:
                 sha, summary, findings,
                 reviewed_files=len(patches), batches=batches, total_findings=total,
             )
+            receipt = build_receipt(sha, patches, findings, batches, total)
         except (
             KeyError, ValueError, OSError, urllib.error.URLError,
             IndexError, TypeError, json.JSONDecodeError,
         ) as exc:
             print(f"AI_REVIEW_INCOMPLETE: {type(exc).__name__}", file=sys.stderr)
-            comment = format_comment(
-                sha, "", [], skip=f"model or validation error ({type(exc).__name__})"
-            )
+            reason = f"model or validation error ({type(exc).__name__})"
+            comment = format_comment(sha, "", [], skip=reason)
+            receipt = build_receipt(sha, patches, [], skip=reason)
     # A model can be slow; never post a finding against a replaced commit.
     current = request_json(f"{API}/repos/{repo}/pulls/{number}", token)
     if current.get("head", {}).get("sha") != sha:
         print("AI_REVIEW_STALE: PR head changed; skipping stale output")
         return 0
     publish(repo, number, token, comment)
+    receipt_path = os.getenv("AI_REVIEW_RECEIPT_PATH")
+    if receipt_path:
+        # Optional local output only, never treated as an authenticated CI status.
+        with open(receipt_path, "w", encoding="utf-8") as output:
+            json.dump(receipt, output, ensure_ascii=False, sort_keys=True)
     print(f"AI_REVIEW_ADVISORY: published for {sha[:12]} (no merge status changed)")
     return 0
 

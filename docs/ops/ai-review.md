@@ -68,3 +68,14 @@ Leave this workflow out of the required Ruleset status checks.
 - Neither review provider may set a required status, impersonate a maintainer's ready label, or trigger merge. The separate pure policy function in scripts/ci_admission_policy.py is an offline prototype only.
 
 See docs/ops/humanless-ci-migration.md for the staged policy and deployment prerequisites.
+
+## Machine-readable offline evidence
+
+The reviewer additionally supports an optional AI_REVIEW_RECEIPT_PATH environment
+variable. When set by trusted code, it writes a SHA-bound JSON receipt after
+publication and re-checking the current PR HEAD. Coverage is 'complete' only
+after all model batches validate; otherwise it is 'incomplete'. The receipt
+includes batch/file counts, findings and omitted-finding counts. The pure
+ci_admission_policy.evaluate() function understands the receipt shape, but
+neither it nor an arbitrary JSON file is proof of authentic GitHub Checks.
+Do not publish a receipt from a candidate checkout or trust one supplied by a PR.

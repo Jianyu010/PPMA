@@ -211,3 +211,23 @@ def test_comment_upsert_searches_later_pages(
     assert len(seen) == 3
     assert "page=2" in seen[1] and seen[-1].startswith("PATCH ")
     assert not any(item.startswith("POST ") for item in seen)
+
+
+def test_receipt_is_complete_only_for_every_valid_batch() -> None:
+    patch = {"file": "src/sample.py", "patch": "@@ -0,0 +1 @@\n+pass"}
+    complete = review.build_receipt("a" * 40, [patch], [], 1, 0)
+    assert complete["sha"] == "a" * 40
+    assert complete["coverage"] == "complete" and complete["reviewed_files"] == 1
+    assert complete["omitted_findings"] == 0
+    incomplete = review.build_receipt("a" * 40, [patch], [], skip="invalid model")
+    assert incomplete["coverage"] == "incomplete"
+    assert incomplete["reviewed_files"] == 0 and incomplete["omitted_findings"] is None
+
+
+def test_model_overproducing_findings_is_not_silently_truncated() -> None:
+    findings = [{
+        "severity": "low", "confidence": 0.99, "file": "src/sample.py",
+        "line": 1, "issue": "x", "evidence": "y", "suggestion": "z",
+    }] * (review.MAX_FINDINGS + 1)
+    with pytest.raises(ValueError, match="per-batch findings limit"):
+        review.validate_review({"summary": "x", "findings": findings}, {"src/sample.py"})
