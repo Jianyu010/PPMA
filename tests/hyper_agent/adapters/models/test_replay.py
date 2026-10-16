@@ -27,9 +27,13 @@ from ppma.hyper_agent.adapters.replay.cassette import (
     DecisionPayload,
     ExtractionPayload,
     ExtractRecord,
+    GenerateRecord,
+    GenerationPayload,
+    PerceiveRecord,
+    PerceptionPayload,
     ProvenancePayload,
-    ReplayConflict,
     ReplayMiss,
+    UsagePayload,
 )
 from ppma.hyper_agent.ports import (
     ChatMessage,
@@ -40,6 +44,7 @@ from ppma.hyper_agent.ports import (
     Generation,
     MediaInput,
     ModelProvenance,
+    Perception,
     Usage,
 )
 
@@ -146,6 +151,40 @@ class _SentinelGenerator:
         return chunks()
 
 
+class _SequencedDecider:
+    """A decider that returns a different valid answer on each call."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def decide(self, request: DecideRequest) -> Decision:
+        self.calls += 1
+        value = "a" if self.calls == 1 else "b"
+        await asyncio.sleep(0)
+        return Decision(
+            value=value,
+            probabilities={"a": 0.5, "b": 0.5},
+            calibrated=True,
+            provenance=ModelProvenance(adapter="live", model=None, at=FIXED_TIME),
+        )
+
+
+class _SentinelExtractor:
+    """An inner Extractor that fails if record reuse ever calls it."""
+
+    async def extract[T: BaseModel](
+        self, content: str, schema: type[T], *, task: str
+    ) -> Extraction[T]:
+        raise AssertionError("record reuse must not call the inner extractor")
+
+
+class _SentinelPerceiver:
+    """An inner Perceiver that fails if record reuse ever calls it."""
+
+    async def perceive(self, media: MediaInput, *, task: str) -> Perception:
+        raise AssertionError("record reuse must not call the inner perceiver")
+
+
 # ----------------------------------------------------------------- decide
 
 
@@ -245,13 +284,59 @@ def test_decider_concurrent_identical_calls_record_once(tmp_path: Path) -> None:
     assert len(document.records) == 1
 
 
-def test_decider_custom_key_collision_conflicts(tmp_path: Path) -> None:
-    cassette = _store(tmp_path / "c.json", "record")
-    inner = FakeDecider(rules={"t": "b"}, clock=_fixed_clock)
-    wrapper = ReplayDecider(cassette, inner=inner, key=lambda request: "constant")
-    asyncio.run(wrapper.decide(DecideRequest("state-1", "q", ("a", "b"), "t")))
-    with pytest.raises(ReplayConflict):
-        asyncio.run(wrapper.decide(DecideRequest("state-2", "q", ("a", "c"), "t")))
+def test_decider_record_reuses_recorded_answer_and_calls_inner_once(tmp_path: Path) -> None:
+    path = tmp_path / "decide.json"
+    inner = _CountingDecider()
+    wrapper = ReplayDecider(_store(path, "record"), inner=inner)
+    request = DecideRequest("s", "q", ("a", "b"), "t")
+    first = asyncio.run(wrapper.decide(request))
+    second = asyncio.run(wrapper.decide(request))
+    assert first == second
+    assert inner.calls == 1
+    document = CassetteFile.model_validate_json(path.read_text(encoding="utf-8"))
+    assert len(document.records) == 1
+
+
+def test_decider_record_reuse_skips_the_inner_port(tmp_path: Path) -> None:
+    path = tmp_path / "decide.json"
+    asyncio.run(
+        _store(path, "record").put(
+            DecideRecord(
+                key="k",
+                task="t",
+                response=DecisionPayload(
+                    value="a",
+                    probabilities={"a": 0.7, "b": 0.3},
+                    calibrated=False,
+                    provenance=_provenance(),
+                ),
+            )
+        )
+    )
+    wrapper = ReplayDecider(
+        _store(path, "record"), inner=_SendinelDecider(), key=lambda request: "k"
+    )
+    decision = asyncio.run(wrapper.decide(DecideRequest("s", "q", ("a", "b"), "t")))
+    assert decision.value == "a"
+
+
+def test_decider_concurrent_identical_calls_share_the_first_answer(tmp_path: Path) -> None:
+    path = tmp_path / "decide.json"
+    inner = _SequencedDecider()
+    wrapper = ReplayDecider(_store(path, "record"), inner=inner)
+    request = DecideRequest("s", "q", ("a", "b"), "t")
+
+    async def run_all() -> list[Decision]:
+        return list(await asyncio.gather(wrapper.decide(request), wrapper.decide(request)))
+
+    first, second = asyncio.run(run_all())
+    assert first == second
+    assert inner.calls == 2
+    document = CassetteFile.model_validate_json(path.read_text(encoding="utf-8"))
+    assert len(document.records) == 1
+    record = document.records[0]
+    assert isinstance(record, DecideRecord)
+    assert record.response.value == first.value
 
 
 # ----------------------------------------------------------------- extract
@@ -286,6 +371,32 @@ def test_extractor_replay_miss_raises(tmp_path: Path) -> None:
                 "{}", _SampleSchema, task="t"
             )
         )
+
+
+def test_extractor_record_reuse_skips_the_inner_port(tmp_path: Path) -> None:
+    path = tmp_path / "extract.json"
+    asyncio.run(
+        _store(path, "record").put(
+            ExtractRecord(
+                key="k",
+                task="t",
+                schema_name="_SampleSchema",
+                response=ExtractionPayload(
+                    value={"title": "hi", "count": 2},
+                    confidence=None,
+                    calibrated=False,
+                    provenance=_provenance(),
+                ),
+            )
+        )
+    )
+    wrapper = ReplayExtractor(
+        _store(path, "record"),
+        inner=_SentinelExtractor(),
+        key=lambda content, schema, task: "k",
+    )
+    extraction = asyncio.run(wrapper.extract("anything", _SampleSchema, task="t"))
+    assert extraction.value == _SampleSchema(title="hi", count=2)
 
 
 def test_extractor_schema_mismatch_is_a_miss(tmp_path: Path) -> None:
@@ -367,6 +478,27 @@ def test_perceiver_replay_miss_raises(tmp_path: Path) -> None:
         )
 
 
+def test_perceiver_record_reuse_skips_the_inner_port(tmp_path: Path) -> None:
+    path = tmp_path / "perceive.json"
+    media = MediaInput("image/png", data=b"\x89PNG")
+    asyncio.run(
+        _store(path, "record").put(
+            PerceiveRecord(
+                key="k",
+                task="t",
+                response=PerceptionPayload(
+                    text="recorded", confidence=None, calibrated=False, provenance=_provenance()
+                ),
+            )
+        )
+    )
+    wrapper = ReplayPerceiver(
+        _store(path, "record"), inner=_SentinelPerceiver(), key=lambda media, task: "k"
+    )
+    perception = asyncio.run(wrapper.perceive(media, task="t"))
+    assert perception.text == "recorded"
+
+
 # ----------------------------------------------------------------- generate
 
 
@@ -382,6 +514,32 @@ def test_generator_record_replay_generate(tmp_path: Path) -> None:
     assert replayed.text == recorded.text
     assert replayed.usage == recorded.usage
     assert replayed.provenance.adapter == "replay:fake"
+
+
+def test_generator_record_reuse_skips_the_inner_port(tmp_path: Path) -> None:
+    path = tmp_path / "generate.json"
+    request = GenerateRequest(messages=(ChatMessage("user", "hello"),), task="t")
+    asyncio.run(
+        _store(path, "record").put(
+            GenerateRecord(
+                key="k",
+                task="t",
+                method="generate",
+                response=GenerationPayload(
+                    text="recorded",
+                    usage=UsagePayload(input_tokens=3, output_tokens=4, cost_usd=0.0),
+                    provenance=_provenance(),
+                ),
+            )
+        )
+    )
+    sentinel = _SentinelGenerator()
+    wrapper = ReplayGenerator(
+        _store(path, "record"), inner=sentinel, key=lambda request, method: "k"
+    )
+    generation = asyncio.run(wrapper.generate(request))
+    assert generation.text == "recorded"
+    assert sentinel.calls == 0
 
 
 def test_generator_replay_miss_raises(tmp_path: Path) -> None:

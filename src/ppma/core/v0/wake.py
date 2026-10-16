@@ -1,0 +1,265 @@
+"""One Commander wake, committed once (plan §9.1 rules 4 and 5).
+
+``Wake.run`` reads the space's wake records, asks the Commander once, and commits the decision:
+calibrated commands with their open-work records and durable expiry timers, the dispatch, the
+plan deltas, the skeleton nodes, and the deletion of the wake records it consumed. Before the
+commit it re-reads the keys the Commander relied on; a key that changed reruns the ask (at most
+three times), any other newer version only rebuilds the deltas. A failed ask is recorded and the
+wake records are consumed, so a dead wake never loops.
+"""
+
+import logging
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+from ppma.core.commander.commander import Commander
+from ppma.core.commander.plan_ops import apply_ops
+from ppma.core.commander.proposal import CommandProposal
+from ppma.core.commander.tools import MANIFESTS_PREFIX
+from ppma.core.commander.wakes import WAKE_PREFIX, woke_by_from
+from ppma.core.commander.work import WorkRecord
+from ppma.core.commit import PPMA_TRIGGER_FAILED, command_id
+from ppma.core.core import Handled
+from ppma.core.decisions import ActivationDecision, BasisRef, DecisionKind, Delta
+from ppma.core.records import SYSTEM_SPACE
+from ppma.core.v0.commits import Commit, decision, decision_kind
+from ppma.storage.ports.read import StateRecord
+
+logger = logging.getLogger(__name__)
+
+RERUNS = 3
+"""How often a wake reruns its ask because a relied-on key changed meanwhile (spec §15)."""
+
+COMMAND_EXPIRY = "command_expiry"
+
+
+class ReliedOnChanged(Exception):
+    """A key the Commander relied on changed between its read and the commit."""
+
+
+@dataclass(frozen=True, slots=True)
+class WakeInput:
+    """What the facade adds to the wake records: kinds, refs and text of its own trigger."""
+
+    kinds: tuple[str, ...] = ()
+    refs: tuple[str, ...] = ()
+    text: str = ""
+    deltas: tuple[Delta, ...] = ()
+    """Deltas the facade wants in the same commit (a fired timer's completion)."""
+
+
+NO_INPUT = WakeInput()
+"""A wake with nothing added by the facade (a plain surface change)."""
+
+
+class Wake:
+    """Runs and commits Commander wakes for the facade."""
+
+    def __init__(self, commit: Commit, commander: Commander, *, ids: Callable[[], str]) -> None:
+        self._commit = commit
+        self._commander = commander
+        self._ids = ids
+
+    async def due(self, space: str) -> list[StateRecord]:
+        """The wake records of ``space``."""
+        return list(await self._commit.state.list(space, prefix=WAKE_PREFIX))
+
+    async def run(self, space: str, *, trigger: str, extra: WakeInput = NO_INPUT) -> Handled | None:
+        """One wake; ``None`` when nothing woke the Commander (no records, nothing extra)."""
+        for _ in range(RERUNS):
+            wakes = await self.due(space)
+            if not wakes and not extra.kinds:
+                return None
+            woke_by = woke_by_from(wakes, kinds=extra.kinds, refs=extra.refs, text=extra.text)
+            # The versions the Commander reads are taken *before* the ask: an entry intake rewrites
+            # while the model is thinking must rerun the ask, not pass the pre-commit check.
+            before = await self._surface_versions(space)
+            manifests = await self._manifest_versions()
+            proposal = await self._commander.wake(space, woke_by)
+            snapshot: dict[str, int | None] = {}
+            for key in proposal.relied_on:
+                if key in before:
+                    snapshot[key] = before[key]
+                elif key.startswith("surface/"):
+                    # Appeared during the ask: the commit-time check sees it and reruns.
+                    snapshot[key] = None
+                else:
+                    snapshot[key] = (await self._versions(space, (key,)))[key]
+            try:
+                return await self._commit_proposal(
+                    space,
+                    proposal,
+                    wakes,
+                    snapshot,
+                    manifests=manifests,
+                    trigger=trigger,
+                    extra=extra,
+                )
+            except ReliedOnChanged:
+                logger.info("v0 wake on %s: a relied-on entry changed; asking again", trigger)
+        raise AssertionError("unreachable")
+
+    async def _versions(self, space: str, keys: Sequence[str]) -> dict[str, int | None]:
+        found: dict[str, int | None] = {}
+        for key in keys:
+            record = await self._commit.state.get(space, key)
+            found[key] = None if record is None else record.version
+        return found
+
+    async def _manifest_versions(self) -> dict[str, int]:
+        """Every app manifest's version: the tools a proposal was validated against."""
+        found = await self._commit.state.list(SYSTEM_SPACE, prefix=MANIFESTS_PREFIX)
+        return {record.key: record.version for record in found}
+
+    async def _surface_versions(self, space: str) -> dict[str, int | None]:
+        """Every ``surface/`` record's version (entries, work, plans), one read."""
+        records = await self._commit.state.list(space, prefix="surface/")
+        return {record.key: record.version for record in records}
+
+    async def _commit_proposal(
+        self,
+        space: str,
+        proposal: CommandProposal,
+        wakes: Sequence[StateRecord],
+        snapshot: dict[str, int | None],
+        *,
+        manifests: dict[str, int],
+        trigger: str,
+        extra: WakeInput,
+    ) -> Handled:
+        consumed = tuple(Delta(key=record.key, value=None) for record in wakes)
+        if proposal.skipped is not None:
+            return await self._record_failure(
+                space, proposal, consumed, trigger=trigger, extra=extra
+            )
+        # The decision that woke us (the Ingestor's) is the readable cause of this one; a timer
+        # or a surface version has no node to read.
+        decision_id = self._ids()
+        issued = self._commit.issue(proposal.commands)
+        now = self._commit.clock()
+        command_ids = [command_id(decision_id, index) for index in range(len(issued.commands))]
+        # ``nodes`` aligns ids with the proposal's drafts: a withheld draft keeps its position.
+        aligned = [""] * len(proposal.commands)
+        for issued_id, position in zip(command_ids, issued.kept, strict=True):
+            aligned[position] = issued_id
+        dispatch_id = self._ids() if proposal.dispatch is not None else None
+        plan_result = await apply_ops(
+            self._commit.state, space, proposal.plans, decision_id=decision_id, now=now
+        )
+        rationale = proposal.rationale
+        if issued.withheld:
+            rationale = f"{rationale} — not issued: {'; '.join(issued.withheld)}"
+        if plan_result.notes:
+            rationale = f"{rationale} — plans: {'; '.join(plan_result.notes)}"
+        basis = (*proposal.basis, *plan_result.unmet)
+
+        async def build(version: int) -> ActivationDecision:
+            if await self._versions(space, tuple(snapshot)) != snapshot:
+                raise ReliedOnChanged
+            if (issued.commands or proposal.plans) and await self._manifest_versions() != manifests:
+                # An app re-registered while the model was thinking: its tools may have changed.
+                raise ReliedOnChanged
+            deltas: list[Delta] = [*extra.deltas, *consumed, *plan_result.deltas]
+            for issued_id, draft in zip(command_ids, issued.commands, strict=True):
+                deltas.append(
+                    self._commit.work_delta(
+                        WorkRecord(
+                            kind="command",
+                            id=issued_id,
+                            about=draft.about,
+                            target=draft.target,
+                            type=draft.type,
+                            title=f"{draft.type} to {draft.target}",
+                            issued_at=now,
+                            decision_id=decision_id,
+                            expires_at=draft.expires_at,
+                        )
+                    )
+                )
+                if draft.expires_at is not None:
+                    deltas.append(self._commit.expiry_timer(issued_id, draft.expires_at))
+            if proposal.dispatch is not None and dispatch_id is not None:
+                deltas.append(
+                    self._commit.work_delta(
+                        WorkRecord(
+                            kind="dispatch",
+                            id=dispatch_id,
+                            about=proposal.dispatch.sources,
+                            goal=proposal.dispatch.goal,
+                            title=proposal.dispatch.title,
+                            issued_at=now,
+                            decision_id=decision_id,
+                            expires_at=proposal.dispatch.deadline,
+                        )
+                    )
+                )
+            kind = decision_kind(deltas, issued.commands, proposal.dispatch)
+            nodes = proposal.nodes(
+                decision_id,
+                kind.value,
+                caused_by=wakes[0].key.removeprefix(WAKE_PREFIX) if wakes else trigger,
+                at=now,
+                command_ids=aligned,
+                dispatch_id=dispatch_id,
+                plans=plan_result.plans,
+            )
+            deltas.extend(await self._commit.nodes_deltas(space, nodes))
+            return decision(
+                decision_id,
+                rationale=rationale,
+                basis=basis,
+                deltas=deltas,
+                commands=issued.commands,
+                dispatch=proposal.dispatch,
+                expected_version=version,
+            )
+
+        return await self._commit.apply(
+            space,
+            build,
+            trigger=trigger,
+            confidences=issued.confidences,
+            dispatch_id=dispatch_id,
+            requested_by="ppma" if dispatch_id is not None else None,
+        )
+
+    async def _record_failure(
+        self,
+        space: str,
+        proposal: CommandProposal,
+        consumed: tuple[Delta, ...],
+        *,
+        trigger: str,
+        extra: WakeInput,
+    ) -> Handled:
+        """Rule 9: the failed ask is recorded and its wake records consumed, nothing issued."""
+        reason = proposal.skipped or "the Commander's ask failed"
+        decision_id = self._ids()
+        rationale = f"could not decide on {trigger} because {reason}"
+
+        async def build(version: int) -> ActivationDecision:
+            return decision(
+                decision_id,
+                rationale=rationale,
+                basis=(*proposal.basis, BasisRef("failure", trigger, reason)),
+                deltas=(*extra.deltas, *consumed),
+                expected_version=version,
+            )
+
+        handled = await self._commit.apply(space, build, trigger=trigger)
+        await self._commit.committer.emit(
+            space,
+            PPMA_TRIGGER_FAILED,
+            {"trigger": trigger, "reason": reason, "decision_id": decision_id},
+        )
+        return handled
+
+
+def noop(decision_id: str, rationale: str, *, basis: Sequence[BasisRef] = ()) -> ActivationDecision:
+    """A NOOP decision (nothing committed) for a trigger that needs no work."""
+    return ActivationDecision(
+        decision_id=decision_id,
+        kind=DecisionKind.NOOP,
+        rationale=rationale,
+        basis=tuple(basis) or (BasisRef("trigger", decision_id),),
+    )

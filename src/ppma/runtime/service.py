@@ -15,13 +15,15 @@ from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from ppma.core import records
 from ppma.core.commit import CONVERSE_TURN
-from ppma.core.core import EpistemicCore, Handled
+from ppma.core.core import Core, Handled
 from ppma.core.decisions import DecisionKind
 from ppma.core.triggers import (
     BACKGROUND,
     DISPATCHES,
     INTERACTIVE,
+    SURFACE_TRIGGER_PREFIXES,
     EventTrigger,
     Profile,
     SurfaceChangedTrigger,
@@ -36,9 +38,16 @@ from ppma.runtime.demo.activity import DemoActivity
 from ppma.runtime.demo.owed import OwedAnswers
 from ppma.runtime.dispatches import DispatchRunner
 from ppma.runtime.ingress.doorbell import Doorbell
-from ppma.runtime.ingress.router import Router
+from ppma.runtime.ingress.router import Routing
 from ppma.runtime.ingress.sequencer import InboundSequencer
-from ppma.runtime.lanes import DEFAULT_RETRY, Lane, LaneItem, Lanes, RetryPolicy
+from ppma.runtime.lanes import (
+    DEFAULT_RETRY,
+    Lane,
+    LaneItem,
+    Lanes,
+    RetryCallback,
+    RetryPolicy,
+)
 from ppma.runtime.timers.activation import ExpiryTimers, Sleeper, default_sleep
 from ppma.runtime.timers.scheduler import MAX_TRANSIENT_REFIRES, Scheduler
 from ppma.storage.ports.read import EventLedgerReader, StateReader
@@ -94,8 +103,8 @@ class Runtime:
 
     def __init__(
         self,
-        core: EpistemicCore,
-        router: Router,
+        core: Core,
+        router: Routing,
         ledger: EventLedgerReader,
         harness: Harness,
         sandbox: Sandbox,
@@ -108,6 +117,7 @@ class Runtime:
         recovery_spaces: tuple[str, ...] = ("demo",),
         close: tuple[Callable[[], Awaitable[None]], ...] = (),
         inbound_quiet: float | None = None,
+        inbound_max_hold: float = 60.0,
         intake_batch_size: int = 1,
         parked: Callable[[asyncio.Task[Any]], bool] = lambda task: False,
         retry: RetryPolicy = DEFAULT_RETRY,
@@ -138,6 +148,8 @@ class Runtime:
                 on_failure=self._record_failure,
                 retry=retry,
                 retry_sleep=retry_sleep,
+                on_retry=self._retry_notice(INTERACTIVE.name),
+                on_retry_end=self._retry_clear if activity is not None else None,
             ),
             BACKGROUND.name: Lane(
                 BACKGROUND.name,
@@ -147,6 +159,8 @@ class Runtime:
                 on_failure=self._record_failure,
                 retry=retry,
                 retry_sleep=retry_sleep,
+                on_retry=self._retry_notice(BACKGROUND.name),
+                on_retry_end=self._retry_clear if activity is not None else None,
             ),
             DISPATCHES.name: Lane(
                 DISPATCHES.name,
@@ -156,6 +170,8 @@ class Runtime:
                 on_failure=self._record_failure,
                 retry=retry,
                 retry_sleep=retry_sleep,
+                on_retry=self._retry_notice(DISPATCHES.name),
+                on_retry_end=self._retry_clear if activity is not None else None,
             ),
         }
         self._lanes: Lanes = lanes
@@ -173,6 +189,7 @@ class Runtime:
                 self.doorbell.record,
                 lambda: not self._working(parked),
                 quiet=inbound_quiet,
+                max_hold=inbound_max_hold,
                 batch_size=intake_batch_size,
                 record_batch=self.doorbell.record_batch,
             )
@@ -182,23 +199,67 @@ class Runtime:
         self.doorbell.sequencer = self._sequencer
         self._owed: OwedAnswers | None = None
 
+    def _retry_notice(self, lane_name: str) -> RetryCallback | None:
+        """A lane's retry callback into the demo board, or ``None`` when no board is wired.
+
+        Wrapped in ``_observe`` so a broken diagnostic board never breaks a lane (PPMA#202).
+        """
+        board = self.activity
+        if board is None:
+            return None
+
+        def on_retry(
+            trigger: Trigger,
+            attempt: int,
+            max_attempts: int,
+            delay: float,
+            exc: BaseException,
+        ) -> None:
+            _observe(lambda: board.retrying(trigger, lane_name, attempt, max_attempts, delay, exc))
+
+        return on_retry
+
+    def _retry_clear(self, trigger: Trigger) -> None:
+        """Clear a lane's retry entry on the demo board once its backoff wait elapsed."""
+        board = self.activity
+        if board is None:
+            return
+        _observe(lambda: board.retry_done(trigger))
+
     async def start(self) -> None:
-        """Start every lane's worker pool."""
+        """Start every lane's worker pool.
+
+        The Core goes first: it rebuilds the in-memory flags the router reads (an open import
+        session) and seeds its configured plug-ins before any message can be routed, on every
+        generation (a demo reset builds a new Core over a fresh store).
+        """
+        await self._core.start()
         self.delivery.open()
         for lane in self._lanes.values():
             await lane.start()
         if self._sequencer is not None:
             await self._sequencer.start()
         if self._scheduler is not None and self._state is not None:
-            for space in self._recovery_spaces:
+            # v0 marks every space it commits to (``spaces/`` in SYSTEM_SPACE); the legacy
+            # demo profile recovers its fixed demo space as before.
+            spaces = list(self._recovery_spaces)
+            marked = await self._state.list(records.SYSTEM_SPACE, prefix=records.SPACES_PREFIX)
+            for record in marked:
+                space = record.key.removeprefix(records.SPACES_PREFIX)
+                if space not in spaces:
+                    spaces.append(space)
+            for space in spaces:
                 await self._scheduler.refresh(space)
                 hubs = await self._state.list(space, prefix="surface/hubs/")
-                if hubs:
+                # v0 wakes are state: a wake record left behind by a crash is re-queued here.
+                wakes = await self._state.list(space, prefix="surface/wake/")
+                pending = (*hubs, *wakes)
+                if pending:
                     self._lanes[BACKGROUND.name].submit_detached(
                         LaneItem(
                             trigger=SurfaceChangedTrigger(
                                 space,
-                                tuple(record.key for record in hubs),
+                                tuple(record.key for record in pending),
                                 self._clock(),
                                 await self._state.version(space),
                             )
@@ -281,7 +342,7 @@ class Runtime:
                 changed = tuple(
                     delta.key
                     for delta in handled.decision.deltas
-                    if delta.key.startswith("surface/hubs/")
+                    if delta.key.startswith(SURFACE_TRIGGER_PREFIXES)
                 )
                 if (
                     isinstance(trigger, TimerTrigger)
@@ -340,10 +401,13 @@ class Runtime:
         ``handled.applied.commands`` holds the committed ledger entries aligned 1:1 with
         ``handled.decision.commands``; each entry's message id is the command id the timer keys on.
         """
+        committed = {delta.key for delta in handled.decision.deltas}
         for draft, entry in zip(handled.decision.commands, handled.applied.commands, strict=True):
             if draft.expires_at is None:
                 continue
             command_id = entry.message.id
+            if f"scheduler/timers/expiry:{command_id}" in committed:
+                continue  # v0 commits the expiry as a durable timer (plan §9.2)
             task = asyncio.create_task(
                 self._timers.run(space, command_id, draft.expires_at),
                 name=f"expiry:{command_id}",

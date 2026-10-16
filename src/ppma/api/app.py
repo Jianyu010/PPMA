@@ -20,7 +20,7 @@ from ppma.api.auth import Authenticator
 from ppma.api.demo import DemoIsolation
 from ppma.api.demo import router as demo_router
 from ppma.api.sse import frame, with_heartbeats
-from ppma.core.core import EpistemicCore
+from ppma.core.core import Core
 from ppma.core.views import Views
 from ppma.runtime.demo.controller import DemoController, Generation
 from ppma.runtime.ingress.doorbell import IngestRejected
@@ -85,11 +85,11 @@ def _get_runtime(request: Request) -> Runtime:
     return cast(Runtime, request.app.state.runtime)
 
 
-def _get_core(request: Request) -> EpistemicCore:
+def _get_core(request: Request) -> Core:
     demo = _demo(request)
     if demo is not None:
         return cast(Generation, request.state.demo_generation).core
-    return cast(EpistemicCore, request.app.state.core)
+    return cast(Core, request.app.state.core)
 
 
 def _get_views(request: Request) -> Views:
@@ -119,7 +119,7 @@ def _require_auth(auth: Authenticator) -> Callable[[Request], Awaitable[str]]:
 async def put_manifest(
     app: str,
     body: AppManifest,
-    core: Annotated[EpistemicCore, Depends(_get_core)],
+    core: Annotated[Core, Depends(_get_core)],
 ) -> ManifestReceipt:
     if body.app != app:
         raise ApiError(422, APP_MISMATCH, f"manifest app {body.app!r} differs from path {app!r}")
@@ -287,7 +287,7 @@ async def _http_exception_handler(request: Request, exc: Exception) -> JSONRespo
 def create_app(
     runtime: Runtime,
     views: Views,
-    core: EpistemicCore,
+    core: Core,
     *,
     auth: Authenticator,
     heartbeat_interval: float = 15.0,

@@ -1,0 +1,235 @@
+"""A small stdlib JSON-Schema checker for the subset Pydantic's ``model_json_schema()`` emits.
+
+``validate(schema, value)`` returns a list of human-readable problems (empty when the value
+conforms); each names the JSON path it is about (``$.records[0].category``). Covered keywords:
+``type`` (a name or a list), ``properties``, ``required``, ``additionalProperties``, ``items``,
+``prefixItems``, ``minItems``/``maxItems``, ``enum``, ``const``, ``anyOf``/``oneOf``/``allOf``,
+``$ref`` into ``$defs`` (or ``definitions``), ``minimum``/``maximum`` and their exclusive forms,
+``minLength``/``maxLength``. A nullable field is the ``anyOf [..., {"type": "null"}]`` Pydantic
+emits. Unknown keywords (``format``, ``description``, ``title``, ...) are ignored, so a value that
+passes here may still be refined by the Pydantic model that owns the schema.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+
+def validate(schema: Mapping[str, Any], value: Any) -> list[str]:
+    """Return the problems ``value`` has against ``schema`` (empty when it conforms)."""
+    problems: list[str] = []
+    _check(schema, value, "$", schema, problems)
+    return problems
+
+
+def _resolve(schema: Mapping[str, Any], root: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Follow a local ``$ref`` (``#/$defs/Name``); unknown refs resolve to an empty schema."""
+    seen = 0
+    while "$ref" in schema and seen < 32:
+        seen += 1
+        ref = schema["$ref"]
+        if not isinstance(ref, str) or not ref.startswith("#/"):
+            return {}
+        target: Any = root
+        for part in ref[2:].split("/"):
+            part = part.replace("~1", "/").replace("~0", "~")
+            if isinstance(target, Mapping) and part in target:
+                target = target[part]
+            else:
+                return {}
+        if not isinstance(target, Mapping):
+            return {}
+        siblings = {key: item for key, item in schema.items() if key != "$ref"}
+        schema = {**target, **siblings}
+    return schema
+
+
+def _is_type(value: Any, name: str) -> bool:
+    if name == "null":
+        return value is None
+    if name == "boolean":
+        return isinstance(value, bool)
+    if name == "integer":
+        return (isinstance(value, int) and not isinstance(value, bool)) or (
+            isinstance(value, float) and value.is_integer()
+        )
+    if name == "number":
+        return isinstance(value, int | float) and not isinstance(value, bool)
+    if name == "string":
+        return isinstance(value, str)
+    if name == "array":
+        return isinstance(value, list | tuple)
+    if name == "object":
+        return isinstance(value, Mapping)
+    return True
+
+
+def _describe(value: Any) -> str:
+    text = repr(value)
+    return text if len(text) <= 60 else text[:57] + "..."
+
+
+def _alternative_name(schema: Mapping[str, Any]) -> str:
+    if "$ref" in schema and isinstance(schema["$ref"], str):
+        return str(schema["$ref"]).rsplit("/", 1)[-1]
+    if "type" in schema:
+        kind = schema["type"]
+        return "|".join(kind) if isinstance(kind, list) else str(kind)
+    if "enum" in schema:
+        return f"enum{list(schema['enum'])!r}"
+    if "const" in schema:
+        return f"const {schema['const']!r}"
+    return "schema"
+
+
+def _check(
+    raw: Mapping[str, Any], value: Any, path: str, root: Mapping[str, Any], out: list[str]
+) -> None:
+    schema = _resolve(raw, root)
+    if not schema:
+        return
+    if "const" in schema and value != schema["const"]:
+        out.append(f"{path}: {_describe(value)} is not the constant {schema['const']!r}")
+        return
+    if "enum" in schema and not _in_enum(value, schema["enum"]):
+        out.append(f"{path}: {_describe(value)} is not one of {list(schema['enum'])!r}")
+        return
+    kind = schema.get("type")
+    if kind is not None:
+        names = [kind] if isinstance(kind, str) else [str(name) for name in kind]
+        if not any(_is_type(value, name) for name in names):
+            out.append(f"{path}: expected {'|'.join(names)}, got {_describe(value)}")
+            return
+    if "allOf" in schema:
+        for branch in schema["allOf"]:
+            _check(branch, value, path, root, out)
+    if "anyOf" in schema and not _any_match(schema["anyOf"], value, path, root, out, exactly=False):
+        return
+    if "oneOf" in schema and not _any_match(schema["oneOf"], value, path, root, out, exactly=True):
+        return
+    if isinstance(value, Mapping):
+        _check_object(schema, value, path, root, out)
+    elif isinstance(value, list | tuple):
+        _check_array(schema, value, path, root, out)
+    elif isinstance(value, str):
+        _check_string(schema, value, path, out)
+    elif isinstance(value, int | float) and not isinstance(value, bool):
+        _check_number(schema, value, path, out)
+
+
+def _in_enum(value: Any, allowed: Any) -> bool:
+    for candidate in allowed:
+        if isinstance(value, bool) != isinstance(candidate, bool):
+            continue
+        if value == candidate:
+            return True
+    return False
+
+
+def _any_match(
+    branches: Any,
+    value: Any,
+    path: str,
+    root: Mapping[str, Any],
+    out: list[str],
+    *,
+    exactly: bool,
+) -> bool:
+    matched = 0
+    names: list[str] = []
+    for branch in branches:
+        errors: list[str] = []
+        _check(branch, value, path, root, errors)
+        if not errors:
+            matched += 1
+        names.append(_alternative_name(branch) if isinstance(branch, Mapping) else "schema")
+    if matched == 0:
+        out.append(f"{path}: {_describe(value)} matches none of {' | '.join(names)}")
+        return False
+    if exactly and matched > 1:
+        out.append(f"{path}: {_describe(value)} matches more than one of {' | '.join(names)}")
+        return False
+    return True
+
+
+def _check_object(
+    schema: Mapping[str, Any],
+    value: Mapping[str, Any],
+    path: str,
+    root: Mapping[str, Any],
+    out: list[str],
+) -> None:
+    properties = schema.get("properties")
+    properties = properties if isinstance(properties, Mapping) else {}
+    for name in schema.get("required", ()):
+        if name not in value:
+            out.append(f"{path}: missing required property {name!r}")
+    for name, item in value.items():
+        child = f"{path}.{name}"
+        if name in properties:
+            _check(properties[name], item, child, root, out)
+            continue
+        extra = schema.get("additionalProperties", True)
+        if extra is False:
+            out.append(f"{path}: unexpected property {name!r}")
+        elif isinstance(extra, Mapping):
+            _check(extra, item, child, root, out)
+
+
+def _check_array(
+    schema: Mapping[str, Any],
+    value: list[Any] | tuple[Any, ...],
+    path: str,
+    root: Mapping[str, Any],
+    out: list[str],
+) -> None:
+    minimum = schema.get("minItems")
+    if isinstance(minimum, int) and len(value) < minimum:
+        out.append(f"{path}: expected at least {minimum} items, got {len(value)}")
+    maximum = schema.get("maxItems")
+    if isinstance(maximum, int) and len(value) > maximum:
+        out.append(f"{path}: expected at most {maximum} items, got {len(value)}")
+    prefix = schema.get("prefixItems")
+    prefix = prefix if isinstance(prefix, list) else []
+    items = schema.get("items")
+    for index, item in enumerate(value):
+        child = f"{path}[{index}]"
+        if index < len(prefix):
+            _check(prefix[index], item, child, root, out)
+        elif isinstance(items, Mapping):
+            _check(items, item, child, root, out)
+        elif items is False and prefix:
+            out.append(f"{child}: unexpected extra item")
+
+
+def _check_string(schema: Mapping[str, Any], value: str, path: str, out: list[str]) -> None:
+    minimum = schema.get("minLength")
+    if isinstance(minimum, int) and len(value) < minimum:
+        out.append(f"{path}: expected at least {minimum} characters")
+    maximum = schema.get("maxLength")
+    if isinstance(maximum, int) and len(value) > maximum:
+        out.append(f"{path}: expected at most {maximum} characters")
+
+
+def _check_number(schema: Mapping[str, Any], value: int | float, path: str, out: list[str]) -> None:
+    for key, label in (
+        ("minimum", "below the minimum"),
+        ("exclusiveMinimum", "at or below the exclusive minimum"),
+        ("maximum", "above the maximum"),
+        ("exclusiveMaximum", "at or above the exclusive maximum"),
+    ):
+        bound = schema.get(key)
+        if not isinstance(bound, int | float) or isinstance(bound, bool):
+            continue
+        broken = (
+            (key == "minimum" and value < bound)
+            or (key == "exclusiveMinimum" and value <= bound)
+            or (key == "maximum" and value > bound)
+            or (key == "exclusiveMaximum" and value >= bound)
+        )
+        if broken:
+            out.append(f"{path}: {value!r} is {label} {bound!r}")
+
+
+__all__ = ["validate"]

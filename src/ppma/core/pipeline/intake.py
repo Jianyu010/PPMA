@@ -437,6 +437,10 @@ async def intake(
     """
     decision_id = ids()
     context["event"] = trigger.message.model_dump(mode="json")
+    if trigger.batch:
+        # The selector reads the batch's apps to rank related memory (PPMA#197); the batch call
+        # sends the same events after selection.
+        context["events"] = [message.model_dump(mode="json") for message in trigger.batch]
     if bounded:
         # The category vocabulary is a fixed part of the question, so its characters are reserved
         # before selection: the sent context (plus categories) stays inside the task budget.
@@ -604,6 +608,25 @@ async def intake(
                 outcome_id=message.id,
             )
         )
+        command_key = f"commands/{message.causation_id}"
+        if command_key in commands:
+            # Keep the app's answer on the command record itself, so the action review that follows
+            # sees what the app reported and not only the calibration label (PPMA#219).
+            deltas.append(
+                Delta(
+                    command_key,
+                    {
+                        **commands[command_key],
+                        "outcome": {
+                            "status": str(message.payload["status"]),
+                            "path": str(message.payload["path"]),
+                            "result": message.payload.get("result") or None,
+                            "outcome_id": message.id,
+                            "at": message.occurred_at.isoformat(),
+                        },
+                    },
+                )
+            )
     rationale = plan.rationale
     if dropped:
         rationale = f"{rationale} — {'; '.join(dropped)}"

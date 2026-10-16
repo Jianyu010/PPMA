@@ -74,6 +74,17 @@ class SurfaceChangedTrigger:
     causes: tuple[str, ...] = ()
 
 
+SURFACE_TRIGGER_PREFIXES: tuple[str, ...] = (
+    "surface/hubs/",
+    "surface/entries/",
+    "surface/work/",
+    "surface/batch/",
+    "surface/wake/",
+)
+"""State-key prefixes whose change in a handled decision makes the Runtime queue a
+``SurfaceChangedTrigger``: the legacy hubs, and v0's entries, open work, batch markers and
+wake records (plan 2026-10-16 §9.1 rule 5)."""
+
 COMMAND_EXPIRY = "command_expiry"
 """``TimerTrigger.payload["kind"]`` for a command that reached its deadline without an outcome."""
 

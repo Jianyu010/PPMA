@@ -31,6 +31,8 @@ _MEMORY = "memory/"
 _DECISIONS = "decisions/"
 _DISPATCHES = "dispatches/"
 _STATEMENTS = "/statements/"
+_ENTRIES = "surface/entries/"
+_PLANS = "surface/plans/"
 _STATEMENT_FIELDS = ("text", "confidence", "origin", "decision_id")
 
 Entry = dict[str, Any]
@@ -156,6 +158,10 @@ class DemoTap:
             at = change.updated_at.isoformat()
             if change.key.startswith(_MEMORY):
                 self._observe_memory(observation.space, change.key, change.value, at, observation)
+            elif change.key.startswith(_ENTRIES):
+                self._observe_entry(observation.space, change.key, change.value, at, observation)
+            elif change.key.startswith(_PLANS) and change.value is not None:
+                self._observe_plan(observation.space, change.key, change.value, at, observation)
             elif change.key.startswith(_DECISIONS):
                 self._observe_decision(
                     observation.space, change.key, change.value, at, observation.command_ids
@@ -216,6 +222,73 @@ class DemoTap:
                 "decision_id": observation.decision_id,
             }
         self._append(space, rendered)
+
+    def _observe_entry(
+        self,
+        space: str,
+        key: str,
+        value: JsonObject | None,
+        at: str,
+        observation: StateObserved,
+    ) -> None:
+        """A v0 surface entry renders as an ``about_me`` memory entry (plan §9.2).
+
+        ``op`` is ``added`` on first sight, ``retired`` when the entry's lifecycle says so, else
+        ``updated``; the claim's text, the confidence and the origin are shown, never the evidence.
+        """
+        if value is None:
+            return
+        statement_id = key.removeprefix(_ENTRIES)
+        identity = ("about_me", statement_id)
+        seen = self._statements.setdefault(space, set())
+        lifecycle = value.get("lifecycle")
+        retired = isinstance(lifecycle, dict) and lifecycle.get("state") == "retired"
+        op = "retired" if retired else ("updated" if identity in seen else "added")
+        if retired:
+            seen.discard(identity)
+        else:
+            seen.add(identity)
+        claim = value.get("claim")
+        self._append(
+            space,
+            {
+                "at": at,
+                "kind": "memory",
+                "view": "about_me",
+                "statement_id": statement_id,
+                "op": op,
+                "text": claim.get("text") if isinstance(claim, dict) else None,
+                "confidence": value.get("confidence"),
+                "origin": value.get("origin"),
+                "category": value.get("category"),
+                "tier": value.get("tier"),
+                "decision_id": observation.decision_id,
+            },
+        )
+
+    def _observe_plan(
+        self,
+        space: str,
+        key: str,
+        value: JsonObject,
+        at: str,
+        observation: StateObserved,
+    ) -> None:
+        """A v0 plan renders as a ``plan`` entry: id, version, status, step count."""
+        steps = value.get("steps")
+        self._append(
+            space,
+            {
+                "at": at,
+                "kind": "plan",
+                "plan_id": key.removeprefix(_PLANS),
+                "version": value.get("version"),
+                "status": value.get("status"),
+                "steps": len(steps) if isinstance(steps, list) else 0,
+                "ends": value.get("ends"),
+                "decision_id": observation.decision_id,
+            },
+        )
 
     def _statement_fields(self, space: str, identity: tuple[str, str]) -> Entry:
         view, statement_id = identity

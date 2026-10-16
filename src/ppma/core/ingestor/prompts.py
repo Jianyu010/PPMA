@@ -1,0 +1,211 @@
+"""The Ingestor's task framings and context blocks (prompts doc §1-§4, §7).
+
+The framings are the prompts doc's text, verbatim. The block builders turn the Core's values
+(a message, a chunk, categories, verbs, records, the surfaces) into the labelled ``ContextBlock``s
+of a request; ``core.asking`` adds the shared preamble. Nothing here knows an app, a suite or a
+domain: that reaches the model through the plug-ins' descriptions.
+"""
+
+from collections.abc import Iterable, Mapping, Sequence
+
+from pydantic import ValidationError
+
+from ppma.core.asking import json_block
+from ppma.core.surface.categories import Category, render_categories
+from ppma.core.surface.chunking import render_event
+from ppma.core.surface.entry import Entry, JsonValue
+from ppma.core.surface.render import OpenWorkItem, render_surface
+from ppma.core.surface.verb_types import ExtractRecord, Verb
+from ppma.core.surface.verbs import render_verbs
+from ppma.hyper_agent.ports.ask import Attachment, ContextBlock
+from ppma_contracts.envelope import Message, ResourceRef
+
+# ------------------------------------------------------------------ task names
+GATE = "ingest.gate"
+EXTRACT = "ingest.extract"
+JURISDICTION = "ingest.jurisdiction"
+BATCH_EXTRACT = "ingest.batch_extract"
+BATCH_JURISDICTION = "ingest.batch_jurisdiction"
+TRIM = "ingest.trim"
+
+# ------------------------------------------------------------------ framings (§1-§4, §7)
+GATE_FRAMING = """\
+A new event arrived. Decide whether it is worth digesting into memory or is noise.
+
+It is worth digesting if it tells PPMA something about the user's world that matters now or
+later: new information, a change, evidence for or against an entry on either surface, something
+unusual compared with the user's goals, patterns or preferences, or something the user may want
+to act on. Relevance can be distant: an event can matter because of an entry it does not
+mention directly. It is noise if it adds nothing PPMA would ever use.
+
+If it is worth digesting, list the categories its content touches."""
+
+GATE_QUESTION = "Is this event noise, or worth digesting? If worth digesting, which categories?"
+
+EXTRACT_FRAMING = """\
+Extract what this event says, as records of the given categories. Use only what the event and
+its attachments contain. Do not guess what it refers to elsewhere: write names and references as
+they appear ("Alex", "the usual run"), and keep the source's numbers and times exactly.
+
+One record per distinct thing. Give each a one-line `text` a person could read, and the
+structured `data` that matters (including the category's identity hint fields where the event
+gives them). Set `asserted` to true when the record is the source app's own record: something
+it logged, measured, set or holds (a meal it logged, a goal it stores). Set it to false for
+content the app merely carries, such as the body of a mail or a document. If the event clearly
+contains things of other categories than those offered, name them in `other_categories`."""
+
+EXTRACT_QUESTION = "What records of the offered categories does this event contain?"
+
+JURISDICTION_FRAMING = """\
+Decide what these records do to PPMA's memory, using the verbs offered.
+
+For each record, work out whether it is new, more evidence for an existing entry, a change to
+one, in conflict with one, or not worth keeping. Match records to existing entries by meaning,
+not wording ("Alex" may be an entry about a tennis partner). Keep detail only where it will
+matter; often the topic is worth an entry and the details are not.
+
+Then ask what in this **deviates** from what PPMA holds: a goal being missed, a pattern broken, a
+preference contradicted, something unusual or urgent. A deviation is worth a situation entry of
+its own, linked to what it deviates from, even when the single record looks routine.
+
+For every entry you create or change, set:
+- `confidence` (0–1): how sure PPMA should be. What the user or an app stated about itself is
+  certain; your own inferences are not, and should rise only with evidence.
+- for situations, `until`: when it will probably stop mattering. Choose a real time from the
+  content (a deadline, the end of the week, the next morning), not a default.
+- `tier` only to override the category default, with the reason.
+
+Apply only verbs that are listed, with their arguments. Give each a short reason."""  # noqa: RUF001  # prompts doc §3 verbatim
+
+JURISDICTION_QUESTION = "Which verb applications do these records call for, and what deviates?"
+
+BATCH_EXTRACT_ADDITION = """\
+These are past events, in time order, brought in together. Extract records for all of them.
+Give each record the id of the event it came from (`event_id`)."""
+
+BATCH_EXTRACT_FRAMING = f"{EXTRACT_FRAMING}\n\n{BATCH_EXTRACT_ADDITION}"
+
+BATCH_EXTRACT_QUESTION = "What records of the offered categories do these events contain?"
+
+BATCH_JURISDICTION_ADDITION = """\
+These records come from a history being imported. The surface shows what earlier parts of the
+history already established. Look for what only shows across many events: regular behaviour,
+preferences shown by repeated choices, recurring people and places, goals and how they are
+going. Prefer a few well-supported entries over many single ones. Past episodes matter only if
+they are still relevant now (`NOW`) or support something that is."""
+
+BATCH_JURISDICTION_FRAMING = f"{JURISDICTION_FRAMING}\n\n{BATCH_JURISDICTION_ADDITION}"
+
+TRIM_FRAMING = """\
+The surface has grown past its size limit. Make it smaller without losing what matters:
+retire situations that no longer matter, merge entries that say the same thing, replace many
+narrow entries with one broader one that keeps their meaning, and bring `until` forward where
+the content allows. Do not retire what the user or an app stated and still holds. Use only the
+verbs offered."""
+
+TRIM_QUESTION = "Which verb applications bring the surface under its size limit?"
+
+
+# ------------------------------------------------------------------ block builders
+def event_value(message: Message) -> dict[str, JsonValue]:
+    """The EVENT block's value: id, type, source app, time, payload, resources."""
+    return {
+        "id": message.id,
+        "type": message.type,
+        "source": message.source.app,
+        "occurred_at": message.occurred_at.isoformat(),
+        "payload": message.payload,
+        "resources": [resource.model_dump(mode="json") for resource in message.resources],
+    }
+
+
+def event_block(message: Message) -> ContextBlock:
+    """``EVENT``: one event envelope (gate, extract)."""
+    return json_block("EVENT", event_value(message))
+
+
+def event_summary_block(message: Message, summary: str) -> ContextBlock:
+    """``EVENT`` as jurisdiction sees it: the envelope without its payload, plus a summary."""
+    value = event_value(message)
+    del value["payload"]
+    value["summary"] = summary
+    return json_block("EVENT", value)
+
+
+def chunk_block(messages: Sequence[Message]) -> ContextBlock:
+    """``CHUNK``: the events of one batch chunk in time order, as ``render_event`` shows them."""
+    lines = [render_event(message) for message in messages]
+    content = "[\n" + ",\n".join(lines) + "\n]" if lines else "[]"
+    return ContextBlock(label="CHUNK", content=content)
+
+
+def categories_block(categories: Iterable[Category], *, full: bool) -> ContextBlock:
+    """``CATEGORIES``: names and one line (gate) or full descriptions (extract, jurisdiction)."""
+    return json_block("CATEGORIES", render_categories(categories, full=full))
+
+
+def verbs_block(verbs: Iterable[Verb]) -> ContextBlock:
+    """``VERBS``: the registered verbs' descriptions, arguments and preconditions."""
+    return json_block("VERBS", render_verbs(verbs))
+
+
+def records_block(records: Sequence[ExtractRecord]) -> ContextBlock:
+    """``RECORDS``: extract's output, each with its 0-based ``index`` (what a verb binds)."""
+    value: list[JsonValue] = []
+    for index, record in enumerate(records):
+        item: dict[str, JsonValue] = {"index": index, **record.model_dump(mode="json")}
+        if record.event_id is None:
+            del item["event_id"]
+        value.append(item)
+    return json_block("RECORDS", value)
+
+
+def surface_blocks(
+    external: Sequence[Entry],
+    internal: Sequence[Entry],
+    open_work: Mapping[str, Sequence[OpenWorkItem]],
+) -> tuple[ContextBlock, ContextBlock]:
+    """``SURFACE_EXTERNAL`` and ``SURFACE_INTERNAL``: the rendered entries, never the evidence."""
+    return (
+        ContextBlock(label="SURFACE_EXTERNAL", content=render_surface(external, open_work)),
+        ContextBlock(label="SURFACE_INTERNAL", content=render_surface(internal, open_work)),
+    )
+
+
+def size_block(measured: int, threshold: int) -> ContextBlock:
+    """``SIZE``: the surface's measured size and the threshold it passed (trim)."""
+    return json_block("SIZE", {"tokens": measured, "threshold": threshold})
+
+
+DEFAULT_MIME_TYPE = "application/octet-stream"
+"""The media type of a resource that declares none."""
+
+
+def attachments_of(resources: Iterable[ResourceRef]) -> tuple[Attachment, ...]:
+    """Every ``ResourceRef`` as an ``Attachment(name=title or uri, mime_type, uri=uri)``.
+
+    The adapter layer resolves ``data:`` URIs to bytes and leaves other schemes as named
+    references (plan §3, §7).
+    """
+    return tuple(
+        Attachment(
+            name=resource.title or resource.uri,
+            mime_type=resource.mime_type or DEFAULT_MIME_TYPE,
+            uri=resource.uri,
+        )
+        for resource in resources
+    )
+
+
+def message_attachments(message: Message) -> tuple[Attachment, ...]:
+    """The attachments of one message: its envelope resources, plus a ``user.request``'s own."""
+    resources = list(message.resources)
+    payload_resources = message.payload.get("resources")
+    if isinstance(payload_resources, list):
+        for item in payload_resources:
+            if isinstance(item, Mapping) and isinstance(item.get("uri"), str):
+                try:
+                    resources.append(ResourceRef.model_validate(item))
+                except ValidationError:
+                    continue
+    return attachments_of(resources)

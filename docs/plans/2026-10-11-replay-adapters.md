@@ -60,9 +60,9 @@ load error, not silently ignored.
 }
 ```
 
-Records are keyed by `key`; a repeated key with an identical record is deduplicated, a repeated key
-with a different record raises `ReplayConflict` at record time and at load. `version != 1` is a
-`CassetteError`.
+Records are keyed by `key`; a repeated key returns the record already stored (first write wins, so
+concurrent identical requests agree), and a repeated key with a different record still raises
+`ReplayConflict` at load. `version != 1` is a `CassetteError`.
 
 Common invariants validated by the models: `Decision.value` is a key of `probabilities`;
 `probabilities` are finite, in `[0, 1]` and sum to `1`; `confidence` is finite and in `[0, 1]` or
@@ -104,7 +104,7 @@ raises `ReplayMiss` synchronously on replay; `ReplayHarness.run` rewrites the re
 ## Design
 
 - `adapters/cassette.py` — errors, canonical JSON + `request_key`, the payload/record Pydantic
-  models, and `CassetteStore` (async lock + `asyncio.to_thread` I/O, atomic save, dedupe/conflict).
+  models, and `CassetteStore` (async lock + `asyncio.to_thread` I/O, atomic save, first write wins).
 - `adapters/models/replay.py` — the four model-port wrappers plus semantic key builders.
 - `adapters/harnesses/replay.py` — `ReplayHarness`, artifact capture (read + hash) and
   materialisation (verify hash, safe relative path, no symlink traversal), budget/deadline

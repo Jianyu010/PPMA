@@ -25,6 +25,8 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   report, evidence, worker log and Gate verdict in the dispatch record and demo ledger. Worker
   rejection removes effects while preserving diagnostic text. `/_demo/status.failed_dispatches`
   lists the latest 20 failures independently of the activity window. North schemas are unchanged.
+  Scooped into `route-a/real-model` with #303: the v0 Core's mission-report handler keeps the same
+  `diagnostics` on a failed dispatch record (the mission outcome stands in for the Gate verdict).
 
 - 2026-10-09 — **Phase 1 done** (1a layout, 1b contents). North contract v0 is real: Pydantic
   models, route table, exported OpenAPI + JSON Schemas (`contracts/`). Gateway and persistence
@@ -177,6 +179,24 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `inferred`), so an added value is additive; `breaking.py` lowers oasdiff's
   `response-property-enum-value-added` to `info` (`contracts/oasdiff-levels.txt`). `app` is back on
   the public `StatementOrigin` (reverting the #243 stopgap).
+- 2026-10-16 — **Epistemic Core v0 built alongside the pipeline (#281, PR #291, on
+  `route-a/real-model` after #282 merged `main` into it)**: `--core v0` selects the Core of
+  `docs/specs/epistemic-core-v0.md` (surface of entries, plug-ins as state, the skeleton and
+  readable `explain`, the Ingestor, import sessions with batch intake, the Commander with
+  plans and missions through `ask`, trimming) over the same Runtime and stores; `--agent
+  {fake,claude-code,openai}` names the agent behind every model question. `--core legacy`
+  (default) and the fixture take are unchanged. Contract: `import.*` session types and
+  `Explanation.summary`/`steps` (additive), and `import` becomes a reserved namespace, so the
+  package is `0.3.0` (unreleased; a minor bump, since an app id 0.2.0 accepted is now invalid).
+  Review fixes after the first round (Codex): `Core.start()` restores the open-import flag and
+  seeds plug-ins on every generation, stale timer triggers do nothing, every NOOP is a committed
+  decision, import chunks run the post-entry hooks, the demo agent reads the demo clock. The plan
+  and its deviations from the spec: `docs/plans/2026-10-16-core-v0-implementation.md` (§12);
+  ADRs follow on acceptance.
+- 2026-10-16 — **v0 is the default Core (#307, plan #305 §3.1)**: `ppma serve` and
+  `bootstrap.build()` wire `EpistemicCoreV0` with `--agent fake` unless `--core legacy` is given;
+  `make check` and `make conformance-fake` run on v0. The legacy pipeline and its fixture take stay
+  behind `--core legacy` for one PR cycle (the 2026-10-21 fallback) and go with #278 (plan §5).
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
@@ -290,7 +310,8 @@ The contract is what app repos depend on. Treat every change as a public API cha
 
 Rules: new fields are optional with defaults; never rename or retype a field in place (add new,
 deprecate old); new message types use a namespace (`<app>.*`, or reserved `ppma.*`, `command.*`,
-`user.*`, `policy.*`, `ui.*`, `resources.*`, `converse.*`); one tool per effect (`add_block` / `delete_block`).
+`user.*`, `policy.*`, `import.*`, `ui.*`, `resources.*`, `converse.*`); one tool per effect
+(`add_block` / `delete_block`).
 
 ## 7. Working on core
 
@@ -332,7 +353,7 @@ make check                           # full gate — identical to CI
 make lint | types | arch | test      # individual steps of the gate
 make fmt                             # auto-fix formatting and lint
 make contracts                       # re-export contracts/generated/ (contracts-check verifies)
-uv run ppma serve --profile fake     # local backend on fake adapters (app-dev mock)
+uv run ppma serve --profile fake     # local backend: v0 Core on the fake agent (app-dev mock)
 make hygiene | secrets               # tier 1 PR rules (needs gh) / secrets scan (needs gitleaks)
 make scenarios [repeat=N]            # tier 3: S1+S2 takes; needs the suite in SUITE_DIR + its `make install`
 make scenarios-bless                 # re-record ci/golden/ after an intended behaviour change

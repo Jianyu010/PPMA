@@ -1,0 +1,349 @@
+"""Tests for ``ClaudeCodeAgent`` in ``ppma.hyper_agent.adapters.agents.claude_code``.
+
+Every test injects a stub runner; the real CLI is never started (invariant 12).
+"""
+
+import asyncio
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ppma.hyper_agent.adapters.agents.claude_code import (
+    SCRUBBED_ENV,
+    ClaudeCodeAgent,
+    CompletedRun,
+    Invocation,
+    scrub_env,
+)
+from ppma.hyper_agent.ports import (
+    AnswerShapeError,
+    AskBudget,
+    AskRequest,
+    Attachment,
+    ContextBlock,
+    JsonShape,
+    OptionsShape,
+    PermanentInferenceError,
+    TextShape,
+    TransientInferenceError,
+    Usage,
+    is_transient,
+)
+
+FIXED_TIME = datetime(2026, 10, 16, 8, 0, 0, tzinfo=UTC)
+SCHEMA = {
+    "type": "object",
+    "properties": {"verdict": {"enum": ["digest", "noise"]}},
+    "required": ["verdict"],
+}
+JSON_SHAPE = JsonShape(SCHEMA)
+ENV = {"PATH": "/usr/bin", "CLAUDECODE": "1", "CLAUDE_CODE_ENTRYPOINT": "cli", "HOME": "/h"}
+
+
+def _fixed_clock() -> datetime:
+    return FIXED_TIME
+
+
+def _result(
+    *,
+    structured: Any | None = None,
+    text: str = "",
+    is_error: bool = False,
+    session_id: str = "sess-1",
+) -> bytes:
+    document = {
+        "type": "result",
+        "subtype": "success",
+        "is_error": is_error,
+        "result": text,
+        "structured_output": structured,
+        "session_id": session_id,
+        "total_cost_usd": 0.005,
+        "num_turns": 1,
+        "usage": {
+            "input_tokens": 10,
+            "cache_creation_input_tokens": 100,
+            "cache_read_input_tokens": 1000,
+            "output_tokens": 7,
+        },
+        "modelUsage": {"claude-sonnet-4-5": {"inputTokens": 1110, "outputTokens": 7}},
+    }
+    return json.dumps(document).encode("utf-8")
+
+
+class StubRunner:
+    """Replays a sequence of ``CompletedRun`` / exceptions and records every invocation."""
+
+    def __init__(self, outcomes: list[CompletedRun | BaseException]) -> None:
+        self.outcomes = outcomes
+        self.invocations: list[Invocation] = []
+
+    async def __call__(self, invocation: Invocation) -> CompletedRun:
+        self.invocations.append(invocation)
+        item = self.outcomes.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+
+def _ok(stdout: bytes) -> CompletedRun:
+    return CompletedRun(0, stdout, b"")
+
+
+def _agent(runner: StubRunner, **kwargs: Any) -> ClaudeCodeAgent:
+    return ClaudeCodeAgent(clock=_fixed_clock, run=runner, environ=ENV, **kwargs)
+
+
+def _request(
+    shape: TextShape | JsonShape | OptionsShape = JSON_SHAPE, **overrides: object
+) -> AskRequest:
+    fields: dict[str, object] = {
+        "task": "ingest.gate",
+        "instructions": "SECRET-PREAMBLE",
+        "question": "Digest?",
+        "shape": shape,
+        "context": (ContextBlock("NOW", '"2026-10-16T08:00:00Z"'),),
+    }
+    fields.update(overrides)
+    return AskRequest(**fields)  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------- happy path
+
+
+def test_json_shape_runs_the_cli_with_the_prompt_on_stdin() -> None:
+    runner = StubRunner([_ok(_result(structured={"verdict": "digest"}, text="ignored"))])
+    agent = _agent(runner, model="sonnet")
+    answer = asyncio.run(agent.ask(_request(budget=AskBudget(max_seconds=30.0, max_cost_usd=0.5))))
+    assert answer.json == {"verdict": "digest"}
+    assert answer.text is None
+    assert answer.calls == 1
+    assert answer.calibrated is False
+    assert answer.usage == Usage(input_tokens=1110, output_tokens=7, cost_usd=0.005)
+    assert answer.provenance.adapter == "claude_code"
+    assert answer.provenance.model == "claude-sonnet-4-5"
+    assert answer.provenance.request_id == "sess-1"
+    assert answer.provenance.at == FIXED_TIME
+    assert agent.name == "claude_code"
+
+    (invocation,) = runner.invocations
+    argv = list(invocation.argv)
+    assert argv[:2] == ["claude", "-p"]
+    assert "--bare" not in argv
+    for flag in (
+        "--no-session-persistence",
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+    ):
+        assert flag in argv
+    assert argv[argv.index("--output-format") + 1] == "json"
+    assert argv[argv.index("--tools") + 1] == ""
+    assert argv[argv.index("--setting-sources") + 1] == ""
+    assert json.loads(argv[argv.index("--json-schema") + 1]) == SCHEMA
+    assert argv[argv.index("--model") + 1] == "sonnet"
+    assert argv[argv.index("--max-budget-usd") + 1] == "0.5"
+    assert "--add-dir" not in argv
+    assert invocation.timeout == 30.0
+    prompt = invocation.stdin.decode("utf-8")
+    assert prompt.startswith("SECRET-PREAMBLE\n\n### NOW\n")
+    schema_text = json.dumps(SCHEMA, sort_keys=True)
+    expected_tail = f"Answer with JSON matching this schema, and nothing else:\n{schema_text}"
+    assert prompt.endswith(expected_tail)
+    assert not any(part.startswith("SECRET") for part in argv)
+
+
+def test_env_is_scrubbed_and_cwd_is_a_private_temp_dir() -> None:
+    runner = StubRunner([_ok(_result(text="fine"))])
+    asyncio.run(_agent(runner).ask(_request(TextShape())))
+    (invocation,) = runner.invocations
+    assert set(SCRUBBED_ENV).isdisjoint(invocation.env)
+    assert invocation.env["PATH"] == "/usr/bin"
+    assert invocation.env["HOME"] == "/h"
+    assert not invocation.cwd.exists()
+    assert scrub_env({"CLAUDECODE": "1", "X": "y"}) == {"X": "y"}
+
+
+def test_explicit_cwd_is_kept(tmp_path: Path) -> None:
+    runner = StubRunner([_ok(_result(text="fine"))])
+    asyncio.run(_agent(runner, cwd=tmp_path).ask(_request(TextShape())))
+    assert runner.invocations[0].cwd == tmp_path
+    assert tmp_path.exists()
+
+
+def test_text_and_options_shapes_use_the_result_text() -> None:
+    runner = StubRunner([_ok(_result(text="hello")), _ok(_result(text="Ignore."))])
+    agent = _agent(runner)
+    assert asyncio.run(agent.ask(_request(TextShape()))).text == "hello"
+    options = asyncio.run(agent.ask(_request(OptionsShape(("attend", "ignore"))))).options
+    assert options == {"attend": 0.0, "ignore": 1.0}
+    for invocation in runner.invocations:
+        assert "--json-schema" not in invocation.argv
+
+
+def test_null_structured_output_falls_back_to_the_text_and_reasks_once() -> None:
+    runner = StubRunner(
+        [
+            _ok(_result(structured=None, text="not json")),
+            _ok(
+                _result(structured=None, text='```json\n{"verdict": "noise"}\n```', session_id="s2")
+            ),
+        ]
+    )
+    answer = asyncio.run(_agent(runner).ask(_request()))
+    assert answer.json == {"verdict": "noise"}
+    assert answer.calls == 2
+    assert answer.usage == Usage(input_tokens=2220, output_tokens=14, cost_usd=0.01)
+    assert answer.provenance.request_id == "s2"
+    second = runner.invocations[1].stdin.decode("utf-8")
+    assert "### PREVIOUS ANSWER\nnot json\n\n" in second
+    assert "Your previous answer did not match the required shape" in second
+    assert second.startswith("SECRET-PREAMBLE")
+
+
+def test_second_shape_failure_is_permanent() -> None:
+    runner = StubRunner([_ok(_result(text="a")), _ok(_result(text="b"))])
+    with pytest.raises(AnswerShapeError, match="twice"):
+        asyncio.run(_agent(runner).ask(_request()))
+
+
+# ---------------------------------------------------------------- errors
+
+
+def test_is_error_is_permanent_and_hides_the_prompt() -> None:
+    runner = StubRunner([_ok(_result(text="Not logged in", is_error=True))])
+    with pytest.raises(PermanentInferenceError, match="Not logged in") as info:
+        asyncio.run(_agent(runner).ask(_request()))
+    assert "SECRET-PREAMBLE" not in str(info.value)
+    assert not is_transient(info.value)
+
+
+def test_budget_exhaustion_reports_the_cli_errors_list() -> None:
+    document = json.loads(_result(text="", is_error=True))
+    document["subtype"] = "error_max_budget_usd"
+    document["errors"] = ["Reached maximum budget ($0.05)"]
+    runner = StubRunner([_ok(json.dumps(document).encode("utf-8"))])
+    with pytest.raises(PermanentInferenceError, match=r"Reached maximum budget \(\$0\.05\)"):
+        asyncio.run(_agent(runner).ask(_request()))
+    document.pop("errors")
+    runner = StubRunner([_ok(json.dumps(document).encode("utf-8"))])
+    with pytest.raises(PermanentInferenceError, match="error_max_budget_usd"):
+        asyncio.run(_agent(runner).ask(_request()))
+
+
+def test_non_zero_exit_without_json_is_permanent() -> None:
+    runner = StubRunner([CompletedRun(2, b"", b"usage: claude ... unknown flag")])
+    with pytest.raises(PermanentInferenceError, match="exited 2 with no JSON result: usage"):
+        asyncio.run(_agent(runner).ask(_request()))
+
+
+def test_non_zero_exit_with_json_is_permanent() -> None:
+    runner = StubRunner([CompletedRun(1, _result(text="budget exceeded"), b"")])
+    with pytest.raises(PermanentInferenceError, match="exited 1"):
+        asyncio.run(_agent(runner).ask(_request()))
+
+
+def test_unparseable_stdout_is_permanent() -> None:
+    runner = StubRunner([_ok(b"garbage")])
+    with pytest.raises(PermanentInferenceError, match="no JSON result"):
+        asyncio.run(_agent(runner).ask(_request()))
+
+
+def test_timeout_is_transient() -> None:
+    runner = StubRunner([TimeoutError()])
+    with pytest.raises(TransientInferenceError, match="timed out after 120s") as info:
+        asyncio.run(_agent(runner).ask(_request()))
+    assert is_transient(info.value)
+
+
+def test_missing_command_is_permanent() -> None:
+    runner = StubRunner([FileNotFoundError("claude")])
+    with pytest.raises(PermanentInferenceError, match="could not start 'claude'"):
+        asyncio.run(_agent(runner).ask(_request()))
+
+
+def test_deadline_bounds_the_timeout_and_a_passed_deadline_is_permanent() -> None:
+    runner = StubRunner([_ok(_result(text="x"))])
+    soon = FIXED_TIME + timedelta(seconds=5)
+    asyncio.run(_agent(runner, timeout=60.0).ask(_request(TextShape(), deadline=soon)))
+    assert runner.invocations[0].timeout == 5.0
+    with pytest.raises(PermanentInferenceError, match="deadline has already passed"):
+        asyncio.run(
+            _agent(StubRunner([]), timeout=60.0).ask(
+                _request(TextShape(), deadline=FIXED_TIME - timedelta(seconds=1))
+            )
+        )
+
+
+# ---------------------------------------------------------------- attachments
+
+
+def test_binary_attachments_are_written_and_named_with_read_access() -> None:
+    seen: dict[str, Any] = {}
+
+    class _Peeking(StubRunner):
+        async def __call__(self, invocation: Invocation) -> CompletedRun:
+            seen["files"] = sorted(p.name for p in invocation.cwd.iterdir())
+            seen["bytes"] = next(invocation.cwd.iterdir()).read_bytes()
+            return await super().__call__(invocation)
+
+    runner = _Peeking([_ok(_result(text="seen"))])
+    request = _request(
+        TextShape(),
+        attachments=(
+            Attachment("scan one.png", "image/png", data=b"\x89PNG"),
+            Attachment("note.txt", "text/plain", data=b"inline"),
+        ),
+    )
+    asyncio.run(_agent(runner).ask(request))
+    (invocation,) = runner.invocations
+    argv = list(invocation.argv)
+    assert argv[argv.index("--tools") + 1] == "Read"
+    assert Path(argv[argv.index("--add-dir") + 1]) == invocation.cwd
+    assert seen["files"] == ["0-scan_one.png"]
+    assert seen["bytes"] == b"\x89PNG"
+    prompt = invocation.stdin.decode("utf-8")
+    assert f"read the file at {invocation.cwd / '0-scan_one.png'}" in prompt
+    assert "- note.txt (text/plain):\n```\ninline\n```" in prompt
+    assert not invocation.cwd.exists()
+
+
+def test_data_uri_attachments_are_resolved_before_the_prompt_is_built() -> None:
+    seen: dict[str, Any] = {}
+
+    class _Peeking(StubRunner):
+        async def __call__(self, invocation: Invocation) -> CompletedRun:
+            seen["bytes"] = next(invocation.cwd.iterdir()).read_bytes()
+            return await super().__call__(invocation)
+
+    runner = _Peeking([_ok(_result(text="seen"))])
+    request = _request(
+        TextShape(),
+        attachments=(
+            Attachment("scan.png", "", uri="data:image/png;base64,iVBORw0KGgo="),
+            Attachment("note.txt", "text/plain", uri="data:,inline%20text"),
+        ),
+    )
+    asyncio.run(_agent(runner).ask(request))
+    (invocation,) = runner.invocations
+    argv = list(invocation.argv)
+    assert argv[argv.index("--tools") + 1] == "Read"
+    assert seen["bytes"] == b"\x89PNG\r\n\x1a\n"
+    prompt = invocation.stdin.decode("utf-8")
+    assert f"- scan.png (image/png), 8 bytes: read the file at {invocation.cwd / '0-scan.png'}" in (
+        prompt
+    )
+    assert "- note.txt (text/plain):\n```\ninline text\n```" in prompt
+    assert "data:" not in prompt
+
+
+def test_malformed_data_uri_is_permanent_and_never_starts_the_cli() -> None:
+    runner = StubRunner([_ok(_result(text="never"))])
+    request = _request(
+        TextShape(), attachments=(Attachment("scan.png", "image/png", uri="data:image/png"),)
+    )
+    with pytest.raises(PermanentInferenceError, match=r"scan\.png"):
+        asyncio.run(_agent(runner).ask(request))
+    assert runner.invocations == []

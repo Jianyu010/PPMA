@@ -1,5 +1,9 @@
 # Hand-written inference fixtures
 
+> **Legacy.** These fixtures answer the legacy pipeline's model ports. Since #307 the default Core
+> is v0 (`--core v0`, the fake agent); everything below needs `ppma serve --core legacy`, which
+> stays for one PR cycle and goes with #278 (`docs/plans/2026-10-16-main-swap.md`, S3).
+
 For suite authors, use the version-1 JSON format in
 [`examples/demo-fixtures.json`](../examples/demo-fixtures.json). Each fixture has a readable
 `id`, `scenario`, `beat`, south `port`, `task`, `trigger`, `inputs`, and typed `response`. No SHA256 keys
@@ -101,7 +105,7 @@ Actual demo tasks and semantic inputs:
 |---|---|
 | decide / `runtime.triage` | The actual event envelope; options and question |
 | extract / `memory.interpret` | `event`, committed `memory`, `hubs`, `state_records`, manifests, guide and clock; `schema_name: IntakePlan` |
-| generate / `surface.action` | Committed context and diff; derived `over_target_count_this_week` and source-keyed `goals`; `method: generate` |
+| generate / `surface.action` | Committed context and diff; derived `over_target_count_this_week` and source-keyed `goals`; the fixed `standard_commands` vocabulary (the contract's `Kind.COMMAND` types, PPMA#220); `method: generate` |
 | extract / `surface.action_plan` | The generated JSON proposal; `schema_name: ActionPlan` |
 | decide / `surface.command` | Current context plus `candidate`; options `issue` / `withhold` |
 | harness / `dispatch.run` | Goal, read-only context map, and tool scope; trigger kind `dispatch` |
@@ -135,7 +139,9 @@ file is also the acceptance list the LLM path must reach (PPMA#79).
 `--cassette PATH` is required for `record` and `replay`; `--inference` other than `builtin`
 cannot be combined with `--inference-fixtures`. Record and replay key each entry by the exact
 request content (the replay wrappers' default request keys), not by the fixture selectors, so a
-take replays when its inputs — the epoch and the presenter's inputs — match the recording.
+take replays when its inputs — the epoch and the presenter's inputs — match the recording. In
+record mode a key already in the cassette is answered from it, so a take replays exactly and
+repeated questions cost no model call.
 
 `--settle-timeout SECONDS` (float > 0, demo only) bounds how long a `/_demo/clock` move waits for
 the work it woke; the default is 5 s for `builtin`/`replay` and 600 s for `llm`/`record`, so a live
@@ -154,7 +160,14 @@ standard library only. Configuration comes from the environment (see `.env.examp
 - `PPMA_LLM_BASE_URL` — required for `llm`/`record`; a clear error if missing.
 - `PPMA_LLM_API_KEY` — optional; sent as `Authorization: Bearer <key>` only when set.
 - `PPMA_LLM_MODEL` — default `DeepSeek-V4.1-Flash`.
-- `PPMA_LLM_TIMEOUT` — seconds, default `120`.
+- `PPMA_LLM_TIMEOUT` — seconds, default `300`.
+
+Transport failures — timeouts, connection errors, HTTP 429 and 5xx — are classified as
+**transient**: the Runtime lane retries them with bounded backoff (PPMA#109). On the LLM-adapter
+modes (`llm`/`record`/`replay`) the lanes retry up to 6 attempts over about two minutes (waits of
+4, 8, 16, 32 and 64 s), long enough for the model's ssh tunnel to reconnect after a short network
+drop (PPMA#200). Every other failure (other HTTP 4xx, malformed JSON, an answer with no choices or
+text) is **permanent** and recorded as such.
 
 How the endpoint is reached (direct, behind a proxy, over a port forward) is deployment
 configuration; PPMA only needs the base URL, and a key only if the endpoint wants one:
@@ -171,3 +184,33 @@ default is used (ADR-0013).
 A whole live take is recorded into a cassette; the showing replays that cassette with
 `--inference replay --cassette PATH` (no live model calls in the meeting). Presenter inputs must
 match the recording exactly.
+
+## Resume a take
+
+`--take-dir DIR` (demo only) keeps a take's durable state in `DIR/take.sqlite` plus its sandbox
+and the demo clock in `DIR/clock.json`, instead of a fresh temp directory. `DIR` is created if
+missing (mode `0700`). Without `--resume`, an existing `DIR/take.sqlite` is a startup error ("take
+dir not empty; use --resume or a new dir"), and any other non-empty directory is refused as "not a
+take dir", so a fresh take never silently reuses or clobbers unrelated data:
+
+```sh
+ppma serve --profile demo --take-dir .data/ppma-take
+```
+
+After every `/_demo/clock` move and every `/_demo/reset`, PPMA writes `DIR/clock.json` atomically
+as `{"now": "<ISO UTC>"}`. `--resume` reopens the store and starts the demo clock where
+`clock.json` left it, continues deterministic ids past the largest id already stored (message,
+decision, statement, command and dispatch ids), and runs the normal restart recovery (scheduler
+and sequencer over the existing store). It requires both `take.sqlite` and `clock.json`, and
+errors when either is missing:
+
+```sh
+ppma serve --profile demo --take-dir .data/ppma-take --resume
+```
+
+`POST /_demo/reset` on a resumed take starts a fresh take at the same path, clears only the take's
+own store, clock and sandbox workspaces (never `DIR` itself or unrelated entries), and rewrites
+`clock.json`, so a restart resumes the fresh take. Each reset carries the take's id high-water mark
+forward, so the fresh take's ids still sort after every id any earlier take issued. `--take-dir`/
+`--resume` are rejected by any other profile. `/_demo/ledger` is the in-memory diagnostic tap and
+restarts at head 0 after a resume; the durable ledger is in `take.sqlite`.

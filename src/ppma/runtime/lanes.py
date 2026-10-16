@@ -51,6 +51,12 @@ DEFAULT_RETRY = RetryPolicy()
 FailureHandler = Callable[["LaneItem", BaseException, bool], Awaitable[None]]
 """Called after retries are exhausted with ``(item, error, transient)``; records the failure."""
 
+RetryCallback = Callable[[Trigger, int, int, float, BaseException], None]
+"""Called ``(trigger, attempt, max_attempts, delay_seconds, error)`` just before a backoff sleep."""
+
+RetryEndCallback = Callable[[Trigger], None]
+"""Called with the trigger right after a backoff sleep, before the next attempt."""
+
 
 def _retrieve_outcome(future: asyncio.Future[Handled]) -> None:
     """Consume a finished future's outcome so asyncio never logs it as never retrieved.
@@ -85,6 +91,8 @@ class Lane:
         on_failure: FailureHandler | None = None,
         retry: RetryPolicy = DEFAULT_RETRY,
         retry_sleep: Sleeper = default_sleep,
+        on_retry: RetryCallback | None = None,
+        on_retry_end: RetryEndCallback | None = None,
     ) -> None:
         self._name = name
         self._profile = profile
@@ -93,6 +101,8 @@ class Lane:
         self._on_failure = on_failure
         self._retry = retry
         self._sleep = retry_sleep
+        self._on_retry = on_retry
+        self._on_retry_end = on_retry_end
         self._queue: asyncio.Queue[tuple[LaneItem, asyncio.Future[Handled]]] = asyncio.Queue()
         self._workers: list[asyncio.Task[None]] = []
         self._pending: set[asyncio.Future[Handled]] = set()
@@ -168,7 +178,11 @@ class Lane:
                     delay,
                     exc,
                 )
+                if self._on_retry is not None:
+                    self._on_retry(item.trigger, attempt, self._retry.max_attempts, delay, exc)
                 await self._sleep(delay)
+                if self._on_retry_end is not None:
+                    self._on_retry_end(item.trigger)
                 attempt += 1
 
     async def _worker(self) -> None:

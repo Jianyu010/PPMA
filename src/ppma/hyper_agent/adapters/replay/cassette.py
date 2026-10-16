@@ -5,10 +5,10 @@ deterministically with no model call (``docs/plans/2026-10-09-route-a-health-dem
 file is one JSON document, read and validated whole with strict Pydantic models (``extra="forbid"``)
 and written whole to a temp file that is moved into place with ``os.replace`` (atomic).
 
-This module owns no port itself; the replay wrappers in ``..adapters.models.replay`` and
-``..adapters.harnesses.replay`` use it. Provenance is recorded verbatim and replay only prefixes
-the adapter id, so a result identifies its original source and the replay wrapper (invariant 9) and
-never promotes a raw confidence to calibrated (invariant 10).
+This module owns no port itself; the replay wrappers in ``..adapters.models.replay``,
+``..adapters.harnesses.replay`` and ``..adapters.agents.replay`` use it. Provenance is recorded
+verbatim and replay only prefixes the adapter id, so a result identifies its original source and
+the replay wrapper (invariant 9) and never promotes a raw confidence to calibrated (invariant 10).
 """
 
 from __future__ import annotations
@@ -248,6 +248,37 @@ class ArtifactPayload(_Payload):
         return value
 
 
+class AskPayload(_Payload):
+    """A recorded ``ask`` answer: ``text``, ``value`` (the JSON) or ``options``, per the shape."""
+
+    text: str | None = None
+    value: Any = None
+    options: dict[str, float] | None = None
+    calibrated: bool
+    usage: UsagePayload
+    provenance: ProvenancePayload
+    calls: int = 1
+
+    @field_validator("options")
+    @classmethod
+    def _options_valid(cls, value: dict[str, float] | None) -> dict[str, float] | None:
+        if value is None:
+            return None
+        if not value:
+            raise ValueError("options must not be empty")
+        for option, probability in value.items():
+            if not math.isfinite(probability) or not 0.0 <= probability <= 1.0:
+                raise ValueError(f"probability for {option!r} must be finite and in [0, 1]")
+        return value
+
+    @field_validator("calls")
+    @classmethod
+    def _calls_positive(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("calls must be at least 1")
+        return value
+
+
 class HarnessPayload(_Payload):
     """A recorded ``Harness.run`` result (a proposal: report, evidence, artifacts, usage)."""
 
@@ -309,9 +340,18 @@ class HarnessRecord(_Record):
     response: HarnessPayload
 
 
-AnyRecord = DecideRecord | ExtractRecord | PerceiveRecord | GenerateRecord | HarnessRecord
+class AskRecord(_Record):
+    """A recorded ``ask`` request/response pair (the agent port, spec §13)."""
+
+    port: Literal["ask"] = "ask"
+    response: AskPayload
+
+
+AnyRecord = (
+    DecideRecord | ExtractRecord | PerceiveRecord | GenerateRecord | HarnessRecord | AskRecord
+)
 Record = Annotated[
-    DecideRecord | ExtractRecord | PerceiveRecord | GenerateRecord | HarnessRecord,
+    DecideRecord | ExtractRecord | PerceiveRecord | GenerateRecord | HarnessRecord | AskRecord,
     Field(discriminator="port"),
 ]
 
@@ -399,18 +439,19 @@ class CassetteStore:
             return None
         return record
 
-    async def put(self, record: AnyRecord) -> None:
-        """Append ``record``; an identical record is a no-op, a different one raises."""
+    async def put(self, record: AnyRecord) -> AnyRecord:
+        """Store ``record``; return the record for its key, the first one if already present.
+
+        First write wins: a repeated key returns the record already stored (identical or not)
+        instead of raising, so concurrent identical requests agree on one answer. ``open`` still
+        rejects a cassette file that already holds two different records for one key.
+        """
         if self.mode != "record":
             raise CassetteError("cannot write to a replay cassette")
         async with self._lock:
             existing = self._records.get(record.key)
             if existing is not None:
-                if existing == record:
-                    return
-                raise ReplayConflict(
-                    f"key {record.key!r} is already recorded with a different response"
-                )
+                return existing
             snapshot = {**self._records, record.key: record}
             task = asyncio.create_task(asyncio.to_thread(self._write, snapshot))
             cancelled = False
@@ -423,6 +464,7 @@ class CassetteStore:
             self._records = snapshot
             if cancelled:
                 raise asyncio.CancelledError
+            return record
 
     def _write(self, snapshot: dict[str, AnyRecord]) -> None:
         records = [snapshot[key] for key in sorted(snapshot)]

@@ -15,10 +15,12 @@ from typing import Any
 
 import pytest
 
+from ppma.runtime.demo.ids import SequentialIds
 from ppma.storage.adapters.sqlite import (
     SqliteEventLedger,
     SqliteStateStore,
     StorageClosedError,
+    max_ulid,
 )
 from ppma.storage.ports.read import CommitProvenance, LedgerEntry, StateRecord
 from ppma.storage.ports.write import (
@@ -179,6 +181,67 @@ def test_reopen_preserves_message_payload_and_cursor(tmp_path: Path) -> None:
     assert entry.recorded_at == FIXED_TIME
     assert entry.message == message
     assert entry.message.payload == {"nested": {"x": 1}}
+
+
+# ---------------------------------------------------------------- high-water mark (PPMA#233)
+
+
+def _fixed_message(space: str, message_id: str) -> Message:
+    return Message(
+        id=message_id,
+        kind=Kind.EVENT,
+        type="notes.page_saved",
+        space=space,
+        source=Source(app="notes", app_version="0.1.0"),
+        occurred_at=FIXED_TIME,
+        payload={"nested": {"x": 1}},
+    )
+
+
+def test_max_ulid_reads_only_ids_ppma_issues(tmp_path: Path) -> None:
+    path = str(tmp_path / "ppma.db")
+    space = "space1"
+    request_id = "02179196363590870224062686"
+    factory = SequentialIds(lambda: FIXED_TIME)
+    message_id, decision_id, command_id, item_id = factory(), factory(), factory(), factory()
+    assert message_id.startswith("01M")
+    highest = max(message_id, decision_id, command_id, item_id)
+
+    async def seed() -> None:
+        ledger = SqliteEventLedger(path, clock=lambda: FIXED_TIME)
+        state = SqliteStateStore(path, clock=lambda: FIXED_TIME)
+        await ledger.append(space, _fixed_message(space, message_id))
+        await state.commit(
+            space,
+            [
+                StateChange(
+                    key=f"commands/{command_id}",
+                    value={
+                        "command_id": command_id,
+                        "decision_id": decision_id,
+                        # ``id`` is an id field, so this request id is read — but its 2041 time
+                        # part is beyond the take's clock range, so it is dropped anyway.
+                        "id": request_id,
+                        # ``request_id`` is not an id field, so it is never read at all.
+                        "model": {"request_id": request_id, "at": FIXED_TIME.isoformat()},
+                    },
+                ),
+                StateChange(key=f"memory/items/{item_id}", value={"item_id": item_id}),
+            ],
+            CommitProvenance(
+                actor="epistemic.commit",
+                trigger=f"model:{request_id}",
+                decision_id=decision_id,
+                basis=(f"model:{request_id}",),
+                at=FIXED_TIME,
+            ),
+        )
+        await ledger.close()
+        await state.close()
+
+    asyncio.run(seed())
+    assert max_ulid(path) == highest
+    assert max_ulid(path) != request_id
 
 
 # ---------------------------------------------------------------- two instances, one file

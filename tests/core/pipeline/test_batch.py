@@ -97,7 +97,8 @@ class Stub:
         elif schema is IntakePlan:
             value = IntakePlan.model_validate(self.plan)
         elif schema is ActionPlan:
-            value = ActionPlan.model_validate_json(content)
+            plan = payload.get("review", content)
+            value = ActionPlan.model_validate_json(plan)
         else:
             value = schema.model_validate({})
         return Extraction(

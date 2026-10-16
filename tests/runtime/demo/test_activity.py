@@ -10,6 +10,7 @@ from ppma.core.commit import Applied
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, CommandDraft, DecisionKind
 from ppma.core.triggers import EventTrigger, SurfaceChangedTrigger, TimerTrigger
+from ppma.hyper_agent.ports import TransientInferenceError
 from ppma.runtime.demo.activity import DemoActivity
 from ppma.storage.adapters.memory import InMemoryStateStore
 from ppma.storage.ports.read import CommitProvenance, StateRecord
@@ -144,6 +145,43 @@ async def test_state_precedence_working_over_waiting_over_idle() -> None:
 
     board.finish(activity, None)
     assert (await board.snapshot(SPACE))["state"] == "waiting"
+
+
+@pytest.mark.anyio
+async def test_a_retrying_trigger_reports_waiting_and_clears() -> None:
+    board = _board()
+    trigger = _event(1)
+    board.retrying(trigger, "background", 2, 6, 8.0, TransientInferenceError("429 at hxxp://x"))
+
+    waiting = await board.snapshot(SPACE)
+    assert waiting["state"] == "waiting"
+    assert waiting["current"] is None
+    retries = [wait for wait in waiting["waiting_for"] if wait["kind"] == "retry"]
+    assert len(retries) == 1
+    entry = retries[0]
+    assert entry["lane"] == "background"
+    assert entry["trigger"] == "taking in notes.ping from notes"
+    assert entry["summary"] == (
+        'retrying "taking in notes.ping from notes" after a model-call failure '
+        "(attempt 2/6, next try in 8 s): TransientInferenceError"
+    )
+    assert "hxxp://x" not in entry["summary"]
+
+    board.retry_done(trigger)
+    assert (await board.snapshot(SPACE))["state"] == "idle"
+    assert (await board.snapshot(SPACE))["waiting_for"] == []
+
+
+@pytest.mark.anyio
+async def test_working_wins_over_a_retrying_trigger() -> None:
+    board = _board()
+    trigger = _event(1)
+    board.retrying(trigger, "background", 1, 3, 1.0, TransientInferenceError("boom"))
+    board.start(_event(2), "interactive")
+
+    working = await board.snapshot(SPACE)
+    assert working["state"] == "working"
+    assert any(wait["kind"] == "retry" for wait in working["waiting_for"])
 
 
 @pytest.mark.anyio

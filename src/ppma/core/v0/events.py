@@ -1,0 +1,383 @@
+"""The v0 handlers for recorded events: intake, outcomes, mission reports, converse (plan §9.1).
+
+Each handler runs under the space's ``ingest_lock``, asks the Ingestor for a proposal and commits
+it once (rule 1). An outcome also settles its open-work record and label; a mission report
+closes its dispatch and its work record; a plain event is followed by the size check (rule 6).
+"""
+
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
+from datetime import datetime
+from typing import Any
+
+from ppma.core.asking import Asks, now_block, text_block
+from ppma.core.commander.wakes import APP_REF_PREFIX
+from ppma.core.core import Handled
+from ppma.core.decisions import ActivationDecision, BasisRef, Delta
+from ppma.core.dispatch_diagnostics import failure_fields
+from ppma.core.ingestor.ingestor import Ingestor
+from ppma.core.ingestor.proposal import SurfaceProposal
+from ppma.core.surface.render import render_surface, split
+from ppma.core.v0.commits import Commit, decision, label_delta
+from ppma.hyper_agent.ports.ask import Agent
+from ppma.hyper_agent.ports.harness import DispatchResult
+from ppma_contracts.converse import ConverseRequest
+from ppma_contracts.dispatches import DispatchStatus
+from ppma_contracts.envelope import Message
+from ppma_contracts.standard import COMMAND_OUTCOME, USER_REQUEST, CommandOutcomePayload
+
+logger = logging.getLogger(__name__)
+
+PPMA_MISSION_REPORTED = "ppma.mission_reported"
+"""PPMA-internal ledger event carrying a mission's report into the Ingestor (plan §12 dev. 3)."""
+
+PPMA_SURFACE_OVERSIZE = "ppma.surface_oversize"
+"""PPMA-internal ledger event recorded before a trimming pass (spec §10)."""
+
+USER_NAMESPACE = "user."
+EXPIRY_PREFIX = "scheduler/timers/expiry:"
+
+CONVERSE_FRAMING = (
+    "The user is talking to PPMA. Answer in a few sentences from what the surface and the open "
+    "work show. Do not promise actions: PPMA acts through its own decisions, not through this "
+    "reply. Say what you do not know."
+)
+
+
+def skip_gate(message: Message) -> bool:
+    """Spec §14 rule 1: user events, outcomes and PPMA's own reports are never noise."""
+    return (
+        message.type.startswith(USER_NAMESPACE)
+        or message.type == COMMAND_OUTCOME
+        or message.source.app == "ppma"
+    )
+
+
+def with_requesting_app(proposal: SurfaceProposal, message: Message) -> SurfaceProposal:
+    """Name the requesting app on a ``user.request``'s wake record (the rule 2 target)."""
+    if message.type != USER_REQUEST:
+        return proposal
+    ref = f"{APP_REF_PREFIX}{message.source.app}"
+    deltas = []
+    for delta in proposal.deltas:
+        if delta.key.startswith("surface/wake/") and delta.value is not None:
+            refs = list(delta.value.get("refs", []))
+            if ref not in refs:
+                refs.append(ref)
+            delta = Delta(key=delta.key, value={**delta.value, "refs": refs})
+        deltas.append(delta)
+    return replace(proposal, deltas=tuple(deltas))
+
+
+class Events:
+    """The event-side handlers of the v0 facade."""
+
+    def __init__(
+        self,
+        commit: Commit,
+        ingestor: Ingestor,
+        agent: Agent,
+        *,
+        ids: Callable[[], str],
+        trim_threshold: int,
+    ) -> None:
+        self._commit = commit
+        self._ingestor = ingestor
+        self._asks = Asks(agent, clock=commit.clock)
+        self._ids = ids
+        self._trim_threshold = trim_threshold
+        self._trimming: set[str] = set()
+
+    # ------------------------------------------------------------------ intake
+    async def ingest(self, space: str, message: Message) -> Handled:
+        """A plain app or user event: gate (unless rule 1), extract, jurisdiction, one commit."""
+        proposal = await self._ingestor.ingest(
+            space, message, skip_gate=skip_gate(message), decision_id=self._ids()
+        )
+        handled = await self._commit_proposal(space, message, proposal, decision_id=None)
+        return await self.after_entries(space, handled, trigger=message.id)
+
+    async def outcome(self, space: str, message: Message) -> Handled:
+        """A ``command.outcome``: label, settle the work record, discard the expiry, ingest."""
+        command_id = message.causation_id or ""
+        payload = CommandOutcomePayload.model_validate(message.payload)
+        decision_id = self._ids()
+        proposal = await self._ingestor.ingest(
+            space, message, skip_gate=True, decision_id=decision_id, wake_kinds=("answer",)
+        )
+        extra: list[Delta] = [
+            label_delta(
+                command_id,
+                status=payload.status.value,
+                path=payload.path.value,
+                outcome_id=message.id,
+            )
+        ]
+        work = (await self._commit.work(space)).get(command_id)
+        if work is not None:
+            answered = work.model_copy(
+                update={
+                    "status": "answered",
+                    "answer": {"status": payload.status.value, "result": payload.result},
+                    "answered_at": self._commit.clock(),
+                }
+            )
+            extra.append(self._commit.work_delta(answered))
+        timer = await self._commit.state.get(space, f"{EXPIRY_PREFIX}{command_id}")
+        if timer is not None and timer.value.get("status") == "pending":
+            extra.append(
+                Delta(
+                    key=timer.key,
+                    value=self._commit.timer_done(
+                        dict(timer.value), status="discarded", at=self._commit.clock()
+                    ),
+                )
+            )
+        proposal = replace(proposal, deltas=(*proposal.deltas, *extra))
+        handled = await self._commit_proposal(space, message, proposal, decision_id=decision_id)
+        return await self.after_entries(space, handled, trigger=message.id)
+
+    async def mission_report(
+        self, space: str, dispatch_id: str, result: DispatchResult, *, message: Message
+    ) -> Handled:
+        """A dispatch's result: close the dispatch and its work record, ingest the report."""
+        decision_id = self._ids()
+        proposal = await self._ingestor.ingest(
+            space, message, skip_gate=True, decision_id=decision_id, wake_kinds=("mission_report",)
+        )
+        extra: list[Delta] = []
+        record = await self._commit.state.get(space, f"dispatches/{dispatch_id}")
+        if record is not None:
+            completed = result.outcome.value == "completed"
+            # A failed mission keeps its bounded report, evidence and log on the record (#253):
+            # the diagnosis stays visible to `/_demo/status` and the ledger, never as an effect.
+            diagnosis = (
+                {} if completed else failure_fields(result, (f"mission {result.outcome.value}",))
+            )
+            extra.append(
+                Delta(
+                    key=record.key,
+                    value={
+                        **record.value,
+                        "status": (
+                            DispatchStatus.COMPLETED if completed else DispatchStatus.FAILED
+                        ).value,
+                        "progress": 1.0 if completed else record.value.get("progress"),
+                        "summary": (result.report or result.log).split("\n", 1)[0],
+                        **diagnosis,
+                    },
+                )
+            )
+        work = (await self._commit.work(space)).get(dispatch_id)
+        if work is not None:
+            extra.append(
+                self._commit.work_delta(
+                    work.model_copy(
+                        update={
+                            "status": "answered",
+                            "answer": dict(message.payload),
+                            "answered_at": self._commit.clock(),
+                        }
+                    )
+                )
+            )
+        proposal = replace(proposal, deltas=(*proposal.deltas, *extra))
+        return await self._commit_proposal(space, message, proposal, decision_id=decision_id)
+
+    async def converse(
+        self,
+        space: str,
+        turn_id: str,
+        request: ConverseRequest,
+        *,
+        on_delta: Callable[[str], Awaitable[None]] | None = None,
+    ) -> Handled:
+        """A converse turn: one text ask over the external surface; the reply, no state change.
+
+        ``on_delta`` (the API's streamed reply) receives the reply text before the commit, as the
+        legacy Deliberation does; the reply is also the decision's ``reply``.
+        """
+        entries = await self._commit.entries(space)
+        external, _ = split(entries.values(), await self._commit.registry.thresholds())
+        text, _answer = await self._asks.text(
+            "converse.reply",
+            CONVERSE_FRAMING,
+            "Reply to the user's turn.",
+            context=[
+                now_block(self._commit.clock()),
+                text_block("SURFACE_EXTERNAL", render_surface(external, {})),
+                text_block("TURN", request.text),
+            ],
+        )
+
+        reply = text or "I have nothing to add yet."
+        if on_delta is not None:
+            await on_delta(reply)
+
+        async def build(version: int) -> ActivationDecision:
+            return decision(
+                self._ids(),
+                rationale="Answered in conversation",
+                basis=(BasisRef("converse", turn_id),),
+                expected_version=version,
+                reply=reply,
+            )
+
+        return await self._commit.apply(
+            space,
+            build,
+            trigger=turn_id,
+            causation_id=turn_id,
+            correlation_id=request.correlation_id,
+        )
+
+    # ------------------------------------------------------------------ after a commit
+    async def after_entries(self, space: str, handled: Handled, *, trigger: str) -> Handled:
+        """Rule 6 and 7: announce an external change, then trim once if the surface is too big.
+
+        Nothing here may raise (rule 1): a trim that fails is logged and left to the next commit.
+        """
+        if handled.decision.kind.value == "noop":
+            return handled
+        touched = any(delta.key.startswith("surface/entries/") for delta in handled.decision.deltas)
+        if not touched:
+            return handled
+        try:
+            await self._commit.announce(space, handled.applied, trigger=trigger)
+        except Exception:
+            logger.exception("v0: could not announce the about_me change for %s", trigger)
+        if space in self._trimming:
+            return handled
+        try:
+            measured = await self._commit.size(space)
+            if measured <= self._trim_threshold:
+                return handled
+            self._trimming.add(space)
+            try:
+                return await self._trim(space, handled, measured)
+            finally:
+                self._trimming.discard(space)
+        except Exception:
+            logger.exception("v0: the trimming pass failed; the next commit re-checks the size")
+            return handled
+
+    async def _trim(self, space: str, previous: Handled, measured: int) -> Handled:
+        decision_id = self._ids()
+        oversize = await self._commit.committer.emit(
+            space,
+            PPMA_SURFACE_OVERSIZE,
+            {"tokens": measured, "threshold": self._trim_threshold, "decision_id": decision_id},
+        )
+        proposal = await self._ingestor.trim(
+            space,
+            measured=measured,
+            threshold=self._trim_threshold,
+            decision_id=decision_id,
+            caused_by=oversize.message.id,
+        )
+        # The trim's decision re-lists the wake records the previous commit left, so the Runtime
+        # still queues the Commander (rule 5) when the returned decision is the trim's.
+        pending = [
+            delta
+            for delta in previous.decision.deltas
+            if delta.key.startswith("surface/wake/") and delta.value is not None
+        ]
+        proposal = replace(proposal, deltas=(*proposal.deltas, *pending))
+        handled = await self._commit_proposal(
+            space, oversize.message, proposal, decision_id=decision_id, trigger=oversize.message.id
+        )
+        if proposal.skipped is not None:
+            # The failure is on record; the previous decision still names the wake records it
+            # left, so the Runtime queues the Commander for them (rule 5).
+            return previous
+        return handled
+
+    # ------------------------------------------------------------------ shared
+    async def _commit_proposal(
+        self,
+        space: str,
+        message: Message,
+        proposal: SurfaceProposal,
+        *,
+        decision_id: str | None,
+        trigger: str | None = None,
+    ) -> Handled:
+        """Commit a proposal once; a skipped proposal is recorded as a failure (rule 9)."""
+        trigger_ref = trigger or message.id
+        if proposal.skipped is not None:
+            failed_id = decision_id or self._ids()
+            applied = await self._commit.committer.record_failure(
+                space,
+                decision_id=failed_id,
+                trigger=trigger_ref,
+                reason=proposal.skipped,
+                causation_id=message.id,
+                correlation_id=message.correlation_id,
+            )
+            noop = decision(
+                failed_id,
+                rationale=f"could not decide on {trigger_ref} because {proposal.skipped}",
+                basis=proposal.basis,
+            )
+            return Handled(decision=noop, applied=applied)
+        proposal = with_requesting_app(proposal, message)
+        chosen = decision_id or _decision_id_of(proposal) or self._ids()
+        current = proposal
+
+        async def build(version: int) -> ActivationDecision:
+            nonlocal current
+            if current.replay is not None and version != await self._commit.state.version(space):
+                current = await self._ingestor.reapply(
+                    current, fresh=await self._commit.entries(space)
+                )
+            return decision(
+                chosen,
+                rationale=current.rationale,
+                basis=current.basis,
+                deltas=current.deltas,
+                expected_version=version,
+            )
+
+        return await self._commit.apply(
+            space,
+            build,
+            trigger=trigger_ref,
+            causation_id=message.id,
+            correlation_id=message.correlation_id,
+            attempts=3,
+        )
+
+
+def _decision_id_of(proposal: SurfaceProposal) -> str | None:
+    """The decision id the proposal's wake record or decision node was built with."""
+    for delta in proposal.deltas:
+        if delta.key.startswith("surface/wake/"):
+            return delta.key.removeprefix("surface/wake/")
+    return None
+
+
+def mission_message(
+    dispatch_id: str, result: DispatchResult, *, message_id: str, space: str, now: datetime
+) -> Message:
+    """The ``ppma.mission_reported`` event a dispatch result becomes (plan §12 deviation 3)."""
+    from ppma_contracts.envelope import Kind, Source
+
+    payload: dict[str, Any] = {
+        "dispatch_id": dispatch_id,
+        "outcome": result.outcome.value,
+        "report": result.report,
+        "evidence": list(result.evidence),
+        "proposed": dict(result.proposed_delta or {}),
+        "log": result.log,
+    }
+    return Message(
+        id=message_id,
+        kind=Kind.EVENT,
+        type=PPMA_MISSION_REPORTED,
+        space=space,
+        source=Source(app="ppma", app_version="v0"),
+        occurred_at=now,
+        correlation_id=dispatch_id,
+        payload=payload,
+    )

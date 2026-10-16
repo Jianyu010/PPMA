@@ -533,6 +533,30 @@ This replaces the scenario-trace criteria in #278 and suite#169 (comment there).
   (temporary). ADR-0021 is amended through #278. Invariant 9's wording changes (§11); invariant 11
   is unchanged.
 
+## 18a. Implementation (2026-10-16, PPMA#281)
+
+v0 is implemented on `feat/core-v0` (PR #291) as this spec describes, with the layout of §18 and
+a facade `core/v0/` the Runtime holds behind a `Core` Protocol. The implementation plan,
+`docs/plans/2026-10-16-core-v0-implementation.md`, is the record of the shared types, state keys
+and seams; its §12 lists every deviation from this spec with its reason. The ones that change what
+an app or a reader of this spec would expect:
+
+1. Extract records carry `asserted` (prompts doc §2): the Core cannot tell an app's own record
+   from content it carries, so extract says which; `origin: app` is still granted only for the
+   source app's own event, and the user's events are always `user`.
+2. The Core itself may retire a situation and move its `until` (let go, keep, trim) whatever the
+   entry's origin; an app's or the user's claim and confidence stay theirs (§7.1 is kept for
+   those). User-stated entries are protected like app-stated ones.
+3. Import membership is a ledger range: an app event recorded between `import.started` and the
+   session's close belongs to it, as well as one carrying the `import_id`. The demo apps load
+   history through their simulation routes and stay unchanged (§6.6), so they stamp no
+   correlation id; the `megaentrance` app opens and closes the session.
+4. A dispatch's budget derives from the `deadline` the prompts doc names (§8.2 names `budget`).
+5. The `Harness` port stays as the Runtime ↔ Missions seam; v0 implements it over `ask`.
+6. Surface size is estimated as `ceil(characters / 4)` tokens.
+7. Command expiries are committed timers under v0, so a restart cannot leave open work pending.
+8. Per-category extract calls (§6.2) are not implemented; multi-modal events route by media class.
+
 ## 19. Still open
 
 1. **Prompts** are drafted in [`epistemic-core-v0-prompts.md`](epistemic-core-v0-prompts.md).

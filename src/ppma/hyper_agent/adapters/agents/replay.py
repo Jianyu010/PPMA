@@ -1,0 +1,162 @@
+"""``ReplayAgent``: record/replay for the ``ask`` port over a cassette.
+
+Same semantics as the model-port wrappers (``adapters.models.replay``): in ``record`` mode a
+request whose key is already recorded is answered from the cassette, otherwise the inner agent
+answers and the answer is appended; in ``replay`` mode the inner agent is never called and a
+request with no recorded answer raises ``ReplayMiss`` (permanent) after an ERROR log. The key is
+the sha256 of the canonical request: task, instructions, question, shape, context blocks, tools
+and attachment digests (budget and deadline are not part of it, so a replayed take may use a
+different clock). Replay keeps the recorded provenance and only prefixes its adapter with
+``replay:`` (invariants 9, 10).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+from collections.abc import Callable
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
+
+from pydantic import ValidationError
+
+from ppma.hyper_agent.adapters.replay.cassette import (
+    AskPayload,
+    AskRecord,
+    CassetteError,
+    CassetteStore,
+    ReplayMiss,
+    provenance_from_payload,
+    provenance_payload,
+    request_key,
+    usage_from_payload,
+    usage_payload,
+)
+from ppma.hyper_agent.ports import (
+    Agent,
+    AskAnswer,
+    AskRequest,
+    Attachment,
+    JsonShape,
+    OptionsShape,
+)
+
+_logger = logging.getLogger(__name__)
+
+
+def _attachment_identity(attachment: Attachment) -> dict[str, Any]:
+    identity: dict[str, Any] = {"name": attachment.name, "mime_type": attachment.mime_type}
+    if attachment.data is not None:
+        identity["sha256"] = hashlib.sha256(attachment.data).hexdigest()
+    else:
+        identity["uri"] = attachment.uri
+    return identity
+
+
+def _shape_identity(request: AskRequest) -> dict[str, Any]:
+    shape = request.shape
+    if isinstance(shape, JsonShape):
+        return {"kind": "json", "schema": dict(shape.schema)}
+    if isinstance(shape, OptionsShape):
+        return {"kind": "options", "options": list(shape.options)}
+    return {"kind": "text"}
+
+
+def ask_request_key(request: AskRequest) -> str:
+    """Semantic key for ``ask``: everything the model sees, nothing a take regenerates."""
+    return request_key(
+        {
+            "port": "ask",
+            "task": request.task,
+            "instructions": request.instructions,
+            "question": request.question,
+            "shape": _shape_identity(request),
+            "context": [
+                {"label": block.label, "content": block.content, "media_type": block.media_type}
+                for block in request.context
+            ],
+            "tools": [
+                {"name": tool.name, "description": tool.description, "schema": dict(tool.schema)}
+                for tool in request.tools
+            ],
+            "attachments": [_attachment_identity(item) for item in request.attachments],
+        }
+    )
+
+
+def _payload(answer: AskAnswer) -> AskPayload:
+    try:
+        return AskPayload(
+            text=answer.text,
+            value=answer.json,
+            options=dict(answer.options) if answer.options is not None else None,
+            calibrated=answer.calibrated,
+            usage=usage_payload(answer.usage),
+            provenance=provenance_payload(answer.provenance),
+            calls=answer.calls,
+        )
+    except ValidationError as exc:
+        raise CassetteError(f"inner answer is not recordable: {exc}") from exc
+
+
+class ReplayAgent:
+    """Record/replay wrapper for the ``ask`` port; see the module docstring.
+
+    ``clock`` is accepted for uniform wiring with the other replay wrappers; replay preserves
+    the recorded provenance time, so it is not used.
+    """
+
+    def __init__(
+        self,
+        cassette: CassetteStore,
+        inner: Agent | None = None,
+        *,
+        clock: Callable[[], datetime] | None = None,
+        key: Callable[[AskRequest], str] | None = None,
+    ) -> None:
+        if cassette.mode == "record" and inner is None:
+            raise CassetteError("ReplayAgent in record mode requires an inner agent")
+        self._cassette = cassette
+        self._inner = inner
+        self._key = key if key is not None else ask_request_key
+
+    @property
+    def name(self) -> str:
+        """The adapter id."""
+        return "replay"
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        """Answer from the cassette, recording the inner agent's answer first in record mode."""
+        key = self._key(request)
+        cached = self._cassette.get("ask", key)
+        if isinstance(cached, AskRecord):
+            return self._replay(cached)
+        if self._cassette.mode == "replay":
+            _logger.error("replay miss: task=%s", request.task)
+            raise ReplayMiss(f"no recorded ask for task {request.task!r} (key {key})")
+        assert self._inner is not None
+        answer = await self._inner.ask(request)
+        stored = await self._cassette.put(
+            AskRecord(key=key, task=request.task, response=_payload(answer))
+        )
+        assert isinstance(stored, AskRecord)
+        return self._replay(stored)
+
+    @staticmethod
+    def _replay(record: AskRecord) -> AskAnswer:
+        payload = record.response
+        return AskAnswer(
+            text=payload.text,
+            json=payload.value,
+            options=dict(payload.options) if payload.options is not None else None,
+            calibrated=payload.calibrated,
+            provenance=provenance_from_payload(payload.provenance),
+            usage=usage_from_payload(payload.usage),
+            calls=payload.calls,
+        )
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    _check_agent: Agent = ReplayAgent(CassetteStore(Path("x"), mode="replay"))

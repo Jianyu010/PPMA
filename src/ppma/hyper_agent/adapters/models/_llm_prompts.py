@@ -11,9 +11,10 @@ from __future__ import annotations
 
 _SHARED = (
     "The suite guide in the context (`guide`) is the playbook: follow its procedures and "
-    "defaults. Propose an effect only if its tool is declared in the app `manifests`. Every "
-    "timestamp is timezone-aware ISO 8601. Answer only in the requested format, with no extra "
-    "prose."
+    "defaults. Propose an effect only if its tool is declared in the app `manifests`, or its "
+    "type is listed in `standard_commands` and is targeted at the app the suite guide names for "
+    "it. Every timestamp is timezone-aware ISO 8601. Answer only in the requested format, with "
+    "no extra prose."
 )
 
 _TASK_FRAMES: dict[str, str] = {
@@ -34,10 +35,14 @@ _TASK_FRAMES: dict[str, str] = {
         "later step."
     ),
     "surface.action_plan": (
-        "You turn a prose action review into a typed action plan for one project. Return JSON "
-        "with `commands` (each `target`, `type`, `args`, `rationale`, and optionally "
-        "`expires_at`, `hub_id`, `effect_key`), an optional `dispatch`, optional `timers`, and a "
-        "`rationale`. Only propose tools declared in the app `manifests`."
+        "You turn a prose action review into a typed action plan for one project. The JSON input "
+        "holds the review's prose in `review` and the commands you may propose in "
+        "`allowed_commands` (each a `target` and a `type`). Return JSON with `commands` (each "
+        "`target`, `type`, `args`, `rationale`, and optionally `expires_at`, `hub_id`, "
+        "`effect_key`), an optional `dispatch`, optional `timers`, and a `rationale`. Every "
+        "command's `target` and `type` must be one of `allowed_commands`; for a standard command "
+        "the target is the app the suite guide names for it. A dispatch that proposes effects "
+        "must carry an `authorized_scope` (see the action-plan schema's field description)."
     ),
     "surface.command": (
         "You score one candidate command for one project. The JSON state holds the context and "
@@ -56,8 +61,10 @@ _TASK_FRAMES: dict[str, str] = {
         "`completion_criteria`, the read-only `context`, the `tool_scope` you may use, and the "
         "`stop_conditions`. Return JSON with `outcome` (`completed`, `failed` or `stopped`), a "
         "`report`, `evidence`, and an optional `proposed_delta` of the form "
-        '`{"commands": [{"type": ..., "target": ..., "args": {...}}]}`. Propose only effects '
-        "whose tool appears in `tool_scope`."
+        '`{"commands": [{"type": ..., "target": ..., "args": {...}}]}`. Report `outcome: '
+        "completed` when you proposed what the goal asks; `stopped` or `failed` only when you "
+        "could not. Each proposed command's `target` is the app that declares its tool. Propose "
+        "only effects whose tool appears in `tool_scope`."
     ),
 }
 

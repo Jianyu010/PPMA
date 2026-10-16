@@ -1,0 +1,194 @@
+"""Applying what a model answered to a working copy of the entries (spec §6.3, plan §7).
+
+The actor of every change is derived from the event by the Core, never from the answer: a
+``user.*`` event acts as the user, an app event as that app, a PPMA-sourced event (a mission
+report) as nobody in particular, and the Core itself (an ``until`` timer, a trim) as the Core
+actor. Each verb application is applied atomically with ``apply_verb``; a dropped one is named
+in the rationale and the rest still apply. The fixed rule 2 fallback (spec §14) runs after the
+verbs: a ``user.request`` that left no entry with evidence from its event gets an ``episode``.
+The pending applications are kept so the facade can replay them on fresh entries after a stale
+commit, without a new model call (``Ingestor.reapply``).
+"""
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from ppma.core.surface.categories import Category
+from ppma.core.surface.entry import Claim, Entries, Entry, Origin, Tier
+from ppma.core.surface.primitives import Actor, add_evidence, create_entry
+from ppma.core.surface.verb_types import (
+    Applied,
+    ArgSpec,
+    Dropped,
+    Effect,
+    ExtractRecord,
+    Verb,
+    VerbApplication,
+)
+from ppma.core.surface.verbs import apply_verb
+from ppma_contracts.envelope import Message
+
+PPMA_APP = "ppma"
+"""The source app of a PPMA-internal ledger event (a mission report); it vouches for no app."""
+
+USER_REQUEST = "user.request"
+USER_REQUEST_TTL = timedelta(hours=24)
+"""How long the rule 2 fallback episode of a ``user.request`` stays a situation (plan §7)."""
+
+
+_ENTRY = ArgSpec(name="entry", type="entry_id", description="The entry's id.")
+_REASON = ArgSpec(name="reason", type="string", description="Why, in one line.")
+
+CORE_VERBS: dict[str, Verb] = {
+    "core.let_go": Verb(
+        name="core.let_go",
+        description="The Core lets a situation go after its exit check: retired with the reason.",
+        args=(_ENTRY, _REASON),
+        preconditions=("active:$entry",),
+        effects=(Effect(primitive="retire", args={"entry_id": "$entry", "reason": "$reason"}),),
+    ),
+    "core.keep": Verb(
+        name="core.keep",
+        description="The Core keeps a situation after its exit check: its until moves.",
+        args=(
+            _ENTRY,
+            ArgSpec(name="until", type="time", description="The new until."),
+            _REASON,
+        ),
+        preconditions=("active:$entry", "situation:$entry"),
+        effects=(Effect(primitive="set_until", args={"entry_id": "$entry", "until": "$until"}),),
+    ),
+}
+"""Verbs only the Core actor applies (``let_go``, ``keep``): never offered to a model."""
+
+
+def is_user_event(message: Message) -> bool:
+    """``user.*`` events act as the user."""
+    return message.type.startswith("user.")
+
+
+def actor_for(message: Message, *, at: datetime) -> Actor:
+    """The actor an event's changes are made as: the user, the source app, or nobody (PPMA)."""
+    if is_user_event(message):
+        return Actor(event_id=message.id, at=at, source_app=None, user=True)
+    app = None if message.source.app == PPMA_APP else message.source.app
+    return Actor(event_id=message.id, at=at, source_app=app, user=False)
+
+
+def core_actor(trigger: str, *, at: datetime) -> Actor:
+    """The Core acting on its own (an ``until`` timer, a trim), ``trigger`` as its event id."""
+    return Actor(event_id=trigger, at=at, source_app=None, user=False, core=True)
+
+
+@dataclass(frozen=True)
+class Pending:
+    """One verb application with the actor it applies as and the records it indexes into."""
+
+    actor: Actor
+    application: VerbApplication
+    records: tuple[ExtractRecord, ...]
+
+
+@dataclass(frozen=True)
+class Applications:
+    """What applying a set of pending applications did."""
+
+    results: tuple[Applied | Dropped, ...]
+    relied_on: tuple[str, ...]
+    """The existing entries the applications named (``entry_id`` arguments), in order."""
+
+    @property
+    def applied(self) -> tuple[Applied, ...]:
+        """The applications that applied."""
+        return tuple(result for result in self.results if isinstance(result, Applied))
+
+    @property
+    def dropped(self) -> tuple[Dropped, ...]:
+        """The applications that were dropped, with their reasons."""
+        return tuple(result for result in self.results if isinstance(result, Dropped))
+
+    def lines(self) -> list[str]:
+        """Rationale lines: ``<verb>: <reason>`` and ``dropped <verb>: <reason>``."""
+        found: list[str] = []
+        for result in self.results:
+            if isinstance(result, Applied):
+                touched = ", ".join((*result.created, *result.changed)) or "nothing"
+                found.append(f"{result.verb} ({touched}): {result.reason or 'no reason given'}")
+            else:
+                found.append(f"dropped {result.verb}: {result.reason}")
+        return found
+
+
+def apply_all(
+    entries: Entries,
+    pending: Sequence[Pending],
+    *,
+    verbs: Mapping[str, Verb],
+    categories: Mapping[str, Category],
+    ids: Callable[[], str],
+) -> Applications:
+    """Apply every pending application in order; an unknown verb is dropped like a bad one."""
+    before = dict(entries)
+    results: list[Applied | Dropped] = []
+    relied: list[str] = []
+    for item in pending:
+        verb = verbs.get(item.application.verb)
+        if verb is None and item.actor.core:
+            verb = CORE_VERBS.get(item.application.verb)
+        if verb is None:
+            results.append(Dropped(item.application.verb, "not a registered verb"))
+            continue
+        for spec in verb.args:
+            if spec.type != "entry_id":
+                continue
+            value = item.application.args.get(spec.name)
+            if isinstance(value, str) and value in before and value not in relied:
+                relied.append(value)
+        results.append(
+            apply_verb(
+                entries,
+                item.actor,
+                verb,
+                item.application,
+                records=item.records,
+                ids=ids,
+                categories=categories,
+            )
+        )
+    return Applications(tuple(results), tuple(relied))
+
+
+def has_evidence_from(entries: Entries, event_id: str) -> bool:
+    """Whether any active entry carries evidence from ``event_id``."""
+    return any(
+        entry.active and any(replica.event_id == event_id for replica in entry.evidence)
+        for entry in entries.values()
+    )
+
+
+def user_request_fallback(
+    entries: Entries, message: Message, actor: Actor, *, ids: Callable[[], str], now: datetime
+) -> Entry | None:
+    """Rule 2: a ``user.request`` the verbs left without an entry gets an ``episode`` situation.
+
+    ``User asked: <text>``, origin user (confidence 1), ``until`` now + 24 h, with the event as
+    evidence. Returns the entry, or ``None`` when the rule did not apply.
+    """
+    if message.type != USER_REQUEST or has_evidence_from(entries, message.id):
+        return None
+    raw = message.payload.get("text")
+    text = raw.strip() if isinstance(raw, str) and raw.strip() else message.type
+    entry = create_entry(
+        entries,
+        actor,
+        entry_id=ids(),
+        category="episode",
+        claim=Claim(text=f"User asked: {text}", data={"request": text}),
+        confidence=1.0,
+        tier=Tier.SITUATION,
+        until=now + USER_REQUEST_TTL,
+        origin=Origin.USER,
+        source_app=None,
+    )
+    return add_evidence(entries, actor, entry.entry_id, text)

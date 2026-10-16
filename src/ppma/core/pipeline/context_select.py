@@ -7,12 +7,14 @@ selects a deterministic, relevant subset per task under an explicit character bu
 a compact summary the caller records in the decision basis (invariant 9).
 
 The rule: keep the trigger, the hubs the question touches, the memory items those hubs attach,
-the stable identity items, a bounded tail of recent event-derived items, the manifests and the
-top of the guide; then, while over budget, drop the lowest-priority element. Fixed fields are
-always kept, so when they alone exceed the budget the selector deterministically truncates their
-longest strings with a visible marker instead of returning an oversized selection. A caller may
-reserve room for a payload it will merge after selection (the command candidate). It is pure and
-deterministic, so the same space and trigger always send the same JSON.
+state records a focus hub owns or still-open commands, the manifests, the stable identity items,
+a bounded tail of recent event-derived items, and the top of the guide; the rest of the state
+records fall behind identity items (PPMA#222). Then, while over budget, drop the lowest-priority
+element. Fixed fields are always kept, so when they alone exceed the budget the selector
+deterministically truncates their longest strings with a visible marker instead of returning an
+oversized selection. A caller may reserve room for a payload it will merge after selection (the
+action question's standard-command vocabulary). It is pure and deterministic, so the same space and
+trigger always send the same JSON.
 """
 
 import copy
@@ -24,9 +26,8 @@ from typing import Any
 # Character budgets of the JSON sent to the model, per task. One place to change (docs/specs/
 # core-epistemic.md). They cap a single question's context well below a typical model window.
 BUDGETS: dict[str, int] = {
-    "memory.interpret": 16_000,
-    "surface.action": 24_000,
-    "surface.command": 16_000,
+    "memory.interpret": 32_000,
+    "surface.action": 48_000,
     "surface.action_plan": 8_000,
     "dispatch.review": 8_000,
 }
@@ -34,6 +35,13 @@ DEFAULT_BUDGET = 16_000
 GUIDE_CHARS = 24_000
 """Cap on the suite guide sent with a bounded question. The guide is the model's playbook
 (ADR-0022 §3), so it is sent whole, outside the task budget, up to this cap (PPMA#191)."""
+
+REPLICA_KEEP = 3
+"""Newest replicas kept per memory item in a bounded question (PPMA#209).
+
+A pattern item can carry every observation it ever accumulated (18-20 KB), crowding out this
+week's relevant memory. The sent copy keeps the newest ``REPLICA_KEEP`` replicas and summarises
+the rest as a count and the oldest time; the stored item is never touched."""
 
 IDENTITY_CATEGORIES = frozenset({"goal", "preference", "pattern", "relation", "procedure"})
 """Stable identity items kept regardless of hub: aims, rules and learned habits."""
@@ -44,8 +52,16 @@ FACT_CATEGORIES = frozenset({"episode", "fact"})
 _HUB = 10
 _ATTACHED = 15
 _STATE = 20
+_STATE_BACKGROUND = 45
+"""State records not tied to the question's focus hubs — settled commands of other hubs, other
+timers, calibration and dispatch records — so they rank after identity items (40), before recent
+event-derived items (50) (PPMA#222)."""
 _MANIFEST = 30
 _IDENTITY = 40
+_INTAKE_MANIFEST = 12
+"""Intake (``memory.interpret``): the incoming event's own app manifest, kept even when tight."""
+_INTAKE_RELATED = 17
+"""Intake: memory about the incoming event's app(s), newest first (PPMA#197)."""
 _RECENT = 50
 
 _FALLBACK_AT = datetime(1970, 1, 1, tzinfo=UTC)
@@ -95,9 +111,10 @@ def select_context(context: dict[str, Any], task: str, *, reserve: int = 0) -> S
     Selection is deterministic and pure: fixed fields (trigger, clock, and the intake event or the
     surface diff) are always kept; the rest is added in priority order until adding the next
     element would exceed the task's budget. ``reserve`` shrinks the effective budget by the size of
-    a payload the caller will merge after selection (the command candidate, PPMA#143), so the
-    merged question still fits. When the fixed fields alone overflow the budget they are truncated
-    longest-string-first with a visible marker rather than returned oversized (PPMA#143).
+    a payload the caller will merge after selection (the action question's standard-command
+    vocabulary, PPMA#220), so the merged question still fits. When the fixed fields alone overflow
+    the budget they are truncated longest-string-first with a visible marker rather than returned
+    oversized (PPMA#143).
     """
     budget = max(BUDGETS.get(task, DEFAULT_BUDGET) - reserve, 0)
     focus = _focus_hubs(context, task)
@@ -107,23 +124,32 @@ def select_context(context: dict[str, Any], task: str, *, reserve: int = 0) -> S
         (_HUB, hub_id, "hubs", hub) for hub_id, hub in sorted(focus.items())
     ]
     elements += [
-        (_STATE, _state_key(record), "state_records", dict(record))
+        (_state_priority(record, focus), _state_key(record), "state_records", dict(record))
         for record in context.get("state_records", ())
     ]
-    elements += [
-        (_MANIFEST, str(manifest.get("app", "")), "manifests", manifest)
-        for manifest in sorted(
-            context.get("manifests", ()), key=lambda item: str(item.get("app", ""))
-        )
-    ]
-    for item in sorted(context.get("memory", ()), key=lambda item: str(item.get("item_id", ""))):
+    intake = task == "memory.interpret"
+    # Intake proposes memory operations, not commands: it needs the memory about the incoming
+    # event(s) and their own app's schema, not every app's tools (PPMA#197).
+    sources = _source_apps(context) if intake else frozenset()
+    for manifest in sorted(context.get("manifests", ()), key=lambda item: str(item.get("app", ""))):
+        app = str(manifest.get("app", ""))
+        if not intake:
+            elements.append((_MANIFEST, app, "manifests", manifest))
+        elif app in sources:
+            elements.append((_INTAKE_MANIFEST, app, "manifests", manifest))
+    # Rank on the original items, but place trimmed copies in the question (PPMA#209): a replica's
+    # source can matter for ranking even when that replica is dropped from the sent copy.
+    memory = [(item, _trim_replicas(item)) for item in context.get("memory", ())]
+    for original, item in sorted(memory, key=lambda pair: str(pair[0].get("item_id", ""))):
         item_id = str(item.get("item_id", ""))
         if item_id in attached:
             elements.append((_ATTACHED, item_id, "memory", item))
+        elif intake and _item_apps(original) & sources:
+            elements.append((_INTAKE_RELATED, _recency_key(original) + item_id, "memory", item))
         elif item.get("category") in IDENTITY_CATEGORIES:
             elements.append((_IDENTITY, item_id, "memory", item))
         elif item.get("category") in FACT_CATEGORIES:
-            elements.append((_RECENT, _recency_key(item), "memory", item))
+            elements.append((_RECENT, _recency_key(original), "memory", item))
 
     selected: dict[str, Any] = {
         key: copy.deepcopy(context[key]) for key in ("trigger", "clock") if key in context
@@ -153,6 +179,42 @@ def select_context(context: dict[str, Any], task: str, *, reserve: int = 0) -> S
         chars=bounded_chars,
         truncated=truncated,
     )
+
+
+def _trim_replicas(item: dict[str, Any]) -> dict[str, Any]:
+    """A copy of ``item`` keeping only its newest ``REPLICA_KEEP`` replicas (PPMA#209).
+
+    Pure and deterministic: the stored item is never mutated. Replicas are ordered by
+    ``observed_at`` descending, ties broken by ``replica_id`` ascending. When any replica was
+    dropped the copy also gains ``replica_count`` (the original count) and ``first_observed_at``
+    (the oldest replica's ``observed_at``), so the model can weigh the claim for the evidence it
+    no longer sees. An item with ``REPLICA_KEEP`` or fewer replicas is returned unchanged.
+    """
+    replicas = item.get("replicas")
+    if not isinstance(replicas, list) or len(replicas) <= REPLICA_KEEP:
+        return item
+    ordered = sorted(replicas, key=_replica_id)
+    ordered.sort(key=lambda replica: _replica_observed_at(replica) or "", reverse=True)
+    trimmed = copy.deepcopy(item)
+    trimmed["replicas"] = ordered[:REPLICA_KEEP]
+    trimmed["replica_count"] = len(replicas)
+    stamps = [stamp for stamp in map(_replica_observed_at, replicas) if stamp is not None]
+    trimmed["first_observed_at"] = min(stamps) if stamps else None
+    return trimmed
+
+
+def _replica_observed_at(replica: Any) -> str | None:
+    """A replica's ``observed_at`` string, or ``None`` when it is missing or not a string."""
+    if isinstance(replica, dict):
+        value = replica.get("observed_at")
+        if isinstance(value, str):
+            return value
+    return None
+
+
+def _replica_id(replica: Any) -> str:
+    """A replica's ``replica_id`` string (empty when absent), for deterministic tie-breaking."""
+    return str(replica.get("replica_id", "")) if isinstance(replica, dict) else ""
 
 
 def _size(context: dict[str, Any]) -> int:
@@ -245,16 +307,76 @@ def _state_key(record: dict[str, Any]) -> str:
     return f"{10**12 - int(record.get('version', 0)):020d}-{record.get('key', '')}"
 
 
+def _state_priority(record: dict[str, Any], focus: dict[str, Any]) -> int:
+    """The priority of one state record: ``_STATE`` when a focus hub owns it or it is still open.
+
+    A state record stays near the hubs when its value's ``hub_id`` is one of the focus hubs — a
+    timer carries it under ``value["payload"]["hub_id"]`` or ``value["hub_id"]`` — or when it is a
+    ``commands/`` record with no ``outcome`` yet (still in flight). Every other record — settled
+    commands of other hubs, other timers, ``calibration/`` and dispatch records — falls to
+    ``_STATE_BACKGROUND`` so manifests and memory outrank it (PPMA#222).
+    """
+    value = record.get("value")
+    value = value if isinstance(value, dict) else {}
+    if str(record.get("key", "")).startswith("commands/") and "outcome" not in value:
+        return _STATE
+    payload = value.get("payload")
+    hub_id = value.get("hub_id")
+    if hub_id is None and isinstance(payload, dict):
+        hub_id = payload.get("hub_id")
+    if hub_id is not None and str(hub_id) in focus:
+        return _STATE
+    return _STATE_BACKGROUND
+
+
 def _recency_key(item: dict[str, Any]) -> str:
     """A fixed-width key ordering event-derived items newest first under an ascending sort."""
     observed = _observed_at(item)
     return f"{10**12 - int(observed.timestamp()):020d}"
 
 
+def _source_apps(context: dict[str, Any]) -> frozenset[str]:
+    """The apps the incoming event(s) came from: ``event`` plus a batch's ``events``."""
+    apps: set[str] = set()
+    for event in (context.get("event"), *context.get("events", ())):
+        source = event.get("source") if isinstance(event, dict) else None
+        if isinstance(source, dict) and isinstance(source.get("app"), str):
+            apps.add(source["app"])
+    return frozenset(apps)
+
+
+def _item_apps(item: dict[str, Any]) -> frozenset[str]:
+    """The apps an item's evidence came from: replicas' sources and a claimed ``source``."""
+    apps: set[str] = set()
+    for replica in item.get("replicas", ()) or ():
+        source = replica.get("source") if isinstance(replica, dict) else None
+        if isinstance(source, dict) and isinstance(source.get("app"), str):
+            apps.add(source["app"])
+    claim = item.get("claim", {})
+    data = claim.get("data", {}) if isinstance(claim, dict) else {}
+    if isinstance(data, dict) and isinstance(data.get("source"), str):
+        apps.add(data["source"])
+    return frozenset(apps)
+
+
+def _latest_replica(item: dict[str, Any]) -> str | None:
+    """The newest replica's ``observed_at`` (the event's own time), if any."""
+    stamps = [
+        replica["observed_at"]
+        for replica in item.get("replicas", ()) or ()
+        if isinstance(replica, dict) and isinstance(replica.get("observed_at"), str)
+    ]
+    return max(stamps) if stamps else None
+
+
 def _observed_at(item: dict[str, Any]) -> datetime:
     claim = item.get("claim", {})
     data = claim.get("data", {}) if isinstance(claim, dict) else {}
-    raw = data.get("occurred_at") if isinstance(data, dict) else None
+    # An item's evidence time is its newest replica (the event's own time); history items are all
+    # created at the import instant, so ``created_at`` alone would not order them (PPMA#197).
+    raw = _latest_replica(item)
+    if raw is None:
+        raw = data.get("occurred_at") if isinstance(data, dict) else None
     if not isinstance(raw, str):
         raw = item.get("created_at")
     if isinstance(raw, str):

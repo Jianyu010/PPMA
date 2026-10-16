@@ -10,7 +10,9 @@ behaves exactly as before.
 Per space the board allocates a 1-based ascending ``seq``, keeps the last 20 activities and reports
 ``head`` (the newest ``seq`` started in this take). ``snapshot`` renders the status payload the
 ``GET /_demo/status`` route serves: ``working`` while an activity runs, else ``waiting`` while a
-command or dispatch is outstanding, else ``idle``.
+command or dispatch is outstanding (or a lane is backing off a transient failure), else ``idle``.
+A retrying lane adds one ``retry`` entry to ``waiting_for`` naming its trigger, lane and error
+class.
 """
 
 import copy
@@ -57,6 +59,19 @@ def _clip(text: str, limit: int = _SUMMARY_LIMIT) -> str:
     if len(collapsed) <= limit:
         return collapsed
     return collapsed[: limit - 1].rstrip() + "\u2026"
+
+
+@dataclass(slots=True)
+class _Retrying:
+    """A trigger whose lane is backing off a transient failure: rendered as a ``retry`` wait."""
+
+    trigger: Trigger
+    lane: str | None
+    attempt: int
+    max_attempts: int
+    delay: float
+    error: str
+    since: datetime
 
 
 @dataclass(slots=True)
@@ -119,6 +134,7 @@ class DemoActivity:
         self._recent: dict[str, list[Activity]] = {}
         self._running: dict[str, dict[int, Activity]] = {}
         self._heads: dict[str, int] = {}
+        self._retrying: dict[str, dict[int, _Retrying]] = {}
 
     # ------------------------------------------------------------------ record
     def start(self, trigger: Trigger, lane: str | None) -> Activity:
@@ -164,6 +180,36 @@ class DemoActivity:
                 del running[activity.seq]
                 break
 
+    def retrying(
+        self,
+        trigger: Trigger,
+        lane: str | None,
+        attempt: int,
+        max_attempts: int,
+        delay: float,
+        exc: BaseException,
+    ) -> None:
+        """Record that ``trigger``'s lane is backing off before attempt ``attempt + 1``.
+
+        Synchronous and store-free like ``start``: the board is diagnostic. Only the exception's
+        class name is kept (its message may carry URLs or secrets, and this is viewer-facing).
+        """
+        self._retrying.setdefault(trigger.space, {})[id(trigger)] = _Retrying(
+            trigger=trigger,
+            lane=lane,
+            attempt=attempt,
+            max_attempts=max_attempts,
+            delay=delay,
+            error=type(exc).__name__,
+            since=self._wall_clock(),
+        )
+
+    def retry_done(self, trigger: Trigger) -> None:
+        """Clear a trigger's retry entry once its backoff wait elapsed (success or next attempt)."""
+        retrying = self._retrying.get(trigger.space)
+        if retrying is not None:
+            retrying.pop(id(trigger), None)
+
     # ------------------------------------------------------------------ read
     async def snapshot(self, space: str) -> Snapshot:
         """Render status fields for ``space`` (state precedence working > waiting > idle)."""
@@ -177,6 +223,7 @@ class DemoActivity:
         # to its command still waiting. Keep this tail free of `await`.
         await self._label_hubs(space)
         waiting_for, failed_dispatches = await self._waiting_for(space)
+        waiting_for += self._retry_waits(space)
         running = list(self._running.get(space, {}).values())
         # `recent` is strictly the newest `window`; an activity that has aged out of it while
         # still running is reported through `current` (and `state`) only.
@@ -277,6 +324,30 @@ class DemoActivity:
         return _clip(summary) if isinstance(summary, str) and summary else None
 
     # ------------------------------------------------------------------ waits
+    def _retry_waits(self, space: str) -> list[Snapshot]:
+        """One ``retry`` entry per trigger whose lane is backing off a transient failure.
+
+        Reads only the board's in-memory set (no store), so it stays inside ``snapshot``'s single
+        synchronous instant. The error is named by class only — never its message.
+        """
+        waits: list[Snapshot] = []
+        for entry in self._retrying.get(space, {}).values():
+            trigger_summary = self._summary(entry.trigger)
+            waits.append(
+                {
+                    "kind": "retry",
+                    "trigger": trigger_summary,
+                    "lane": entry.lane,
+                    "summary": (
+                        f'retrying "{trigger_summary}" after a model-call failure '
+                        f"(attempt {entry.attempt}/{entry.max_attempts}, "
+                        f"next try in {entry.delay:g} s): {entry.error}"
+                    ),
+                    "since": entry.since.isoformat(),
+                }
+            )
+        return waits
+
     async def _waiting_for(self, space: str) -> tuple[list[Snapshot], list[Snapshot]]:
         """Commands with no outcome yet (unexpired) and dispatches still running, via read ports.
 

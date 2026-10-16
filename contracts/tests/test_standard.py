@@ -22,7 +22,7 @@ from ppma_contracts.standard import (
     parse_payload,
 )
 
-RESERVED_WITH_STANDARD_TYPES = {"command", "user", "policy", "ppma", "ui", "resources"}
+RESERVED_WITH_STANDARD_TYPES = {"command", "user", "policy", "import", "ppma", "ui", "resources"}
 
 
 def test_standard_type_names_are_valid_and_reserved() -> None:
@@ -37,8 +37,8 @@ def test_every_reserved_namespace_with_standard_types_is_covered() -> None:
     assert namespaces <= set(RESERVED_NAMESPACES)
 
 
-def test_all_eleven_standard_types_are_registered() -> None:
-    assert len(STANDARD_TYPES) == 11
+def test_all_sixteen_standard_types_are_registered() -> None:
+    assert len(STANDARD_TYPES) == 16
 
 
 def test_command_outcome_modified_requires_modified_args() -> None:

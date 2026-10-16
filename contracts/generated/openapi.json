@@ -376,6 +376,35 @@
         "title": "EventTypeDecl",
         "type": "object"
       },
+      "ExplainStep": {
+        "description": "One hop of a decision's provenance: what it is linked to, in one readable line.",
+        "properties": {
+          "kind": {
+            "description": "What the hop points at (``event``, ``entry``, …).",
+            "minLength": 1,
+            "title": "Kind",
+            "type": "string"
+          },
+          "ref": {
+            "description": "Id of the thing pointed at.",
+            "minLength": 1,
+            "title": "Ref",
+            "type": "string"
+          },
+          "summary": {
+            "description": "One readable line about it.",
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "ref",
+          "summary"
+        ],
+        "title": "ExplainStep",
+        "type": "object"
+      },
       "Explanation": {
         "description": "Full basis of a decision, fetched via ``GET /decisions/{decision_id}/explain``.",
         "properties": {
@@ -396,6 +425,26 @@
             "minLength": 1,
             "title": "Rationale",
             "type": "string"
+          },
+          "steps": {
+            "description": "One hop of the decision's provenance, in reading order; may be empty.",
+            "items": {
+              "$ref": "#/components/schemas/ExplainStep"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One readable paragraph: what woke the decision, what it decided, what it relied on, what it issued. Absent when the backend has no readable form.",
+            "title": "Summary"
           }
         },
         "required": [
@@ -979,7 +1028,7 @@
   "info": {
     "description": "The north contract v0 — the API between apps and a PPMA backend (docs/contract.md).",
     "title": "PPMA north contract",
-    "version": "0.2.0"
+    "version": "0.3.0"
   },
   "openapi": "3.1.0",
   "paths": {

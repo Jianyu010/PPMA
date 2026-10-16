@@ -1,0 +1,126 @@
+"""``CommandProposal``: what one wake wants committed, and the skeleton nodes it implies.
+
+The Commander never commits (plan §9.1): the facade calibrates the drafts, fills deadlines,
+withholds expired commands, applies the plan ops (``plan_ops.apply_ops``), writes the work and
+wake records and commits once. Command ids exist only then (``commit.command_id(decision_id,
+index)``), so the skeleton nodes are built by :meth:`CommandProposal.nodes` once the facade
+knows them: the simpler of the two options the plan leaves open, and the proposal stays a
+value.
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from ppma.core.asking import Cost
+from ppma.core.commander.plans import Plan, PlanOp
+from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
+from ppma.core.skeleton.nodes import Node, command_node, decision_node, mission_node, plan_node
+
+
+@dataclass(frozen=True, slots=True)
+class CommandProposal:
+    """One wake's result: the drafts, the unmet capabilities, the plan ops and the basis.
+
+    ``relied_on`` lists the state keys whose version the facade re-checks before committing
+    (plan §9.1 rule 4); ``skipped`` is set, with nothing issued, when the ask failed for good.
+    """
+
+    review: str
+    commands: tuple[CommandDraft, ...] = ()
+    unmet: tuple[str, ...] = ()
+    dispatch: DispatchRequest | None = None
+    plans: tuple[PlanOp, ...] = ()
+    silence: str | None = None
+    basis: tuple[BasisRef, ...] = ()
+    cost: Cost = field(default_factory=Cost)
+    relied_on: tuple[str, ...] = ()
+    skipped: str | None = None
+    plugin_refs: tuple[str, ...] = ()
+    """The plug-in versions in force (the decision node's ``used`` links)."""
+    about: tuple[str, ...] = ()
+    """Every entry id the commands, dispatch and plan ops are bound to (distinct, in order)."""
+
+    @property
+    def acts(self) -> bool:
+        """True when something is issued, dispatched or planned."""
+        return bool(self.commands or self.dispatch is not None or self.plans)
+
+    @property
+    def rationale(self) -> str:
+        """The decision's one-line rationale: the failure, the silence or the review."""
+        if self.skipped is not None:
+            return self.skipped
+        if self.silence is not None and not self.acts:
+            return f"silence: {self.silence}"
+        return self.review or "no review given"
+
+    def nodes(
+        self,
+        decision_id: str,
+        kind: str,
+        *,
+        caused_by: str,
+        at: datetime,
+        command_ids: Sequence[str] = (),
+        dispatch_id: str | None = None,
+        plans: Sequence[Plan] = (),
+    ) -> tuple[Node, ...]:
+        """The skeleton nodes of this decision once the facade knows the ids it committed.
+
+        ``command_ids`` align with ``commands`` (the facade's ``command_id(decision_id, i)``,
+        only for the commands it actually issued, with ``""`` for a withheld one); ``plans``
+        are the plans as ``apply_ops`` left them.
+        """
+        produced = [command_id for command_id in command_ids if command_id]
+        if dispatch_id is not None:
+            produced.append(dispatch_id)
+        produced.extend(plan.plan_id for plan in plans)
+        nodes: list[Node] = [
+            decision_node(
+                decision_id,
+                kind,
+                self.rationale,
+                at=at,
+                caused_by=caused_by,
+                produced=produced,
+                used=self.plugin_refs,
+                relied_on=self.about,
+            )
+        ]
+        for command_id, draft in zip(command_ids, self.commands, strict=False):
+            if not command_id:
+                continue
+            nodes.append(
+                command_node(
+                    command_id,
+                    decision_id,
+                    draft.target,
+                    draft.type,
+                    draft.about,
+                    at=at,
+                    summary=f"{draft.type} -> {draft.target}: {draft.rationale}",
+                )
+            )
+        if dispatch_id is not None and self.dispatch is not None:
+            nodes.append(
+                mission_node(
+                    dispatch_id,
+                    decision_id,
+                    self.dispatch.goal,
+                    at=at,
+                    about=self.dispatch.sources,
+                )
+            )
+        for plan in plans:
+            nodes.append(
+                plan_node(
+                    plan.plan_id,
+                    plan.version,
+                    decision_id,
+                    plan.about,
+                    at=at,
+                    summary=f"plan v{plan.version} ({plan.status}): {len(plan.steps)} step(s)",
+                )
+            )
+        return tuple(nodes)

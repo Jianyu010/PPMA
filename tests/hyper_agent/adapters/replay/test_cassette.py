@@ -112,12 +112,18 @@ def test_duplicate_identical_record_dedupes(tmp_path: Path) -> None:
     assert len(document.records) == 1
 
 
-def test_conflicting_record_raises_on_put(tmp_path: Path) -> None:
+def test_conflicting_record_put_returns_the_existing_record(tmp_path: Path) -> None:
     path = tmp_path / "decide.json"
     store = CassetteStore.open(path, mode="record")
-    asyncio.run(store.put(_decide_record("k1", value="a")))
-    with pytest.raises(ReplayConflict):
-        asyncio.run(store.put(_decide_record("k1", value="b")))
+    first = _decide_record("k1", value="a")
+    second = _decide_record("k1", value="b")
+    assert asyncio.run(store.put(first)) == first
+    assert asyncio.run(store.put(second)) == first
+    document = CassetteFile.model_validate_json(path.read_text(encoding="utf-8"))
+    assert len(document.records) == 1
+    record = document.records[0]
+    assert isinstance(record, DecideRecord)
+    assert record.response.value == "a"
 
 
 def test_conflicting_record_raises_at_load(tmp_path: Path) -> None:

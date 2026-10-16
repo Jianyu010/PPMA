@@ -3,13 +3,26 @@
 Semver. While on 0.x, a breaking change bumps the minor version. Consumers must ignore unknown
 fields and message types (tolerant reader), so additive changes are non-breaking.
 
-## Unreleased
+## 0.3.0 — unreleased
+Minor bump: the reserved `import` namespace makes an app id that 0.2.0 accepted (`import`)
+invalid at manifest registration and ingress. No app uses it; the wire shapes are additive.
 - `StatementOrigin` gains `app`: a memory statement an app reports as its own authoritative record
   (e.g. a goal its owner app holds). Additive and non-breaking (tolerant reader); `user` and
   `inferred` keep their meaning. PPMA#87.
 - Tolerant reader covers enum values: a consumer reads an unknown enum value as the enum's
   documented fallback (`StatementOrigin` → `inferred`), so adding a value is additive. Removing or
   renaming a value stays breaking. ADR-0024.
+- `import.*` is a reserved namespace (an app may no longer use `import` as its id; none does).
+  Import sessions on the one ingestion path (docs/contract.md §4): app → PPMA `import.started`
+  (`ImportStartedPayload`), `import.item` (`ImportItemPayload`), `import.finished`
+  (`ImportFinishedPayload`); PPMA → app `ppma.import_progress` (`ImportProgressPayload`),
+  `ppma.import_finished` (`ImportFinishedResultPayload`). All five are registered in
+  `STANDARD_TYPES`, so `check_inbound` validates the three app-sent payloads at ingress. Additive
+  and non-breaking (tolerant reader). PPMA#281.
+- `Explanation` gains optional `summary: str | None` (one readable paragraph) and
+  `steps: list[ExplainStep]` (one hop of provenance; `ExplainStep{kind, ref, summary}`), both
+  absent by default. `basis` keeps its minimum of one item. Additive and non-breaking (tolerant
+  reader). PPMA#255, PPMA#281.
 
 ## 0.2.0 — 2026-10-11
 - `ui.notify` gains an optional `severity: info|warning|critical` (default `info`). Additive and

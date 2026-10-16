@@ -5,11 +5,14 @@ Epistemic Core remains the sole commit authority. Suite knowledge belongs in the
 model adapters and guide data, rather than this domain-independent orchestration.
 """
 
+import asyncio
 import json
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
+import ppma_contracts.standard as standard
 from ppma.core.decisions import (
     ActivationDecision,
     BasisRef,
@@ -20,6 +23,7 @@ from ppma.core.decisions import (
     scored_basis,
 )
 from ppma.core.pipeline.context_select import Selected, full_context, select_context
+from ppma.core.pipeline.dispatch_scope import scope_problems
 from ppma.core.pipeline.intake import BatchCache, intake
 from ppma.core.pipeline.intake import admitted_operations as admitted_operations
 from ppma.core.pipeline.pending import Entry, event_cause, pending_entries, take
@@ -47,14 +51,140 @@ from ppma.hyper_agent.ports.models import (
     Generator,
 )
 from ppma.storage.ports.read import StateReader
+from ppma_contracts.envelope import Kind
 from ppma_contracts.ids import new_ulid
 
 ACTION_CURSOR = "surface/action_cursor"
+
+MAX_PARALLEL_SCORES = 4
+"""The most ``decide`` (score) calls in flight at once within one action pass (PPMA#226)."""
 
 CORE_REQUEST_FALLBACK = (
     "Core fallback: a user request always surfaces without a user-facing command"
 )
 """Rationale recorded on the acknowledgement the core issues for an unanswered user request."""
+
+
+def _standard_commands() -> tuple[dict[str, Any], ...]:
+    """The contract's standard commands a model may issue beside an app's own tools.
+
+    One entry per ``ppma_contracts.standard.STANDARD_TYPES`` item whose ``kind`` is
+    ``Kind.COMMAND``: the type, its payload's field names, and the first line of its docstring.
+    Pure and deterministic (sorted by type), so the same take always sends the same vocabulary
+    (PPMA#220).
+    """
+    entries = [
+        {
+            "type": name,
+            "fields": list(entry.payload_model.model_fields),
+            "description": (entry.payload_model.__doc__ or "").split("\n", 1)[0].strip(),
+        }
+        for name, entry in standard.STANDARD_TYPES.items()
+        if entry.kind is Kind.COMMAND
+    ]
+    return tuple(sorted(entries, key=lambda entry: str(entry["type"])))
+
+
+STANDARD_COMMANDS: tuple[dict[str, Any], ...] = _standard_commands()
+"""The ``Kind.COMMAND`` vocabulary added to every action question (PPMA#220)."""
+
+STANDARD_TARGET = "<the app the suite guide names>"
+"""The literal target the allowed-commands list gives a standard command (PPMA#238).
+
+No app is hard-coded in the core: the model substitutes the app the suite guide names for the
+standard command, and the Gate checks that target like any other.
+"""
+
+
+def _standard_types() -> frozenset[str]:
+    """The type name of every standard command a model may issue (PPMA#238)."""
+    return frozenset(str(entry["type"]) for entry in STANDARD_COMMANDS)
+
+
+def _allowed_commands(manifests: Sequence[dict[str, Any]]) -> list[dict[str, str]]:
+    """Every ``(target, type)`` the action plan may propose, sorted (PPMA#238).
+
+    One entry per tool in every manifest (its app and the tool's name), plus one entry per
+    standard command type in ``STANDARD_COMMANDS`` whose target is the literal app the suite guide
+    names. Deterministic and sorted, so the same take always sends the same vocabulary.
+    """
+    allowed = [
+        {"target": str(manifest.get("app", "")), "type": str(tool.get("name", ""))}
+        for manifest in manifests
+        for tool in manifest.get("tools", []) or []
+    ]
+    allowed.extend(
+        {"target": STANDARD_TARGET, "type": type_} for type_ in sorted(_standard_types())
+    )
+    return sorted(allowed, key=lambda entry: (entry["target"], entry["type"]))
+
+
+def _reviewed_hubs(diff: Sequence[str]) -> tuple[str, ...]:
+    """The ids of the hubs whose ``surface/hubs/<id>`` key is in ``diff``, in first-seen order."""
+    return tuple(
+        dict.fromkeys(
+            key.removeprefix("surface/hubs/") for key in diff if key.startswith("surface/hubs/")
+        )
+    )
+
+
+def _declared_tools(manifests: Sequence[dict[str, Any]]) -> dict[str, set[str]]:
+    """Map each app to the namespaced tool names its manifest declares (PPMA#219)."""
+    return {
+        str(manifest.get("app", "")): {
+            str(tool.get("name", "")) for tool in manifest.get("tools", []) or []
+        }
+        for manifest in manifests
+    }
+
+
+def _normalise_target(
+    candidate: ToolCandidate, declared: dict[str, set[str]]
+) -> tuple[ToolCandidate, str | None]:
+    """Rewrite a command that names a declared tool under the wrong field (PPMA#217/#238).
+
+    A command already valid — its ``type`` is a declared manifest tool of its ``target`` app, or a
+    standard command type targeted at any known app — is left alone. A candidate whose ``target``
+    is its own tool ``type`` (``calendar.add_block``) is sent to the type's namespace app, as
+    before (PPMA#217). Otherwise, when exactly one of ``type``, ``target`` and ``target.type`` is
+    a declared manifest tool, the command is rewritten to that tool's app and name. Ambiguous or
+    unknown candidates are left for the Gate; nothing else is ever invented.
+    """
+    manifest_tools = {tool: app for app, tools in declared.items() for tool in tools}
+    standard_types = _standard_types()
+    target, type_ = candidate.target, candidate.type
+    if manifest_tools.get(type_) == target:
+        return candidate, None
+    if type_ in standard_types and target in declared:
+        return candidate, None
+    if target == type_:
+        app = type_.partition(".")[0]
+        if app in declared:
+            note = f"command {type_}: normalised from target={target}, type={type_}"
+            return candidate.model_copy(update={"target": app}), note
+    strings = {type_, target, f"{target}.{type_}"}
+    matches = {tool: app for tool, app in manifest_tools.items() if tool in strings}
+    if len(matches) == 1:
+        tool, app = next(iter(matches.items()))
+        note = f"command {tool}: normalised from target={target}, type={type_}"
+        return candidate.model_copy(update={"target": app, "type": tool}), note
+    return candidate, None
+
+
+def _bind_hub(candidate: ToolCandidate, hubs: Sequence[str]) -> tuple[ToolCandidate, str | None]:
+    """Bind an unbound command to the single hub under review, else say why it stays unbound.
+
+    A candidate that names its own hub keeps it. With several hubs under review only the model can
+    say which one a command serves, so an unbound command stays unbound and the reason is recorded
+    (PPMA#215).
+    """
+    if candidate.hub_id is not None:
+        return candidate, None
+    if len(hubs) == 1:
+        return candidate.model_copy(update={"hub_id": hubs[0]}), None
+    if hubs:
+        return candidate, f"command {candidate.type} has no hub: {len(hubs)} hubs under review"
+    return candidate, None
 
 
 class Pipeline:
@@ -86,18 +216,23 @@ class Pipeline:
 
     def _question(self, context: dict[str, Any], task: str) -> Selected:
         """Bound and record the context for one model question (PPMA#112)."""
+        if task == "surface.action":
+            return self._action_question(context)
         return select_context(context, task) if self._bounded else full_context(context, task)
 
-    def _command_question(self, context: dict[str, Any], candidate: dict[str, Any]) -> Selected:
-        """Bound the command question with room reserved for the serialized candidate (PPMA#143).
+    def _action_question(self, context: dict[str, Any]) -> Selected:
+        """Bound the action context with room reserved for the standard-command vocabulary.
 
-        The candidate is merged into the state only after selection, so its characters are reserved
-        up front; otherwise an ordinary candidate would push the sent question past the budget.
+        The vocabulary is merged into the question only after selection (like the intake category
+        vocabulary), so its characters are reserved up front and the sent question stays inside
+        the ``surface.action`` budget (PPMA#220).
         """
         if not self._bounded:
-            return full_context(context, "surface.command")
-        reserve = len(json.dumps(candidate, default=str)) + len(', "candidate": ')
-        return select_context(context, "surface.command", reserve=reserve)
+            return full_context(context, "surface.action")
+        reserve = len(json.dumps(STANDARD_COMMANDS, default=str)) + len(', "standard_commands": ')
+        selected = select_context(context, "surface.action", reserve=reserve)
+        selected.context["standard_commands"] = list(STANDARD_COMMANDS)
+        return selected
 
     async def _context(self, space: str, trigger: dict[str, Any]) -> dict[str, Any]:
         records = await self._state.list(space)
@@ -161,6 +296,7 @@ class Pipeline:
         # The context's trigger is the change under review, never whatever intake ran last.
         cause = dict(selected[-1]["cause"]) if selected else {"kind": "surface"}
         diff = list(dict.fromkeys([*trigger.diff, *(k for e in selected for k in e["diff"])]))
+        hubs_under_review = _reviewed_hubs(diff)
         context = await self._context(trigger.space, cause)
         context["diff"] = diff
         action_question = self._question(context, "surface.action")
@@ -170,20 +306,39 @@ class Pipeline:
                 task="surface.action",
             )
         )
+        extract_content = generation.text
+        if self._bounded:
+            allowed = _allowed_commands(context["manifests"])
+            extract_content = json.dumps({"review": generation.text, "allowed_commands": allowed})
         plan = (
-            await self._extractor.extract(generation.text, ActionPlan, task="surface.action_plan")
+            await self._extractor.extract(extract_content, ActionPlan, task="surface.action_plan")
         ).value
         commands: list[CommandDraft] = []
         scores: list[BasisRef] = []
         command_notes: list[str] = []
+        hub_notes: list[str] = []
+        declared = _declared_tools(context["manifests"])
         live = await live_statement_ids(self._state, trigger.space)
+        # Pre-scoring (target normalisation and hub binding) is sequential: it appends its notes in
+        # candidate order. ``_score`` only reads the selected action context, so the prepared
+        # candidates are scored concurrently and their results consumed in the same candidate order
+        # (PPMA#226). A withheld candidate appends a note to the rationale (PPMA#234).
+        prepared: list[ToolCandidate] = []
         for candidate in plan.commands:
-            outcome, note = await self._score(candidate, context, live)
+            candidate, target_note = _normalise_target(candidate, declared)
+            if target_note is not None:
+                hub_notes.append(target_note)
+            candidate, hub_note = _bind_hub(candidate, hubs_under_review)
+            if hub_note is not None:
+                hub_notes.append(hub_note)
+            prepared.append(candidate)
+        for draft, score, note, withheld in await self._score_all(prepared, action_question, live):
             command_notes.append(note)
-            if outcome is not None:
-                draft, score = outcome
+            if withheld is not None:
+                hub_notes.append(withheld)
+            scores.append(score)
+            if draft is not None:
                 commands.append(draft)
-                scores.append(score)
         # Which requests were already answered is read from state, not from the model's context
         # (a bounded context, PPMA#112, may leave old commands out).
         issued = {
@@ -192,14 +347,21 @@ class Pipeline:
         }
         # Acknowledgements are scored here but returned separately: only the Core can tell, after
         # the Gate and expiry filtering, whether the request is still unanswered (PPMA#141).
+        # The ack candidates are independent of each other — each is built from ``context`` and the
+        # read-only ``issued`` set — so they too are scored concurrently, consumed in request order.
+        acks = _request_acks(selected, context, issued)
         fallbacks: list[tuple[str, str, CommandDraft]] = []
-        for event_id, app, candidate in _request_acks(selected, context, issued):
-            outcome, note = await self._score(candidate, context, live)
+        for (event_id, app, _candidate), (draft, score, note, withheld) in zip(
+            acks,
+            await self._score_all([candidate for _, _, candidate in acks], action_question, live),
+            strict=True,
+        ):
             command_notes.append(note)
-            if outcome is not None:
-                draft, score = outcome
+            if withheld is not None:
+                hub_notes.append(withheld)
+            scores.append(score)
+            if draft is not None:
                 fallbacks.append((event_id, app, draft))
-                scores.append(score)
         deltas = (
             Delta(ACTION_CURSOR, {"version": version, "at": self._clock().isoformat()}),
             *((reviewed,) if reviewed is not None else ()),
@@ -233,13 +395,26 @@ class Pipeline:
             ),
             *dict.fromkeys(scores),
         )
-        dispatch = _dispatch_request(plan, live)
+        dispatch, dispatch_note = _dispatch_request(plan, live, context["manifests"])
+        if dispatch_note is not None:
+            hub_notes.append(dispatch_note)
+        if dispatch is not None and dispatch.hub_id is None:
+            if len(hubs_under_review) == 1:
+                dispatch = replace(dispatch, hub_id=hubs_under_review[0])
+            elif hubs_under_review:
+                hub_notes.append(
+                    f"dispatch {dispatch.title} has no hub: "
+                    f"{len(hubs_under_review)} hubs under review"
+                )
+        rationale = plan.rationale
+        if hub_notes:
+            rationale = f"{rationale} — {'; '.join(hub_notes)}"
         if commands or dispatch is not None:
             # Commands and a dispatch proposed together are one decision; neither is dropped.
             return ActivationDecision(
                 decision_id,
                 DecisionKind.ISSUE_COMMAND if commands else DecisionKind.DISPATCH,
-                plan.rationale,
+                rationale,
                 basis=basis,
                 deltas=deltas,
                 commands=tuple(commands),
@@ -250,7 +425,7 @@ class Pipeline:
         return ActivationDecision(
             decision_id,
             DecisionKind.UPDATE_STATE,
-            plan.rationale,
+            rationale,
             basis=basis,
             deltas=deltas,
             expected_version=version,
@@ -263,18 +438,53 @@ class Pipeline:
     async def _expire(self, trigger: TimerTrigger) -> ActivationDecision:
         return await expiry(self._state, trigger, self._ids)
 
+    async def _score_all(
+        self,
+        candidates: Sequence[ToolCandidate],
+        action_question: Selected,
+        live: set[str],
+    ) -> list[tuple[CommandDraft | None, BasisRef, str, str | None]]:
+        """Score candidates concurrently, bounded, in candidate order (PPMA#226).
+
+        At most ``MAX_PARALLEL_SCORES`` calls are in flight within one pass. Every call is awaited
+        before a failure is re-raised, so no sibling ``decide`` call is still running when the lane
+        decides whether to retry the whole action. The failure raised is the first in candidate
+        order — the exception object itself, never an ``ExceptionGroup``, so
+        :func:`ppma.hyper_agent.ports.errors.is_transient` still classifies it (PPMA#109).
+        """
+        limit = asyncio.Semaphore(MAX_PARALLEL_SCORES)
+
+        async def score(
+            candidate: ToolCandidate,
+        ) -> tuple[CommandDraft | None, BasisRef, str, str | None]:
+            async with limit:
+                return await self._score(candidate, action_question, live)
+
+        results = await asyncio.gather(
+            *(score(candidate) for candidate in candidates), return_exceptions=True
+        )
+        outcomes: list[tuple[CommandDraft | None, BasisRef, str, str | None]] = []
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+            outcomes.append(result)
+        return outcomes
+
     async def _score(
-        self, candidate: ToolCandidate, context: dict[str, Any], live: set[str]
-    ) -> tuple[tuple[CommandDraft, BasisRef] | None, str]:
+        self, candidate: ToolCandidate, action_question: Selected, live: set[str]
+    ) -> tuple[CommandDraft | None, BasisRef, str, str | None]:
         """Ask ``decide`` whether one command is correct as issued (invariants 3, 10).
 
-        The question is bounded with room reserved for the candidate (PPMA#112/#143); the second
-        value is the size note of what was actually sent, recorded in the decision's basis.
+        The question reuses the action review's own selected context (PPMA#234) plus the candidate,
+        so a command is scored against the same state the review saw. The third value is the size
+        note of what was actually sent, recorded in the decision's basis. When the answer is
+        ``withhold`` the last value names the withheld command — never a raw probability, because
+        the rationale is public (invariant 10) — and the scored basis is returned all the same, so
+        the withhold keeps its provenance (invariant 9).
         """
         candidate_value = candidate.model_dump(mode="json")
-        command_question = self._command_question(context, candidate_value)
-        state = json.dumps({**command_question.context, "candidate": candidate_value}, default=str)
-        note = command_question.sized(len(state)).note()
+        state = json.dumps({**action_question.context, "candidate": candidate_value}, default=str)
+        note = action_question.sized(len(state)).note()
         choice = await self._decider.decide(
             DecideRequest(
                 state=state,
@@ -283,27 +493,26 @@ class Pipeline:
                 task="surface.command",
             )
         )
-        if choice.value != "issue":
-            return None, note
+        score = scored_basis("surface.command", choice.provenance)
         probability = choice.probabilities.get("issue")
+        if choice.value != "issue":
+            return None, score, note, f"withheld by scoring: {candidate.type}"
         if probability is None or not 0 <= probability <= 1:
             raise ValueError("Command correctness probability missing or invalid")
-        return (
-            CommandDraft(
-                candidate.target,
-                candidate.type,
-                candidate.args,
-                probability,
-                choice.calibrated,
-                candidate.rationale,
-                candidate.expires_at,
-                candidate.hub_id,
-                candidate.effect_key,
-                choice.provenance.adapter,
-                live_sources(candidate.sources, live),
-            ),
-            scored_basis("surface.command", choice.provenance),
-        ), note
+        draft = CommandDraft(
+            candidate.target,
+            candidate.type,
+            candidate.args,
+            probability,
+            choice.calibrated,
+            candidate.rationale,
+            candidate.expires_at,
+            candidate.hub_id,
+            candidate.effect_key,
+            choice.provenance.adapter,
+            live_sources(candidate.sources, live),
+        )
+        return draft, score, note, None
 
 
 def _request_text(memory: Sequence[dict[str, Any]], event_id: str) -> str:
@@ -382,22 +591,61 @@ def _request_acks(
     return acks
 
 
-def _dispatch_request(plan: ActionPlan, live: set[str]) -> DispatchRequest | None:
-    """The plan's proposed dispatch as a request, if any."""
+def _requires_scope(tool_scope: Sequence[str], manifests: Sequence[dict[str, Any]]) -> bool:
+    """Whether any tool the dispatch may use has an effect (an unknown tool counts as one).
+
+    A tool declared with ``effect: none`` is read-only and needs no authorized scope; a tool that
+    no manifest declares (or a standard command) cannot be told to be read-only, so it does.
+    """
+    effects = {
+        str(tool.get("name", "")): tool.get("effect")
+        for manifest in manifests
+        for tool in manifest.get("tools", []) or []
+    }
+    return any(effects.get(type_) != "none" for type_ in tool_scope)
+
+
+def _dispatch_request(
+    plan: ActionPlan, live: set[str], manifests: Sequence[dict[str, Any]]
+) -> tuple[DispatchRequest | None, str | None]:
+    """The plan's proposed dispatch as a request, or the reason it is not queued (PPMA#244).
+
+    A valid ``authorized_scope`` is carried to the sandbox as the ``authorized_scope`` context item
+    (unless the fixture already supplied one). A dispatch whose tools include an effect, with no
+    valid scope, is not queued; the returned note records why in the decision rationale.
+    """
     proposal = plan.dispatch
     if proposal is None:
-        return None
-    return DispatchRequest(
-        proposal.title,
-        proposal.goal,
-        tuple(proposal.completion_criteria),
-        tuple(ContextItem(item.ref, item.content) for item in proposal.context),
-        Budget(proposal.max_wall_seconds),
-        tuple(proposal.tool_scope),
-        tuple(proposal.stop_conditions),
-        proposal.deadline,
-        proposal.return_to,
-        proposal.effect_key,
-        proposal.hub_id,
-        live_sources(proposal.sources, live),
+        return None, None
+    scope = proposal.authorized_scope
+    problems = scope_problems(scope) if scope is not None else []
+    has_context_scope = any(item.ref == "authorized_scope" for item in proposal.context)
+    valid = scope is not None and not problems
+    notes = ["dispatch authorized_scope is invalid: " + "; ".join(problems)] if problems else []
+    if proposal.return_to not in {str(manifest.get("app", "")) for manifest in manifests}:
+        notes.append(f"dispatch return_to '{proposal.return_to}' is not an app")
+    note = "; ".join(notes) if notes else None
+    context = [ContextItem(item.ref, item.content) for item in proposal.context]
+    if valid and not has_context_scope:
+        context.append(ContextItem("authorized_scope", json.dumps(scope, sort_keys=True)))
+    if not valid and not has_context_scope and _requires_scope(proposal.tool_scope, manifests):
+        if not problems:
+            notes.append("dispatch proposes effects without an authorized_scope")
+        return None, "; ".join(notes)
+    return (
+        DispatchRequest(
+            proposal.title,
+            proposal.goal,
+            tuple(proposal.completion_criteria),
+            tuple(context),
+            Budget(proposal.max_wall_seconds),
+            tuple(proposal.tool_scope),
+            tuple(proposal.stop_conditions),
+            proposal.deadline,
+            proposal.return_to,
+            proposal.effect_key,
+            proposal.hub_id,
+            live_sources(proposal.sources, live),
+        ),
+        note,
     )

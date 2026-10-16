@@ -1,0 +1,78 @@
+"""``tools``: the ``TOOLS`` block and the per-command check."""
+
+import asyncio
+import json
+
+from ppma.core.commander.tools import check_command, load_manifests, render_tools
+from ppma.storage.adapters.memory import InMemoryStateStore
+from tests.core.commander.helpers import (
+    HEALTH,
+    RECORD_ECG,
+    SHELL,
+    clock,
+    health_manifest,
+    seed_system,
+    shell_manifest,
+)
+
+MANIFESTS = {HEALTH: health_manifest(), SHELL: shell_manifest()}
+
+
+def test_tools_block_names_every_tool_usage_and_the_standard_commands() -> None:
+    rendered = render_tools(MANIFESTS, {HEALTH: "Health logs readings; ask it for an ECG."})
+    block = json.loads(rendered)
+    apps = {app["app"]: app for app in block["apps"]}
+    assert set(apps) == {HEALTH, SHELL}
+    health = apps[HEALTH]
+    assert [tool["name"] for tool in health["tools"]] == [RECORD_ECG]
+    assert health["tools"][0]["args"]["properties"]["lead"] == {"type": "string"}
+    assert health["tools"][0]["description"] == "Record an ECG reading now."
+    assert health["usage"] == "Health logs readings; ask it for an ECG."
+    assert apps[SHELL]["tools"] == []
+    assert apps[SHELL]["usage"] == ""
+    standard = {item["name"]: item for item in block["standard_commands"]}
+    assert set(standard) == {"ui.notify", "ui.ask", "ui.deliver_brief"}
+    assert "question" in standard["ui.ask"]["args"]["properties"]
+    assert "severity" in standard["ui.notify"]["args"]["properties"]
+    assert "body_markdown" in standard["ui.deliver_brief"]["args"]["properties"]
+
+
+def test_check_command_rules() -> None:
+    assert check_command(HEALTH, RECORD_ECG, {"lead": "I"}, MANIFESTS) is None
+    assert check_command(HEALTH, RECORD_ECG, {"anything": 1}, MANIFESTS) is None  # app's concern
+    assert check_command(SHELL, "ui.notify", {"title": "Hi", "body": ""}, MANIFESTS) is None
+    assert (
+        check_command(SHELL, "ui.deliver_brief", {"title": "B", "body_markdown": "x"}, MANIFESTS)
+        is None
+    )
+    reason = check_command(SHELL, "ui.notify", {"body": "no title"}, MANIFESTS)
+    assert reason is not None
+    assert reason.startswith("invalid args for ui.notify: title")
+    assert check_command("diet", "ui.notify", {}, MANIFESTS) == "no app 'diet' is registered"
+    assert (
+        check_command(SHELL, RECORD_ECG, {}, MANIFESTS)
+        == f"app '{SHELL}' does not declare tool '{RECORD_ECG}'"
+    )
+    assert check_command(HEALTH, "ui.fly", {}, MANIFESTS) == "'ui.fly' is not a standard command"
+    # An event type in a reserved namespace is not a command either.
+    assert check_command(HEALTH, "user.request", {}, MANIFESTS) is not None
+
+
+def test_load_manifests_reads_the_system_space_and_skips_junk() -> None:
+    async def scenario() -> None:
+        state = InMemoryStateStore(clock=clock)
+        await seed_system(state, (health_manifest(), shell_manifest()))
+        from ppma.core import records
+        from ppma.core.decisions import Delta
+        from tests.core.commander.helpers import seed
+
+        await seed(
+            state,
+            records.SYSTEM_SPACE,
+            [Delta(key=records.manifest_key("broken"), value={"app": "broken"})],
+        )
+        manifests = await load_manifests(state)
+        assert set(manifests) == {HEALTH, SHELL}
+        assert manifests[HEALTH].tool(RECORD_ECG) is not None
+
+    asyncio.run(scenario())

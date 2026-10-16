@@ -1,0 +1,149 @@
+"""The ``ask`` port: the one question shape the Epistemic Core v0 puts to an agent (spec §13).
+
+Every Ingestor stage, the Commander, the exit check, trimming and missions call ``Agent.ask``
+with an :class:`AskRequest` (task, instructions, labelled context, question, answer shape) and
+get an :class:`AskAnswer` (text or JSON or a probability per option, plus provenance and usage).
+Routing, retries, media handling, answer validation and repair, record/replay and cost
+accounting all live behind this Protocol (spec §13.4): the Core never sees a prompt format, a
+CLI flag or a model name.
+
+Value types are frozen dataclasses, like ``ports/models.py``: the south side is structural
+typing, not a published schema. Implementations live in ``ppma.hyper_agent.adapters.agents``.
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Protocol
+
+from ppma.hyper_agent.ports.types import ModelProvenance, Usage
+
+
+@dataclass(frozen=True, slots=True)
+class ContextBlock:
+    """One labelled block of context (``NOW``, ``SURFACE_EXTERNAL``, ``EVENT``, ...).
+
+    ``content`` is JSON text unless ``media_type`` says ``text/plain``; blocks are rendered in
+    the order the request lists them (the prompts doc's order).
+    """
+
+    label: str
+    content: str
+    media_type: str = "application/json"
+
+
+@dataclass(frozen=True, slots=True)
+class Attachment:
+    """A file travelling with the request (an image, a PDF, a text document; spec §13.3).
+
+    Exactly one of ``data`` (inline bytes) and ``uri`` (a reference the agent can fetch) is set.
+    """
+
+    name: str
+    mime_type: str
+    data: bytes | None = None
+    uri: str | None = None
+
+    def __post_init__(self) -> None:
+        if (self.data is None) == (self.uri is None):
+            raise ValueError("Attachment requires exactly one of data or uri")
+
+
+@dataclass(frozen=True, slots=True)
+class TextShape:
+    """The answer is free text."""
+
+
+@dataclass(frozen=True, slots=True)
+class JsonShape:
+    """The answer is JSON matching ``schema`` (a JSON Schema, e.g. ``model_json_schema()``)."""
+
+    schema: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class OptionsShape:
+    """The answer names exactly one of ``options`` (the System-1 shape): >= 2, unique."""
+
+    options: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if len(self.options) < 2:
+            raise ValueError("OptionsShape.options must contain at least two options")
+        if len(set(self.options)) != len(self.options):
+            raise ValueError("OptionsShape.options must be unique")
+
+
+AnswerShape = TextShape | JsonShape | OptionsShape
+
+
+@dataclass(frozen=True, slots=True)
+class ToolSpec:
+    """A tool the agent may propose using (missions only): name, description, argument schema."""
+
+    name: str
+    description: str
+    schema: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class AskBudget:
+    """Limits for one ask: wall seconds, and tokens / cost where the adapter can enforce them."""
+
+    max_seconds: float = 120.0
+    max_tokens: int | None = None
+    max_cost_usd: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AskRequest:
+    """One question to an agent.
+
+    ``task`` is the routing key (``ingest.gate``, ``command.decide``, ``mission.run``, ...);
+    ``instructions`` the shared preamble plus the task framing; ``question`` the specific ask;
+    ``context`` the labelled blocks; ``shape`` what the answer must look like.
+    """
+
+    task: str
+    instructions: str
+    question: str
+    shape: AnswerShape
+    context: tuple[ContextBlock, ...] = ()
+    attachments: tuple[Attachment, ...] = ()
+    tools: tuple[ToolSpec, ...] = ()
+    budget: AskBudget = AskBudget()
+    deadline: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AskAnswer:
+    """The agent's answer in the requested shape, with provenance (invariant 9) and usage.
+
+    Exactly the field matching the request's shape is set: ``text`` for a ``TextShape``,
+    ``json`` for a ``JsonShape`` (already validated against the schema), ``options`` (a
+    probability per option) for an ``OptionsShape``. ``calibrated`` follows invariant 10: a
+    model's own confidence is never calibrated. ``calls`` counts the model calls made (a re-ask
+    after a shape failure is a second call).
+    """
+
+    text: str | None
+    json: Any | None
+    options: Mapping[str, float] | None
+    calibrated: bool
+    provenance: ModelProvenance
+    usage: Usage
+    calls: int = 1
+
+
+class Agent(Protocol):
+    """The agent port: ``name`` identifies the adapter; ``ask`` answers one request.
+
+    Adapters raise ``TransientInferenceError`` for a failure worth retrying (timeout, 429, 5xx,
+    a dropped connection) and ``PermanentInferenceError`` otherwise; an answer that still breaks
+    its shape after the one re-ask raises ``AnswerShapeError`` (permanent).
+    """
+
+    @property
+    def name(self) -> str: ...
+
+    async def ask(self, request: AskRequest) -> AskAnswer: ...

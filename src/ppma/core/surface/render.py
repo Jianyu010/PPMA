@@ -1,0 +1,101 @@
+"""The surfaces: the external/internal split and the rendered blocks a model sees (spec §5).
+
+The split is a derived view, never stored. An entry renders as its id, category, claim, origin,
+confidence, tier, ``until``, links, open work, evidence count and times: never the evidence list
+(spec §14 rule 6). The rendering is JSON text, one entry per line, in the order given.
+"""
+
+import json
+import math
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+from ppma.core.surface.entry import AwareUtc, Entry, JsonValue
+
+DEFAULT_THRESHOLD = 0.5
+"""Confidence at or above which an active entry is on the external surface (spec §5)."""
+
+
+class OpenWorkItem(BaseModel):
+    """A command, dispatch or plan hanging on an entry, with its answer so far."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal["command", "dispatch", "plan"]
+    id: str
+    title: str
+    status: str
+    answer: JsonValue | None = None
+    since: AwareUtc
+
+
+def split(
+    entries: Iterable[Entry], thresholds: Mapping[str, float]
+) -> tuple[list[Entry], list[Entry]]:
+    """Active entries by surface, ``(external, internal)``: per-category or default threshold."""
+    external: list[Entry] = []
+    internal: list[Entry] = []
+    for entry in entries:
+        if not entry.active:
+            continue
+        threshold = thresholds.get(entry.category, DEFAULT_THRESHOLD)
+        (external if entry.confidence >= threshold else internal).append(entry)
+    return external, internal
+
+
+def _render_open_work(item: OpenWorkItem) -> JsonValue:
+    return {
+        "kind": item.kind,
+        "id": item.id,
+        "title": item.title,
+        "status": item.status,
+        "answer": item.answer,
+        "since": item.since.isoformat(),
+    }
+
+
+def render_entry(entry: Entry, open_work: Sequence[OpenWorkItem] = ()) -> dict[str, JsonValue]:
+    """One entry as the model sees it: never the evidence, only its count."""
+    rendered: dict[str, JsonValue] = {
+        "id": entry.entry_id,
+        "category": entry.category,
+        "text": entry.claim.text,
+        "data": dict(entry.claim.data),
+        "origin": entry.origin.value,
+    }
+    if entry.source_app is not None:
+        rendered["source_app"] = entry.source_app
+    rendered["confidence"] = entry.confidence
+    rendered["tier"] = entry.tier.value
+    if entry.tier_reason is not None:
+        rendered["tier_reason"] = entry.tier_reason
+    if entry.until is not None:
+        rendered["until"] = entry.until.isoformat()
+    rendered["links"] = [{"kind": link.kind.value, "to": link.to} for link in entry.links]
+    if open_work:
+        rendered["open_work"] = [_render_open_work(item) for item in open_work]
+    rendered["evidence_count"] = len(entry.evidence)
+    rendered["first_seen"] = entry.times.first_seen.isoformat()
+    rendered["last_seen"] = entry.times.last_seen.isoformat()
+    rendered["last_changed"] = entry.times.last_changed.isoformat()
+    return rendered
+
+
+def render_surface(
+    entries: Sequence[Entry], open_work: Mapping[str, Sequence[OpenWorkItem]]
+) -> str:
+    """A surface block: JSON text, one entry per line, in the order given (none is required)."""
+    lines = [
+        json.dumps(render_entry(entry, open_work.get(entry.entry_id, ())), ensure_ascii=False)
+        for entry in entries
+    ]
+    if not lines:
+        return "[]"
+    return "[\n" + ",\n".join(lines) + "\n]"
+
+
+def estimate_tokens(text: str) -> int:
+    """A size estimate in tokens: ``ceil(chars / 4)`` (plan §12 deviation 4)."""
+    return math.ceil(len(text) / 4)

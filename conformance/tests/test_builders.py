@@ -30,6 +30,12 @@ def test_make_event_is_valid() -> None:
     assert event.confidence is None
 
 
+def test_make_event_carries_correlation_id() -> None:
+    event = make_event("conf-x", "conformance.touch", correlation_id="imp-1")
+    assert event.correlation_id == "imp-1"
+    assert make_event("conf-x", "conformance.touch").correlation_id is None
+
+
 def test_make_command_is_valid() -> None:
     command = make_command("conf-x", "conformance.touch", target="conformance")
     assert command.kind is Kind.COMMAND

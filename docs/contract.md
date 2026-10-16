@@ -84,6 +84,9 @@ These are reserved and defined by the contract:
 | `user.correction` | `{text, statement_id?, structured?}` | User asserts something about themselves/project. **User authority: PPMA must accept**, then propagate. |
 | `user.request` | `{text, resources?}` | Explicit user ask. PPMA decides what it becomes (answer, command, dispatch). |
 | `policy.changed` | `{tool, threshold, always_ask, pinned}` | User edited an execution-policy entry in the app. |
+| `import.started` | `{import_id, source, expected?}` | Opens an import session (below). `source` says what is imported, free text; `expected` is the item count if known. `correlation_id` = `import_id`. |
+| `import.item` | `{text?}` | Material with no app event type (an uploaded file, a note, an export). The material travels in the envelope's `resources` (`ResourceRef`: URI + media type); `text` is an optional inline note. |
+| `import.finished` | `{import_id, count?}` | Closes the session; PPMA runs batch intake. |
 
 **PPMA → App (events)**
 
@@ -91,6 +94,19 @@ These are reserved and defined by the contract:
 |---|---|---|
 | `ppma.memory_updated` | `{view, version}` | A memory view changed; refetch the snapshot. |
 | `ppma.dispatch_updated` | `{dispatch_id, status, progress?}` | A bounded dispatch changed status. |
+| `ppma.import_progress` | `{import_id, chunks_done, chunks_total}` | Progress of an import session, on the importing app's `/stream`. |
+| `ppma.import_finished` | `{import_id, events, entries_created, failures[]}` | Ends an import session: how many messages it carried, how many memory entries were created, what failed. |
+
+**Import session.** Anything handed to PPMA in bulk (an app's history, an export, uploaded
+material) is an import, and an import stays on the one ingestion path: it is a session of
+ordinary messages on `POST /v0/spaces/{space}/messages`, grouped by `correlation_id`.
+`import.started` opens the session; its `correlation_id` is the `import_id`, and every message
+carrying that `correlation_id` (the app's own event types with their usual payloads, or
+`import.item` for material with no type) belongs to it. `import.finished` closes the session, or
+an idle timeout does (default 10 min; PPMA records a note when it closes a session this way).
+PPMA holds the session's messages for batch intake instead of handling each on its own, and
+answers on the importing app's `/stream` with `ppma.import_progress` (per chunk) and
+`ppma.import_finished` (once). `import` is a reserved namespace, so no app may use it as its id.
 
 **PPMA → App (commands)** — standard tools every app implements, plus its own manifest tools:
 
@@ -168,6 +184,13 @@ never treated as acceptance. Every command therefore carries a required `expires
 Recorded fully inside PPMA, always. On the wire: `rationale` + `decision_id` on commands; the
 full basis on demand via `explain` (ADR-0007).
 
+`explain` returns `Explanation{decision_id, rationale, basis[{kind, ref, note?}], summary?,
+steps?[{kind, ref, summary}]}`. `basis` is the machine-readable evidence (at least one item;
+`kind` is extensible). `summary` is one readable paragraph: what woke the decision, what it
+decided, what it relied on, what it issued. `steps` is one hop of the decision's provenance,
+each step one readable line about one thing the decision is linked to (an event, a memory entry,
+a command, …). Both are optional and may be absent or empty; consumers tolerate that (§3).
+
 ## 8. HTTP binding (v0)
 
 | Method | Path | Purpose |
@@ -178,7 +201,7 @@ full basis on demand via `explain` (ADR-0007).
 | `POST` | `/v0/spaces/{space}/converse` | User ↔ PPMA chat. Streams `converse.delta` … `converse.done{decision_id}`. Commands issued during a reply are delivered on `/stream`, never inline. |
 | `GET` | `/v0/spaces/{space}/memory/views` · `/memory/views/{view}` | Snapshot reads. `MemoryView{view, version, statements[{id, text, confidence, origin: user\|app\|inferred, editable, updated_at}]}`; an unknown `origin` reads as `inferred`. Views: `about_me`, `project:{id}`. |
 | `GET` | `/v0/spaces/{space}/dispatches` · `/dispatches/{id}` | Bounded dispatch status. |
-| `GET` | `/v0/spaces/{space}/decisions/{decision_id}/explain` | `{decision_id, rationale, basis[{kind, ref, note}]}`. |
+| `GET` | `/v0/spaces/{space}/decisions/{decision_id}/explain` | `{decision_id, rationale, basis[{kind, ref, note}], summary?, steps?[{kind, ref, summary}]}` (§7). |
 
 Corrections are not an endpoint: they are `user.correction` events on `/messages`.
 
@@ -203,8 +226,9 @@ reference implementation; empty list = acceptable:
 
 - `kind` must be `event`;
 - `source.app` must not be `ppma`;
-- a `type` in a reserved namespace (`ppma.*`, `command.*`, `user.*`, `policy.*`, `ui.*`,
-  `resources.*`, `converse.*`) must be a registered standard type with direction app→PPMA;
+- a `type` in a reserved namespace (`ppma.*`, `command.*`, `user.*`, `policy.*`, `import.*`,
+  `ui.*`, `resources.*`, `converse.*`) must be a registered standard type with direction
+  app→PPMA;
 - a registered type's payload must validate against its model;
 - `command.outcome` requires `causation_id`.
 
@@ -258,7 +282,7 @@ One line per module of `ppma_contracts`:
 | `converse` | `ConverseRequest`, the `converse.*` frames, `ConverseFrame` and its `TypeAdapter`. |
 | `manifest` | `AppManifest`, `ManifestReceipt`, execution policy and the auto-execute rule. |
 | `memory` | `Statement`, `MemoryView`, `MemoryViewSummary`, `MemoryViewList`, view helpers. |
-| `explain` | `BasisItem`, `Explanation`. |
+| `explain` | `BasisItem`, `ExplainStep`, `Explanation`. |
 | `ingest` | `MessageBatch`, `IngestResult`. |
 | `errors` | `ErrorResponse` and the error-code constants. |
 | `http` | The declarative `Route` table (`ROUTES`, `ROUTES_BY_ID`). |
@@ -284,9 +308,11 @@ loopback proxy). The `fake` profile mounts none of them. Contract routes keep th
 - `GET /_demo/status?space=demo` →
   `{space, epoch, clock, state, current, waiting_for, head, recent}`. Diagnostic and read-only:
   `state` is `working` while a lane activity runs, else `waiting` while a command has no outcome
-  yet (and is unexpired) or a dispatch is still in flight, else `idle`; `current` is the newest
-  running activity (or `null`); `recent` is the last 20 activities oldest-first and `head` their
-  newest `seq` in this take. It never changes state and never adds a ledger entry.
+  yet (and is unexpired), a dispatch is still in flight, or a lane is backing off a transient
+  model-call failure, else `idle`; `current` is the newest running activity (or `null`); `recent` is
+  the last 20 activities oldest-first and `head` their newest `seq` in this take. A `waiting_for`
+  entry with `kind: retry` names the lane waiting out a transient failure (the exception class only,
+  never its message). It never changes state and never adds a ledger entry.
   `failed_dispatches` adds the latest 20 terminal failures with their `id`, `title`, combined
   `summary`, `updated_at` and bounded internal `diagnostics`: outcome, Gate reasons, harness report,
   evidence, worker log and source provenance. They do not count as waiting work. Report/log bounds
@@ -365,6 +391,9 @@ in the user view. The architecture of event-to-memory promotion is under review 
 `--demo-epoch`
 (or `PPMA_DEMO_EPOCH`, date default 2026-10-13) must match the suite epoch configuration. It sets
 the initial demo clock to that date at 06:00 UTC and anchors readable fixtures' relative times.
+The default Core is v0 on the fake agent (`--core v0 --agent fake`, #307); `--agent` names the
+agent behind every model question and `--inference record|replay` wraps it in a cassette. The
+rest of this paragraph is the legacy pipeline, reached with `--core legacy` for one PR cycle:
 `--inference-fixtures` selects a complete author-written replay pack; missing or ambiguous calls
 fail explicitly, with no live-call fallback. Without a pack, the declared hand-written health
 inference and bounded draft/review harness fixtures are used. See `docs/fixtures.md`.

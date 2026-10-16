@@ -14,7 +14,7 @@ from ppma_contracts.converse import (
 from ppma_contracts.dispatches import DispatchList, DispatchView
 from ppma_contracts.envelope import Message, ResourceRef, Source
 from ppma_contracts.errors import ErrorResponse
-from ppma_contracts.explain import BasisItem, Explanation
+from ppma_contracts.explain import BasisItem, ExplainStep, Explanation
 from ppma_contracts.ingest import IngestResult, MessageBatch
 from ppma_contracts.manifest import (
     AppManifest,
@@ -28,6 +28,11 @@ from ppma_contracts.memory import MemoryView, MemoryViewList, MemoryViewSummary,
 from ppma_contracts.standard import (
     CommandOutcomePayload,
     DispatchUpdatedPayload,
+    ImportFinishedPayload,
+    ImportFinishedResultPayload,
+    ImportItemPayload,
+    ImportProgressPayload,
+    ImportStartedPayload,
     MemoryUpdatedPayload,
     PolicyChangedPayload,
     PolicySetThresholdArgs,
@@ -53,6 +58,11 @@ SCHEMA_MODELS: tuple[type[BaseModel], ...] = (
     PolicyChangedPayload,
     MemoryUpdatedPayload,
     DispatchUpdatedPayload,
+    ImportStartedPayload,
+    ImportItemPayload,
+    ImportFinishedPayload,
+    ImportProgressPayload,
+    ImportFinishedResultPayload,
     UiNotifyArgs,
     UiAskArgs,
     UiDeliverBriefArgs,
@@ -82,6 +92,7 @@ SCHEMA_MODELS: tuple[type[BaseModel], ...] = (
     MemoryViewList,
     # explain.py — decision explanations (docs/contract.md §7, §8)
     BasisItem,
+    ExplainStep,
     Explanation,
     # ingest.py — batch ingestion body and result (docs/contract.md §8)
     MessageBatch,

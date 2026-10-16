@@ -1,0 +1,161 @@
+"""What woke the Commander: ``WokeBy`` and the ``WOKE_BY`` block (spec §8.1, plan §8).
+
+The facade folds the space's ``surface/wake/*`` records (the Ingestor's ``WakeNote``s: kinds,
+refs, at) and whatever else woke it (a due plan step and its question, an entry whose ``until``
+passed, a mission report) into one ``WokeBy`` with :func:`woke_by_from`. The Commander then
+resolves the refs against what it reads (entries, open work, plans) and renders the block with
+:func:`render_woke_by`, so the facade never needs the surface in hand.
+
+Ref conventions: an entry id, a work id (command or dispatch) or a plan id resolves to that
+thing; ``app:<app id>`` names the app a ``user_request`` came from (the rule 2 fallback's
+target); anything else (an event id, a timer ref) is listed as is.
+"""
+
+import json
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict
+
+from ppma.core.commander.plans import Plan
+from ppma.core.commander.work import WorkRecord
+from ppma.core.surface.entry import Entry
+from ppma.storage.ports.read import StateRecord
+
+WAKE_PREFIX = "surface/wake/"
+"""Prefix of the wake records a space holds while a Commander wake is due."""
+
+APP_REF_PREFIX = "app:"
+"""Prefix of a ref naming the app a ``user_request`` came from."""
+
+KINDS = frozenset(
+    {
+        "surface_change",
+        "user_request",
+        "answer",
+        "outcome",
+        "mission_report",
+        "plan_step",
+        "until",
+        "batch_finished",
+    }
+)
+"""The wake kinds (plan §8); an unknown kind in a record is kept as text."""
+
+
+class WokeBy(BaseModel):
+    """What woke the Commander: the kinds, the refs and any text the facade adds (a due
+    review step's question, a mission report's summary)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kinds: tuple[str, ...]
+    refs: tuple[str, ...]
+    text: str = ""
+
+    @property
+    def requesting_apps(self) -> tuple[str, ...]:
+        """The apps named by ``app:<id>`` refs (the targets of a rule 2 acknowledgement)."""
+        return tuple(
+            ref.removeprefix(APP_REF_PREFIX)
+            for ref in self.refs
+            if ref.startswith(APP_REF_PREFIX) and len(ref) > len(APP_REF_PREFIX)
+        )
+
+    @property
+    def plain_refs(self) -> tuple[str, ...]:
+        """The refs that are not app refs."""
+        return tuple(ref for ref in self.refs if not ref.startswith(APP_REF_PREFIX))
+
+
+def wake_key(decision_id: str) -> str:
+    """``surface/wake/<decision_id>``."""
+    return f"{WAKE_PREFIX}{decision_id}"
+
+
+def woke_by_from(
+    records: Iterable[StateRecord],
+    *,
+    kinds: Iterable[str] = (),
+    refs: Iterable[str] = (),
+    text: str = "",
+) -> WokeBy:
+    """Fold wake records and extra kinds/refs into one ``WokeBy`` (ordered, no duplicates)."""
+    found_kinds: list[str] = []
+    found_refs: list[str] = []
+    for record in records:
+        value = record.value
+        for kind in _strings(value.get("kinds")):
+            _append(found_kinds, kind)
+        for ref in _strings(value.get("refs")):
+            _append(found_refs, ref)
+    for kind in kinds:
+        _append(found_kinds, kind)
+    for ref in refs:
+        _append(found_refs, ref)
+    return WokeBy(kinds=tuple(found_kinds), refs=tuple(found_refs), text=text)
+
+
+def render_woke_by(
+    woke_by: WokeBy,
+    *,
+    entries: Mapping[str, Entry],
+    work: Mapping[str, WorkRecord],
+    plans: Mapping[str, Plan],
+) -> str:
+    """The ``WOKE_BY`` block: JSON text with the kinds, the text, the changed entries, the
+    answered work, the plans and the refs that resolve to nothing in view."""
+    changed: list[dict[str, Any]] = []
+    answered: list[dict[str, Any]] = []
+    due_plans: list[dict[str, Any]] = []
+    other: list[str] = []
+    for ref in woke_by.plain_refs:
+        entry = entries.get(ref)
+        if entry is not None:
+            changed.append(_entry_line(entry))
+            continue
+        record = work.get(ref)
+        if record is not None:
+            answered.append(record.rendered())
+            continue
+        plan = plans.get(ref)
+        if plan is not None:
+            due_plans.append(plan.rendered())
+            continue
+        other.append(ref)
+    block: dict[str, Any] = {"kinds": list(woke_by.kinds)}
+    if woke_by.text:
+        block["text"] = woke_by.text
+    if woke_by.requesting_apps:
+        block["requesting_apps"] = list(woke_by.requesting_apps)
+    block["entries"] = changed
+    block["work"] = answered
+    block["plans"] = due_plans
+    block["refs"] = other
+    return json.dumps(block, ensure_ascii=False, sort_keys=True)
+
+
+def _entry_line(entry: Entry) -> dict[str, Any]:
+    line: dict[str, Any] = {
+        "id": entry.entry_id,
+        "category": entry.category,
+        "text": entry.claim.text,
+        "state": entry.lifecycle.state,
+        "confidence": entry.confidence,
+    }
+    if entry.until is not None:
+        line["until"] = entry.until.isoformat()
+    if entry.lifecycle.reason is not None:
+        line["reason"] = entry.lifecycle.reason
+    return line
+
+
+def _strings(value: Any) -> Sequence[str]:
+    if not isinstance(value, list):
+        return ()
+    return [item for item in value if isinstance(item, str)]
+
+
+def _append(items: list[str], item: str) -> None:
+    if item and item not in items:
+        items.append(item)
