@@ -784,6 +784,13 @@ async def test_rule_11_a_failed_mission_is_a_failed_dispatch_and_ppma_keeps_goin
         assert [d.status.value for d in dispatches] == ["failed"]
         work = await v0.records(app, "surface/work/")
         assert work[f"surface/work/{dispatches[0].dispatch_id}"]["status"] == "answered"
+        # the diagnosis survives on the record (#253): outcome, log, bounded report
+        stored = (await v0.records(app, "dispatches/"))[f"dispatches/{dispatches[0].dispatch_id}"]
+        diagnostics = stored["diagnostics"]
+        assert diagnostics["outcome"] == "failed"
+        assert "the mission crashed" in diagnostics["log"]
+        assert diagnostics["gate_reasons"] == ["mission failed"]
+        assert "the mission crashed" in stored["summary"]
 
         # the report woke the Commander, which issued the next command
         command = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]

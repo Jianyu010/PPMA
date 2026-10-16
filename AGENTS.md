@@ -21,6 +21,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-15 — **Failed dispatch diagnostics (#253):** rejected results keep a bounded harness
+  report, evidence, worker log and Gate verdict in the dispatch record and demo ledger. Worker
+  rejection removes effects while preserving diagnostic text. `/_demo/status.failed_dispatches`
+  lists the latest 20 failures independently of the activity window. North schemas are unchanged.
+  Scooped into `route-a/real-model` with #303: the v0 Core's mission-report handler keeps the same
+  `diagnostics` on a failed dispatch record (the mission outcome stands in for the Gate verdict).
+
 - 2026-10-09 — **Phase 1 done** (1a layout, 1b contents). North contract v0 is real: Pydantic
   models, route table, exported OpenAPI + JSON Schemas (`contracts/`). Gateway and persistence
   ports are Protocols. Acceptance verified (vendor SDK in runtime, persistence in agents, and
