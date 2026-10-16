@@ -319,6 +319,10 @@ loopback proxy). The `fake` profile mounts none of them. Contract routes keep th
   are 4096/2048 characters, evidence and Gate reasons at most eight entries of 512 characters;
   truncation is marked explicitly. The demo ledger's dispatch rows retain the same diagnostics.
   These fields are demo/internal provenance only; published north schemas are unchanged (#253).
+  `inference` reports the take's model calls (PPMA#324): `mode` (`live`/`record`/`replay`),
+  `cassette` (`{path, records}` or `null`), `live` and `hits` (each `{asks, calls, input_tokens,
+  output_tokens, cost_usd}`; a hit's cost is what the recorded call cost, i.e. what the cassette
+  saved) and `misses` (replay misses). It counts since the take started; a reset starts it again.
 
 - `POST /_demo/drain` (optional body `{timeout}` wall seconds) → `{head, issued, now, epoch,
   unsettled}`. The acknowledge-then-settle barrier (PPMA#224): the director first makes every app
@@ -392,7 +396,11 @@ the initial demo clock to that date at 06:00 UTC.
 `--agent {fake,claude-code,openai}` names the agent behind every model question (default
 `fake`; `--agent-model` for Claude Code; `openai` reads `PPMA_LLM_*`), `--plugins <dir>` registers
 a suite's plug-ins at startup, and `--inference record|replay --cassette <file>` records the
-agent's answers or replays them with no model call (a miss fails the trigger loudly). The
+agent's answers or replays them with no model call (a miss fails the trigger loudly). `record`
+starts a fresh cassette, so every answer is live; an existing cassette with records is refused
+unless `--cassette-reuse` (then a repeated question is answered from it). A live answer's adapter
+reads `record:<agent>`, a cassette answer's `replay:<agent>`; startup logs the mode and the
+cassette's record count (PPMA#324). The
 hand-written fixture inference of the legacy pipeline is gone (#278 S1, S3).
 
 Commands include their decision ids for explanation; model provenance and cost are in the decision

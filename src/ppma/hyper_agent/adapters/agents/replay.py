@@ -1,13 +1,16 @@
 """``ReplayAgent``: record/replay for the ``ask`` port over a cassette.
 
-In ``record`` mode a
-request whose key is already recorded is answered from the cassette, otherwise the inner agent
-answers and the answer is appended; in ``replay`` mode the inner agent is never called and a
-request with no recorded answer raises ``ReplayMiss`` (permanent) after an ERROR log. The key is
-the sha256 of the canonical request: task, instructions, question, shape, context blocks, tools
-and attachment digests (budget and deadline are not part of it, so a replayed take may use a
-different clock). Replay keeps the recorded provenance and only prefixes its adapter with
-``replay:`` (invariants 9, 10).
+In ``record`` mode a request whose key is already recorded is answered from the cassette (a
+*hit*), otherwise the inner agent answers live and the answer is appended; in ``replay`` mode the
+inner agent is never called and a request with no recorded answer raises ``ReplayMiss``
+(permanent) after an ERROR log. The key is the sha256 of the canonical request: task,
+instructions, question, shape, context blocks, tools and attachment digests (budget and deadline
+are not part of it, so a replayed take may use a different clock).
+
+Every answer says where it came from (invariant 9, PPMA#324): a live answer in record mode keeps
+the inner agent's provenance with its adapter marked ``record:`` (``record:claude-code``), and a
+hit, in either mode, keeps the recorded provenance with its adapter marked ``replay:``. The
+cassette stores the inner provenance unmarked. Confidence is never promoted (invariant 10).
 """
 
 from __future__ import annotations
@@ -15,12 +18,14 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
 from ppma.hyper_agent.adapters.replay.cassette import (
+    RECORD_MARK,
     AskPayload,
     AskRecord,
     CassetteError,
@@ -130,17 +135,27 @@ class ReplayAgent:
         key = self._key(request)
         cached = self._cassette.get("ask", key)
         if isinstance(cached, AskRecord):
+            # In record mode a hit means part of the take is not live, so say so.
+            level = logging.INFO if self._cassette.mode == "record" else logging.DEBUG
+            _logger.log(level, "cassette hit: task=%s key=%s", request.task, key[:12])
             return self._replay(cached)
         if self._cassette.mode == "replay":
-            _logger.error("replay miss: task=%s", request.task)
+            _logger.error("replay miss: task=%s key=%s", request.task, key[:12])
             raise ReplayMiss(f"no recorded ask for task {request.task!r} (key {key})")
         assert self._inner is not None
         answer = await self._inner.ask(request)
-        stored = await self._cassette.put(
-            AskRecord(key=key, task=request.task, response=_payload(answer))
-        )
+        payload = _payload(answer)
+        stored = await self._cassette.put(AskRecord(key=key, task=request.task, response=payload))
         assert isinstance(stored, AskRecord)
-        return self._replay(stored)
+        if stored.response != payload:
+            # A concurrent identical request was recorded first: the cassette, and so a later
+            # replay, holds that answer, so this take uses it too and says it is a hit.
+            _logger.info(
+                "cassette hit: task=%s key=%s (recorded concurrently)", request.task, key[:12]
+            )
+            return self._replay(stored)
+        marked = replace(answer.provenance, adapter=RECORD_MARK + answer.provenance.adapter)
+        return replace(answer, provenance=marked)
 
     @staticmethod
     def _replay(record: AskRecord) -> AskAnswer:

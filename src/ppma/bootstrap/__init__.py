@@ -12,10 +12,14 @@ Profiles:
 - ``demo`` — the same Core over SQLite with a shared director-controlled clock, bounded
   proposal-only dispatches, the suite guide as a plug-in and demo operational routes (PPMA#54);
   ``--agent`` picks the agent, ``--inference record|replay`` wraps it in a cassette.
+
+Every agent is wrapped in a ``TallyAgent``, so ``/_demo/status`` reports the take's live calls
+against its cassette hits; startup logs the inference mode and the cassette's record count.
 """
 
 import asyncio
 import itertools
+import logging
 import os
 import tempfile
 import tomllib
@@ -44,6 +48,7 @@ from ppma.core.facade import PluginSeed
 from ppma.core.observations import Observation, Observer, StateObserved
 from ppma.core.views import Views
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
+from ppma.hyper_agent.adapters.agents.tally import TallyAgent
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.missions.sandbox import Sandbox
@@ -60,6 +65,8 @@ from ppma.runtime.timers.activation import Sleeper, default_sleep
 from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
 from ppma.storage.adapters.sqlite import SqliteEventLedger, SqliteStateStore, max_ulid
 from ppma_contracts.ids import new_ulid
+
+logger = logging.getLogger(__name__)
 
 _PROFILES = ("fake", "demo")
 INFERENCE_MODES = ("live", "record", "replay")
@@ -199,7 +206,16 @@ def _wire(
         horizon=horizon,
         plugins=plugins,
     )
-    activity = DemoActivity(sim_clock=clock, wall_clock=_utcnow, state=state) if demo else None
+    activity = (
+        DemoActivity(
+            sim_clock=clock,
+            wall_clock=_utcnow,
+            state=state,
+            inference=agent.snapshot if isinstance(agent, TallyAgent) else None,
+        )
+        if demo
+        else None
+    )
     runtime = Runtime(
         wired.core,
         wired.router,
@@ -344,6 +360,31 @@ def _build_demo(
     )
 
 
+def _open_cassette(inference: str, path: Path | None, *, reuse: bool) -> CassetteStore | None:
+    """Open the cassette ``inference`` needs: none for ``live``, a fresh one for ``record``.
+
+    A guaranteed-live take is the default (PPMA#324): ``record`` refuses a cassette that already
+    holds records unless ``reuse`` says to answer repeated questions from it. ``replay`` refuses a
+    missing cassette, which would only miss.
+    """
+    if inference == "live":
+        return None
+    if path is None:
+        raise ValueError("record/replay inference requires a cassette path")
+    if inference == "replay":
+        if not path.is_file():
+            raise ValueError(f"replay cassette {path} does not exist")
+        return CassetteStore.open(path, mode="replay")
+    store = CassetteStore.open(path, mode="record")
+    if len(store) and not reuse:
+        raise ValueError(
+            f"record cassette {path} already holds {len(store)} records, which a take would "
+            "reuse instead of asking the model; record into a new file, or pass cassette_reuse "
+            "(--cassette-reuse) to reuse them (each reuse is reported as a hit)"
+        )
+    return store
+
+
 def build(
     profile: str = "fake",
     *,
@@ -360,12 +401,16 @@ def build(
     agent_model: str | None = None,
     plugins: Path | None = None,
     agent_instance: Agent | None = None,
+    cassette_reuse: bool = False,
 ) -> FastAPI:
     """Wire the requested profile into a ready-to-serve FastAPI app.
 
     ``agent`` (``fake``, ``claude-code``, ``openai``; ``agent_model`` for ``claude-code``)
     answers every model question; ``agent_instance`` is an already-built agent (tests).
-    ``inference`` ``record``/``replay`` wrap the agent in the ``cassette``. ``plugins`` is a
+    ``inference`` ``record``/``replay`` wrap the agent in the ``cassette``: ``record`` starts a
+    fresh cassette, so every answer of the take is live (a cassette that already holds records is
+    refused unless ``cassette_reuse``, whose hits are then marked and counted), and ``replay``
+    needs an existing one. ``plugins`` is a
     directory of suite plug-ins registered at startup and ``suite_guide`` (demo only) seeds the
     guide plug-in. ``sandbox_root`` defaults to a fresh temp directory; dispatch workspaces are
     created under it on demand. ``calibration`` (demo only) loads the suite's calibrated
@@ -405,15 +450,19 @@ def build(
                     registered_by="config",
                 )
             )
-    store: CassetteStore | None = None
-    if inference in {"record", "replay"}:
-        assert cassette is not None
-        store = CassetteStore.open(cassette, mode="replay" if inference == "replay" else "record")
+    store = _open_cassette(inference, cassette, reuse=cassette_reuse)
+    logger.info(
+        "inference: mode=%s agent=%s cassette=%s records=%s",
+        inference,
+        "handed-in" if agent_instance is not None else agent,
+        store.path if store is not None else "-",
+        len(store) if store is not None else "-",
+    )
     client = build_llm_client() if agent == "openai" and inference != "replay" else None
 
     def agent_factory(clock: Callable[[], datetime]) -> Agent:
         # An agent handed in (tests) brings its own clock; a built one takes the caller's.
-        return agent_instance or build_agent(
+        inner = agent_instance or build_agent(
             agent,
             clock=clock,
             model=agent_model,
@@ -421,6 +470,7 @@ def build(
             cassette=store,
             inference_mode=inference,
         )
+        return TallyAgent(inner, mode=inference, cassette=store)
 
     if profile != "demo":
         sandbox_root = sandbox_root or Path(tempfile.mkdtemp(prefix="ppma-sandbox-"))

@@ -1,6 +1,7 @@
 """The ``ppma`` command; ``ppma serve --profile fake`` runs the mock backend (docs/contract.md)."""
 
 import argparse
+import logging
 import os
 from datetime import date
 from pathlib import Path
@@ -8,6 +9,16 @@ from pathlib import Path
 import uvicorn
 
 from ppma.bootstrap import build
+
+
+def _log_to_stderr() -> None:
+    """Show PPMA's own INFO lines (the startup inference line, cassette hits) next to uvicorn's."""
+    root = logging.getLogger("ppma")
+    root.setLevel(logging.INFO)
+    if not root.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s: %(message)s"))
+        root.addHandler(handler)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -38,6 +49,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     serve.add_argument(
         "--cassette", type=Path, help="Cassette file to record into or replay from (demo only)."
+    )
+    serve.add_argument(
+        "--cassette-reuse",
+        action="store_true",
+        help=(
+            "With --inference record, answer repeated questions from an existing --cassette "
+            "(counted as hits) instead of refusing it (default: a fresh cassette, all live)."
+        ),
     )
     serve.add_argument(
         "--calibration", type=Path, help="Per-command-type calibrated confidence TOML (demo only)."
@@ -75,14 +94,18 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--resume requires --take-dir")
         if args.inference in {"record", "replay"} and args.cassette is None:
             parser.error("--cassette is required with --inference record or replay")
+        if args.cassette_reuse and args.inference != "record":
+            parser.error("--cassette-reuse is only valid with --inference record")
         if args.settle_timeout is not None and args.settle_timeout <= 0:
             parser.error("--settle-timeout must be greater than 0")
+        _log_to_stderr()
         app = build(
             args.profile,
             suite_guide=args.suite_guide,
             demo_epoch=args.demo_epoch,
             inference=args.inference,
             cassette=args.cassette,
+            cassette_reuse=args.cassette_reuse,
             calibration=args.calibration,
             settle_timeout=args.settle_timeout,
             take_dir=args.take_dir,

@@ -105,3 +105,46 @@ async def test_status_records_intake_and_action_then_a_waiting_command(tmp_path:
             wait["kind"] == "command" and wait["id"] == pending["id"]
             for wait in after["waiting_for"]
         )
+
+
+@pytest.mark.anyio
+async def test_status_counts_live_calls_and_cassette_hits(tmp_path: Path) -> None:
+    """PPMA#324: the take reports its mode and how many answers were live or cassette hits."""
+    async with running_demo(tmp_path) as app:
+        status = await _status(app)
+        assert status["inference"]["mode"] == "live"
+        assert status["inference"]["cassette"] is None
+        assert status["inference"]["live"]["asks"] == 0
+        await _register(app, "notes")
+        await _ingest(app, DEMO, helpers.event(DEMO, "user.request", payload={"text": "remind me"}))
+        await _wait_for(app, lambda page: any(entry["kind"] == "command" for entry in page))
+        await _settled(app)
+        status = await _status(app)
+        assert status["inference"]["live"]["asks"] > 0
+        assert status["inference"]["hits"]["asks"] == 0
+        assert status["inference"]["misses"] == 0
+
+
+@pytest.mark.anyio
+async def test_status_of_a_replayed_take_counts_hits_only(tmp_path: Path) -> None:
+    cassette = tmp_path / "take.json"
+    # A replay matches the request byte for byte, so the take's inputs are the same both times:
+    # one message (fixed id and time) on the demo clock with its sequential ids.
+    message = helpers.event(DEMO, "user.request", payload={"text": "remind me"})
+    asked = 0
+    for mode in ("record", "replay"):
+        app = build("demo", sandbox_root=tmp_path / mode, inference=mode, cassette=cassette)
+        async with app.router.lifespan_context(app):
+            await _register(app, "notes")
+            await _ingest(app, DEMO, message)
+            await _wait_for(app, lambda page: any(entry["kind"] == "command" for entry in page))
+            await _settled(app)
+            inference = (await _status(app))["inference"]
+            assert inference["mode"] == mode
+            if mode == "record":
+                assert inference["live"]["asks"] > 0
+                asked = inference["live"]["asks"]
+            else:
+                assert inference["live"]["asks"] == 0
+                assert inference["hits"]["asks"] == asked
+                assert inference["misses"] == 0

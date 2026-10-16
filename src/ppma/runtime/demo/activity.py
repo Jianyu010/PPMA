@@ -12,12 +12,14 @@ Per space the board allocates a 1-based ascending ``seq``, keeps the last 20 act
 ``GET /_demo/status`` route serves: ``working`` while an activity runs, else ``waiting`` while a
 command or dispatch is outstanding (or a lane is backing off a transient failure), else ``idle``.
 A retrying lane adds one ``retry`` entry to ``waiting_for`` naming its trigger, lane and error
-class.
+class. With an ``inference`` source wired (bootstrap's tally of the agent), the payload also
+carries ``inference``: the take's mode, cassette, live calls against cassette hits with their
+tokens and cost, and replay misses (PPMA#324).
 """
 
 import copy
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -122,8 +124,10 @@ class DemoActivity:
         wall_clock: Callable[[], datetime],
         state: StateReader | None = None,
         window: int = ACTIVITY_WINDOW,
+        inference: Callable[[], Mapping[str, Any]] | None = None,
     ) -> None:
         self._sim_clock = sim_clock
+        self._inference = inference
         self._wall_clock = wall_clock
         self._state = state
         self._window = window
@@ -222,6 +226,7 @@ class DemoActivity:
         recent = self._recent.get(space, [])
         current = max(running, key=lambda item: item.seq).render() if running else None
         state = "working" if current is not None else ("waiting" if waiting_for else "idle")
+        extra = {"inference": dict(self._inference())} if self._inference is not None else {}
         return {
             "state": state,
             "current": current,
@@ -229,6 +234,7 @@ class DemoActivity:
             "failed_dispatches": copy.deepcopy(failed_dispatches),
             "head": self._heads.get(space, 0),
             "recent": copy.deepcopy([activity.render() for activity in recent]),
+            **copy.deepcopy(extra),
         }
 
     # ------------------------------------------------------------------ cursor

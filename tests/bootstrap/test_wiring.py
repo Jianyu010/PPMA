@@ -106,7 +106,8 @@ def test_the_demo_agent_measures_deadlines_on_the_demo_clock(
 def test_a_handed_in_agent_keeps_its_own_clock(tmp_path: Path) -> None:
     agent = FakeAgent()
     app = build("demo", sandbox_root=tmp_path / "sandbox", agent_instance=agent)
-    assert app.state.demo.current.core._events._asks._agent is agent
+    tally = app.state.demo.current.core._events._asks._agent
+    assert tally._inner is agent
 
 
 # ----------------------------------------------------------------- the defaults (#305)

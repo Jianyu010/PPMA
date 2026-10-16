@@ -190,7 +190,10 @@ Runtime executes routing and lifecycle. It never decides domain truth or commits
 SQLite, with the director-controlled clock, the suite guide as a plug-in, bounded proposal-only
 dispatches and the `/_demo` routes. `--agent` picks the agent behind every model question
 (`fake`, `claude-code`, `openai`) and `--inference record|replay` wraps it in a cassette keyed by
-the exact request, so a recorded take replays with no model call (a replay miss logs ERROR). The
+the exact request, so a recorded take replays with no model call (a replay miss logs ERROR).
+Every answer says where it came from: `record:<agent>` live, `replay:<agent>` from the cassette;
+`record` starts a fresh cassette unless `--cassette-reuse`, and `/_demo/status` counts the take's
+live calls against its cassette hits (PPMA#324). The
 Core calibrates every command's confidence (`--calibration` loads the suite's priors, ADR-0013);
 app quantities remain app facts; mission results are proposals the Commander reviews.
 
