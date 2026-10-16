@@ -447,7 +447,12 @@ def test_e2e_and_nightly_evidence_is_non_bypassable(
     elif mutation == "tamper_pr_head":
         next(s for s in steps if s.get("with", {}).get("path") == "ppma")["with"]["ref"] = "main"
     elif mutation == "tamper_suite_pin":
-        next(s for s in steps if s.get("with", {}).get("path") == "suite")["with"]["ref"] = "main"
+        source_steps = (
+            data["jobs"]["suite-source"]["steps"] if filename == "gate.yml" else steps
+        )
+        next(s for s in source_steps if s.get("with", {}).get("path") == "suite")[
+            "with"
+        ]["ref"] = "main"
     elif mutation == "disable_scenario_job":
         data["jobs"]["scenarios"]["if"] = "${{ false }}"
     elif mutation == "remove_pin":
@@ -509,6 +514,45 @@ def test_shared_checkout_policy_rejects_execution_overrides(
         step["with"]["token"] = "${{ secrets.UNREVIEWED_TOKEN }}"
     save(path, data)
     assert any(filename in error for error in validate(checkout))
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "drop_opt_in", "remove_mode", "remove_source", "unsafe_source",
+        "disable_checks", "secret_in_scenarios", "tamper_bundle", "skip_source",
+    ],
+)
+def test_auto_admission_and_credential_isolation(
+    checkout: Path, mutation: str
+) -> None:
+    path, data = workflow(checkout, "gate.yml")
+    guard = data["jobs"]["guard"]
+    source = data["jobs"]["suite-source"]
+    scenario = data["jobs"]["scenarios"]
+    finish = data["jobs"]["finish"]
+    if mutation == "drop_opt_in":
+        del guard["steps"][-1]["env"]["AUTO_ADMISSION_ENABLED"]
+    elif mutation == "remove_mode":
+        finish["steps"][-1]["run"] = finish["steps"][-1]["run"].replace(
+            "--mode ${{ needs.guard.outputs.mode }}", ""
+        )
+    elif mutation == "remove_source":
+        del data["jobs"]["suite-source"]
+    elif mutation == "unsafe_source":
+        source["steps"].append({"run": "python3 ppma/malicious.py"})
+    elif mutation == "disable_checks":
+        guard["steps"][-1]["env"]["REQUIRED_CHECKS"] = "check"
+    elif mutation == "secret_in_scenarios":
+        scenario["steps"].append({
+            "run": "echo token", "env": {"KEY": "${{ secrets.EXTRA }}"},
+        })
+    elif mutation == "tamper_bundle":
+        scenario["steps"][1]["with"]["name"] = "other"
+    else:
+        source["steps"][1]["if"] = "${{ false }}"
+    save(path, data)
+    assert any("gate.yml" in error for error in validate(checkout))
 
 
 @pytest.mark.parametrize(

@@ -39,6 +39,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -165,6 +166,145 @@ def ready_problems(
     return problems
 
 
+
+# Owner-controlled opt-in path: ordinary PRs can run S1/S2 without the ready label.
+# Keep this script byte-identical in both repositories.
+AUTO_ACTIONS = frozenset({"opened", "reopened", "synchronize", "edited", "ready_for_review"})
+AUTO_ROLES = frozenset({"admin", "maintain", "write"})
+AUTO_ALLOWED_PREFIXES = ("src/", "tests/", "docs/", "examples/")
+AUTO_FORBIDDEN_PREFIXES = (
+    ".github/", "ci/", "contracts/", "scripts/", "docs/adr/", "docs/ops/"
+)
+AUTO_FORBIDDEN_EXACT = frozenset({
+    "Makefile", "AGENTS.md", "pyproject.toml", "uv.lock", "package.json",
+    "pnpm-lock.yaml", ".python-version", ".gitmodules",
+})
+
+
+def auto_policy_problems(gh: GitHub, pr: dict[str, Any]) -> list[str]:
+    """Conservative same-repo, writable-author, low-risk admission only."""
+    reasons: list[str] = []
+    if pr.get("state") != "open" or pr.get("draft") is not False:
+        reasons.append("PR closed or draft")
+    if pr.get("mergeable") is not True:
+        reasons.append("PR mergeability not proven")
+    head_repo = (pr.get("head", {}).get("repo") or {}).get("full_name")
+    if head_repo != gh.repo:
+        reasons.append("fork or unknown head repository")
+    if (pr.get("base") or {}).get("ref") != "main":
+        reasons.append("automatic admission requires the main base")
+    author = (pr.get("user") or {}).get("login")
+    if not isinstance(author, str) or not author or gh.role(author) not in AUTO_ROLES:
+        reasons.append("author does not have repository write permission")
+    sha = (pr.get("head") or {}).get("sha")
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        reasons.append("invalid PR head")
+        return reasons
+    others = [n for n in gh.open_pulls_with_head(sha) if n != pr.get("number")]
+    if others:
+        reasons.append("multiple open PRs share the same head")
+    paths: list[str] = []
+    for page in range(1, 5):
+        files = gh.call("GET", f"/pulls/{pr['number']}/files?per_page=100&page={page}")
+        if not isinstance(files, list):
+            return reasons + ["invalid changed-file inventory"]
+        for entry in files:
+            path = entry.get("filename") if isinstance(entry, dict) else None
+            if not isinstance(path, str):
+                return reasons + ["invalid changed-file path"]
+            paths.append(path)
+        if len(files) < 100:
+            break
+    else:
+        reasons.append("more than 300 changed files")
+    if not paths:
+        reasons.append("no changed-file inventory")
+    for path in paths:
+        if (
+            path in AUTO_FORBIDDEN_EXACT
+            or path.startswith(AUTO_FORBIDDEN_PREFIXES)
+            or not (path.startswith(AUTO_ALLOWED_PREFIXES) or path == "README.md")
+        ):
+            reasons.append(f"human review needed for {path}")
+            break
+    return reasons
+
+
+
+def trusted_tier1(
+    gh: GitHub, sha: str, required: list[str], hygiene_after: str = ""
+) -> list[str]:
+    """Only completed GitHub Actions checks on the actual head count as evidence."""
+    checks: list[dict[str, Any]] = []
+    for run in gh.check_runs(sha):
+        if (
+            run.get("head_sha") != sha
+            or (run.get("app") or {}).get("slug") != "github-actions"
+            or run.get("name") not in required
+        ):
+            continue
+        if (
+            hygiene_after
+            and run.get("name") == "hygiene"
+            and str(run.get("started_at", "")) < hygiene_after
+        ):
+            continue
+        checks.append(run)
+    return tier1_problems(checks, required)
+
+
+def await_tier1(
+    gh: GitHub,
+    sha: str,
+    required: list[str],
+    timeout: int = 1200,
+    interval: int = 20,
+    hygiene_after: str = "",
+) -> list[str]:
+    """Wait for same-SHA trusted checks, rejecting stale hygiene after PR edits."""
+    deadline = time.monotonic() + timeout
+    while True:
+        problems = trusted_tier1(gh, sha, required, hygiene_after)
+        if not problems:
+            return []
+        if any("concluded " in p for p in problems):
+            return problems
+        if time.monotonic() >= deadline:
+            return problems
+        time.sleep(interval)
+
+
+def auto_guard(
+    gh: GitHub,
+    pr_number: int,
+    sha: str,
+    required: list[str],
+    run_url: str,
+    hygiene_after: str = "",
+) -> bool:
+    """Start bounded S1/S2 only when trusted checks pass on an unchanged PR."""
+    pr = gh.pull(pr_number)
+    if pr.get("number") != pr_number or (pr.get("head") or {}).get("sha") != sha:
+        return False
+    reasons = auto_policy_problems(gh, pr)
+    if reasons:
+        gh.status(sha, "pending", f"human review required: {reasons[0]}", run_url)
+        return False
+    problems = await_tier1(gh, sha, required, hygiene_after=hygiene_after)
+    if problems:
+        gh.status(sha, "failure", f"automatic admission declined: {problems[0]}", run_url)
+        return False
+    fresh = gh.pull(pr_number)
+    if (
+        (fresh.get("head") or {}).get("sha") != sha
+        or auto_policy_problems(gh, fresh)
+        or trusted_tier1(gh, sha, required, hygiene_after)
+    ):
+        return False
+    gh.status(sha, "pending", "automatic S1/S2 scenario gate running", run_url)
+    return True
+
+
 def _output(name: str, value: str) -> None:
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
@@ -223,7 +363,14 @@ def guard(gh: GitHub, event: dict[str, Any], required: list[str], run_url: str) 
 
 
 def finish(
-    gh: GitHub, number: int, sha: str, result: str, run_url: str, required: list[str]
+    gh: GitHub,
+    number: int,
+    sha: str,
+    result: str,
+    run_url: str,
+    required: list[str],
+    auto: bool = False,
+    auto_enabled: bool = False,
 ) -> None:
     """Post ``merge-gate`` for the commit the scenario gate ran on."""
     pr = gh.call("GET", f"/pulls/{number}")
@@ -235,7 +382,10 @@ def finish(
         gh.status(sha, "failure", "scenario gate failed", run_url)
         return
     others = [n for n in gh.open_pulls_with_head(sha) if n != number]
-    tier1 = tier1_problems(gh.check_runs(sha), required)
+    tier1 = (
+        trusted_tier1(gh, sha, required) if auto
+        else tier1_problems(gh.check_runs(sha), required)
+    )
     if others:
         shared = ", ".join(f"#{n}" for n in others)
         gh.status(sha, "failure", f"head is also the head of open PR {shared}; close one", run_url)
@@ -243,6 +393,8 @@ def finish(
         gh.status(sha, "failure", f"tier 1 is no longer green: {tier1[0]}", run_url)
     elif still_ready:
         gh.status(sha, "success", "reviewed, tier 1 and scenario gate passed", run_url)
+    elif auto and auto_enabled and not auto_policy_problems(gh, pr):
+        gh.status(sha, "success", "auto policy, tier 1 and S1/S2 passed", run_url)
     else:
         gh.status(sha, "failure", f"scenario gate passed but `{LABEL}` was removed", run_url)
 
@@ -273,6 +425,7 @@ def main(argv: list[str] | None = None) -> int:
     fin.add_argument("--pr", type=int, required=True)
     fin.add_argument("--sha", required=True)
     fin.add_argument("--result", choices=("success", "failure"), required=True)
+    fin.add_argument("--mode", choices=("ready", "auto"), default="ready")
     rev = sub.add_parser("revoke", help="fail merge-gate after a failed tier-1 run")
     rev.add_argument("--sha", required=True)
     rev.add_argument("--workflow", required=True)
@@ -286,13 +439,38 @@ def main(argv: list[str] | None = None) -> int:
         with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as fh:
             event = json.load(fh)
         proceed = guard(gh, event, required, run_url)
+        mode = "ready"
+        pr = event["pull_request"]
+        if (
+            not proceed
+            and os.environ.get("AUTO_ADMISSION_ENABLED") == "true"
+            and event.get("action") in AUTO_ACTIONS
+        ):
+            if event.get("action") in ("edited", "ready_for_review"):
+                gh.status(pr["head"]["sha"], "pending", "automatic admission rechecking", run_url)
+            hygiene_after = (
+                str(pr.get("updated_at") or "")
+                if event.get("action") in ("edited", "ready_for_review") else ""
+            )
+            proceed = auto_guard(
+                gh, int(pr["number"]), pr["head"]["sha"], required,
+                run_url, hygiene_after,
+            )
+            if proceed:
+                mode = "auto"
         _output("proceed", "true" if proceed else "false")
-        _output("sha", event["pull_request"]["head"]["sha"])
+        _output("sha", pr["head"]["sha"])
+        _output("pr", str(pr["number"]))
+        _output("mode", mode)
         return 0
     if args.command == "revoke":
         revoke(gh, args.sha, args.workflow, args.conclusion, run_url)
         return 0
-    finish(gh, args.pr, args.sha, args.result, run_url, required)
+    finish(
+        gh, args.pr, args.sha, args.result, run_url, required,
+        auto=args.mode == "auto",
+        auto_enabled=os.environ.get("AUTO_ADMISSION_ENABLED") == "true",
+    )
     return 0
 
 

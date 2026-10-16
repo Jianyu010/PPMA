@@ -302,7 +302,10 @@ def validate(root: Path) -> list[str]:
                     scenario, "env", "defaults", "continue-on-error", "container", "services"
                 )
                 and (
-                    scenario.get("if") == "${{ needs.guard.outputs.proceed == 'true' }}"
+                    scenario.get("if") == (
+                        "${{ needs.guard.outputs.proceed == 'true' "
+                        "&& needs.suite-source.result == 'success' }}"
+                    )
                     if filename == "gate.yml"
                     else "if" not in scenario
                 ),
@@ -366,6 +369,15 @@ def validate(root: Path) -> list[str]:
             suite_checkout = [
                 step for step in checkouts if step.get("with", {}).get("path") == "suite"
             ]
+            source_steps = []
+            if filename == "gate.yml":
+                source = workflow["jobs"]["suite-source"]
+                source_steps = source["steps"]
+                suite_checkout = [
+                    step for step in source_steps
+                    if str(step.get("uses", "")).startswith("actions/checkout@")
+                    and step.get("with", {}).get("path") == "suite"
+                ]
             ppma_options = {"path": "ppma"}
             suite_options = {
                 "path": "suite",
@@ -374,7 +386,9 @@ def validate(root: Path) -> list[str]:
             }
             if filename == "gate.yml":
                 ppma_options["ref"] = "${{ needs.guard.outputs.sha }}"
+                ppma_options["fetch-depth"] = 0
                 suite_options["ref"] = "${{ steps.suite.outputs.ref }}"
+                suite_options["fetch-depth"] = 0
             else:
                 suite_options["ref"] = "${{ steps.plan.outputs.ref }}"
             require(
@@ -384,10 +398,49 @@ def validate(root: Path) -> list[str]:
                 and any(
                     "ppma/ci/suite.ref" in str(step.get("run", ""))
                     and (filename == "gate.yml" or "ref=main" in str(step.get("run", "")))
-                    for step in steps
+                    for step in (source_steps if filename == "gate.yml" else steps)
                 ),
                 f"{filename}: preserve PPMA HEAD and pinned/main Suite checkout",
             )
+            if filename == "gate.yml":
+                source = workflow["jobs"]["suite-source"]
+                require(
+                    source.get("needs") == "guard"
+                    and source.get("permissions") == {"contents": "read"}
+                    and source.get("if")
+                    == "${{ needs.guard.outputs.proceed == 'true' }}"
+                    and len(source_steps) == 5
+                    and _checkout(
+                        source_steps[0], {
+                            "path": "ppma", "ref": "${{ needs.guard.outputs.sha }}"
+                        },
+                    )
+                    and source_steps[1].get("id") == "suite"
+                    and "^[0-9a-f]{40}$" in str(source_steps[1].get("run", ""))
+                    and "ppma/ci/suite.ref" in str(source_steps[1].get("run", ""))
+                    and "git -C suite bundle create" in str(source_steps[3].get("run", ""))
+                    and str(source_steps[4].get("uses", "")).startswith(
+                        "actions/upload-artifact@"
+                    )
+                    and source_steps[4].get("with", {}).get("if-no-files-found") == "error"
+                    and all("continue-on-error" not in step for step in source_steps)
+                    and scenario.get("needs") == ["guard", "suite-source"]
+                    and not any(
+                        secret in str(scenario)
+                        for secret in ("secrets.", "github.token", "x-access-token:")
+                    )
+                    and str(steps[1].get("uses", "")).startswith(
+                        "actions/download-artifact@"
+                    )
+                    and steps[1].get("with", {}).get("name")
+                    == "pinned-suite-${{ needs.guard.outputs.sha }}"
+                    and "git clone --quiet pinned-suite.bundle suite" in str(
+                        steps[2].get("run", "")
+                    )
+                    and "git -C suite checkout --detach" in str(steps[2].get("run", ""))
+                    and not any("continue-on-error" in step for step in steps),
+                    "gate.yml: secret-bearing source job must be isolated from PR execution",
+                )
             if filename == "nightly.yml":
                 require(
                     set(scenario["strategy"]["matrix"]["suite"]) == {"pinned", "main"}
@@ -486,6 +539,28 @@ def validate(root: Path) -> list[str]:
                 values == ["check,hygiene,ci-integrity"],
                 f"gate.yml: {name} must require all tier-1 checks",
             )
+        # Auto-admission must be a trusted, explicit owner opt-in and must never
+        # impersonate the maintainer-only ready label.
+        guard_job = gate["jobs"]["guard"]
+        finish_job = gate["jobs"]["finish"]
+        require(
+            guard_job.get("timeout-minutes", 0) >= 25
+            and guard_job.get("outputs", {}).get("mode")
+            == "${{ steps.guard.outputs.mode }}"
+            and guard_job.get("outputs", {}).get("pr")
+            == "${{ steps.guard.outputs.pr }}"
+            and guard_job["steps"][-1].get("env", {}).get("AUTO_ADMISSION_ENABLED")
+            == "${{ vars.AUTO_ADMISSION_ENABLED }}"
+            and finish_job["steps"][-1].get("env", {}).get("AUTO_ADMISSION_ENABLED")
+            == "${{ vars.AUTO_ADMISSION_ENABLED }}"
+            and "--mode ${{ needs.guard.outputs.mode }}" in str(
+                finish_job["steps"][-1].get("run", "")
+            )
+            and "--pr ${{ needs.guard.outputs.pr }}" in str(
+                finish_job["steps"][-1].get("run", "")
+            ),
+            "gate.yml: opt-in auto policy must be bound to trusted guard and finish",
+        )
         hygiene = workflows["hygiene.yml"]["jobs"]["hygiene"]["steps"]
         require(
             any(

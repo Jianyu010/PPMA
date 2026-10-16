@@ -49,3 +49,52 @@ Local tests once the repository checkout is available:
     uv run --locked pytest -q tests/ci/test_ai_review_gate.py tests/ci/test_ai_review_orchestration.py tests/ci/test_admission_policy.py
 
 Passing local tests does not prove hosted workflows or a real model have run.
+
+## Implementation candidate: owner-controlled automatic routine admission
+
+The PPMA PR #230 follow-up adds a new path in the shared ci_gate.py, with the
+same source copied to the Health Suite integration branch. On eligible PR events,
+the trusted base-branch guard checks author permission, same-repository origin,
+main base, exact HEAD SHA, mergeability, exclusive HEAD ownership and allowed
+paths; it waits for the required GitHub Actions checks on that SHA and demands
+the github-actions source. A title/body edit also demands freshly started
+hygiene before proceeding. The guarded scenario and independent verification
+then run and finish revalidates tier-1, SHA and admission eligibility.
+
+Low-risk allowlisted paths: src/, tests/, examples/, general docs/ and README.md.
+Protected paths include workflows, CI scripts, contracts, dependency manifests,
+Makefile, ADRs and operations policy. Forks and authors without write access
+never take the automatic route. Those cases keep the maintainer-ready path.
+
+Both gate workflows now isolate the cross-repository read-only deploy key:
+the credential-bearing source job reads the pinned SHA as data, checks out
+the partner repo, and exports a Git bundle; a separate secrets-free scenarios
+job downloads that bundle and runs the untrusted PR with a read-only token.
+The bundle preserves the actual Git commit identity needed by evidence checks
+without copying Git credential configuration. No source file from the PR is
+executed in the credential-bearing job.
+
+Activation is explicit: repository owner sets AUTO_ADMISSION_ENABLED=true
+as an Actions variable **only after** ADR-0026 approval, paired PR review,
+runtime/test verification and CI recovery. The variable is not set by this PR.
+With the variable unset, all previous ready semantics remain in effect.
+Model findings remain advisory; no automatic merge is enabled.
+
+Adoption checklist:
+
+1. Confirm owner approval of ADR-0026 (amending #277).
+2. Merge reviewed PPMA change, then merge matching Health Suite change,
+   respecting its main-to-main plan sync check. Keep the flag disabled
+   until both repositories are aligned.
+3. Restore hosted Actions, verify the source bundle is valid, S1/S2 pass,
+   and no secret appears in execution Job environments.
+4. Execute red/green tests: low-risk green auto-passes; red CI, stale SHA,
+   high-risk path, fork, changed title and broken evidence cannot pass.
+5. Enable separately per repository and observe audit logs and resource cost.
+
+Local no-provider tests:
+
+    uv run --locked pytest -q tests/ci/test_ci_gate.py tests/ci/test_ci_auto_gate.py tests/ci/test_ci_integrity_gate.py
+
+Until the paired deployment and validations complete, auto admission is
+implemented but not established as an effective hosted merge policy.
