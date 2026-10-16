@@ -110,3 +110,41 @@ def test_a_handed_in_agent_keeps_its_own_clock(tmp_path: Path) -> None:
     agent = FakeAgent()
     app = build("demo", sandbox_root=tmp_path / "sandbox", core="v0", agent_instance=agent)
     assert app.state.demo.current.core._events._asks._agent is agent
+
+
+# ----------------------------------------------------------------- the default Core (#305)
+
+
+def test_the_default_core_is_v0_on_the_fake_agent(tmp_path: Path) -> None:
+    from ppma.bootstrap import _wire
+    from ppma.core.v0 import EpistemicCoreV0
+    from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+    from ppma.hyper_agent.adapters.agents.routing import RoutingAgent
+
+    app = build("fake", sandbox_root=tmp_path / "fake")
+    assert isinstance(app.state.core, EpistemicCoreV0)
+    _, core, _ = _wire(tmp_path / "wired")
+    assert isinstance(core, EpistemicCoreV0)
+    agent = core._events._asks._agent
+    assert isinstance(agent, RoutingAgent)
+    assert isinstance(agent._default, FakeAgent)
+
+
+def test_cli_serve_defaults_to_core_v0(monkeypatch: pytest.MonkeyPatch) -> None:
+    import uvicorn
+
+    import ppma.cli as cli
+
+    seen: dict[str, Any] = {}
+
+    def fake_build(profile: str, **kwargs: Any) -> Any:
+        seen.update(kwargs, profile=profile)
+        return object()
+
+    monkeypatch.setattr(cli, "build", fake_build)
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
+    assert cli.main(["serve"]) == 0
+    assert seen["core"] == "v0"
+    assert seen["agent"] == "fake"
+    assert cli.main(["serve", "--core", "legacy"]) == 0
+    assert seen["core"] == "legacy"

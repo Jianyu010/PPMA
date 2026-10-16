@@ -184,8 +184,9 @@ The persistent, doorbell-triggered daemon.
 
 Runtime executes routing and lifecycle. It never decides domain truth or commits state.
 
-**Demo profile (built, PPMA#54).** `bootstrap.build("demo")` enters typed intake and action
-through the single `Deliberation.run` path. Intake admits source-bound observations, applies the
+**Demo profile under `--core legacy` (built, PPMA#54; v0 is the default since #307).**
+`bootstrap.build("demo", core="legacy")` enters typed intake and action through the single
+`Deliberation.run` path. Intake admits source-bound observations, applies the
 pure memory kernel, consolidates eligible items and maintains surface pointers in one versioned
 commit. A committed surface change triggers action; proposals pass the manifest gate and calibrated
 command scoring before commit. Each surface change is committed as a pending review attributed
@@ -281,12 +282,14 @@ stored by Storage and written only through `commit`. Only the Epistemic Core use
 of that component, not a peer (decided 2026-10-13; moved inside `core/` by #186). Details in §4
 and §5.
 
-### Epistemic Core v0 — `src/ppma/core/{surface,plugins,skeleton,ingestor,commander,v0}/` (built; `--core v0`)
+### Epistemic Core v0 — `src/ppma/core/{surface,plugins,skeleton,ingestor,commander,v0}/` (built; the default Core)
 
 The Core rebuilt around one idea (spec `docs/specs/epistemic-core-v0.md`, PPMA#256/#281): **the
 surface is everything a model ever sees, and every model call goes through one boundary**,
-`ask` (`hyper_agent/ports/ask.py`). Built beside the pipeline above and selected in `bootstrap`
-with `--core v0`; `--core legacy` (the default) is unchanged and stays the 2026-10-21 fallback.
+`ask` (`hyper_agent/ports/ask.py`). Built beside the pipeline above and the default since #307
+(`--core v0`, `--agent fake` unless told otherwise); `--core legacy` selects the pipeline above for
+one PR cycle and stays the 2026-10-21 fallback, until #278 removes it (plan
+`docs/plans/2026-10-16-main-swap.md`).
 The implementation plan (`docs/plans/2026-10-16-core-v0-implementation.md`) is the map of the
 modules and their record shapes; its §12 lists where the code deviates from the spec and why.
 
@@ -392,8 +395,9 @@ A JEV-class adapter returns a calibrated probability (`calibrated=True`); LLM or
 `calibrated=False`, and the calibration layer maps it (ADR-0016).
 
 Routing (which adapter serves which port for which task) is configuration in `bootstrap`. Every port
-has a deterministic `fake` adapter — used by all tests and by `ppma serve --profile fake`, the mock
-backend app repos develop against. For the 10-21 demo one OpenAI-compatible adapter answers every
+has a deterministic `fake` adapter; under the default v0 Core the one `fake` agent behind `ask` plays
+that part, used by all tests and by `ppma serve --profile fake`, the mock backend app repos develop
+against. For the 10-21 demo one OpenAI-compatible adapter answers every
 port, recorded and replayed (ADR-0022). The ports are internal and unversioned until they need to be
 published.
 

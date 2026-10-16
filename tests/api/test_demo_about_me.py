@@ -32,7 +32,7 @@ def about_me_texts(entries: list[dict[str, Any]]) -> list[str]:
 async def test_suite_guide_and_received_mail_stay_out_of_about_me(tmp_path: Path) -> None:
     guide = tmp_path / "health.md"
     guide.write_text("---\nsuite: health\n---\n# The health suite guide\n", encoding="utf-8")
-    app = build("demo", sandbox_root=tmp_path / "sandbox", suite_guide=guide)
+    app = build("demo", core="legacy", sandbox_root=tmp_path / "sandbox", suite_guide=guide)
     async with app.router.lifespan_context(app):
         await register(app)
         await send(

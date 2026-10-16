@@ -17,15 +17,18 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--profile", default="fake", choices=["fake", "demo"])
     serve.add_argument(
         "--core",
-        default="legacy",
-        choices=["legacy", "v0"],
-        help="The Epistemic Core: the legacy pipeline (default) or v0 (spec epistemic-core-v0).",
+        default="v0",
+        choices=["v0", "legacy"],
+        help=(
+            "The Epistemic Core: v0 (default; spec epistemic-core-v0) or the legacy pipeline, "
+            "kept for one PR cycle (PPMA#305)."
+        ),
     )
     serve.add_argument(
         "--agent",
         default="fake",
         choices=["fake", "claude-code", "openai"],
-        help="The agent behind every model question under --core v0 (default fake).",
+        help="The agent behind every model question (default fake).",
     )
     serve.add_argument(
         "--agent-model", help="Model for --agent claude-code (default claude-sonnet-5-5)."

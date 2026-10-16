@@ -193,6 +193,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   decision, import chunks run the post-entry hooks, the demo agent reads the demo clock. The plan
   and its deviations from the spec: `docs/plans/2026-10-16-core-v0-implementation.md` (§12);
   ADRs follow on acceptance.
+- 2026-10-16 — **v0 is the default Core (#307, plan #305 §3.1)**: `ppma serve` and
+  `bootstrap.build()` wire `EpistemicCoreV0` with `--agent fake` unless `--core legacy` is given;
+  `make check` and `make conformance-fake` run on v0. The legacy pipeline and its fixture take stay
+  behind `--core legacy` for one PR cycle (the 2026-10-21 fallback) and go with #278 (plan §5).
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
@@ -349,7 +353,7 @@ make check                           # full gate — identical to CI
 make lint | types | arch | test      # individual steps of the gate
 make fmt                             # auto-fix formatting and lint
 make contracts                       # re-export contracts/generated/ (contracts-check verifies)
-uv run ppma serve --profile fake     # local backend on fake adapters (app-dev mock)
+uv run ppma serve --profile fake     # local backend: v0 Core on the fake agent (app-dev mock)
 make hygiene | secrets               # tier 1 PR rules (needs gh) / secrets scan (needs gitleaks)
 make scenarios [repeat=N]            # tier 3: S1+S2 takes; needs the suite in SUITE_DIR + its `make install`
 make scenarios-bless                 # re-record ci/golden/ after an intended behaviour change

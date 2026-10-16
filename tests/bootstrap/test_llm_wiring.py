@@ -260,7 +260,7 @@ def test_llm_mode_converse_uses_the_injected_transport(tmp_path: Path) -> None:
     client = LLMClient(base_url="http://x/v1", model="m", post=transport, retry_delay=0.0)
     root = tmp_path / "llm"
     root.mkdir()
-    _, core, _ = _wire(root, demo=True, inference_mode="llm", client=client)
+    _, core, _ = _wire(root, core="legacy", demo=True, inference_mode="llm", client=client)
 
     handled = asyncio.run(core.handle(_converse_trigger(), INTERACTIVE))
 
@@ -274,7 +274,7 @@ def test_builtin_mode_converse_does_not_use_the_transport(tmp_path: Path) -> Non
     client = LLMClient(base_url="http://x/v1", model="m", post=transport, retry_delay=0.0)
     root = tmp_path / "builtin"
     root.mkdir()
-    _, core, _ = _wire(root, demo=True, inference_mode="builtin", client=client)
+    _, core, _ = _wire(root, core="legacy", demo=True, inference_mode="builtin", client=client)
 
     asyncio.run(core.handle(_converse_trigger(), INTERACTIVE))
 
@@ -289,7 +289,7 @@ def test_llm_mode_triage_uses_the_attend_gate_without_a_model_call(tmp_path: Pat
     client = LLMClient(base_url="http://x/v1", model="m", post=transport, retry_delay=0.0)
     root = tmp_path / "gate-llm"
     root.mkdir()
-    runtime, _, _ = _wire(root, demo=True, inference_mode="llm", client=client)
+    runtime, _, _ = _wire(root, core="legacy", demo=True, inference_mode="llm", client=client)
 
     lane = asyncio.run(runtime._router.route(helpers.event("s1", "notes.page_saved")))
 
@@ -302,7 +302,7 @@ def test_llm_mode_triage_uses_the_attend_gate_without_a_model_call(tmp_path: Pat
 def test_builtin_mode_keeps_its_own_triage_decider(tmp_path: Path) -> None:
     root = tmp_path / "gate-builtin"
     root.mkdir()
-    runtime, _, _ = _wire(root, demo=True, inference_mode="builtin")
+    runtime, _, _ = _wire(root, core="legacy", demo=True, inference_mode="builtin")
 
     lane = asyncio.run(runtime._router.route(helpers.event("s1", "notes.page_saved")))
 
@@ -346,21 +346,31 @@ def test_build_llm_without_base_url_is_a_clear_error(
 ) -> None:
     monkeypatch.delenv("PPMA_LLM_BASE_URL", raising=False)
     with pytest.raises(ValueError, match="PPMA_LLM_BASE_URL"):
-        build("demo", sandbox_root=tmp_path, inference="llm")
+        build("demo", core="legacy", sandbox_root=tmp_path, inference="llm")
 
 
 def test_build_replay_does_not_require_a_base_url(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("PPMA_LLM_BASE_URL", raising=False)
-    app = build("demo", sandbox_root=tmp_path, inference="replay", cassette=tmp_path / "take.json")
+    app = build(
+        "demo",
+        core="legacy",
+        sandbox_root=tmp_path,
+        inference="replay",
+        cassette=tmp_path / "take.json",
+    )
     assert app is not None
 
 
 def test_build_rejects_inference_with_fixtures(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="fixtures"):
         build(
-            "demo", sandbox_root=tmp_path, inference="llm", inference_fixtures=tmp_path / "f.json"
+            "demo",
+            core="legacy",
+            sandbox_root=tmp_path,
+            inference="llm",
+            inference_fixtures=tmp_path / "f.json",
         )
 
 
@@ -420,19 +430,21 @@ def test_build_default_settle_timeout_per_inference(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PPMA_LLM_BASE_URL", "http://127.0.0.1:1/v1")
-    builtin = build("demo", sandbox_root=tmp_path / "builtin")
+    builtin = build("demo", core="legacy", sandbox_root=tmp_path / "builtin")
     assert _settle_timeout(builtin) == 5.0
     replay = build(
         "demo",
+        core="legacy",
         sandbox_root=tmp_path / "replay",
         inference="replay",
         cassette=tmp_path / "replay.json",
     )
     assert _settle_timeout(replay) == 5.0
-    llm = build("demo", sandbox_root=tmp_path / "llm", inference="llm")
+    llm = build("demo", core="legacy", sandbox_root=tmp_path / "llm", inference="llm")
     assert _settle_timeout(llm) == 600.0
     record = build(
         "demo",
+        core="legacy",
         sandbox_root=tmp_path / "record",
         inference="record",
         cassette=tmp_path / "record.json",
@@ -444,14 +456,14 @@ def test_build_explicit_settle_timeout_overrides_the_default(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PPMA_LLM_BASE_URL", "http://127.0.0.1:1/v1")
-    app = build("demo", sandbox_root=tmp_path, inference="llm", settle_timeout=12.5)
+    app = build("demo", core="legacy", sandbox_root=tmp_path, inference="llm", settle_timeout=12.5)
     assert _settle_timeout(app) == 12.5
 
 
 @pytest.mark.parametrize("seconds", [0.0, -1.0])
 def test_build_rejects_a_non_positive_settle_timeout(tmp_path: Path, seconds: float) -> None:
     with pytest.raises(ValueError, match="greater than 0"):
-        build("demo", sandbox_root=tmp_path, settle_timeout=seconds)
+        build("demo", core="legacy", sandbox_root=tmp_path, settle_timeout=seconds)
 
 
 def test_cli_settle_timeout_non_positive_exits_two() -> None:
@@ -481,6 +493,7 @@ def test_live_inference_lanes_use_the_long_retry_window(tmp_path: Path) -> None:
     client = LLMClient(base_url="http://x/v1", model="m", post=FakeTransport([]), retry_delay=0.0)
     runtime, _, _ = _wire(
         record_root,
+        core="legacy",
         demo=True,
         inference_mode="record",
         client=client,
@@ -495,12 +508,12 @@ def test_builtin_and_fake_lanes_keep_the_default_retry_window(tmp_path: Path) ->
 
     builtin_root = tmp_path / "builtin"
     builtin_root.mkdir()
-    builtin_runtime, _, _ = _wire(builtin_root, demo=True, inference_mode="builtin")
+    builtin_runtime, _, _ = _wire(builtin_root, core="legacy", demo=True, inference_mode="builtin")
     assert _lane_retries(builtin_runtime) == {DEFAULT_RETRY}
 
     fake_root = tmp_path / "fake"
     fake_root.mkdir()
-    fake_runtime, _, _ = _wire(fake_root)
+    fake_runtime, _, _ = _wire(fake_root, core="legacy")
     assert _lane_retries(fake_runtime) == {DEFAULT_RETRY}
 
 
@@ -514,22 +527,27 @@ def test_build_default_intake_batch_size_per_inference(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PPMA_LLM_BASE_URL", "http://127.0.0.1:1/v1")
-    assert _intake_batch_size(build("demo", sandbox_root=tmp_path / "builtin")) == 1
-    assert _intake_batch_size(build("demo", sandbox_root=tmp_path / "llm", inference="llm")) == 25
+    assert _intake_batch_size(build("demo", core="legacy", sandbox_root=tmp_path / "builtin")) == 1
+    assert (
+        _intake_batch_size(
+            build("demo", core="legacy", sandbox_root=tmp_path / "llm", inference="llm")
+        )
+        == 25
+    )
 
 
 def test_build_explicit_intake_batch_size_overrides_the_default(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PPMA_LLM_BASE_URL", "http://127.0.0.1:1/v1")
-    app = build("demo", sandbox_root=tmp_path, inference="llm", intake_batch_size=7)
+    app = build("demo", core="legacy", sandbox_root=tmp_path, inference="llm", intake_batch_size=7)
     assert _intake_batch_size(app) == 7
 
 
 @pytest.mark.parametrize("size", [0, -1])
 def test_build_rejects_a_non_positive_intake_batch_size(tmp_path: Path, size: int) -> None:
     with pytest.raises(ValueError, match="at least 1"):
-        build("demo", sandbox_root=tmp_path, intake_batch_size=size)
+        build("demo", core="legacy", sandbox_root=tmp_path, intake_batch_size=size)
 
 
 def test_cli_intake_batch_size_non_positive_exits_two() -> None:

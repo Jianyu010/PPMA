@@ -12,7 +12,7 @@ from ppma.runtime.demo.clock import DemoClock
 @pytest.mark.anyio
 async def test_stale_hub_action_timer_queues_no_action(tmp_path: Path) -> None:
     clock = DemoClock()
-    runtime, _, _ = _wire(tmp_path, clock=clock.now, sleep=clock.sleep, demo=True)
+    runtime, _, _ = _wire(tmp_path, core="legacy", clock=clock.now, sleep=clock.sleep, demo=True)
     try:
         trigger = TimerTrigger(
             "demo",
