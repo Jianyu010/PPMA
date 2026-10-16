@@ -119,6 +119,7 @@ class EpistemicCore:
         )
         self._ingest_locks: dict[str, asyncio.Lock] = {}
         self._command_locks: dict[str, asyncio.Lock] = {}
+        self._rewake: set[str] = set()
 
     # ------------------------------------------------------------------ Core Protocol
     async def start(self) -> None:
@@ -319,19 +320,28 @@ class EpistemicCore:
         lock = self._command_lock(space)
         trigger_ref = f"surface:{trigger.version}"
         if lock.locked():
+            # The running wake runs once more before it lets go of the lock, so a wake record
+            # committed after its last round is not left behind. Flag and check happen with no
+            # ``await`` between the holder's last check and its release.
+            self._rewake.add(space)
             return await self._noop(
                 space, "a wake is running; this change joins the next one", trigger=trigger_ref
             )
         async with lock:
             handled: Handled | None = None
-            for _ in range(WAKE_ROUNDS):
+            rounds = 0
+            while rounds < WAKE_ROUNDS:
+                rounds += 1
+                self._rewake.discard(space)
                 result = await self._wake.run(space, trigger=trigger_ref)
-                if result is None:
+                if result is None and space not in self._rewake:
                     break
-                handled = result
-            if handled is None:
-                return await self._noop(space, "no wake is due", trigger=trigger_ref)
-            return handled
+                handled = result or handled
+        # The lock is released before the NOOP commit: a trigger that arrives meanwhile takes the
+        # lock and runs its own wake instead of joining one that has already ended.
+        if handled is None:
+            return await self._noop(space, "no wake is due", trigger=trigger_ref)
+        return handled
 
     # ------------------------------------------------------------------ helpers
     async def _noop(
