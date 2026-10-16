@@ -91,8 +91,10 @@ redesign than this ADR; it would need its own).
    bridge re-checks what goes to an app. That needs labels on the shared ports: every `ContextBlock`,
    `Attachment` and the envelope's `ContextItem` gains a set of sensitivity labels (`health`,
    `financial`, `personal`, `general`; #137's set) that the Core's gate stamps before a request is
-   routed, and an engine must be cleared for **every** label on everything it receives (mixed
-   context is never reduced to one label). This
+   routed. Free text the Core writes into a request (instructions, question; an envelope's goal,
+   completion criteria and stop conditions) can carry the same data, so each request and envelope
+   also carries the **union** of the labels of everything that informed it. An engine must be
+   cleared for every label in that union (mixed context is never reduced to one label). This
    is a port change under decision 2, made with #159. Until it lands, the Core's gate is the only
    check.
 

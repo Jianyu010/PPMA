@@ -31,7 +31,9 @@ what it may never do, and what a harness must guarantee.
    lifetime, what was delivered) is committed by the Core like any other state (invariant 3).
    After a restart, the Runtime reads the committed records and hands each live mission's
    snapshot to Missions to resume the run; Missions keeps only its sandbox and run-local
-   scratch (#171).
+   scratch (#171). Each run has a run-attempt id in the record; once missions run outside PPMA's
+   process (#164), a resume first tries to reattach to that attempt and starts a new one only
+   when the old one is confirmed gone, so a restart never runs a mission twice.
 
 2. **Missions does not own** the decision to start, extend or end a mission, or the review of its
    proposals (Epistemic Core); lanes and timers (Runtime); attention (surfaces, in the Core);
@@ -54,8 +56,11 @@ what it may never do, and what a harness must guarantee.
 
    Inputs that arrive while a mission runs (decision 4) need a second channel: the `Harness` port
    gains a typed mailbox per running mission (`deliver(mission_id, input)`), which Missions writes
-   to and the harness reads. It is added with #170 under ADR-0028 decision 2; until then a
-   mission has no inputs after it starts, and a new input means a new dispatch.
+   to and the harness reads. Delivery is at-least-once: each input carries the id of the ledger
+   event it came from, the Core commits it as pending for the mission and marks it delivered on
+   the harness's acknowledgement, and a resumed mission is re-sent its pending inputs, so a harness
+   must ignore an id it has already seen. It is added with #170 under ADR-0028 decision 2; until
+   then a mission has no inputs after it starts, and a new input means a new dispatch.
 
 6. **The Harness edge.** A `Harness` implementation must:
    - write only inside the envelope's `workspace`;
@@ -67,8 +72,13 @@ what it may never do, and what a harness must guarantee.
      outage from a mission that cannot succeed (a field added to `DispatchResult` with the next
      `Harness` port change).
 
-   Missions enforces the budget and deadline itself as well, so a harness that ignores them is
-   still cut off. Every ending is a staged result, never an exception. On a cooperative stop the
+   Budgets are enforced where the spend is visible. Missions enforces wall time and the deadline
+   itself, by cancellation, so a harness that ignores them is still cut off. Token and cost
+   limits are enforced per call: a harness spends only through `ask`, and HyperAgent's call policy
+   (#157) refuses a call that would exceed the mission's remaining budget. A harness whose engine
+   spends outside `ask` (a third-party agent with its own model access) needs live usage reports
+   to be capped; until it has them it runs with a wall-time limit only, and that is said in its
+   adapter. Every ending is a staged result, never an exception. On a cooperative stop the
    harness returns its report and artifacts so far, marked by its outcome. On a hard kill nothing
    comes back through `run`, so the staged result holds only what Missions itself can see: the
    outcome, the workspace's artifacts and the last checkpoint the harness wrote there. Long-lived

@@ -35,7 +35,10 @@ connection and ingress can check the binding).
    updates it; it never issues a credential. `POST /v0/apps/{app}/token` (owner only) mints the
    app's token and returns it once; calling it again rotates (decision 6). A caller that lost the
    response mints again with `revoke_previous=true`, which invalidates the lost token at once
-   (no grace period). PPMA stores only a hash.
+   (no grace period). PPMA stores only a hash. Credential records (hash, app, validity window,
+   revocation) are state like a manifest: the Core commits them through `core.commit` (as it does
+   for manifest registration), and the `Authenticator` reads the committed records, so a rotation
+   or a revocation survives a restart.
 
 4. **The binding is checked before anything is recorded.** The API keeps the principal the
    `Authenticator` returns and hands it to ingress with the batch (`Doorbell.ingest` and
@@ -56,13 +59,16 @@ connection and ingress can check the binding).
 
 7. **Dev auth stays for development.** `--profile fake` keeps permissive auth by default so app
    repos keep working; `--auth strict` turns the real check on in any profile. The `/_demo` and
-   `/_local` routes stay loopback-only.
+   `/_local` routes carry no app auth, so a server that mounts them refuses to bind a
+   non-loopback address (the CLI checks the host at start; the routes also reject a non-loopback
+   client), whatever `--auth` says.
 
 8. **Contract change is additive.** The token route, the `forbidden` error code and revoke; a
    0.x minor bump with a CHANGELOG entry; `docs/contract.md` §8 says this instead of "an open
-   question". Conformance gains tests that run when the backend reports strict auth (wrong
-   `source.app` rejected with nothing recorded; another app's stream refused; an app token
-   refused on cross-app reads and converse; a revoked token gets `401`).
+   question". Conformance gains a strict-auth mode, chosen by the runner, not detected
+   from the backend: it is given the owner token, mints app tokens itself, and requires that a wrong
+   `source.app` is rejected with nothing recorded, another app's stream is refused, an app token
+   is refused on cross-app reads and converse, and a revoked token gets `401`.
 
 ## Consequences
 
@@ -74,7 +80,7 @@ connection and ingress can check the binding).
   app registers its manifest and mints its token with the owner token, and hands the token to the
   app; *Unlink* revokes it.
 - Implementation stays behind the existing `Authenticator` port in `api/`, wired by `bootstrap`.
-  The Runtime's ingress takes the principal as an argument (decision 4); the Epistemic Core is
-  unchanged.
+  The Runtime's ingress takes the principal as an argument (decision 4); the Epistemic Core gains
+  only the credential records it commits (decision 3).
 - Not in v0: user accounts, several users per install (#166), OAuth for PPMA itself, per-tool
   scopes on app tokens.
