@@ -31,7 +31,6 @@ from ppma.core.decisions import (
     Delta,
     StaleDecision,
 )
-from ppma.core.memory.hub import Hub
 from ppma.core.observations import (
     LedgerObserved,
     Observation,
@@ -443,34 +442,6 @@ class Committer:
                     },
                 )
             )
-        if decision.dispatch is not None and decision.dispatch.hub_id and dispatch_id:
-            hub_key = f"surface/hubs/{decision.dispatch.hub_id}"
-            current = next(
-                (change.value for change in reversed(changes) if change.key == hub_key), None
-            )
-            if current is None:
-                hub_record = await self._state.get(space, hub_key)
-                current = hub_record.value if hub_record else None
-            if current is not None:
-                hub = Hub.model_validate(current).with_dispatch(dispatch_id)
-                changes = [change for change in changes if change.key != hub_key]
-                changes.append(StateChange(key=hub_key, value=hub.model_dump(mode="json")))
-        for draft_index, draft in enumerate(decision.commands):
-            if draft.hub_id is None:
-                continue
-            hub_key = f"surface/hubs/{draft.hub_id}"
-            current = next(
-                (change.value for change in reversed(changes) if change.key == hub_key), None
-            )
-            if current is None:
-                record = await self._state.get(space, hub_key)
-                current = record.value if record else None
-            if current is not None:
-                hub = Hub.model_validate(current).with_command(
-                    command_id(decision.decision_id, draft_index)
-                )
-                changes = [change for change in changes if change.key != hub_key]
-                changes.append(StateChange(key=hub_key, value=hub.model_dump(mode="json")))
         try:
             result = await self._state.commit(
                 space, changes, provenance, expected_version=decision.expected_version

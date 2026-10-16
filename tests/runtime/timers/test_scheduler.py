@@ -29,7 +29,7 @@ async def save(
                     "timer_id": "t1",
                     "due_at": due.isoformat(),
                     "status": status,
-                    "payload": {"kind": "hub_action", "hub_id": "h1"},
+                    "payload": {"kind": "plan_step", "plan_id": "p1"},
                 },
             ),
         ),
@@ -57,7 +57,7 @@ async def test_schedules_committed_timer_once_at_virtual_deadline() -> None:
     await settle()
     assert len(fired) == 1
     assert isinstance(fired[0], TimerTrigger)
-    assert fired[0].payload["kind"] == "hub_action"
+    assert fired[0].payload["kind"] == "plan_step"
     assert fired[0].payload["timer_version"] == 1
     await scheduler.refresh("demo")
     await settle()
@@ -167,7 +167,7 @@ async def test_a_day_jump_fires_hourly_timers_in_order_with_their_own_due_times(
                     "timer_id": f"t{index:02d}",
                     "due_at": (NOW + timedelta(hours=index + 1)).isoformat(),
                     "status": "pending",
-                    "payload": {"kind": "hub_action", "hub_id": "h1"},
+                    "payload": {"kind": "plan_step", "plan_id": "p1"},
                 },
             )
             for index in order

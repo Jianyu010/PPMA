@@ -44,7 +44,6 @@ ACTIVITY_WINDOW = 20
 _COMMANDS = "commands/"
 _LABELS = "calibration/labels/"
 _DISPATCHES = "dispatches/"
-_HUBS = "surface/hubs/"
 _IN_FLIGHT = (DispatchStatus.QUEUED, DispatchStatus.RUNNING, DispatchStatus.REVIEWING)
 _SUMMARY_LIMIT = 72
 _READ_ATTEMPTS = 5
@@ -90,8 +89,6 @@ class Activity:
     ended_wall: datetime | None = None
     decision_id: str | None = None
     activation: str | None = None
-    label_pending: bool = False
-    """The hub's name is still to be read into ``summary`` (done best-effort by ``snapshot``)."""
 
     def render(self) -> Snapshot:
         """The JSON-ready shape of one activity (``started_at``/``started_wall`` ISO strings)."""
@@ -116,7 +113,7 @@ class DemoActivity:
     ``sim_clock`` and ``wall_clock`` are injected so tests are deterministic: ``sim_clock`` is the
     take's :class:`~ppma.runtime.demo.clock.DemoClock` (activity and wait instants), ``wall_clock``
     is a real UTC clock (when a call actually returned). ``state`` is only read, to report
-    outstanding commands/dispatches and to name the hub an action pass reviews.
+    outstanding commands/dispatches.
     """
 
     def __init__(
@@ -141,11 +138,10 @@ class DemoActivity:
         """Record a running activity for a trigger a lane is handing to the Core.
 
         Synchronous and store-free: the board is diagnostic, so it must never delay (or, by
-        failing, stop) the hand-off. A hub's name is read later, best-effort, by ``snapshot``.
+        failing, stop) the hand-off.
         """
         space = trigger.space
         kind, ref = self._identify(trigger)
-        hub_id = self._hub_id(trigger)
         seq = self._heads.get(space, 0) + 1
         self._heads[space] = seq
         activity = Activity(
@@ -154,11 +150,10 @@ class DemoActivity:
             lane=lane,
             trigger_kind=kind,
             trigger_ref=ref,
-            hub_id=hub_id,
+            hub_id=None,  # no v0 meaning (spec §16): the field stays for the status shape
             summary=self._summary(trigger),
             started_at=self._sim_clock(),
             started_wall=self._wall_clock(),
-            label_pending=isinstance(trigger, SurfaceChangedTrigger) and hub_id is not None,
         )
         # History is strictly the newest ``window`` by seq; running activities are tracked on
         # their own, so one that runs long is still reported as working (and never pushes a
@@ -221,7 +216,6 @@ class DemoActivity:
         # below there is no `await`, so no commit and no board change can interleave. An outcome's
         # activity is finished only after its commit, so a finished outcome is never rendered next
         # to its command still waiting. Keep this tail free of `await`.
-        await self._label_hubs(space)
         waiting_for, failed_dispatches = await self._waiting_for(space)
         waiting_for += self._retry_waits(space)
         running = list(self._running.get(space, {}).values())
@@ -269,35 +263,6 @@ class DemoActivity:
             return "intake"
         return "other"
 
-    @staticmethod
-    def _hub_id(trigger: Trigger) -> str | None:
-        if isinstance(trigger, SurfaceChangedTrigger):
-            for key in trigger.diff:
-                if key.startswith(_HUBS):
-                    return key.removeprefix(_HUBS)
-            return None
-        if isinstance(trigger, TimerTrigger):
-            hub_id = trigger.payload.get("hub_id")
-            return str(hub_id) if hub_id else None
-        return None
-
-    async def _label_hubs(self, space: str) -> None:
-        """Name the hub each action pass reviews (once each); a failed read keeps the default."""
-        pending = [
-            activity
-            for activity in [*self._recent.get(space, []), *self._running.get(space, {}).values()]
-            if activity.label_pending
-        ]
-        for activity in pending:
-            activity.label_pending = False  # one attempt, even if two snapshots overlap
-            try:
-                label = await self._hub_label(space, activity.hub_id)
-            except Exception:  # diagnostics only: a broken read never breaks /_demo/status
-                LOG.warning("demo activity: could not read hub %s", activity.hub_id, exc_info=True)
-                continue
-            if label:
-                activity.summary = f"reviewing {label}"
-
     def _summary(self, trigger: Trigger) -> str:
         if isinstance(trigger, EventTrigger):
             return f"taking in {trigger.message.type} from {trigger.message.source.app}"
@@ -313,15 +278,6 @@ class DemoActivity:
         if isinstance(trigger, UserMessageTrigger):
             return "answering a message"
         return "working"
-
-    async def _hub_label(self, space: str, hub_id: str | None) -> str | None:
-        if self._state is None or hub_id is None:
-            return None
-        record = await self._state.get(space, f"{_HUBS}{hub_id}")
-        if record is None:
-            return None
-        summary = record.value.get("summary")
-        return _clip(summary) if isinstance(summary, str) and summary else None
 
     # ------------------------------------------------------------------ waits
     def _retry_waits(self, space: str) -> list[Snapshot]:
