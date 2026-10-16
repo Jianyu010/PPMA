@@ -154,6 +154,26 @@ def test_record_reuses_an_already_recorded_answer(tmp_path: Path) -> None:
     assert inner.calls == 2
 
 
+class _Slow(_Counting):
+    """Answers identically every time, after yielding, so two asks can race past the lookup."""
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        await asyncio.sleep(0.01)
+        return await super().ask(request)
+
+
+def test_identical_racing_answers_still_report_the_second_as_a_hit(tmp_path: Path) -> None:
+    async def race() -> tuple[AskAnswer, AskAnswer]:
+        agent = ReplayAgent(_store(tmp_path / "take.json", "record"), _Slow())
+        first, second = await asyncio.gather(agent.ask(_request()), agent.ask(_request()))
+        return first, second
+
+    first, second = asyncio.run(race())
+    assert first.json == second.json, "a deterministic inner agent answers the same twice"
+    adapters = sorted(answer.provenance.adapter for answer in (first, second))
+    assert adapters == ["record:fake", "replay:fake"]
+
+
 def test_record_mode_requires_an_inner_agent(tmp_path: Path) -> None:
     with pytest.raises(CassetteError, match="requires an inner agent"):
         ReplayAgent(_store(tmp_path / "ask.json", "record"))
