@@ -1,0 +1,237 @@
+#!/bin/sh
+# One-step install for PPMA (#284): the `ppma` backend plus the PPMA desktop app.
+#
+#   curl -fsSL <raw URL of this file> | sh            # once the repo is public
+#   gh api repos/Jianyu010/PPMA/contents/scripts/install.sh -H 'Accept: application/vnd.github.raw' | sh
+#   sh scripts/install.sh                             # from a checkout
+#   ... | sh -s -- --uninstall                        # uninstall the same way
+#
+# What it does (macOS and Linux; Windows is install.ps1, planned):
+#   1. installs uv if it is missing (astral.sh's official installer);
+#   2. fetches PPMA (gh, then git over ssh, while the repo is private) and installs the `ppma`
+#      command with `uv tool install` (its own Python; nothing touches the system Python);
+#   3. downloads the official Electron runtime, checks its SHA-256, and puts the desktop shell
+#      in it: ~/Applications/PPMA.app (macOS) or ~/.local/share/ppma/desktop + a menu entry (Linux);
+#   4. writes ~/.config/ppma/desktop.json and opens PPMA.
+#
+# Options (environment):
+#   PPMA_SOURCE=<path>   install from a local checkout instead of fetching (development)
+#   PPMA_REF=<ref>       branch or tag to fetch (default: main)
+#   PPMA_REPO=<repo>     owner/name on GitHub (default: Jianyu010/PPMA)
+#   PPMA_PORT=<port>     loopback port PPMA listens on (default: 8765)
+#   PPMA_NO_OPEN=1       don't open PPMA at the end
+# Flags:
+#   --uninstall          remove the app and the `ppma` command; keeps ~/.config/ppma and your data
+#
+# Re-running upgrades in place. Your data and settings are never touched.
+
+set -eu
+
+ELECTRON_VERSION="44.4.5"
+REPO="${PPMA_REPO:-Jianyu010/PPMA}"
+REF="${PPMA_REF:-main}"
+PORT="${PPMA_PORT:-8765}"
+CONFIG_DIR="$HOME/.config/ppma"
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/ppma"
+BUNDLE_ID="com.thinkflowlab.ppma"
+
+say() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
+die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+need() { command -v "$1" >/dev/null 2>&1 || die "$1 is required but not installed"; }
+
+OS="$(uname -s)"
+ARCH="$(uname -m)"
+case "$OS" in
+  Darwin) PLATFORM=darwin; APP_DIR="$HOME/Applications/PPMA.app" ;;
+  Linux) PLATFORM=linux; APP_DIR="$HOME/.local/share/ppma/desktop" ;;
+  *) die "unsupported system: $OS (Windows: use install.ps1)" ;;
+esac
+case "$ARCH" in
+  arm64 | aarch64) EARCH=arm64 ;;
+  x86_64 | amd64) EARCH=x64 ;;
+  *) die "unsupported CPU: $ARCH" ;;
+esac
+
+# ------------------------------------------------------------------ uninstall
+
+if [ "${1:-}" = "--uninstall" ]; then
+  say "Removing the PPMA app"
+  if [ "$PLATFORM" = darwin ]; then
+    osascript -e 'quit app "PPMA"' >/dev/null 2>&1 || true
+  else
+    # SIGTERM makes the shell quit properly, which stops the PPMA it started.
+    pkill -TERM -f "$APP_DIR/electron" 2>/dev/null || true
+    sleep 2
+    rm -f "$HOME/.local/share/applications/ppma.desktop" "$HOME/.local/bin/ppma-app"
+  fi
+  rm -rf "$APP_DIR"
+  if command -v uv >/dev/null 2>&1; then
+    say "Removing the ppma command"
+    uv tool uninstall ppma >/dev/null 2>&1 || true
+  fi
+  rm -f "$CONFIG_DIR/desktop.json"
+  say "Done. Your settings and data in $CONFIG_DIR were kept; delete that folder to remove them too."
+  exit 0
+fi
+
+need curl
+need unzip
+
+# ------------------------------------------------------------------ 1. uv
+
+if ! command -v uv >/dev/null 2>&1; then
+  if [ -x "$HOME/.local/bin/uv" ]; then
+    PATH="$HOME/.local/bin:$PATH"
+  else
+    say "Installing uv (Python package manager)"
+    curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh >/dev/null
+    PATH="$HOME/.local/bin:$PATH"
+  fi
+fi
+command -v uv >/dev/null 2>&1 || die "uv could not be installed"
+
+# ------------------------------------------------------------------ 2. ppma
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT INT TERM
+
+if [ -n "${PPMA_SOURCE:-}" ]; then
+  SRC="$(cd "$PPMA_SOURCE" && pwd)"
+  say "Using PPMA from $SRC"
+else
+  SRC="$WORK/ppma"
+  say "Fetching PPMA ($REPO@$REF)"
+  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+    gh repo clone "$REPO" "$SRC" -- --quiet --depth 1 --branch "$REF"
+  elif GIT_TERMINAL_PROMPT=0 git clone --quiet --depth 1 --branch "$REF" "https://github.com/$REPO.git" "$SRC" 2>/dev/null; then
+    :
+  else
+    need git
+    git clone --quiet --depth 1 --branch "$REF" "git@github.com:$REPO.git" "$SRC" ||
+      die "couldn't fetch $REPO. While the repo is private you need GitHub access: 'gh auth login' or an ssh key."
+  fi
+fi
+[ -f "$SRC/desktop/main.js" ] || die "$SRC has no desktop/ shell (is PPMA_REF older than the desktop app?)"
+
+say "Installing the ppma command"
+uv tool install --force --quiet --python 3.12 "$SRC"
+PPMA_BIN="$(uv tool dir --bin)/ppma"
+[ -x "$PPMA_BIN" ] || die "ppma was not installed where expected ($PPMA_BIN)"
+
+# ------------------------------------------------------------------ 3. desktop app
+
+ZIP="electron-v$ELECTRON_VERSION-$PLATFORM-$EARCH.zip"
+BASE="https://github.com/electron/electron/releases/download/v$ELECTRON_VERSION"
+mkdir -p "$CACHE_DIR"
+if [ ! -f "$CACHE_DIR/$ZIP" ]; then
+  say "Downloading the desktop runtime (Electron $ELECTRON_VERSION)"
+  curl -fL --progress-bar "$BASE/$ZIP" -o "$WORK/$ZIP"
+  curl -fsSL "$BASE/SHASUMS256.txt" -o "$WORK/SHASUMS256.txt"
+  expected="$(grep " \*\{0,1\}$ZIP\$" "$WORK/SHASUMS256.txt" | cut -d' ' -f1)"
+  if command -v shasum >/dev/null 2>&1; then
+    actual="$(shasum -a 256 "$WORK/$ZIP" | cut -d' ' -f1)"
+  else
+    actual="$(sha256sum "$WORK/$ZIP" | cut -d' ' -f1)"
+  fi
+  [ -n "$expected" ] && [ "$expected" = "$actual" ] || die "checksum mismatch for $ZIP"
+  mv "$WORK/$ZIP" "$CACHE_DIR/$ZIP"
+fi
+
+say "Installing the PPMA app"
+rm -rf "$WORK/electron"
+unzip -q "$CACHE_DIR/$ZIP" -d "$WORK/electron"
+
+copy_shell() { # $1 = resources dir
+  rm -rf "$1/app" "$1/default_app.asar"
+  mkdir -p "$1/app"
+  cp "$SRC/desktop/package.json" "$SRC/desktop/main.js" "$SRC/desktop/preload.js" \
+    "$SRC/desktop/trayTemplate.png" "$SRC/desktop/trayTemplate@2x.png" "$1/app/"
+}
+
+if [ "$PLATFORM" = darwin ]; then
+  osascript -e 'quit app "PPMA"' >/dev/null 2>&1 || true
+  mkdir -p "$HOME/Applications"
+  rm -rf "$APP_DIR"
+  mv "$WORK/electron/Electron.app" "$APP_DIR"
+  RES="$APP_DIR/Contents/Resources"
+  copy_shell "$RES"
+  # Name, bundle id and icon, so the Dock, menu bar and Finder say PPMA.
+  PLIST="$APP_DIR/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleName PPMA" "$PLIST"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName PPMA" "$PLIST" 2>/dev/null ||
+    /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string PPMA" "$PLIST"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" "$PLIST"
+  ICONSET="$WORK/ppma.iconset"
+  mkdir -p "$ICONSET"
+  for s in 16 32 128 256 512; do
+    sips -z "$s" "$s" "$SRC/desktop/icon.png" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
+    d=$((s * 2))
+    sips -z "$d" "$d" "$SRC/desktop/icon.png" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
+  done
+  iconutil -c icns "$ICONSET" -o "$RES/electron.icns"
+  # The bundle changed, so re-seal it with an ad-hoc signature (not notarized: #284 step 2).
+  codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || warn "ad-hoc signing failed; macOS may refuse to open PPMA"
+  xattr -dr com.apple.quarantine "$APP_DIR" 2>/dev/null || true
+  touch "$APP_DIR"
+else
+  pkill -TERM -f "$APP_DIR/electron" 2>/dev/null && sleep 2 || true
+  rm -rf "$APP_DIR"
+  mkdir -p "$(dirname "$APP_DIR")"
+  mv "$WORK/electron" "$APP_DIR"
+  copy_shell "$APP_DIR/resources"
+  cp "$SRC/desktop/icon.png" "$APP_DIR/ppma.png"
+  mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications"
+  cat >"$HOME/.local/bin/ppma-app" <<EOF
+#!/bin/sh
+exec "$APP_DIR/electron" "\$@"
+EOF
+  chmod +x "$HOME/.local/bin/ppma-app"
+  cat >"$HOME/.local/share/applications/ppma.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=PPMA
+Comment=Persistent Proactive Management Agent
+Exec=$HOME/.local/bin/ppma-app
+Icon=$APP_DIR/ppma.png
+Categories=Office;Utility;
+StartupWMClass=PPMA
+EOF
+fi
+
+# ------------------------------------------------------------------ 4. config + open
+
+mkdir -p "$CONFIG_DIR"
+chmod 700 "$CONFIG_DIR"
+# An upgrade keeps the user's port and profile; only the ppma path is refreshed.
+PROFILE="fake"
+if [ -f "$CONFIG_DIR/desktop.json" ]; then
+  old_port="$(sed -n 's/.*"port": *\([0-9][0-9]*\).*/\1/p' "$CONFIG_DIR/desktop.json")"
+  old_profile="$(sed -n 's/.*"profile": *"\([A-Za-z0-9_-]*\)".*/\1/p' "$CONFIG_DIR/desktop.json")"
+  [ -z "${PPMA_PORT:-}" ] && [ -n "$old_port" ] && PORT="$old_port"
+  [ -n "$old_profile" ] && PROFILE="$old_profile"
+fi
+cat >"$CONFIG_DIR/desktop.json" <<EOF
+{
+  "ppma": "$PPMA_BIN",
+  "port": $PORT,
+  "profile": "$PROFILE"
+}
+EOF
+
+say "PPMA is installed."
+if [ "$PLATFORM" = darwin ]; then
+  echo "    Open it from ~/Applications/PPMA.app (or Spotlight: PPMA)."
+else
+  echo "    Open it from your app menu, or run: ppma-app"
+fi
+echo "    Uninstall (keeps your data):"
+echo "      gh api repos/$REPO/contents/scripts/install.sh -H 'Accept: application/vnd.github.raw' | sh -s -- --uninstall"
+
+if [ -z "${PPMA_NO_OPEN:-}" ]; then
+  if [ "$PLATFORM" = darwin ]; then
+    open "$APP_DIR"
+  elif [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    nohup "$HOME/.local/bin/ppma-app" >/dev/null 2>&1 &
+  fi
+fi

@@ -1,0 +1,226 @@
+// The home screen: PPMA's feed (#286). Questions that need you on top, everything else below.
+
+import { feed, sources } from "./client.js";
+import { ago, fill, h, icon } from "./dom.js";
+
+const KIND_ICON = { notification: "bell", question: "ask", brief: "brief" };
+
+export function renderFeed(root, { openApps }) {
+  let items = [];
+  const openWhy = new Set();
+  const reasons = new Map(); // id -> Promise<Explanation>, so redraws don't refetch
+  const drafts = new Map(); // id -> free-text answer being typed, so redraws don't lose it
+  const errors = new Map(); // id -> why the last answer/dismiss failed
+  let shown = null; // the item list last drawn, as JSON
+
+  const draw = () => {
+    // Keep the caret in a free-text answer across a redraw.
+    const focused = document.activeElement?.dataset?.draft ?? null;
+    fill(root, header(), body());
+    if (focused) {
+      const input = root.querySelector(`input[data-draft="${CSS.escape(focused)}"]`);
+      input?.focus();
+      input?.setSelectionRange(input.value.length, input.value.length);
+    }
+  };
+
+  const header = () => {
+    const today = new Date();
+    const hour = today.getHours();
+    const greeting = hour < 5 ? "Good night" : hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+    const pending = items.filter((i) => i.kind === "question" && i.status === "pending").length;
+    return h(
+      "header",
+      { class: "feed-head" },
+      h("p", { class: "eyebrow" }, today.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })),
+      h("h1", { class: "greeting" }, greeting + "."),
+      h(
+        "p",
+        { class: "lede" },
+        items.length === 0
+          ? "Nothing new yet."
+          : pending > 0
+            ? `${pending === 1 ? "One thing needs" : `${pending} things need`} you.`
+            : "You're all caught up.",
+      ),
+    );
+  };
+
+  const body = () => {
+    const visible = items.filter((i) => i.status !== "dismissed").reverse();
+    if (visible.length === 0) return emptyState();
+    const needs = visible.filter((i) => i.kind === "question" && i.status === "pending");
+    const rest = visible.filter((i) => !needs.includes(i));
+    return h(
+      "div",
+      { class: "feed-body" },
+      needs.length > 0 && section("Needs you", needs),
+      rest.length > 0 && section(needs.length > 0 ? "Earlier" : "Latest", rest),
+    );
+  };
+
+  const section = (title, list) =>
+    h("section", { class: "feed-section" }, h("h2", { class: "section-title" }, title), list.map(card));
+
+  const emptyState = () =>
+    h(
+      "div",
+      { class: "empty" },
+      h(
+        "div",
+        { class: "listening", "aria-hidden": "true" },
+        h("span", { class: "ring r3" }),
+        h("span", { class: "ring r2" }),
+        h("span", { class: "ring r1" }),
+        h("span", { class: "dot" }),
+      ),
+      h("p", { class: "empty-title" }, "PPMA is listening."),
+      h("p", { class: "empty-text" }, "Link an app and what PPMA notices, suggests and asks will show up here."),
+      h("button", { class: "btn btn-primary", type: "button", onclick: openApps }, icon("link", 16), "Link your apps"),
+      sources.feed.mode === "preview" &&
+        h("p", { class: "fineprint" }, "Feed not connected yet: ", sources.feed.reason, "."),
+    );
+
+  const card = (item) => {
+    const answered = item.status === "answered";
+    const expired = item.status === "expired";
+    return h(
+      "article",
+      {
+        class: `card kind-${item.kind} sev-${item.severity}${answered || expired ? " is-done" : ""}`,
+      },
+      h(
+        "div",
+        { class: "card-top" },
+        h("span", { class: "card-icon" }, icon(KIND_ICON[item.kind] ?? "bell", 16)),
+        h("span", { class: "card-meta" }, labelFor(item), " · ", ago(item.created_at)),
+        item.severity !== "info" && h("span", { class: `sev-pill sev-${item.severity}` }, item.severity),
+      ),
+      h("h3", { class: "card-title" }, item.title),
+      item.body && h("p", { class: "card-body" }, item.body),
+      item.kind === "question" && item.status === "pending" && questionActions(item),
+      errors.has(item.id) && h("p", { class: "message error" }, errors.get(item.id)),
+      answered && item.answer && h("p", { class: "card-answer" }, icon("check", 14), "You answered: ", item.answer.answer),
+      expired && h("p", { class: "card-answer muted" }, "This question expired."),
+      h(
+        "div",
+        { class: "card-foot" },
+        item.decision_id &&
+          h(
+            "button",
+            {
+              class: "link-btn",
+              type: "button",
+              "aria-expanded": openWhy.has(item.id) ? "true" : "false",
+              onclick: () => {
+                if (openWhy.has(item.id)) openWhy.delete(item.id);
+                else openWhy.add(item.id);
+                draw();
+              },
+            },
+            "Why?",
+          ),
+        item.kind === "question" &&
+          item.status === "pending" &&
+          h("button", { class: "link-btn", type: "button", onclick: () => act(item.id, () => feed.dismiss(item.id)) }, "Dismiss"),
+      ),
+      openWhy.has(item.id) && whyPanel(item),
+    );
+  };
+
+  const questionActions = (item) => {
+    const input = item.allow_free_text
+      ? h("input", {
+          class: "input",
+          type: "text",
+          placeholder: "Or answer in your own words",
+          "aria-label": "Your answer",
+          value: drafts.get(item.id) ?? "",
+          dataset: { draft: item.id },
+          oninput: (event) => drafts.set(item.id, event.target.value),
+        })
+      : null;
+    const send = (answer) =>
+      act(item.id, async () => {
+        await feed.answer(item.id, answer);
+        drafts.delete(item.id);
+      });
+    return h(
+      "div",
+      { class: "card-actions" },
+      (item.options ?? []).map((option, index) =>
+        h(
+          "button",
+          { class: index === 0 ? "btn btn-primary" : "btn", type: "button", onclick: () => send({ answer: option, option_index: index }) },
+          option,
+        ),
+      ),
+      input &&
+        h(
+          "form",
+          {
+            class: "free-text",
+            onsubmit: (event) => {
+              event.preventDefault();
+              const text = input.value.trim();
+              if (text) send({ answer: text, option_index: null });
+            },
+          },
+          input,
+          h("button", { class: "btn", type: "submit" }, "Send"),
+        ),
+    );
+  };
+
+  const whyPanel = (item) => {
+    const panel = h("div", { class: "why" }, h("p", { class: "muted" }, "Loading the reasons…"));
+    if (!reasons.has(item.id)) reasons.set(item.id, feed.why(item.id));
+    reasons
+      .get(item.id)
+      .then((explanation) => {
+        fill(panel, 
+          h("p", { class: "why-rationale" }, explanation.rationale),
+          explanation.basis?.length > 0 &&
+            h(
+              "ul",
+              { class: "why-basis" },
+              explanation.basis.map((b) => h("li", {}, h("span", { class: "basis-kind" }, b.kind), b.note ?? b.ref)),
+            ),
+        );
+      })
+      .catch((error) => {
+        reasons.delete(item.id);
+        fill(panel, h("p", { class: "error" }, String(error.message ?? error)));
+      });
+    return panel;
+  };
+
+  /** Run an answer/dismiss; on failure, say so on the card instead of failing silently. */
+  const act = async (id, action) => {
+    errors.delete(id);
+    try {
+      await action();
+    } catch (error) {
+      errors.set(id, `Not sent: ${error?.message ?? error}`);
+    }
+    await refresh();
+  };
+
+  const refresh = () => feed.list().then(update, () => draw());
+  const update = (next, force = true) => {
+    const json = JSON.stringify(next);
+    if (!force && json === shown) return; // a poll with no news: leave the page alone
+    shown = json;
+    items = next;
+    draw();
+  };
+
+  draw();
+  return feed.subscribe((next) => update(next, false));
+}
+
+function labelFor(item) {
+  if (item.kind === "question") return "Question";
+  if (item.kind === "brief") return "Brief";
+  return "Notice";
+}
