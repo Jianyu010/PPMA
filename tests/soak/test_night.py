@@ -5,6 +5,7 @@ issues a command passes and counts it; a night whose Commander always fails is r
 triggers; the meal photo reaches the model questions as an image attachment.
 """
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -116,3 +117,29 @@ async def test_a_stand_in_that_dies_is_reported(
     seen = await _night(tmp_path, FakeAgent({}, clock=v0.utcnow))
     assert "calendar: stream reader failed: RuntimeError('calendar fell over')" in seen.problems
     assert "driver_problems" in {check.name for check in run_checks(seen) if not check.ok}
+
+
+@pytest.mark.anyio
+async def test_a_drain_that_never_answers_ends_the_night_with_a_problem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    post_json = driver._post_json
+
+    async def hangs(app: Any, path: str, body: Any) -> Any:
+        if path == "/_demo/drain":
+            await asyncio.Event().wait()
+        return await post_json(app, path, body)
+
+    monkeypatch.setattr(driver, "_post_json", hangs)
+    monkeypatch.setattr(driver, "CLIENT_MARGIN_S", 0.2)
+    app = build(
+        "demo",
+        sandbox_root=tmp_path / "sandbox",
+        agent_instance=FakeAgent({}, clock=v0.utcnow),
+        inference="record",
+        cassette=tmp_path / "night.cassette.json",
+    )
+    async with app.router.lifespan_context(app):
+        seen = await driver.play(app, stall_seconds=5.0, phase_timeout=60.0, drain_timeout=0.1)
+    assert any("POST /_demo/drain did not answer" in problem for problem in seen.problems)
+    assert seen.ledger, "the night is still read and reported"

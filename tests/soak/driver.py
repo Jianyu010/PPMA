@@ -33,6 +33,8 @@ from tests.soak.apps import HEADERS, StandInApp, post
 logger = logging.getLogger(__name__)
 
 POLL_S = 0.25
+CLIENT_MARGIN_S = 60.0
+"""How much longer than a route's own timeout the driver waits for its answer before giving up."""
 
 
 @dataclass
@@ -131,7 +133,14 @@ class Night:
         stalled = False
         while True:
             await self._deliver()
-            drained = await _post_json(self._app, "/_demo/drain", {"timeout": self._drain_timeout})
+            drained = await self._bounded(
+                phase,
+                "/_demo/drain",
+                {"timeout": self._drain_timeout},
+                self._drain_timeout + CLIENT_MARGIN_S,
+            )
+            if drained is None:  # the route never answered: recorded, give the phase up
+                return
             if drained.status != 200:
                 self.seen.problems.append(f"{phase}: /_demo/drain answered {drained.status}")
             await self._deliver()
@@ -177,9 +186,21 @@ class Night:
                 f"{phase}: POST /messages answered {response.status}: {response.body[:200]!r}"
             )
 
+    async def _bounded(
+        self, phase: str, path: str, body: Any, bound: float
+    ) -> helpers.Response | None:
+        """``POST path``, bounded; ``None`` (and a problem line) if it never answers."""
+        try:
+            return await asyncio.wait_for(_post_json(self._app, path, body), timeout=bound)
+        except TimeoutError:
+            self.seen.problems.append(f"{phase}: POST {path} did not answer in {bound:g}s")
+            return None
+
     async def _move(self, phase: str, now: str) -> None:
-        response = await _post_json(self._app, "/_demo/clock", {"now": now})
-        if response.status != 200:
+        response = await self._bounded(
+            phase, "/_demo/clock", {"now": now}, self._phase_timeout + CLIENT_MARGIN_S
+        )
+        if response is not None and response.status != 200:
             self.seen.problems.append(f"{phase}: clock move to {now} answered {response.status}")
 
     async def _phase(self, name: str, *steps: Any) -> None:
