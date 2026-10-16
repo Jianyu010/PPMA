@@ -55,12 +55,14 @@ from ppma.hyper_agent.ports import (
     InferenceError,
     JsonShape,
     OptionsShape,
+    PermanentInferenceError,
+    Task,
     TextShape,
     is_transient,
 )
 
-PROBE_TASK = "conformance.probe"
-"""The task every check asks under; a factory keys its script on it when the engine needs one."""
+PROBE_TASK = Task.INGEST_GATE
+"""The registered task every check asks under (#333); a factory keys its script on it."""
 
 PROMPT_TEXT = "CONFORMANCE-PROMPT-DO-NOT-LEAK"
 """Text put in the instructions and question; no error message may contain it (R3)."""
@@ -241,6 +243,10 @@ def _expect_failure(agent: Agent, request: AskRequest, *, transient: bool, label
     try:
         answer = _ask(agent, request)
     except InferenceError as exc:
+        if not transient and not isinstance(exc, PermanentInferenceError):
+            raise AssertionError(
+                f"{label}: expected a PermanentInferenceError, got {type(exc).__name__}: {exc}"
+            ) from exc
         if is_transient(exc) != transient:
             raise AssertionError(
                 f"{label}: expected a {wanted} failure, got {type(exc).__name__}: {exc}"
@@ -303,7 +309,10 @@ def check_options_shape(agent_factory: ScriptedAgentFactory) -> None:
     values = list(answer.options.values())
     assert all(0.0 <= value <= 1.0 for value in values), f"options shape: out of [0, 1]: {values}"
     assert abs(sum(values) - 1.0) <= 1e-6, f"options shape: probabilities sum to {sum(values)}"
-    assert answer.options[CHOSEN_OPTION] > 0.0, "options shape: the chosen option has no mass"
+    assert answer.options[CHOSEN_OPTION] == max(values), (
+        f"options shape: the engine chose {CHOSEN_OPTION!r} but it is not the most likely: "
+        f"{dict(answer.options)}"
+    )
 
 
 def check_one_reask(agent_factory: ScriptedAgentFactory) -> None:
@@ -352,7 +361,7 @@ def check_honesty(agent_factory: ScriptedAgentFactory) -> None:
     request = _request(TextShape())
     first_agent = agent_factory(EngineScript.ok_text(TEXT_ANSWER))
     first = _ask(first_agent, request)
-    second = _ask(agent_factory(EngineScript.ok_text(TEXT_ANSWER)), request)
+    second = _ask(first_agent, request)
 
     assert first.calibrated is False, "honesty: calibrated must be False"
     assert second.calibrated is False, "honesty: calibrated must be False on every call"
@@ -361,7 +370,7 @@ def check_honesty(agent_factory: ScriptedAgentFactory) -> None:
         f"honesty: provenance.adapter={first.provenance.adapter!r} != name={first_agent.name!r}"
     )
     assert first.provenance.adapter == second.provenance.adapter, (
-        "honesty: provenance.adapter must be stable across calls"
+        "honesty: provenance.adapter must be stable across calls on one adapter"
     )
     assert first.provenance.at.tzinfo is not None, "honesty: provenance.at must be timezone-aware"
     assert first.provenance.at.utcoffset() == timedelta(0), (

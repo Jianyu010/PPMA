@@ -66,10 +66,10 @@ class ScriptedRunner:
             return _run(text=self._script.value)
         if behaviour is EngineBehaviour.INVALID_THEN_VALID:
             if self._calls == 1:
-                return _run(text="not json")
+                return _run(structured=self._script.bad)
             return _run(structured=self._script.good)
         if behaviour is EngineBehaviour.INVALID_TWICE:
-            return _run(text="not json")
+            return _run(structured=self._script.bad)
         if behaviour is EngineBehaviour.TIMEOUT:
             raise TimeoutError("conformance: the CLI timed out")
         if behaviour is EngineBehaviour.SLOW:

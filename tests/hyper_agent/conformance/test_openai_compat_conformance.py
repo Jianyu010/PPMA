@@ -64,10 +64,10 @@ class ScriptedTransport:
             return _response(self._script.value)
         if behaviour is EngineBehaviour.INVALID_THEN_VALID:
             if self._calls == 1:
-                return _response("not json")
+                return _response(json.dumps(self._script.bad))
             return _response(json.dumps(self._script.good))
         if behaviour is EngineBehaviour.INVALID_TWICE:
-            return _response("not json")
+            return _response(json.dumps(self._script.bad))
         if behaviour is EngineBehaviour.TIMEOUT:
             raise TimeoutError("conformance: the engine timed out")
         if behaviour is EngineBehaviour.SLOW:
