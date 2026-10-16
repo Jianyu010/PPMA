@@ -233,3 +233,23 @@ async def test_concurrent_uploads_never_interleave_their_sessions(tmp_path: Path
         jobs = await _jobs(app)
         assert sorted(j["status"] for j in jobs) == ["done", "done"]
         assert sorted(j["events"] for j in jobs) == [5, 5]
+
+
+@pytest.mark.anyio
+async def test_an_upload_over_the_cap_is_refused_while_it_streams(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ppma.api import imports
+
+    monkeypatch.setattr(imports, "MAX_REQUEST_BYTES", 1000)
+    async with serving(tmp_path / "data", FakeAgent(clock=v0.utcnow)) as app:
+        body, content_type = _multipart([("big.txt", "text/plain", b"x" * 2000)])
+        response = await helpers.request(
+            app,
+            "POST",
+            "/_local/imports",
+            headers={**helpers.AUTH, "content-type": content_type},  # no content-length
+            body=body,
+        )
+        assert response.status == 413
+        assert await v0.ledger_messages(app, space=SPACE) == []

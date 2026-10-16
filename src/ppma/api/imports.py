@@ -215,9 +215,14 @@ def imports_router(dependencies: Sequence[Depends]) -> APIRouter:
         content_type = request.headers.get("content-type", "")
         if not content_type.lower().startswith("multipart/form-data"):
             raise HTTPException(status_code=422, detail="send the files as multipart/form-data")
-        body = await request.body()
-        if len(body) > MAX_REQUEST_BYTES:
-            raise HTTPException(status_code=413, detail="send at most 100 MB at a time")
+        chunks: list[bytes] = []
+        received = 0
+        async for chunk in request.stream():  # counted as it arrives: chunked bodies too
+            received += len(chunk)
+            if received > MAX_REQUEST_BYTES:
+                raise HTTPException(status_code=413, detail="send at most 100 MB at a time")
+            chunks.append(chunk)
+        body = b"".join(chunks)
         parts = _parts(body, content_type)
         if not parts:
             raise HTTPException(status_code=422, detail="choose at least one file")
