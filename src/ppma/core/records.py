@@ -1,6 +1,6 @@
 """State layout: the keys and record shapes of authoritative state (Phase 2 plan, decision 4).
 
-One module owns the layout so that Deliberation (which proposes ``Delta``s), commit (which
+One module owns the layout so that the Core's handlers (which propose ``Delta``s), commit (which
 writes them) and the read views (which render them as contract models) cannot drift apart.
 Builders return ``Delta``s; parsers turn stored values back into contract models. Record
 timestamps come from ``StateRecord.updated_at``; the one stored exception is a dispatch's

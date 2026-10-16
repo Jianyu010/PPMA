@@ -2,7 +2,7 @@
 
 PPMA always sets a deadline on a command (docs/contract.md §3); after it the app must not execute
 and reports ``expired``. ``ExpiryPolicy`` turns a ``CommandDraft`` into a concrete deadline using a
-per-type override or a default, so Deliberation can leave ``expires_at`` unset and the Core fills
+per-type override or a default, so a handler can leave ``expires_at`` unset and the Core fills
 it in just before commit.
 """
 

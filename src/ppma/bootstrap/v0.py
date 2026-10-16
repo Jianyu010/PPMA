@@ -1,4 +1,4 @@
-"""Wiring for ``--core v0``: the agent table, the v0 object graph, plug-ins from a directory.
+"""Wiring of the Epistemic Core v0: the agent table, the object graph, plug-ins from a directory.
 
 Part of the composition root: the only place that builds agent adapters and hands them to the
 v0 Core (invariant 6). ``build_agent`` picks the adapter (``fake``, ``claude-code``, ``openai``)
@@ -22,7 +22,7 @@ from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD
 from ppma.core.v0 import EpistemicCoreV0, PluginSeed
-from ppma.core.views_v0 import ViewsV0
+from ppma.core.views import Views
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
@@ -33,7 +33,7 @@ from ppma.hyper_agent.adapters.models.llm import LLMClient
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.harness import Harness
-from ppma.runtime.ingress.router import V0Router
+from ppma.runtime.ingress.router import Router
 from ppma.storage.ports.read import EventLedgerReader, StateReader
 
 logger = logging.getLogger(__name__)
@@ -59,11 +59,14 @@ def build_agent(
     model: str | None = None,
     client: LLMClient | None = None,
     cassette: CassetteStore | None = None,
-    inference_mode: str = "builtin",
+    inference_mode: str = "live",
 ) -> Agent:
     """One agent per ``--agent`` kind, wrapped for record/replay when a cassette is given."""
     if kind not in AGENTS:
         raise ValueError(f"unknown agent {kind!r}; known: {', '.join(AGENTS)}")
+    if cassette is not None and inference_mode == "replay":
+        # Replay never calls the agent, so none is built (no endpoint or CLI needed).
+        return ReplayAgent(cassette, clock=clock)
     inner: Agent
     if kind == "fake":
         inner = FakeAgent(clock=clock)
@@ -76,8 +79,6 @@ def build_agent(
             )
         inner = OpenAIAgent(client, clock=clock)
     if cassette is not None:
-        if inference_mode == "replay":
-            return ReplayAgent(cassette, clock=clock)
         return ReplayAgent(cassette, inner=inner, clock=clock)
     # One routing table (spec §13.2): every task on the same agent until a second one is configured.
     return RoutingAgent({}, inner)
@@ -88,9 +89,9 @@ class WiredV0:
     """The v0 Core with its views, harness and router, ready for the Runtime."""
 
     core: EpistemicCoreV0
-    views: ViewsV0
+    views: Views
     harness: Harness
-    router: V0Router
+    router: Router
 
 
 def wire_v0(
@@ -134,9 +135,9 @@ def wire_v0(
     )
     return WiredV0(
         core=core,
-        views=ViewsV0(state, registry),
+        views=Views(state, registry),
         harness=AskHarness(agent, clock=clock),
-        router=V0Router(core),
+        router=Router(core),
     )
 
 

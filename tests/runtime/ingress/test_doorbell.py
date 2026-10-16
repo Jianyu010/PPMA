@@ -7,7 +7,6 @@ from typing import cast
 import pytest
 
 from ppma.core.triggers import EventTrigger
-from ppma.hyper_agent.adapters.models.fake import FakeDecider
 from ppma.runtime.ingress.doorbell import Doorbell, IngestRejected
 from ppma.runtime.ingress.router import Router
 from ppma.runtime.lanes import LaneItem, Lanes
@@ -174,7 +173,7 @@ class _Capture:
 def _batching_doorbell(built: helpers.Built, lane: _Capture) -> Doorbell:
     return Doorbell(
         built.core,
-        Router(FakeDecider(rules={"runtime.triage": "attend"})),
+        Router(built.core),
         cast(Lanes, {"background": lane}),
     )
 

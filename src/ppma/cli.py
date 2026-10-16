@@ -16,37 +16,25 @@ def main(argv: list[str] | None = None) -> int:
     serve = commands.add_parser("serve", help="Run a PPMA backend.")
     serve.add_argument("--profile", default="fake", choices=["fake", "demo"])
     serve.add_argument(
-        "--core",
-        default="v0",
-        choices=["v0", "legacy"],
-        help=(
-            "The Epistemic Core: v0 (default; spec epistemic-core-v0) or the legacy pipeline, "
-            "kept for one PR cycle (PPMA#305)."
-        ),
-    )
-    serve.add_argument(
         "--agent",
         default="fake",
         choices=["fake", "claude-code", "openai"],
-        help="The agent behind every model question (default fake).",
+        help="The agent behind every model question (default fake; openai uses PPMA_LLM_*).",
     )
     serve.add_argument(
         "--agent-model", help="Model for --agent claude-code (default claude-sonnet-5-5)."
     )
     serve.add_argument(
-        "--plugins", type=Path, help="Directory of suite plug-ins registered at startup (v0)."
+        "--plugins", type=Path, help="Directory of suite plug-ins registered at startup."
     )
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--suite-guide", type=Path, help="UTF-8 Markdown suite guide (demo only).")
     serve.add_argument(
-        "--inference-fixtures", type=Path, help="Readable version-1 inference fixtures (demo only)."
-    )
-    serve.add_argument(
         "--inference",
-        default="builtin",
-        choices=["builtin", "llm", "record", "replay"],
-        help="Demo inference: built-in fixtures, a live LLM, or a live LLM with record/replay.",
+        default="live",
+        choices=["live", "record", "replay"],
+        help="Live agent calls, or a live agent recorded into / replayed from --cassette.",
     )
     serve.add_argument(
         "--cassette", type=Path, help="Cassette file to record into or replay from (demo only)."
@@ -60,16 +48,7 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help=(
             "Wall seconds a demo clock move waits for the work it woke (demo only; "
-            "default 5, or 600 with --inference llm|record)."
-        ),
-    )
-    serve.add_argument(
-        "--intake-batch-size",
-        type=int,
-        default=None,
-        help=(
-            "Events per memory.interpret call (demo only; default 1 for builtin, 25 for "
-            "llm|record|replay)."
+            "default 5, or 1800 with a live agent)."
         ),
     )
     serve.add_argument(
@@ -94,26 +73,19 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--take-dir and --resume are only valid with --profile demo")
         if args.resume and args.take_dir is None:
             parser.error("--resume requires --take-dir")
-        if args.inference != "builtin" and args.inference_fixtures is not None:
-            parser.error("--inference-fixtures is only valid with --inference builtin")
         if args.inference in {"record", "replay"} and args.cassette is None:
             parser.error("--cassette is required with --inference record or replay")
         if args.settle_timeout is not None and args.settle_timeout <= 0:
             parser.error("--settle-timeout must be greater than 0")
-        if args.intake_batch_size is not None and args.intake_batch_size < 1:
-            parser.error("--intake-batch-size must be at least 1")
         app = build(
             args.profile,
             suite_guide=args.suite_guide,
-            inference_fixtures=args.inference_fixtures,
             demo_epoch=args.demo_epoch,
             inference=args.inference,
             cassette=args.cassette,
             calibration=args.calibration,
             settle_timeout=args.settle_timeout,
-            intake_batch_size=args.intake_batch_size,
             take_dir=args.take_dir,
-            core=args.core,
             agent=args.agent,
             agent_model=args.agent_model,
             plugins=args.plugins,

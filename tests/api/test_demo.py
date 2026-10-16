@@ -25,16 +25,10 @@ DEMO = "demo"
 
 @asynccontextmanager
 async def running_demo(
-    tmp_path: Path, *, fixtures: Path | None = None, settle_timeout: float | None = None
+    tmp_path: Path, *, settle_timeout: float | None = None
 ) -> AsyncIterator[Any]:
     """Build the demo app and run its lifespan (starts/stops the controller)."""
-    app = build(
-        "demo",
-        core="legacy",
-        sandbox_root=tmp_path,
-        inference_fixtures=fixtures,
-        settle_timeout=settle_timeout,
-    )
+    app = build("demo", sandbox_root=tmp_path, settle_timeout=settle_timeout)
     async with app.router.lifespan_context(app):
         yield app
 
@@ -109,7 +103,7 @@ async def _settled(app: Any) -> None:
 
 @pytest.mark.anyio
 async def test_fake_profile_serves_no_demo_routes(tmp_path: Path) -> None:
-    app = build("fake", core="legacy", sandbox_root=tmp_path)
+    app = build("fake", sandbox_root=tmp_path)
     response = await helpers.request(app, "GET", "/_demo/clock")
     assert response.status == 404
 
@@ -152,12 +146,11 @@ async def test_demo_clock_allows_one_initial_rewind(tmp_path: Path) -> None:
 @pytest.mark.anyio
 async def test_demo_pipeline_observes_event_decision_memory_and_command(tmp_path: Path) -> None:
     async with running_demo(tmp_path) as app:
-        await _register(app, "megaentrance")
+        await _register(app, "notes")
         await _ingest(
             app, DEMO, helpers.event(DEMO, "user.correction", payload={"text": "prefers mornings"})
         )
         await _ingest(app, DEMO, helpers.event(DEMO, "user.request", payload={"text": "remind me"}))
-
         entries = await _wait_for(
             app,
             lambda page: (
@@ -167,19 +160,15 @@ async def test_demo_pipeline_observes_event_decision_memory_and_command(tmp_path
         )
         kinds = {entry["kind"] for entry in entries}
         assert {"event", "decision", "memory", "command"} <= kinds
-
         memory = next(entry for entry in entries if entry["kind"] == "memory")
         assert memory["op"] == "added"
-        assert memory["origin"] == "user"
-        assert memory["text"] == "prefers mornings"
+        assert memory["origin"] == "user"  # a correction is pinned as the user's own record
         assert memory["confidence"] == 1.0
-
         command = next(entry for entry in entries if entry["kind"] == "command")
         assert command["type"] == "ui.notify"
-        assert command["target"] == "megaentrance"
-        assert command["confidence"] == 0.97  # declared calibrated fixture for command correctness
+        assert command["target"] == "notes"  # the core acknowledgement answers the requesting app
+        assert command["confidence"] == 0.5  # the default calibrator, never the agent's number
         assert command["decision_id"] is not None
-
         decision = next(
             entry
             for entry in entries
@@ -232,7 +221,7 @@ async def test_advancing_the_clock_wakes_command_expiry_without_real_sleep(
     tmp_path: Path,
 ) -> None:
     async with running_demo(tmp_path) as app:
-        await _register(app, "megaentrance")
+        await _register(app, "notes")
         await _ingest(app, DEMO, helpers.event(DEMO, "user.request", payload={"text": "remind me"}))
         await _wait_for(app, lambda page: any(e["kind"] == "command" for e in page))
         await anyio.sleep(0.05)  # let the Runtime schedule the expiry timer
@@ -268,19 +257,20 @@ async def test_reset_changes_epoch_and_clears_manifests(tmp_path: Path) -> None:
         assert after["head"] == 0
         assert after["entries"] == []
 
-        # The manifest is gone: the same request no longer yields a command (gate drops it).
+        # The manifest is gone: the same request no longer yields a command (unmet capability).
         await _ingest(app, DEMO, helpers.event(DEMO, "user.request", payload={"text": "remind me"}))
-        entries = await _wait_for(app, lambda page: any(e["kind"] == "decision" for e in page))
-        assert not any(entry["kind"] == "command" for entry in entries)
+        await _wait_for(app, lambda page: any(e["kind"] == "decision" for e in page))
+        await _settled(app)
+        assert not any(entry["kind"] == "command" for entry in (await _ledger(app))["entries"])
 
 
 @pytest.mark.anyio
 async def test_reset_cancels_the_old_takes_expiry_timer(tmp_path: Path) -> None:
     async with running_demo(tmp_path) as app:
-        await _register(app, "megaentrance")
+        await _register(app, "notes")
         await _ingest(app, DEMO, helpers.event(DEMO, "user.request", payload={"text": "remind me"}))
         await _wait_for(app, lambda page: any(e["kind"] == "command" for e in page))
-        await anyio.sleep(0.05)
+        await _settled(app)
 
         assert (await _reset(app)).status == 200
         assert (await _post_clock(app, {"advance_seconds": 100000})).status == 200
@@ -443,7 +433,7 @@ async def test_manifest_startup_does_not_consume_directors_initial_history_rewin
     tmp_path: Path,
 ) -> None:
     async with running_demo(tmp_path) as app:
-        await _register(app, "megaentrance")
+        await _register(app, "notes")
         response = await _post_clock(app, {"now": "2026-09-01T06:00:00Z"})
         assert response.status == 200
 
@@ -455,7 +445,7 @@ async def test_reset_takes_in_one_process_never_reuse_command_or_decision_ids(
     """A suite app that outlives a PPMA-only reset must not see a new command as a duplicate."""
 
     async def one_take() -> set[str]:
-        await _register(app, "megaentrance")
+        await _register(app, "notes")
         await _ingest(app, DEMO, helpers.event(DEMO, "user.request", payload={"text": "remind me"}))
         entries = await _wait_for(app, lambda page: any(e["kind"] == "command" for e in page))
         await _settled(app)

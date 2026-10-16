@@ -1,6 +1,6 @@
 """What starts a Deliberation, and the budget it runs under (ADR-0009).
 
-``Deliberation.run(trigger, profile)`` is the single reasoning entry point. A user question and
+``Core.handle(trigger, profile)`` is the single reasoning entry point. A user question and
 a self-posed question are the same call with a different ``Trigger``; latency, routing and
 streaming differ only through the ``Profile`` that the Runtime lane supplies.
 """
@@ -106,10 +106,10 @@ Trigger = (
 
 @dataclass(frozen=True, slots=True)
 class Profile:
-    """Execution budget for one Deliberation; each Runtime lane has a default profile.
+    """Execution budget for one ``handle``; each Runtime lane has a default profile.
 
     ``routing`` maps a port task key (e.g. ``"converse.reply"``) to an adapter name, overriding
-    bootstrap's defaults. ``stream`` asks Deliberation to emit reply text as it is produced.
+    bootstrap's defaults. ``stream`` asks the Core to emit reply text as it is produced.
     """
 
     name: str

@@ -1,4 +1,4 @@
-"""Activation Decisions: the typed result of a Deliberation (ARCHITECTURE.md §2, 02).
+"""Activation Decisions: the typed result of one ``Core.handle`` (ARCHITECTURE.md §2, 02).
 
 The Epistemic Core returns exactly one ``ActivationDecision`` per trigger. The Core itself
 commits what the decision accepts (state deltas, issued commands, the decision record); the
@@ -52,7 +52,7 @@ class Delta:
 
 @dataclass(frozen=True, slots=True)
 class CommandDraft:
-    """A command Deliberation wants to issue, before calibration.
+    """A command the Core wants to issue, before calibration.
 
     ``confidence`` is the source's own estimate and ``calibrated`` says whether it already is a
     calibrated probability. The Core's Calibrator turns it into the emitted confidence; a raw
@@ -105,10 +105,6 @@ class ActivationDecision:
     decision); DISPATCH — ``dispatch`` (and optionally ``deltas``). Every decision has an id, a
     one-line rationale and its basis (invariant 9).
     ``reply`` is the composed answer to a converse turn; any kind may carry one.
-
-    ``fallbacks`` are scored core acknowledgements for unanswered user requests, each
-    ``(request event id, requesting app, draft)``. They stay out of ``commands`` so the Core can
-    decide, after the Gate and expiry filtering, whether one is still needed (PPMA#141).
     """
 
     decision_id: str
@@ -120,7 +116,6 @@ class ActivationDecision:
     dispatch: DispatchRequest | None = None
     reply: str | None = None
     expected_version: int | None = None
-    fallbacks: tuple[tuple[str, str, CommandDraft], ...] = ()
 
     def __post_init__(self) -> None:
         if self.kind is DecisionKind.NOOP and (self.deltas or self.commands or self.dispatch):

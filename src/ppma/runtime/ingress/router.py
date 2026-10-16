@@ -1,22 +1,19 @@
-"""System-1 router: fast triage of an inbound event into a lane (ARCHITECTURE.md §2, 01).
+"""Router: which lane a recorded message is queued on, or none (plan 2026-10-16 §9.2).
 
-For every recorded app event the router returns the lane it should be queued on, or ``None`` when
-the event only needs recording. ``user.*`` events go straight to the interactive lane: a user is
-waiting, so they outrank app facts and are never triaged away. Other reserved standard types skip
-the ``decide`` port and go straight to the background lane; app-specific types are triaged by the
-System-1 ``decide`` port so most drops land outside the pond without any model reasoning.
+There is no model call here: whether an app event matters is the Core's question (the
+Ingestor's gate, spec §16). ``user.*`` events go straight to the interactive lane: a user is
+waiting, so they outrank app facts and are never triaged away. Standard types (``command.outcome``,
+``import.*``, …) go to the background lane; an app event recorded while the space has an open
+import session goes to **no lane** (record only: batch intake reads it from the ledger when the
+session closes); every other app event goes to the background lane.
 """
 
-import logging
 from typing import Protocol
 
 from ppma.core.triggers import BACKGROUND as BACKGROUND_PROFILE
 from ppma.core.triggers import INTERACTIVE as INTERACTIVE_PROFILE
-from ppma.hyper_agent.ports.models import Decider, DecideRequest
 from ppma_contracts.envelope import Message
 from ppma_contracts.standard import IMPORT_FINISHED, IMPORT_STARTED, STANDARD_TYPES
-
-logger = logging.getLogger(__name__)
 
 _USER_NAMESPACE = "user."
 _IMPORT_NAMESPACE = "import."
@@ -37,38 +34,7 @@ class ImportSessions(Protocol):
 
 
 class Router:
-    """Maps an inbound message to a lane name, or ``None`` for record-only."""
-
-    def __init__(self, decider: Decider) -> None:
-        self._decider = decider
-
-    async def route(self, message: Message) -> str | None:
-        if message.type.startswith(_USER_NAMESPACE):
-            return INTERACTIVE_PROFILE.name
-        if message.type.startswith(_IMPORT_NAMESPACE):
-            # An import session is a v0 feature (spec §6.6); the legacy pipeline records the
-            # session messages and runs no intake on them.
-            return None
-        if message.type in STANDARD_TYPES:
-            return BACKGROUND_PROFILE.name
-        request = DecideRequest(
-            state=message.model_dump_json(),
-            question="Does this event need attention now?",
-            options=("ignore", "attend"),
-            task="runtime.triage",
-        )
-        try:
-            decision = await self._decider.decide(request)
-        except Exception:
-            # Fail open: a recorded event must never lose its routing. A retried event would be
-            # deduped and skipped, so routing it to the background lane is the only safe fallback.
-            logger.exception("decider failed during triage; routing to the background lane")
-            return BACKGROUND_PROFILE.name
-        return BACKGROUND_PROFILE.name if decision.value == "attend" else None
-
-
-class V0Router:
-    """Lane routing for ``--core v0``: no System-1 triage, the gate is in the Ingestor (spec §16).
+    """Lane routing by message kind; holds an open import session's members for batch intake.
 
     ``user.*`` events go to the interactive lane; standard types (``command.outcome``,
     ``import.*``, …) to the background lane; an app event recorded while the space has an open

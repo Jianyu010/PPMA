@@ -1,4 +1,8 @@
-"""Failed dispatch diagnoses survive worker -> Core -> stores and demo projections (#253)."""
+"""Failed dispatch diagnoses stay bounded and survive the worker's own failures (#253).
+
+The Core side (a failed mission keeps its ``diagnostics`` on the dispatch record) is asserted
+through the API in ``tests/api/test_v0_rules.py``.
+"""
 
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -6,21 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from ppma.core.calibration import FixedCalibrator
-from ppma.core.commit import Committer
-from ppma.core.core import EpistemicCore
-from ppma.core.deliberation import Deliberation
-from ppma.core.gate import Gate
-from ppma.core.pipeline import Pipeline
-from ppma.core.triggers import BACKGROUND, DispatchResultTrigger
-from ppma.hyper_agent.adapters.models.demo import DemoInference
+from ppma.core.dispatch_diagnostics import failure_fields
 from ppma.hyper_agent.ports import DispatchOutcome, DispatchResult, ModelProvenance, Usage
 from ppma.missions.worker import run_dispatch
-from ppma.runtime.demo.activity import DemoActivity
-from ppma.runtime.demo.tap import CursorPool, DemoTap
-from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
-from ppma.storage.ports.read import CommitProvenance
-from ppma.storage.ports.write import StateChange
 from tests.missions.test_worker import StubHarness, _envelope
 
 NOW = datetime(2026, 10, 15, tzinfo=UTC)
@@ -40,24 +32,7 @@ def result(outcome: DispatchOutcome) -> DispatchResult:
     )
 
 
-@pytest.mark.anyio
-@pytest.mark.parametrize("pipeline", [False, True])
-@pytest.mark.parametrize(
-    "outcome",
-    [
-        DispatchOutcome.FAILED,
-        DispatchOutcome.TIMED_OUT,
-        DispatchOutcome.BUDGET_EXCEEDED,
-        DispatchOutcome.STOPPED,
-    ],
-)
-async def test_failure_is_saved_and_projected(pipeline: bool, outcome: DispatchOutcome) -> None:
-    await check_saved(result(outcome), pipeline)
-
-
 def test_diagnostics_are_bounded_and_mark_truncation() -> None:
-    from ppma.core.dispatch_diagnostics import failure_fields
-
     value = replace(
         result(DispatchOutcome.FAILED),
         report="r" * 10000,
@@ -76,66 +51,18 @@ def test_diagnostics_are_bounded_and_mark_truncation() -> None:
     assert diagnosis["report"].endswith("[truncated]")
 
 
-async def check_saved(value: DispatchResult, pipeline: bool) -> None:
-    state = InMemoryStateStore(clock=lambda: NOW)
-    ledger = InMemoryEventLedger(clock=lambda: NOW)
-    tap = DemoTap(CursorPool())
-    committer = Committer(ledger, state, clock=lambda: NOW, observe=tap.observe)
-    gate = Gate(state)
-    inference = DemoInference(clock=lambda: NOW)
-    phases = (
-        Pipeline(state, inference, inference, inference, clock=lambda: NOW) if pipeline else None
-    )
-    core = EpistemicCore(
-        Deliberation(inference, state, gate, pipeline=phases),
-        gate,
-        FixedCalibrator(),
-        committer,
-    )
-    await state.commit(
-        "demo",
-        (
-            StateChange(
-                "dispatches/dispatch-1",
-                {
-                    "title": "Review missing inputs",
-                    "decision_id": "start",
-                    "status": "running",
-                    "requested_by": "notes",
-                    "context": [],
-                    "tool_scope": [],
-                    "created_at": NOW.isoformat(),
-                },
-            ),
-        ),
-        CommitProvenance(actor="test", trigger="test", decision_id=None, basis=(), at=NOW),
-    )
-    handled = await core.handle(
-        DispatchResultTrigger(
-            "demo",
-            "dispatch-1",
-            "start",
-            value,
-        ),
-        BACKGROUND,
-    )
-    assert not handled.applied.commands
-    record = await state.get("demo", "dispatches/dispatch-1")
-    assert record is not None
-    assert record.value["status"] == "failed"
-    assert "expected completed" in record.value["summary"]
-    assert (value.report or value.log) in record.value["summary"]
-    assert record.value["diagnostics"]["report"] == value.report
-    assert record.value["diagnostics"]["evidence"] == list(value.evidence)
-    assert record.value["diagnostics"]["log"] == value.log
-    _, entries = tap.snapshot("demo", after=0, limit=100)
-    entry = next(item for item in entries if item["kind"] == "dispatch")
-    assert entry["diagnostics"] == record.value["diagnostics"]
-    status = await DemoActivity(
-        sim_clock=lambda: NOW, wall_clock=lambda: NOW, state=state
-    ).snapshot("demo")
-    assert status["state"] == "idle"
-    assert status["failed_dispatches"][0]["diagnostics"] == record.value["diagnostics"]
+def test_diagnostics_keep_the_report_evidence_log_and_source() -> None:
+    value = result(DispatchOutcome.TIMED_OUT)
+    fields = failure_fields(value, ["mission timed_out"])
+    diagnosis = fields["diagnostics"]
+    assert diagnosis["outcome"] == "timed_out"
+    assert diagnosis["report"] == value.report
+    assert diagnosis["evidence"] == list(value.evidence)
+    assert diagnosis["log"] == value.log
+    assert diagnosis["truncated"] is False
+    assert diagnosis["source"]["adapter"] == "test"
+    assert "mission timed_out" in fields["summary"]
+    assert value.report in fields["summary"]
 
 
 @pytest.mark.anyio
@@ -161,4 +88,10 @@ async def test_worker_failures_keep_their_diagnosis(tmp_path: Path, kind: str) -
         harness = StubHarness(value)
     staged = await run_dispatch(harness, envelope)
     assert staged.outcome is not DispatchOutcome.COMPLETED
-    await check_saved(staged, pipeline=True)
+    fields = failure_fields(staged, [f"mission {staged.outcome.value}"])
+    diagnosis = fields["diagnostics"]
+    assert diagnosis["outcome"] == staged.outcome.value
+    assert diagnosis["log"], "the worker's reason is kept"
+    if kind not in ("exception", "timeout"):
+        assert diagnosis["report"] == value.report, "the harness's report survives the rejection"
+        assert diagnosis["evidence"] == list(value.evidence)

@@ -1,6 +1,6 @@
 """Resumable demo takes: ``--take-dir``, ``clock.json`` and ``--resume`` (PPMA#227).
 
-Runs the real ``ppma.bootstrap.build("demo")`` over fake inference, writes and reopens a take
+Runs the real ``ppma.bootstrap.build("demo")`` on the fake agent, writes and reopens a take
 directory, and drives the app with the controllable virtual clock. No network, no real sleep.
 """
 
@@ -32,7 +32,7 @@ _ULID_KEYS = ("decision_id", "statement_id", "command_id")
 @asynccontextmanager
 async def running_take(take_dir: Path, *, resume: bool = False) -> AsyncIterator[Any]:
     """Build a demo app over ``take_dir`` and run its lifespan (starts/stops the controller)."""
-    app = build("demo", core="legacy", take_dir=take_dir, resume=resume)
+    app = build("demo", take_dir=take_dir, resume=resume)
     async with app.router.lifespan_context(app):
         yield app
 
@@ -194,9 +194,7 @@ async def test_resume_keeps_ledger_state_and_clock_and_issues_never_colliding_id
             app, "GET", f"/v0/spaces/{DEMO}/memory/views/about_me", headers=AUTH
         )
         assert view.status == 200, view.body
-        assert any(
-            statement["text"] == "prefers mornings" for statement in view.json()["statements"]
-        )
+        assert any(statement["origin"] == "user" for statement in view.json()["statements"])
         # The ledger survived: re-posting the recorded message is a duplicate, not a fresh record.
         replay = await _ingest(app, DEMO, first)
         assert replay.json()["accepted"] == []
@@ -248,7 +246,8 @@ async def test_resume_ignores_a_model_request_id_stored_in_the_take(tmp_path: Pa
 
     async with running_take(take, resume=True) as app:
         await _ingest(app, DEMO, helpers.event(DEMO, "user.correction", payload={"text": "second"}))
-        entries = await _wait_for(app, lambda page: len(_ppma_ids(page)) > len(old_ids))
+        # the resumed take's tap starts empty: wait for the new event's own ids
+        entries = await _wait_for(app, lambda page: bool(_ppma_ids(page)))
         new_ids = _ppma_ids(entries)
         assert new_ids - old_ids
         # The request id is not an id PPMA issued, so the factory continues after the take's real
@@ -285,7 +284,7 @@ async def test_reset_on_a_resumed_take_issues_ids_after_every_earlier_id(
 
     async with running_take(take, resume=True) as app:
         await _ingest(app, DEMO, helpers.event(DEMO, "user.correction", payload={"text": "second"}))
-        entries = await _wait_for(app, lambda page: len(_ppma_ids(page)) > len(before))
+        entries = await _wait_for(app, lambda page: bool(_ppma_ids(page)))
         high = max(before | _ppma_ids(entries))
 
         assert (await _reset(app)).status == 200
@@ -311,12 +310,12 @@ async def test_resume_recovers_a_committed_pending_timer(tmp_path: Path) -> None
             DEMO,
             (
                 StateChange(
-                    key="scheduler/timers/t1",
+                    key="scheduler/timers/expiry:c1",
                     value={
-                        "timer_id": "t1",
+                        "timer_id": "expiry:c1",
                         "due_at": due.isoformat(),
                         "status": "pending",
-                        "payload": {"kind": "hub_action", "hub_id": "h1"},
+                        "payload": {"kind": "command_expiry", "command_id": "c1"},
                     },
                 ),
             ),
@@ -335,7 +334,7 @@ async def test_resume_recovers_a_committed_pending_timer(tmp_path: Path) -> None
         completed = next(
             e for e in entries if e["kind"] == "timer" and e.get("status") == "completed"
         )
-        assert completed["timer_id"] == "t1"
+        assert completed["timer_id"] == "expiry:c1"
 
 
 @pytest.mark.anyio

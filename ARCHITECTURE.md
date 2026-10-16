@@ -32,7 +32,7 @@ Python Protocol implemented by a module and registered in `bootstrap`.
 
 | Fixed skeleton (kernel) | Extension points (the work) |
 |---|---|
-| the ledger · the stage order intake → action · the item and hub shapes · the memory verbs · the single commit path and gate · the north contract | apps (via manifest, at runtime, no code) · model, harness and storage adapters · memory categories and operations · memory policies · surface policies · lanes and profiles · suite guides (data) |
+| the ledger · the Ingestor's stage order gate → extract → jurisdiction · the entry shape and the nine primitives · the one `ask` boundary · the single commit path · the fixed Core rules · the north contract | apps (via manifest, at runtime, no code) · agents behind `ask` · storage adapters · categories, verbs and usage instructions as plug-ins · suite guides (data) · lanes and profiles |
 
 ## 2. System map
 
@@ -99,7 +99,7 @@ Core ─────► Runtime     ActivationDecision {NOOP | UPDATE_STATE | IS
 Runtime ──► Missions    start a mission (envelope from the decision) → staged result
                         → back to the Core as a DispatchResultTrigger
 Missions ─► HyperAgent  Harness.run(envelope) → DispatchResult
-Core ─────► HyperAgent  decide · extract · perceive · generate · embed
+Core ─────► HyperAgent  ask (one request shape; text, JSON-schema or closed-option answers)
 Core ─────► Storage     read ports (everyone reads); write ports from commit only (invariant 3)
 Runtime ──► Storage     read ports (ledger follow for /stream, timer reconciliation)
 ```
@@ -156,11 +156,12 @@ The persistent, doorbell-triggered daemon.
   stages accepted messages durably (the Core's inbound stage, before the `202`) and records them
   one per idle take, in a canonical order, so concurrent app answers cannot reorder the ledger
   between takes.
-- **System-1 router** — fast, cheap classification and gating (`decide` port; JEV-class models fit
-  here). Most events short-circuit to NOOP or a trivial update. `user.*` events are never triaged away:
-  a user is waiting, so they go to the `interactive` lane.
+- **Router** — sorts recorded messages into lanes by kind; no model call (whether an event matters
+  is the Ingestor's gate, ADR-0026). `user.*` events are never triaged away: a user is waiting, so
+  they go to the `interactive` lane; an app event recorded during an open import session goes to
+  no lane (batch intake reads it from the ledger when the session closes).
 - **Lanes** — separate queues, each with its own concurrency and budget profile: `interactive`,
-  `background`, `dispatches`. Queueing policy lives here, never in Deliberation (ADR-0009).
+  `background`, `dispatches`. Queueing policy lives here, never in the Core (ADR-0009).
 - **Trigger failures** — a lane retries a *transient* south-port failure (`TransientInferenceError`:
   timeout, 429, dropped connection) with bounded exponential backoff measured on **wall time**
   (`retry_sleep`), not the demo clock — the demo clock only advances when the director moves it, so
@@ -184,33 +185,13 @@ The persistent, doorbell-triggered daemon.
 
 Runtime executes routing and lifecycle. It never decides domain truth or commits state.
 
-**Demo profile under `--core legacy` (built, PPMA#54; v0 is the default since #307).**
-`bootstrap.build("demo", core="legacy")` enters typed intake and action through the single
-`Deliberation.run` path. Intake admits source-bound observations, applies the
-pure memory kernel, consolidates eligible items and maintains surface pointers in one versioned
-commit. A committed surface change triggers action; proposals pass the manifest gate and calibrated
-command scoring before commit. Each surface change is committed as a pending review attributed
-to the event (or hub action timer) that caused it; an action pass reviews the changes its trigger
-names, presents that cause as its trigger and removes them in its own commit, so a later intake
-cannot re-attribute it and the version cursor never skips an unreviewed cause. Commands and dispatches link only to accepted hubs. Outcome and expiry bookkeeping releases
-pending links. Memory support estimates never become command confidence.
-
-Domain reasoning is a declared hand-written south-port fixture adapter (`hyper_agent.adapters.models.demo`),
-replaceable with a complete readable replay pack (`docs/fixtures.md`) or a provider. Guide Markdown
-is supplied to the pipeline as configuration/context; its load source is preserved in the decision
-basis and it is never admitted as a memory item or an `about_me` statement. A qualifying received mail
-is currently admitted in the demo as a non-`about_me` `episode` item with `always_surface`, so it can
-drive the mail/action flow without rendering raw text in the user view. Whether this event-to-memory
-representation is architecturally sound is tracked in #122. App quantities remain app facts; user
-assertions are pinned. Bounded harness results are proposals; scoped effects are reviewed against
-accepted recipients, slots, tool scope and effect counts before issuance, and a correlated scope
-rule pairs each command's recipient with that recipient's own authorized value (e.g. an invitee with
-their match label) so one recipient cannot borrow another's. A re-check that the demo marks quiet
-updates memory without reaching the feed, but an accepted command is never dropped by that path and
-only a successfully reviewed run establishes the prior finding set. Built-in demo
-`ui.notify` copies carry severity in its own field instead of the title: the S2 wake alert and the
-Friday training watch are `warning`; routine reminders and info notices are `info`. Titles therefore
-carry no `Warning:`/`Info:` prefix, and the `ui.notify` contract shape is unchanged.
+**Demo profile (built, PPMA#54).** `bootstrap.build("demo")` runs the same Core as `fake` over
+SQLite, with the director-controlled clock, the suite guide as a plug-in, bounded proposal-only
+dispatches and the `/_demo` routes. `--agent` picks the agent behind every model question
+(`fake`, `claude-code`, `openai`) and `--inference record|replay` wraps it in a cassette keyed by
+the exact request, so a recorded take replays with no model call (a replay miss logs ERROR). The
+Core calibrates every command's confidence (`--calibration` loads the suite's priors, ADR-0013);
+app quantities remain app facts; mission results are proposals the Commander reviews.
 
 SQLite stores retain immutable events and versioned state with atomic optimistic commits. A shared
 `DemoClock` drives deadlines, scheduled action and dispatch budgets. `DemoTap` observes committed
@@ -224,72 +205,13 @@ Restarted schedulers can reconcile persisted timer records, but the demo CLI doe
 previous take automatically. For the Wed 2026-10-21 demo the south-port inference runs on real model
 calls, recorded and replayed (ADR-0022); learned calibration remains post-demo work.
 
-### Epistemic Core — `src/ppma/core/` (memory kernel `src/ppma/core/memory/`; built for the demo; production inference planned)
-
-Maintains *what PPMA believes, on what basis, and which changes are acceptable*. One reasoning entry,
-`Deliberation.run(trigger, profile)` (ADR-0009), split into two phases (ADR-0019):
-
-- **Intake** (planned) ─ `interpret` → `decompose` → `maintain surface`. Turns a trigger into
-  observations, memory operations and surface operations, and commits them. Its only output is state;
-  it never issues a command or a dispatch. `UPDATE_STATE` describes what intake did. Two product
-  guarantees live in core code, not the inference adapter (PPMA#110): a `user.correction` always
-  yields a pinned `origin: user` item — when it names a `statement_id`, the core supersedes that
-  statement with the corrected claim instead of adding a second pin (PPMA#141) — and a
-  `user.request` always yields a surfacing item. For a
-  request the core admits its own new episode (keyed by the message id) unless the adapter already
-  proposes an observation carrying that id, so an adapter that only reinforces an attached item
-  still moves the surface (PPMA#141).
-- **Action** (planned) ─ the decide stage moved into its own transaction, started by a
-  `SurfaceChangedTrigger`. It reads the committed surface and its diff, and returns `NOOP`,
-  `ISSUE_COMMAND` or `DISPATCH`; it commits the decision, the command/dispatch records and their hub
-  links, plus a cursor. Action never changes memory items. To learn, it asks (`ui.ask`, whose answer
-  is an event) or dispatches, and the result comes back through intake. A change caused by a
-  `user.request` that leaves no surviving user-facing command (to the requesting app or a `ui.*`
-  command) gets a core fallback `ui.notify` acknowledgement (PPMA#110); it is evaluated after the Gate
-  and expiry filtering, passes them and calibration like any command, and is keyed so the same request
-  is never answered twice (PPMA#141).
-- **Gate** — what Deliberation may accept; validates dispatch outputs (scope, evidence, permissions,
-  schema) before anything is accepted.
-- **Calibration** — maps model confidence to calibrated confidence before any command leaves PPMA
-  (ADR-0006).
-- **Commit** — the only code path that writes authoritative state, with provenance attached.
-- **Views** — read-only renderers of memory (`about_me`, `project:{id}`).
-
-Built today: fake-rule Deliberation, gate, commit, views, calibration, expiry. Planned: interpret,
-`decompose/{categories,operations}`, surface, action — the whole of ADR-0016–0019.
-
-The **context compiler** (`Pipeline._context`) assembles a space's whole living state; each model
-question gets a **bounded, relevant** subset of it from `pipeline.context_select` (trigger, touched hubs,
-their items, state records, manifests, the guide), under a per-task character budget, with the
-selection recorded in the decision basis (PPMA#112, `docs/specs/core-epistemic.md`). Fixed fields
-are always kept; if they alone overflow, long strings are truncated with a visible marker rather
-than returning an oversized question. A payload merged after selection (the command candidate) is
-reserved up front, and the basis records the size actually sent (PPMA#143).
-
-**Activation Decisions** (typed, returned by the Core in its action phase, delivered by the Runtime):
-
-| Decision | Effect |
-|---|---|
-| `NOOP` | nothing to do; the surface did not move enough to act |
-| `UPDATE_STATE` | intake committed a delta; apps get `ppma.memory_updated` if a view changed |
-| `ISSUE_COMMAND` | Runtime delivers a command (app tool or `ui.*`) with calibrated confidence; a dispatch proposed with it is queued by the same decision |
-| `DISPATCH` | Runtime queues a bounded dispatch; its result returns through intake for review |
-
-**Memory kernel** — `src/ppma/core/memory/` (built for the demo). The Epistemic Core's pure rules: item
-and hub types, the memory verbs, lifecycle, support and confidence, surface maintenance, and the
-Protocols for categories, operations and policies (ADR-0016). No I/O and no data: memory items are
-stored by Storage and written only through `commit`. Only the Epistemic Core uses it, so it is part
-of that component, not a peer (decided 2026-10-13; moved inside `core/` by #186). Details in §4
-and §5.
-
-### Epistemic Core v0 — `src/ppma/core/{surface,plugins,skeleton,ingestor,commander,v0}/` (built; the default Core)
+### Epistemic Core — `src/ppma/core/` (built; `{surface,plugins,skeleton,ingestor,commander,v0}/`)
 
 The Core rebuilt around one idea (spec `docs/specs/epistemic-core-v0.md`, PPMA#256/#281): **the
 surface is everything a model ever sees, and every model call goes through one boundary**,
-`ask` (`hyper_agent/ports/ask.py`). Built beside the pipeline above and the default since #307
-(`--core v0`, `--agent fake` unless told otherwise); `--core legacy` selects the pipeline above for
-one PR cycle and stays the 2026-10-21 fallback, until #278 removes it (plan
-`docs/plans/2026-10-16-main-swap.md`).
+`ask` (`hyper_agent/ports/ask.py`). It is the one Core (ADR-0025, ADR-0026): the legacy
+Deliberation pipeline of ADR-0016–0019 was removed with #278 S1 (plan
+`docs/plans/2026-10-16-main-swap.md`); its memory kernel `core/memory/` goes with S2.
 The implementation plan (`docs/plans/2026-10-16-core-v0-implementation.md`) is the map of the
 modules and their record shapes; its §12 lists where the code deviates from the spec and why.
 
@@ -326,9 +248,9 @@ modules and their record shapes; its §12 lists where the code deviates from the
   `about_me` as the external surface, every failure contained and recorded (`ppma.trigger_failed`
   plus an explainable NOOP); every NOOP is a committed decision, so `explain` answers for each id
   the Runtime sees. `Core.start()` runs before the Runtime routes anything, on every generation:
-  it restores the open-import flag from state and seeds the configured plug-ins. v0 does not run
-  through `Deliberation.run`: it is a second Core selected by `--core`, with one `handle` entry
-  point of its own (plan §12, deviation 13). `core/asking.py` is the Core's side of `ask`: the
+  it restores the open-import flag from state and seeds the configured plug-ins. `handle` is the
+  single entry point for every trigger (ADR-0009 as amended by ADR-0026); `core/core.py` is the
+  `Core` seam the Runtime and the API hold. `core/asking.py` is the Core's side of `ask`: the
   preamble, typed JSON asks and the cost per decision.
 - **Agents** (`hyper_agent/adapters/agents/`) ─ `fake` (scriptable per task; every test),
   headless Claude Code (`claude -p`, the development agent), OpenAI-compatible, record/replay, a
@@ -430,13 +352,12 @@ import only `common` and the component's own `_common`). Until then, CI enforces
 |---|---|---|
 | API | `api.app`, `api.sse`, `api.auth`, `api.demo` (`/_demo` only) | `recall` read route and MCP (ADR-0020, #94) |
 | Runtime | `runtime.service`, `lanes`, `delivery`, `dispatches`; `runtime.ingress.{doorbell, router, sequencer}`; `runtime.timers.{activation, scheduler}`; `runtime.demo.{controller, clock, tap, activity, ids}` | command delivery/expiry recovery (#92) |
-| Epistemic Core | `core.core`, `triggers`, `decisions`, `records`, `observations`, `deliberation`, `gate`, `calibration`, `expiry`, `commit`, `views`; `core.pipeline` (`intake`, `surface`, `dispatch`, `pending`, `plans`, `sources`, `timers`, `context_select`, `dispatch_scope`); memory kernel `core.memory.*` (item/replica/category types, reducer, verbs, support, policies, hub/surface) | production model-backed intake/action; flow-policy check (#137) |
-| Epistemic Core v0 | `core.v0` (facade: `commits`, `events`, `wake`, `timers`, `imports`); `core.asking`; `core.surface.*` (entry, primitives, verbs, categories, render, chunking, size); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, tools, wakes, work); `core.views_v0` | retire the legacy pipeline after the demo (#278); media routing live; Codex/opencode agents |
+| Epistemic Core | `core.core` (the `Core` seam), `triggers`, `decisions`, `records`, `observations`, `calibration`, `expiry`, `commit`, `dispatch_diagnostics`, `asking`, `views`; `core.v0` (facade: `commits`, `events`, `wake`, `timers`, `imports`); `core.surface.*` (entry, primitives, verbs, categories, render, chunking, size); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, tools, wakes, work); `core.memory.*` (legacy kernel, removed by #278 S2) | flow-policy check (#137); media routing live; Codex/opencode agents |
 | Missions | `missions.sandbox`, `worker`, `staging` | scope (#169); long-lived missions (#170); durability (#171); isolation (#164) |
 | Storage | `storage.ports.read`, `write`; `storage.adapters.memory`, `sqlite` | other backends; a derived index builder |
-| HyperAgent | `hyper_agent.ports.{types, models, harness, errors, ask}`; `hyper_agent.adapters.agents.{fake, claude_code, openai_compat, replay, routing}`, `adapters.harnesses.ask`; `hyper_agent.adapters.models.{fake, replay, demo, llm, gate}`, `adapters.harnesses.{fake, replay, demo, llm}`, `adapters.replay.{cassette, fixtures, fixture_times}` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
+| HyperAgent | `hyper_agent.ports.{types, harness, errors, ask}`; `hyper_agent.adapters.agents.{fake, claude_code, openai_compat, replay, routing}`, `adapters.harnesses.ask`, `adapters.replay.cassette`; the `LLMClient` in `adapters.models.llm`. Legacy, removed by #278 S3: `ports.models` (the six ports), `adapters.models.{fake, replay, demo, gate}`, `adapters.harnesses.{fake, replay, demo, llm}`, `adapters.replay.{fixtures, fixture_times}` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
 | Common | `common` (empty) | boundary types and Protocols (#152) |
-| Composition | `bootstrap.build(profile)`, `bootstrap.demo_config`, `cli` | category/operation/policy registration lists |
+| Composition | `bootstrap.build(profile)`, `bootstrap.v0` (agents, the object graph, plug-in dirs), `bootstrap.demo_config`, `cli` | the agent routing table as configuration |
 
 ### Path translation (#186, ADR-0023)
 
@@ -465,6 +386,13 @@ read them through this table.
 strings follow the module path (`ppma.core.memory.surface`).
 
 ## 4. Memory
+
+> **Being rewritten (#278 S5).** §4–§6 still describe the memory model of ADR-0016–0019 (items,
+> hubs, decay, the intake/action phases), whose code was removed with #278 S1 and S2. The Core
+> that runs is the one of §3 "Epistemic Core" and ADR-0025/ADR-0026: entries, two surfaces by
+> confidence, `until`, the Ingestor and the Commander. Read `docs/specs/epistemic-core-v0.md`
+> §4–§9 for the current model until this section is rewritten.
+
 
 Three levels, raw to meaning:
 

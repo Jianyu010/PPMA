@@ -1,13 +1,17 @@
 """Epistemic Core — what PPMA believes, on what basis, and which changes are accepted.
 
-Intake and action through ``Deliberation`` (the single reasoning entry point, ADR-0009; two
-phases, ADR-0019), the context compiler, the gate, commit with provenance, confidence
-calibration and the read-only views. Returns typed Activation Decisions: NOOP, UPDATE_STATE,
-ISSUE_COMMAND, DISPATCH.
+One idea (spec ``docs/specs/epistemic-core-v0.md``): the surface is everything a model ever sees,
+and every model call goes through one boundary, ``ask``. ``core.v0.EpistemicCoreV0`` is the
+Core the Runtime holds: ``handle`` is the single entry point for every trigger, every change
+commits through ``commit`` (the sole commit authority), and every decision is recorded with its
+basis. Returns typed Activation Decisions: NOOP, UPDATE_STATE, ISSUE_COMMAND, DISPATCH.
 
-Modules: ``core`` (the ``EpistemicCore`` facade), ``triggers`` (Trigger variants, Profile),
-``decisions`` (ActivationDecision and its parts), ``records`` (state key layout),
-``observations``, ``deliberation``, ``gate``, ``calibration``, ``expiry``, ``commit`` (the sole
-commit authority), ``views``. Subpackages: ``pipeline`` (the intake → surface → action passes,
-context selection, dispatch scope) and ``memory`` (the pure memory kernel, ADR-0016 to ADR-0019).
+Modules: ``core`` (the ``Core`` seam the Runtime and the API hold), ``triggers`` (Trigger
+variants, Profile), ``decisions`` (ActivationDecision and its parts), ``records`` (state key
+layout), ``observations``, ``calibration``, ``expiry``, ``commit``, ``asking`` (the Core's side
+of ``ask``), ``views``, ``dispatch_diagnostics``. Subpackages: ``surface`` (entries, primitives,
+verbs, categories, rendering; pure), ``plugins`` (categories, verbs, usage and the guide as state
+records), ``skeleton`` (the permanent record and ``explain``), ``ingestor`` (gate → extract →
+jurisdiction, batch intake, trimming), ``commander`` (wakes, plans, tools, the exit check),
+``v0`` (the facade) and ``memory`` (the legacy memory kernel, removed with #278 S2).
 """

@@ -1,8 +1,10 @@
 # Hand-written inference fixtures
 
-> **Legacy.** These fixtures answer the legacy pipeline's model ports. Since #307 the default Core
-> is v0 (`--core v0`, the fake agent); everything below needs `ppma serve --core legacy`, which
-> stays for one PR cycle and goes with #278 (`docs/plans/2026-10-16-main-swap.md`, S3).
+> **Legacy, unreachable.** These fixtures answered the legacy pipeline's model ports, removed
+> with #278 S1 (`--core legacy`, `--inference builtin` and `--inference-fixtures` are gone). The
+> adapters (`hyper_agent/adapters/models/demo`, `adapters/replay/fixtures.py`) and this file go
+> with S3 (`docs/plans/2026-10-16-main-swap.md`). Record/replay of a real agent is the cassette:
+> `ppma serve --profile demo --agent openai --inference record --cassette take.json`.
 
 For suite authors, use the version-1 JSON format in
 [`examples/demo-fixtures.json`](../examples/demo-fixtures.json). Each fixture has a readable

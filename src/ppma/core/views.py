@@ -1,18 +1,26 @@
-"""Read-only renderers for the API's snapshot reads (ARCHITECTURE.md §2, 02).
+"""Read-only renderers behind the API's snapshot reads (docs/contract.md §8; spec §16).
 
-The API serves memory views, dispatch status, decision explanations and app manifests through these
-renderers. They depend on ``StateReader`` only — never a write port — and map the opaque state
-values written by ``epistemic.commit`` back onto the ``ppma_contracts`` models.
+``about_me`` is the external surface: the space's active entries at or above the surface
+threshold (statement id = entry id, text = the claim text, ``user``/``app`` origins as stated,
+everything else ``inferred``, nothing editable: v0 has no pins); its version is the space
+version. ``explain`` reads the skeleton for the readable summary and steps. Dispatches and
+manifests read their state records.
 """
 
+from collections.abc import Mapping
 from datetime import datetime
 
 from ppma.core import records
+from ppma.core.plugins.registry import PluginRegistry
+from ppma.core.skeleton.explain import explain
+from ppma.core.surface.entry import Entry, Origin
+from ppma.core.surface.render import split
 from ppma.storage.ports.read import StateReader, StateRecord
 from ppma_contracts.dispatches import DispatchList, DispatchStatus, DispatchView
 from ppma_contracts.explain import Explanation
 from ppma_contracts.manifest import AppManifest
 from ppma_contracts.memory import (
+    ABOUT_ME,
     MemoryView,
     MemoryViewList,
     MemoryViewSummary,
@@ -20,57 +28,67 @@ from ppma_contracts.memory import (
     StatementOrigin,
 )
 
-_MEMORY_PREFIX = "memory/"
+ENTRIES_PREFIX = "surface/entries/"
 _DISPATCHES_PREFIX = "dispatches/"
+
+_ORIGINS: Mapping[Origin, StatementOrigin] = {
+    Origin.USER: StatementOrigin.USER,
+    Origin.APP: StatementOrigin.APP,
+}
 
 
 class Views:
-    """Snapshot reads against the current state store (docs/contract.md §8)."""
+    """Snapshot reads: ``about_me`` from the surface, ``explain`` from the skeleton."""
 
-    def __init__(self, state: StateReader) -> None:
+    def __init__(self, state: StateReader, registry: PluginRegistry | None = None) -> None:
         self._state = state
+        self._registry = registry if registry is not None else PluginRegistry(state)
+
+    async def external_surface(self, space: str) -> list[Entry]:
+        """The space's active entries on the external surface."""
+        entries = [
+            Entry.model_validate(record.value)
+            for record in await self._state.list(space, prefix=ENTRIES_PREFIX)
+        ]
+        external, _ = split(entries, await self._registry.thresholds())
+        return external
 
     async def memory_views(self, space: str) -> MemoryViewList:
-        """One summary per view that has a meta record, keyed by view name."""
-        summaries: list[MemoryViewSummary] = []
-        for record in await self._state.list(space, prefix=_MEMORY_PREFIX):
-            rest = record.key.removeprefix(_MEMORY_PREFIX)
-            view, _, suffix = rest.partition("/")
-            if suffix != "meta":
-                continue
-            summaries.append(
+        """``about_me`` whenever the space holds any entry (there is no other view)."""
+        if not await self._state.list(space, prefix=ENTRIES_PREFIX):
+            return MemoryViewList(views=[])
+        return MemoryViewList(
+            views=[
                 MemoryViewSummary(
-                    view=view,
-                    version=record.version,
-                    title=record.value.get("title"),
+                    view=ABOUT_ME, version=await self._state.version(space), title="About me"
                 )
-            )
-        return MemoryViewList(views=summaries)
+            ]
+        )
 
     async def memory_view(self, space: str, view: str) -> MemoryView | None:
-        """One view's snapshot, or ``None`` if the view has no meta record."""
-        meta = await self._state.get(space, records.view_meta_key(view))
-        if meta is None:
+        """``about_me`` as statements of the external surface; any other view is unknown."""
+        if view != ABOUT_ME:
             return None
-        statements: list[Statement] = []
-        prefix = records.memory_prefix(view) + "statements/"
-        for record in await self._state.list(space, prefix=prefix):
-            value = record.value
-            statements.append(
-                Statement(
-                    id=record.key.removeprefix(prefix),
-                    text=value["text"],
-                    confidence=value["confidence"],
-                    origin=StatementOrigin(value["origin"]),
-                    editable=value["editable"],
-                    updated_at=record.updated_at,
-                )
+        entries = await self.external_surface(space)
+        if not entries and not await self._state.list(space, prefix=ENTRIES_PREFIX):
+            return None
+        statements = [
+            Statement(
+                id=entry.entry_id,
+                text=entry.claim.text,
+                confidence=entry.confidence,
+                origin=_ORIGINS.get(entry.origin, StatementOrigin.INFERRED),
+                editable=False,
+                updated_at=entry.times.last_changed,
             )
+            for entry in sorted(entries, key=lambda entry: entry.times.last_changed)
+        ]
+        updated_at = max((entry.times.last_changed for entry in entries), default=None)
         return MemoryView(
-            view=view,
-            version=meta.version,
-            statements=statements,
-            updated_at=meta.updated_at,
+            view=ABOUT_ME,
+            version=await self._state.version(space),
+            statements=tuple(statements),
+            updated_at=updated_at,
         )
 
     async def dispatches(self, space: str) -> DispatchList:
@@ -86,15 +104,10 @@ class Views:
         return self._dispatch_view(record)
 
     async def explanation(self, space: str, decision_id: str) -> Explanation | None:
-        """The decision's rationale and basis, or ``None`` if unknown."""
-        record = await self._state.get(space, records.decision_key(decision_id))
-        if record is None:
+        """The decision's rationale and basis plus the skeleton's readable summary and steps."""
+        if await self._state.get(space, records.decision_key(decision_id)) is None:
             return None
-        return Explanation(
-            decision_id=decision_id,
-            rationale=record.value["rationale"],
-            basis=records.basis_items(record.value),
-        )
+        return await explain(self._state, space, decision_id)
 
     async def manifest(self, app: str) -> AppManifest | None:
         """An app's manifest from the reserved ``SYSTEM_SPACE``, or ``None`` if unregistered."""
