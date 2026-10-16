@@ -1,5 +1,9 @@
 # Memory categories: cross-domain design walkthrough
 
+> **Historical.** Written for the memory kernel of ADR-0016/0017 (items, identity keys, policies),
+> removed with #278 S2. The categories themselves carry over as data the model reads
+> (`epistemic-core-v0.md` §7.3).
+
 Date: 2026-10-10. Scope: proposed ADR-0016–0018, especially ADR-0017 §3a.
 
 This is a paper walkthrough of the proposed rules, not an executed demo, model evaluation or

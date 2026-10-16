@@ -14,21 +14,21 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0005](0005-two-sided-mcp.md) | Two-sided MCP: MCP-shaped manifests, own event channel | Accepted |
 | [0006](0006-app-side-execution-policy.md) | Execution policy applied by apps; PPMA emits calibrated confidence | Accepted |
 | [0007](0007-provenance-internal-rationale-on-wire.md) | Provenance: always internal, rationale on the wire | Accepted |
-| [0008](0008-engine-independence-ports-and-adapters.md) | Engine independence via capability ports and adapters | Accepted |
-| [0009](0009-single-deliberation-core-runtime-lanes.md) | One Deliberation core; queues are Runtime lanes | Accepted |
+| [0008](0008-engine-independence-ports-and-adapters.md) | Engine independence via capability ports and adapters | Accepted; amended by 0026 when accepted |
+| [0009](0009-single-deliberation-core-runtime-lanes.md) | One Deliberation core; queues are Runtime lanes | Accepted; amended by 0026 when accepted |
 | [0010](0010-ci-equals-make-check.md) | CI runs `make check` and nothing else | Accepted; amended by 0021 when accepted |
 | [0011](0011-ppma-outputs-decisions-silence-is-a-missing-outcome.md) | PPMA only outputs decisions; silence is the outcome at the deadline | Accepted |
 | [0012](0012-one-repo-per-app-suite-apps-independent.md) | One repo per app suite; apps in a suite are independent | Accepted |
 | [0013](0013-apps-are-specialists-playbook-is-memory.md) | Apps are domain specialists; the cross-app playbook is memory | Accepted |
 | [0014](0014-job-renamed-dispatch.md) | "Job" is renamed "dispatch" | Accepted |
 | [0015](0015-ts-contracts-not-published-for-now.md) | TS contracts are not published for now | Accepted |
-| [0016](0016-memory-model-items-tiers-fixed-shape.md) | Memory model: one item shape, two tiers; the shape is fixed, the policies plug in | Accepted |
-| [0017](0017-decomposition-memory-categories-and-operations.md) | Decomposition: memory categories and memory operations inside the one Deliberation | Accepted |
-| [0018](0018-surface-hubs-and-attention.md) | The surface: exposed hubs with memory attached; attention drives proactivity | Accepted |
-| [0019](0019-intake-and-action-are-separate.md) | Intake and action are separate | Accepted |
+| [0016](0016-memory-model-items-tiers-fixed-shape.md) | Memory model: one item shape, two tiers; the shape is fixed, the policies plug in | Accepted; superseded by 0025 when accepted |
+| [0017](0017-decomposition-memory-categories-and-operations.md) | Decomposition: memory categories and memory operations inside the one Deliberation | Accepted; superseded by 0026 when accepted |
+| [0018](0018-surface-hubs-and-attention.md) | The surface: exposed hubs with memory attached; attention drives proactivity | Accepted; superseded by 0025 when accepted |
+| [0019](0019-intake-and-action-are-separate.md) | Intake and action are separate | Accepted; superseded by 0026 when accepted |
 | [0020](0020-chat-is-an-agents-job.md) | Chat is an agent's job; PPMA is its memory and observes the conversation | Accepted |
 | [0021](0021-layered-ci-pr-gate-ready-label-scenarios-nightly.md) | Layered CI: PR gate, `ready` label, scenario gate, nightly | Proposed |
-| [0022](0022-route-a-inference-for-the-10-21-demo.md) | Route A inference for the Wed 2026-10-21 demo | Accepted |
+| [0022](0022-route-a-inference-for-the-10-21-demo.md) | Route A inference for the Wed 2026-10-21 demo | Accepted; superseded by 0026 when accepted |
 | [0023](0023-package-layout-follows-the-component-map.md) | The package layout follows the component map | Accepted |
 | [0024](0024-enum-values-are-extensible.md) | Enum values are extensible (tolerant reader covers enum values) | Proposed |
 | [0025](0025-entries-and-surfaces-replace-items-and-hubs.md) | Entries and surfaces replace memory items and hubs | Proposed (#305) |

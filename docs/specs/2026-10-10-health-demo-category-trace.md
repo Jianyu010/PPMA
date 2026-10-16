@@ -1,5 +1,9 @@
 # Memory categories: beat-by-beat trace of the health demo
 
+> **Historical.** Written for the memory kernel of ADR-0016/0017 (items, identity keys, policies),
+> removed with #278 S2. The categories themselves carry over as data the model reads
+> (`epistemic-core-v0.md` §7.3).
+
 Date: 2026-10-10. Scope: proposed ADR-0016–0018 against every beat of the
 [Route A health demo](../plans/2026-10-09-route-a-health-demo.md) (§4 history import, §6 S1 beats
 1–13, §7 S2 beats 1–6) and every §5 manifest event and tool.
