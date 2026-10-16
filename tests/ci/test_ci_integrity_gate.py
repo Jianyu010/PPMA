@@ -509,3 +509,17 @@ def test_shared_checkout_policy_rejects_execution_overrides(
         step["with"]["token"] = "${{ secrets.UNREVIEWED_TOKEN }}"
     save(path, data)
     assert any(filename in error for error in validate(checkout))
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["AI_REVIEW_BASE_URL", "AI_REVIEW_ALLOW_INSECURE_HTTP"],
+)
+def test_ai_model_gateway_settings_remain_trusted_variables(
+    checkout: Path, field: str
+) -> None:
+    path, data = workflow(checkout, "ai-review.yml")
+    env = data["jobs"]["ai-review"]["steps"][1]["env"]
+    env[field] = "http://attacker.example/v1"
+    save(path, data)
+    assert any("ai-review.yml" in problem for problem in validate(checkout))

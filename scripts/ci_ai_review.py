@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -160,6 +161,63 @@ def review_all(
     return " | ".join(summaries)[:600], findings[:MAX_FINDINGS], len(batches), count
 
 
+def model_endpoint() -> str:
+    """Choose a provider base URL without ever accepting credentials in the URL.
+
+    External plaintext HTTP is disabled by default. Opting in for a public HTTP
+    gateway explicitly risks disclosure of the review secret and private PR diff.
+    """
+    configured = os.getenv("AI_REVIEW_BASE_URL", "").strip()
+    if not configured:
+        return MODEL_ENDPOINT
+    parsed = urllib.parse.urlsplit(configured)
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("invalid model service port") from exc
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or (port is not None and port == 0)
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or any(ord(char) < 33 or ord(char) > 126 for char in configured)
+    ):
+        raise ValueError("AI_REVIEW_BASE_URL must be a plain http(s) URL without secrets")
+    if (
+        parsed.scheme == "http"
+        and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}
+        and os.getenv("AI_REVIEW_ALLOW_INSECURE_HTTP") != "true"
+    ):
+        raise ValueError(
+            "External HTTP model endpoint blocked: use HTTPS or explicitly enable "
+            "AI_REVIEW_ALLOW_INSECURE_HTTP=true (credentials and PR data are unencrypted)"
+        )
+    base = configured.rstrip("/")
+    if parsed.path.rstrip("/").endswith("/chat/completions"):
+        return base
+    if parsed.path.rstrip("/").endswith("/v1"):
+        return base + "/chat/completions"
+    return base + "/v1/chat/completions"
+
+
+class _NoModelRedirect(urllib.request.HTTPRedirectHandler):
+    """Never forward the bearer credential or PR text after a provider redirect."""
+
+    def redirect_request(
+        self, req: Any, fp: Any, code: int, msg: str,
+        headers: Any, newurl: str
+    ) -> None:
+        return None
+
+
+def _open_model_request(request: urllib.request.Request) -> Any:
+    """Disable all 30x redirects for the credential-bearing model request."""
+    return urllib.request.build_opener(_NoModelRedirect()).open(request, timeout=TIMEOUT)
+
+
 def review_model(patches: list[dict[str, str]], api_key: str, model: str) -> Any:
     payload = {
         "model": model,
@@ -170,8 +228,10 @@ def review_model(patches: list[dict[str, str]], api_key: str, model: str) -> Any
             {"role": "user", "content": json.dumps({"patches": patches}, ensure_ascii=False)},
         ],
     }
+    # Check the endpoint before placing credentials in any request object.
+    endpoint = model_endpoint()
     req = urllib.request.Request(
-        MODEL_ENDPOINT,
+        endpoint,
         data=json.dumps(payload).encode("utf-8"),
         headers={
             "Authorization": f"Bearer {api_key}",
@@ -179,7 +239,7 @@ def review_model(patches: list[dict[str, str]], api_key: str, model: str) -> Any
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as response:
+    with _open_model_request(req) as response:
         raw = response.read(150_001)
     if len(raw) > 150_000:
         raise ValueError("model response too long")

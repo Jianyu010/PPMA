@@ -79,3 +79,36 @@ includes batch/file counts, findings and omitted-finding counts. The pure
 ci_admission_policy.evaluate() function understands the receipt shape, but
 neither it nor an arbitrary JSON file is proof of authentic GitHub Checks.
 Do not publish a receipt from a candidate checkout or trust one supplied by a PR.
+
+
+## Configuring a different OpenAI-compatible model gateway
+
+The reviewer no longer hard-codes the OpenAI API URL for all deployments.
+GitHub Actions `Variables` now accept:
+
+- `AI_REVIEW_BASE_URL`: provider base URL, e.g. `http://113.46.219.251:8080/`;
+  the script appends `/v1/chat/completions` (or `/chat/completions` when the
+  base already ends in `/v1`), unless a full `/chat/completions` path is given.
+- `AI_REVIEW_MODEL`: model ID actually served by this provider. The previous
+  default `gpt-4.1-mini` only applies when unset; a compatible model ID is
+  not discoverable from the bare gateway URL and must be supplied by its owner.
+- `AI_REVIEW_ALLOW_INSECURE_HTTP`: leave unset/false for HTTPS deployments.
+  It **must** be exactly `true` for an external HTTP endpoint. This explicit
+  exception exposes API credentials and private PR source text to network
+  interception and must **not** be used for confidential or production code.
+
+Use the repository **Actions Secret** `AI_REVIEW_API_KEY` for the service's
+credential. **Never** store it in YAML, commits, Variables, PR comments, or logs.
+If a key has appeared in chat or another insecure channel, rotate/revoke it
+and use a newly issued key. Confirm the provider's acceptable disclosure and
+retention policy before enabling the workflow for a private repository.
+
+Preferred setup: expose the gateway through a verified TLS reverse proxy
+(HTTPS), configure `AI_REVIEW_BASE_URL=https://.../v1`, and do not set the
+insecure-HTTP override. The model POST refuses redirects to prevent a provider
+redirect from forwarding the token or patch to a different host.
+
+This is **advisory only**. The GitHub workflow is still loaded from the
+trusted default branch via `pull_request_target`; adding settings to a PR
+branch does not turn them on until the reviewed workflow is merged to main.
+Tests mock transport and never send a real API key or private PR patch.
