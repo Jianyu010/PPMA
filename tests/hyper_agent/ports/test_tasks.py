@@ -31,7 +31,7 @@ def test_check_route_key_accepts_every_task_value() -> None:
         check_route_key(task.value)
 
 
-def test_check_route_key_accepts_prefixes_media_and_default() -> None:
+def test_check_route_key_accepts_prefixes_and_media() -> None:
     for key in (
         "ingest",
         "ingest.",
@@ -41,13 +41,12 @@ def test_check_route_key_accepts_prefixes_media_and_default() -> None:
         "command",
         "converse.",
         "mission.run@text",
-        "default",
     ):
         check_route_key(key)
 
 
 def test_check_route_key_rejects_unknown_task_and_media() -> None:
-    for key in ("ingest.gaet", "foo", "ingest.gate@video"):
+    for key in ("ingest.gaet", "foo", "default", "converse.turn", "ingest.gate@video"):
         with pytest.raises(ValueError, match=re.escape(key)):
             check_route_key(key)
 
@@ -90,5 +89,6 @@ async def test_every_task_the_core_asks_is_in_the_registry(tmp_path: Path) -> No
         )
 
     asked = {request.task for request in agent.requests}
+    assert {"ingest.gate", "command.decide", "converse.reply"} <= asked
     assert asked
     assert asked <= {task.value for task in Task}

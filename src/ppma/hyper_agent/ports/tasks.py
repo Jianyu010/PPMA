@@ -15,9 +15,6 @@ __all__ = ["MEDIA_CLASSES", "Task", "check_route_key"]
 MEDIA_CLASSES: frozenset[str] = frozenset({"image", "pdf", "text"})
 """The media classes ``_media.media_class`` can name; a route key may end ``@<class>``."""
 
-DEFAULT_KEY = "default"
-"""The routing key a table may use for its fallback agent."""
-
 
 class Task(StrEnum):
     """Every ask task name: the Ingestor's, the Commander's, converse and a mission."""
@@ -31,7 +28,6 @@ class Task(StrEnum):
     COMMAND_DECIDE = "command.decide"  # what PPMA does next on a wake
     COMMAND_EXIT_CHECK = "command.exit_check"  # does an entry whose ``until`` passed still matter
     CONVERSE_REPLY = "converse.reply"  # answer the user's converse turn
-    CONVERSE_TURN = "converse.turn"  # the recorded message a converse turn is; not an ask
     MISSION_RUN = "mission.run"  # one dispatch, run as a single ask with tools and a budget
 
 
@@ -41,9 +37,10 @@ _TASK_VALUES: frozenset[str] = frozenset(task.value for task in Task)
 def check_route_key(key: str) -> None:
     """Raise ``ValueError`` naming ``key`` unless it is a routable ``<task>[@<media>]`` key.
 
-    The task is a known :class:`Task` value, a dotted prefix of one (``"ingest"`` and ``"ingest."``
-    both name the ``ingest.*`` tasks) or ``"default"``; the media, when present, must be a class
-    ``_media.media_class`` can return.
+    The task is a known :class:`Task` value or a dotted prefix of one (``"ingest"`` and
+    ``"ingest."`` both name the ``ingest.*`` tasks); the media, when present, must be a class
+    ``_media.media_class`` can return. The router's fallback agent is its own argument, never a
+    table key.
     """
     task, media_sep, media = key.partition("@")
     if not _is_task_key(task):
@@ -59,8 +56,8 @@ def check_route_key(key: str) -> None:
 
 
 def _is_task_key(task: str) -> bool:
-    """Whether ``task`` is a known task, ``"default"`` or a dotted prefix of a known task."""
-    if task == DEFAULT_KEY or task in _TASK_VALUES:
+    """Whether ``task`` is a known task or a dotted prefix of a known task."""
+    if task in _TASK_VALUES:
         return True
     prefix = task[:-1] if task.endswith(".") else task
     return bool(prefix) and any(value.startswith(f"{prefix}.") for value in _TASK_VALUES)
