@@ -5,7 +5,7 @@
 RUN := uv run --locked
 
 .DEFAULT_GOAL := check
-.PHONY: check lint fmt types arch test hygiene secrets nightly conformance-fake conformance-default contracts contracts-check contracts-breaking conformance contracts-ts
+.PHONY: check lint fmt types arch test hygiene secrets nightly soak conformance-fake conformance-default contracts contracts-check contracts-breaking conformance contracts-ts
 
 check: lint types arch test conformance-fake conformance-default contracts-check contracts-breaking ## Full gate = CI
 
@@ -36,6 +36,13 @@ secrets: ## Tier 1: scan this branch's commits for secrets (needs gitleaks)
 	gitleaks git --no-banner --redact --exit-code 1 --log-opts="--no-merges origin/main..HEAD"
 
 nightly: check ## Tier 5 locally: tier 1 on main (live-model tests join later, `pytest -m live`)
+
+# The live-model soak (#330): run by hand on a developer machine. Nothing schedules it and no CI
+# runs it. It calls the model (claude-code by default), so it spends tokens. SOAK_ARGS passes
+# options, e.g. `make soak SOAK_ARGS="--agent-model claude-haiku-5-5"`; a failed night replays
+# locally with `SOAK_ARGS="--inference replay --cassette .ppma/soak/<night>.cassette.json"`.
+soak: ## Live soak by hand: history + parallel operations, recorded; report in .ppma/soak/
+	$(RUN) python -m tests.soak $(SOAK_ARGS)
 
 contracts: ## Re-export contracts/generated/ from the Pydantic models
 	$(RUN) python contracts/scripts/export.py

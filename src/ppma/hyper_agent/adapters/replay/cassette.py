@@ -6,9 +6,9 @@ file is one JSON document, read and validated whole with strict Pydantic models 
 and written whole to a temp file that is moved into place with ``os.replace`` (atomic).
 
 This module owns no port itself; the replay wrapper in ``..adapters.agents.replay`` uses it.
-Provenance is recorded verbatim and replay only prefixes the adapter id, so a result identifies
-its original source and the replay wrapper (invariant 9) and never promotes a raw confidence to
-calibrated (invariant 10).
+Provenance is recorded verbatim (unmarked) and a hit only prefixes the adapter id with
+``replay:``, so a result identifies its original source and the replay wrapper (invariant 9) and
+never promotes a raw confidence to calibrated (invariant 10).
 """
 
 from __future__ import annotations
@@ -30,6 +30,12 @@ from ppma.hyper_agent.ports import ModelProvenance, PermanentInferenceError, Usa
 
 CASSETTE_VERSION = 1
 Mode = Literal["record", "replay"]
+
+REPLAY_MARK = "replay:"
+"""Adapter prefix of an answer taken from the cassette (a hit), in record or replay mode."""
+
+RECORD_MARK = "record:"
+"""Adapter prefix of an answer a live agent gave in record mode (and the cassette now holds)."""
 
 
 class ReplayError(PermanentInferenceError):
@@ -130,7 +136,7 @@ def provenance_payload(provenance: ModelProvenance) -> ProvenancePayload:
 def provenance_from_payload(payload: ProvenancePayload) -> ModelProvenance:
     """Rebuild a gateway ``ModelProvenance``, marking that the value came from a replay."""
     return ModelProvenance(
-        adapter=f"replay:{payload.adapter}",
+        adapter=f"{REPLAY_MARK}{payload.adapter}",
         model=payload.model,
         at=payload.at,
         request_id=payload.request_id,
@@ -265,6 +271,10 @@ class CassetteStore:
     def mode(self) -> Mode:
         """``record`` (append) or ``replay`` (lookup only)."""
         return self._mode
+
+    def __len__(self) -> int:
+        """How many records the cassette holds now."""
+        return len(self._records)
 
     @classmethod
     def open(cls, path: Path, *, mode: Mode) -> CassetteStore:

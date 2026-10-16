@@ -1,5 +1,7 @@
 """``bootstrap.build`` and the ``ppma serve`` flags: validation, defaults, the calibration file."""
 
+import asyncio
+import logging
 from pathlib import Path
 
 import pytest
@@ -7,6 +9,10 @@ import pytest
 from ppma.bootstrap import build, load_calibration
 from ppma.cli import main
 from ppma.core.decisions import CommandDraft
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
+from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
+from ppma.hyper_agent.ports import AskRequest, TextShape
 
 
 def _draft(type_: str) -> CommandDraft:
@@ -59,6 +65,48 @@ def test_build_record_and_replay_require_a_cassette(tmp_path: Path, inference: s
         build("default", data_dir=tmp_path, inference=inference)
 
 
+def _cassette_with_one_record(path: Path) -> Path:
+    request = AskRequest(task="t", instructions="i", question="q", shape=TextShape())
+    asyncio.run(ReplayAgent(CassetteStore.open(path, mode="record"), FakeAgent()).ask(request))
+    return path
+
+
+def test_build_record_refuses_a_cassette_that_already_holds_records(tmp_path: Path) -> None:
+    cassette = _cassette_with_one_record(tmp_path / "take.json")
+    with pytest.raises(ValueError, match="already holds 1 records"):
+        build("fake", inference="record", cassette=cassette)
+    app = build(
+        "fake",
+        inference="record",
+        cassette=cassette,
+        cassette_reuse=True,
+    )
+    assert app is not None
+
+
+def test_build_record_into_a_new_or_empty_cassette_is_fine(tmp_path: Path) -> None:
+    (tmp_path / "empty.json").write_text('{"version": 1, "records": []}', encoding="utf-8")
+    for name in ("new.json", "empty.json"):
+        build("fake", inference="record", cassette=tmp_path / name)
+
+
+def test_build_replay_refuses_a_missing_cassette(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="does not exist"):
+        build("fake", inference="replay", cassette=tmp_path / "no.json")
+
+
+def test_build_logs_the_inference_mode_and_record_count(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    cassette = _cassette_with_one_record(tmp_path / "take.json")
+    with caplog.at_level(logging.INFO, logger="ppma.bootstrap"):
+        build("fake", inference="replay", cassette=cassette)
+    line = next(message for message in caplog.messages if message.startswith("inference:"))
+    assert "mode=replay" in line
+    assert "records=1" in line
+    assert str(cassette) in line
+
+
 def test_build_rejects_unknown_inference_agent_and_profile(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="inference"):
         build("default", data_dir=tmp_path, inference="builtin")
@@ -79,6 +127,21 @@ def test_build_rejects_unknown_inference_agent_and_profile(tmp_path: Path) -> No
 def test_cli_record_and_replay_require_a_cassette(inference: str) -> None:
     with pytest.raises(SystemExit) as info:
         main(["serve", "--inference", inference])
+    assert info.value.code == 2
+
+
+def test_cli_cassette_reuse_needs_record(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit) as info:
+        main(
+            [
+                "serve",
+                "--inference",
+                "replay",
+                "--cassette",
+                str(tmp_path / "x.json"),
+                "--cassette-reuse",
+            ]
+        )
     assert info.value.code == 2
 
 
@@ -127,3 +190,21 @@ def test_strict_auth_over_the_in_memory_fake_profile_warns(
     with caplog.at_level("WARNING", logger="ppma.bootstrap"):
         build("fake", auth="strict")
     assert any("app tokens" in record.getMessage() for record in caplog.records)
+
+
+def test_a_handed_in_agent_records_into_and_replays_from_the_cassette(tmp_path: Path) -> None:
+    import asyncio
+
+    from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+    from ppma.hyper_agent.ports.ask import AskRequest, TextShape
+
+    cassette = tmp_path / "night.json"
+    request = AskRequest(task="t", instructions="i", question="q", shape=TextShape())
+    recorder = build("fake", agent_instance=FakeAgent(), inference="record", cassette=cassette)
+    asyncio.run(recorder.state.core._events._asks._agent.ask(request))
+    assert cassette.is_file(), "a handed-in agent's answers are recorded"
+    replayed = build("fake", agent_instance=FakeAgent(), inference="replay", cassette=cassette)
+    agent = replayed.state.core._events._asks._agent
+    asyncio.run(agent.ask(request))
+    assert agent.snapshot()["hits"]["asks"] == 1
+    assert agent.snapshot()["live"]["asks"] == 0

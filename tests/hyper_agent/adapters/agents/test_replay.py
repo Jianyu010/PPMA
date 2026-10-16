@@ -29,8 +29,10 @@ from ppma.hyper_agent.ports import (
     JsonShape,
     ModelProvenance,
     OptionsShape,
+    PermanentInferenceError,
     TextShape,
     ToolSpec,
+    TransientInferenceError,
     Usage,
 )
 
@@ -104,7 +106,6 @@ def test_record_delegates_and_persists(tmp_path: Path) -> None:
     wrapper = ReplayAgent(_store(path, "record"), inner, clock=_fixed_clock)
     answer = asyncio.run(wrapper.ask(_request()))
     assert answer.json == {"verdict": "noise"}
-    assert answer.provenance.adapter == "replay:fake"
     assert wrapper.name == "replay"
     document = CassetteFile.model_validate_json(path.read_text(encoding="utf-8"))
     assert len(document.records) == 1
@@ -116,6 +117,35 @@ def test_record_delegates_and_persists(tmp_path: Path) -> None:
     assert record.response.value == {"verdict": "noise"}
 
 
+def test_a_live_call_in_record_mode_is_marked_recorded_not_replayed(tmp_path: Path) -> None:
+    wrapper = ReplayAgent(_store(tmp_path / "ask.json", "record"), _Counting(), clock=_fixed_clock)
+    answer = asyncio.run(wrapper.ask(_request()))
+    assert answer.provenance.adapter == "record:fake"
+    assert answer.provenance.at == FIXED_TIME
+
+
+def test_a_cassette_hit_in_record_mode_says_it_was_a_hit(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    inner = _Counting()
+    wrapper = ReplayAgent(_store(tmp_path / "ask.json", "record"), inner, clock=_fixed_clock)
+    first = asyncio.run(wrapper.ask(_request()))
+    with caplog.at_level(logging.INFO):
+        again = asyncio.run(wrapper.ask(_request()))
+    assert inner.calls == 1
+    assert first.provenance.adapter == "record:fake"
+    assert again.provenance.adapter == "replay:fake"
+    assert again.json == first.json
+    assert any("cassette hit" in message for message in caplog.messages)
+
+
+def test_the_cassette_keeps_the_inner_provenance_unmarked(tmp_path: Path) -> None:
+    path = tmp_path / "ask.json"
+    asyncio.run(ReplayAgent(_store(path, "record"), _Counting()).ask(_request()))
+    record = CassetteFile.model_validate_json(path.read_text(encoding="utf-8")).records[0]
+    assert record.response.provenance.adapter == "fake"
+
+
 def test_record_reuses_an_already_recorded_answer(tmp_path: Path) -> None:
     inner = _Counting()
     wrapper = ReplayAgent(_store(tmp_path / "ask.json", "record"), inner)
@@ -124,6 +154,90 @@ def test_record_reuses_an_already_recorded_answer(tmp_path: Path) -> None:
     assert inner.calls == 1
     asyncio.run(wrapper.ask(_request(question="other")))
     assert inner.calls == 2
+
+
+class _Slow(_Counting):
+    """Answers identically every time, after yielding, so two asks can race past the lookup."""
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        await asyncio.sleep(0.01)
+        return await super().ask(request)
+
+
+def test_identical_racing_asks_make_one_live_call_and_one_hit(tmp_path: Path) -> None:
+    inner = _Slow()
+
+    async def race() -> tuple[AskAnswer, AskAnswer]:
+        agent = ReplayAgent(_store(tmp_path / "take.json", "record"), inner)
+        first, second = await asyncio.gather(agent.ask(_request()), agent.ask(_request()))
+        return first, second
+
+    first, second = asyncio.run(race())
+    assert inner.calls == 1, "the second ask waits for the first instead of calling again"
+    assert first.json == second.json
+    adapters = sorted(answer.provenance.adapter for answer in (first, second))
+    assert adapters == ["record:fake", "replay:fake"]
+
+
+class _FailsOnce(_Slow):
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        answer = await super().ask(request)
+        if self.calls == 1:
+            raise TransientInferenceError("timeout")
+        return answer
+
+
+def test_a_waiting_ask_asks_for_itself_when_the_first_fails(tmp_path: Path) -> None:
+    inner = _FailsOnce()
+
+    async def race() -> tuple[AskAnswer | BaseException, AskAnswer | BaseException]:
+        agent = ReplayAgent(_store(tmp_path / "take.json", "record"), inner)
+        return await asyncio.gather(
+            agent.ask(_request()), agent.ask(_request()), return_exceptions=True
+        )
+
+    first, second = asyncio.run(race())
+    assert isinstance(first, TransientInferenceError)
+    assert isinstance(second, AskAnswer)
+    assert second.provenance.adapter == "record:fake"
+    assert inner.calls == 2
+
+
+class _FailsForGood(_Slow):
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        await super().ask(request)
+        raise PermanentInferenceError("bad config")
+
+
+def test_a_permanent_failure_is_shared_with_the_waiting_ask(tmp_path: Path) -> None:
+    inner = _FailsForGood()
+
+    async def race() -> tuple[AskAnswer | BaseException, AskAnswer | BaseException]:
+        agent = ReplayAgent(_store(tmp_path / "take.json", "record"), inner)
+        first, second = await asyncio.gather(
+            agent.ask(_request()), agent.ask(_request()), return_exceptions=True
+        )
+        return first, second
+
+    first, second = asyncio.run(race())
+    assert isinstance(first, PermanentInferenceError)
+    assert isinstance(second, PermanentInferenceError)
+    assert inner.calls == 1, "a failure that can't be fixed is not asked again"
+
+
+def test_two_agents_on_one_cassette_each_report_their_live_call(tmp_path: Path) -> None:
+    store = _store(tmp_path / "take.json", "record")
+    inner = _Slow()
+
+    async def race() -> tuple[AskAnswer, AskAnswer]:
+        one, two = ReplayAgent(store, inner), ReplayAgent(store, inner)
+        first, second = await asyncio.gather(one.ask(_request()), two.ask(_request()))
+        return first, second
+
+    first, second = asyncio.run(race())
+    assert inner.calls == 2
+    assert [first.provenance.adapter, second.provenance.adapter] == ["record:fake", "record:fake"]
+    assert len(store) == 1, "the cassette keeps the first answer"
 
 
 def test_record_mode_requires_an_inner_agent(tmp_path: Path) -> None:
@@ -173,7 +287,9 @@ def test_round_trip_record_then_replay(tmp_path: Path) -> None:
     recorded = asyncio.run(ReplayAgent(_store(path, "record"), inner).ask(request))
     replayed = asyncio.run(ReplayAgent(_store(path, "replay"), _Sentinel()).ask(request))
     assert replayed.options == recorded.options == {"attend": 0.7, "ignore": 0.3}
-    assert replayed.provenance == recorded.provenance
+    assert recorded.provenance.adapter == "record:fake"
+    assert replayed.provenance.adapter == "replay:fake"
+    assert replayed.provenance.at == recorded.provenance.at
 
 
 # ---------------------------------------------------------------- keys

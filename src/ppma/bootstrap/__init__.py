@@ -13,7 +13,9 @@ Profiles (ADR-0031):
 - ``fake`` — the same Core on in-memory storage with fresh state per boot, for CI, conformance
   and app developers (docs/plans/2026-10-09-phase2-fake-backend.md).
 
-Both serve the loopback ``/_local`` observation routes (``ppma.api.local``).
+Both serve the loopback ``/_local`` observation routes (``ppma.api.local``). Every agent is
+wrapped in a ``TallyAgent``, so ``/_local/status`` reports live calls against cassette hits;
+startup logs the inference mode and the cassette's record count (PPMA#324).
 """
 
 import logging
@@ -48,6 +50,8 @@ from ppma.core.facade import PluginSeed
 from ppma.core.observations import Observation
 from ppma.core.views import Views
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
+from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
+from ppma.hyper_agent.adapters.agents.tally import TallyAgent
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.missions.sandbox import Sandbox
@@ -281,6 +285,31 @@ def _app(
     )
 
 
+def _open_cassette(inference: str, path: Path | None, *, reuse: bool) -> CassetteStore | None:
+    """Open the cassette ``inference`` needs: none for ``live``, a fresh one for ``record``.
+
+    A guaranteed-live run is the default (PPMA#324): ``record`` refuses a cassette that already
+    holds records unless ``reuse`` says to answer repeated questions from it. ``replay`` refuses a
+    missing cassette, which would only miss.
+    """
+    if inference == "live":
+        return None
+    if path is None:
+        raise ValueError("record/replay inference requires a cassette path")
+    if inference == "replay":
+        if not path.is_file():
+            raise ValueError(f"replay cassette {path} does not exist")
+        return CassetteStore.open(path, mode="replay")
+    store = CassetteStore.open(path, mode="record")
+    if len(store) and not reuse:
+        raise ValueError(
+            f"record cassette {path} already holds {len(store)} records, which a run would "
+            "reuse instead of asking the model; record into a new file, or pass cassette_reuse "
+            "(--cassette-reuse) to reuse them (each reuse is reported as a hit)"
+        )
+    return store
+
+
 def build(
     profile: str = "default",
     *,
@@ -293,6 +322,7 @@ def build(
     agent_model: str | None = None,
     plugins: Path | None = None,
     agent_instance: Agent | None = None,
+    cassette_reuse: bool = False,
     auth: str = "dev",
     sleep: Sleeper | None = None,
 ) -> FastAPI:
@@ -305,7 +335,10 @@ def build(
 
     ``agent`` (``fake``, ``claude-code``, ``openai``; ``agent_model`` for ``claude-code``)
     answers every model question; ``agent_instance`` is an already-built agent (tests).
-    ``inference`` ``record``/``replay`` wrap the agent in the ``cassette``. ``plugins`` is a
+    ``inference`` ``record``/``replay`` wrap the agent in the ``cassette``: ``record`` starts a
+    fresh cassette, so every answer is live (a cassette that already holds records is refused
+    unless ``cassette_reuse``, whose hits are then marked and counted); ``replay`` needs an
+    existing cassette. ``plugins`` is a
     directory of suite plug-ins registered at startup and ``suite_guide`` seeds the guide
     plug-in. ``calibration`` loads a per-command-type calibrated confidence TOML. ``auth`` is
     ``dev`` (any token) or ``strict`` (ADR-0030: the owner token from
@@ -345,10 +378,14 @@ def build(
                     registered_by="config",
                 )
             )
-    store: CassetteStore | None = None
-    if inference in {"record", "replay"}:
-        assert cassette is not None
-        store = CassetteStore.open(cassette, mode="replay" if inference == "replay" else "record")
+    store = _open_cassette(inference, cassette, reuse=cassette_reuse)
+    logger.info(
+        "inference: mode=%s agent=%s cassette=%s records=%s",
+        inference,
+        "handed-in" if agent_instance is not None else agent,
+        store.path if store is not None else "-",
+        len(store) if store is not None else "-",
+    )
     client = build_llm_client() if agent == "openai" and inference != "replay" else None
     directory: DataDir | None = None
     files: InMemoryFileStore | DiskFileStore
@@ -358,15 +395,20 @@ def build(
         directory = DataDir((data_dir or default_data_dir()).expanduser())
         directory.prepare()
         files = DiskFileStore(directory.files)
-    built_agent = agent_instance or build_agent(
-        agent,
-        clock=_utcnow,
-        model=agent_model,
-        client=client,
-        cassette=store,
-        inference_mode=inference,
-        files=files.resolve,
+    inner = (
+        _with_cassette(agent_instance, store, inference)
+        if agent_instance
+        else build_agent(
+            agent,
+            clock=_utcnow,
+            model=agent_model,
+            client=client,
+            cassette=store,
+            inference_mode=inference,
+            files=files.resolve,
+        )
     )
+    built_agent = TallyAgent(inner, mode=inference, cassette=store)
     calibrator = load_calibration(calibration) if calibration is not None else None
     wired = _wire(
         directory.sandbox if directory is not None else Path(tempfile.mkdtemp(prefix="ppma-")),
@@ -381,7 +423,16 @@ def build(
     return _app(wired, auth=authenticator, data_dir=directory, inference=_tally(built_agent))
 
 
+def _with_cassette(agent: Agent, store: CassetteStore | None, inference: str) -> Agent:
+    """A handed-in agent (tests) behind the same cassette ``build_agent`` would give a built one:
+    ``record`` records its answers, ``replay`` answers from the cassette and never calls it."""
+    if store is None:
+        return agent
+    if inference == "replay":
+        return ReplayAgent(store, clock=_utcnow)
+    return ReplayAgent(store, inner=agent, clock=_utcnow)
+
+
 def _tally(agent: Agent) -> Callable[[], Any] | None:
-    """The agent's call tally for ``/_local/status``, when the agent keeps one (#328)."""
-    snapshot = getattr(agent, "tally", None)
-    return snapshot if callable(snapshot) else None
+    """The agent's call tally for ``/_local/status`` (PPMA#324)."""
+    return agent.snapshot if isinstance(agent, TallyAgent) else None

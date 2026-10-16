@@ -160,11 +160,14 @@ async def open_stream(
     *,
     headers: Mapping[str, str] | None = None,
     body: bytes = b"",
+    start_timeout: float | None = 10.0,
     client: tuple[str, int] = ("127.0.0.1", 50000),
 ) -> tuple[int, list[tuple[bytes, bytes]], AsyncGenerator[bytes, None]]:
     """Start one ASGI request and return its status, headers and a streaming body iterator.
 
-    ``client`` is the peer address; the default is loopback, as for a local app.
+    ``start_timeout`` bounds the wait for the response to start (``None``: no bound, for a route
+    that answers only once slow work is done, such as a live ``/_demo/drain``). ``client`` is the
+    peer address; the default is loopback, as for a local app.
     """
     header_items = dict(headers or {})
     base, _, query = path.partition("?")
@@ -203,7 +206,7 @@ async def open_stream(
     task = asyncio.create_task(app(scope, receive, send))
 
     try:
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(start_timeout):
             while True:
                 message = await queue.get()
                 if message["type"] == "http.response.start":
@@ -241,11 +244,19 @@ async def request(
     *,
     headers: Mapping[str, str] | None = None,
     body: bytes = b"",
+    start_timeout: float | None = 10.0,
     client: tuple[str, int] = ("127.0.0.1", 50000),
 ) -> Response:
-    """Run one request to completion and return the full response."""
+    """Run one request to completion and return the full response (``start_timeout``: as in
+    ``open_stream``)."""
     status, header_list, body_iter = await open_stream(
-        app, method, path, headers=headers, body=body, client=client
+        app,
+        method,
+        path,
+        headers=headers,
+        body=body,
+        start_timeout=start_timeout,
+        client=client,
     )
     chunks: list[bytes] = []
     async for chunk in body_iter:

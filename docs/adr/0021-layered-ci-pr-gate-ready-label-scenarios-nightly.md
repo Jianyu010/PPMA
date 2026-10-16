@@ -1,10 +1,13 @@
 # ADR-0021: Layered CI — PR gate, `ready` label, scenario gate, nightly
 
-- Status: Accepted (2026-10-16, owner), as amended below (#117, #318)
+- Status: Accepted (2026-10-16, owner), as amended below (#117, #318, #330)
 - Date: 2026-10-13
 - Amends: ADR-0010 ("CI runs `make check` and nothing else")
 - Amended 2026-10-16 (#318, owner): tier 3 (the scenario gate) and the nightly's takes are
   removed with the fixture backend (#278). See "Amendment" at the end.
+- Amended 2026-10-16 (#330, owner): tier 5 becomes a live-model soak judged on errors, liveness
+  and metrics, and CI moves to a dedicated machine that GitHub only triggers. See "Amendment 2"
+  at the end.
 
 ## Context
 
@@ -131,3 +134,49 @@ takes in decision 1's tiers 3 and 5 are withdrawn:
   on the fake agent in tier 1, the same flows live by hand. No golden, no partner pin.
 - `scripts/ci_*.py` stay byte-identical with the suite's, so `ci_gate.py`'s wording still names a
   scenario gate; the suite's own tier 3 is its decision (ppma-health-suite#169).
+
+## Amendment 2 (Accepted 2026-10-16, owner, #330)
+
+Status: **Accepted** by the owner on 2026-10-16. Moving off the workflows is planned in its own
+issue; until that lands, they run as they are.
+
+**Why.** A replayed recording (proposed in #324) breaks on every prompt, rendering or schema
+change and never tests real model behaviour, and with a model backend an exact trace is never
+reproducible. What the nightly must catch is the live Core throwing, stalling or going silent,
+and its model use drifting.
+
+1. **Tier 5 is a live-model soak**, `make soak` (`tests/soak/`), replacing decision 7's "live-model
+   scenario runs join tier 5 as their own job with a budget". It imports a light history, then
+   posts a fixed set of independent operations in parallel (a diet photo upload, a mail asking
+   Sam for tennis on Saturday, a logged 3-hour run) to stand-in apps that answer every command by
+   one fixed rule. The driver never branches on PPMA's responses, so the run is trace-flexible.
+2. **Pass/fail is only:** an error appeared (an ERROR log line, a failed trigger or ask, a failed
+   dispatch, unsettled clock waits); PPMA did not respond (a `user.request` with no command, an
+   event with no decision); PPMA went silent at a dead end (no progress while not idle, not idle
+   at the end, owed answers left over). Content is never judged.
+3. **Metrics are reported and compared with the previous night**, never pass/fail: model calls,
+   correction rate (calls minus asks, per ask), retries, failed and empty decisions, asks per
+   event. Each has a threshold (`tests/soak/metrics.py`) and breaches are listed in the night's
+   JSON report. They are the inputs of a later automatic rollback, which needs its own ADR. No
+   dollar cost is measured anywhere; call and token counts are the budget.
+4. **The soak records its own answers** (`--inference record`), so a failed night replays locally
+   (`--inference replay`). Record/replay is otherwise for demos; no committed cassette is a gate,
+   and there is no re-record policy.
+5. **Where CI runs.** The whole chain (tiers 1, 3 and 5) moves to a dedicated machine with model
+   services. GitHub only triggers it (a webhook or a dispatch event) and receives its commit
+   statuses (`check`, `hygiene`, `merge-gate`); there are no GitHub Actions jobs. Decisions 2-4
+   (`ready`, the gate from `main`, `merge-gate`) keep their meaning; who posts the status
+   changes. Decision 8's `nightly-failure` issue is opened by the dedicated machine.
+6. **Until that machine exists**, the soak runs by hand on the owner's MacBook during development.
+   Nothing schedules it, and the MacBook's `claude` is not wired into any CI.
+
+**Consequences.**
+- `.github/workflows/{ci,hygiene,gate,nightly}.yml` are GitHub Actions jobs. They are retired as
+  planned in #342; this amendment changes none of them. `opencode-review.yml` is not part of the
+  CI chain: it is the owner's own advisory review (decision 9 unchanged) and stays.
+- The chain is meant to run end to end without a person, releases included (version bump,
+  CHANGELOG, `contracts-v*` tag); how is settled in #342, since AGENTS.md §6 still has a
+  human push the release tag.
+- A night costs model calls. The soak is kept small (one history, three operations, two clock
+  moves), and its call counts are reported every night.
+- Thresholds are first guesses and are tuned on real nights before any rollback reads them.

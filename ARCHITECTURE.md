@@ -220,7 +220,10 @@ Runtime executes routing and lifecycle. It never decides domain truth or commits
 the wall clock, ULIDs, every marked space recovered on start. `--profile fake` is the same Core on
 in-memory stores with fresh state per boot (CI, conformance, app development). `--agent` picks the
 agent behind every model question (`fake`, `claude-code`, `openai`) and `--inference
-record|replay` wraps it in a cassette keyed by the exact request (a replay miss logs ERROR). The
+record|replay` wraps it in a cassette keyed by the exact request (a replay miss logs ERROR).
+Every answer says where it came from: `record:<agent>` live, `replay:<agent>` from the cassette;
+`record` starts a fresh cassette unless `--cassette-reuse`, and `/_local/status` counts live calls
+against cassette hits (PPMA#324). The
 Core calibrates every command's confidence (`--calibration` loads the suite's priors, ADR-0013).
 
 **Observation (`runtime/observe/`).** Read-only diagnostics behind `/_local/*`: the `LedgerTap`

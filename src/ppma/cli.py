@@ -1,12 +1,23 @@
 """The ``ppma`` command: ``ppma serve`` runs PPMA; ``--profile fake`` runs the mock (ADR-0031)."""
 
 import argparse
+import logging
 from pathlib import Path
 
 import uvicorn
 
 from ppma.bootstrap import AUTH_MODES, INFERENCE_MODES, PROFILES, build
 from ppma.bootstrap.wiring import AGENTS
+
+
+def _log_to_stderr() -> None:
+    """Show PPMA's own INFO lines (the startup inference line, cassette hits) next to uvicorn's."""
+    root = logging.getLogger("ppma")
+    root.setLevel(logging.INFO)
+    if not root.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s: %(message)s"))
+        root.addHandler(handler)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -59,6 +70,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     serve.add_argument("--cassette", type=Path, help="Cassette file to record into or replay from.")
     serve.add_argument(
+        "--cassette-reuse",
+        action="store_true",
+        help=(
+            "With --inference record, answer repeated questions from an existing --cassette "
+            "(counted as hits) instead of refusing it (default: a fresh cassette, all live)."
+        ),
+    )
+    serve.add_argument(
         "--calibration", type=Path, help="Per-command-type calibrated confidence TOML."
     )
     args = parser.parse_args(argv)
@@ -67,12 +86,16 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--data-dir applies to the default path; the fake profile keeps nothing")
         if args.inference in {"record", "replay"} and args.cassette is None:
             parser.error("--cassette is required with --inference record or replay")
+        if args.cassette_reuse and args.inference != "record":
+            parser.error("--cassette-reuse is only valid with --inference record")
+        _log_to_stderr()
         app = build(
             args.profile,
             data_dir=args.data_dir,
             suite_guide=args.suite_guide,
             inference=args.inference,
             cassette=args.cassette,
+            cassette_reuse=args.cassette_reuse,
             calibration=args.calibration,
             agent=args.agent,
             agent_model=args.agent_model,

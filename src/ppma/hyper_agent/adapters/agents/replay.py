@@ -1,26 +1,37 @@
 """``ReplayAgent``: record/replay for the ``ask`` port over a cassette.
 
-In ``record`` mode a
-request whose key is already recorded is answered from the cassette, otherwise the inner agent
-answers and the answer is appended; in ``replay`` mode the inner agent is never called and a
-request with no recorded answer raises ``ReplayMiss`` (permanent) after an ERROR log. The key is
-the sha256 of the canonical request: task, instructions, question, shape, context blocks, tools
-and attachment digests (budget and deadline are not part of it, so a replayed take may use a
-different clock). Replay keeps the recorded provenance and only prefixes its adapter with
-``replay:`` (invariants 9, 10).
+In ``record`` mode a request whose key is already recorded is answered from the cassette (a
+*hit*), otherwise the inner agent answers live and the answer is appended; in ``replay`` mode the
+inner agent is never called and a request with no recorded answer raises ``ReplayMiss``
+(permanent) after an ERROR log. The key is the sha256 of the canonical request: task,
+instructions, question, shape, context blocks, tools and attachment digests (budget and deadline
+are not part of it, so a replayed take may use a different clock).
+
+Every answer says where it came from (invariant 9, PPMA#324): a live answer in record mode keeps
+the inner agent's provenance with its adapter marked ``record:`` (``record:claude-code``), and a
+hit, in either mode, keeps the recorded provenance with its adapter marked ``replay:``. The
+cassette stores the inner provenance unmarked. Confidence is never promoted (invariant 10).
+
+In record mode an identical request that arrives while the first is still being answered waits
+for it instead of calling the model again, and is then a hit: the take makes one live call per
+key, so the live/hit counts match the calls actually made. If the first fails for good, the
+waiters fail the same way; if it is cancelled or fails transiently, each waiter asks again.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
 from ppma.hyper_agent.adapters.replay.cassette import (
+    RECORD_MARK,
     AskPayload,
     AskRecord,
     CassetteError,
@@ -39,6 +50,7 @@ from ppma.hyper_agent.ports import (
     Attachment,
     JsonShape,
     OptionsShape,
+    TransientInferenceError,
 )
 
 _logger = logging.getLogger(__name__)
@@ -119,6 +131,7 @@ class ReplayAgent:
         self._cassette = cassette
         self._inner = inner
         self._key = key if key is not None else ask_request_key
+        self._in_flight: dict[str, asyncio.Future[AskRecord | Exception | None]] = {}
 
     @property
     def name(self) -> str:
@@ -130,17 +143,60 @@ class ReplayAgent:
         key = self._key(request)
         cached = self._cassette.get("ask", key)
         if isinstance(cached, AskRecord):
+            # In record mode a hit means part of the take is not live, so say so.
+            level = logging.INFO if self._cassette.mode == "record" else logging.DEBUG
+            _logger.log(level, "cassette hit: task=%s key=%s", request.task, key[:12])
             return self._replay(cached)
         if self._cassette.mode == "replay":
-            _logger.error("replay miss: task=%s", request.task)
+            _logger.error("replay miss: task=%s key=%s", request.task, key[:12])
             raise ReplayMiss(f"no recorded ask for task {request.task!r} (key {key})")
+        pending = self._in_flight.get(key)
+        if pending is not None:
+            # The same question is being answered right now: wait for that answer.
+            waited = await asyncio.shield(pending)
+            if waited is None:  # the first ask was cancelled or failed transiently: ask again
+                return await self.ask(request)
+            if isinstance(waited, Exception):  # it failed for good: so does this identical ask
+                raise waited
+            _logger.info(
+                "cassette hit: task=%s key=%s (asked concurrently)", request.task, key[:12]
+            )
+            return self._replay(waited)
+        future: asyncio.Future[AskRecord | Exception | None] = (
+            asyncio.get_running_loop().create_future()
+        )
+        self._in_flight[key] = future
+        try:
+            return await self._record(request, key, future)
+        except TransientInferenceError:
+            raise
+        except Exception as exc:
+            if not future.done():
+                future.set_result(exc)
+            raise
+        finally:
+            if not future.done():
+                future.set_result(None)
+            self._in_flight.pop(key, None)
+
+    async def _record(
+        self, request: AskRequest, key: str, future: asyncio.Future[AskRecord | Exception | None]
+    ) -> AskAnswer:
+        """Ask the inner agent, store the answer and hand it to any identical request waiting."""
         assert self._inner is not None
         answer = await self._inner.ask(request)
-        stored = await self._cassette.put(
-            AskRecord(key=key, task=request.task, response=_payload(answer))
-        )
+        payload = _payload(answer)
+        record = AskRecord(key=key, task=request.task, response=payload)
+        stored = await self._cassette.put(record)
         assert isinstance(stored, AskRecord)
-        return self._replay(stored)
+        future.set_result(stored)
+        if stored is not record:
+            # Another agent on the same cassette (an earlier reset generation still finishing)
+            # recorded this key first. This answer was still a live call, so it says so; the
+            # cassette keeps the first answer, and a replay gives that one.
+            _logger.info("cassette kept an earlier answer: task=%s key=%s", request.task, key[:12])
+        marked = replace(answer.provenance, adapter=RECORD_MARK + answer.provenance.adapter)
+        return replace(answer, provenance=marked)
 
     @staticmethod
     def _replay(record: AskRecord) -> AskAnswer:

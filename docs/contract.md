@@ -348,7 +348,11 @@ space defaults to `me`, the PPMA app's space.
   failures with `id`, `title`, `summary`, `updated_at` and bounded internal `diagnostics` (outcome,
   Gate reasons, harness report, evidence, worker log, source provenance; report/log bounds
   4096/2048 characters, at most eight evidence and Gate entries of 512 characters, truncation
-  marked). `inference` is the agent's call tally when the agent keeps one, else `null`.
+  marked). `inference` reports the server's model calls (PPMA#324): `mode`
+  (`live`/`record`/`replay`), `cassette` (`{path, records}` or `null`), `live` and `hits` (each
+  `{asks, calls, input_tokens, output_tokens}`; a hit's calls and tokens are what the recorded call
+  used, i.e. what the cassette saved; no dollar cost) and `misses` (replay misses), since the
+  server started.
 - `POST /_local/settle?space=me` (optional body `{timeout}` wall seconds, default 600) →
   `{space, head, issued, now}`. The acknowledge-then-settle barrier: the caller first makes its apps
   deliver what they hold (everything sent is accepted, `202`), then calls this. It returns once the
@@ -386,7 +390,11 @@ such as a mail body) never reach a surface or a view.
 `--agent {fake,claude-code,openai}` names the agent behind every model question (default
 `fake`; `--agent-model` for Claude Code; `openai` reads `PPMA_LLM_*`), `--plugins <dir>` registers
 a suite's plug-ins at startup, and `--inference record|replay --cassette <file>` records the
-agent's answers or replays them with no model call (a miss fails the trigger loudly).
+agent's answers or replays them with no model call (a miss fails the trigger loudly). `record`
+starts a fresh cassette, so every answer is live; an existing cassette with records is refused
+unless `--cassette-reuse` (then a repeated question is answered from it, marked `replay:` and
+counted as a hit). A live answer's adapter reads `record:<agent>`, a cassette answer's
+`replay:<agent>`; startup logs the mode and the cassette's record count (PPMA#324).
 
 Commands include their decision ids for explanation; model provenance and cost are in the decision
 basis. The Core calibrates every emitted confidence (`--calibration` loads the suite's priors,

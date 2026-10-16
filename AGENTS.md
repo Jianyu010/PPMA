@@ -267,6 +267,18 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   and auth v0 are decided. Spec §15 is amended: once #157's call policy exists, one engine call is
   retried inside HyperAgent and the lane keeps two attempts for live agents. The owner credential is
   #325's per-install setup token. Implementation: #331 (port rules), #332 (auth), #157, #159, #170.
+- 2026-10-16 — **Honest record/replay (#324, part 1)**: a live answer in record mode reads
+  `record:<agent>` and every cassette answer `replay:<agent>` (it used to say `replay:` for both);
+  `--inference record` starts a fresh cassette (an existing one with records is refused unless
+  `--cassette-reuse`), `replay` refuses a missing cassette, startup logs the mode and record count,
+  and `/_demo/status` has `inference`: live calls against cassette hits, with call and token counts.
+- 2026-10-16 — **Nightly becomes a live-model soak (#330, draft)**: `make soak` (by hand, never
+  scheduled, not in CI) imports a light history and posts a diet photo, a tennis mail and a 3 h
+  run in parallel to stand-in apps on `claude-code` with recording on. It fails only on errors,
+  no response or a silent dead end, and writes a JSON report of call metrics compared with the
+  previous night (`.ppma/soak/`). The semantic replay key and the replayed nightly (#329) are
+  dropped. ADR-0021 Amendment 2 (CI on a dedicated machine, no Actions jobs) is accepted; moving the
+  workflows off Actions is planned in #342.
 - 2026-10-17 — **Auth v0 (#332, ADR-0030)**: `ppma serve --auth strict` checks the owner token
   (`PPMA_OWNER_TOKEN` or `~/.config/ppma/setup-token`, read by `api.auth.owner_token()`, created
   0600) and app tokens minted by `POST /v0/apps/{app}/token` (owner only; rotation keeps the old
@@ -310,6 +322,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   an `import.item` per file with `files://sha256/<hex>` in `resources`, `import.finished`).
   `import.item` is now a session member (router and batch intake). The agents resolve `files://`
   through the file store (inlined up to 20 MB); Claude Code reads images and PDFs as files.
+- 2026-10-17 — **The soak runs on the default path (#330, ADR-0031)**: `make soak` builds the
+  default path in process on a temporary data directory, imports the prepared history as three
+  JSON files through `POST /_local/imports`, posts the three operations in parallel with wall-clock
+  times and settles with `POST /_local/settle`; no clock moves, no `/_demo` routes. The call tally
+  (`TallyAgent`, PPMA#324) wraps every agent and is reported by `/_local/status`. A recorded night
+  can no longer be replayed byte for byte (ids and times are fresh per run).
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
@@ -481,6 +499,7 @@ open http://127.0.0.1:8765/app/      # PPMA's GUI, served by that backend (?samp
 PPMA_SOURCE=. sh scripts/install.sh  # install this tree as the desktop app (macOS/Linux)
 make hygiene | secrets               # tier 1 PR rules (needs gh) / secrets scan (needs gitleaks)
 make nightly                         # tier 5 locally: tier 1 on main
+make soak [SOAK_ARGS=...]            # live soak by hand (claude-code, spends tokens); report in .ppma/soak/
 uv run pytest -m live                # live-model system tests (needs an agent; never in PR CI)
 ```
 

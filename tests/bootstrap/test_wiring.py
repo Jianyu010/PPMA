@@ -68,7 +68,8 @@ def _cassette(tmp_path: Path) -> Path:
 def test_a_handed_in_agent_answers_every_question(tmp_path: Path) -> None:
     agent = FakeAgent()
     app = build("default", data_dir=tmp_path / "data", agent_instance=agent)
-    assert app.state.core._events._asks._agent is agent
+    tally = app.state.core._events._asks._agent
+    assert tally._inner is agent, "the handed-in agent, behind the call tally (PPMA#324)"
 
 
 def test_build_wires_the_core_on_the_fake_agent(tmp_path: Path) -> None:

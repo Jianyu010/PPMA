@@ -79,7 +79,9 @@ async def test_status_ledger_and_settle_follow_a_request(tmp_path: Path, profile
         status = await _get(app, f"/_local/status?space={SPACE}")
         assert status["state"] == "idle"
         assert status["head"] == 0
-        assert status["inference"] is None  # the fake agent keeps no tally
+        assert status["inference"]["mode"] == "live"
+        assert status["inference"]["cassette"] is None
+        assert status["inference"]["live"]["asks"] == 0
 
         await _register(app)
         await _ingest(
@@ -95,6 +97,9 @@ async def test_status_ledger_and_settle_follow_a_request(tmp_path: Path, profile
         assert ledger["first"] == 1
 
         status = await _get(app, f"/_local/status?space={SPACE}")
+        assert status["inference"]["live"]["asks"] > 0
+        assert status["inference"]["hits"]["asks"] == 0
+        assert status["inference"]["misses"] == 0
         phases = {activity["phase"] for activity in status["recent"]}
         assert "intake" in phases
         # The command waits for an outcome from notes, which holds no stream: nothing is owed,
