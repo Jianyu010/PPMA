@@ -61,7 +61,10 @@ redesign than this ADR; it would need its own).
    only the rendering for its engine: chat roles, CLI flags, how a schema is shown, the repair
    message of the one re-ask. An adapter adds no task-specific or domain text. What an app's data
    means reaches the model through plug-in descriptions and memory (ADR-0013, ADR-0025), never
-   through adapter prompts.
+   through adapter prompts. One exception exists today and is to be removed: `AskHarness`
+   (`adapters/harnesses/ask.py`) holds the mission framing and the `MissionAnswer` shape, because
+   `DispatchEnvelope` carries no instructions or answer shape. The next `Harness` port change adds
+   them to the envelope, and the framing moves to the Core.
 
 5. **Adapters classify failures; they don't hide them.** Every adapter raises
    `TransientInferenceError` (a retry may succeed: timeout, 429, 5xx, dropped connection),
@@ -85,7 +88,11 @@ redesign than this ADR; it would need its own).
 8. **Trust levels are a second check, not the first.** What may leave PPMA, and to which engine,
    is the Core's gate (flow policy, #137, #159). HyperAgent re-checks it per engine and refuses,
    with a permanent error, a request whose labels the engine is not cleared for, the way the
-   bridge re-checks what goes to an app.
+   bridge re-checks what goes to an app. That needs labels on the shared ports: `ContextBlock`,
+   `Attachment` and `DispatchEnvelope` gain a sensitivity label (`health`, `financial`,
+   `personal`, `general`; #137's set) that the Core's gate stamps before a request is routed. This
+   is a port change under decision 2, made with #159. Until it lands, the Core's gate is the only
+   check.
 
 9. **The conformance kit is the admission test.** An adapter is part of PPMA when it passes the
    kit (#161) in `make check`: answer shapes, the one re-ask, failure classes, honesty, budget.
@@ -98,7 +105,10 @@ redesign than this ADR; it would need its own).
 - `LLMClient`'s own retry goes once #157's call policy lands, and the lane's live-agent attempt
   count drops to match (Runtime side, #331). Spec §15 is updated in that PR.
 - `ports/errors.py` gains `BudgetExhaustedError` (#331, raised under #157).
-- `ARCHITECTURE.md` (HyperAgent section) and `AGENTS.md` §4 point here. Invariant 5 (engine
-  independence) and 6 (no adapter imports) are unchanged.
+- `ARCHITECTURE.md` (HyperAgent section) points here. Invariant 5 (engine independence) and 6
+  (no adapter imports) are unchanged.
+- Two port changes follow from this ADR, each under decision 2: sensitivity labels on context,
+  attachments and the dispatch envelope (decision 8, #159), and the mission framing and answer
+  shape on the envelope (decision 4).
 - An adapter that wants a domain hint in its prompt is the signal that a plug-in description or a
   memory entry is missing; that is fixed on the Core side, not in the adapter.

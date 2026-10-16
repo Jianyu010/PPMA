@@ -30,38 +30,49 @@ connection and ingress can check the binding).
    (`~/.config/ppma/setup-token`); `PPMA_OWNER_TOKEN` may override where it comes from. Only the
    owner may register or revoke apps.
 
-3. **App tokens are issued at registration.** `PUT /v0/apps/{app}/manifest` with the owner token
-   registers the app and returns its token once, in `ManifestReceipt.app_token` (new, optional).
-   Re-registering with the app's own token updates the manifest without issuing a new token.
-   PPMA stores only a hash.
+3. **App tokens are issued by their own call.** `PUT /v0/apps/{app}/manifest` stays idempotent:
+   with the owner token it registers or updates the manifest, and with the app's own token it
+   updates it; it never issues a credential. `POST /v0/apps/{app}/token` (owner only) mints the
+   app's token and returns it once; calling it again rotates (decision 6). A caller that lost the
+   response simply calls it again, which invalidates the lost token. PPMA stores only a hash.
 
-4. **The binding is checked before anything is recorded.** On `POST /v0/spaces/{space}/messages`
-   every message's `source_app` must equal the token's app; ingress (`check_inbound`) rejects the
-   batch with `403 forbidden` otherwise, and nothing is recorded (ADR-0011). On `/stream`,
-   `?app=X` must equal the token's app. Snapshot reads (`memory/views`, `explain`, `dispatches`)
-   need the owner or a registered app (v0 has one space per install).
+4. **The binding is checked before anything is recorded.** The API keeps the principal the
+   `Authenticator` returns and hands it to ingress with the batch (`Doorbell.ingest` and
+   `check_inbound` take it as an argument). On `POST /v0/spaces/{space}/messages`, every
+   message's `source.app` must equal the token's app; otherwise the whole batch is rejected with
+   `403 forbidden` and nothing is recorded (ADR-0011). On `/stream`, `?app=X` must equal the
+   token's app.
 
-5. **Revoke and rotate.** The owner can revoke an app's token. A rotation returns a new token and
+5. **Cross-app reads are the owner's.** Memory views, `explain` and `dispatches` show what PPMA
+   learned from every app, so in strict mode they are **owner-only** until reads are filtered by
+   principal and flow policy (#137); an app token gets `403`. `POST /v0/spaces/{space}/converse`
+   is owner-only too, since its reply draws on the whole external surface (chat moves to an
+   outside agent, ADR-0020). Later, an app may read only what the flow policy clears for it.
+
+6. **Revoke and rotate.** The owner can revoke an app's token. A rotation returns a new token and
    keeps the old one valid for a short grace period, so a bridge can swap without dropping events.
 
-6. **Dev auth stays for development.** `--profile fake` keeps permissive auth by default so app
+7. **Dev auth stays for development.** `--profile fake` keeps permissive auth by default so app
    repos keep working; `--auth strict` turns the real check on in any profile. The `/_demo` and
    `/_local` routes stay loopback-only.
 
-7. **Contract change is additive.** `ManifestReceipt.app_token`, the `forbidden` error code and
-   the revoke/rotate routes; a 0.x minor bump with a CHANGELOG entry; `docs/contract.md` §8 says
-   this instead of "an open question". Conformance gains tests that run when the backend reports
-   strict auth (wrong `source_app` rejected with nothing recorded; another app's stream refused;
-   a revoked token gets `401`).
+8. **Contract change is additive.** The token route, the `forbidden` error code and revoke; a
+   0.x minor bump with a CHANGELOG entry; `docs/contract.md` §8 says this instead of "an open
+   question". Conformance gains tests that run when the backend reports strict auth (wrong
+   `source.app` rejected with nothing recorded; another app's stream refused; an app token
+   refused on cross-app reads and converse; a revoked token gets `401`).
 
 ## Consequences
 
 - Invariant 1 becomes enforced, not only conventional: an app can report only as itself.
 - The bridge keeps one app token per connector in its vault, next to the third-party tokens; the
-  user's consent to connect a connector is the owner registering its manifest.
+  user's consent to connect a connector is the owner registering its manifest and minting its
+  token.
 - In the PPMA app (#335, `docs/specs/ppma-app.md`), *Link your apps* is that owner step: linking an
-  app registers its manifest with the owner token and hands the app its token; *Unlink* revokes it.
-- Implementation stays behind the existing `Authenticator` port in `api/`, wired by `bootstrap`;
-  nothing above the API changes.
+  app registers its manifest and mints its token with the owner token, and hands the token to the
+  app; *Unlink* revokes it.
+- Implementation stays behind the existing `Authenticator` port in `api/`, wired by `bootstrap`.
+  The Runtime's ingress takes the principal as an argument (decision 4); the Epistemic Core is
+  unchanged.
 - Not in v0: user accounts, several users per install (#166), OAuth for PPMA itself, per-tool
   scopes on app tokens.

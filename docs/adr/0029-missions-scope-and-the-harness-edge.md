@@ -24,10 +24,14 @@ what it may never do, and what a harness must guarantee.
 
 ## Decision
 
-1. **Missions owns** a mission's lifecycle (spawn, persist, resume after restart, end), one
-   sandbox per mission kept for its lifetime, supervision over that lifetime (budget, deadline,
-   kill), delivery of routed inputs to a running mission, and staging of what it proposes. A
-   one-shot dispatch is a short mission.
+1. **Missions owns running a mission:** spawning and ending the run, one sandbox per mission kept
+   for its lifetime, supervision over that lifetime (budget, deadline, kill), delivery of routed
+   inputs to a running mission, and staging of what it proposes. A one-shot dispatch is a short
+   mission. **The Core owns the mission's record.** Its authoritative state (status, envelope,
+   lifetime, what was delivered) is committed by the Core like any other state (invariant 3).
+   After a restart, the Runtime reads the committed records and hands each live mission's
+   snapshot to Missions to resume the run; Missions keeps only its sandbox and run-local
+   scratch (#171).
 
 2. **Missions does not own** the decision to start, extend or end a mission, or the review of its
    proposals (Epistemic Core); lanes and timers (Runtime); attention (surfaces, in the Core);
@@ -53,7 +57,10 @@ what it may never do, and what a harness must guarantee.
    - stop when Missions cancels it (deadline, budget, kill) and return what it has;
    - report how it ended as one `DispatchOutcome` (`completed`, `failed`, `stopped`,
      `budget_exceeded`, `timed_out`), with usage and provenance;
-   - classify its own failures as ADR-0028 says.
+   - classify its own failures as ADR-0028 says, and carry that class into the staged result: a
+     `failed` ending says whether the cause was transient or permanent, so the Core can tell an
+     outage from a mission that cannot succeed (a field added to `DispatchResult` with the next
+     `Harness` port change).
 
    Missions enforces the budget and deadline itself as well, so a harness that ignores them is
    still cut off. Every ending is a staged result, never an exception: a partial run returns its
@@ -70,7 +77,11 @@ what it may never do, and what a harness must guarantee.
 
 ## Consequences
 
-- `ARCHITECTURE.md`'s Missions section and `AGENTS.md` §4 invariant 4 point here.
+- `ARCHITECTURE.md`'s Missions section points here.
+- Mission records are Core state: #171 adds them through `core.commit`, never a Missions-side
+  store, so there is no second commit authority.
+- `DispatchResult` gains a failure class (transient or permanent) with the next `Harness` port
+  change; until then a `failed` mission is treated as permanent.
 - #170 and #171 build on decisions 1, 4 and 6; #164 on decision 8.
 - The conformance kit (#161) gains `Harness` checks for decision 6 (workspace, cancellation,
   outcomes) when a second harness exists; `AskHarness` is the only one today.

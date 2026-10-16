@@ -62,7 +62,7 @@ door will be the second. The south and east ports stay internal and unversioned.
 | **API** | HTTP + SSE binding of the north contract (and later the west door); no logic | `api/` | Built |
 | **Runtime** | When and in what order: doorbell, System-1 triage, lanes, timers, delivery | `runtime/` | Built |
 | **Epistemic Core** | What PPMA believes and decides: the Ingestor, the Commander, calibration, commit, views; its pure **surface** module holds the entry shape and the only memory rules | `core/` (surface: `core/surface/`) | Built (v0) |
-| **Missions** | Delegated work that can live for days: lifecycle, sandbox, supervision, routed inputs, staging of proposals | `missions/` (scope: *ADR pending*, #169; tracker #172) | Bounded one-shot dispatches built; long-lived missions planned (#170, #171) |
+| **Missions** | Delegated work that can live for days: lifecycle, sandbox, supervision, routed inputs, staging of proposals | `missions/` (scope: ADR-0029 (Proposed), #169; tracker #172) | Bounded one-shot dispatches built; long-lived missions planned (#170, #171) |
 | **Storage** | Thin translation layer to storage backends: ledger, state, files, index; mechanical guarantees only | `storage/` (`ports/` + `adapters/`) | Built (memory, SQLite) |
 | **HyperAgent** | PPMA's one formatted interface to every AI entity: model vendors (south) and third-party agents (east) | `hyper_agent/` (`ports/` + `adapters/`) | Ports and first adapters built; tracker #162, ADR-0028 (Proposed) |
 | **Common** | Types that cross a component boundary, Protocols, domain-free utilities; does no work | `common/` (empty until #152) | Planned (#152) |
