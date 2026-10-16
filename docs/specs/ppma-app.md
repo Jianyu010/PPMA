@@ -1,7 +1,7 @@
 # PPMA app: the GUI shell and the seams it expects
 
-Status: shell built (feed, model setup, linked apps), backends pending. Tracker #283.
-Screens: #286 feed, #287 model setup, #288 apps. Backends: #289 HyperAgent v0 (PR #325),
+Status: shell built (feed, model setup, linked apps, import), backends pending. Tracker #283.
+Screens: #286 feed, #287 model setup, #288 apps, #345 import. Backends: #289 HyperAgent v0 (PR #325),
 #290 bridge v0, #137 bridge inbox. Shell decision: ADR-0027. Install: #284 (`scripts/install.sh`).
 
 This page is the target for the developers wiring HyperAgent and the bridge into the app: **make
@@ -14,9 +14,10 @@ these routes answer with these shapes, and the GUI works with no GUI change.**
 | **Feed** (home) | opening PPMA | PPMA's notices, questions and briefs, newest first, questions that need you on top. Answer, dismiss, "Why?". Empty state on day one: "PPMA is listening" + *Link your apps*. |
 | **Configure your model** | gear (bottom-left) → first item | Main agent: *Claude Code*, *Codex*, *opencode* (logged-in local CLIs) or *API: URL + API key* (+ model). Save, Test connection, status light. Checkbox *Include a System-1 model* → its own URL + key + model. |
 | **Link your apps** | gear → second item | Gray dashed `+` tile. `+` lists compatible apps (this computer, network, bridge connectors) or *Add by address*. Each linked app is a tile with a light: 🟢 connected, 🟠 disconnected, 🔴 not supported. Tile → details, Unlink. |
+| **Import** | gear → third item | A dashed drop zone (or *choose a file*) and the formats PPMA reads (calendar, spreadsheet, notes, PPMA backup), then past imports with status (queued / importing / done / failed) and how many facts came in. |
 
 The title bar shows **Connected / Partly connected / Preview**: how many of the three areas below
-a live backend answered (hover for which).
+a live backend answered (hover for which): engines, apps, feed and imports.
 
 ## 2. How it is built
 
@@ -122,6 +123,30 @@ FeedItem { id, kind: notification | question | brief, title, body,
 - The GUI reads the stream with `fetch` (not `EventSource`, which can't send headers), so the
   `X-PPMA-Setup-Token` header goes along like on every other route. Heartbeat comments are fine.
   If the stream drops, the GUI polls `GET /_local/feed` every 5 s and reconnects.
+
+### 3.4 Imports — bridge (#345; proposed here)
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/_local/imports/formats` | — | `ImportFormat[]` |
+| GET | `/_local/imports` | — | `ImportJob[]`, newest first |
+| POST | `/_local/imports` | multipart: `file`, optional `format_id` | `ImportJob` (202) |
+
+```text
+ImportFormat { format_id, label, extensions: string[], description }
+ImportJob    { import_id, file_name, format_id, status: queued | importing | done | failed,
+               detail, events: int | null, created_at, finished_at }
+```
+
+- **An import never writes memory directly.** The importer is an app like any other: it turns the
+  file into events and posts them on `POST /v0/spaces/{space}/messages` (invariant 2), keeping
+  each fact's original time as `occurred_at` and a stable id per upstream item, so a re-import
+  dedupes. That is the bridge's history backfill (#137); the Core decides what to remember.
+- `events` is how many facts the import posted; `detail` says why it failed in plain words.
+- The GUI sends the file as `multipart/form-data` with the setup token header; `accept` on the
+  file picker comes from `formats`.
+- Open (#345): v0 formats, progress for big files, holding proactive actions on backfilled facts,
+  undo per import (provenance makes it possible).
 
 ## 4. Not in v0
 

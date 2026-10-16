@@ -5,11 +5,13 @@ import { onSourceChange, setSetupToken, sources } from "./client.js";
 import { renderApps } from "./apps.js";
 import { fill, h, icon } from "./dom.js";
 import { renderFeed } from "./feed.js";
+import { renderImport } from "./imports.js";
 import { renderModel } from "./model.js";
 
 const PAGES = {
   model: { title: "Configure your model", render: renderModel },
   apps: { title: "Link your apps", render: renderApps },
+  import: { title: "Import", render: renderImport },
 };
 
 async function boot() {
@@ -54,6 +56,7 @@ async function boot() {
   menu.append(
     menuItem("cpu", "Configure your model", "Main agent and System-1", () => openSheet("model")),
     menuItem("link", "Link your apps", "Connect apps through the bridge", () => openSheet("apps")),
+    menuItem("import", "Import", "Bring in what you already have", () => openSheet("import")),
   );
 
   function menuItem(iconName, label, sub, onclick) {
@@ -121,9 +124,11 @@ async function boot() {
 
   const drawStatus = () => {
     const live = Object.values(sources).filter((s) => s.mode === "live").length;
-    fill(status, 
-      h("span", { class: `light ${live === 3 ? "green" : live > 0 ? "orange" : "gray"}` }),
-      live === 3 ? "Connected" : live > 0 ? "Partly connected" : "Preview",
+    const all = Object.keys(sources).length;
+    fill(
+      status,
+      h("span", { class: `light ${live === all ? "green" : live > 0 ? "orange" : "gray"}` }),
+      live === all ? "Connected" : live > 0 ? "Partly connected" : "Preview",
     );
     status.title = Object.entries(sources)
       .map(([area, s]) => `${area}: ${s.mode}${s.reason ? ` (${s.reason})` : ""}`)

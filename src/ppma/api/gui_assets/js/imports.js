@@ -1,0 +1,141 @@
+// Settings → Import (#345). Bring in what already exists: a calendar export, notes, a spreadsheet,
+// a PPMA backup. The importer (the bridge) turns the file into events on the one ingestion path;
+// this page only hands it the file and shows how each import went.
+
+import { imports, PpmaError, sources } from "./client.js";
+import { ago, fill, h, icon } from "./dom.js";
+
+const STATUS = {
+  queued: { label: "Queued", tone: "orange" },
+  importing: { label: "Importing", tone: "orange" },
+  done: { label: "Done", tone: "green" },
+  failed: { label: "Failed", tone: "red" },
+  not_imported: { label: "Not imported", tone: "gray" },
+};
+
+export function renderImport(root) {
+  const state = { formats: [], jobs: [], busy: false, message: null };
+  const picker = h("input", { type: "file", hidden: true, onchange: (event) => send(event.target.files) });
+
+  const load = async () => {
+    try {
+      [state.formats, state.jobs] = await Promise.all([imports.formats(), imports.list()]);
+    } catch (error) {
+      state.message = describe(error);
+    }
+    draw();
+  };
+
+  const accept = () => state.formats.flatMap((f) => f.extensions).join(",");
+
+  const draw = () => {
+    picker.setAttribute("accept", accept());
+    fill(
+      root,
+      h("p", { class: "panel-intro" }, "Bring in what you already have, so PPMA starts with your history. Imported facts go through the same door as everything your apps report."),
+      sources.imports.mode === "preview" &&
+        h("div", { class: "note" }, h("strong", {}, "Preview. "), "The importer isn't connected (", sources.imports.reason, "), so files stay in this window."),
+      dropZone(),
+      picker,
+      state.message && h("p", { class: "message error" }, state.message),
+      state.formats.length > 0 &&
+        h(
+          "div",
+          { class: "pick-group" },
+          h("p", { class: "section-title" }, "PPMA can read"),
+          h(
+            "ul",
+            { class: "formats" },
+            state.formats.map((f) =>
+              h("li", {}, h("span", { class: "format-name" }, f.label), h("span", { class: "format-ext" }, f.extensions.join(" ")), h("span", { class: "format-desc" }, f.description)),
+            ),
+          ),
+        ),
+      h(
+        "div",
+        { class: "pick-group" },
+        h("p", { class: "section-title" }, "Your imports"),
+        state.jobs.length === 0
+          ? h("p", { class: "muted" }, "Nothing imported yet.")
+          : h("ul", { class: "jobs" }, state.jobs.map(jobRow)),
+      ),
+    );
+  };
+
+  const dropZone = () =>
+    h(
+      "button",
+      {
+        class: "drop",
+        type: "button",
+        disabled: state.busy,
+        onclick: () => picker.click(),
+        // Toggle a class rather than redraw: rebuilding the target mid-drag makes it flicker.
+        ondragover: (event) => {
+          event.preventDefault();
+          event.currentTarget.classList.add("dragging");
+        },
+        ondragleave: (event) => event.currentTarget.classList.remove("dragging"),
+        ondrop: (event) => {
+          event.preventDefault();
+          event.currentTarget.classList.remove("dragging");
+          send(event.dataTransfer?.files);
+        },
+      },
+      icon("import", 30),
+      h("span", { class: "drop-title" }, state.busy ? "Sending…" : "Drop a file here, or choose one"),
+      h("span", { class: "drop-sub" }, state.formats.length ? accept().replaceAll(",", "  ") : "Calendar, notes, spreadsheets, PPMA backups"),
+    );
+
+  const jobRow = (job) => {
+    const status = STATUS[job.status] ?? { label: job.status, tone: "orange" };
+    return h(
+      "li",
+      { class: `job tone-${status.tone}` },
+      h("span", { class: "job-icon" }, icon("file", 18)),
+      h(
+        "span",
+        { class: "job-text" },
+        h("span", { class: "job-name" }, job.file_name),
+        h(
+          "span",
+          { class: "job-meta" },
+          job.events != null ? `${job.events} facts · ` : "",
+          ago(job.finished_at ?? job.created_at),
+        ),
+        job.detail && h("span", { class: "job-detail" }, job.detail),
+      ),
+      h("span", { class: "tile-status" }, h("span", { class: "light" }), status.label),
+    );
+  };
+
+  const send = async (files) => {
+    const list = [...(files ?? [])];
+    if (list.length === 0) return;
+    state.busy = true;
+    state.message = null;
+    draw();
+    for (const file of list) {
+      try {
+        await imports.upload(file);
+      } catch (error) {
+        state.message = `${file.name}: ${describe(error)}`;
+      }
+    }
+    picker.value = "";
+    try {
+      state.jobs = await imports.list();
+    } catch (error) {
+      state.message = describe(error);
+    }
+    state.busy = false;
+    draw();
+  };
+
+  draw();
+  load();
+}
+
+function describe(error) {
+  return error instanceof PpmaError ? error.message : String(error?.message ?? error);
+}
