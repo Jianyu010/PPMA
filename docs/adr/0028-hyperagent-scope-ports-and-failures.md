@@ -88,9 +88,11 @@ redesign than this ADR; it would need its own).
 8. **Trust levels are a second check, not the first.** What may leave PPMA, and to which engine,
    is the Core's gate (flow policy, #137, #159). HyperAgent re-checks it per engine and refuses,
    with a permanent error, a request whose labels the engine is not cleared for, the way the
-   bridge re-checks what goes to an app. That needs labels on the shared ports: `ContextBlock`,
-   `Attachment` and `DispatchEnvelope` gain a sensitivity label (`health`, `financial`,
-   `personal`, `general`; #137's set) that the Core's gate stamps before a request is routed. This
+   bridge re-checks what goes to an app. That needs labels on the shared ports: every `ContextBlock`,
+   `Attachment` and the envelope's `ContextItem` gains a set of sensitivity labels (`health`,
+   `financial`, `personal`, `general`; #137's set) that the Core's gate stamps before a request is
+   routed, and an engine must be cleared for **every** label on everything it receives (mixed
+   context is never reduced to one label). This
    is a port change under decision 2, made with #159. Until it lands, the Core's gate is the only
    check.
 

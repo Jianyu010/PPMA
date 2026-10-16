@@ -34,7 +34,8 @@ connection and ingress can check the binding).
    with the owner token it registers or updates the manifest, and with the app's own token it
    updates it; it never issues a credential. `POST /v0/apps/{app}/token` (owner only) mints the
    app's token and returns it once; calling it again rotates (decision 6). A caller that lost the
-   response simply calls it again, which invalidates the lost token. PPMA stores only a hash.
+   response mints again with `revoke_previous=true`, which invalidates the lost token at once
+   (no grace period). PPMA stores only a hash.
 
 4. **The binding is checked before anything is recorded.** The API keeps the principal the
    `Authenticator` returns and hands it to ingress with the batch (`Doorbell.ingest` and
@@ -49,8 +50,9 @@ connection and ingress can check the binding).
    is owner-only too, since its reply draws on the whole external surface (chat moves to an
    outside agent, ADR-0020). Later, an app may read only what the flow policy clears for it.
 
-6. **Revoke and rotate.** The owner can revoke an app's token. A rotation returns a new token and
-   keeps the old one valid for a short grace period, so a bridge can swap without dropping events.
+6. **Revoke and rotate.** The owner can revoke an app's token at once. A planned rotation returns
+   a new token and keeps the old one valid for a short grace period, so a bridge can swap without
+   dropping events; a rotation with `revoke_previous=true` (a lost or leaked token) has no grace.
 
 7. **Dev auth stays for development.** `--profile fake` keeps permissive auth by default so app
    repos keep working; `--auth strict` turns the real check on in any profile. The `/_demo` and

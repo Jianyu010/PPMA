@@ -46,11 +46,16 @@ what it may never do, and what a harness must guarantee.
    doorbell has recorded it, by routing rules the Core keeps (#170). An app cannot address a
    mission directly.
 
-5. **The envelope is the whole input, and the Core decides it.** Goal, completion criteria,
+5. **The envelope is the starting input, and the Core decides it.** Goal, completion criteria,
    context, tool scope, budget, deadline and stop conditions come from the Core's DISPATCH
    decision; the Runtime assembles them with the sandbox path. What context may go into an
    envelope, and to which engine, is the Core's gate (flow policy, #137, #159); Missions adds
    nothing to it.
+
+   Inputs that arrive while a mission runs (decision 4) need a second channel: the `Harness` port
+   gains a typed mailbox per running mission (`deliver(mission_id, input)`), which Missions writes
+   to and the harness reads. It is added with #170 under ADR-0028 decision 2; until then a
+   mission has no inputs after it starts, and a new input means a new dispatch.
 
 6. **The Harness edge.** A `Harness` implementation must:
    - write only inside the envelope's `workspace`;
@@ -63,9 +68,12 @@ what it may never do, and what a harness must guarantee.
      `Harness` port change).
 
    Missions enforces the budget and deadline itself as well, so a harness that ignores them is
-   still cut off. Every ending is a staged result, never an exception: a partial run returns its
-   report and artifacts so far, marked by its outcome, and the Core reviews it like any other
-   proposal. Missions does not retry a failed mission; trying again is the Core's decision (a new
+   still cut off. Every ending is a staged result, never an exception. On a cooperative stop the
+   harness returns its report and artifacts so far, marked by its outcome. On a hard kill nothing
+   comes back through `run`, so the staged result holds only what Missions itself can see: the
+   outcome, the workspace's artifacts and the last checkpoint the harness wrote there. Long-lived
+   missions (#170) write checkpoints to the workspace for exactly this reason. The Core reviews
+   either kind like any other proposal. Missions does not retry a failed mission; trying again is the Core's decision (a new
    dispatch), so there is no hidden loop.
 
 7. **"Dispatch" stays the wire term** (ADR-0014). Whether a long-lived mission needs its own
