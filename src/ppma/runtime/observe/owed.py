@@ -53,6 +53,18 @@ class OwedAnswers:
             if expires is not None and expires <= now:
                 del self._owed[command_id]  # expiry records the silence; nothing is owed
 
+    def restore(
+        self, space: str, commands: list[tuple[str, dict[str, object]]], settled: set[str]
+    ) -> None:
+        """After a restart: commands issued before it and not yet answered are owed again."""
+        for command_id, value in commands:
+            if command_id in settled or value.get("type") == UI_ASK:
+                continue
+            raw = value.get("expires_at")
+            expires = datetime.fromisoformat(raw) if isinstance(raw, str) else None
+            target = value.get("target")
+            self._owed[command_id] = (space, target if isinstance(target, str) else None, expires)
+
     def answered(self, command_id: str | None) -> None:
         """An outcome for ``command_id`` was admitted."""
         self._owed.pop(command_id or "", None)
