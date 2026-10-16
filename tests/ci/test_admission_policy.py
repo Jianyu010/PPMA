@@ -86,3 +86,15 @@ def test_unverified_scenarios_never_pass() -> None:
         "s1": "success", "s2": "success", "evidence_verified": False,
     }
     assert evaluate(data)["verdict"] == "BLOCKED"
+
+
+def test_machine_readable_ai_receipt_matches_admission_schema() -> None:
+    from scripts.ci_ai_review import build_receipt
+
+    data = snapshot()
+    data["ai_review"] = build_receipt(data["head_sha"], [
+        {"file": "src/ppma/example.py", "patch": "@@ -0,0 +1 @@\n+pass"}
+    ], [], batches=1)
+    assert evaluate(data)["verdict"] == "RUN_SCENARIOS"
+    data["ai_review"] = build_receipt(data["head_sha"], [], [], skip="provider unavailable")
+    assert evaluate(data)["verdict"] == "ESCALATE"

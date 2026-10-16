@@ -231,3 +231,7 @@ def test_model_overproducing_findings_is_not_silently_truncated() -> None:
     }] * (review.MAX_FINDINGS + 1)
     with pytest.raises(ValueError, match="per-batch findings limit"):
         review.validate_review({"summary": "x", "findings": findings}, {"src/sample.py"})
+
+
+def test_added_source_line_starting_with_plus_is_not_mistaken_for_diff_header() -> None:
+    assert review.changed_lines("@@ -0,0 +1 @@\n+++counter") == {1}

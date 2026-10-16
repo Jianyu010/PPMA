@@ -130,7 +130,7 @@ def changed_lines(patch: str) -> set[int]:
         if hunk:
             number = int(hunk.group(1))
         elif number is not None:
-            if raw.startswith("+") and not raw.startswith("+++"):
+            if raw.startswith("+"):
                 lines.add(number)
                 number += 1
             elif raw.startswith(" "):
