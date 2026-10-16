@@ -1,0 +1,299 @@
+// In-memory stand-ins used while a backend area is missing (see client.js). They mimic the live
+// semantics closely enough to design against, but never claim success they can't know: a preview
+// "test connection" stays untested, and a preview link is local to this window.
+//
+// Open the GUI with `?sample=1` to start with sample feed cards and app tiles (design review).
+
+const sample = new URLSearchParams(window.location.search).has("sample");
+const clone = (value) => structuredClone(value);
+const now = () => new Date().toISOString();
+const minutesAgo = (m) => new Date(Date.now() - m * 60_000).toISOString();
+
+// ------------------------------------------------------------------ engines
+
+const engineState = {
+  main: { slot: "main", kind: null, base_url: null, model: null, has_api_key: false },
+  system1: { slot: "system1", kind: null, base_url: null, model: null, has_api_key: false },
+};
+
+function engineView(slot) {
+  const state = engineState[slot];
+  return {
+    ...state,
+    status: state.kind === null ? "not_configured" : "untested",
+    detail: state.kind === null ? null : "Preview: saved in this window only. HyperAgent isn't connected, so nothing was tested.",
+  };
+}
+
+export const engines = {
+  list: async () => [engineView("main"), engineView("system1")],
+  update: async (slot, change) => {
+    const state = engineState[slot];
+    state.kind = change.kind;
+    state.base_url = change.kind === "openai" ? change.base_url ?? null : null;
+    state.model = change.model ?? null;
+    if (change.kind === null || change.clear_api_key) state.has_api_key = false;
+    else if (change.api_key) state.has_api_key = true;
+    return engineView(slot);
+  },
+  test: async (slot) => engineView(slot),
+};
+
+// ------------------------------------------------------------------ apps
+
+const CANDIDATES = [
+  {
+    candidate_id: "bridge:google-calendar",
+    name: "Google Calendar",
+    kind: "connector",
+    source: "bridge",
+    description: "Events and free time, through the bridge's connector.",
+    contract_version: "0.3",
+    compatible: true,
+    reason: null,
+  },
+  {
+    candidate_id: "bridge:gmail",
+    name: "Gmail",
+    kind: "connector",
+    source: "bridge",
+    description: "Mail that needs you, through the bridge's connector.",
+    contract_version: "0.3",
+    compatible: true,
+    reason: null,
+  },
+  {
+    candidate_id: "local:diet",
+    name: "Diet",
+    kind: "native",
+    source: "this_machine",
+    description: "Meals and calorie targets (health suite).",
+    contract_version: "0.3",
+    compatible: true,
+    reason: null,
+  },
+  {
+    candidate_id: "local:workout",
+    name: "Workout",
+    kind: "native",
+    source: "this_machine",
+    description: "Training plan and sessions (health suite).",
+    contract_version: "0.3",
+    compatible: true,
+    reason: null,
+  },
+  {
+    candidate_id: "local:legacy-notes",
+    name: "Notes (old build)",
+    kind: "native",
+    source: "this_machine",
+    description: "Found on this machine.",
+    contract_version: "0.1",
+    compatible: false,
+    reason: "Speaks contract 0.1; PPMA accepts 0.3 or later.",
+  },
+];
+
+const SHARES = {
+  "bridge:google-calendar": ["events", "free time"],
+  "bridge:gmail": ["mail that needs you"],
+  "local:diet": ["meals", "targets"],
+  "local:workout": ["sessions", "plan"],
+};
+
+const links = [];
+
+function linkFrom(candidate, status = "connected", detail = null) {
+  return {
+    app_id: candidate.candidate_id.split(":")[1],
+    name: candidate.name,
+    kind: candidate.kind,
+    shares: SHARES[candidate.candidate_id] ?? [],
+    status: candidate.compatible ? status : "not_supported",
+    status_detail: candidate.compatible ? detail : candidate.reason,
+    contract_version: candidate.contract_version,
+    linked_at: now(),
+    last_seen_at: candidate.compatible && status === "connected" ? now() : null,
+  };
+}
+
+if (sample) {
+  links.push(linkFrom(CANDIDATES[0]));
+  links.push(linkFrom(CANDIDATES[2], "disconnected", "Not heard from in 3 days."));
+  links.push(linkFrom(CANDIDATES[4]));
+}
+
+export const apps = {
+  list: async () => clone(links),
+  available: async () =>
+    clone(CANDIDATES.filter((c) => !links.some((l) => l.app_id === c.candidate_id.split(":")[1]))),
+  link: async (request) => {
+    let candidate = CANDIDATES.find((c) => c.candidate_id === request.candidate_id);
+    if (!candidate) {
+      const address = String(request.address ?? "").trim();
+      candidate = {
+        candidate_id: `address:${address}`,
+        name: address.replace(/^https?:\/\//, ""),
+        kind: "native",
+        source: "network",
+        description: "",
+        contract_version: null,
+        compatible: true,
+        reason: null,
+      };
+      const link = linkFrom(candidate, "disconnected", "Preview: nothing is listening at this address yet.");
+      links.push(link);
+      return clone(link);
+    }
+    const link = linkFrom(candidate);
+    links.push(link);
+    return clone(link);
+  },
+  unlink: async (appId) => {
+    const index = links.findIndex((l) => l.app_id === appId);
+    if (index >= 0) links.splice(index, 1);
+    return null;
+  },
+};
+
+// ------------------------------------------------------------------ feed
+
+const items = sample
+  ? [
+      {
+        id: "s-brief",
+        kind: "brief",
+        title: "Your week at a glance",
+        body: "Three runs planned, two done. Dinner logging dropped off since Tuesday.",
+        status: "delivered",
+        severity: "info",
+        decision_id: "d-brief",
+        created_at: minutesAgo(600),
+        options: null,
+        allow_free_text: false,
+        link: null,
+        answer: null,
+      },
+      {
+        id: "s-notice",
+        kind: "notification",
+        title: "Moved Friday's long run to 7:00",
+        body: "Your 9:00 meeting overlapped it. Calendar accepted the change on its own.",
+        status: "delivered",
+        severity: "info",
+        decision_id: "d-notice",
+        created_at: minutesAgo(95),
+        options: null,
+        allow_free_text: false,
+        link: null,
+        answer: null,
+      },
+      {
+        id: "s-warning",
+        kind: "notification",
+        title: "Resting heart rate is up 8 bpm",
+        body: "Three mornings in a row. Consider an easy day before Saturday's race.",
+        status: "delivered",
+        severity: "warning",
+        decision_id: "d-warning",
+        created_at: minutesAgo(40),
+        options: null,
+        allow_free_text: false,
+        link: null,
+        answer: null,
+      },
+      {
+        id: "s-question",
+        kind: "question",
+        title: "Skip tonight's interval session?",
+        body: "You slept 5 h 10 m and your heart rate is up. I can swap it for a 30-minute easy run.",
+        status: "pending",
+        severity: "info",
+        decision_id: "d-question",
+        created_at: minutesAgo(12),
+        options: ["Swap for an easy run", "Keep the intervals"],
+        allow_free_text: true,
+        link: null,
+        answer: null,
+      },
+    ]
+  : [];
+
+let watcher = null;
+const emit = () => watcher?.(clone(items));
+
+export const feed = {
+  list: async () => clone(items),
+  watch: (listener) => {
+    watcher = listener;
+  },
+  answer: async (id, answer) => {
+    const item = items.find((i) => i.id === id);
+    if (item) {
+      item.status = "answered";
+      item.answer = answer;
+    }
+    emit();
+    return clone(item);
+  },
+  dismiss: async (id) => {
+    const item = items.find((i) => i.id === id);
+    if (item) item.status = "dismissed";
+    emit();
+    return clone(item);
+  },
+  why: async (id) => ({
+    decision_id: items.find((i) => i.id === id)?.decision_id ?? id,
+    rationale:
+      "Sample reasoning. In the live feed this is PPMA's own explanation for the decision behind this card.",
+    basis: [
+      { kind: "event", ref: "health.sleep_logged", note: "5 h 10 m last night" },
+      { kind: "memory", ref: "goal: race on Saturday", note: "from the apps" },
+    ],
+  }),
+};
+
+// ------------------------------------------------------------------ imports
+//
+// Preview never reads or sends the file: it records the name and says nothing was imported.
+
+const FORMATS = [
+  { format_id: "ics", label: "Calendar", extensions: [".ics"], description: "Events from any calendar's export." },
+  { format_id: "csv", label: "Spreadsheet", extensions: [".csv"], description: "Rows of dated facts: meals, runs, readings." },
+  { format_id: "text", label: "Notes", extensions: [".md", ".txt"], description: "Markdown or plain-text notes." },
+  { format_id: "ppma", label: "PPMA backup", extensions: [".ppma", ".json"], description: "A backup exported from another PPMA." },
+];
+
+const jobs = sample
+  ? [
+      {
+        import_id: "s-import",
+        file_name: "calendar-2026.ics",
+        format_id: "ics",
+        status: "done",
+        detail: null,
+        events: 312,
+        created_at: minutesAgo(60 * 26),
+        finished_at: minutesAgo(60 * 26 - 1),
+      },
+    ]
+  : [];
+
+export const imports = {
+  formats: async () => clone(FORMATS),
+  list: async () => clone(jobs).reverse(),
+  upload: async (file, formatId) => {
+    const job = {
+      import_id: `preview-${jobs.length + 1}`,
+      file_name: file.name,
+      format_id: formatId ?? null,
+      status: "not_imported",
+      detail: "Preview: not imported. The bridge isn't connected, so the file stayed in this window.",
+      events: null,
+      created_at: now(),
+      finished_at: null,
+    };
+    jobs.push(job);
+    return clone(job);
+  },
+};
