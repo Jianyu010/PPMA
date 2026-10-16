@@ -280,6 +280,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   owner (#332 follow-up)**: the GUI sends the owner token as the bearer and as
   `X-PPMA-Setup-Token`; the desktop shell starts a new install's sidecar with `--auth strict` (`"auth"`
   in `desktop.json` / `PPMA_AUTH`; `dev` for app development and for configs that predate `auth`) and reads the token as the server does.
+- 2026-10-17 — **Auth v0 review fixes (Codex on #352)**: revoking an app's token ends its open
+  `/stream` (rechecked per frame and heartbeat); the owner token is scrubbed from agent
+  subprocess environments; a malformed app id on the token routes is a 422; strict auth over the
+  in-memory `fake` profile warns that tokens do not survive a restart.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).

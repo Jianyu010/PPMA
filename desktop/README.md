@@ -23,7 +23,9 @@ creates on its first strict start), and the page sends it as the bearer and as
 curl -X POST -H "Authorization: Bearer $(cat ~/.config/ppma/setup-token)" -H "Content-Type: application/json" -d '{}' http://127.0.0.1:8765/v0/apps/<app>/token
 ```
 
-Set `"auth": "dev"` (or `PPMA_AUTH=dev`) to let apps under development post with any token. Sidecar log: `~/Library/Logs/PPMA/ppma.log`
+Set `"auth": "dev"` (or `PPMA_AUTH=dev`) to let apps under development post with any token.
+Until a durable profile exists (#113) the sidecar runs `--profile fake`, which keeps nothing
+across a restart: re-register and re-mint each app after PPMA restarts. Sidecar log: `~/Library/Logs/PPMA/ppma.log`
 (macOS). The sidecar runs `--profile fake` until a profile for real users exists (#113).
 
 Run it during development, without installing (needs Node):

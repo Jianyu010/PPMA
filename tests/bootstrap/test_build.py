@@ -145,3 +145,12 @@ async def test_build_wires_strict_auth_with_the_owner_token(
 def test_build_rejects_an_unknown_auth_mode(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="auth"):
         build("fake", sandbox_root=tmp_path, auth="open")
+
+
+def test_strict_auth_over_the_in_memory_fake_profile_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("PPMA_OWNER_TOKEN", "owner-secret-0123456789abcdefghijklmnop")
+    with caplog.at_level("WARNING", logger="ppma.bootstrap"):
+        build("fake", sandbox_root=tmp_path, auth="strict")
+    assert any("app tokens" in record.getMessage() for record in caplog.records)
