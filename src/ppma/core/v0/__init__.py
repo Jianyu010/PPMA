@@ -186,6 +186,10 @@ class EpistemicCoreV0:
         """Whether ``space`` has an open import session (the v0 router holds its app events)."""
         return self._imports.is_open(space)
 
+    def open_import_id(self, space: str) -> str | None:
+        """The open import session's id (the router tracks a batch's markers against it)."""
+        return self._imports.open_id(space)
+
     async def dispatch_status(
         self,
         space: str,

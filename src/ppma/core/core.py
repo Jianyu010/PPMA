@@ -124,6 +124,10 @@ class EpistemicCore:
         """Import sessions are a v0 feature (spec §6.6); the legacy core holds none."""
         return False
 
+    def open_import_id(self, space: str) -> str | None:
+        """The open session's id; the legacy core holds none."""
+        return None
+
     async def handle(
         self,
         trigger: Trigger,
@@ -371,6 +375,8 @@ class Core(Protocol):
     ) -> StateRecord: ...
 
     def import_open(self, space: str) -> bool: ...
+
+    def open_import_id(self, space: str) -> str | None: ...
 
     async def handle(
         self,

@@ -15,11 +15,13 @@ from dataclasses import dataclass
 from ppma.core.commander.commander import Commander
 from ppma.core.commander.plan_ops import apply_ops
 from ppma.core.commander.proposal import CommandProposal
+from ppma.core.commander.tools import MANIFESTS_PREFIX
 from ppma.core.commander.wakes import WAKE_PREFIX, woke_by_from
 from ppma.core.commander.work import WorkRecord
 from ppma.core.commit import PPMA_TRIGGER_FAILED, command_id
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, DecisionKind, Delta
+from ppma.core.records import SYSTEM_SPACE
 from ppma.core.v0.commits import Commit, decision, decision_kind
 from ppma.storage.ports.read import StateRecord
 
@@ -72,6 +74,7 @@ class Wake:
             # The versions the Commander reads are taken *before* the ask: an entry intake rewrites
             # while the model is thinking must rerun the ask, not pass the pre-commit check.
             before = await self._surface_versions(space)
+            manifests = await self._manifest_versions()
             proposal = await self._commander.wake(space, woke_by)
             snapshot: dict[str, int | None] = {}
             for key in proposal.relied_on:
@@ -84,7 +87,13 @@ class Wake:
                     snapshot[key] = (await self._versions(space, (key,)))[key]
             try:
                 return await self._commit_proposal(
-                    space, proposal, wakes, snapshot, trigger=trigger, extra=extra
+                    space,
+                    proposal,
+                    wakes,
+                    snapshot,
+                    manifests=manifests,
+                    trigger=trigger,
+                    extra=extra,
                 )
             except ReliedOnChanged:
                 logger.info("v0 wake on %s: a relied-on entry changed; asking again", trigger)
@@ -96,6 +105,11 @@ class Wake:
             record = await self._commit.state.get(space, key)
             found[key] = None if record is None else record.version
         return found
+
+    async def _manifest_versions(self) -> dict[str, int]:
+        """Every app manifest's version: the tools a proposal was validated against."""
+        found = await self._commit.state.list(SYSTEM_SPACE, prefix=MANIFESTS_PREFIX)
+        return {record.key: record.version for record in found}
 
     async def _surface_versions(self, space: str) -> dict[str, int | None]:
         """Every ``surface/`` record's version (entries, work, plans), one read."""
@@ -109,6 +123,7 @@ class Wake:
         wakes: Sequence[StateRecord],
         snapshot: dict[str, int | None],
         *,
+        manifests: dict[str, int],
         trigger: str,
         extra: WakeInput,
     ) -> Handled:
@@ -140,6 +155,9 @@ class Wake:
 
         async def build(version: int) -> ActivationDecision:
             if await self._versions(space, tuple(snapshot)) != snapshot:
+                raise ReliedOnChanged
+            if (issued.commands or proposal.plans) and await self._manifest_versions() != manifests:
+                # An app re-registered while the model was thinking: its tools may have changed.
                 raise ReliedOnChanged
             deltas: list[Delta] = [*extra.deltas, *consumed, *plan_result.deltas]
             for issued_id, draft in zip(command_ids, issued.commands, strict=True):

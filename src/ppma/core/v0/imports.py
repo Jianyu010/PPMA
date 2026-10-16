@@ -92,6 +92,10 @@ class Imports:
         """Whether ``space`` has an open session (the v0 router holds its app events)."""
         return space in self._open
 
+    def open_id(self, space: str) -> str | None:
+        """The open session's id, or ``None``."""
+        return self._open.get(space)
+
     def note_recorded(self, message: Message) -> None:
         """Track the session from the ledger append itself (before any handle runs)."""
         if message.type == IMPORT_STARTED:

@@ -277,9 +277,14 @@ class Events:
             if delta.key.startswith("surface/wake/") and delta.value is not None
         ]
         proposal = replace(proposal, deltas=(*proposal.deltas, *pending))
-        return await self._commit_proposal(
+        handled = await self._commit_proposal(
             space, oversize.message, proposal, decision_id=decision_id, trigger=oversize.message.id
         )
+        if proposal.skipped is not None:
+            # The failure is on record; the previous decision still names the wake records it
+            # left, so the Runtime queues the Commander for them (rule 5).
+            return previous
+        return handled
 
     # ------------------------------------------------------------------ shared
     async def _commit_proposal(

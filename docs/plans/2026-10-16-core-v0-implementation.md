@@ -539,6 +539,11 @@ Constructor: `EpistemicCoreV0(committer, state, ledger: EventLedgerReader, inges
     `:`, so an id carrying one is refused at `validate_op`.
 15. **A user request surfaces even when a stage fails for good** (spec §14 rule 2): the
     Ingestor runs the deterministic fallback alone, with the failed stage in the decision's basis.
+16. **The v0 router follows a batch's session markers**: the doorbell routes a whole batch before
+    recording any of it, so the router treats an `import.started` it routed as open and the
+    matching `import.finished` as closed until the Core's recorded state (`open_import_id`) has
+    caught up; a finish for another id changes nothing. A failed trim returns the intake's own
+    decision, so the wake it left still reaches the Runtime.
 
 `handle(trigger, profile)`:
 

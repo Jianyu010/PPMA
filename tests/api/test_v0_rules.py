@@ -1039,3 +1039,26 @@ async def test_a_withheld_command_keeps_its_position_in_the_explanation(tmp_path
         node = nodes[f"skeleton/nodes/{command.id}"]
         assert node["refs"]["type"] == UI_NOTIFY
         assert node["refs"]["target"] == "notes"
+
+
+@pytest.mark.anyio
+async def test_a_failed_trim_does_not_hide_the_wake_the_intake_left(tmp_path: Path) -> None:
+    """Intake surfaces an oversize request and leaves a wake; the trim then fails for good. The
+    failure is recorded, and the Commander still wakes for the request (rule 5, rule 2)."""
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract_title,
+            "ingest.trim": PermanentInferenceError("trim answered nonsense"),
+            "command.decide": v0.SILENT_DECIDE,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend_tuned(tmp_path, agent, trim_threshold=40) as app:
+        await v0.register(app, v0.manifest())
+        text = "please remind me about the long list of things I need to prepare for the trip"
+        await v0.post(app, v0.event("user.request", payload={"text": text}))
+        seen = await v0.stream_until(app, lambda m: m.type == UI_NOTIFY)
+        assert seen[-1].target == "notes"
+        failures = await v0.failures(app)
+        assert any("trim" in f["rationale"] for f in failures), failures
+        assert len(v0.requests_for(agent, "command.decide")) >= 1
