@@ -1,29 +1,31 @@
 """Integration tests for ``ppma.runtime.service`` — the full Runtime object graph.
 
-These wire the real Core over fake adapters and in-memory stores and drive the doorbell, delivery
-and converse paths end to end, exercising the fake-profile rules (docs/plans/2026-10-09-phase2-
-fake-backend.md decision 5) through the production Runtime → Core → commit path.
+These wire the real Core over the (scripted) fake agent and in-memory stores and drive the
+doorbell, delivery and converse paths end to end through the production Runtime → Core → commit
+path: a correction lands in ``about_me``, a request is acknowledged, a dispatch runs its whole
+lifecycle, a converse turn streams, an issued command's expiry fires, and ``stop`` is prompt.
 """
 
 import asyncio
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import anyio
 import pytest
 
 from ppma.core.expiry import ExpiryPolicy
 from ppma.core.triggers import EventTrigger
-from ppma.hyper_agent.adapters.models.fake import FakeDecider
+from ppma.hyper_agent.ports.ask import AskRequest
 from ppma.hyper_agent.ports.harness import DispatchEnvelope, DispatchResult
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.demo.clock import DemoClock
-from ppma.runtime.ingress.router import Router
 from ppma.runtime.service import Runtime, _causes
 from ppma_contracts.converse import ConverseDelta, ConverseDone, ConverseRequest
 from ppma_contracts.ingest import MessageBatch
 from ppma_contracts.manifest import AppManifest
 from ppma_contracts.standard import PPMA_DISPATCH_UPDATED, PPMA_MEMORY_UPDATED, UI_NOTIFY
+from tests.api import v0_helpers as v0
 from tests.runtime import helpers
 
 _SPACE = "space1"
@@ -49,6 +51,40 @@ def _manifest() -> AppManifest:
     return AppManifest(app="notes", version="1.0.0", display_name="Notes")
 
 
+def _dispatch_then_brief(deadline: str | None = None) -> list[Any]:
+    """A ``command.decide`` script: first a dispatch, then a brief once its report is in."""
+
+    def dispatch(request: AskRequest) -> dict[str, Any]:
+        return v0.decide(
+            dispatch={
+                "goal": "Explore quantum dots",
+                "context": "",
+                "tools": [],
+                "about": v0.external_ids(request)[:1],
+                "deadline": deadline,
+            },
+            review="A mission explores it.",
+        )
+
+    def brief(request: AskRequest) -> dict[str, Any]:
+        return v0.decide(
+            [
+                {
+                    "target": "notes",
+                    "type": "ui.deliver_brief",
+                    "args": {"title": "Explore: quantum dots", "body_markdown": "Found: ..."},
+                    "about": v0.external_ids(request)[:1],
+                    "confidence": 0.9,
+                    "reason": "deliver the mission's report",
+                    "expires_at": None,
+                }
+            ],
+            review="The mission reported; deliver its brief.",
+        )
+
+    return [dispatch, brief, v0.SILENT_DECIDE]
+
+
 @pytest.mark.anyio
 async def test_user_correction_commits_a_statement_and_delivers_memory_updated(
     tmp_path: Path,
@@ -65,7 +101,6 @@ async def test_user_correction_commits_a_statement_and_delivers_memory_updated(
                 ]
             ),
         )
-
         entries = await helpers.collect_until(
             stream, lambda entry: entry.message.type == PPMA_MEMORY_UPDATED
         )
@@ -73,6 +108,7 @@ async def test_user_correction_commits_a_statement_and_delivers_memory_updated(
         view = await built.views.memory_view(_SPACE, "about_me")
         assert view is not None
         assert [statement.text for statement in view.statements] == ["prefers mornings"]
+        assert all(statement.origin.value == "user" for statement in view.statements)
     finally:
         await built.runtime.stop()
 
@@ -90,17 +126,17 @@ async def test_request_with_manifest_delivers_a_notify_command(tmp_path: Path) -
                 messages=[helpers.event(_SPACE, "user.request", payload={"text": "remind me"})]
             ),
         )
-
         entries = await helpers.collect_until(stream, lambda entry: entry.message.type == UI_NOTIFY)
         command = entries[-1].message
         assert command.type == UI_NOTIFY
-        assert command.target == "notes"
-        assert command.confidence == 0.5
-        assert command.rationale == "Acknowledge the user's request"
+        assert command.target == "notes"  # the core acknowledgement answers the requesting app
+        assert command.confidence == 0.5  # calibrated by the default calibrator, never raw
         assert command.decision_id is not None
+        assert command.rationale is not None
+        assert "core rule 2" in command.rationale  # the Core's acknowledgement, not the agent's
         explanation = await built.views.explanation(_SPACE, command.decision_id)
         assert explanation is not None
-        assert explanation.rationale == command.rationale
+        assert explanation.rationale
     finally:
         await built.runtime.stop()
 
@@ -112,19 +148,29 @@ async def test_request_without_manifest_drops_the_command_but_stays_explainable(
     built = helpers.build_runtime(tmp_path)
     await built.runtime.start()
     try:
-        await built.runtime.doorbell.ingest(
-            _SPACE,
-            MessageBatch(
-                messages=[helpers.event(_SPACE, "user.request", payload={"text": "remind me"})]
-            ),
-        )
+        message = helpers.event(_SPACE, "user.request", payload={"text": "remind me"})
+        await built.runtime.doorbell.ingest(_SPACE, MessageBatch(messages=[message]))
+        await helpers.await_decisions(built.state, _SPACE)
 
-        decisions = await helpers.await_decisions(built.state, _SPACE)
-        assert len(decisions) == 1
-        decision_id = decisions[0].key.removeprefix("decisions/")
-        explanation = await built.views.explanation(_SPACE, decision_id)
-        assert explanation is not None
-        assert "not issued: no manifest for app 'notes'" in explanation.rationale
+        async def unmet_wake() -> Any:
+            for record in await built.state.list(_SPACE, prefix="decisions/"):
+                if not str(record.value.get("trigger", "")).startswith("surface:"):
+                    continue
+                explanation = await built.views.explanation(
+                    _SPACE, record.key.removeprefix("decisions/")
+                )
+                if explanation is not None and any(
+                    item.kind == "unmet" for item in explanation.basis
+                ):
+                    return explanation
+            return None
+
+        with anyio.fail_after(5.0):
+            while (explanation := await unmet_wake()) is None:
+                await anyio.sleep(0.01)
+        # the acknowledgement could not issue: no app `notes` is registered (an unmet capability)
+        unmet = next(item for item in explanation.basis if item.kind == "unmet")
+        assert "no app 'notes' is registered" in f"{unmet.ref} {unmet.note}"
         ledger_entries = list(await built.ledger.read(_SPACE, after=0, limit=100))
         assert not any(entry.message.type == UI_NOTIFY for entry in ledger_entries)
     finally:
@@ -135,7 +181,9 @@ async def test_request_without_manifest_drops_the_command_but_stays_explainable(
 async def test_explore_request_runs_the_dispatch_lifecycle_and_delivers_a_brief(
     tmp_path: Path,
 ) -> None:
-    built = helpers.build_runtime(tmp_path)
+    built = helpers.build_runtime(
+        tmp_path, agent=helpers.fake_agent({"command.decide": _dispatch_then_brief()})
+    )
     await built.core.register_manifest(_manifest())
     await built.runtime.start()
     try:
@@ -148,13 +196,8 @@ async def test_explore_request_runs_the_dispatch_lifecycle_and_delivers_a_brief(
                 ]
             ),
         )
-
         entries = await helpers.collect_until(
-            stream,
-            lambda entry: (
-                entry.message.type == PPMA_DISPATCH_UPDATED
-                and entry.message.payload.get("status") == "completed"
-            ),
+            stream, lambda entry: entry.message.type == "ui.deliver_brief"
         )
         statuses = [
             entry.message.payload["status"]
@@ -172,14 +215,15 @@ async def test_explore_request_runs_the_dispatch_lifecycle_and_delivers_a_brief(
 
 @pytest.mark.anyio
 async def test_converse_streams_deltas_that_join_to_the_reply(tmp_path: Path) -> None:
-    built = helpers.build_runtime(tmp_path)
+    built = helpers.build_runtime(
+        tmp_path, agent=helpers.fake_agent({"converse.reply": "fake: hello world"})
+    )
     await built.runtime.start()
     try:
         request = ConverseRequest(app="notes", text="hello world")
         frames = []
         async for frame in built.runtime.converse(_SPACE, request):
             frames.append(frame)
-
         deltas = [frame for frame in frames if isinstance(frame, ConverseDelta)]
         assert "".join(delta.text for delta in deltas) == "fake: hello world"
         done = frames[-1]
@@ -202,12 +246,10 @@ async def test_converse_without_correlation_id_threads_one_through_the_turn(
         frames: list[object] = []
         async for frame in built.runtime.converse(_SPACE, request):
             frames.append(frame)
-
         done = frames[-1]
         assert isinstance(done, ConverseDone)
         correlation_id = done.correlation_id
         assert correlation_id is not None
-
         entries = list(await built.ledger.read(_SPACE, after=0, limit=100))
         turns = [entry for entry in entries if entry.message.type == "converse.turn"]
         assert [turn.message.payload["role"] for turn in turns] == ["user", "assistant"]
@@ -219,7 +261,11 @@ async def test_converse_without_correlation_id_threads_one_through_the_turn(
 @pytest.mark.anyio
 async def test_stop_returns_promptly_while_a_dispatch_is_inflight(tmp_path: Path) -> None:
     slow = _SlowHarness()
-    built = helpers.build_runtime(tmp_path, harness=slow)
+    built = helpers.build_runtime(
+        tmp_path,
+        agent=helpers.fake_agent({"command.decide": _dispatch_then_brief()}),
+        harness=slow,
+    )
     await built.core.register_manifest(_manifest())
     await built.runtime.start()
     try:
@@ -240,15 +286,24 @@ async def test_stop_returns_promptly_while_a_dispatch_is_inflight(tmp_path: Path
 async def test_dispatch_budget_expires_when_virtual_time_advances(tmp_path: Path) -> None:
     clock = DemoClock()
     slow = _SlowHarness()
-    built = helpers.build_runtime(tmp_path, harness=slow)
+    built = helpers.build_runtime(
+        tmp_path,
+        agent=helpers.fake_agent(
+            clock=clock.now, script={"command.decide": _dispatch_then_brief()}
+        ),
+        harness=slow,
+        clock=clock.now,
+    )
     runtime = Runtime(
         built.core,
-        Router(FakeDecider()),
+        built.router,
         built.ledger,
         slow,
         Sandbox(tmp_path),
         clock=clock.now,
         sleep=clock.sleep,
+        state=built.state,
+        recovery_spaces=(),
     )
     await built.core.register_manifest(_manifest())
     await runtime.start()
@@ -257,19 +312,13 @@ async def test_dispatch_budget_expires_when_virtual_time_advances(tmp_path: Path
         await runtime.doorbell.ingest(
             _SPACE,
             MessageBatch(
-                messages=[
-                    helpers.event(
-                        _SPACE,
-                        "user.request",
-                        payload={"text": "explore: topic"},
-                    )
-                ]
+                messages=[helpers.event(_SPACE, "user.request", payload={"text": "explore: topic"})]
             ),
         )
         await slow.started.wait()
         # Let the timeout coroutine register its virtual waiter without advancing wall time.
         await asyncio.sleep(0)
-        await clock.advance_seconds(301)
+        await clock.advance_seconds(601)  # past the Commander's default mission budget (600 s)
         with anyio.fail_after(1):
             entries = await helpers.collect_until(
                 stream,
@@ -287,8 +336,9 @@ async def test_dispatch_budget_expires_when_virtual_time_advances(tmp_path: Path
 async def test_issued_command_schedules_an_expiry_timer_that_fires(tmp_path: Path) -> None:
     built = helpers.build_runtime(
         tmp_path,
-        expiry=ExpiryPolicy(per_type={}, default=timedelta(milliseconds=50)),
-        expiry_grace=timedelta(milliseconds=10),
+        expiry=ExpiryPolicy(
+            per_type={}, default=timedelta(milliseconds=50), grace=timedelta(milliseconds=10)
+        ),
     )
     await built.core.register_manifest(_manifest())
     await built.runtime.start()
@@ -317,16 +367,18 @@ async def test_issued_command_schedules_an_expiry_timer_that_fires(tmp_path: Pat
 
 
 @pytest.mark.anyio
-async def test_unknown_event_type_is_recorded_but_triaged_to_none(tmp_path: Path) -> None:
+async def test_an_app_event_is_recorded_and_decided(tmp_path: Path) -> None:
+    # There is no System-1 triage in front of the Core: every app event reaches the Ingestor,
+    # whose gate decides what it is worth (here the fake agent's default: digest it).
     built = helpers.build_runtime(tmp_path)
     await built.runtime.start()
     try:
         message = helpers.event(_SPACE, "notes.unknown_event")
         await built.runtime.doorbell.ingest(_SPACE, MessageBatch(messages=[message]))
-
         assert (await built.ledger.get(_SPACE, message.id)) is not None
-        await anyio.sleep(0.05)
-        assert list(await built.state.list(_SPACE, prefix="decisions/")) == []
+        decisions = await helpers.await_decisions(built.state, _SPACE)
+        assert any(record.value.get("trigger") == message.id for record in decisions)
+        assert any(request.task == "ingest.gate" for request in built.agent.requests)
     finally:
         await built.runtime.stop()
 

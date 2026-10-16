@@ -17,7 +17,6 @@ from tests.api.test_demo import (
     _wait_for,
     running_demo,
 )
-from tests.api.test_demo_scenarios import outcome
 
 
 async def _status(app: Any, *, space: str = DEMO) -> dict[str, Any]:
@@ -28,7 +27,7 @@ async def _status(app: Any, *, space: str = DEMO) -> dict[str, Any]:
 
 @pytest.mark.anyio
 async def test_fake_profile_serves_no_status_route(tmp_path: Path) -> None:
-    app = build("fake", core="legacy", sandbox_root=tmp_path)
+    app = build("fake", sandbox_root=tmp_path)
     response = await helpers.request(app, "GET", "/_demo/status")
     assert response.status == 404
 
@@ -54,7 +53,7 @@ async def test_status_is_idle_with_head_zero_after_reset(tmp_path: Path) -> None
 @pytest.mark.anyio
 async def test_status_records_intake_and_action_then_a_waiting_command(tmp_path: Path) -> None:
     async with running_demo(tmp_path) as app:
-        await _register(app, "megaentrance")
+        await _register(app, "notes")
         await _ingest(
             app, DEMO, helpers.event(DEMO, "user.correction", payload={"text": "prefers mornings"})
         )
@@ -76,7 +75,7 @@ async def test_status_records_intake_and_action_then_a_waiting_command(tmp_path:
         assert status["state"] == "waiting"
         assert commands
         pending = commands[0]
-        assert pending["target"] == "megaentrance"
+        assert pending["target"] == "notes"
         assert pending["type"] == "ui.notify"
 
         # Status is read-only: it never adds a ledger entry.
@@ -89,7 +88,16 @@ async def test_status_records_intake_and_action_then_a_waiting_command(tmp_path:
             for entry in (await _ledger(app, limit=10000))["entries"]
             if entry["kind"] == "command" and entry["command_id"] == pending["id"]
         )
-        await outcome(app, issued, {"ok": True})
+        await _ingest(
+            app,
+            DEMO,
+            helpers.event(
+                DEMO,
+                "command.outcome",
+                payload={"status": "executed", "path": "auto", "result": {"ok": True}},
+                causation_id=issued["command_id"],
+            ),
+        )
         await _settled(app)
 
         after = await _status(app)

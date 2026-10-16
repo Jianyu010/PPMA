@@ -1,12 +1,13 @@
 """Trigger-failure handling: transient retry, permanent record, timer failed (PPMA#109).
 
-These wire the real Core + Runtime over fake adapters and in-memory stores, so a failing handler is
-classified exactly as in production: a ``TransientInferenceError`` is retried in the lane, and any
-other failure is recorded through ``epistemic.commit`` (never a silent drop).
+These wire the real Core + Runtime over the fake agent and in-memory stores, so a failing handler
+is classified exactly as in production: a ``TransientInferenceError`` raised by an ``ask`` is
+retried in the lane (before the Core's first commit, plan §9.1), a permanent one is contained by
+the Core and recorded through ``core.commit`` (never a silent drop), and a lane that gives up on
+a committed timer marks that timer ``failed``.
 """
 
 import asyncio
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -14,28 +15,17 @@ from typing import Any
 import anyio
 import pytest
 
+from ppma.bootstrap.v0 import wire_v0
 from ppma.core.calibration import FixedCalibrator
 from ppma.core.commit import Committer
-from ppma.core.core import EpistemicCore
-from ppma.core.deliberation import Deliberation
-from ppma.core.gate import Gate
 from ppma.core.observations import Observer
 from ppma.core.triggers import TimerTrigger
 from ppma.core.views import Views
-from ppma.hyper_agent.adapters.harnesses.fake import FakeHarness
-from ppma.hyper_agent.adapters.models.fake import FakeDecider, FakeGenerator
-from ppma.hyper_agent.ports import (
-    GenerateRequest,
-    Generation,
-    ModelProvenance,
-    PermanentInferenceError,
-    TransientInferenceError,
-    Usage,
-)
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.ports import PermanentInferenceError, TransientInferenceError
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.demo.activity import DemoActivity
 from ppma.runtime.demo.tap import CursorPool, DemoTap
-from ppma.runtime.ingress.router import Router
 from ppma.runtime.lanes import LaneItem, RetryPolicy
 from ppma.runtime.service import Runtime
 from ppma.runtime.timers.activation import Sleeper, default_sleep
@@ -43,102 +33,89 @@ from ppma.runtime.timers.scheduler import MAX_TRANSIENT_REFIRES
 from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
 from ppma.storage.ports.read import CommitProvenance
 from ppma.storage.ports.write import StateChange
-from ppma_contracts.converse import ConverseDelta, ConverseError, ConverseRequest
+from ppma_contracts.ids import new_ulid
 from ppma_contracts.ingest import MessageBatch
 from tests.runtime import helpers
 
 _NOW = datetime(2026, 10, 13, 6, 0, 0, tzinfo=UTC)
 
 
-class FlakyGenerator:
-    """Fails ``failures`` times with ``error``, then returns a fixed reply."""
-
-    def __init__(self, *, failures: int, error: Exception) -> None:
-        self.calls = 0
-        self._failures = failures
-        self._error = error
-
-    async def generate(self, request: GenerateRequest) -> Generation:
-        self.calls += 1
-        if self.calls <= self._failures:
-            raise self._error
-        return Generation(
-            text="fake: ok",
-            usage=Usage(),
-            provenance=ModelProvenance(adapter="flaky", model="flaky", at=_NOW),
-        )
-
-    def stream(self, request: GenerateRequest) -> AsyncIterator[str]:
-        raise NotImplementedError
-
-
-class StreamThenFailGenerator:
-    """Streams one chunk, then raises a transient failure (PPMA#140)."""
-
-    def __init__(self) -> None:
-        self.streams = 0
-
-    async def generate(self, request: GenerateRequest) -> Generation:
-        raise AssertionError("converse must stream under the interactive profile")
-
-    def stream(self, request: GenerateRequest) -> AsyncIterator[str]:
-        self.streams += 1
-        return _prefix_then_fail()
-
-
-async def _prefix_then_fail() -> AsyncIterator[str]:
-    yield "partial "
-    raise TransientInferenceError("stream dropped")
+def _flaky_extract(failures: int, error: Exception) -> list[Any]:
+    """An ``ingest.extract`` script: ``failures`` errors, then the text-extracting answer."""
+    return [error] * failures + [helpers.extract_text]
 
 
 def _build(
     tmp_path: Path,
     *,
-    generator: FlakyGenerator | None = None,
+    agent: FakeAgent | None = None,
     observer: Observer | None = None,
-    with_state: bool = False,
     sleep: Sleeper = default_sleep,
     retry_sleep: Sleeper = default_sleep,
     activity: DemoActivity | None = None,
-) -> tuple[Runtime, InMemoryStateStore, Views]:
+) -> tuple[Runtime, InMemoryStateStore, Views, FakeAgent]:
     ledger = InMemoryEventLedger()
     state = InMemoryStateStore()
     committer = Committer(ledger, state, observe=observer)
-    gate = Gate(state)
-    deliberation = Deliberation(generator or FakeGenerator(), state, gate)
-    core = EpistemicCore(deliberation, gate, FixedCalibrator(), committer)
-    runtime = Runtime(
-        core,
-        Router(FakeDecider()),
+    fake = agent if agent is not None else helpers.fake_agent()
+    wired = wire_v0(
+        committer,
+        state,
         ledger,
-        FakeHarness(),
+        fake,
+        calibrator=FixedCalibrator(),
+        clock=helpers.utcnow,
+        ids=new_ulid,
+    )
+    runtime = Runtime(
+        wired.core,
+        wired.router,
+        ledger,
+        wired.harness,
         Sandbox(tmp_path),
-        state=state if with_state else None,
+        state=state,
+        recovery_spaces=(),
         retry=RetryPolicy(base_delay=0.0),
         sleep=sleep,
         retry_sleep=retry_sleep,
         activity=activity,
     )
-    return runtime, state, Views(state)
+    return runtime, state, wired.views, fake
 
 
 def _batch(space: str, type_: str, payload: dict[str, object]) -> MessageBatch:
     return MessageBatch(messages=[helpers.event(space, type_, payload=payload)])
 
 
+def _extract_calls(agent: FakeAgent) -> int:
+    return sum(1 for request in agent.requests if request.task == "ingest.extract")
+
+
+async def _event_decisions(state: InMemoryStateStore, space: str, message_id: str) -> list[Any]:
+    return [
+        record
+        for record in await state.list(space, prefix="decisions/")
+        if record.value.get("trigger") == message_id
+    ]
+
+
 @pytest.mark.anyio
 async def test_transient_failure_is_retried_until_exactly_one_decision(tmp_path: Path) -> None:
-    generator = FlakyGenerator(failures=2, error=TransientInferenceError("429 rate limited"))
-    runtime, state, _ = _build(tmp_path, generator=generator)
+    agent = helpers.fake_agent(
+        {"ingest.extract": _flaky_extract(2, TransientInferenceError("429 rate limited"))}
+    )
+    runtime, state, _, _ = _build(tmp_path, agent=agent)
     await runtime.start()
     try:
-        await runtime.doorbell.ingest("s1", _batch("s1", "user.request", {"text": "remind me"}))
+        message = helpers.event("s1", "user.request", payload={"text": "remind me"})
+        await runtime.doorbell.ingest("s1", MessageBatch(messages=[message]))
         with anyio.fail_after(5.0):
-            while len(await state.list("s1", prefix="decisions/")) < 1:
+            while not await _event_decisions(state, "s1", message.id):
                 await anyio.sleep(0.01)
             await anyio.sleep(0.05)
-        assert len(await state.list("s1", prefix="decisions/")) == 1
-        assert generator.calls == 3
+        # the whole handle was retried (nothing committed before the ask), and decided once
+        assert len(await _event_decisions(state, "s1", message.id)) == 1
+        assert _extract_calls(agent) == 3
     finally:
         await runtime.stop()
 
@@ -153,20 +130,23 @@ async def test_transient_retry_uses_wall_time_not_the_domain_clock(tmp_path: Pat
     async def fast_retry_sleep(seconds: float) -> None:
         retry_delays.append(seconds)
 
-    generator = FlakyGenerator(failures=1, error=TransientInferenceError("429 rate limited"))
-    runtime, state, _ = _build(
+    agent = helpers.fake_agent(
+        {"ingest.extract": _flaky_extract(1, TransientInferenceError("429 rate limited"))}
+    )
+    runtime, state, _, _ = _build(
         tmp_path,
-        generator=generator,
+        agent=agent,
         sleep=frozen_domain_sleep,
         retry_sleep=fast_retry_sleep,
     )
     await runtime.start()
     try:
-        await runtime.doorbell.ingest("s1", _batch("s1", "user.request", {"text": "remind me"}))
+        message = helpers.event("s1", "user.request", payload={"text": "remind me"})
+        await runtime.doorbell.ingest("s1", MessageBatch(messages=[message]))
         with anyio.fail_after(5.0):
-            while len(await state.list("s1", prefix="decisions/")) < 1:
+            while not await _event_decisions(state, "s1", message.id):
                 await anyio.sleep(0.01)
-        assert generator.calls == 2
+        assert _extract_calls(agent) == 2
         assert retry_delays == [0.0]
     finally:
         await runtime.stop()
@@ -182,21 +162,21 @@ async def test_demo_status_reports_a_lane_waiting_to_retry(tmp_path: Path) -> No
         await release.wait()
 
     board = DemoActivity(sim_clock=lambda: _NOW, wall_clock=lambda: _NOW, state=None)
-    generator = FlakyGenerator(failures=1, error=TransientInferenceError("429 rate limited"))
-    runtime, _, _ = _build(tmp_path, generator=generator, retry_sleep=hold, activity=board)
+    agent = helpers.fake_agent(
+        {"ingest.extract": _flaky_extract(1, TransientInferenceError("429 rate limited"))}
+    )
+    runtime, _, _, _ = _build(tmp_path, agent=agent, retry_sleep=hold, activity=board)
     await runtime.start()
     try:
         await runtime.doorbell.ingest("s1", _batch("s1", "user.request", {"text": "remind me"}))
         with anyio.fail_after(5.0):
             while (await board.snapshot("s1"))["state"] != "waiting":
                 await anyio.sleep(0.01)
-
         waiting = await board.snapshot("s1")
         retries = [wait for wait in waiting["waiting_for"] if wait["kind"] == "retry"]
         assert len(retries) == 1
         assert retries[0]["lane"] == "interactive"
         assert retries[0]["summary"].endswith("TransientInferenceError")
-
         release.set()
         with anyio.fail_after(5.0):
             while any(
@@ -208,47 +188,19 @@ async def test_demo_status_reports_a_lane_waiting_to_retry(tmp_path: Path) -> No
 
 
 @pytest.mark.anyio
-async def test_converse_does_not_retry_after_a_delta_was_forwarded(tmp_path: Path) -> None:
-    generator = StreamThenFailGenerator()
-    ledger = InMemoryEventLedger()
-    state = InMemoryStateStore()
-    committer = Committer(ledger, state)
-    gate = Gate(state)
-    core = EpistemicCore(Deliberation(generator, state, gate), gate, FixedCalibrator(), committer)
-    runtime = Runtime(
-        core,
-        Router(FakeDecider()),
-        ledger,
-        FakeHarness(),
-        Sandbox(tmp_path),
-        retry=RetryPolicy(base_delay=0.0),
-    )
-    await runtime.start()
-    try:
-        frames = [
-            frame async for frame in runtime.converse("s1", ConverseRequest(app="notes", text="hi"))
-        ]
-        deltas = [frame for frame in frames if isinstance(frame, ConverseDelta)]
-        assert "".join(delta.text for delta in deltas) == "partial "
-        assert generator.streams == 1
-        assert isinstance(frames[-1], ConverseError)
-    finally:
-        await runtime.stop()
-
-
-@pytest.mark.anyio
 async def test_permanent_failure_is_visible_in_the_ledger_and_in_explain(tmp_path: Path) -> None:
+    # A permanent failure of a stage is contained by the Core (plan §9.1 rule 9): recorded as a
+    # ``ppma.trigger_failed`` event plus an explainable NOOP, and PPMA keeps running.
     tap = DemoTap(CursorPool())
-    generator = FlakyGenerator(failures=1, error=PermanentInferenceError("malformed JSON"))
-    runtime, _, views = _build(tmp_path, generator=generator, observer=tap.observe)
+    agent = helpers.fake_agent({"ingest.gate": PermanentInferenceError("malformed JSON")})
+    runtime, _, views, _ = _build(tmp_path, agent=agent, observer=tap.observe)
     await runtime.start()
     try:
-        message = helpers.event("s1", "user.request", payload={"text": "remind me"})
+        message = helpers.event("s1", "notes.page_saved", payload={"title": "Plan"})
         await runtime.doorbell.ingest("s1", MessageBatch(messages=[message]))
         failure = await _wait_for_entry(tap, "s1", "failure")
         assert failure["trigger"] == message.id
-        assert "PermanentInferenceError: malformed JSON" in str(failure["reason"])
-
+        assert "malformed JSON" in str(failure["reason"])
         explanation = await views.explanation("s1", str(failure["decision_id"]))
         assert explanation is not None
         assert explanation.rationale.startswith(f"could not decide on {message.id} because ")
@@ -259,25 +211,11 @@ async def test_permanent_failure_is_visible_in_the_ledger_and_in_explain(tmp_pat
 
 @pytest.mark.anyio
 async def test_permanent_timer_failure_marks_the_timer_failed(tmp_path: Path) -> None:
-    runtime, state, views = _build(tmp_path, with_state=True)
+    runtime, state, views, _ = _build(tmp_path)
     key = "scheduler/timers/t1"
-    await state.commit(
-        "s1",
-        (
-            StateChange(
-                key=key,
-                value={
-                    "timer_id": "t1",
-                    "due_at": (_NOW + timedelta(hours=1)).isoformat(),
-                    "status": "pending",
-                    "payload": {"kind": "hub_action", "hub_id": "h1"},
-                },
-            ),
-        ),
-        CommitProvenance(actor="test", trigger="test", decision_id=None, basis=(), at=_NOW),
-    )
+    await _pending_timer(state, key)
     trigger = TimerTrigger(
-        "s1", "t1", _NOW, {"kind": "hub_action", "timer_key": key, "timer_version": 1}
+        "s1", "t1", _NOW, {"kind": "plan_step", "timer_key": key, "timer_version": 1}
     )
     await runtime._record_failure(
         LaneItem(trigger=trigger), PermanentInferenceError("bad output"), transient=False
@@ -315,7 +253,7 @@ async def _pending_timer(state: Any, key: str) -> int:
                     "timer_id": "t1",
                     "due_at": (_NOW + timedelta(hours=1)).isoformat(),
                     "status": "pending",
-                    "payload": {"kind": "hub_action", "hub_id": "h1"},
+                    "payload": {"kind": "plan_step", "plan_id": "p1"},
                 },
             ),
         ),
@@ -331,11 +269,11 @@ async def test_transient_timer_failures_stop_re_arming_after_the_cap(tmp_path: P
     # Review P1 on #140: a timer whose handler keeps failing transiently must not re-fire without
     # bound (each demo clock move would otherwise wake it again and again). After the cap the
     # failure is recorded as permanent and the timer is marked failed, visibly.
-    runtime, state, _ = _build(tmp_path, with_state=True)
+    runtime, state, _, _ = _build(tmp_path)
     key = "scheduler/timers/t1"
     version = await _pending_timer(state, key)
     trigger = TimerTrigger(
-        "s1", "t1", _NOW, {"kind": "hub_action", "timer_key": key, "timer_version": version}
+        "s1", "t1", _NOW, {"kind": "plan_step", "timer_key": key, "timer_version": version}
     )
     for _ in range(MAX_TRANSIENT_REFIRES):
         await runtime._record_failure(
@@ -356,12 +294,12 @@ async def test_transient_timer_failures_stop_re_arming_after_the_cap(tmp_path: P
 @pytest.mark.anyio
 async def test_a_failure_never_marks_a_timer_rescheduled_meanwhile(tmp_path: Path) -> None:
     # Review P2 on #140: only the timer version that fired may be marked failed.
-    runtime, state, _ = _build(tmp_path, with_state=True)
+    runtime, state, _, _ = _build(tmp_path)
     key = "scheduler/timers/t1"
     fired = await _pending_timer(state, key)
     await _pending_timer(state, key)  # rescheduled: a newer version of the same key
     trigger = TimerTrigger(
-        "s1", "t1", _NOW, {"kind": "hub_action", "timer_key": key, "timer_version": fired}
+        "s1", "t1", _NOW, {"kind": "plan_step", "timer_key": key, "timer_version": fired}
     )
     await runtime._record_failure(
         LaneItem(trigger=trigger), PermanentInferenceError("bad output"), transient=False

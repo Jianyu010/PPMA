@@ -10,14 +10,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from ppma.core.pipeline.dispatch import review_dispatch
-from ppma.core.pipeline.dispatch_scope import check_scope
-from ppma.core.triggers import DispatchResultTrigger
 from ppma.hyper_agent.adapters.harnesses.llm import LLMHarness
-from ppma.hyper_agent.adapters.models.fake import FakeDecider
 from ppma.hyper_agent.adapters.models.llm import LLMClient
 from ppma.hyper_agent.ports import Budget, ContextItem, DispatchEnvelope, DispatchOutcome
-from ppma.storage.ports.read import CommitProvenance, StateRecord
+from ppma.storage.ports.read import StateRecord
 
 FIXED_TIME = datetime(2026, 10, 13, 6, 0, 0, tzinfo=UTC)
 
@@ -129,44 +125,6 @@ def test_harness_completed_answer_matches_the_review_shape() -> None:
     assert result.proposed_delta is not None
     command = result.proposed_delta["commands"][0]
     assert set(command) >= {"type", "target", "args"}
-    assert check_scope(dict(result.proposed_delta), SCOPE) == []
-
-
-def test_harness_proposed_delta_is_accepted_by_the_real_dispatch_review() -> None:
-    result = asyncio.run(_harness(FakeTransport([_response(VALID_ANSWER)])).run(_envelope()))
-    assert result.proposed_delta is not None
-
-    async def scenario() -> Any:
-        record = StateRecord(
-            space="_space",
-            key="dispatches/dispatch-1",
-            value={
-                "decision_id": "d0",
-                "status": "queued",
-                "title": "Tennis",
-                "requested_by": "megaentrance",
-                "hub_id": None,
-                "context": [{"ref": "authorized_scope", "content": json.dumps(SCOPE)}],
-                "tool_scope": ["mail.send"],
-            },
-            version=1,
-            updated_at=FIXED_TIME,
-            provenance=CommitProvenance(
-                actor="test", trigger="test", decision_id=None, basis=(), at=FIXED_TIME
-            ),
-        )
-        state = _State(record)
-        trigger = DispatchResultTrigger(
-            space="_space", dispatch_id="dispatch-1", decision_id="d0", result=result
-        )
-        decider = FakeDecider(rules={"surface.command": "issue"}, clock=_fixed_clock)
-        return await review_dispatch(state, trigger, decider, _fixed_clock, _ids())
-
-    decision = asyncio.run(scenario())
-
-    assert decision.commands, "the reviewed dispatch should issue the scoped command"
-    assert decision.commands[0].type == "mail.send"
-    assert decision.commands[0].args["to"] == "friend@example.com"
 
 
 def test_harness_retries_once_on_an_invalid_answer_then_succeeds() -> None:

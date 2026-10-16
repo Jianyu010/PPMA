@@ -196,7 +196,7 @@ def extract_title(request: AskRequest) -> dict[str, Any]:
 @asynccontextmanager
 async def v0_backend(tmp_path: Path, agent: FakeAgent) -> AsyncIterator[FastAPI]:
     """Build the fake-profile app on ``--core v0`` with ``agent`` and run its lifespan."""
-    app = build("fake", sandbox_root=tmp_path, core="v0", agent_instance=agent)
+    app = build("fake", sandbox_root=tmp_path, agent_instance=agent)
     async with app.router.lifespan_context(app):
         yield app
 

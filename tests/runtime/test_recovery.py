@@ -11,23 +11,21 @@ from pathlib import Path
 
 import pytest
 
+from ppma.bootstrap.v0 import wire_v0
 from ppma.core import records
 from ppma.core.calibration import FixedCalibrator
 from ppma.core.commit import Committer, command_id
-from ppma.core.core import EpistemicCore, Handled
+from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, CommandDraft, DecisionKind, Delta
-from ppma.core.deliberation import Deliberation
-from ppma.core.gate import Gate
 from ppma.core.triggers import BACKGROUND, SurfaceChangedTrigger
-from ppma.hyper_agent.adapters.harnesses.fake import FakeHarness
-from ppma.hyper_agent.adapters.models.fake import FakeDecider, FakeGenerator
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.missions.sandbox import Sandbox
-from ppma.runtime.ingress.router import Router
 from ppma.runtime.lanes import LaneItem
 from ppma.runtime.service import Runtime
 from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
 from ppma.storage.ports.read import CommitProvenance
 from ppma.storage.ports.write import StateChange
+from ppma_contracts.ids import new_ulid
 
 NOW = datetime(2026, 10, 16, 8, tzinfo=UTC)
 DECISION_ID = "01K7Q0GRYV4F8E6PXZB6H0X9M0"
@@ -41,15 +39,20 @@ def _build(
 ) -> tuple[Runtime, Committer]:
     ledger = InMemoryEventLedger(clock=lambda: NOW)
     committer = Committer(ledger, state, clock=lambda: NOW)
-    gate = Gate(state)
-    core = EpistemicCore(
-        Deliberation(FakeGenerator(), state, gate), gate, FixedCalibrator(), committer
+    wired = wire_v0(
+        committer,
+        state,
+        ledger,
+        FakeAgent(clock=lambda: NOW),
+        calibrator=FixedCalibrator(),
+        clock=lambda: NOW,
+        ids=new_ulid,
     )
     runtime = Runtime(
-        core,
-        Router(FakeDecider()),
+        wired.core,
+        wired.router,
         ledger,
-        FakeHarness(),
+        wired.harness,
         Sandbox(Path("/nonexistent-sandbox")),
         clock=lambda: NOW,
         state=state,

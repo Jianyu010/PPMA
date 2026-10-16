@@ -197,6 +197,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `bootstrap.build()` wire `EpistemicCoreV0` with `--agent fake` unless `--core legacy` is given;
   `make check` and `make conformance-fake` run on v0. The legacy pipeline and its fixture take stay
   behind `--core legacy` for one PR cycle (the 2026-10-21 fallback) and go with #278 (plan §5).
+- 2026-10-16 — **One Core (#278 S1, plan #305 §5)**: the legacy pipeline is gone. Removed:
+  `--core`, `core/deliberation.py`, `core/gate.py`, `core/pipeline/`, the legacy `EpistemicCore`
+  facade, the legacy `Views` and the System-1 `Router` (the v0 ones take their names),
+  `--inference builtin`, `--inference-fixtures`, `--intake-batch-size`; `--inference` is
+  `live|record|replay`. `core/core.py` is the `Core` seam only. ADR-0025 and ADR-0026 (Proposed)
+  record the decisions. Still to go: `core/memory/` (S2), the six model ports, the model/harness
+  adapters and the hand-written fixtures (S3), the fixture golden (S4), the docs sweep (S5).
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
@@ -277,13 +284,17 @@ src/ppma/            one directory per component (ADR-0023); ARCHITECTURE.md §3
   api/               API: FastAPI binding of the contract (thin, no domain logic)
   runtime/           Runtime: service, lanes, delivery, dispatches; ingress/ (doorbell, router,
                      sequencer), timers/ (activation, scheduler), demo/ (director controls)
-  core/              Epistemic Core: core.py (facade), Deliberation, gate, commit, calibration, views;
-    pipeline/          intake → surface → action passes, context selection, dispatch scope
-    memory/            the memory kernel: pure rules for items and hubs (no I/O)
+  core/              Epistemic Core: core.py (the Core seam), commit, calibration, expiry, asking, views;
+    v0/                EpistemicCoreV0, the facade the Runtime holds: one commit per handle
+    ingestor/          gate → extract → jurisdiction, batch intake, trimming
+    commander/         wakes, plans, tools, the exit check
+    surface/           entries, primitives, verbs, categories, rendering (pure)
+    plugins/ skeleton/ categories, verbs, usage, the guide as state records; the permanent record + explain
+    memory/            the legacy memory kernel (removed with #278 S2)
   missions/          Missions (scope: #169): sandbox, worker, result staging
   storage/           Storage: ports/ (read.py / write.py — write ports importable only by core.commit)
     adapters/          in-memory, SQLite
-  hyper_agent/       HyperAgent: ports/ (decide, extract, perceive, generate, embed, Harness)
+  hyper_agent/       HyperAgent: ports/ (ask, Harness; the six model ports go with #278 S3)
     adapters/          models/ harnesses/ replay/ — with storage/adapters, the only home of vendor SDKs
   common/            boundary types and Protocols (empty until #152)
   bootstrap/         composition root: config → adapters (demo_config.py: suite guide)
@@ -320,8 +331,10 @@ deprecate old); new message types use a namespace (`<app>.*`, or reserved `ppma.
 - **Async for I/O.** No blocking calls in request or lane paths.
 - **No global state.** Dependencies are passed in; `bootstrap` builds the object graph.
 - **Datetimes are timezone-aware UTC.** IDs are ULIDs.
-- **Deliberation is the single reasoning entry point** (`core.Deliberation.run(trigger, profile)`).
-  Never add a second reasoning path; add a `Trigger` variant or a Runtime lane/profile (ADR-0009).
+- **`EpistemicCoreV0.handle(trigger, profile)` is the single entry point** for every trigger,
+  every model question goes through `ask`, and every change through the `Committer` (ADR-0009 as
+  amended by ADR-0026). Never add a second reasoning path; add a `Trigger` variant, a wake kind
+  or a Runtime lane/profile.
 - **Every state change goes through `core.commit`** with provenance attached.
 - Keep modules focused (rough guide: < 300 lines). Large files mean split responsibilities.
 
@@ -450,20 +463,25 @@ failure locally with the same target.
 | manifest | app's MCP-shaped declaration of emitted events, tools, resources, policy defaults |
 | execution policy | app-side per-tool thresholds deciding auto-execute vs ask |
 | doorbell | Runtime ingress; every message enters here |
-| System-1 | fast typed-decision gating (`decide` port; JEV-class models) |
+| System-1 | a fast typed-choice model (an `ask` with closed options; JEV-class models); Route B's gate |
 | JEV | TypeSafe AI's System-1 model: unstructured state in, typed calibrated decision out, no text generation |
-| Deliberation | the single reasoning core in the Epistemic Core |
+| Ingestor | the Core module that turns an event into surface changes: gate → extract → jurisdiction → commit |
+| Commander | the Core module that decides commands, asks, dispatches, plans or silence, on a wake |
+| `ask` | the one call shape between the Core and every agent or model (`hyper_agent/ports/ask.py`) |
 | lane | Runtime queue with its own concurrency/profile (interactive, background, dispatches) |
 | Activation Decision | NOOP / UPDATE_STATE / ISSUE_COMMAND / DISPATCH |
 | dispatch / dispatch envelope | bounded sandboxed agent run / its goal, scope, budget and stop conditions |
-| memory view | rendered, user-facing snapshot of beliefs (`about_me`, `project:{id}`) |
-| intake | interpret → decompose → maintain surface; commits state only |
-| action | separate phase started by `SurfaceChangedTrigger`; reads the surface diff, returns NOOP / ISSUE_COMMAND / DISPATCH |
-| memory item | one face — identity + current claim — with evidence attached as replicas |
-| replica | one observation from one ledger event, with provenance to that event |
-| category | a memory noun defining claim schema, identity key and lifecycle (`fact`, `goal`, …) |
+| memory view | rendered, user-facing snapshot of beliefs (`about_me` renders the external surface) |
+| intake | the Ingestor's path for one event; commits entries and the skeleton only |
+| wake | what starts the Commander: an external surface change, an answer or outcome, a due plan step, an entry's `until`, a finished batch |
+| entry | one thing PPMA holds: a claim with origin, confidence, tier, `until`, links and evidence |
+| evidence / replica | one observation from one ledger event, kept inside the Core; never on a surface |
+| category | a memory noun the model reads (`fact`, `goal`, …); suites add namespaced ones as plug-ins |
 | goal | a category: an aim (measure, target, by-date/recurrence, scope) reported by its authoritative app |
-| hub / surface | a live situation or thread of attention with attached memory items |
+| surface | the rendered set of entries a model sees: external (confidence ≥ threshold) and internal |
+| situation / `until` | a short-term entry and when it is expected to leave the surfaces; the model then keeps, acts or lets go |
+| plan | scheduled steps the Commander installed; pre-approved steps run with no model call |
+| skeleton | the permanent record: event, entry, decision, command, outcome, mission and plug-in nodes with typed links |
 | extension point | an in-process Protocol implemented by a module and registered in `bootstrap` |
 | north / south | app-facing contract / model-and-harness-facing ports |
 | Route A / B | fast demo backend / owned core — same contract |

@@ -41,10 +41,7 @@ DEFAULT_DEMO_START = datetime(2026, 10, 13, 6, 0, 0, tzinfo=UTC)
 """The deterministic instant every fresh take starts at (demo plan §9)."""
 
 SETTLE_TIMEOUT_S = 5.0
-"""Wall-clock bound on waiting for one step's woken work to go quiet (built-in/replay default)."""
-
-LIVE_SETTLE_TIMEOUT_S = 600.0
-"""The settle bound for a live model (``--inference llm|record``): one trigger is many calls."""
+"""Wall-clock bound on waiting for one step's woken work to go quiet (fake or replayed agent)."""
 
 Busy = Callable[[Callable[["asyncio.Task[Any]"], bool]], bool]
 """Reports outstanding non-parked work, given the clock's ``parked`` predicate."""

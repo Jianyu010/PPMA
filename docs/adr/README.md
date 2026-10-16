@@ -31,3 +31,5 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0022](0022-route-a-inference-for-the-10-21-demo.md) | Route A inference for the Wed 2026-10-21 demo | Accepted |
 | [0023](0023-package-layout-follows-the-component-map.md) | The package layout follows the component map | Accepted |
 | [0024](0024-enum-values-are-extensible.md) | Enum values are extensible (tolerant reader covers enum values) | Proposed |
+| [0025](0025-entries-and-surfaces-replace-items-and-hubs.md) | Entries and surfaces replace memory items and hubs | Proposed (#305) |
+| [0026](0026-ingestor-commander-and-ask-replace-deliberation.md) | The Ingestor and the Commander replace Deliberation; `ask` is the one south boundary | Proposed (#305) |

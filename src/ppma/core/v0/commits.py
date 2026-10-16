@@ -28,7 +28,6 @@ from ppma.core.decisions import (
     StaleDecision,
 )
 from ppma.core.expiry import ExpiryPolicy
-from ppma.core.gate import Gate
 from ppma.core.ingestor.surfaces import Thresholds
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.skeleton.links import node_key, skeleton_deltas
@@ -46,7 +45,7 @@ logger = logging.getLogger(__name__)
 ENTRIES_PREFIX = "surface/entries/"
 WORK_PREFIX = "surface/work/"
 ATTEMPTS = 8
-"""Retries of a commit that found a newer version (as ``EpistemicCore.handle``)."""
+"""Retries of a commit that found a newer version (plan §9.1 rule 4)."""
 
 
 def decision_kind(
@@ -146,7 +145,7 @@ class Commit:
             )
             for draft in drafts
         ]
-        reasons = Gate.expired(filled, self.horizon())
+        reasons = expired(filled, self.horizon())
         positions = tuple(index for index, reason in enumerate(reasons) if reason is None)
         kept = [filled[index] for index in positions]
         withheld = tuple(reason for reason in reasons if reason is not None)
@@ -263,3 +262,18 @@ class Commit:
 def label_delta(command_id: str, *, status: str, path: str, outcome_id: str) -> Delta:
     """The calibration label of an outcome (as the legacy pipeline records it)."""
     return records.label_delta(command_id, status=status, path=path, outcome_id=outcome_id)
+
+
+def expired(commands: Sequence[CommandDraft], at: datetime) -> list[str | None]:
+    """Per command, why it is already past its deadline at ``at`` (``None`` if it is not).
+
+    A command whose deadline has passed when an app could first see it is never issued
+    (ADR-0011: an expired command can only ever be answered ``expired``).
+    """
+    return [
+        f"{command.type} for {command.target} expired at {command.expires_at.isoformat()}"
+        f" (now {at.isoformat()})"
+        if command.expires_at is not None and command.expires_at <= at
+        else None
+        for command in commands
+    ]

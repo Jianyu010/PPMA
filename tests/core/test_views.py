@@ -1,8 +1,9 @@
 """Tests for ``ppma.core.views`` — the read-only renderers behind the API snapshot reads.
 
-Each test writes state through ``Committer`` and reads it back through ``Views`` over the shared
-in-memory state store, proving the renderers return exactly what commit wrote (round-trip) and
-return ``None`` for unknown views, dispatches, decisions and manifests.
+Each test writes state through ``Committer`` (or the store) and reads it back through ``Views``
+over the shared in-memory state store: ``about_me`` is the external surface and never shows a
+replica, ``explain`` reads the decision (and the skeleton when a node exists), dispatches and
+manifests round-trip, and unknown views, dispatches, decisions and manifests are ``None``.
 """
 
 import asyncio
@@ -16,9 +17,10 @@ from ppma.core.decisions import (
     ActivationDecision,
     BasisRef,
     DecisionKind,
-    Delta,
     DispatchRequest,
 )
+from ppma.core.plugins.registry import PluginRegistry
+from ppma.core.surface.entry import Claim, Entry, Evidence, Lifecycle, Origin, Tier, Times
 from ppma.core.views import Views
 from ppma.hyper_agent.ports.harness import Budget
 from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
@@ -27,7 +29,8 @@ from ppma.storage.ports.write import StateChange
 from ppma_contracts.dispatches import DispatchList, DispatchStatus, DispatchView
 from ppma_contracts.explain import Explanation
 from ppma_contracts.manifest import AppManifest
-from ppma_contracts.memory import MemoryView, MemoryViewList, StatementOrigin
+from ppma_contracts.memory import MemoryView, StatementOrigin
+from tests.core.surface.helpers import T0, at
 
 _NOW = datetime(2026, 10, 9, 12, 0, 0, tzinfo=UTC)
 _SPACE = "space1"
@@ -64,26 +67,6 @@ def _views() -> tuple[Views, Committer]:
     return Views(state), committer
 
 
-def _statement_decision() -> ActivationDecision:
-    return ActivationDecision(
-        decision_id="d1",
-        kind=DecisionKind.UPDATE_STATE,
-        rationale="why",
-        basis=(),
-        deltas=(
-            Delta(
-                key="memory/about_me/statements/s1",
-                value={
-                    "text": "prefers mornings",
-                    "origin": "user",
-                    "confidence": 1.0,
-                    "editable": True,
-                },
-            ),
-        ),
-    )
-
-
 def _start_dispatch_decision() -> ActivationDecision:
     return ActivationDecision(
         decision_id=_DISPATCH_DECISION_ID,
@@ -98,39 +81,6 @@ def _start_dispatch_decision() -> ActivationDecision:
             budget=Budget(max_wall_seconds=600),
         ),
     )
-
-
-def test_memory_view_round_trips_what_commit_wrote() -> None:
-    async def scenario() -> MemoryView | None:
-        views, committer = _views()
-        await committer.apply(_SPACE, _statement_decision(), trigger="m1")
-        return await views.memory_view(_SPACE, "about_me")
-
-    view = asyncio.run(scenario())
-    assert view is not None
-    assert view.view == "about_me"
-    assert view.version == 1
-    assert view.updated_at == _NOW
-    assert len(view.statements) == 1
-    statement = view.statements[0]
-    assert statement.id == "s1"
-    assert statement.text == "prefers mornings"
-    assert statement.origin is StatementOrigin.USER
-    assert statement.confidence == 1.0
-    assert statement.editable is True
-    assert statement.updated_at == _NOW
-
-
-def test_memory_views_lists_views_with_meta_records() -> None:
-    async def scenario() -> MemoryViewList:
-        views, committer = _views()
-        await committer.apply(_SPACE, _statement_decision(), trigger="m1")
-        return await views.memory_views(_SPACE)
-
-    result = asyncio.run(scenario())
-    assert [summary.view for summary in result.views] == ["about_me"]
-    assert result.views[0].version == 1
-    assert result.views[0].title is None
 
 
 def test_dispatch_round_trips_with_created_at_equal_to_updated_at() -> None:
@@ -271,7 +221,7 @@ def test_unknown_view_dispatch_decision_and_manifest_are_none() -> None:
         MemoryView | None, DispatchView | None, Explanation | None, AppManifest | None
     ]:
         views, committer = _views()
-        await committer.apply(_SPACE, _statement_decision(), trigger="m1")
+        await committer.mark_space(_SPACE)
         return (
             await views.memory_view(_SPACE, "project:missing"),
             await views.dispatch(_SPACE, "missing"),
@@ -284,3 +234,94 @@ def test_unknown_view_dispatch_decision_and_manifest_are_none() -> None:
     assert dispatch is None
     assert explanation is None
     assert manifest is None
+
+
+# ---------------------------------------------------------------- about_me: the external surface
+
+
+def _entry(
+    entry_id: str,
+    text: str,
+    *,
+    origin: Origin = Origin.INFERRED,
+    confidence: float = 0.8,
+    retired: bool = False,
+) -> Entry:
+    return Entry(
+        entry_id=entry_id,
+        category="fact",
+        claim=Claim(text=text),
+        origin=origin,
+        source_app="diet" if origin is Origin.APP else None,
+        confidence=confidence,
+        tier=Tier.SITUATION,
+        until=at(24),
+        lifecycle=Lifecycle(state="retired", reason="done") if retired else Lifecycle(),
+        times=Times(first_seen=T0, last_seen=T0, last_changed=at(1)),
+        evidence=(Evidence(event_id="ev1", at=T0, summary="secret replica"),),
+    )
+
+
+async def _write_entries(state: InMemoryStateStore, space: str, entries: list[Entry]) -> None:
+    provenance = CommitProvenance(actor="test", trigger="t", decision_id=None, basis=(), at=T0)
+    await state.commit(
+        space,
+        [
+            StateChange(key=f"surface/entries/{e.entry_id}", value=e.model_dump(mode="json"))
+            for e in entries
+        ],
+        provenance,
+    )
+
+
+def test_about_me_is_the_external_surface() -> None:
+    async def scenario() -> tuple[Views, InMemoryStateStore]:
+        state = InMemoryStateStore()
+        views = Views(state, PluginRegistry(state))
+        await _write_entries(
+            state,
+            _SPACE,
+            [
+                _entry("e1", "Weight 78.4 kg", origin=Origin.APP, confidence=1.0),
+                _entry("e2", "Prefers morning runs", origin=Origin.USER, confidence=1.0),
+                _entry("e3", "Maybe tired", confidence=0.3),
+                _entry("e4", "Old", retired=True),
+            ],
+        )
+        return views, state
+
+    views, state = asyncio.run(scenario())
+    listed = asyncio.run(views.memory_views(_SPACE))
+    assert [view.view for view in listed.views] == ["about_me"]
+    view = asyncio.run(views.memory_view(_SPACE, "about_me"))
+    assert view is not None
+    assert view.version == asyncio.run(state.version(_SPACE))
+    assert {s.id: (s.text, s.origin, s.editable) for s in view.statements} == {
+        "e1": ("Weight 78.4 kg", StatementOrigin.APP, False),
+        "e2": ("Prefers morning runs", StatementOrigin.USER, False),
+    }
+    assert "secret replica" not in view.model_dump_json()
+    assert asyncio.run(views.memory_view(_SPACE, "project:x")) is None
+    assert asyncio.run(views.memory_view("empty", "about_me")) is None
+    assert list(asyncio.run(views.memory_views("empty")).views) == []
+
+
+def test_explanation_degrades_without_a_skeleton_node() -> None:
+    async def scenario() -> Views:
+        state = InMemoryStateStore()
+        provenance = CommitProvenance(actor="test", trigger="t", decision_id=None, basis=(), at=T0)
+        delta = records.decision_delta(
+            _EXPLAIN_DECISION_ID,
+            kind=DecisionKind.NOOP,
+            rationale="nothing to do",
+            basis=(BasisRef("event", "ev1"),),
+            trigger="ev1",
+        )
+        await state.commit(_SPACE, [StateChange(key=delta.key, value=delta.value)], provenance)
+        return Views(state)
+
+    views = asyncio.run(scenario())
+    explanation = asyncio.run(views.explanation(_SPACE, _EXPLAIN_DECISION_ID))
+    assert explanation is not None
+    assert explanation.rationale == "nothing to do"
+    assert explanation.summary is None

@@ -1,4 +1,4 @@
-"""``build(core="v0")`` wiring: plug-in seeds per generation, settle defaults, the agent clock."""
+"""``build()`` wiring: plug-in seeds per generation, settle defaults, the agent clock, defaults."""
 
 from collections.abc import Callable
 from datetime import datetime
@@ -38,7 +38,6 @@ async def test_plugins_are_seeded_in_every_demo_generation(tmp_path: Path) -> No
     app = build(
         "demo",
         sandbox_root=tmp_path / "sandbox",
-        core="v0",
         agent="fake",
         plugins=_plugins(tmp_path),
     )
@@ -65,14 +64,13 @@ def _settle_timeout(app: Any) -> float:
 
 
 def test_v0_settle_default_follows_the_live_agent_not_the_inference_flag(tmp_path: Path) -> None:
-    fake = build("demo", sandbox_root=tmp_path / "fake", core="v0", agent="fake")
+    fake = build("demo", sandbox_root=tmp_path / "fake", agent="fake")
     assert _settle_timeout(fake) == 5.0
-    live = build("demo", sandbox_root=tmp_path / "live", core="v0", agent="claude-code")
+    live = build("demo", sandbox_root=tmp_path / "live", agent="claude-code")
     assert _settle_timeout(live) == bootstrap.V0_LIVE_SETTLE_TIMEOUT_S
     recorded = build(
         "demo",
         sandbox_root=tmp_path / "record",
-        core="v0",
         agent="claude-code",
         inference="record",
         cassette=tmp_path / "record.json",
@@ -81,7 +79,6 @@ def test_v0_settle_default_follows_the_live_agent_not_the_inference_flag(tmp_pat
     explicit = build(
         "demo",
         sandbox_root=tmp_path / "explicit",
-        core="v0",
         agent="claude-code",
         settle_timeout=5.0,
     )
@@ -100,7 +97,7 @@ def test_the_demo_agent_measures_deadlines_on_the_demo_clock(
         return build_agent(kind, clock=clock, **kwargs)
 
     monkeypatch.setattr(bootstrap, "build_agent", spy)
-    app = build("demo", sandbox_root=tmp_path / "sandbox", core="v0", agent="fake")
+    app = build("demo", sandbox_root=tmp_path / "sandbox", agent="fake")
     assert len(clocks) == 1
     demo_clock = app.state.demo.current.clock
     assert clocks[0]() == demo_clock.now()
@@ -108,14 +105,14 @@ def test_the_demo_agent_measures_deadlines_on_the_demo_clock(
 
 def test_a_handed_in_agent_keeps_its_own_clock(tmp_path: Path) -> None:
     agent = FakeAgent()
-    app = build("demo", sandbox_root=tmp_path / "sandbox", core="v0", agent_instance=agent)
+    app = build("demo", sandbox_root=tmp_path / "sandbox", agent_instance=agent)
     assert app.state.demo.current.core._events._asks._agent is agent
 
 
-# ----------------------------------------------------------------- the default Core (#305)
+# ----------------------------------------------------------------- the defaults (#305)
 
 
-def test_the_default_core_is_v0_on_the_fake_agent(tmp_path: Path) -> None:
+def test_build_wires_the_core_on_the_fake_agent(tmp_path: Path) -> None:
     from ppma.bootstrap import _wire
     from ppma.core.v0 import EpistemicCoreV0
     from ppma.hyper_agent.adapters.agents.fake import FakeAgent
@@ -130,7 +127,7 @@ def test_the_default_core_is_v0_on_the_fake_agent(tmp_path: Path) -> None:
     assert isinstance(agent._default, FakeAgent)
 
 
-def test_cli_serve_defaults_to_core_v0(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cli_serve_defaults_to_the_fake_agent_live(monkeypatch: pytest.MonkeyPatch) -> None:
     import uvicorn
 
     import ppma.cli as cli
@@ -144,7 +141,7 @@ def test_cli_serve_defaults_to_core_v0(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli, "build", fake_build)
     monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
     assert cli.main(["serve"]) == 0
-    assert seen["core"] == "v0"
+    assert seen["profile"] == "fake"
     assert seen["agent"] == "fake"
-    assert cli.main(["serve", "--core", "legacy"]) == 0
-    assert seen["core"] == "legacy"
+    assert seen["inference"] == "live"
+    assert "core" not in seen

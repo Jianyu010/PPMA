@@ -1,6 +1,6 @@
 """ADR-0011 end to end: a command's deadline passing turns into a silence label.
 
-The timer (Runtime) and the label rule (Deliberation) landed separately; this proves they meet.
+The committed expiry timer (Core) and the scheduler (Runtime) must meet: this proves they do.
 """
 
 from datetime import timedelta
@@ -44,8 +44,9 @@ async def _label(built: helpers.Built, command_id: str) -> dict[str, object]:
 def _quick(tmp_path: Path, ttl_ms: int = 50) -> helpers.Built:
     return helpers.build_runtime(
         tmp_path,
-        expiry=ExpiryPolicy(per_type={}, default=timedelta(milliseconds=ttl_ms)),
-        expiry_grace=timedelta(milliseconds=10),
+        expiry=ExpiryPolicy(
+            per_type={}, default=timedelta(milliseconds=ttl_ms), grace=timedelta(milliseconds=10)
+        ),
     )
 
 
@@ -62,7 +63,9 @@ async def test_no_outcome_by_the_deadline_is_recorded_as_app_silence(tmp_path: P
 
 
 @pytest.mark.anyio
-async def test_dismissed_outcome_is_kept_when_the_timer_fires_later(tmp_path: Path) -> None:
+async def test_dismissed_outcome_discards_the_expiry_timer_and_keeps_the_label(
+    tmp_path: Path,
+) -> None:
     # A longer deadline so the outcome is recorded before the timer fires.
     built = _quick(tmp_path, ttl_ms=300)
     await built.runtime.start()
@@ -80,15 +83,19 @@ async def test_dismissed_outcome_is_kept_when_the_timer_fires_later(tmp_path: Pa
         )
         await built.runtime.doorbell.ingest(_SPACE, MessageBatch(messages=[outcome]))
         assert (await _label(built, command_id))["status"] == "dismissed"
-
-        # Let the expiry timer fire; it must not overwrite the user's dismissal.
-        expiry_trigger = f"timer:expiry:{command_id}"
+        # The outcome settles the command: its committed expiry timer is discarded in the same
+        # commit, so it never fires and can never overwrite the user's dismissal.
+        timer_key = f"scheduler/timers/expiry:{command_id}"
         with anyio.fail_after(5.0):
-            while not any(
-                r.value.get("trigger") == expiry_trigger
-                for r in await built.state.list(_SPACE, prefix="decisions/")
-            ):
+            while (record := await built.state.get(_SPACE, timer_key)) is None or record.value[
+                "status"
+            ] != "discarded":
                 await anyio.sleep(0.01)
+        await anyio.sleep(0.4)  # past the deadline and the grace
         assert (await _label(built, command_id))["status"] == "dismissed"
+        assert not any(
+            r.value.get("trigger") == f"timer:expiry:{command_id}"
+            for r in await built.state.list(_SPACE, prefix="decisions/")
+        )
     finally:
         await built.runtime.stop()

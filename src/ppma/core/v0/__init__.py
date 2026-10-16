@@ -1,4 +1,4 @@
-"""Epistemic Core v0: the facade the Runtime holds under ``--core v0`` (spec; plan §9.1).
+"""Epistemic Core v0: the facade the Runtime holds (spec; plan §9.1).
 
 ``EpistemicCoreV0`` duck-types the legacy ``EpistemicCore`` (the ``Core`` Protocol) and routes
 every trigger to one handler: events to the Ingestor side (``events``, ``imports``), timers to

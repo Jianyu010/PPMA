@@ -176,7 +176,7 @@ read from the command's outcome:
 - **app silence** — no `command.outcome` at all by `expires_at` (+ grace): a delivery/app problem,
   not a user signal. PPMA's own timer fires and records `no_outcome`.
 
-Silence outcomes are calibration labels and Deliberation inputs like any other outcome; they are
+Silence outcomes are calibration labels and Core inputs like any other outcome; they are
 never treated as acceptance. Every command therefore carries a required `expires_at`.
 
 ## 7. Provenance
@@ -391,19 +391,13 @@ in the user view. The architecture of event-to-memory promotion is under review 
 `--demo-epoch`
 (or `PPMA_DEMO_EPOCH`, date default 2026-10-13) must match the suite epoch configuration. It sets
 the initial demo clock to that date at 06:00 UTC and anchors readable fixtures' relative times.
-The default Core is v0 on the fake agent (`--core v0 --agent fake`, #307); `--agent` names the
-agent behind every model question and `--inference record|replay` wraps it in a cassette. The
-rest of this paragraph is the legacy pipeline, reached with `--core legacy` for one PR cycle:
-`--inference-fixtures` selects a complete author-written replay pack; missing or ambiguous calls
-fail explicitly, with no live-call fallback. Without a pack, the declared hand-written health
-inference and bounded draft/review harness fixtures are used. See `docs/fixtures.md`.
+`--agent {fake,claude-code,openai}` names the agent behind every model question (default
+`fake`; `--agent-model` for Claude Code; `openai` reads `PPMA_LLM_*`), `--plugins <dir>` registers
+a suite's plug-ins at startup, and `--inference record|replay --cassette <file>` records the
+agent's answers or replays them with no model call (a miss fails the trigger loudly). The
+hand-written fixture inference of the legacy pipeline is gone (#278 S1); `docs/fixtures.md`
+describes the adapters that remain until S3.
 
-`ui.*` commands target `megaentrance` and include their actual decision IDs for explanation.
-Model provenance is retained in intake operation records and decision bases. Demo scoring uses
-the calibrated fixture declaration agreed in #52, not empirical confidence learning. App-side
-mail confirmation remains required. The published north contract remains v0.1.0 unchanged.
-
-Built-in demo inference sets `ui.notify.severity` explicitly instead of encoding it in the title:
-the S2 wake alert and the Friday training watch are `warning`; routine reminders and info notices
-are `info`. Titles therefore carry no `Warning:`/`Info:` prefix. This is demo copy only; the
-`ui.notify` contract shape in §4 and its severity meanings are unchanged.
+Commands include their decision ids for explanation; model provenance and cost are in the decision
+basis. The Core calibrates every emitted confidence (`--calibration` loads the suite's priors,
+ADR-0013), never a raw model number. App-side mail confirmation remains required.
