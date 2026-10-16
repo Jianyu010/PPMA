@@ -96,3 +96,30 @@ async def test_the_data_dir_is_private(tmp_path: Path) -> None:
             assert directory.stat().st_mode & 0o777 == 0o700, directory
         for name in ("ppma.sqlite", "ppma.lock"):
             assert (data / name).stat().st_mode & 0o777 == 0o600, name
+
+
+@pytest.mark.anyio
+async def test_a_failed_start_closes_the_stores_and_frees_the_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = tmp_path / "data"
+    app = build("default", data_dir=data)
+    closed: list[str] = []
+    runtime = app.state.runtime
+    runtime._close = (*runtime._close, lambda: _note(closed))
+
+    async def boom() -> None:
+        raise RuntimeError("start failed")
+
+    monkeypatch.setattr(runtime._core, "start", boom)
+    with pytest.raises(RuntimeError, match="start failed"):
+        async with app.router.lifespan_context(app):
+            pass
+    assert closed == ["closed"]
+    again = build("default", data_dir=data)
+    async with again.router.lifespan_context(again):
+        pass
+
+
+async def _note(closed: list[str]) -> None:
+    closed.append("closed")

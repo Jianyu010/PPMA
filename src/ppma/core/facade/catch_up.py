@@ -21,7 +21,7 @@ from typing import Any
 
 from ppma.core.commander.plan_ops import load_plans
 from ppma.core.commander.plan_timers import PLAN_STEP, step_timer
-from ppma.core.commander.plans import next_occurrence
+from ppma.core.commander.plans import Step, parse_duration
 from ppma.core.core import Handled
 from ppma.core.decisions import BasisRef, Delta
 from ppma.core.facade.commits import Commit
@@ -33,9 +33,6 @@ MISSED = "missed"
 """The status of a timer that fell due while PPMA was down, and the wake kind that reports it."""
 
 TIMER_PREFIX = "scheduler/timers/"
-
-_MAX_SKIPS = 100_000
-"""Bound on the occurrences a recurring step may skip to land after now."""
 
 
 class CatchUp:
@@ -110,7 +107,9 @@ class CatchUp:
             if upcoming is not None:
                 deltas.append(step_timer(plan, step, upcoming))
         decision_id = self._timers.new_id()
-        deltas.append(wake_delta(decision_id, tuple(kinds), tuple(r for r in refs if r), now))
+        if kinds:
+            # Nothing to report (only expiries whose outcomes were in): no wake, no model call.
+            deltas.append(wake_delta(decision_id, tuple(kinds), tuple(refs), now))
         return await self._timers.commit_deltas(
             space,
             deltas,
@@ -127,14 +126,24 @@ class CatchUp:
         return Delta(key=key, value=self._commit.timer_done(value, status=status, at=now))
 
 
-def _after(step: Any, at: datetime, now: datetime) -> datetime | None:
-    """The first occurrence of ``step`` after ``now``, starting from the missed one at ``at``."""
-    upcoming = next_occurrence(step, after=at)
-    for _ in range(_MAX_SKIPS):
-        if upcoming is None or upcoming > now:
-            return upcoming
-        upcoming = next_occurrence(step, after=upcoming)
-    return None
+def _after(step: Step, at: datetime, now: datetime) -> datetime | None:
+    """The first occurrence of ``step`` after ``now``, in the phase of the missed one at ``at``.
+
+    Computed from the interval, so a fine-grained step after a long downtime is re-armed too. A
+    one-shot step that was missed has no later occurrence.
+    """
+    if step.every is None:
+        return None
+    try:
+        every = parse_duration(step.every)
+    except ValueError:
+        return None
+    anchor = step.from_ if step.from_ is not None else at
+    periods = 0 if anchor > now else int((now - anchor) / every) + 1
+    upcoming = anchor + every * periods
+    if step.until is not None and upcoming > step.until:
+        return None
+    return upcoming
 
 
 def _add(found: list[str], item: str) -> None:

@@ -258,7 +258,11 @@ def _app(
                 await wired.runtime.close_storage()  # refused: release what build() opened
                 raise
         try:
-            await wired.runtime.start()
+            try:
+                await wired.runtime.start()
+            except BaseException:
+                await wired.runtime.stop()  # a half-started Runtime: stop it and close the stores
+                raise
             try:
                 yield
             finally:
