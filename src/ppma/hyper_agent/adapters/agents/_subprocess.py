@@ -13,8 +13,11 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-SCRUBBED_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")
-"""Environment variables removed from the child so it runs from inside a Claude Code session."""
+from ppma.hyper_agent.adapters.agents._sandbox import ENV_SECRETS
+
+SCRUBBED_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", *ENV_SECRETS)
+"""Environment variables removed from the child: the markers of a running Claude Code session
+(so it runs from inside one) and PPMA's owner token (ADR-0030; no agent may hold it)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,5 +66,5 @@ async def run_subprocess(call: Invocation) -> CompletedRun:
 
 
 def scrub_env(environ: Mapping[str, str]) -> dict[str, str]:
-    """A copy of ``environ`` without the variables that mark a running Claude Code session."""
+    """A copy of ``environ`` without ``SCRUBBED_ENV`` (session markers and the owner token)."""
     return {key: value for key, value in environ.items() if key not in SCRUBBED_ENV}

@@ -280,6 +280,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   owner (#332 follow-up)**: the GUI sends the owner token as the bearer and as
   `X-PPMA-Setup-Token`; the desktop shell starts a new install's sidecar with `--auth strict` (`"auth"`
   in `desktop.json` / `PPMA_AUTH`; `dev` for app development and for configs that predate `auth`) and reads the token as the server does.
+- 2026-10-17 — **Auth v0 review fixes (Codex on #352)**: revoking an app's token ends its open
+  `/stream` (rechecked per frame and heartbeat); the owner token is scrubbed from agent
+  subprocess environments; a malformed app id on the token routes is a 422; strict auth over the
+  in-memory `fake` profile warns that tokens do not survive a restart.
+- 2026-10-17 — **Agents cannot read the owner token**: the Claude Code child process runs in an
+  OS sandbox that hides `~/.config/ppma` (macOS `sandbox-exec`; Linux `bwrap`, own PID namespace
+  so no `/proc/<ppma>/environ`); no sandbox means the ask fails unless `PPMA_AGENT_SANDBOX=off`.
 - 2026-10-17 — **One real default path, no demo profile (#113, ADR-0031)**: `ppma serve` keeps
   everything in SQLite under `~/.local/share/ppma` (`--data-dir` for tests; a lock file keeps a
   second server off it), on the wall clock with ULIDs, and recovers every marked space on start;
