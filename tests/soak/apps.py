@@ -11,6 +11,7 @@ The health suite's apps are not used: the suite is not on ``main`` until the bri
 """
 
 import asyncio
+import codecs
 import hashlib
 from dataclasses import dataclass, field
 from typing import Any
@@ -81,9 +82,11 @@ class StandInApp:
             self.problems.append(f"{self.name}: /stream answered {status}")
             return
         self.connected.set()
+        # A chunk boundary may split a UTF-8 character, so decode incrementally.
+        decoder = codecs.getincrementaldecoder("utf-8")()
         buffer = ""
         async for chunk in body:
-            buffer += chunk.decode("utf-8")
+            buffer += decoder.decode(chunk)
             *blocks, buffer = buffer.replace("\r\n", "\n").split("\n\n")
             for block in blocks:
                 for sse in parse_sse([*block.split("\n"), ""]):

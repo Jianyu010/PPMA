@@ -201,7 +201,10 @@ class Night:
         finally:
             for reader in readers:
                 reader.cancel()
-            await asyncio.gather(*readers, return_exceptions=True)
+            ended = await asyncio.gather(*readers, return_exceptions=True)
+            for name, result in zip(self.apps, ended, strict=True):
+                if isinstance(result, Exception):  # a stand-in that died, not one we cancelled
+                    self.seen.problems.append(f"{name}: stream reader failed: {result!r}")
         for stand_in in self.apps.values():
             self.seen.problems.extend(stand_in.problems)
         for name, read in (("ledger", ledger), ("status", status)):

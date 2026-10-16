@@ -46,25 +46,37 @@ def build_report(
     metrics: dict[str, Any],
     previous: Path | None,
 ) -> dict[str, Any]:
-    """The report dict; ``previous`` is read for its ``metrics`` when given."""
+    """The report dict; ``previous`` is read for its ``metrics`` when given.
+
+    A previous report that is missing or not valid JSON is treated as no previous night (and
+    named in ``previous_error``), so it never costs the night its own report.
+    """
     before: dict[str, Any] | None = None
+    previous_error: str | None = None
     if previous is not None:
-        before = json.loads(previous.read_text(encoding="utf-8")).get("metrics")
+        try:
+            loaded = json.loads(previous.read_text(encoding="utf-8"))
+            before = loaded.get("metrics") if isinstance(loaded, dict) else None
+        except (OSError, ValueError) as exc:
+            previous_error = f"{previous}: {exc!r}"
     return {
         "format": FORMAT,
         "run": run,
         "passed": all(check.ok for check in checks),
         "checks": [check.render() for check in checks],
         "metrics": metrics,
-        "previous": str(previous) if previous is not None else None,
+        "previous": str(previous) if before is not None else None,
+        "previous_error": previous_error,
         "comparison": compare(before, metrics),
     }
 
 
 def write_report(path: Path, report: dict[str, Any]) -> None:
-    """Write ``report`` as indented, key-sorted JSON."""
+    """Write ``report`` as indented, key-sorted JSON, atomically (no half-written report)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    partial = path.with_name(path.name + ".partial")
+    partial.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    partial.replace(path)
 
 
 def summary(report: dict[str, Any]) -> str:
@@ -83,7 +95,9 @@ def summary(report: dict[str, Any]) -> str:
         if not check["ok"]:
             lines.append(f"  FAILED {check['group']}/{check['name']}: {check['details'][:3]}")
     comparison = report["comparison"]
-    if report["previous"] is None:
+    if report.get("previous_error"):
+        lines.append(f"  previous report unreadable, not compared: {report['previous_error']}")
+    elif report["previous"] is None:
         lines.append("  no previous report to compare with")
     else:
         breaches = comparison["breaches"]

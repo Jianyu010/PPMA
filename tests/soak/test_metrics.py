@@ -106,3 +106,22 @@ def test_the_report_compares_with_the_newest_earlier_report(tmp_path: Path) -> N
     assert loaded["passed"] is False
     assert loaded["previous"] == str(newer)
     assert loaded["comparison"]["breaches"] == ["model_calls"]
+
+
+def test_an_unreadable_previous_report_costs_no_report(tmp_path: Path) -> None:
+    ok = [Check("error_logs", "errors", True)]
+    broken = tmp_path / "soak-20261016T000000Z.json"
+    broken.write_text('{"metrics": {"model_calls"')
+    for previous in (broken, tmp_path / "missing.json"):
+        report = build_report(run={}, checks=ok, metrics=_metrics(), previous=previous)
+        assert report["passed"] is True
+        assert report["previous"] is None
+        assert str(previous) in report["previous_error"]
+        assert report["comparison"] == {"metrics": {}, "breaches": []}
+
+
+def test_a_report_is_written_whole_or_not_at_all(tmp_path: Path) -> None:
+    path = tmp_path / "soak-20261017T000000Z.json"
+    write_report(path, build_report(run={}, checks=[], metrics=_metrics(), previous=None))
+    assert json.loads(path.read_text())["format"] == 1
+    assert [p.name for p in tmp_path.iterdir()] == [path.name], "no partial file left behind"

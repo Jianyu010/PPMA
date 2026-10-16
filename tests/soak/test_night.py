@@ -15,7 +15,7 @@ from ppma.bootstrap import build
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports import AskRequest, PermanentInferenceError
 from tests.api import system_helpers as v0
-from tests.soak import driver, scenario
+from tests.soak import apps, driver, scenario
 from tests.soak.__main__ import main
 from tests.soak.checks import run_checks
 from tests.soak.metrics import measure
@@ -97,3 +97,22 @@ def test_the_cli_writes_a_report_and_compares_the_next_night(tmp_path: Path) -> 
     assert second["previous"] == str(reports[0])
     assert second["comparison"]["breaches"] == []
     assert Path(second["run"]["cassette"]).is_file()
+
+
+@pytest.mark.anyio
+async def test_a_stand_in_that_dies_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = apps.StandInApp.run
+
+    async def dies(self: apps.StandInApp, app: Any) -> None:
+        if self.name != "calendar":
+            await run(self, app)
+            return
+        self.connected.set()
+        raise RuntimeError("calendar fell over")
+
+    monkeypatch.setattr(apps.StandInApp, "run", dies)
+    seen = await _night(tmp_path, FakeAgent({}, clock=v0.utcnow))
+    assert "calendar: stream reader failed: RuntimeError('calendar fell over')" in seen.problems
+    assert "driver_problems" in {check.name for check in run_checks(seen) if not check.ok}
