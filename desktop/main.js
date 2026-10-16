@@ -35,6 +35,7 @@ const HOME_URL = `${ORIGIN}/app/`;
 
 let win = null;
 let tray = null;
+let refreshTray = () => {}; // rebuilds the tray menu once it exists
 let sidecar = null; // the PPMA process we started, if any
 let quitting = false;
 
@@ -110,6 +111,7 @@ async function ensurePpma() {
   sidecar.on("exit", (code, signal) => {
     exited = `PPMA exited (${signal ?? code})`;
     sidecar = null;
+    refreshTray();
   });
   sidecar.on("error", (error) => {
     exited = `Couldn't start ${command}: ${error.message}`;
@@ -221,6 +223,7 @@ function createTray() {
         { label: "Quit PPMA", click: () => app.quit() },
       ].filter(Boolean)),
     );
+  refreshTray = refresh;
   refresh();
   if (process.platform !== "darwin") tray.on("click", showWindow);
 }
@@ -259,6 +262,7 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     createTray();
     const started = await ensurePpma();
+    refreshTray(); // the sidecar (and its auth mode) is known only now
     if (!started.ok) {
       showStartError(started);
       return;

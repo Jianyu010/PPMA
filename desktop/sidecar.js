@@ -1,9 +1,10 @@
 // How the shell starts PPMA and finds the owner token: plain functions, no Electron, so node can
 // test them (tests/api/test_gui_auth.py).
 //
-// - The sidecar runs `ppma serve --auth strict` (ADR-0030): the GUI is the owner, and an app needs
-//   a token the owner minted. PPMA_AUTH or "auth" in desktop.json may say "dev" for app
-//   development (any bearer token is the owner and every app).
+// - A new install's sidecar runs `ppma serve --auth strict` (ADR-0030): the GUI is the owner, and
+//   an app needs a token the owner minted. PPMA_AUTH or "auth" in desktop.json may say "dev" for
+//   app development (any bearer token is the owner and every app); an install configured before
+//   "auth" existed stays on dev.
 // - The owner token is the one the server reads: PPMA_OWNER_TOKEN, else <config>/setup-token
 //   (`ppma.api.auth.owner_token`, which creates the file on the server's first strict start).
 
@@ -14,9 +15,14 @@ const path = require("node:path");
 
 const AUTH_MODES = ["dev", "strict"];
 
-/** "strict" unless PPMA_AUTH or desktop.json's "auth" names another known mode. */
+/**
+ * PPMA_AUTH, else desktop.json's "auth", else "strict" for a new install. A desktop.json written
+ * before "auth" existed keeps the dev auth its sidecar always ran with, so an upgrade never cuts
+ * off apps already posting to it. An unknown value is "strict".
+ */
 function authMode(config, env) {
   const wanted = env.PPMA_AUTH || config.auth;
+  if (wanted === undefined && Object.keys(config).length > 0) return "dev";
   return AUTH_MODES.includes(wanted) ? wanted : "strict";
 }
 

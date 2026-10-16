@@ -62,6 +62,9 @@ def _sidecar(call: str) -> object:
 
 def test_the_sidecar_starts_with_strict_auth_unless_told_otherwise() -> None:
     assert _sidecar("s.authMode({}, {})") == "strict"
+    # A desktop.json written before "auth" existed keeps the dev auth it ran with.
+    assert _sidecar('s.authMode({ port: 8765, profile: "fake" }, {})') == "dev"
+    assert _sidecar('s.authMode({ port: 8765 }, { PPMA_AUTH: "strict" })') == "strict"
     assert _sidecar('s.authMode({ auth: "dev" }, {})') == "dev"
     assert _sidecar('s.authMode({ auth: "dev" }, { PPMA_AUTH: "strict" })') == "strict"
     assert _sidecar('s.authMode({ auth: "open" }, {})') == "strict"

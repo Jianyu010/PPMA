@@ -13,7 +13,8 @@ A thin Electron window around the GUI PPMA serves at `/app/` (ADR-0027). The GUI
 Config: `~/.config/ppma/desktop.json` (`ppma`, `port`, `profile`, `auth`), written by the
 installer; `PPMA_BIN`, `PPMA_PORT`, `PPMA_PROFILE`, `PPMA_AUTH` override it.
 
-Auth (ADR-0030): the sidecar runs `ppma serve --auth strict`. The window is the owner: the shell
+Auth (ADR-0030): a new install's sidecar runs `ppma serve --auth strict`; an install configured
+before `auth` existed keeps dev auth until you set `"auth": "strict"`. The tray shows the mode. The window is the owner: the shell
 hands the page the owner token (`PPMA_OWNER_TOKEN`, else `~/.config/ppma/setup-token`, which PPMA
 creates on its first strict start), and the page sends it as the bearer and as
 `X-PPMA-Setup-Token`. An app needs its own token, minted by the owner:

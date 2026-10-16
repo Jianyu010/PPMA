@@ -212,7 +212,8 @@ if [ -f "$CONFIG_DIR/desktop.json" ]; then
   [ -z "${PPMA_PORT:-}" ] && [ -n "$old_port" ] && PORT="$old_port"
   old_auth="$(sed -n 's/.*"auth": *"\([a-z]*\)".*/\1/p' "$CONFIG_DIR/desktop.json")"
   [ -n "$old_profile" ] && PROFILE="$old_profile"
-  [ -n "$old_auth" ] && AUTH="$old_auth"
+  # A config written before "auth" existed ran its sidecar on dev auth; keep that on upgrade.
+  if [ -n "$old_auth" ]; then AUTH="$old_auth"; else AUTH="dev"; fi
 fi
 cat >"$CONFIG_DIR/desktop.json" <<EOF
 {
