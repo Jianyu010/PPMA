@@ -57,7 +57,12 @@ from ppma.runtime.observe.owed import OwedAnswers
 from ppma.runtime.observe.tap import CursorPool, LedgerTap
 from ppma.runtime.service import Runtime
 from ppma.runtime.timers.activation import ParkingSleep, Sleeper, default_sleep
-from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
+from ppma.storage.adapters.files import DiskFileStore
+from ppma.storage.adapters.memory import (
+    InMemoryEventLedger,
+    InMemoryFileStore,
+    InMemoryStateStore,
+)
 from ppma.storage.adapters.sqlite import SqliteEventLedger, SqliteStateStore
 from ppma_contracts.ids import new_ulid
 
@@ -154,6 +159,7 @@ def _wire(
     sandbox_root: Path,
     *,
     store: Path | None = None,
+    files: InMemoryFileStore | DiskFileStore | None = None,
     clock: Callable[[], datetime] = _utcnow,
     sleep: Sleeper | None = None,
     agent: Agent | None = None,
@@ -197,7 +203,14 @@ def _wire(
             except Exception:
                 logger.warning("a commit observer failed; the commit stands", exc_info=True)
 
-    committer = Committer(ledger, state, clock=clock, observe=observe, ids=new_ulid)
+    committer = Committer(
+        ledger,
+        state,
+        clock=clock,
+        observe=observe,
+        ids=new_ulid,
+        files=files if files is not None else InMemoryFileStore(clock=clock),
+    )
     wired = wire_core(
         committer,
         state,
@@ -337,6 +350,14 @@ def build(
         assert cassette is not None
         store = CassetteStore.open(cassette, mode="replay" if inference == "replay" else "record")
     client = build_llm_client() if agent == "openai" and inference != "replay" else None
+    directory: DataDir | None = None
+    files: InMemoryFileStore | DiskFileStore
+    if profile == "fake":
+        files = InMemoryFileStore()
+    else:
+        directory = DataDir((data_dir or default_data_dir()).expanduser())
+        directory.prepare()
+        files = DiskFileStore(directory.files)
     built_agent = agent_instance or build_agent(
         agent,
         clock=_utcnow,
@@ -344,26 +365,13 @@ def build(
         client=client,
         cassette=store,
         inference_mode=inference,
+        files=files.resolve,
     )
     calibrator = load_calibration(calibration) if calibration is not None else None
-
-    if profile == "fake":
-        sandbox_root = Path(tempfile.mkdtemp(prefix="ppma-sandbox-"))
-        wired = _wire(
-            sandbox_root,
-            sleep=sleep,
-            agent=built_agent,
-            calibrator=calibrator,
-            plugins=plugin_files,
-            live=live,
-        )
-        return _app(wired, auth=authenticator, inference=_tally(built_agent))
-
-    directory = DataDir((data_dir or default_data_dir()).expanduser())
-    directory.prepare()
     wired = _wire(
-        directory.sandbox,
-        store=directory.store,
+        directory.sandbox if directory is not None else Path(tempfile.mkdtemp(prefix="ppma-")),
+        store=directory.store if directory is not None else None,
+        files=files,
         sleep=sleep,
         agent=built_agent,
         calibrator=calibrator,

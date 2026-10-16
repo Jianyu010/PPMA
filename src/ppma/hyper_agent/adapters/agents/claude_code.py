@@ -38,7 +38,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ppma.hyper_agent.adapters.agents._media import resolve_attachments
+from ppma.hyper_agent.adapters.agents._media import FileResolver, resolve_attachments
 from ppma.hyper_agent.adapters.agents._render import (
     RawAnswer,
     ReAsk,
@@ -80,6 +80,9 @@ __all__ = [
 
 _STDERR_TAIL = 400
 
+INLINE_TEXT = 256 * 1024
+"""Bytes of attachment text one prompt carries inline, in total; past it a text file is Read."""
+
 
 class ClaudeCodeAgent:
     """Headless Claude Code as an ``Agent``; see the module docstring."""
@@ -95,6 +98,7 @@ class ClaudeCodeAgent:
         cwd: Path | None = None,
         run: Runner = run_subprocess,
         environ: Mapping[str, str] | None = None,
+        files: FileResolver | None = None,
         sandbox: Sandboxer = sandboxed,
     ) -> None:
         self._model = model
@@ -104,6 +108,7 @@ class ClaudeCodeAgent:
         self._cwd = cwd
         self._run = run
         self._environ = environ
+        self._files = files
         self._hidden = tuple(hidden)
         self._sandbox = sandbox
 
@@ -119,7 +124,7 @@ class ClaudeCodeAgent:
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         """Run ``claude -p`` for the request; re-ask once on a shape failure."""
-        request = resolve_attachments(request)
+        request = await asyncio.to_thread(resolve_attachments, request, self._files)
         limit = self._limit(request)
         workdir = self._cwd if self._cwd is not None else Path(tempfile.mkdtemp(prefix="ppma-ask-"))
         try:
@@ -246,8 +251,14 @@ def _write_binary_attachments(request: AskRequest, workdir: Path) -> dict[int, s
     """Write inline binary attachments into ``workdir``; return position → path for the prompt
     (by position: two attachments may carry the same name and must stay two files)."""
     files: dict[int, str] = {}
+    inline_left = INLINE_TEXT  # one budget for all inline text; the rest is read from files
     for index, attachment in enumerate(request.attachments):
-        if attachment.data is None or is_text_attachment(attachment):
+        size = len(attachment.data or b"")
+        small_text = is_text_attachment(attachment) and size <= inline_left
+        if attachment.data is None:
+            continue
+        if small_text:
+            inline_left -= size
             continue
         safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in attachment.name) or "file"
         path = workdir / f"{index}-{safe}"

@@ -199,3 +199,21 @@ def test_other_llm_errors_are_permanent() -> None:
     empty = FakeTransport([{"choices": []}])
     with pytest.raises(PermanentInferenceError, match="no choices"):
         asyncio.run(_agent(empty).ask(_request()))
+
+
+def test_inline_attachment_text_is_kept_within_one_budget() -> None:
+    from ppma.hyper_agent.adapters.agents.openai_compat import TEXT_BUDGET, _within_text_budget
+
+    big = b"x" * (TEXT_BUDGET - 10)
+    request = _request(
+        attachments=(
+            Attachment("a.json", "application/json", data=big),
+            Attachment("b.json", "application/json", data=b'{"too": "much"}' * 10),
+            Attachment("c.png", "image/png", data=b"\x89PNG"),
+        )
+    )
+    kept = _within_text_budget(request).attachments
+    assert kept[0].data == big
+    assert kept[1].data is not None
+    assert b"not shown" in kept[1].data
+    assert kept[2].data == b"\x89PNG", "binaries are not text: the budget leaves them alone"

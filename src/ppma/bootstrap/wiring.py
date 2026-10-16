@@ -26,6 +26,7 @@ from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD
 from ppma.core.views import Views
+from ppma.hyper_agent.adapters.agents._media import FileResolver
 from ppma.hyper_agent.adapters.agents._sandbox import SANDBOX_ENV, SandboxUnavailable, sandboxed
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
@@ -93,8 +94,12 @@ def build_agent(
     client: LLMClient | None = None,
     cassette: CassetteStore | None = None,
     inference_mode: str = "live",
+    files: FileResolver | None = None,
 ) -> Agent:
-    """One agent per ``--agent`` kind, wrapped for record/replay when a cassette is given."""
+    """One agent per ``--agent`` kind, wrapped for record/replay when a cassette is given.
+
+    ``files`` reads the ``files://`` URIs of imported files (the data directory's file store).
+    """
     if kind not in AGENTS:
         raise ValueError(f"unknown agent {kind!r}; known: {', '.join(AGENTS)}")
     if cassette is not None and inference_mode == "replay":
@@ -106,14 +111,17 @@ def build_agent(
     elif kind == "claude-code":
         check_agent_sandbox()
         inner = ClaudeCodeAgent(
-            model=model or DEFAULT_CLAUDE_MODEL, clock=clock, hidden=AGENT_HIDDEN_PATHS
+            model=model or DEFAULT_CLAUDE_MODEL,
+            clock=clock,
+            hidden=AGENT_HIDDEN_PATHS,
+            files=files,
         )
     else:
         if client is None:
             raise ValueError(
                 "--agent openai needs PPMA_LLM_BASE_URL (an OpenAI-compatible endpoint)"
             )
-        inner = OpenAIAgent(client, clock=clock)
+        inner = OpenAIAgent(client, clock=clock, files=files)
     if cassette is not None:
         return ReplayAgent(cassette, inner=inner, clock=clock)
     # One routing table (spec §13.2): every task on the same agent until a second one is configured.

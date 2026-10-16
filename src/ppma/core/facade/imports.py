@@ -54,12 +54,16 @@ def idle_timer_id(import_id: str) -> str:
 
 
 def is_member(message: Message) -> bool:
-    """An app event an open session holds: not a user event, an outcome or a session message."""
+    """An app event an open session holds: not a user event, an outcome or a session marker.
+
+    ``import.item`` (material with no app event type: a file, a note) is a member like any app
+    event; only ``import.started`` and ``import.finished`` mark the session itself.
+    """
     return (
         message.source.app != "ppma"
         and not message.type.startswith("user.")
         and message.type != COMMAND_OUTCOME
-        and not message.type.startswith("import.")
+        and message.type not in (IMPORT_STARTED, IMPORT_FINISHED)
     )
 
 

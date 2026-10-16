@@ -1,6 +1,7 @@
 # PPMA app: the GUI shell and the seams it expects
 
-Status: shell built (feed, model setup, linked apps, import), backends pending. Tracker #283.
+Status: shell built (feed, model setup, linked apps, import); import is live (#354), the other
+backends are pending. Tracker #283.
 Screens: #286 feed, #287 model setup, #288 apps, #345 import. Backends: #289 HyperAgent v0 (PR #325),
 #290 bridge v0, #137 bridge inbox. Shell decision: ADR-0027. Install: #284 (`scripts/install.sh`).
 
@@ -132,13 +133,16 @@ FeedItem { id, kind: notification | question | brief, title, body,
   `X-PPMA-Setup-Token` header goes along like on every other route. Heartbeat comments are fine.
   If the stream drops, the GUI polls `GET /_local/feed` every 5 s and reconnects.
 
-### 3.4 Imports — bridge (#345; proposed here)
+### 3.4 Imports — built into PPMA (#345, #354)
+
+**Live.** PPMA serves these itself (`api/imports.py`); a bridge importer for app exports can serve
+the same shapes later.
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
-| GET | `/_local/imports/formats` | — | `ImportFormat[]` |
+| GET | `/_local/imports/formats` | — | `ImportFormat[]`: PDF, JSON, photos, notes |
 | GET | `/_local/imports` | — | `ImportJob[]`, newest first |
-| POST | `/_local/imports` | multipart: `file`, optional `format_id` | `ImportJob` (202) |
+| POST | `/_local/imports` | multipart: one or more `file` parts | `ImportJob` (202) |
 
 ```text
 ImportFormat { format_id, label, extensions: string[], description }
@@ -146,15 +150,31 @@ ImportJob    { import_id, file_name, format_id, status: queued | importing | don
                detail, events: int | null, created_at, finished_at }
 ```
 
-- **An import never writes memory directly.** The importer is an app like any other: it turns the
-  file into events and posts them on `POST /v0/spaces/{space}/messages` (invariant 2), keeping
-  each fact's original time as `occurred_at` and a stable id per upstream item, so a re-import
-  dedupes. That is the bridge's history backfill (#137); the Core decides what to remember.
-- `events` is how many facts the import posted; `detail` says why it failed in plain words.
-- The GUI sends the file as `multipart/form-data` with the setup token header; `accept` on the
-  file picker comes from `formats`.
-- Open (#345): v0 formats, progress for big files, holding proactive actions on backfilled facts,
-  undo per import (provenance makes it possible).
+- **One upload is one import.** The picker takes several files at once (`multiple`); they go up in
+  one request and become one import session, so batch intake reads them together. `file_name`
+  lists their names.
+- **An import never writes memory directly.** The importer is the app **`files`** (not the
+  reserved `ppma`; its manifest is registered on the first import). It keeps each file in the
+  data directory, content-addressed (`~/.local/share/ppma/files/sha256/<hex>`, owner-only), and
+  posts on the one ingestion path (the doorbell behind `POST /v0/spaces/{space}/messages`, as
+  `files`): `import.started`, one `import.item` per file with the file as a `ResourceRef`
+  (`files://sha256/<hex>`, its media type, its name as `title`) and the name as `text`, then
+  `import.finished`. The Core decides what to remember; `ppma.import_progress` and
+  `ppma.import_finished` go to the `files` stream, and the job's status is read from the same
+  session record.
+- **The agents read the files.** An `import.item`'s resource becomes an attachment of the batch
+  questions; `_media.resolve_attachments` resolves `files://` through the file store and inlines
+  the bytes (at most 20 MB, the upload limit): Claude Code gets an image or a PDF as a file it may
+  `Read`, JSON and text inline (a text file over 256 KB also as a file). The OpenAI-compatible
+  agent has no multimodal input yet: it sees text, and a binary is described, not shown.
+- Status: `queued` (recorded, not chunked yet), `importing` (`detail`: "reading part N of M"),
+  `done` (`events` files read; `detail` how many entries carry evidence from them), `failed`
+  (`detail` says why). A finished import is listed after a restart and never runs again.
+- Refused before anything is posted: a file PPMA can't read (`415`), a file over 20 MB, more
+  than 98 files or an upload over 100 MB (`413`). The `detail` names the file. Uploads to one
+  space run one at a time, so two import sessions never interleave.
+- Open (#345): import exports of other apps as their own events (the bridge, #137), progress
+  within a big file, undo per import, a stable id per file so a re-import dedupes.
 
 ## 4. Not in v0
 

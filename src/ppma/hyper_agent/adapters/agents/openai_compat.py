@@ -12,21 +12,25 @@ never sent. Stdlib only (invariant 5).
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from ppma.hyper_agent.adapters.agents._media import resolve_attachments
+from ppma.hyper_agent.adapters.agents._media import FileResolver, resolve_attachments
 from ppma.hyper_agent.adapters.agents._render import (
     RawAnswer,
     ReAsk,
     answer_with_reask,
+    is_text_attachment,
     render_body,
 )
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient, LLMError, LLMTransientError
 from ppma.hyper_agent.ports import (
     AskAnswer,
     AskRequest,
+    Attachment,
     JsonShape,
     ModelProvenance,
     PermanentInferenceError,
@@ -36,12 +40,39 @@ if TYPE_CHECKING:
     from ppma.hyper_agent.ports import Agent
 
 
+TEXT_BUDGET = 256 * 1024
+"""Bytes of attachment text one chat message may carry inline; the rest is named, not shown."""
+
+
+def _within_text_budget(request: AskRequest) -> AskRequest:
+    """Keep inline text attachments within ``TEXT_BUDGET`` in total (a chat model has one context:
+    an import of several large JSON exports must not become a prompt no endpoint accepts)."""
+    left = TEXT_BUDGET
+    kept: list[Attachment] = []
+    for attachment in request.attachments:
+        size = len(attachment.data or b"")
+        if attachment.data is None or not is_text_attachment(attachment) or size <= left:
+            left -= size if attachment.data is not None and is_text_attachment(attachment) else 0
+            kept.append(attachment)
+            continue
+        note = f"[{size} bytes not shown: more text than this agent takes in one question]"
+        kept.append(Attachment(attachment.name, "text/plain", data=note.encode("utf-8")))
+    return replace(request, attachments=tuple(kept))
+
+
 class OpenAIAgent:
     """An OpenAI-compatible chat model as an ``Agent``; see the module docstring."""
 
-    def __init__(self, client: LLMClient, *, clock: Callable[[], datetime]) -> None:
+    def __init__(
+        self,
+        client: LLMClient,
+        *,
+        clock: Callable[[], datetime],
+        files: FileResolver | None = None,
+    ) -> None:
         self._client = client
         self._clock = clock
+        self._files = files
 
     @property
     def name(self) -> str:
@@ -50,7 +81,9 @@ class OpenAIAgent:
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         """One chat completion; re-ask once on a shape failure."""
-        request = resolve_attachments(request)
+        request = _within_text_budget(
+            await asyncio.to_thread(resolve_attachments, request, self._files)
+        )
         base: list[dict[str, str]] = [
             {"role": "system", "content": request.instructions},
             {"role": "user", "content": render_body(request)},

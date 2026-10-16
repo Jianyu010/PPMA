@@ -1,0 +1,255 @@
+"""File import from the PPMA app: ``/_local/imports`` over the default path (#354, ADR-0031).
+
+An upload of a PDF, a JSON file and a photo is kept content-addressed in the data directory and
+posted on the one ingestion path as one import session of the ``files`` app; batch intake reads
+the three ``import.item`` events with the files attached, and a restart re-processes nothing.
+"""
+
+import asyncio
+import hashlib
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+
+from ppma.bootstrap import build
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
+from ppma_contracts.standard import IMPORT_FINISHED, IMPORT_ITEM, IMPORT_STARTED
+from tests.api import helpers
+from tests.api import system_helpers as v0
+
+SPACE = "me"
+PDF = b"%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n"
+JSON = b'{"runs": [{"day": "2026-10-01", "km": 5}]}'
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+
+
+def _multipart(files: list[tuple[str, str, bytes]]) -> tuple[bytes, str]:
+    boundary = uuid.uuid4().hex
+    body = b""
+    for name, mime, data in files:
+        body += (
+            (
+                f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
+                f'filename="{name}"\r\nContent-Type: {mime}\r\n\r\n'
+            ).encode()
+            + data
+            + b"\r\n"
+        )
+    body += f"--{boundary}--\r\n".encode()
+    return body, f"multipart/form-data; boundary={boundary}"
+
+
+async def _upload(app: FastAPI, files: list[tuple[str, str, bytes]]) -> helpers.Response:
+    body, content_type = _multipart(files)
+    return await helpers.request(
+        app,
+        "POST",
+        "/_local/imports",
+        headers={**helpers.AUTH, "content-type": content_type},
+        body=body,
+    )
+
+
+async def _jobs(app: FastAPI) -> list[dict[str, Any]]:
+    response = await helpers.request(app, "GET", "/_local/imports", headers=helpers.AUTH)
+    assert response.status == 200, response.body
+    jobs: list[dict[str, Any]] = response.json()
+    return jobs
+
+
+def _one_record_per_event(request: AskRequest) -> dict[str, Any]:
+    chunk = v0.block(request, "CHUNK")
+    events = chunk if isinstance(chunk, list) else []
+    return {
+        "records": [
+            {"event_id": e["id"], "category": "fact", "text": f"imported {e['payload']['text']}"}
+            for e in events
+            if isinstance(e, dict)
+        ],
+        "other_categories": [],
+    }
+
+
+class NoModel:
+    def __init__(self) -> None:
+        self.requests: list[AskRequest] = []
+
+    @property
+    def name(self) -> str:
+        return "no-model"
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        self.requests.append(request)
+        raise AssertionError(f"a restart asked a model: {request.task}")
+
+
+@asynccontextmanager
+async def serving(data: Path, agent: Any) -> AsyncIterator[FastAPI]:
+    app = build("default", data_dir=data, agent_instance=agent)
+    async with app.router.lifespan_context(app):
+        yield app
+
+
+@pytest.mark.anyio
+async def test_the_formats_name_pdf_json_photos_and_notes(tmp_path: Path) -> None:
+    async with serving(tmp_path / "data", FakeAgent(clock=v0.utcnow)) as app:
+        response = await helpers.request(
+            app, "GET", "/_local/imports/formats", headers=helpers.AUTH
+        )
+        ids = [f["format_id"] for f in response.json()]
+        assert ids == ["pdf", "json", "image", "text"]
+
+
+@pytest.mark.anyio
+async def test_an_upload_is_kept_and_read_as_one_import_session(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    agent = FakeAgent(
+        {"ingest.batch_extract": _one_record_per_event, "command.decide": v0.SILENT_DECIDE},
+        clock=v0.utcnow,
+    )
+    files = [
+        ("statement.pdf", "application/pdf", PDF),
+        ("runs.json", "application/json", JSON),
+        ("lunch.png", "image/png", PNG),
+    ]
+    async with serving(data, agent) as app:
+        response = await _upload(app, files)
+        assert response.status == 202, response.body
+        job = response.json()
+        assert job["file_name"] == "statement.pdf, runs.json, lunch.png"
+        assert job["status"] in ("queued", "importing")
+
+        async def done() -> bool:
+            return any(j["status"] == "done" for j in await _jobs(app))
+
+        await v0.wait_for(done, timeout=10.0)
+        assert await app.state.runtime.settle(10.0)
+
+        # every file is kept, content-addressed and private
+        for _, _, content in files:
+            blob = data / "files" / "sha256" / hashlib.sha256(content).hexdigest()
+            assert blob.read_bytes() == content
+            assert blob.stat().st_mode & 0o777 == 0o600
+
+        # one import session on the one ingestion path, as the files app
+        messages = await v0.ledger_messages(app, space=SPACE)
+        inbound = [m for m in messages if m.source.app == "files"]
+        assert [m.type for m in inbound] == [IMPORT_STARTED, *[IMPORT_ITEM] * 3, IMPORT_FINISHED]
+        items = [m for m in inbound if m.type == IMPORT_ITEM]
+        assert [m.payload["text"] for m in items] == ["statement.pdf", "runs.json", "lunch.png"]
+        uris = [m.resources[0].uri for m in items]
+        assert uris == [f"files://sha256/{hashlib.sha256(c).hexdigest()}" for _, _, c in files]
+        assert {m.correlation_id for m in inbound} == {job["import_id"]}
+
+        # batch intake read them with the files attached; nothing went through the gate
+        assert not v0.requests_for(agent, "ingest.gate")
+        (extract,) = v0.requests_for(agent, "ingest.batch_extract")
+        assert [a.uri for a in extract.attachments] == uris
+        assert [a.mime_type for a in extract.attachments] == [
+            "application/pdf",
+            "application/json",
+            "image/png",
+        ]
+
+        (finished,) = await _jobs(app)
+        assert finished["status"] == "done"
+        assert finished["events"] == 3
+        assert finished["finished_at"] is not None
+        manifest = await v0.state_of(app).get("_ppma", "apps/files/manifest")
+        assert manifest is not None, "the importer's manifest is registered"
+        entries = await v0.records(app, "surface/entries/", space=SPACE)
+        version = await v0.state_of(app).version(SPACE)
+
+    quiet = NoModel()
+    async with serving(data, quiet) as app:
+        assert await app.state.runtime.settle(5.0)
+        await asyncio.sleep(0.1)
+        assert quiet.requests == []
+        assert [j["status"] for j in await _jobs(app)] == ["done"], "the import stays done"
+        assert await v0.records(app, "surface/entries/", space=SPACE) == entries
+        assert await v0.state_of(app).version(SPACE) == version
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("name", "mime", "size", "status"),
+    [
+        ("report.docx", "application/vnd.openxmlformats", 10, 415),
+        ("huge.pdf", "application/pdf", 20 * 1024 * 1024 + 1, 413),
+    ],
+)
+async def test_an_unreadable_or_oversize_file_is_refused_and_nothing_is_posted(
+    tmp_path: Path, name: str, mime: str, size: int, status: int
+) -> None:
+    async with serving(tmp_path / "data", FakeAgent(clock=v0.utcnow)) as app:
+        response = await _upload(
+            app, [("ok.json", "application/json", JSON), (name, mime, b"x" * size)]
+        )
+        assert response.status == status
+        assert name in response.json()["detail"]
+        assert await v0.ledger_messages(app, space=SPACE) == []
+        assert await _jobs(app) == []
+
+
+@pytest.mark.anyio
+async def test_too_many_files_are_refused_before_anything_is_stored(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    async with serving(data, FakeAgent(clock=v0.utcnow)) as app:
+        files = [(f"n{i}.txt", "text/plain", f"note {i}".encode()) for i in range(99)]
+        response = await _upload(app, files)
+        assert response.status == 413
+        assert "98" in response.json()["detail"]
+        assert not (data / "files" / "sha256").exists() or not any(
+            (data / "files" / "sha256").iterdir()
+        )
+        assert await v0.ledger_messages(app, space=SPACE) == []
+
+
+@pytest.mark.anyio
+async def test_concurrent_uploads_never_interleave_their_sessions(tmp_path: Path) -> None:
+    agent = FakeAgent(
+        {"ingest.batch_extract": _one_record_per_event, "command.decide": v0.SILENT_DECIDE},
+        clock=v0.utcnow,
+    )
+    async with serving(tmp_path / "data", agent) as app:
+        first, second = await asyncio.gather(
+            _upload(app, [(f"a{i}.txt", "text/plain", f"a {i}".encode()) for i in range(5)]),
+            _upload(app, [(f"b{i}.txt", "text/plain", f"b {i}".encode()) for i in range(5)]),
+        )
+        assert first.status == second.status == 202
+        assert await app.state.runtime.settle(10.0)
+        inbound = [m for m in await v0.ledger_messages(app, space=SPACE) if m.source.app == "files"]
+        runs = [m.correlation_id for m in inbound]
+        # each session's seven messages are contiguous in the ledger
+        assert runs == sorted(runs, key=runs.index)
+        assert len(set(runs)) == 2
+        assert all(runs.count(r) == 7 for r in set(runs))
+        jobs = await _jobs(app)
+        assert sorted(j["status"] for j in jobs) == ["done", "done"]
+        assert sorted(j["events"] for j in jobs) == [5, 5]
+
+
+@pytest.mark.anyio
+async def test_an_upload_over_the_cap_is_refused_while_it_streams(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ppma.api import imports
+
+    monkeypatch.setattr(imports, "MAX_REQUEST_BYTES", 1000)
+    async with serving(tmp_path / "data", FakeAgent(clock=v0.utcnow)) as app:
+        body, content_type = _multipart([("big.txt", "text/plain", b"x" * 2000)])
+        response = await helpers.request(
+            app,
+            "POST",
+            "/_local/imports",
+            headers={**helpers.AUTH, "content-type": content_type},  # no content-length
+            body=body,
+        )
+        assert response.status == 413
+        assert await v0.ledger_messages(app, space=SPACE) == []
