@@ -14,13 +14,15 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from ppma.hyper_agent.adapters.agents._media import media_class
-from ppma.hyper_agent.ports import Agent, AskAnswer, AskRequest
+from ppma.hyper_agent.ports import Agent, AskAnswer, AskRequest, check_route_key
 
 
 class RoutingAgent:
     """Delegate each ask to the agent configured for its task."""
 
     def __init__(self, table: Mapping[str, Agent], default: Agent) -> None:
+        for key in table:
+            check_route_key(key)
         self._table = dict(table)
         self._default = default
 

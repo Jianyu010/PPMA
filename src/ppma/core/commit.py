@@ -40,6 +40,7 @@ from ppma.core.observations import (
 )
 from ppma.core.plugins import records as plugins
 from ppma.core.plugins.validate import problems as plugin_problems
+from ppma.hyper_agent.ports.tasks import Task
 from ppma.storage.ports.read import CommitProvenance, LedgerEntry, StateRecord
 from ppma.storage.ports.write import (
     AppendResult,
@@ -57,7 +58,7 @@ from ppma_contracts.standard import PPMA_DISPATCH_UPDATED, PPMA_MEMORY_UPDATED
 
 logger = logging.getLogger(__name__)
 
-CONVERSE_TURN = "converse.turn"
+CONVERSE_TURN = Task.CONVERSE_TURN
 """Message type of a recorded converse turn (docs/contract.md §4)."""
 
 PPMA_TRIGGER_FAILED = "ppma.trigger_failed"

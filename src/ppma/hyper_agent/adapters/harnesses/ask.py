@@ -31,6 +31,7 @@ from ppma.hyper_agent.ports.ask import (
     ToolSpec,
 )
 from ppma.hyper_agent.ports.errors import InferenceError, TransientInferenceError
+from ppma.hyper_agent.ports.tasks import Task
 
 FRAMING = (
     "You are carrying out one task for PPMA. Work only toward the goal, with the context given "
@@ -144,7 +145,7 @@ class AskHarness:
             for tool in envelope.tool_scope
         )
         return AskRequest(
-            task="mission.run",
+            task=Task.MISSION_RUN,
             instructions=FRAMING,
             question="Carry out the goal and report.",
             shape=JsonShape(schema=MissionAnswer.model_json_schema()),
