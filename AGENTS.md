@@ -247,6 +247,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   comes from it, `RoutingAgent` checks each table key and `Profile.routing` each mapping key at
   construction, and the core's old string constants stay as aliases, so a misspelt task or media
   class fails at startup instead of routing silently to the default agent.
+- 2026-10-16 — **PPMA app shell (#283; #284–#288)**: PPMA serves its own GUI at `/app/` (feed,
+  *Configure your model*, *Link your apps*; plain HTML/CSS/ES modules in `api/gui_assets/`). Each
+  area runs on a live `/_local/*` route when one exists, else a labelled preview: engines target
+  PR #325's API, apps and feed are proposed for the bridge (#290, #137) in `docs/specs/ppma-app.md`.
+  Electron shell in `desktop/` (ADR-0027, Proposed); `scripts/install.sh` is the one-step install
+  (macOS/Linux; uv + `ppma` + Electron runtime, no Node). Sidecar profile is `fake` until #113.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
@@ -324,7 +330,8 @@ contracts/           dist `ppma-contracts` — Pydantic source of truth, publish
 conformance/         dist `ppma-conformance` — black-box tests against any backend URL
   src/ppma_conformance/suite/   tests; run with `pytest --pyargs ppma_conformance.suite`
 src/ppma/            one directory per component (ADR-0023); ARCHITECTURE.md §3 has the old→new table
-  api/               API: FastAPI binding of the contract (thin, no domain logic)
+  api/               API: FastAPI binding of the contract (thin, no domain logic); serves the GUI
+                     at /app/ (gui.py, gui_assets/)
   runtime/           Runtime: service, lanes, delivery, dispatches; ingress/ (doorbell, router,
                      sequencer), timers/ (activation, scheduler), demo/ (director controls)
   core/              Epistemic Core: core.py (the Core seam), commit, calibration, expiry, asking, views;
@@ -342,6 +349,7 @@ src/ppma/            one directory per component (ADR-0023); ARCHITECTURE.md §3
   common/            boundary types and Protocols (empty until #152)
   bootstrap/         composition root: config → adapters (demo_config.py: suite guide)
   cli.py             `ppma` command
+desktop/             Electron shell for PPMA's GUI (ADR-0027); installed by scripts/install.sh
 tests/               tests for src/ppma (fake adapters only); test_layout.py guards the component list
 .github/             workflows/ci.yml, pull_request_template.md
 ```

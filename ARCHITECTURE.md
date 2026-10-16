@@ -145,6 +145,10 @@ Planned splits, each cheap once components are reached through Protocols (#152):
 FastAPI binding of the north contract (`docs/contract.md` §8). Thin: validates with `ppma_contracts`
 models, hands events to the Runtime doorbell, serves snapshot reads and streams SSE. No domain logic.
 
+It also serves **PPMA's own GUI** (`api/gui.py`, static files in `api/gui_assets/`) at `/app/`: the
+feed, model setup and linked apps. The GUI is a client like any other (HTTP only, through
+`js/client.js`); the Electron shell in `desktop/` opens it (ADR-0027, `docs/specs/ppma-app.md`).
+
 ### Runtime — `src/ppma/runtime/` (Built)
 
 The persistent, doorbell-triggered daemon.
