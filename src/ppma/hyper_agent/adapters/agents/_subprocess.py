@@ -41,7 +41,8 @@ Runner = Callable[[Invocation], Awaitable[CompletedRun]]
 
 
 async def run_subprocess(call: Invocation) -> CompletedRun:
-    """The default runner: ``asyncio.create_subprocess_exec``; a timeout kills the child."""
+    """The default runner: ``asyncio.create_subprocess_exec``; a timeout or a cancelled caller
+    (shutdown, a demo reset) kills the child so no headless agent outlives its generation."""
     process = await asyncio.create_subprocess_exec(
         *call.argv,
         stdin=asyncio.subprocess.PIPE,
@@ -52,7 +53,7 @@ async def run_subprocess(call: Invocation) -> CompletedRun:
     )
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(call.stdin), call.timeout)
-    except TimeoutError:
+    except (TimeoutError, asyncio.CancelledError):
         with contextlib.suppress(ProcessLookupError):
             process.kill()
         with contextlib.suppress(Exception):

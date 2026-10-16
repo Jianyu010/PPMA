@@ -294,16 +294,17 @@ class Events:
         """Commit a proposal once; a skipped proposal is recorded as a failure (rule 9)."""
         trigger_ref = trigger or message.id
         if proposal.skipped is not None:
+            failed_id = decision_id or self._ids()
             applied = await self._commit.committer.record_failure(
                 space,
-                decision_id=decision_id or self._ids(),
+                decision_id=failed_id,
                 trigger=trigger_ref,
                 reason=proposal.skipped,
                 causation_id=message.id,
                 correlation_id=message.correlation_id,
             )
             noop = decision(
-                decision_id or self._ids(),
+                failed_id,
                 rationale=f"could not decide on {trigger_ref} because {proposal.skipped}",
                 basis=proposal.basis,
             )

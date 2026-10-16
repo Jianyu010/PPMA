@@ -97,7 +97,13 @@ class Imports:
         if message.type == IMPORT_STARTED:
             self._open[message.space] = str(message.payload.get("import_id", ""))
         elif message.type == IMPORT_FINISHED:
-            self._open.pop(message.space, None)
+            # A finish for another id (stale, mistyped) leaves the open session holding.
+            self._release(message.space, str(message.payload.get("import_id", "")))
+
+    def _release(self, space: str, import_id: str) -> None:
+        """Drop the open flag when it is ``import_id``'s; another session's stays."""
+        if self._open.get(space) == import_id:
+            self._open.pop(space, None)
 
     async def restore(self, space: str) -> None:
         """Rebuild the flag from state after a restart."""
@@ -157,7 +163,7 @@ class Imports:
     async def finished(self, space: str, message: Message, *, seq: int) -> Handled:
         """``import.finished``: close the session at this message's ledger position."""
         import_id = str(message.payload.get("import_id", ""))
-        self._open.pop(space, None)
+        self._release(space, import_id)
         return await self.close(
             space, import_id, close_seq=seq, trigger=message.id, causation=message
         )
@@ -209,7 +215,7 @@ class Imports:
                 rationale=f"import {import_id} still receiving; idle timer re-armed",
                 trigger=f"timer:{trigger.timer_id}",
             )
-        self._open.pop(space, None)
+        self._release(space, import_id)
         return await self.close(
             space,
             import_id,
@@ -223,7 +229,7 @@ class Imports:
         record = await self._commit.state.get(space, import_key(import_id))
         if record is None or record.value.get("status") != "open":
             return
-        self._open.pop(space, None)
+        self._release(space, import_id)
         value = {**record.value, "status": "failed", "closed_at": self._commit.clock().isoformat()}
         value["failures"] = [*list(record.value.get("failures", [])), reason]
         timer = await self._commit.state.get(space, f"scheduler/timers/{idle_timer_id(import_id)}")

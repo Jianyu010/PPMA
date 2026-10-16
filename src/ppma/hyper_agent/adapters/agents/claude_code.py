@@ -221,16 +221,17 @@ def _error_detail(result: Mapping[str, Any]) -> str:
     return str(subtype) if isinstance(subtype, str) and subtype else "no detail"
 
 
-def _write_binary_attachments(request: AskRequest, workdir: Path) -> dict[str, str]:
-    """Write inline binary attachments into ``workdir``; return name → path for the prompt."""
-    files: dict[str, str] = {}
+def _write_binary_attachments(request: AskRequest, workdir: Path) -> dict[int, str]:
+    """Write inline binary attachments into ``workdir``; return position → path for the prompt
+    (by position: two attachments may carry the same name and must stay two files)."""
+    files: dict[int, str] = {}
     for index, attachment in enumerate(request.attachments):
         if attachment.data is None or is_text_attachment(attachment):
             continue
         safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in attachment.name) or "file"
         path = workdir / f"{index}-{safe}"
         path.write_bytes(attachment.data)
-        files[attachment.name] = str(path)
+        files[index] = str(path)
     return files
 
 

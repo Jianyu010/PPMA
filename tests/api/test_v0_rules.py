@@ -839,6 +839,10 @@ async def test_a_stale_timer_trigger_executes_nothing_and_is_on_record(tmp_path:
         record = await v0.state_of(app).get(SPACE, key)
         assert record is not None
         assert record.value["status"] == "pending"
+        # ADR-0011: silence is called only after the grace window
+        assert command.expires_at is not None
+        due = datetime.fromisoformat(str(record.value["due_at"]))
+        assert due == command.expires_at + timedelta(seconds=60)
 
         stale = TimerTrigger(
             space=SPACE,
@@ -904,3 +908,134 @@ async def test_a_noop_is_a_committed_decision(tmp_path: Path) -> None:
         decisions = await v0.records(app, "decisions/")
         assert f"decisions/{handled.decision.decision_id}" in decisions
         assert not v0.requests_for(agent, "command.decide")
+
+
+@pytest.mark.anyio
+async def test_a_user_request_surfaces_even_when_extraction_fails_for_good(tmp_path: Path) -> None:
+    """Rule 2 does not depend on the model: a permanent extract failure on a ``user.request``
+    still pins the request and answers it; the failure stays in the decision's basis."""
+    agent = FakeAgent(
+        {
+            "ingest.extract": PermanentInferenceError("the model returned garbage"),
+            "command.decide": v0.SILENT_DECIDE,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("user.request", payload={"text": "call my dentist"}))
+        seen = await v0.stream_until(app, lambda m: m.type == UI_NOTIFY)
+        assert seen[-1].target == "notes"
+        about_me = await v0.about_me(app)
+        assert about_me is not None
+        assert any("call my dentist" in s.text for s in about_me.statements)
+        decisions = await v0.records(app, "decisions/")
+        failed = [
+            d
+            for d in decisions.values()
+            if any(b["kind"] == "failure" for b in d["basis"]) and d["kind"] != "noop"
+        ]
+        assert failed, "the intake decision names the failed stage in its basis"
+        assert "ingest.extract" in json.dumps(failed[0]["basis"])
+
+
+@pytest.mark.anyio
+async def test_a_plan_effect_is_rechecked_against_the_manifest_when_it_fires(
+    tmp_path: Path,
+) -> None:
+    """The tool was valid at install time; the app's manifest dropped it since. Firing the step
+    records an unmet capability instead of issuing a command the app no longer declares."""
+    due = datetime.now(UTC) + timedelta(minutes=10)
+
+    def install(request: AskRequest) -> dict[str, Any]:
+        return v0.decide(
+            plans=[
+                {
+                    "op": "install",
+                    "plan_id": "p2",
+                    "about": v0.external_ids(request)[:1],
+                    "ends": None,
+                    "steps": [
+                        {
+                            "step_id": "s1",
+                            "kind": "effect",
+                            "at": due.isoformat(),
+                            "command": {"target": "notes", "type": ADD_BLOCK, "args": {}},
+                        }
+                    ],
+                }
+            ],
+            review="A plan adds the block later.",
+        )
+
+    agent = FakeAgent(
+        {"ingest.extract": v0.extract_title, "command.decide": install}, clock=v0.utcnow
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
+
+        async def installed() -> bool:
+            return "surface/plans/p2" in await v0.records(app, "surface/plans/")
+
+        await v0.wait_for(installed)
+        # the app drops the tool
+        await v0.register(app, v0.manifest().model_copy(update={"tools": ()}))
+        plan = (await v0.records(app, "surface/plans/"))["surface/plans/p2"]
+        timers = await v0.records(app, "scheduler/timers/")
+        key = next(k for k in timers if k.startswith("scheduler/timers/plan:p2:s1:"))
+        timer = await v0.state_of(app).get(SPACE, key)
+        assert timer is not None
+        fired = TimerTrigger(
+            space=SPACE,
+            timer_id=key.removeprefix("scheduler/timers/"),
+            fired_at=datetime.now(UTC),
+            payload={
+                "kind": PLAN_STEP,
+                "plan_id": "p2",
+                "plan_version": plan["version"],
+                "step_id": "s1",
+                "at": due.isoformat(),
+                "timer_key": key,
+                "timer_version": timer.version,
+            },
+        )
+        handled = await app.state.core.handle(fired, BACKGROUND)
+        assert not handled.decision.commands
+        assert "not issued" in handled.decision.rationale
+        unmet = [b for b in handled.decision.basis if b.kind == "unmet"]
+        assert unmet
+        assert "does not declare tool" in (unmet[0].note or "")
+        assert not await v0.ledger_of_type(app, ADD_BLOCK)
+
+
+@pytest.mark.anyio
+async def test_a_withheld_command_keeps_its_position_in_the_explanation(tmp_path: Path) -> None:
+    """Two drafts, the first already past its deadline: the issued command's skeleton node
+    describes the command that went out, not the one withheld before it."""
+    past = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+
+    def two(request: AskRequest) -> dict[str, Any]:
+        ids = v0.external_ids(request)[:1]
+        expired = {
+            "target": "notes",
+            "type": ADD_BLOCK,
+            "args": {},
+            "about": ids,
+            "confidence": 0.9,
+            "reason": "too late",
+            "expires_at": past,
+        }
+        return v0.decide([expired, v0.notify(ids, body="Still on time.")], review="Two drafts.")
+
+    agent = FakeAgent({"ingest.extract": v0.extract_title, "command.decide": two}, clock=v0.utcnow)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
+        seen = await v0.stream_until(app, lambda m: m.type == UI_NOTIFY)
+        command = seen[-1]
+        assert not await v0.ledger_of_type(app, ADD_BLOCK)
+        nodes = await v0.records(app, "skeleton/nodes/")
+        node = nodes[f"skeleton/nodes/{command.id}"]
+        assert node["refs"]["type"] == UI_NOTIFY
+        assert node["refs"]["target"] == "notes"

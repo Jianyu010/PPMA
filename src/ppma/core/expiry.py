@@ -27,6 +27,9 @@ class ExpiryPolicy:
 
     default: timedelta = timedelta(hours=24)
     per_type: Mapping[str, timedelta] | None = None
+    grace: timedelta = timedelta(seconds=60)
+    """How long after ``expires_at`` app silence is called (ADR-0011): an outcome may still
+    arrive in this window, so the expiry timer is due at ``expires_at + grace``."""
 
     def deadline(self, draft: CommandDraft, now: datetime) -> datetime:
         """The deadline for ``draft``: ``now`` plus its type's ttl, or the default."""

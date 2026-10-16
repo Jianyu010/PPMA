@@ -14,6 +14,7 @@ from datetime import datetime
 
 from ppma.core import records
 from ppma.core.calibration import Calibrator
+from ppma.core.commander.plan_timers import timer_record
 from ppma.core.commander.work import WorkRecord, parse_work
 from ppma.core.commit import Applied, Committer, emitted_id
 from ppma.core.core import Handled
@@ -35,6 +36,7 @@ from ppma.core.skeleton.nodes import Node
 from ppma.core.surface.entry import Entry
 from ppma.core.surface.render import DEFAULT_THRESHOLD, render_surface, split
 from ppma.core.surface.size import measure
+from ppma.core.triggers import COMMAND_EXPIRY
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.memory import ABOUT_ME
 from ppma_contracts.standard import PPMA_MEMORY_UPDATED
@@ -95,6 +97,8 @@ class Issued:
     commands: tuple[CommandDraft, ...]
     confidences: tuple[float, ...]
     withheld: tuple[str, ...]
+    kept: tuple[int, ...] = ()
+    """The positions of ``commands`` in the drafts given (a withheld draft has none)."""
 
 
 class Commit:
@@ -143,12 +147,24 @@ class Commit:
             for draft in drafts
         ]
         reasons = Gate.expired(filled, self.horizon())
-        kept = [draft for draft, reason in zip(filled, reasons, strict=True) if reason is None]
+        positions = tuple(index for index, reason in enumerate(reasons) if reason is None)
+        kept = [filled[index] for index in positions]
         withheld = tuple(reason for reason in reasons if reason is not None)
         return Issued(
             commands=tuple(kept),
             confidences=tuple(self._calibrator.calibrate(draft) for draft in kept),
             withheld=withheld,
+            kept=positions,
+        )
+
+    def expiry_timer(self, command_id: str, expires_at: datetime) -> Delta:
+        """The durable expiry timer of an issued command, due at ``expires_at`` plus the
+        policy's grace (ADR-0011: silence is called only after the grace window)."""
+        return timer_record(
+            f"expiry:{command_id}",
+            expires_at + self._expiry.grace,
+            "pending",
+            {"kind": COMMAND_EXPIRY, "command_id": command_id},
         )
 
     # ------------------------------------------------------------------ commit loop

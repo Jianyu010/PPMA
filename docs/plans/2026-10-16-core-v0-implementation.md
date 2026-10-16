@@ -527,6 +527,18 @@ Constructor: `EpistemicCoreV0(committer, state, ledger: EventLedgerReader, inges
 11. **Every NOOP is committed**: "no wake is due", "a wake is running", a stale timer, an unknown
     timer kind, an import already closed are decisions under `decisions/` like any other, so the
     id the Runtime and the activity board carry always answers `explain` (invariant 9).
+12. **Expiry timers carry the grace**: `scheduler/timers/expiry:<command_id>` is due at
+    `expires_at + ExpiryPolicy.grace` (60 s, the Runtime's value), so app silence is called only
+    after the window ADR-0011 grants an outcome; plan-effect commands get the same timer.
+13. **Relied-on versions are read before the ask**: the wake snapshots every `surface/` record's
+    version, then asks; a key the Commander relied on that moved during the ask (or appeared)
+    fails the commit-time check and reruns the ask.
+14. **A plan effect is rechecked when it fires**: `tools.check_command` against the current
+    manifests; a tool the app no longer declares is an unmet capability on the record, not a
+    command. Plan and step ids are key-safe (`[A-Za-z0-9_.-]{1,64}`): timer keys join them with
+    `:`, so an id carrying one is refused at `validate_op`.
+15. **A user request surfaces even when a stage fails for good** (spec §14 rule 2): the
+    Ingestor runs the deterministic fallback alone, with the failed stage in the decision's basis.
 
 `handle(trigger, profile)`:
 

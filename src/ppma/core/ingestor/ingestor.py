@@ -133,7 +133,25 @@ class Ingestor:
             )
             cost = cost.add(spent)
         except PermanentInferenceError as exc:
-            return skipped(f"{stage}: {exc}", basis=basis, cost=cost)
+            if message.type != USER_REQUEST:
+                return skipped(f"{stage}: {exc}", basis=basis, cost=cost)
+            # Rule 2 (spec §14): a user request surfaces even when the model stage failed for
+            # good; the deterministic fallback runs alone and the failure stays on record.
+            failure = f"{stage}: {exc}"
+            return await runner.finish(
+                surfaces,
+                registered,
+                space=space,
+                decision_id=decision_id,
+                caused_by=message.id,
+                events=(message,),
+                summaries=(event_summary(message),),
+                fallback=(message, actor_for(message, at=now)),
+                wake_kinds=wake_kinds,
+                basis=(*basis, BasisRef("failure", stage, str(exc))),
+                cost=cost,
+                notes=[f"failed {failure}; the request surfaces by the core rule", *notes],
+            )
         actor = actor_for(message, at=now)
         pending = tuple(
             Pending(actor, application, extracted.records) for application in answer.apply

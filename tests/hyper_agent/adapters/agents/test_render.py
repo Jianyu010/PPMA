@@ -102,8 +102,8 @@ def test_render_attachments_text_inline_binary_described() -> None:
     assert "- note.txt (text/plain):\n```\nhello\n```" in body
     assert "- scan.png (image/png), 4 bytes: binary, not readable by this agent" in body
     assert "- doc.pdf (application/pdf): file:///tmp/doc.pdf" in body
-    with_files = render_body(request, files={"scan.png": "/work/0-scan.png"})
-    assert "- scan.png (image/png), 4 bytes: read the file at /work/0-scan.png" in with_files
+    with_files = render_body(request, files={1: "/work/1-scan.png"})
+    assert "- scan.png (image/png), 4 bytes: read the file at /work/1-scan.png" in with_files
 
 
 def test_render_tools_as_json() -> None:

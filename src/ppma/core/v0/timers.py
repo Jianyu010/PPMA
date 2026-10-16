@@ -16,6 +16,7 @@ from ppma.core.commander.commander import Commander
 from ppma.core.commander.plan_ops import load_plans, pending_timers
 from ppma.core.commander.plan_timers import discard
 from ppma.core.commander.plans import fire
+from ppma.core.commander.tools import check_command, load_manifests
 from ppma.core.commander.work import WorkRecord
 from ppma.core.commit import PPMA_TRIGGER_FAILED, command_id
 from ppma.core.core import Handled
@@ -215,6 +216,26 @@ class Timers:
             )
             assert handled is not None
             return handled
+        # The tool was checked when the plan was installed; the manifest may have changed since.
+        command = step.command
+        problem = (
+            "an effect step needs `command`"
+            if command is None
+            else check_command(
+                command.target,
+                command.type,
+                command.args,
+                await load_manifests(self._commit.state),
+            )
+        )
+        if problem is not None:
+            return await self._commit_deltas(
+                space,
+                list(fired.deltas),
+                rationale=f"plan {plan_id} step {step_id} not issued: {problem}",
+                trigger=trigger_ref,
+                basis=(*basis, BasisRef("unmet", f"plan.{plan_id}.{step_id}", problem)),
+            )
         draft = self._commander.effect_step(plan, step, at)
         issued = self._commit.issue((draft,))
         decision_id = self._ids()
@@ -222,6 +243,8 @@ class Timers:
         deltas = list(fired.deltas)
         if issued.commands:
             issued_id = command_id(decision_id, 0)
+            if issued.commands[0].expires_at is not None:
+                deltas.append(self._commit.expiry_timer(issued_id, issued.commands[0].expires_at))
             deltas.append(
                 self._commit.work_delta(
                     WorkRecord(

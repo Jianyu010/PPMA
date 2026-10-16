@@ -740,3 +740,44 @@ async def test_start_restores_an_open_import_before_anything_is_routed(tmp_path:
         assert await wired.router.route(member) is None, "held by the restored session"
     finally:
         await runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_a_finish_for_another_import_keeps_the_open_session_holding(tmp_path: Path) -> None:
+    agent = FakeAgent(
+        {"ingest.batch_extract": _batch_extract_one, "command.decide": v0.SILENT_DECIDE},
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(
+            app,
+            v0.event(
+                "import.started",
+                payload={"import_id": "imp-a", "source": "history"},
+                correlation_id="imp-a",
+            ),
+        )
+
+        async def opened() -> bool:
+            return bool(app.state.core.import_open(SPACE))
+
+        await v0.wait_for(opened)
+        await v0.post(
+            app,
+            v0.event("import.finished", payload={"import_id": "imp-zzz"}, correlation_id="imp-zzz"),
+        )
+
+        async def answered() -> bool:
+            decisions = await v0.records(app, "decisions/")
+            return any("no import session imp-zzz" in d["rationale"] for d in decisions.values())
+
+        await v0.wait_for(answered)
+        assert app.state.core.import_open(SPACE), "the stale finish did not close imp-a"
+        session = (await v0.records(app, "imports/"))["imports/imp-a"]
+        assert session["status"] == "open"
+        # a member posted now is still held, not ingested one by one
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Held"}))
+        await asyncio.sleep(0.3)
+        assert not v0.requests_for(agent, "ingest.gate")
+        assert not v0.requests_for(agent, "ingest.extract")

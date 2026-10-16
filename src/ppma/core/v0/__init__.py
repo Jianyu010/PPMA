@@ -259,6 +259,9 @@ class EpistemicCoreV0:
                     handled = await self._events.mission_report(
                         space, dispatch_id, result, message=message
                     )
+                    handled = await self._events.after_entries(
+                        space, handled, trigger=f"dispatch:{dispatch_id}"
+                    )
                 await self._committer.emit(
                     space,
                     PPMA_MISSION_REPORTED,

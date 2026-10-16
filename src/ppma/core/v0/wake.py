@@ -14,7 +14,6 @@ from dataclasses import dataclass
 
 from ppma.core.commander.commander import Commander
 from ppma.core.commander.plan_ops import apply_ops
-from ppma.core.commander.plan_timers import timer_record
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.wakes import WAKE_PREFIX, woke_by_from
 from ppma.core.commander.work import WorkRecord
@@ -70,8 +69,19 @@ class Wake:
             if not wakes and not extra.kinds:
                 return None
             woke_by = woke_by_from(wakes, kinds=extra.kinds, refs=extra.refs, text=extra.text)
+            # The versions the Commander reads are taken *before* the ask: an entry intake rewrites
+            # while the model is thinking must rerun the ask, not pass the pre-commit check.
+            before = await self._surface_versions(space)
             proposal = await self._commander.wake(space, woke_by)
-            snapshot = await self._versions(space, proposal.relied_on)
+            snapshot: dict[str, int | None] = {}
+            for key in proposal.relied_on:
+                if key in before:
+                    snapshot[key] = before[key]
+                elif key.startswith("surface/"):
+                    # Appeared during the ask: the commit-time check sees it and reruns.
+                    snapshot[key] = None
+                else:
+                    snapshot[key] = (await self._versions(space, (key,)))[key]
             try:
                 return await self._commit_proposal(
                     space, proposal, wakes, snapshot, trigger=trigger, extra=extra
@@ -86,6 +96,11 @@ class Wake:
             record = await self._commit.state.get(space, key)
             found[key] = None if record is None else record.version
         return found
+
+    async def _surface_versions(self, space: str) -> dict[str, int | None]:
+        """Every ``surface/`` record's version (entries, work, plans), one read."""
+        records = await self._commit.state.list(space, prefix="surface/")
+        return {record.key: record.version for record in records}
 
     async def _commit_proposal(
         self,
@@ -108,6 +123,10 @@ class Wake:
         issued = self._commit.issue(proposal.commands)
         now = self._commit.clock()
         command_ids = [command_id(decision_id, index) for index in range(len(issued.commands))]
+        # ``nodes`` aligns ids with the proposal's drafts: a withheld draft keeps its position.
+        aligned = [""] * len(proposal.commands)
+        for issued_id, position in zip(command_ids, issued.kept, strict=True):
+            aligned[position] = issued_id
         dispatch_id = self._ids() if proposal.dispatch is not None else None
         plan_result = await apply_ops(
             self._commit.state, space, proposal.plans, decision_id=decision_id, now=now
@@ -140,14 +159,7 @@ class Wake:
                     )
                 )
                 if draft.expires_at is not None:
-                    deltas.append(
-                        timer_record(
-                            f"expiry:{issued_id}",
-                            draft.expires_at,
-                            "pending",
-                            {"kind": COMMAND_EXPIRY, "command_id": issued_id},
-                        )
-                    )
+                    deltas.append(self._commit.expiry_timer(issued_id, draft.expires_at))
             if proposal.dispatch is not None and dispatch_id is not None:
                 deltas.append(
                     self._commit.work_delta(
@@ -169,7 +181,7 @@ class Wake:
                 kind.value,
                 caused_by=wakes[0].key.removeprefix(WAKE_PREFIX) if wakes else trigger,
                 at=now,
-                command_ids=command_ids,
+                command_ids=aligned,
                 dispatch_id=dispatch_id,
                 plans=plan_result.plans,
             )

@@ -8,6 +8,7 @@ plans and pending timers the ops touch and returns the deltas the facade commits
 """
 
 import logging
+import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -32,6 +33,9 @@ from ppma.storage.ports.read import StateReader, StateRecord
 from ppma_contracts.manifest import AppManifest
 
 logger = logging.getLogger(__name__)
+
+KEY_SAFE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+KEY_RULE = "must be 1-64 letters, digits, '_', '.' or '-' (ids are joined with ':' in timer keys)"
 
 
 def _step_problem(
@@ -66,6 +70,8 @@ def validate_op(
     plan_id = answered.plan_id.strip() or (ids() if answered.op == "install" else "")
     if not plan_id:
         return None, (BasisRef("unmet", f"plan.{answered.op}", "no plan_id"),)
+    if not KEY_SAFE.fullmatch(plan_id):
+        return None, (BasisRef("unmet", f"plan.{answered.op}", f"plan_id {plan_id!r} {KEY_RULE}"),)
     unmet: list[BasisRef] = []
     steps: list[Step] = []
     seen: set[str] = set()
@@ -73,6 +79,9 @@ def validate_op(
         ref = f"plan.{plan_id}.{step.step_id}"
         if step.step_id in seen:
             unmet.append(BasisRef("unmet", ref, "duplicate step_id"))
+            continue
+        if not KEY_SAFE.fullmatch(step.step_id):
+            unmet.append(BasisRef("unmet", ref, f"step_id {step.step_id!r} {KEY_RULE}"))
             continue
         problem = _step_problem(step, manifests, now)
         if problem is not None:

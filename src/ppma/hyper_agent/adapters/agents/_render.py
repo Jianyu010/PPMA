@@ -41,22 +41,25 @@ def is_text_attachment(attachment: Attachment) -> bool:
     return mime.startswith(_TEXT_MIME_PREFIXES) or mime in _TEXT_MIME_TYPES
 
 
-def render_prompt(request: AskRequest, *, files: Mapping[str, str] | None = None) -> str:
+def render_prompt(request: AskRequest, *, files: Mapping[int, str] | None = None) -> str:
     """The whole prompt: instructions, then the body (``render_body``)."""
     return f"{request.instructions.rstrip()}\n\n{render_body(request, files=files)}"
 
 
-def render_body(request: AskRequest, *, files: Mapping[str, str] | None = None) -> str:
+def render_body(request: AskRequest, *, files: Mapping[int, str] | None = None) -> str:
     """Everything after the instructions: context sections, attachments, tools, question, shape.
 
-    ``files`` maps an attachment name to the path an agent with file access can read it from;
-    a binary attachment with no path is described, never dumped.
+    ``files`` maps an attachment's position to the path an agent with file access can read it
+    from (positions, not names: two attachments may share a name); a binary attachment with no
+    path is described, never dumped.
     """
     parts: list[str] = []
     for block in request.context:
         parts.append(f"### {block.label}\n{block.content.rstrip()}")
     if request.attachments:
-        lines = [_render_attachment(item, files) for item in request.attachments]
+        lines = [
+            _render_attachment(index, item, files) for index, item in enumerate(request.attachments)
+        ]
         parts.append("### ATTACHMENTS\n" + "\n".join(lines))
     if request.tools:
         tools = [
@@ -69,7 +72,7 @@ def render_body(request: AskRequest, *, files: Mapping[str, str] | None = None) 
     return "\n\n".join(parts)
 
 
-def _render_attachment(attachment: Attachment, files: Mapping[str, str] | None) -> str:
+def _render_attachment(index: int, attachment: Attachment, files: Mapping[int, str] | None) -> str:
     head = f"- {attachment.name} ({attachment.mime_type})"
     if attachment.uri is not None:
         return f"{head}: {attachment.uri}"
@@ -77,7 +80,7 @@ def _render_attachment(attachment: Attachment, files: Mapping[str, str] | None) 
     if is_text_attachment(attachment):
         text = data.decode("utf-8", errors="replace")
         return f"{head}:\n```\n{text.rstrip()}\n```"
-    path = files.get(attachment.name) if files else None
+    path = files.get(index) if files else None
     if path is not None:
         return f"{head}, {len(data)} bytes: read the file at {path}"
     return f"{head}, {len(data)} bytes: binary, not readable by this agent"

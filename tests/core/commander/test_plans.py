@@ -394,3 +394,50 @@ def test_wake_proposes_validated_plan_ops_and_effect_step_drafts() -> None:
         assert timer_key("x") == "scheduler/timers/x"
 
     asyncio.run(scenario())
+
+
+def test_validate_op_rejects_ids_that_would_collide_in_timer_keys() -> None:
+    """Timer ids join ``plan_id`` and ``step_id`` with ``:``; an id carrying one is refused."""
+    colliding = PlanOpAnswer.model_validate(
+        {
+            "op": "install",
+            "plan_id": "a:b",
+            "steps": [
+                {
+                    "step_id": "c",
+                    "kind": "effect",
+                    "at": at(2).isoformat(),
+                    "command": ECG.model_dump(),
+                }
+            ],
+        }
+    )
+    op, unmet = validate_op(colliding, MANIFESTS, now=NOW, ids=ids())
+    assert op is None
+    assert unmet[0].ref == "plan.install"
+    assert "plan_id 'a:b'" in (unmet[0].note or "")
+    bad_step = PlanOpAnswer.model_validate(
+        {
+            "op": "install",
+            "plan_id": "a",
+            "steps": [
+                {
+                    "step_id": "b:c",
+                    "kind": "effect",
+                    "at": at(2).isoformat(),
+                    "command": ECG.model_dump(),
+                },
+                {
+                    "step_id": "ok",
+                    "kind": "effect",
+                    "at": at(2).isoformat(),
+                    "command": ECG.model_dump(),
+                },
+            ],
+        }
+    )
+    op, unmet = validate_op(bad_step, MANIFESTS, now=NOW, ids=ids())
+    assert op is not None
+    assert [step.step_id for step in op.steps] == ["ok"]
+    assert unmet[0].ref == "plan.a.b:c"
+    assert "step_id 'b:c'" in (unmet[0].note or "")
