@@ -12,6 +12,8 @@ from ppma.core.skeleton.nodes import NodeKind
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.errors import AnswerShapeError, TransientInferenceError
 from ppma.storage.adapters.memory import InMemoryStateStore
+from ppma_contracts.manifest import AppManifest, ToolDecl, ToolEffect
+from ppma_contracts.standard import RESOURCES_READ, UI_ASK
 from tests.core.commander.helpers import (
     HEALTH,
     NOW,
@@ -154,6 +156,67 @@ def test_dispatch_past_its_deadline_is_unmet() -> None:
     proposal, _ = asyncio.run(_wake(answer))
     assert proposal.dispatch is None
     assert _unmet_refs(proposal)[0][0] == "dispatch"
+
+
+def _with_query_tool() -> AppManifest:
+    manifest = health_manifest()
+    query = ToolDecl(
+        name="health.project_weight",
+        description="Project the weight trend; answers in the outcome.",
+        input_schema={"type": "object"},
+        effect=ToolEffect.NONE,
+        reversible=True,
+    )
+    return manifest.model_copy(update={"tools": (*manifest.tools, query)})
+
+
+async def _wake_with_query(answer: Any) -> CommandProposal:
+    state = InMemoryStateStore(clock=clock)
+    await seed_system(state, (_with_query_tool(), shell_manifest()))
+    await seed(state, SPACE, [entry_delta(entry("s1"))])
+    agent = FakeAgent({"command.decide": answer}, clock=clock)
+    return await commander(state, agent).wake(SPACE, woke())
+
+
+MISSION = {"goal": "Using the projection, plan recovery runs", "about": ["s1"]}
+
+
+def test_a_mission_waits_for_the_queries_of_its_decision() -> None:
+    # #252: a query and a dispatch in one answer would start the mission before the answer.
+    answer = decide(commands=[command(type_="health.project_weight", args={})], dispatch=MISSION)
+    proposal = asyncio.run(_wake_with_query(answer))
+    assert [d.type for d in proposal.commands] == ["health.project_weight"]
+    assert proposal.dispatch is None
+    ref, reason = _unmet_refs(proposal)[0]
+    assert ref == "dispatch"
+    assert "health.project_weight" in (reason or "")
+
+
+def test_a_mission_waits_for_an_ask_of_its_decision() -> None:
+    ask = command(target=SHELL, type_=UI_ASK, args={"question": "Run on Saturday?"})
+    proposal = asyncio.run(_wake_with_query(decide(commands=[ask], dispatch=MISSION)))
+    assert proposal.dispatch is None
+    assert UI_ASK in (_unmet_refs(proposal)[0][1] or "")
+
+
+def test_a_mission_waits_for_a_resource_read() -> None:
+    read = command(target=HEALTH, type_=RESOURCES_READ, args={"uri": "health://weight/trend"})
+    proposal = asyncio.run(_wake_with_query(decide(commands=[read], dispatch=MISSION)))
+    assert proposal.dispatch is None
+    assert RESOURCES_READ in (_unmet_refs(proposal)[0][1] or "")
+
+
+def test_an_expired_query_does_not_hold_the_mission() -> None:
+    # The Core withholds a command past its deadline, so no answer would ever wake the Commander.
+    late = command(type_="health.project_weight", args={}, expires_at=at(-1).isoformat())
+    proposal = asyncio.run(_wake_with_query(decide(commands=[late], dispatch=MISSION)))
+    assert proposal.dispatch is not None
+
+
+def test_a_mission_with_effect_commands_still_dispatches() -> None:
+    proposal = asyncio.run(_wake_with_query(decide(commands=[command()], dispatch=MISSION)))
+    assert [d.type for d in proposal.commands] == [RECORD_ECG]
+    assert proposal.dispatch is not None
 
 
 def test_silence_issues_nothing_with_the_reason() -> None:

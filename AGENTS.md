@@ -255,6 +255,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   (macOS/Linux; uv + `ppma` + Electron runtime, no Node). Sidecar profile is `fake` until #113.
   Gear → **Import** (#345): drop a file; the importer (bridge) posts its facts as events on the one
   ingestion path with their original `occurred_at` (`/_local/imports`, spec §3.4).
+- 2026-10-16 — **A mission waits for its decision's queries (#252)**: when one Commander answer
+  issues a query (a tool with `effect: none`, or `resources.read`) or a `ui.ask` together with a
+  dispatch, the dispatch is recorded as unmet ("held until the answers … are in"); the answers
+  wake the Commander, which dispatches with them in `OPEN_WORK`. Spec §8.6, prompts doc §5.
+- 2026-10-16 — **Boundary ADRs proposed**: ADR-0028 (HyperAgent: scope, the ports as a shared
+  contract, failure classes, one retry level, prompts carry no domain text; #153, #331), ADR-0029
+  (Missions: scope, invariant 4 restated, the Harness edge; #169) and ADR-0030 (auth v0: one owner
+  per install, app tokens bound to `source_app`; #93, #332). Proposed until the owner accepts.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
@@ -539,7 +547,7 @@ failure locally with the same target.
 
 ## 15. Open questions — ask, don't guess
 
-Orbit integration shape (postponed until after the demo) · auth and accounts · offline sync for tablet apps · shared spaces ·
+Orbit integration shape (postponed until after the demo) · auth and accounts (v0 proposed: ADR-0030) · offline sync for tablet apps · shared spaces ·
 how a suite guide reaches PPMA (demo: config) · when to publish south ports ·
 which agents may read a space's memory (ADR-0020).
 
