@@ -19,6 +19,7 @@ from ppma.bootstrap.v0 import wire_v0
 from ppma.core.calibration import FixedCalibrator
 from ppma.core.commit import Committer
 from ppma.core.triggers import BACKGROUND, SurfaceChangedTrigger, TimerTrigger
+from ppma.core.v0.imports import IMPORT_IDLE
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent, default_answer
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma.hyper_agent.ports.errors import TransientInferenceError
@@ -31,7 +32,7 @@ from ppma.storage.ports.write import StateChange
 from ppma_conformance.sse import SseEvent
 from ppma_contracts.converse import ConverseRequest
 from ppma_contracts.dispatches import DispatchList
-from ppma_contracts.standard import PPMA_IMPORT_FINISHED, PPMA_IMPORT_PROGRESS
+from ppma_contracts.standard import PPMA_IMPORT_FINISHED, PPMA_IMPORT_PROGRESS, PPMA_MEMORY_UPDATED
 from tests.api import helpers
 from tests.api import v0_helpers as v0
 from tests.api.v0_helpers import AUTH, JSON, SPACE
@@ -348,6 +349,8 @@ async def _run_import(app: Any, agent: FakeAgent, import_id: str) -> None:
     assert session["chunks_done"] == 2
     assert len(await v0.ledger_of_type(app, PPMA_IMPORT_PROGRESS)) == 2
     assert len(await v0.ledger_of_type(app, PPMA_IMPORT_FINISHED)) == 1
+    # each chunk ran the post-entry hooks: the apps were told about_me changed (rule 7)
+    assert await v0.ledger_of_type(app, PPMA_MEMORY_UPDATED)
 
 
 @pytest.mark.anyio
@@ -628,3 +631,112 @@ async def test_converse_answers_with_the_scripted_reply(tmp_path: Path) -> None:
 
 def _delta_text(frame: SseEvent) -> str:
     return str(json.loads(frame.data)["text"])
+
+
+@pytest.mark.anyio
+async def test_an_idle_check_looks_at_the_newest_member_not_the_last_entry(
+    tmp_path: Path,
+) -> None:
+    """A member arrived recently but a ``user.request`` (not a member) was recorded after it: the
+    idle timer re-arms instead of closing the session."""
+    agent = FakeAgent(
+        {"ingest.extract": v0.extract_title, "command.decide": v0.SILENT_DECIDE}, clock=v0.utcnow
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        import_id = "imp-idle"
+        await v0.post(
+            app,
+            v0.event(
+                "import.started",
+                payload={"import_id": import_id, "source": "history"},
+                correlation_id=import_id,
+            ),
+        )
+
+        async def opened() -> bool:
+            return f"imports/{import_id}" in await v0.records(app, "imports/")
+
+        await v0.wait_for(opened)
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "History page"}))
+        await v0.post(app, v0.event("user.request", payload={"text": "hello"}))
+        await v0.wait_for(lambda: len(v0.requests_for(agent, "command.decide")) >= 1)
+        messages = await v0.ledger_messages(app)
+        assert messages[-1].type != "notes.page_saved", "the last ledger entry is not a member"
+
+        key = f"scheduler/timers/{IMPORT_IDLE}:{import_id}"
+        timer = await v0.state_of(app).get(SPACE, key)
+        assert timer is not None
+        fired = TimerTrigger(
+            space=SPACE,
+            timer_id=f"{IMPORT_IDLE}:{import_id}",
+            fired_at=datetime.now(UTC),
+            payload={
+                "kind": IMPORT_IDLE,
+                "import_id": import_id,
+                "timer_key": key,
+                "timer_version": timer.version,
+            },
+        )
+        handled = await app.state.core.handle(fired, BACKGROUND)
+        assert "still receiving" in handled.decision.rationale
+        session = (await v0.records(app, "imports/"))[f"imports/{import_id}"]
+        assert session["status"] == "open"
+        assert app.state.core.import_open(SPACE)
+
+
+@pytest.mark.anyio
+async def test_start_restores_an_open_import_before_anything_is_routed(tmp_path: Path) -> None:
+    """A restart over state with an open session: ``Runtime.start()`` (``Core.start``) rebuilds
+    the flag the router reads, so the first member after the restart is held, not ingested."""
+    ledger = InMemoryEventLedger(clock=lambda: NOW)
+    state = InMemoryStateStore(clock=lambda: NOW)
+    committer = Committer(ledger, state, clock=lambda: NOW)
+    wired = wire_v0(
+        committer,
+        state,
+        ledger,
+        FakeAgent(clock=lambda: NOW),
+        calibrator=FixedCalibrator(),
+        clock=lambda: NOW,
+        ids=v0._ulid,
+    )
+    runtime = Runtime(
+        wired.core,
+        wired.router,
+        ledger,
+        wired.harness,
+        Sandbox(tmp_path),
+        clock=lambda: NOW,
+        state=state,
+        recovery_spaces=(),
+    )
+    await committer.mark_space(SPACE)
+    provenance = CommitProvenance(actor="test", trigger="test", decision_id=None, basis=(), at=NOW)
+    await state.commit(
+        SPACE,
+        (
+            StateChange(
+                key="imports/imp-restart",
+                value={
+                    "status": "open",
+                    "source": "history",
+                    "started_seq": 0,
+                    "started_app": "notes",
+                    "chunks": [],
+                    "chunks_done": 0,
+                    "failures": [],
+                },
+            ),
+        ),
+        provenance,
+    )
+    member = v0.event("notes.page_saved", payload={"title": "After the restart"})
+    assert not wired.core.import_open(SPACE)
+    assert await wired.router.route(member) is not None, "nothing restored yet"
+    await runtime.start()
+    try:
+        assert wired.core.import_open(SPACE)
+        assert await wired.router.route(member) is None, "held by the restored session"
+    finally:
+        await runtime.stop()

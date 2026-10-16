@@ -1,13 +1,15 @@
 """The v0 timer handlers: command expiry, plan steps and ends, ``until`` checks (plan §9.1).
 
 Every handler rewrites the fired timer record (``completed`` or ``discarded``, rule 3) in the one
-commit it makes, so the scheduler never re-arms it. A stale plan step issues nothing; an effect
-step issues its pre-approved command with no model call; a review step and an ``until`` that
-needs action leave a wake record for the Commander.
+commit it makes, so the scheduler never re-arms it. A trigger whose timer record was rewritten
+since it was queued (a re-planned step, a re-armed check) is stale: it does nothing and says so.
+A stale plan step issues nothing; an effect step issues its pre-approved command with no model
+call; a review step and an ``until`` that needs action leave a wake record for the Commander.
 """
 
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from ppma.core.commander.commander import Commander
@@ -15,19 +17,30 @@ from ppma.core.commander.plan_ops import load_plans, pending_timers
 from ppma.core.commander.plan_timers import discard
 from ppma.core.commander.plans import fire
 from ppma.core.commander.work import WorkRecord
-from ppma.core.commit import PPMA_TRIGGER_FAILED, Applied, command_id
+from ppma.core.commit import PPMA_TRIGGER_FAILED, command_id
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.ingestor.proposal import WakeNote
 from ppma.core.triggers import TimerTrigger
 from ppma.core.v0.commits import Commit, decision, label_delta
-from ppma.core.v0.wake import Wake, WakeInput, noop
+from ppma.core.v0.wake import Wake, WakeInput
 
 logger = logging.getLogger(__name__)
 
 RECHECK = timedelta(hours=24)
 """How much later an entry is re-examined when its exit check failed (plan §9.1)."""
+
+
+@dataclass(frozen=True, slots=True)
+class FiredTimer:
+    """The committed timer record a trigger names, or why it must not run."""
+
+    key: str | None
+    value: dict[str, object] | None
+    stale: bool
+    """The record was rewritten (or removed) after the trigger was queued: a later commit
+    re-armed or discarded this timer, so its effect belongs to that newer record."""
 
 
 class Timers:
@@ -49,18 +62,29 @@ class Timers:
         self._ids = ids
 
     # ------------------------------------------------------------------ helpers
-    async def _fired(self, trigger: TimerTrigger) -> tuple[str | None, dict[str, object] | None]:
-        """The fired record's key and value, when the trigger names a committed timer."""
+    async def _fired(self, trigger: TimerTrigger) -> FiredTimer:
+        """The fired record, when the trigger names a committed timer; ``stale`` when that record
+        no longer is the one the scheduler read (its version moved) or is gone."""
         key = trigger.payload.get("timer_key")
         if not isinstance(key, str):
-            return None, None
+            return FiredTimer(None, None, stale=False)
         record = await self._commit.state.get(trigger.space, key)
         if record is None:
-            return key, None
+            return FiredTimer(key, None, stale=True)
         version = trigger.payload.get("timer_version")
         if isinstance(version, int) and record.version != version:
-            return key, None
-        return key, dict(record.value)
+            return FiredTimer(key, None, stale=True)
+        return FiredTimer(key, dict(record.value), stale=False)
+
+    async def _stale(self, trigger: TimerTrigger, basis: tuple[BasisRef, ...]) -> Handled:
+        """A superseded trigger: a NOOP on record, nothing executed."""
+        return await self._commit_deltas(
+            trigger.space,
+            [],
+            rationale=f"stale timer {trigger.timer_id}: its record was rewritten after it fired",
+            trigger=f"timer:{trigger.timer_id}",
+            basis=basis,
+        )
 
     def _done(self, key: str | None, value: dict[str, object] | None, status: str) -> list[Delta]:
         if key is None or value is None:
@@ -83,13 +107,9 @@ class Timers:
         decision_id: str | None = None,
     ) -> Handled:
         """Commit ``deltas`` as one decision; ``decision_id`` when the deltas already name it (a
-        wake record, a skeleton node, a ``ppma.trigger_failed`` event), else a fresh one."""
+        wake record, a skeleton node, a ``ppma.trigger_failed`` event), else a fresh one. No
+        deltas commit a NOOP decision, so ``explain`` can read it (invariant 9)."""
         decision_id = decision_id or self._ids()
-        if not deltas:
-            return Handled(
-                decision=noop(decision_id, rationale, basis=basis),
-                applied=await self._applied_nothing(space),
-            )
 
         async def build(version: int) -> ActivationDecision:
             return decision(
@@ -102,16 +122,16 @@ class Timers:
 
         return await self._commit.apply(space, build, trigger=trigger)
 
-    async def _applied_nothing(self, space: str) -> Applied:
-        return Applied(version=await self._commit.state.version(space), commands=(), events=())
-
     # ------------------------------------------------------------------ command expiry
     async def command_expiry(self, trigger: TimerTrigger) -> Handled:
         """App silence: label ``no_outcome``, settle the work record, wake on the outcome."""
         space = trigger.space
-        key, value = await self._fired(trigger)
-        command_id_ = str(trigger.payload["command_id"])
+        timer = await self._fired(trigger)
         basis = (BasisRef("timer", trigger.timer_id),)
+        if timer.stale:
+            return await self._stale(trigger, basis)
+        key, value = timer.key, timer.value
+        command_id_ = str(trigger.payload["command_id"])
         if await self._commit.state.get(space, f"calibration/labels/{command_id_}") is not None:
             deltas = self._done(key, value, "discarded")
             return await self._commit_deltas(
@@ -154,9 +174,12 @@ class Timers:
         step_id = str(payload.get("step_id", ""))
         at = datetime.fromisoformat(str(payload.get("at", trigger.fired_at.isoformat())))
         version = payload.get("plan_version")
-        key, value = await self._fired(trigger)
+        timer = await self._fired(trigger)
         trigger_ref = f"timer:{trigger.timer_id}"
         basis = (BasisRef("timer", trigger.timer_id), BasisRef("plan", plan_id))
+        if timer.stale:
+            return await self._stale(trigger, basis)
+        key, value = timer.key, timer.value
         plan = (await load_plans(self._commit.state, space)).get(plan_id)
         step = plan.step(step_id) if plan is not None else None
         if plan is None or step is None:
@@ -236,7 +259,12 @@ class Timers:
         """The plan's ``ends`` passed: ended, pending timers discarded."""
         space = trigger.space
         plan_id = str(trigger.payload.get("plan_id", ""))
-        key, value = await self._fired(trigger)
+        timer = await self._fired(trigger)
+        if timer.stale:
+            return await self._stale(
+                trigger, (BasisRef("timer", trigger.timer_id), BasisRef("plan", plan_id))
+            )
+        key, value = timer.key, timer.value
         now = self._commit.clock()
         deltas = self._done(key, value, "completed")
         plan = (await load_plans(self._commit.state, space)).get(plan_id)
@@ -259,9 +287,12 @@ class Timers:
         """The exit check (spec §9): keep, act or let go; a failed check re-checks later."""
         space = trigger.space
         entry_id = str(trigger.payload.get("entry_id", ""))
-        key, value = await self._fired(trigger)
+        timer = await self._fired(trigger)
         trigger_ref = f"timer:{trigger.timer_id}"
         basis = (BasisRef("timer", trigger.timer_id), BasisRef("memory", entry_id))
+        if timer.stale:
+            return await self._stale(trigger, basis)
+        key, value = timer.key, timer.value
         entry = (await self._commit.entries(space)).get(entry_id)
         due = datetime.fromisoformat(str(value.get("due_at"))) if value else None
         if (

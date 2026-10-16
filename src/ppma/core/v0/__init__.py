@@ -11,7 +11,8 @@ calibrates every command).
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -20,10 +21,12 @@ from ppma.core.commander.commander import Commander
 from ppma.core.commander.plan_timers import PLAN_END, PLAN_STEP
 from ppma.core.commit import Applied, Committer, emitted_id
 from ppma.core.core import Handled, Ingested
+from ppma.core.decisions import ActivationDecision, BasisRef
 from ppma.core.expiry import ExpiryPolicy
 from ppma.core.ingestor.ingestor import Ingestor
-from ppma.core.plugins.records import PluginKind
+from ppma.core.plugins.records import PluginKind, plugin_key
 from ppma.core.plugins.registry import PluginRegistry
+from ppma.core.records import SPACES_PREFIX, SYSTEM_SPACE
 from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD
 from ppma.core.triggers import (
     COMMAND_EXPIRY,
@@ -35,11 +38,11 @@ from ppma.core.triggers import (
     Trigger,
     UserMessageTrigger,
 )
-from ppma.core.v0.commits import Commit
+from ppma.core.v0.commits import Commit, decision
 from ppma.core.v0.events import PPMA_MISSION_REPORTED, Events, mission_message
 from ppma.core.v0.imports import IMPORT_IDLE, Imports
 from ppma.core.v0.timers import Timers
-from ppma.core.v0.wake import Wake, noop
+from ppma.core.v0.wake import Wake
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.storage.ports.read import EventLedgerReader, StateReader, StateRecord
 from ppma_contracts.dispatches import DispatchStatus
@@ -53,6 +56,16 @@ logger = logging.getLogger(__name__)
 UNTIL = "until"
 WAKE_ROUNDS = 5
 """How many consecutive wakes one surface-change trigger may run (coalesced records)."""
+
+
+@dataclass(frozen=True, slots=True)
+class PluginSeed:
+    """A plug-in the Core registers at every start (``--plugins``, the suite guide)."""
+
+    kind: str
+    name: str
+    body: Mapping[str, Any]
+    registered_by: str
 
 
 def _utcnow() -> datetime:
@@ -79,11 +92,13 @@ class EpistemicCoreV0:
         horizon: Callable[[], datetime] | None = None,
         trim_threshold: int = DEFAULT_TRIM_THRESHOLD,
         import_idle: timedelta = timedelta(minutes=10),
+        plugins: Sequence[PluginSeed] = (),
     ) -> None:
         self._committer = committer
         self._state = state
         self._clock = clock
         self._ids = ids
+        self._plugins = tuple(plugins)
         commit = Commit(
             committer,
             state,
@@ -97,12 +112,42 @@ class EpistemicCoreV0:
         self._events = Events(commit, ingestor, agent, ids=ids, trim_threshold=trim_threshold)
         self._wake = Wake(commit, commander, ids=ids)
         self._timers = Timers(commit, ingestor, commander, self._wake, ids=ids)
-        self._imports = Imports(commit, ingestor, ledger, ids=ids, idle=import_idle)
+        self._imports = Imports(
+            commit, ingestor, ledger, ids=ids, idle=import_idle, after_entries=self._after_entries
+        )
         self._ingest_locks: dict[str, asyncio.Lock] = {}
         self._command_locks: dict[str, asyncio.Lock] = {}
-        self._restored: set[str] = set()
 
     # ------------------------------------------------------------------ Core Protocol
+    async def start(self) -> None:
+        """Rebuild what lives in memory from state and seed the configured plug-ins.
+
+        The Runtime calls this before it routes anything, on every start: an import session left
+        open (a restart) holds the apps' events again from the first message, and the plug-ins
+        exist in this generation's store (a demo reset builds a new Core over a fresh one). A
+        seed whose stored record already carries the same body is left alone, so a resumed take
+        does not grow a plug-in version per restart; a rejected seed is logged and skipped.
+        """
+        for record in await self._state.list(SYSTEM_SPACE, prefix=SPACES_PREFIX):
+            await self._imports.restore(record.key.removeprefix(SPACES_PREFIX))
+        for seed in self._plugins:
+            try:
+                await self._seed(seed)
+            except ValueError:
+                logger.exception("v0: plug-in %s/%s was rejected", seed.kind, seed.name)
+
+    async def _seed(self, seed: PluginSeed) -> None:
+        stored = await self._state.get(SYSTEM_SPACE, plugin_key(PluginKind(seed.kind), seed.name))
+        if (
+            stored is not None
+            and stored.value.get("body") == dict(seed.body)
+            and stored.value.get("registered_by") == seed.registered_by
+        ):
+            return
+        await self.register_plugin(
+            seed.kind, seed.name, seed.body, registered_by=seed.registered_by
+        )
+
     async def ingest(self, message: Message) -> Ingested:
         """Record an inbound app event; note an import session's start or end."""
         result = await self._committer.record_inbound(message)
@@ -194,9 +239,6 @@ class EpistemicCoreV0:
     ) -> Handled:
         """Route one trigger to its handler; one commit per handle (plan §9.1 rule 1)."""
         space = trigger.space
-        if space not in self._restored:
-            self._restored.add(space)
-            await self._imports.restore(space)
         match trigger:
             case EventTrigger(message=message, seq=seq):
                 return await self._event(space, message, seq)
@@ -256,35 +298,47 @@ class EpistemicCoreV0:
         if kind == IMPORT_IDLE:
             async with self._ingest_lock(space):
                 return await self._imports.idle(trigger)
-        return Handled(
-            decision=noop(self._ids(), f"timer {trigger.timer_id} has no v0 rule"),
-            applied=await self._nothing(space),
+        return await self._noop(
+            space,
+            f"timer {trigger.timer_id} has no v0 rule",
+            trigger=f"timer:{trigger.timer_id}",
+            basis=(BasisRef("timer", trigger.timer_id),),
         )
 
     async def _surface_changed(self, trigger: SurfaceChangedTrigger) -> Handled:
         space = trigger.space
         lock = self._command_lock(space)
+        trigger_ref = f"surface:{trigger.version}"
         if lock.locked():
-            return Handled(
-                decision=noop(self._ids(), "a wake is running; this change joins the next one"),
-                applied=await self._nothing(space),
+            return await self._noop(
+                space, "a wake is running; this change joins the next one", trigger=trigger_ref
             )
         async with lock:
             handled: Handled | None = None
             for _ in range(WAKE_ROUNDS):
-                result = await self._wake.run(space, trigger=f"surface:{trigger.version}")
+                result = await self._wake.run(space, trigger=trigger_ref)
                 if result is None:
                     break
                 handled = result
             if handled is None:
-                return Handled(
-                    decision=noop(self._ids(), "no wake is due"), applied=await self._nothing(space)
-                )
+                return await self._noop(space, "no wake is due", trigger=trigger_ref)
             return handled
 
     # ------------------------------------------------------------------ helpers
-    async def _nothing(self, space: str) -> Applied:
-        return Applied(version=await self._state.version(space), commands=(), events=())
+    async def _noop(
+        self, space: str, rationale: str, *, trigger: str, basis: Sequence[BasisRef] = ()
+    ) -> Handled:
+        """Commit a NOOP decision: nothing changes, but the decision is on record (invariant 9),
+        so ``explain`` answers for every id the Runtime and the activity board see."""
+        decision_id = self._ids()
+
+        async def build(version: int) -> ActivationDecision:
+            return decision(decision_id, rationale=rationale, basis=basis, expected_version=version)
+
+        return await self._commit.apply(space, build, trigger=trigger)
+
+    async def _after_entries(self, space: str, handled: Handled, trigger: str) -> Handled:
+        return await self._events.after_entries(space, handled, trigger=trigger)
 
     def _ingest_lock(self, space: str) -> asyncio.Lock:
         return self._ingest_locks.setdefault(space, asyncio.Lock())

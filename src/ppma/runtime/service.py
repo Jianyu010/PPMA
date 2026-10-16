@@ -227,7 +227,13 @@ class Runtime:
         _observe(lambda: board.retry_done(trigger))
 
     async def start(self) -> None:
-        """Start every lane's worker pool."""
+        """Start every lane's worker pool.
+
+        The Core goes first: it rebuilds the in-memory flags the router reads (an open import
+        session) and seeds its configured plug-ins before any message can be routed, on every
+        generation (a demo reset builds a new Core over a fresh store).
+        """
+        await self._core.start()
         self.delivery.open()
         for lane in self._lanes.values():
             await lane.start()

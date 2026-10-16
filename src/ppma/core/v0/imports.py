@@ -4,12 +4,14 @@ An ``import.started`` opens a session: its record, an idle timer, and an in-memo
 router reads so the apps' events recorded meanwhile are held (no lane). ``import.finished`` (or
 the idle timer) closes it: the members are the app events recorded between the session's start
 and its close, chunked once and stored on the session record, then ingested one chunk per commit
-with the chunk count written alongside, so a lane retry resumes where it stopped. The last commit
-closes the session, discards the idle timer and leaves one ``batch_finished`` wake record.
+with the chunk count written alongside, so a lane retry resumes where it stopped. Each chunk's
+commit is followed by the ordinary post-entry hooks (the ``about_me`` announcement, the size
+check; rules 6 and 7). The last commit closes the session, discards the idle timer and leaves one
+``batch_finished`` wake record.
 """
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import timedelta
 from typing import Any
 
@@ -23,7 +25,7 @@ from ppma.core.surface.chunking import DEFAULT_TARGET_CHARS, chunk
 from ppma.core.triggers import TimerTrigger
 from ppma.core.v0.commits import Commit, decision
 from ppma.core.v0.timers import wake_delta
-from ppma.storage.ports.read import EventLedgerReader
+from ppma.storage.ports.read import EventLedgerReader, LedgerEntry
 from ppma_contracts.envelope import Message
 from ppma_contracts.standard import (
     COMMAND_OUTCOME,
@@ -73,6 +75,7 @@ class Imports:
         ids: Callable[[], str],
         idle: timedelta = timedelta(minutes=10),
         target_chars: int = DEFAULT_TARGET_CHARS,
+        after_entries: Callable[[str, Handled, str], Awaitable[Handled]] | None = None,
     ) -> None:
         self._commit = commit
         self._ingestor = ingestor
@@ -80,6 +83,8 @@ class Imports:
         self._ids = ids
         self._idle = idle
         self._target_chars = target_chars
+        # ``(space, handled, trigger)``: the facade's post-entry hooks, run after each chunk.
+        self._after_entries = after_entries
         self._open: dict[str, str] = {}
 
     # ------------------------------------------------------------------ the flag
@@ -184,10 +189,12 @@ class Imports:
                 trigger=f"timer:{trigger.timer_id}",
             )
         head = await self._ledger.head(space)
-        last = await self._ledger.read(space, after=max(head - 1, 0), limit=1)
+        newest = await self._newest_member(
+            space, started_seq=int(record.value["started_seq"]), head=head
+        )
         now = self._commit.clock()
-        if last and is_member(last[0].message) and now - last[0].recorded_at < self._idle:
-            due = last[0].recorded_at + self._idle
+        if newest is not None and now - newest.recorded_at < self._idle:
+            due = newest.recorded_at + self._idle
             deltas = [
                 timer_record(
                     idle_timer_id(import_id),
@@ -307,6 +314,8 @@ class Imports:
                     decision_id=decision_id,
                     trigger=trigger,
                 )
+                if self._after_entries is not None:
+                    handled = await self._after_entries(space, handled, trigger)
             await self._commit.committer.emit(
                 space,
                 PPMA_IMPORT_PROGRESS,
@@ -419,6 +428,24 @@ class Imports:
             after = page[-1].seq
         return members
 
+    async def _newest_member(
+        self, space: str, *, started_seq: int, head: int
+    ) -> LedgerEntry | None:
+        """The newest session member recorded after ``started_seq``, scanning back from ``head``.
+
+        The ledger's last entry may be an outcome or a user event that is not a member; the
+        idle rule asks when the last *member* arrived.
+        """
+        upper = head
+        while upper > started_seq:
+            lower = max(started_seq, upper - PAGE)
+            page = await self._ledger.read(space, after=lower, limit=upper - lower)
+            for entry in reversed(page):
+                if is_member(entry.message):
+                    return entry
+            upper = lower
+        return None
+
     async def _messages(self, space: str, ids: Sequence[str]) -> list[Message]:
         found: list[Message] = []
         for message_id in ids:
@@ -438,17 +465,7 @@ class Imports:
         basis: tuple[BasisRef, ...] = (),
         causation: Message | None = None,
     ) -> Handled:
-        from ppma.core.commit import Applied
-        from ppma.core.v0.wake import noop
-
         chosen = decision_id or self._ids()
-        if not deltas:
-            return Handled(
-                decision=noop(chosen, rationale, basis=basis),
-                applied=Applied(
-                    version=await self._commit.state.version(space), commands=(), events=()
-                ),
-            )
 
         async def build(version: int) -> ActivationDecision:
             return decision(

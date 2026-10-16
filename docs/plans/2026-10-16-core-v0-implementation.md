@@ -521,6 +521,12 @@ Constructor: `EpistemicCoreV0(committer, state, ledger: EventLedgerReader, inges
    recorded (`record_failure`: NOOP decision + `ppma.trigger_failed`), the fired timer completed or
    re-armed, and `handle` returns normally. Only `TransientInferenceError` propagates, before the
    first commit.
+10. **Stale timers do nothing**: a `TimerTrigger` whose `timer_key` record is gone or no longer
+    at `timer_version` was superseded by a later commit (a re-planned step, a re-armed check, an
+    expiry already settled); the handler commits a NOOP that says so and executes no effect.
+11. **Every NOOP is committed**: "no wake is due", "a wake is running", a stale timer, an unknown
+    timer kind, an import already closed are decisions under `decisions/` like any other, so the
+    id the Runtime and the activity board carry always answers `explain` (invariant 9).
 
 `handle(trigger, profile)`:
 
@@ -528,7 +534,7 @@ Constructor: `EpistemicCoreV0(committer, state, ledger: EventLedgerReader, inges
 |---|---|
 | `EventTrigger` `import.started` | writes `imports/<import_id>` = `{status: open, source, expected, started_seq, started_app, chunks: [], chunks_done: 0, failures: []}` + an `import_idle` timer (due now + `import_idle`); `UPDATE_STATE` |
 | `EventTrigger` import member | never reaches `handle`: the v0 router routes members to no lane (record only, §9.2) |
-| `EventTrigger` `import.finished` / `TimerTrigger import_idle` | `import_idle`: if the newest member was recorded less than `import_idle` ago, re-arm (complete this record, write the next) and stop; else close. Closing: members = the space's ledger entries with `started_seq < seq < close seq` that are app events (not `user.*`, `command.outcome`, `import.*`, `ppma.*`), plus any with `correlation_id == import_id`; chunk them once (§7), store `chunks`, then one `apply` per chunk (UPDATE_STATE; `chunks_done`), `ppma.import_progress` after each (targeted at `started_app`), `ppma.import_finished` at the end; the last commit writes `imports/<id>` closed, discards the idle timer, and `surface/wake/<decision_id>` with kind `batch_finished`. If the trigger's retries are exhausted, `record_failure` also closes the import as `failed` and emits `ppma.import_finished` with `failures`, so no event is ever held by a dead session |
+| `EventTrigger` `import.finished` / `TimerTrigger import_idle` | `import_idle`: if the newest member was recorded less than `import_idle` ago, re-arm (complete this record, write the next) and stop; else close. Closing: members = the space's ledger entries with `started_seq < seq < close seq` that are app events (not `user.*`, `command.outcome`, `import.*`, `ppma.*`), plus any with `correlation_id == import_id`; chunk them once (§7), store `chunks`, then one `apply` per chunk (UPDATE_STATE; `chunks_done`), `ppma.import_progress` after each (targeted at `started_app`) and the post-entry hooks of rule 6–7 (the `about_me` announcement, the size check and trim) after each chunk, `ppma.import_finished` at the end; the last commit writes `imports/<id>` closed, discards the idle timer, and `surface/wake/<decision_id>` with kind `batch_finished`. If the trigger's retries are exhausted, `record_failure` also closes the import as `failed` and emits `ppma.import_finished` with `failures`, so no event is ever held by a dead session |
 | `EventTrigger` `command.outcome` | under `ingest_lock`: label delta (as today), `surface/work/<command_id>` → `answered` with the outcome's `result`/`status`, `scheduler/timers/expiry:<command_id>` discarded; then `ingestor.ingest(skip_gate=True)`; the wake record carries kind `answer`; one commit |
 | other `EventTrigger` | under `ingest_lock`: `ingestor.ingest(skip_gate=<rule 1>)`; one commit (`apply`); then rule 6 |
 | `UserMessageTrigger` | `converse.reply` ask (prompts doc §10) over the external surface and open work; NOOP with `reply` |
@@ -536,7 +542,7 @@ Constructor: `EpistemicCoreV0(committer, state, ledger: EventLedgerReader, inges
 | `TimerTrigger plan_step` | under `command_lock`: stale → `discarded`; effect → calibrated command commit (+ work record, next occurrence's timer, this record completed); review → `commander.wake` with kind `plan_step` and the step's question (same commit as the record's completion) |
 | `TimerTrigger plan_end` | plan `ended`, pending timers of that version discarded, record completed |
 | `TimerTrigger until` | under `ingest_lock`: stale (entry retired or `until` moved later) → `discarded`; else `commander.exit_check`: `keep` → `ingestor.keep` (new `until`, new timer); `let_go` → `ingestor.let_go`; `act` → `ingestor.keep` with `until` + 24 h and a wake record of kind `until`; the record is completed in the same commit. A failed check is recorded and the entry re-checked 24 h later |
-| `SurfaceChangedTrigger` | if `command_lock` is held → NOOP; else under it: read `surface/wake/*`; none → NOOP without a model call; else `commander.wake(woke_by)` and commit (rule 4) with calibrated confidences, the work records (`surface/work/<command_id>` for each issued command, `surface/work/<dispatch_id>` for a dispatch), plan deltas, `scheduler/timers/expiry:<command_id>` per issued command, and the deletion of the wake records read; then loop (rule 5) |
+| `SurfaceChangedTrigger` | if `command_lock` is held → a committed NOOP (rule 11); else under it: read `surface/wake/*`; none → a committed NOOP without a model call; else `commander.wake(woke_by)` and commit (rule 4) with calibrated confidences, the work records (`surface/work/<command_id>` for each issued command, `surface/work/<dispatch_id>` for a dispatch), plan deltas, `scheduler/timers/expiry:<command_id>` per issued command, and the deletion of the wake records read; then loop (rule 5) |
 | `DispatchResultTrigger` | one commit: `dispatches/<id>` → completed/failed (as the legacy `_handle_dispatch_result` does), `surface/work/<dispatch_id>` answered with the report and proposals, the Ingestor's deltas for the report (`ingestor.ingest` over a synthetic `ppma.mission_reported` message, skip gate), a wake record of kind `mission_report`; the `ppma.mission_reported` event itself is emitted with a deterministic id after the commit |
 
 Decision records carry the usual fields plus `basis` entries of kinds `event`, `memory` (entry
@@ -667,6 +673,18 @@ the Runtime ↔ Missions seam (§12 deviation 9).
 12. **Command expiries are committed timers under v0** (`scheduler/timers/expiry:<id>`), so a
     restart cannot leave open work pending forever; the legacy in-memory `ExpiryTimers` path stays
     for `--core legacy`.
+13. **v0 is a second Core, not a second path inside the legacy one.** AGENTS.md §7 names
+    `Deliberation.run` as the single reasoning entry point; v0 does not call it. The rule guards
+    against two reasoning paths in one Core, and v0 keeps that guarantee for itself: every model
+    question goes through `ask`, every trigger through `EpistemicCoreV0.handle`, every change
+    through the `Committer`. `--core` selects one Core per process (plan §9.2); the two never run
+    together, and the legacy pipeline retires with the main swap (#278), when AGENTS.md §7 names
+    `handle` instead. Until then the rule reads per Core.
+14. **The Core has a `start`.** The Runtime calls `Core.start()` before it routes anything, on
+    every generation: the v0 facade rebuilds the import-session flag the router reads from
+    `imports/*` records of every marked space, and registers the configured plug-in seeds
+    (`--plugins`, the suite guide) in that generation's store, skipping a seed whose stored body is
+    unchanged. The legacy Core's `start` is a no-op.
 
 ## 13. Milestone order and parallelism
 

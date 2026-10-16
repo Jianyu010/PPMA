@@ -19,7 +19,7 @@ import itertools
 import os
 import tempfile
 import tomllib
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
@@ -32,11 +32,9 @@ from ppma.api.auth import DevTokenAuth
 from ppma.bootstrap.demo_config import SuiteGuide, load_guide
 from ppma.bootstrap.v0 import (
     AGENTS,
-    PluginFile,
     build_agent,
     is_live,
     load_plugin_dir,
-    register_plugins,
     wire_v0,
 )
 from ppma.core.calibration import FixedCalibrator
@@ -47,7 +45,7 @@ from ppma.core.expiry import ExpiryPolicy
 from ppma.core.gate import Gate
 from ppma.core.observations import Observation, Observer, StateObserved
 from ppma.core.pipeline import Pipeline
-from ppma.core.v0 import EpistemicCoreV0
+from ppma.core.v0 import PluginSeed
 from ppma.core.views import Views
 from ppma.hyper_agent.adapters.harnesses.demo import DemoHarness
 from ppma.hyper_agent.adapters.harnesses.fake import FakeHarness
@@ -202,6 +200,7 @@ def _wire(
     after_id: str | None = None,
     core: str = "legacy",
     agent: Agent | None = None,
+    plugins: Sequence[PluginSeed] = (),
     live: bool = False,
     inbound_max_hold: float = 60.0,
 ) -> tuple[Runtime, Core, Views]:
@@ -250,6 +249,7 @@ def _wire(
             close=close,
             ids=ids,
             calibrator=calibrator,
+            plugins=plugins,
             live=live,
             inbound_max_hold=inbound_max_hold,
         )
@@ -374,11 +374,13 @@ def _wire_v0(
     close: tuple[Callable[[], Awaitable[None]], ...],
     ids: Callable[[], str],
     calibrator: FixedCalibrator | None,
+    plugins: Sequence[PluginSeed],
     live: bool,
     inbound_max_hold: float,
 ) -> tuple[Runtime, Core, Views]:
     """The v0 half of ``_wire``: the facade, its views and harness, a Runtime with the
-    scheduler on in every profile (plans and ``until`` checks are committed timers)."""
+    scheduler on in every profile (plans and ``until`` checks are committed timers). The
+    plug-in seeds are the Core's: it registers them on every start (``Core.start``)."""
     wired = wire_v0(
         committer,
         state,
@@ -388,6 +390,7 @@ def _wire_v0(
         clock=clock,
         ids=ids,
         horizon=horizon,
+        plugins=plugins,
     )
     activity = DemoActivity(sim_clock=clock, wall_clock=_utcnow, state=state) if demo else None
     router: Routing = wired.router
@@ -455,14 +458,12 @@ def _build_fake(
     *,
     core: str = "legacy",
     agent: Agent | None = None,
-    plugins: list[PluginFile] | None = None,
+    plugins: Sequence[PluginSeed] = (),
 ) -> FastAPI:
-    runtime, built_core, views = _wire(sandbox_root, core=core, agent=agent)
+    runtime, built_core, views = _wire(sandbox_root, core=core, agent=agent, plugins=plugins)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        if plugins and isinstance(built_core, EpistemicCoreV0):
-            await register_plugins(built_core, plugins)
         await runtime.start()
         try:
             yield
@@ -486,12 +487,14 @@ def _build_demo(
     take: TakeDirectory | None = None,
     resume_start: datetime | None = None,
     core: str = "legacy",
-    agent: Agent | None = None,
-    plugins: list[PluginFile] | None = None,
+    agent_factory: Callable[[Callable[[], datetime]], Agent] | None = None,
+    plugins: Sequence[PluginSeed] = (),
     live: bool = False,
     inbound_max_hold: float = 60.0,
 ) -> FastAPI:
     # The first take of a process is generation 0; each reset builds the next (ids stay unique).
+    # ``agent_factory`` builds the v0 agent per generation on that generation's clock: the
+    # Commander's deadlines are simulated time, so the agent must measure them with the same clock.
     generations = itertools.count()
     first = True
     high_water: str | None = None
@@ -541,7 +544,8 @@ def _build_demo(
             intake_batch_size=intake_batch_size,
             after_id=after_id,
             core=core,
-            agent=agent,
+            agent=agent_factory(clock.now) if agent_factory is not None else None,
+            plugins=plugins,
             live=live,
             inbound_max_hold=inbound_max_hold,
         )
@@ -572,8 +576,6 @@ def _build_demo(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await controller.start()
-        if plugins and isinstance(controller.current.core, EpistemicCoreV0):
-            await register_plugins(controller.current.core, plugins)
         try:
             yield
         finally:
@@ -615,7 +617,8 @@ def build(
     ``sandbox_root`` defaults to a fresh temp directory; dispatch workspaces are created under it
     on demand. ``inference``/``cassette``/``calibration`` apply to the ``demo`` profile only;
     ``fake`` is unchanged. ``settle_timeout`` (demo only) bounds a clock move's settle wait; the
-    default is 5 s for ``builtin``/``replay`` and 600 s for ``llm``/``record``.
+    default is 5 s for ``builtin``/``replay``, 600 s for ``llm``/``record`` and 1800 s when
+    ``core="v0"`` runs a live agent; a value given explicitly is kept as it is.
     ``intake_batch_size`` (demo only) groups held events into one ``memory.interpret`` call; it
     defaults to 1 for the built-in fixtures and 25 for ``llm``/``record``/``replay`` (PPMA#168).
     ``take_dir``/``resume`` (demo only) put the take in a fixed directory that survives a restart
@@ -643,10 +646,14 @@ def build(
         raise ValueError("resume requires a take_dir")
     if inference in {"record", "replay"} and cassette is None:
         raise ValueError("record/replay inference requires a cassette path")
+    live = core == "v0" and is_live(agent, inference)
     if settle_timeout is None:
-        settle_timeout = (
-            LIVE_SETTLE_TIMEOUT_S if inference in {"llm", "record"} else SETTLE_TIMEOUT_S
-        )
+        if live:
+            settle_timeout = V0_LIVE_SETTLE_TIMEOUT_S
+        elif inference in {"llm", "record"}:
+            settle_timeout = LIVE_SETTLE_TIMEOUT_S
+        else:
+            settle_timeout = SETTLE_TIMEOUT_S
     if settle_timeout <= 0:
         raise ValueError(f"settle_timeout must be greater than 0 seconds, got {settle_timeout!r}")
     if intake_batch_size is None:
@@ -662,17 +669,15 @@ def build(
         loaded_guide = load_guide(suite_guide)
         if loaded_guide is not None:
             plugin_files.append(
-                PluginFile(
+                PluginSeed(
                     kind="guide",
                     name="guide",
                     body={"text": loaded_guide.content},
                     registered_by="config",
                 )
             )
-    v0_agent: Agent | None = None
-    live = False
+    agent_factory: Callable[[Callable[[], datetime]], Agent] | None = None
     if core == "v0":
-        live = is_live(agent, inference)
         v0_cassette: CassetteStore | None = None
         if inference in {"record", "replay"}:
             assert cassette is not None
@@ -680,20 +685,27 @@ def build(
                 cassette, mode="replay" if inference == "replay" else "record"
             )
         v0_client = build_llm_client() if agent == "openai" and inference != "replay" else None
-        v0_agent = agent_instance or build_agent(
-            agent,
-            clock=_utcnow,
-            model=agent_model,
-            client=v0_client,
-            cassette=v0_cassette,
-            inference_mode=inference,
-        )
-        if settle_timeout == SETTLE_TIMEOUT_S and live:
-            settle_timeout = V0_LIVE_SETTLE_TIMEOUT_S
+
+        def agent_factory(clock: Callable[[], datetime]) -> Agent:
+            # An agent handed in (tests) brings its own clock; a built one takes the caller's.
+            return agent_instance or build_agent(
+                agent,
+                clock=clock,
+                model=agent_model,
+                client=v0_client,
+                cassette=v0_cassette,
+                inference_mode=inference,
+            )
+
     if profile != "demo":
         sandbox_root = sandbox_root or Path(tempfile.mkdtemp(prefix="ppma-sandbox-"))
         sandbox_root.mkdir(parents=True, exist_ok=True)
-        return _build_fake(sandbox_root, core=core, agent=v0_agent, plugins=plugin_files or None)
+        return _build_fake(
+            sandbox_root,
+            core=core,
+            agent=agent_factory(_utcnow) if agent_factory is not None else None,
+            plugins=plugin_files,
+        )
 
     take = TakeDirectory(take_dir) if take_dir is not None else None
     resume_start = take.prepare(resume=resume) if take is not None else None
@@ -725,8 +737,8 @@ def build(
         take=take,
         resume_start=resume_start,
         core=core,
-        agent=v0_agent,
-        plugins=plugin_files or None,
+        agent_factory=agent_factory,
+        plugins=plugin_files,
         live=live,
         inbound_max_hold=V0_LIVE_MAX_HOLD_S if live else 60.0,
     )

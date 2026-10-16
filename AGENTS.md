@@ -178,9 +178,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   readable `explain`, the Ingestor, import sessions with batch intake, the Commander with
   plans and missions through `ask`, trimming) over the same Runtime and stores; `--agent
   {fake,claude-code,openai}` names the agent behind every model question. `--core legacy`
-  (default) and the fixture take are unchanged. Contract: additive `import.*` session types
-  and `Explanation.summary`/`steps` (Unreleased). The plan and its deviations from the spec:
-  `docs/plans/2026-10-16-core-v0-implementation.md` (§12); ADRs follow on acceptance.
+  (default) and the fixture take are unchanged. Contract: `import.*` session types and
+  `Explanation.summary`/`steps` (additive), and `import` becomes a reserved namespace, so the
+  package is `0.3.0` (unreleased; a minor bump, since an app id 0.2.0 accepted is now invalid).
+  Review fixes after the first round (Codex): `Core.start()` restores the open-import flag and
+  seeds plug-ins on every generation, stale timer triggers do nothing, every NOOP is a committed
+  decision, import chunks run the post-entry hooks, the demo agent reads the demo clock. The plan
+  and its deviations from the spec: `docs/plans/2026-10-16-core-v0-implementation.md` (§12);
+  ADRs follow on acceptance.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).

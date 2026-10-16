@@ -87,6 +87,9 @@ class EpistemicCore:
         self._horizon = clock if horizon is None else horizon
         self._space_locks: dict[str, asyncio.Lock] = {}
 
+    async def start(self) -> None:
+        """Nothing to restore: the legacy pipeline keeps no in-memory flags (the v0 facade does)."""
+
     async def ingest(self, message: Message) -> Ingested:
         """Record an inbound app event through the ledger (dedupe is the ledger's concern)."""
         result = await self._committer.record_inbound(message)
@@ -350,6 +353,8 @@ class Core(Protocol):
     Implemented by ``EpistemicCore`` (the legacy pipeline) and ``ppma.core.v0.EpistemicCoreV0``;
     ``bootstrap`` picks one per ``--core``. Everything here commits through the ``Committer``.
     """
+
+    async def start(self) -> None: ...
 
     async def ingest(self, message: Message) -> Ingested: ...
 

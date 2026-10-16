@@ -321,8 +321,12 @@ modules and their record shapes; its §12 lists where the code deviates from the
   Commander's commit (coalescing and restart recovery follow from state), fired timers completed
   in their own commit, durable command expiries, import sessions resumable across a lane retry,
   `about_me` as the external surface, every failure contained and recorded (`ppma.trigger_failed`
-  plus an explainable NOOP). `core/asking.py` is the Core's side of `ask`: the preamble, typed
-  JSON asks and the cost per decision.
+  plus an explainable NOOP); every NOOP is a committed decision, so `explain` answers for each id
+  the Runtime sees. `Core.start()` runs before the Runtime routes anything, on every generation:
+  it restores the open-import flag from state and seeds the configured plug-ins. v0 does not run
+  through `Deliberation.run`: it is a second Core selected by `--core`, with one `handle` entry
+  point of its own (plan §12, deviation 13). `core/asking.py` is the Core's side of `ask`: the
+  preamble, typed JSON asks and the cost per decision.
 - **Agents** (`hyper_agent/adapters/agents/`) ─ `fake` (scriptable per task; every test),
   headless Claude Code (`claude -p`, the development agent), OpenAI-compatible, record/replay, a
   routing table by task and media class; missions run as one `mission.run` ask (`AskHarness`).

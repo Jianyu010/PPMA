@@ -18,7 +18,7 @@ import pytest
 
 from ppma.core.calibration import FixedCalibrator
 from ppma.core.commander.plan_timers import PLAN_STEP
-from ppma.core.triggers import BACKGROUND, TimerTrigger
+from ppma.core.triggers import BACKGROUND, COMMAND_EXPIRY, SurfaceChangedTrigger, TimerTrigger
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent, default_answer
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma.hyper_agent.ports.errors import (
@@ -815,3 +815,92 @@ async def test_rule_11_an_oversize_surface_whose_trim_fails_is_recorded(tmp_path
 
         await _next_command_issues(app, agent, "Fine")
         assert len(v0.requests_for(agent, "ingest.trim")) == 2
+
+
+# ---------------------------------------------------------------- rules 10 and 11 (plan §9.1)
+
+
+@pytest.mark.anyio
+async def test_a_stale_timer_trigger_executes_nothing_and_is_on_record(tmp_path: Path) -> None:
+    """A trigger whose timer record moved on (rewritten after the scheduler read it) must not run
+    its effect: a stale command-expiry labels no ``no_outcome``; it commits a NOOP that explains."""
+
+    def nudge(request: AskRequest) -> dict[str, Any]:
+        return v0.decide([v0.notify_in_view(request)], review="A page worth a nudge.")
+
+    agent = FakeAgent(
+        {"ingest.extract": v0.extract_title, "command.decide": nudge}, clock=v0.utcnow
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
+        command = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
+        key = f"scheduler/timers/expiry:{command.id}"
+        record = await v0.state_of(app).get(SPACE, key)
+        assert record is not None
+        assert record.value["status"] == "pending"
+
+        stale = TimerTrigger(
+            space=SPACE,
+            timer_id=f"expiry:{command.id}",
+            fired_at=datetime.now(UTC),
+            payload={
+                "kind": COMMAND_EXPIRY,
+                "command_id": command.id,
+                "timer_key": key,
+                "timer_version": record.version + 1,
+            },
+        )
+        handled = await app.state.core.handle(stale, BACKGROUND)
+        assert handled.decision.kind.value == "noop"
+        assert handled.decision.rationale.startswith("stale timer")
+        assert f"calibration/labels/{command.id}" not in await v0.records(app, "calibration/")
+        work = await v0.records(app, "surface/work/")
+        assert work[f"surface/work/{command.id}"]["status"] == "open"
+        timer = await v0.state_of(app).get(SPACE, key)
+        assert timer is not None
+        assert timer.value["status"] == "pending"
+        # the NOOP is a committed decision: explain answers for it
+        explanation = await v0.explain(app, handled.decision.decision_id)
+        assert "stale timer" in explanation.rationale
+
+        # the current version still fires
+        current = TimerTrigger(
+            space=SPACE,
+            timer_id=f"expiry:{command.id}",
+            fired_at=datetime.now(UTC),
+            payload={
+                "kind": COMMAND_EXPIRY,
+                "command_id": command.id,
+                "timer_key": key,
+                "timer_version": record.version,
+            },
+        )
+        handled = await app.state.core.handle(current, BACKGROUND)
+        assert handled.decision.kind.value == "update_state"
+        labels = await v0.records(app, "calibration/labels/")
+        assert labels[f"calibration/labels/{command.id}"]["status"] == "no_outcome"
+
+
+@pytest.mark.anyio
+async def test_a_noop_is_a_committed_decision(tmp_path: Path) -> None:
+    """ "No wake is due" and an unknown timer kind are decisions on record (invariant 9): the id
+    the Runtime carries answers ``explain``."""
+    agent = FakeAgent({"command.decide": v0.SILENT_DECIDE}, clock=v0.utcnow)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        version = await v0.state_of(app).version(SPACE)
+        quiet = SurfaceChangedTrigger(SPACE, (), datetime.now(UTC), version)
+        handled = await app.state.core.handle(quiet, BACKGROUND)
+        assert handled.decision.kind.value == "noop"
+        assert handled.decision.rationale == "no wake is due"
+        explanation = await v0.explain(app, handled.decision.decision_id)
+        assert explanation.rationale == "no wake is due"
+
+        odd = TimerTrigger(
+            space=SPACE, timer_id="odd:1", fired_at=datetime.now(UTC), payload={"kind": "odd"}
+        )
+        handled = await app.state.core.handle(odd, BACKGROUND)
+        assert handled.decision.kind.value == "noop"
+        decisions = await v0.records(app, "decisions/")
+        assert f"decisions/{handled.decision.decision_id}" in decisions
+        assert not v0.requests_for(agent, "command.decide")

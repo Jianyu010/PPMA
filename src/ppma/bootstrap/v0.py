@@ -9,11 +9,10 @@ facade over the shared stores; ``load_plugin_dir`` reads a suite's plug-ins (``*
 
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 from ppma.core.calibration import Calibrator
 from ppma.core.commander.commander import Commander
@@ -22,7 +21,7 @@ from ppma.core.expiry import ExpiryPolicy
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD
-from ppma.core.v0 import EpistemicCoreV0
+from ppma.core.v0 import EpistemicCoreV0, PluginSeed
 from ppma.core.views_v0 import ViewsV0
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
@@ -106,10 +105,12 @@ def wire_v0(
     horizon: Callable[[], datetime] | None = None,
     expiry: ExpiryPolicy | None = None,
     trim_threshold: int = DEFAULT_TRIM_THRESHOLD,
+    plugins: Sequence[PluginSeed] = (),
 ) -> WiredV0:
     """Build the v0 object graph over the shared stores (plan §9.2).
 
-    ``trim_threshold`` is the facade's surface size limit (tests lower it to exercise the trim).
+    ``trim_threshold`` is the facade's surface size limit (tests lower it to exercise the trim);
+    ``plugins`` are the seeds the Core registers at every start (``--plugins``, the suite guide).
     """
     registry = PluginRegistry(state)
     policy = expiry or ExpiryPolicy()
@@ -129,6 +130,7 @@ def wire_v0(
         ids=ids,
         horizon=horizon,
         trim_threshold=trim_threshold,
+        plugins=plugins,
     )
     return WiredV0(
         core=core,
@@ -138,17 +140,7 @@ def wire_v0(
     )
 
 
-@dataclass(frozen=True, slots=True)
-class PluginFile:
-    """One plug-in read from a directory: what ``register_plugin`` takes."""
-
-    kind: str
-    name: str
-    body: dict[str, Any]
-    registered_by: str
-
-
-def load_plugin_dir(directory: Path) -> list[PluginFile]:
+def load_plugin_dir(directory: Path) -> list[PluginSeed]:
     """Read a suite's plug-ins: ``*.json`` files and an optional ``guide.md``.
 
     A JSON file holds ``{"kind": "category|verb|usage", "name": ..., "registered_by": <app>,
@@ -156,14 +148,14 @@ def load_plugin_dir(directory: Path) -> list[PluginFile]:
     """
     if not directory.is_dir():
         raise ValueError(f"plug-in directory not found: {directory}")
-    found: list[PluginFile] = []
+    found: list[PluginSeed] = []
     for path in sorted(directory.glob("*.json")):
         raw = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
             raise ValueError(f"plug-in file {path} must hold one JSON object")
         try:
             found.append(
-                PluginFile(
+                PluginSeed(
                     kind=str(raw["kind"]),
                     name=str(raw["name"]),
                     body=dict(raw["body"]),
@@ -175,7 +167,7 @@ def load_plugin_dir(directory: Path) -> list[PluginFile]:
     guide = directory / "guide.md"
     if guide.is_file():
         found.append(
-            PluginFile(
+            PluginSeed(
                 kind="guide",
                 name="guide",
                 body={"text": guide.read_text(encoding="utf-8")},
@@ -183,14 +175,3 @@ def load_plugin_dir(directory: Path) -> list[PluginFile]:
             )
         )
     return found
-
-
-async def register_plugins(core: EpistemicCoreV0, plugins: list[PluginFile]) -> None:
-    """Register every plug-in; a rejected one is logged and skipped (the Core keeps running)."""
-    for plugin in plugins:
-        try:
-            await core.register_plugin(
-                plugin.kind, plugin.name, plugin.body, registered_by=plugin.registered_by
-            )
-        except ValueError:
-            logger.exception("plug-in %s/%s was rejected", plugin.kind, plugin.name)

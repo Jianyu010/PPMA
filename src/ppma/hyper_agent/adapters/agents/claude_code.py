@@ -25,6 +25,7 @@ and is a ``TransientInferenceError`` (the lane retries). Stdlib only (invariant 
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shutil
@@ -109,7 +110,8 @@ class ClaudeCodeAgent:
         limit = self._limit(request)
         workdir = self._cwd if self._cwd is not None else Path(tempfile.mkdtemp(prefix="ppma-ask-"))
         try:
-            files = _write_binary_attachments(request, workdir)
+            # File writes are blocking I/O; they run in a worker thread (AGENTS.md §7).
+            files = await asyncio.to_thread(_write_binary_attachments, request, workdir)
             prompt = render_prompt(request, files=files)
             argv = self._argv(request, workdir, with_files=bool(files))
             env = scrub_env(self._environ if self._environ is not None else os.environ)
@@ -126,7 +128,7 @@ class ClaudeCodeAgent:
             return await answer_with_reask(request, call)
         finally:
             if self._cwd is None:
-                shutil.rmtree(workdir, ignore_errors=True)
+                await asyncio.to_thread(shutil.rmtree, workdir, ignore_errors=True)
 
     def _limit(self, request: AskRequest) -> float:
         limit = self._timeout if self._timeout is not None else request.budget.max_seconds
