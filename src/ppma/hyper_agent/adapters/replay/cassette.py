@@ -5,17 +5,15 @@ deterministically with no model call (``docs/plans/2026-10-09-route-a-health-dem
 file is one JSON document, read and validated whole with strict Pydantic models (``extra="forbid"``)
 and written whole to a temp file that is moved into place with ``os.replace`` (atomic).
 
-This module owns no port itself; the replay wrappers in ``..adapters.models.replay``,
-``..adapters.harnesses.replay`` and ``..adapters.agents.replay`` use it. Provenance is recorded
-verbatim and replay only prefixes the adapter id, so a result identifies its original source and
-the replay wrapper (invariant 9) and never promotes a raw confidence to calibrated (invariant 10).
+This module owns no port itself; the replay wrapper in ``..adapters.agents.replay`` uses it.
+Provenance is recorded verbatim and replay only prefixes the adapter id, so a result identifies
+its original source and the replay wrapper (invariant 9) and never promotes a raw confidence to
+calibrated (invariant 10).
 """
 
 from __future__ import annotations
 
 import asyncio
-import base64
-import binascii
 import hashlib
 import json
 import math
@@ -24,9 +22,9 @@ import tempfile
 from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from ppma.hyper_agent.ports import ModelProvenance, PermanentInferenceError, Usage
 
@@ -157,97 +155,6 @@ def usage_from_payload(payload: UsagePayload) -> Usage:
     )
 
 
-class DecisionPayload(_Payload):
-    """A recorded ``decide`` decision; probabilities are finite, cover options and sum to 1."""
-
-    value: str
-    probabilities: dict[str, float]
-    calibrated: bool
-    provenance: ProvenancePayload
-
-    @field_validator("probabilities")
-    @classmethod
-    def _probabilities_valid(cls, value: dict[str, float]) -> dict[str, float]:
-        if not value:
-            raise ValueError("probabilities must not be empty")
-        total = 0.0
-        for option, probability in value.items():
-            if not math.isfinite(probability) or not 0.0 <= probability <= 1.0:
-                raise ValueError(f"probability for {option!r} must be finite and in [0, 1]")
-            total += probability
-        if abs(total - 1.0) > 1e-6:
-            raise ValueError(f"probabilities must sum to 1, got {total!r}")
-        return value
-
-    @model_validator(mode="after")
-    def _value_is_a_probable_option(self) -> DecisionPayload:
-        if self.value not in self.probabilities:
-            raise ValueError(f"decision value {self.value!r} is not in probabilities")
-        return self
-
-
-class ExtractionPayload(_Payload):
-    """A recorded ``extract`` value: validated against the requested schema at replay."""
-
-    value: Any
-    confidence: float | None = None
-    calibrated: bool
-    provenance: ProvenancePayload
-
-    @field_validator("confidence")
-    @classmethod
-    def _confidence_in_range(cls, value: float | None) -> float | None:
-        return _check_confidence(value)
-
-
-class PerceptionPayload(_Payload):
-    """A recorded ``perceive`` result."""
-
-    text: str
-    confidence: float | None = None
-    calibrated: bool
-    provenance: ProvenancePayload
-
-    @field_validator("confidence")
-    @classmethod
-    def _confidence_in_range(cls, value: float | None) -> float | None:
-        return _check_confidence(value)
-
-
-class GenerationPayload(_Payload):
-    """A recorded ``generate`` result."""
-
-    text: str
-    usage: UsagePayload
-    provenance: ProvenancePayload
-
-
-class ArtifactPayload(_Payload):
-    """A dispatch artifact: a deterministic content ref (sha256) plus its bytes (base64)."""
-
-    path: str
-    mime_type: str | None = None
-    description: str = ""
-    sha256: str
-    content_b64: str
-
-    @field_validator("sha256")
-    @classmethod
-    def _digest_is_hex(cls, value: str) -> str:
-        if len(value) != 64 or any(char not in "0123456789abcdef" for char in value):
-            raise ValueError("sha256 must be 64 lowercase hex characters")
-        return value
-
-    @field_validator("content_b64")
-    @classmethod
-    def _content_is_base64(cls, value: str) -> str:
-        try:
-            base64.b64decode(value, validate=True)
-        except (binascii.Error, ValueError) as exc:
-            raise ValueError("content_b64 is not valid base64") from exc
-        return value
-
-
 class AskPayload(_Payload):
     """A recorded ``ask`` answer: ``text``, ``value`` (the JSON) or ``options``, per the shape."""
 
@@ -279,20 +186,6 @@ class AskPayload(_Payload):
         return value
 
 
-class HarnessPayload(_Payload):
-    """A recorded ``Harness.run`` result (a proposal: report, evidence, artifacts, usage)."""
-
-    dispatch_id: str
-    outcome: Literal["completed", "failed", "stopped", "budget_exceeded", "timed_out"]
-    report: str
-    evidence: list[str] = Field(default_factory=list)
-    artifacts: list[ArtifactPayload] = Field(default_factory=list)
-    log: str = ""
-    proposed_delta: dict[str, Any] | None = None
-    usage: UsagePayload
-    provenance: ProvenancePayload
-
-
 class _Record(BaseModel):
     """Base for a cassette record: a request key plus a typed response."""
 
@@ -302,44 +195,6 @@ class _Record(BaseModel):
     task: str
 
 
-class DecideRecord(_Record):
-    """A recorded ``decide`` request/response pair."""
-
-    port: Literal["decide"] = "decide"
-    response: DecisionPayload
-
-
-class ExtractRecord(_Record):
-    """A recorded ``extract`` request/response pair, tagged with the requested schema name."""
-
-    port: Literal["extract"] = "extract"
-    schema_name: str
-    response: ExtractionPayload
-
-
-class PerceiveRecord(_Record):
-    """A recorded ``perceive`` request/response pair."""
-
-    port: Literal["perceive"] = "perceive"
-    response: PerceptionPayload
-
-
-class GenerateRecord(_Record):
-    """A recorded ``generate`` or ``stream`` request/response pair."""
-
-    port: Literal["generate"] = "generate"
-    method: Literal["generate", "stream"]
-    response: GenerationPayload
-    chunks: list[str] = Field(default_factory=list)
-
-
-class HarnessRecord(_Record):
-    """A recorded ``Harness.run`` request/response pair."""
-
-    port: Literal["harness"] = "harness"
-    response: HarnessPayload
-
-
 class AskRecord(_Record):
     """A recorded ``ask`` request/response pair (the agent port, spec §13)."""
 
@@ -347,13 +202,10 @@ class AskRecord(_Record):
     response: AskPayload
 
 
-AnyRecord = (
-    DecideRecord | ExtractRecord | PerceiveRecord | GenerateRecord | HarnessRecord | AskRecord
-)
-Record = Annotated[
-    DecideRecord | ExtractRecord | PerceiveRecord | GenerateRecord | HarnessRecord | AskRecord,
-    Field(discriminator="port"),
-]
+AnyRecord = AskRecord
+"""Every record kind a cassette may hold (``ask`` only since #278 S3)."""
+
+Record = AskRecord
 
 
 class CassetteFile(BaseModel):

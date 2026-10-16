@@ -395,8 +395,7 @@ the initial demo clock to that date at 06:00 UTC and anchors readable fixtures' 
 `fake`; `--agent-model` for Claude Code; `openai` reads `PPMA_LLM_*`), `--plugins <dir>` registers
 a suite's plug-ins at startup, and `--inference record|replay --cassette <file>` records the
 agent's answers or replays them with no model call (a miss fails the trigger loudly). The
-hand-written fixture inference of the legacy pipeline is gone (#278 S1); `docs/fixtures.md`
-describes the adapters that remain until S3.
+hand-written fixture inference of the legacy pipeline is gone (#278 S1, S3).
 
 Commands include their decision ids for explanation; model provenance and cost are in the decision
 basis. The Core calibrates every emitted confidence (`--calibration` loads the suite's priors,

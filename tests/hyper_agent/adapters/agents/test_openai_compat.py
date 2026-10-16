@@ -11,8 +11,8 @@ from typing import Any
 
 import pytest
 
+from ppma.hyper_agent.adapters.agents.llm_client import LLMClient, LLMTransientError
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
-from ppma.hyper_agent.adapters.models.llm import LLMClient, LLMTransientError
 from ppma.hyper_agent.ports import (
     AnswerShapeError,
     AskBudget,

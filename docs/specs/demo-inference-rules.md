@@ -1,5 +1,8 @@
 # Demo inference rules — the hand-coded behaviour behind `builtin:demo-health`
 
+> **Historical.** This spec describes the built-in demo inference, removed with #278 (S1 and S3,
+> `docs/plans/2026-10-16-main-swap.md`). The Core that runs is `epistemic-core-v0.md`.
+
 **Issue:** PPMA#106. **Line numbers:** at commit `4f003e9` (branch `docs/issue-106-rule-inventory`).
 
 ## What this is

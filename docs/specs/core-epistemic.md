@@ -1,5 +1,8 @@
 # Core epistemic — context selection (PPMA#112)
 
+> **Historical.** This spec describes the legacy Epistemic Core pipeline, removed with #278 (S1 and S3,
+> `docs/plans/2026-10-16-main-swap.md`). The Core that runs is `epistemic-core-v0.md`.
+
 Every model question used to receive the whole compiled context (`Pipeline._context`) as JSON:
 memory, hubs, state records, manifests, the trigger and the guide. That grows with the user's
 history and cost, raises latency, can exceed a model's context window, and buries the facts that

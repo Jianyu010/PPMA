@@ -48,7 +48,7 @@ hints at the component or port closest to them.
 | **North** | Apps: native apps (App SDK), or existing third-party apps through `ppma-bridge` connectors | The user's world: facts in, commands out | **North contract v0** (`docs/contract.md`), public and versioned | Built; bridge planned (#137) |
 | **West** | Agents that *consult* PPMA (a chat agent, the user's assistant) | Read-only use of memory; what they do comes back as ordinary events from the north (ADR-0020) | Memory views, `explain`, `recall` (planned), exposed over MCP | Views and `explain` built; `recall` and MCP planned (#94) |
 | **East** | Third-party agents (Claude Code, Codex, opencode, …) | Work PPMA *delegates*: autonomous, bounded, results are proposals | HyperAgent's `Harness` port, called by Missions | One bounded call per dispatch (ADR-0022); containers planned (#164) |
-| **South** | Model vendors (LLM, VLM, JEV); storage backends (SQLite; Mem0-like systems only as a derived index) | What PPMA *runs on*: no autonomy, called and answered | HyperAgent model ports; Storage ports | Built (fake, replay, demo, one LLM adapter, SQLite) |
+| **South** | Model vendors (LLM, VLM, JEV); storage backends (SQLite; Mem0-like systems only as a derived index) | What PPMA *runs on*: no autonomy, called and answered | HyperAgent's `ask` port; Storage ports | Built (fake, record/replay, headless Claude Code, OpenAI-compatible; SQLite) |
 
 **How other software plugs in.** As an app (north: the contract, or a bridge connector), as a
 consulting agent (west: read-only memory), or as an engine (south/east: an adapter behind a
@@ -300,27 +300,22 @@ Core's open decision (#114); storage only executes it.
 ### HyperAgent — `src/ppma/hyper_agent/` (ADR pending, #153; tracker #162)
 
 PPMA's one formatted interface to every AI entity: model vendors (south) and third-party agents
-(east). PPMA does not depend on any inference engine (ADR-0008); components call **capability ports**:
+(east). PPMA does not depend on any inference engine (ADR-0008, amended by ADR-0026); the Core
+calls two ports:
 
-| Port | Shape | Typical adapters |
+| Port | Shape | Adapters |
 |---|---|---|
-| `decide` | state text + typed choice schema → value, probabilities, `calibrated` | JEV (System-1); LLM structured output (`calibrated=False`); rules |
-| `extract` | content + schema → typed object, confidence, provenance | LLM structured output |
-| `perceive` | image/PDF → structured content | vision-language models |
-| `generate` | messages → text (streamable) | Claude, OpenAI, … |
-| `embed` | texts → vectors | any embedding model |
-| `Harness.run` | DispatchEnvelope → DispatchResult | Claude Code, Codex, opencode, fake |
+| `Agent.ask` | `AskRequest` (task, instructions, question, labelled context blocks, attachments, tools, budget, an answer shape: text, JSON schema or closed options) → `AskAnswer` (text, JSON or option probabilities; `calibrated`; provenance; usage; calls) | `fake` (scriptable per task; every test), headless Claude Code (`claude -p`), OpenAI-compatible (`llm_client`), record/replay (cassette), a routing table by task and media class |
+| `Harness.run` | DispatchEnvelope → DispatchResult | `AskHarness`: one `mission.run` ask of the configured agent |
 
-`decide` also scores candidate commands during the action phase: state = the supporting items (claims,
-support, provenance) and the surface diff; question = "issue `<tool>(<args>)` now?"; options yes/no.
-A JEV-class adapter returns a calibrated probability (`calibrated=True`); LLM or rule adapters return
-`calibrated=False`, and the calibration layer maps it (ADR-0016).
+A closed-option ask is the System-1 shape (a JEV-class model answers it with a calibrated
+probability, `calibrated=True`); an LLM answers `calibrated=False` and the Core's calibration
+layer maps it (invariant 10). Validation and the one re-ask on a malformed answer live behind
+`ask`; the Core never puts CLI flags, chat roles or model names in a request.
 
-Routing (which adapter serves which port for which task) is configuration in `bootstrap`. Every port
-has a deterministic `fake` adapter; under the default v0 Core the one `fake` agent behind `ask` plays
-that part, used by all tests and by `ppma serve --profile fake`, the mock backend app repos develop
-against. For the 10-21 demo one OpenAI-compatible adapter answers every
-port, recorded and replayed (ADR-0022). The ports are internal and unversioned until they need to be
+Routing (which agent answers which task, and which one reads which media class) is configuration
+in `bootstrap`. The fake agent is used by all tests and by `ppma serve --profile fake`, the mock
+backend app repos develop against. The ports are internal and unversioned until they need to be
 published.
 
 **In HyperAgent** (planned, #162): routing and fallback chains (#156), vendor translation, strict
@@ -331,8 +326,8 @@ escalation decision, calibration (invariant 10), context selection, deciding wha
 The core says *what* it asks (task, schema, structured context); HyperAgent decides *how* to phrase it
 for each engine.
 
-**System 1 and System 2** (#154). S1 calls are fast, typed choices (triage, command scoring, through
-`decide`); S2 calls are slow, open work (`extract`, `generate`, missions). Every request carries a
+**System 1 and System 2** (#154). S1 calls are fast, typed choices (closed-option asks); S2 calls
+are slow, open work (JSON and text asks, missions). Every request carries a
 deadline; HyperAgent keeps separate pools per class so S2 load never delays S1, and a missed S1
 deadline falls back to a rule. The core decides when to escalate; HyperAgent returns the signals
 (abstain, margin, `calibrated`).
@@ -355,7 +350,7 @@ import only `common` and the component's own `_common`). Until then, CI enforces
 | Epistemic Core | `core.core` (the `Core` seam), `triggers`, `decisions`, `records`, `observations`, `calibration`, `expiry`, `commit`, `dispatch_diagnostics`, `asking`, `views`; `core.v0` (facade: `commits`, `events`, `wake`, `timers`, `imports`); `core.surface.*` (entry, primitives, verbs, categories, render, chunking, size); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, tools, wakes, work) | flow-policy check (#137); media routing live; Codex/opencode agents |
 | Missions | `missions.sandbox`, `worker`, `staging` | scope (#169); long-lived missions (#170); durability (#171); isolation (#164) |
 | Storage | `storage.ports.read`, `write`; `storage.adapters.memory`, `sqlite` | other backends; a derived index builder |
-| HyperAgent | `hyper_agent.ports.{types, harness, errors, ask}`; `hyper_agent.adapters.agents.{fake, claude_code, openai_compat, replay, routing}`, `adapters.harnesses.ask`, `adapters.replay.cassette`; the `LLMClient` in `adapters.models.llm`. Legacy, removed by #278 S3: `ports.models` (the six ports), `adapters.models.{fake, replay, demo, gate}`, `adapters.harnesses.{fake, replay, demo, llm}`, `adapters.replay.{fixtures, fixture_times}` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
+| HyperAgent | `hyper_agent.ports.{types, harness, errors, ask}`; `hyper_agent.adapters.agents.{fake, claude_code, openai_compat, llm_client, replay, routing}`, `adapters.harnesses.ask`, `adapters.replay.cassette` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
 | Common | `common` (empty) | boundary types and Protocols (#152) |
 | Composition | `bootstrap.build(profile)`, `bootstrap.v0` (agents, the object graph, plug-in dirs), `bootstrap.demo_config`, `cli` | the agent routing table as configuration |
 
