@@ -408,9 +408,10 @@ def build(
     ``agent`` (``fake``, ``claude-code``, ``openai``; ``agent_model`` for ``claude-code``)
     answers every model question; ``agent_instance`` is an already-built agent (tests).
     ``inference`` ``record``/``replay`` wrap the agent in the ``cassette``: ``record`` starts a
-    fresh cassette, so every answer of the take is live (a cassette that already holds records is
-    refused unless ``cassette_reuse``, whose hits are then marked and counted), and ``replay``
-    needs an existing one. ``plugins`` is a
+    fresh cassette, so every answer of the first take is live (a cassette that already holds
+    records is refused unless ``cassette_reuse``, whose hits are then marked and counted). The
+    cassette spans every take of the run, so after ``/_demo/reset`` a question recorded earlier is
+    a marked, counted hit. ``replay`` needs an existing cassette. ``plugins`` is a
     directory of suite plug-ins registered at startup and ``suite_guide`` (demo only) seeds the
     guide plug-in. ``sandbox_root`` defaults to a fresh temp directory; dispatch workspaces are
     created under it on demand. ``calibration`` (demo only) loads the suite's calibrated
