@@ -21,6 +21,7 @@ from ppma.core.commit import Committer
 from ppma.core.expiry import ExpiryPolicy
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.plugins.registry import PluginRegistry
+from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD
 from ppma.core.v0 import EpistemicCoreV0
 from ppma.core.views_v0 import ViewsV0
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
@@ -104,8 +105,12 @@ def wire_v0(
     ids: Callable[[], str],
     horizon: Callable[[], datetime] | None = None,
     expiry: ExpiryPolicy | None = None,
+    trim_threshold: int = DEFAULT_TRIM_THRESHOLD,
 ) -> WiredV0:
-    """Build the v0 object graph over the shared stores (plan §9.2)."""
+    """Build the v0 object graph over the shared stores (plan §9.2).
+
+    ``trim_threshold`` is the facade's surface size limit (tests lower it to exercise the trim).
+    """
     registry = PluginRegistry(state)
     policy = expiry or ExpiryPolicy()
     ingestor = Ingestor(state, agent, registry, clock=clock, ids=ids)
@@ -123,6 +128,7 @@ def wire_v0(
         clock=clock,
         ids=ids,
         horizon=horizon,
+        trim_threshold=trim_threshold,
     )
     return WiredV0(
         core=core,

@@ -6,7 +6,7 @@ closes its dispatch and its work record; a plain event is followed by the size c
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import datetime
 from typing import Any
@@ -178,8 +178,19 @@ class Events:
         proposal = replace(proposal, deltas=(*proposal.deltas, *extra))
         return await self._commit_proposal(space, message, proposal, decision_id=decision_id)
 
-    async def converse(self, space: str, turn_id: str, request: ConverseRequest) -> Handled:
-        """A converse turn: one text ask over the external surface; the reply, no state change."""
+    async def converse(
+        self,
+        space: str,
+        turn_id: str,
+        request: ConverseRequest,
+        *,
+        on_delta: Callable[[str], Awaitable[None]] | None = None,
+    ) -> Handled:
+        """A converse turn: one text ask over the external surface; the reply, no state change.
+
+        ``on_delta`` (the API's streamed reply) receives the reply text before the commit, as the
+        legacy Deliberation does; the reply is also the decision's ``reply``.
+        """
         entries = await self._commit.entries(space)
         external, _ = split(entries.values(), await self._commit.registry.thresholds())
         text, _answer = await self._asks.text(
@@ -193,13 +204,17 @@ class Events:
             ],
         )
 
+        reply = text or "I have nothing to add yet."
+        if on_delta is not None:
+            await on_delta(reply)
+
         async def build(version: int) -> ActivationDecision:
             return decision(
                 self._ids(),
                 rationale="Answered in conversation",
                 basis=(BasisRef("converse", turn_id),),
                 expected_version=version,
-                reply=text or "I have nothing to add yet.",
+                reply=reply,
             )
 
         return await self._commit.apply(

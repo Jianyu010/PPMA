@@ -80,8 +80,11 @@ class Timers:
         rationale: str,
         trigger: str,
         basis: tuple[BasisRef, ...],
+        decision_id: str | None = None,
     ) -> Handled:
-        decision_id = self._ids()
+        """Commit ``deltas`` as one decision; ``decision_id`` when the deltas already name it (a
+        wake record, a skeleton node, a ``ppma.trigger_failed`` event), else a fresh one."""
+        decision_id = decision_id or self._ids()
         if not deltas:
             return Handled(
                 decision=noop(decision_id, rationale, basis=basis),
@@ -139,6 +142,7 @@ class Timers:
             rationale="App silence: no outcome by the command's deadline",
             trigger=f"timer:{trigger.timer_id}",
             basis=basis,
+            decision_id=decision_id,
         )
 
     # ------------------------------------------------------------------ plans
@@ -307,6 +311,7 @@ class Timers:
             rationale=f"{note}; {proposal.rationale}",
             trigger=trigger_ref,
             basis=(*basis, *verdict.basis, *proposal.basis),
+            decision_id=decision_id,
         )
         if verdict.skipped is not None:
             await self._commit.committer.emit(

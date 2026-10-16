@@ -271,7 +271,6 @@ class Imports:
             value["chunks"] = chunks
             value["events"] = len(members)
         done = int(value.get("chunks_done", 0))
-        created: set[str] = set()
         handled: Handled | None = None
         for index in range(done, len(chunks)):
             messages = await self._messages(space, chunks[index])
@@ -301,7 +300,6 @@ class Imports:
                     {"trigger": trigger, "reason": proposal.skipped, "decision_id": decision_id},
                 )
             else:
-                created.update(proposal.changed)
                 handled = await self._chunk_commit(
                     space,
                     proposal,
@@ -318,7 +316,10 @@ class Imports:
             )
         value["status"] = "closed"
         value["closed_at"] = self._commit.clock().isoformat()
-        value["entries_created"] = int(value.get("entries_created", 0)) + len(created)
+        # Counted from state, not from this run: a resumed close must not forget the chunks a
+        # previous attempt committed (plan §9.1 rule 1).
+        created = await self._touched(space, chunks)
+        value["entries_created"] = created
         decision_id = self._ids()
         deltas = [
             Delta(key=record.key, value=dict(value)),
@@ -337,9 +338,7 @@ class Imports:
         handled = await self._small_commit(
             space,
             deltas,
-            rationale=(
-                f"import {import_id} finished: {len(chunks)} chunk(s), {len(created)} entries"
-            ),
+            rationale=f"import {import_id} finished: {len(chunks)} chunk(s), {created} entries",
             trigger=trigger,
             decision_id=decision_id,
             basis=(BasisRef("import", import_id),),
@@ -347,6 +346,16 @@ class Imports:
         )
         await self._finished_event(space, import_id, value)
         return handled
+
+    async def _touched(self, space: str, chunks: Sequence[Sequence[str]]) -> int:
+        """How many entries carry evidence from the session's events (created or reinforced)."""
+        members = {message_id for part in chunks for message_id in part}
+        entries = await self._commit.entries(space)
+        return sum(
+            1
+            for entry in entries.values()
+            if any(replica.event_id in members for replica in entry.evidence)
+        )
 
     async def _chunk_commit(
         self,
