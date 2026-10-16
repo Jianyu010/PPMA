@@ -1,0 +1,28 @@
+{
+  "description": "Result of ``DELETE /v0/apps/{app}/token``: every token of the app is invalid.",
+  "properties": {
+    "app": {
+      "pattern": "^[a-z][a-z0-9]*$",
+      "title": "App",
+      "type": "string"
+    },
+    "revoked": {
+      "description": "How many still-valid tokens were revoked.",
+      "minimum": 0,
+      "title": "Revoked",
+      "type": "integer"
+    },
+    "revoked_at": {
+      "format": "date-time",
+      "title": "Revoked At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "app",
+    "revoked",
+    "revoked_at"
+  ],
+  "title": "AppTokenRevocation",
+  "type": "object"
+}

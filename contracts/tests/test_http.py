@@ -16,6 +16,8 @@ from ppma_contracts.ingest import MessageBatch
 
 EXPECTED_ROUTES = {
     ("PUT", "/v0/apps/{app}/manifest"),
+    ("POST", "/v0/apps/{app}/token"),
+    ("DELETE", "/v0/apps/{app}/token"),
     ("POST", "/v0/spaces/{space}/messages"),
     ("GET", "/v0/spaces/{space}/stream"),
     ("POST", "/v0/spaces/{space}/converse"),

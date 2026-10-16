@@ -1,13 +1,18 @@
 """FastAPI binding of the north contract (docs/contract.md §8).
 
-All nine routes are mounted mechanically from ``ppma_contracts.http.ROUTES`` by ``operation_id``,
-so the server can never drift from the published spec (ADR-0003). Handlers are thin: they validate
-with ``ppma_contracts`` models, hand events to the Runtime doorbell, serve snapshot reads and
-stream SSE. Every non-2xx body is a contract ``ErrorResponse`` — framework validation errors,
-HTTP exceptions, auth failures and ingress rejections are all translated here.
+All contract routes are mounted mechanically from ``ppma_contracts.http.ROUTES`` by
+``operation_id``, so the server can never drift from the published spec (ADR-0003). Handlers are
+thin: they validate with ``ppma_contracts`` models, hand events to the Runtime doorbell, serve
+snapshot reads and stream SSE. Every non-2xx body is a contract ``ErrorResponse`` — framework
+validation errors, HTTP exceptions, auth failures and ingress rejections are all translated here.
+
+Auth (ADR-0030): every route authenticates its bearer token to a ``Principal``. Owner-only routes
+(the cross-app reads, ``converse`` and the token routes) refuse an app token with 403; an app
+posts, streams and updates its manifest only as itself, and the doorbell checks every message's
+``source.app`` against the token's app before anything is recorded.
 """
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AbstractAsyncContextManager
 from typing import Annotated, Any, cast
 
@@ -16,7 +21,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from ppma.api.auth import Authenticator
+from ppma.api.auth import Authenticator, Principal, Role
 from ppma.api.demo import DemoIsolation
 from ppma.api.demo import router as demo_router
 from ppma.api.gui import mount_gui
@@ -28,12 +33,20 @@ from ppma.runtime.ingress.doorbell import IngestRejected
 from ppma.runtime.service import Runtime
 from ppma_contracts.converse import ConverseRequest
 from ppma_contracts.dispatches import DispatchList, DispatchView
-from ppma_contracts.errors import APP_MISMATCH, NOT_FOUND, UNAUTHORIZED, VALIDATION, ErrorResponse
+from ppma_contracts.errors import (
+    APP_MISMATCH,
+    FORBIDDEN,
+    NOT_FOUND,
+    UNAUTHORIZED,
+    VALIDATION,
+    ErrorResponse,
+)
 from ppma_contracts.explain import Explanation
 from ppma_contracts.http import ROUTES
 from ppma_contracts.ingest import IngestResult, MessageBatch
 from ppma_contracts.manifest import AppManifest, ManifestReceipt
 from ppma_contracts.memory import MemoryView, MemoryViewList
+from ppma_contracts.tokens import AppToken, AppTokenRequest, AppTokenRevocation
 
 
 class ApiError(Exception):
@@ -104,14 +117,36 @@ def _get_heartbeat(request: Request) -> float:
     return cast(float, request.app.state.heartbeat_interval)
 
 
-def _require_auth(auth: Authenticator) -> Callable[[Request], Awaitable[str]]:
-    async def dependency(request: Request) -> str:
-        principal = auth.check(_bearer_token(request))
-        if principal is None:
-            raise StarletteHTTPException(status_code=401, detail="missing or invalid bearer token")
-        return principal
+async def _authenticate(request: Request) -> Principal:
+    """The request's principal; 401 for a missing, unknown or revoked token."""
+    auth = cast(Authenticator, request.app.state.auth)
+    principal = await auth.check(_bearer_token(request), _get_core(request).app_for_token)
+    if principal is None:
+        raise StarletteHTTPException(status_code=401, detail="missing or invalid bearer token")
+    return principal
 
-    return dependency
+
+async def _owner_only(principal: Annotated[Principal, Depends(_authenticate)]) -> None:
+    """403 unless the caller is the owner: cross-app reads, converse and the token routes."""
+    if not principal.is_owner:
+        raise ApiError(403, FORBIDDEN, "this route is the owner's; an app token cannot use it")
+
+
+Caller = Annotated[Principal, Depends(_authenticate)]
+
+OWNER_ONLY = frozenset(
+    {
+        "issue_app_token",
+        "revoke_app_token",
+        "converse",
+        "list_memory_views",
+        "get_memory_view",
+        "list_dispatches",
+        "get_dispatch",
+        "explain_decision",
+    }
+)
+"""Routes only the owner may call in strict mode (ADR-0030 decisions 2, 5)."""
 
 
 # ------------------------------------------------------------------ handlers
@@ -121,18 +156,50 @@ async def put_manifest(
     app: str,
     body: AppManifest,
     core: Annotated[Core, Depends(_get_core)],
+    principal: Caller,
 ) -> ManifestReceipt:
+    if not (principal.is_owner or principal.may_act_as(app)):
+        raise ApiError(403, FORBIDDEN, f"only the owner or app {app!r} may update its manifest")
     if body.app != app:
         raise ApiError(422, APP_MISMATCH, f"manifest app {body.app!r} differs from path {app!r}")
     return await core.register_manifest(body)
+
+
+async def issue_app_token(
+    app: str,
+    core: Annotated[Core, Depends(_get_core)],
+    body: AppTokenRequest | None = None,
+) -> AppToken:
+    request = body or AppTokenRequest()
+    try:
+        issued = await core.issue_app_token(app, revoke_previous=request.revoke_previous)
+    except LookupError as exc:
+        raise ApiError(404, NOT_FOUND, str(exc)) from exc
+    return AppToken(
+        app=issued.app,
+        token=issued.token,
+        issued_at=issued.issued_at,
+        previous_valid_until=issued.previous_valid_until,
+    )
+
+
+async def revoke_app_token(
+    app: str,
+    core: Annotated[Core, Depends(_get_core)],
+) -> AppTokenRevocation:
+    revoked = await core.revoke_app_tokens(app)
+    return AppTokenRevocation(app=app, revoked=revoked.revoked, revoked_at=revoked.revoked_at)
 
 
 async def post_messages(
     space: str,
     body: MessageBatch,
     runtime: Annotated[Runtime, Depends(_get_runtime)],
+    principal: Caller,
 ) -> IngestResult:
-    return await runtime.doorbell.ingest(space, body)
+    if principal.role is Role.OWNER:
+        raise ApiError(403, FORBIDDEN, "the owner token is not an app's; post with an app token")
+    return await runtime.doorbell.ingest(space, body, source_app=principal.source_app)
 
 
 def _parse_last_event_id(value: str | None) -> int:
@@ -164,7 +231,10 @@ async def stream(
     request: Request,
     runtime: Annotated[Runtime, Depends(_get_runtime)],
     heartbeat_interval: Annotated[float, Depends(_get_heartbeat)],
+    principal: Caller,
 ) -> StreamingResponse:
+    if not principal.may_act_as(app):
+        raise ApiError(403, FORBIDDEN, f"this token cannot read app {app!r}'s stream")
     after = _parse_last_event_id(request.headers.get("Last-Event-ID"))
     return StreamingResponse(
         with_heartbeats(
@@ -241,6 +311,8 @@ async def explain_decision(
 
 HANDLERS: dict[str, Callable[..., Any]] = {
     "put_manifest": put_manifest,
+    "issue_app_token": issue_app_token,
+    "revoke_app_token": revoke_app_token,
     "post_messages": post_messages,
     "stream": stream,
     "converse": converse,
@@ -256,6 +328,7 @@ HANDLERS: dict[str, Callable[..., Any]] = {
 
 _STATUS_CODES: dict[int, str] = {
     401: UNAUTHORIZED,
+    403: FORBIDDEN,
     404: NOT_FOUND,
     422: VALIDATION,
 }
@@ -268,7 +341,7 @@ async def _api_error_handler(request: Request, exc: Exception) -> JSONResponse:
 
 async def _ingest_rejected_handler(request: Request, exc: Exception) -> JSONResponse:
     rejected = cast(IngestRejected, exc)
-    return _error_response(422, rejected.code, rejected.detail, rejected.ids)
+    return _error_response(rejected.status, rejected.code, rejected.detail, rejected.ids)
 
 
 async def _validation_handler(request: Request, exc: Exception) -> JSONResponse:
@@ -314,15 +387,17 @@ def create_app(
     app.state.views = views
     app.state.demo = demo
     app.state.heartbeat_interval = heartbeat_interval
+    app.state.auth = auth
 
     app.add_exception_handler(ApiError, _api_error_handler)
     app.add_exception_handler(IngestRejected, _ingest_rejected_handler)
     app.add_exception_handler(RequestValidationError, _validation_handler)
     app.add_exception_handler(StarletteHTTPException, _http_exception_handler)
 
-    require_auth = _require_auth(auth)
     for route in ROUTES:
-        dependencies = [Depends(require_auth)] if route.auth else []
+        dependencies = [Depends(_authenticate)] if route.auth else []
+        if route.operation_id in OWNER_ONLY:
+            dependencies.append(Depends(_owner_only))
         app.add_api_route(
             route.path,
             HANDLERS[route.operation_id],

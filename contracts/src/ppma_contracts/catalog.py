@@ -45,6 +45,7 @@ from ppma_contracts.standard import (
     UserCorrectionPayload,
     UserRequestPayload,
 )
+from ppma_contracts.tokens import AppToken, AppTokenRequest, AppTokenRevocation
 
 SCHEMA_MODELS: tuple[type[BaseModel], ...] = (
     # envelope.py — envelope, source and resource ref (docs/contract.md §3)
@@ -99,4 +100,8 @@ SCHEMA_MODELS: tuple[type[BaseModel], ...] = (
     IngestResult,
     # errors.py — the single error shape (docs/contract.md §8)
     ErrorResponse,
+    # tokens.py — app credentials (docs/contract.md §8, ADR-0030)
+    AppTokenRequest,
+    AppToken,
+    AppTokenRevocation,
 )

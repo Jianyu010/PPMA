@@ -1,6 +1,6 @@
 [project]
 name = "ppma-contracts"
-version = "0.3.0"
+version = "0.4.0"
 description = "PPMA north contract: the app <-> PPMA API (Pydantic models + HTTP route table)."
 readme = "README.md"
 requires-python = ">=3.12"

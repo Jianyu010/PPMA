@@ -267,6 +267,15 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   and auth v0 are decided. Spec §15 is amended: once #157's call policy exists, one engine call is
   retried inside HyperAgent and the lane keeps two attempts for live agents. The owner credential is
   #325's per-install setup token. Implementation: #331 (port rules), #332 (auth), #157, #159, #170.
+- 2026-10-17 — **Auth v0 (#332, ADR-0030)**: `ppma serve --auth strict` checks the owner token
+  (`PPMA_OWNER_TOKEN` or `~/.config/ppma/setup-token`, read by `api.auth.owner_token()`, created
+  0600) and app tokens minted by `POST /v0/apps/{app}/token` (owner only; rotation keeps the old
+  token 5 minutes unless `revoke_previous`; `DELETE` revokes). The Core commits token hashes
+  (`core/credentials.py`), so revocation survives a restart. An app posts, streams and updates its
+  manifest only as itself (a foreign `source.app` rejects the whole batch, 403 `forbidden`,
+  nothing recorded); memory views, dispatches, explain and converse are owner-only. `--auth dev`
+  stays the default. `/_demo` serves loopback only. Contracts `0.4.0` (unreleased); `make
+  conformance-fake` runs the suite in dev and strict mode.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).

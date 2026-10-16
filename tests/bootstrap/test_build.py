@@ -124,3 +124,24 @@ def test_cli_settle_timeout_threads_through(monkeypatch: pytest.MonkeyPatch) -> 
     assert cli.main(["serve", "--profile", "demo", "--settle-timeout", "7.5"]) == 0
     assert seen["settle_timeout"] == 7.5
     assert seen["profile"] == "demo"
+
+
+@pytest.mark.anyio
+async def test_build_wires_strict_auth_with_the_owner_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.api import helpers
+
+    owner = "owner-secret-0123456789abcdefghijklmnop"
+    monkeypatch.setenv("PPMA_OWNER_TOKEN", owner)
+    app = build("fake", sandbox_root=tmp_path, auth="strict")
+    async with app.router.lifespan_context(app):
+        path = "/v0/spaces/s1/dispatches"
+        guess = await helpers.request(app, "GET", path, headers={"authorization": "Bearer dev"})
+        mine = await helpers.request(app, "GET", path, headers={"authorization": f"Bearer {owner}"})
+    assert (guess.status, mine.status) == (401, 200)
+
+
+def test_build_rejects_an_unknown_auth_mode(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="auth"):
+        build("fake", sandbox_root=tmp_path, auth="open")

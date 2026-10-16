@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from ppma.core.commit import Applied
+from ppma.core.credentials import Issued, Revoked
 from ppma.core.decisions import ActivationDecision
 from ppma.core.triggers import Profile, Trigger
 from ppma.storage.ports.read import LedgerEntry, StateRecord
@@ -54,6 +55,12 @@ class Core(Protocol):
     async def held_inbound(self) -> list[tuple[int, Message]]: ...
 
     async def register_manifest(self, manifest: AppManifest) -> ManifestReceipt: ...
+
+    async def issue_app_token(self, app: str, *, revoke_previous: bool) -> Issued: ...
+
+    async def revoke_app_tokens(self, app: str) -> Revoked: ...
+
+    async def app_for_token(self, token: str) -> str | None: ...
 
     async def register_plugin(
         self, kind: str, name: str, body: Mapping[str, Any], *, registered_by: str

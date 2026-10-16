@@ -1,0 +1,42 @@
+{
+  "description": "A freshly minted app token. It is returned once; PPMA stores only its hash.",
+  "properties": {
+    "app": {
+      "pattern": "^[a-z][a-z0-9]*$",
+      "title": "App",
+      "type": "string"
+    },
+    "issued_at": {
+      "format": "date-time",
+      "title": "Issued At",
+      "type": "string"
+    },
+    "previous_valid_until": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Until when the app's previous tokens stay valid (the rotation grace period); absent when there were none or ``revoke_previous`` ended them at once.",
+      "title": "Previous Valid Until"
+    },
+    "token": {
+      "description": "Bearer token bound to ``app``. Shown only once.",
+      "minLength": 1,
+      "title": "Token",
+      "type": "string"
+    }
+  },
+  "required": [
+    "app",
+    "token",
+    "issued_at"
+  ],
+  "title": "AppToken",
+  "type": "object"
+}
