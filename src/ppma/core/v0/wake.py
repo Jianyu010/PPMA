@@ -102,6 +102,8 @@ class Wake:
             return await self._record_failure(
                 space, proposal, consumed, trigger=trigger, extra=extra
             )
+        # The decision that woke us (the Ingestor's) is the readable cause of this one; a timer
+        # or a surface version has no node to read.
         decision_id = self._ids()
         issued = self._commit.issue(proposal.commands)
         now = self._commit.clock()
@@ -165,7 +167,7 @@ class Wake:
             nodes = proposal.nodes(
                 decision_id,
                 kind.value,
-                caused_by=trigger,
+                caused_by=wakes[0].key.removeprefix(WAKE_PREFIX) if wakes else trigger,
                 at=now,
                 command_ids=command_ids,
                 dispatch_id=dispatch_id,
