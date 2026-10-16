@@ -27,7 +27,7 @@ probabilistic output cannot prove correctness and may hallucinate.
    reviewing provider data retention, code privacy and costs. Without both,
    no source code is sent to a provider. Simple redaction is defense in depth,
    not proof that source contains no sensitive information.
-4. **Bounded, evidence-oriented analysis.** Limit to 40 files / 45,000 characters,
+4. **Bounded, evidence-oriented analysis.** Limit each request to 40 files / 45,000 characters (up to six batches),
    without silent partial-review success. Require JSON findings with supported paths,
    evidence, severity and confidence. Show only confidence >= 0.7.
    This threshold filters noise; it is not a calibrated accuracy guarantee.
@@ -59,3 +59,18 @@ executed with the model credential; a model outage cannot publish \`merge-gate\`
 success or make the PR appear compliant.
 
 The existing ADR-0021 human review process is unchanged.
+
+## PR #230 implementation refinement
+
+The external reviewer enumerates and partitions text patches, failing incomplete on
+binary files, oversized work, invalid model JSON or unsupported added-line references.
+An incomplete review never claims successful coverage. Excess findings are disclosed.
+
+OpenCode Review on the existing private self-hosted runner remains the recommended
+primary internal provider. The external API reviewer is an explicitly opt-in second
+opinion; never expose private diffs before the owner's data-disclosure approval.
+
+The non-authoritative offline admission evaluator is documented separately. It cannot
+set statuses, add ready, approve or merge and is NOT a replacement for the owner
+decision in ADR-0021 / #277. Actual human-less admission needs a revised owner
+decision, coordinated changes in both repositories, and hosted red/green proof.

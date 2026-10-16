@@ -20,6 +20,11 @@ MARKER = "<!-- PPMA_AI_REVIEW_ADVISORY -->"
 MAX_FILES = 40
 MAX_CHARS = 45_000
 MAX_FINDINGS = 8
+# A whole diff can span bounded model calls; no silent truncation.
+MAX_BATCHES = 6
+MAX_TOTAL_FILES = MAX_FILES * MAX_BATCHES
+MAX_TOTAL_CHARS = MAX_CHARS * MAX_BATCHES
+HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 TIMEOUT = 40
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SECRET_RE = re.compile(
@@ -62,10 +67,10 @@ def request_json(url: str, token: str, method: str = "GET", body: Any = None) ->
 
 
 def collect_patches(repo: str, number: int, token: str) -> tuple[list[dict[str, str]], str | None]:
-    """Return only bounded patches; large/unpatchable PRs are never called reviewed."""
+    """Enumerate the complete diff; refuse oversized, binary or partial coverage."""
     data: list[dict[str, str]] = []
     size = 0
-    for page in range(1, 3):
+    for page in range(1, 32):
         batch = request_json(
             f"{API}/repos/{repo}/pulls/{number}/files?per_page=100&page={page}", token
         )
@@ -75,17 +80,84 @@ def collect_patches(repo: str, number: int, token: str) -> tuple[list[dict[str, 
             path, patch = item.get("filename"), item.get("patch")
             if not isinstance(path, str) or not isinstance(patch, str):
                 return [], "binary or unpatchable changed file"
-            if len(data) >= MAX_FILES:
-                return [], f"more than {MAX_FILES} changed files"
-            size += len(path) + len(patch)
-            if size > MAX_CHARS:
-                return [], f"patch exceeds {MAX_CHARS} characters"
+            cost = len(path) + len(patch)
+            if cost > MAX_CHARS:
+                return [], f"single-file patch exceeds {MAX_CHARS} characters"
+            if len(data) >= MAX_TOTAL_FILES:
+                return [], f"more than {MAX_TOTAL_FILES} changed files"
+            size += cost
+            if size > MAX_TOTAL_CHARS:
+                return [], f"patch exceeds {MAX_TOTAL_CHARS} total characters"
             data.append({"file": path, "patch": redact(patch)})
         if len(batch) < 100:
             break
+    else:
+        return [], "PR file pagination exceeded 30 pages"
     if not data:
         return [], "no text patches to inspect"
     return data, None
+
+
+def partition_patches(patches: list[dict[str, str]]) -> list[list[dict[str, str]]]:
+    """Group complete file patches within the per-request limits."""
+    batches: list[list[dict[str, str]]] = []
+    current: list[dict[str, str]] = []
+    size = 0
+    for patch in patches:
+        cost = len(patch["file"]) + len(patch["patch"])
+        if cost > MAX_CHARS:
+            raise ValueError("single patch cannot fit in a review batch")
+        if current and (len(current) == MAX_FILES or size + cost > MAX_CHARS):
+            batches.append(current)
+            current, size = [], 0
+        current.append(patch)
+        size += cost
+    if current:
+        batches.append(current)
+    if not batches or len(batches) > MAX_BATCHES:
+        raise ValueError(
+            f"review requires more than {MAX_BATCHES} bounded model batches"
+        )
+    return batches
+
+
+def changed_lines(patch: str) -> set[int]:
+    """Only new-side added lines may be cited as exact review findings."""
+    lines: set[int] = set()
+    number: int | None = None
+    for raw in patch.splitlines():
+        hunk = HUNK_RE.match(raw)
+        if hunk:
+            number = int(hunk.group(1))
+        elif number is not None:
+            if raw.startswith("+") and not raw.startswith("+++"):
+                lines.add(number)
+                number += 1
+            elif raw.startswith(" "):
+                number += 1
+    return lines
+
+
+def review_all(
+    patches: list[dict[str, str]], api_key: str, model: str
+) -> tuple[str, list[dict[str, Any]], int, int]:
+    """Every batch must succeed: one bad batch invalidates the whole review."""
+    batches = partition_patches(patches)
+    summaries: list[str] = []
+    findings: list[dict[str, Any]] = []
+    for batch in batches:
+        result = review_model(batch, api_key, model)
+        summary, batch_findings = validate_review(
+            result,
+            {part["file"] for part in batch},
+            {part["file"]: changed_lines(part["patch"]) for part in batch},
+        )
+        summaries.append(summary)
+        findings.extend(batch_findings)
+    count = len(findings)
+    priority = {"high": 0, "medium": 1, "low": 2}
+    findings.sort(key=lambda item: (priority[item["severity"]], -item["confidence"]))
+    return " | ".join(summaries)[:600], findings[:MAX_FINDINGS], len(batches), count
 
 
 def review_model(patches: list[dict[str, str]], api_key: str, model: str) -> Any:
@@ -116,7 +188,11 @@ def review_model(patches: list[dict[str, str]], api_key: str, model: str) -> Any
     return json.loads(message)
 
 
-def validate_review(result: Any, allowed_paths: set[str]) -> tuple[str, list[dict[str, Any]]]:
+def validate_review(
+    result: Any,
+    allowed_paths: set[str],
+    allowed_lines: dict[str, set[int]] | None = None,
+) -> tuple[str, list[dict[str, Any]]]:
     if not isinstance(result, dict) or not isinstance(result.get("findings"), list):
         raise ValueError("invalid model findings shape")
     summary = result.get("summary", "")
@@ -135,6 +211,10 @@ def validate_review(result: Any, allowed_paths: set[str]) -> tuple[str, list[dic
             or not isinstance(line, int)
             or isinstance(line, bool)
             or line < 1
+            or (
+                allowed_lines is not None
+                and line not in allowed_lines.get(path, set())
+            )
             or not isinstance(confidence, (int, float))
             or isinstance(confidence, bool)
             or not 0 <= confidence <= 1
@@ -159,7 +239,13 @@ def validate_review(result: Any, allowed_paths: set[str]) -> tuple[str, list[dic
 
 
 def format_comment(
-    sha: str, summary: str, findings: list[dict[str, Any]], skip: str | None = None
+    sha: str,
+    summary: str,
+    findings: list[dict[str, Any]],
+    skip: str | None = None,
+    reviewed_files: int = 0,
+    batches: int = 0,
+    total_findings: int | None = None,
 ) -> str:
     lines = [
         MARKER,
@@ -173,6 +259,11 @@ def format_comment(
     if skip:
         lines.append(f"Review incomplete: {skip}. Please review manually.")
     else:
+        if batches:
+            lines.append(
+                f"Complete text-diff coverage: {reviewed_files} file(s) "
+                f"in {batches} batch(es)."
+            )
         lines.append(f"Summary: {summary or 'No summary provided.'}")
         if not findings:
             lines.append(
@@ -188,6 +279,12 @@ def format_comment(
                 f"   - Evidence: {item['evidence']}",
                 f"   - Suggested fix: {item['suggestion']}",
             ]
+    if total_findings is not None and total_findings > len(findings):
+        lines.extend([
+            "",
+            f"**Attention:** {total_findings - len(findings)} additional findings were "
+            "omitted due to the comment budget. This review requires human triage.",
+        ])
     lines += [
         "",
         "Contract, CI integrity, security, scenario and maintainer "
@@ -198,22 +295,26 @@ def format_comment(
 
 def publish(repo: str, number: int, token: str, body: str) -> None:
     url = f"{API}/repos/{repo}/issues/{number}/comments"
-    comments = request_json(url + "?per_page=100", token)
-    if not isinstance(comments, list):
-        raise ValueError("unexpected comments response")
-    for comment in comments:
-        if (
-            MARKER in str(comment.get("body", ""))
-            and comment.get("user", {}).get("login") == "github-actions[bot]"
-        ):
-            request_json(
-                f"{API}/repos/{repo}/issues/comments/{comment['id']}",
-                token,
-                "PATCH",
-                {"body": body},
-            )
+    for page in range(1, 11):
+        comments = request_json(url + f"?per_page=100&page={page}", token)
+        if not isinstance(comments, list):
+            raise ValueError("unexpected comments response")
+        for comment in comments:
+            if (
+                MARKER in str(comment.get("body", ""))
+                and comment.get("user", {}).get("login") == "github-actions[bot]"
+            ):
+                request_json(
+                    f"{API}/repos/{repo}/issues/comments/{comment['id']}",
+                    token,
+                    "PATCH",
+                    {"body": body},
+                )
+                return
+        if len(comments) < 100:
+            request_json(url, token, "POST", {"body": body})
             return
-    request_json(url, token, "POST", {"body": body})
+    raise ValueError("more than 1000 comments; refusing an unverified duplicate")
 
 
 def main() -> int:
@@ -236,9 +337,22 @@ def main() -> int:
     if skipped:
         comment = format_comment(sha, "", [], skip=skipped)
     else:
-        result = review_model(patches, key, (os.getenv("AI_REVIEW_MODEL") or "gpt-4.1-mini"))
-        summary, findings = validate_review(result, {p["file"] for p in patches})
-        comment = format_comment(sha, summary, findings)
+        try:
+            summary, findings, batches, total = review_all(
+                patches, key, os.getenv("AI_REVIEW_MODEL") or "gpt-4.1-mini"
+            )
+            comment = format_comment(
+                sha, summary, findings,
+                reviewed_files=len(patches), batches=batches, total_findings=total,
+            )
+        except (
+            KeyError, ValueError, OSError, urllib.error.URLError,
+            IndexError, TypeError, json.JSONDecodeError,
+        ) as exc:
+            print(f"AI_REVIEW_INCOMPLETE: {type(exc).__name__}", file=sys.stderr)
+            comment = format_comment(
+                sha, "", [], skip=f"model or validation error ({type(exc).__name__})"
+            )
     # A model can be slow; never post a finding against a replaced commit.
     current = request_json(f"{API}/repos/{repo}/pulls/{number}", token)
     if current.get("head", {}).get("sha") != sha:

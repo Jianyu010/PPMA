@@ -41,7 +41,7 @@ approve or merge code.
 
 ## Operational limits
 
-The reviewer skips patches that are binary, too large, or more than 40 files.
+The reviewer partitions text patches into bounded requests of at most 40 files and 45,000 characters each (maximum six batches). Binary files, individual oversized patches and work exceeding the total budget are marked incomplete rather than silently omitted.
 An empty findings list means only that this bounded model pass found no
 high-confidence issue; it does not certify tests, architecture or behaviour.
 The script uses best-effort credential redaction, not a guarantee of sanitization.
@@ -57,3 +57,14 @@ uv run --locked pytest -q tests/ci/test_ai_review_gate.py
 
 Run production acceptance on a non-sensitive test PR after repository approval.
 Leave this workflow out of the required Ruleset status checks.
+
+## Multi-batch review, ownership and human-less migration
+
+- All PR file pages are enumerated; the external API reviewer analyzes complete text patches per batch.
+- Each finding must refer to an actual added line in its own patch. A failed or invalid batch makes the entire review incomplete, not a pass.
+- At most eight high-confidence findings are displayed; omitted findings are explicitly counted and require triage.
+- Review stays SHA-bound and its comment is updated idempotently even after the first 100 PR comments.
+- The repository already has OpenCode Review on a private self-hosted runner. Use it as the **default internal reviewer**. Keep this external API reviewer opt-in, as a deliberately approved fallback or second opinion, to avoid duplicate bot reviews and unauthorized external source disclosure.
+- Neither review provider may set a required status, impersonate a maintainer's ready label, or trigger merge. The separate pure policy function in scripts/ci_admission_policy.py is an offline prototype only.
+
+See docs/ops/humanless-ci-migration.md for the staged policy and deployment prerequisites.
