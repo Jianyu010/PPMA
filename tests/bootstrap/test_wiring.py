@@ -174,3 +174,16 @@ def test_a_missing_sandbox_stops_the_claude_code_agent_at_startup(
     monkeypatch.setattr(wiring, "sandboxed", unavailable)
     with pytest.raises(ValueError, match="no sandbox here"):
         wiring.build_agent("claude-code", clock=lambda: datetime.now(UTC))
+
+
+def test_a_sandbox_that_does_not_run_stops_the_agent_at_startup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    import ppma.bootstrap.wiring as wiring
+
+    # Installed but unusable (no user namespaces, an old bwrap): the probe runs and fails.
+    monkeypatch.setattr(wiring, "sandboxed", lambda argv, hidden, *, environ: ("false",))
+    with pytest.raises(ValueError, match="does not run"):
+        wiring.build_agent("claude-code", clock=lambda: datetime.now(UTC))

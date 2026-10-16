@@ -10,6 +10,7 @@ facade over the shared stores; ``load_plugin_dir`` reads a suite's plug-ins (``*
 import json
 import logging
 import os
+import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -59,6 +60,28 @@ AGENT_HIDDEN_PATHS = (OWNER_TOKEN_PATH.expanduser().parent,)
 """What an agent's child process may not read: PPMA's config dir (the owner token, ADR-0030)."""
 
 
+def check_agent_sandbox() -> None:
+    """Run ``true`` inside the agent sandbox once, so a missing or unusable one fails at startup.
+
+    An installed sandbox can still be unusable (no unprivileged user namespaces, a bubblewrap
+    older than ``--disable-userns``); running it is the only real check. Raises ``ValueError``.
+    """
+    try:
+        probe = sandboxed(("true",), AGENT_HIDDEN_PATHS, environ=os.environ)
+    except SandboxUnavailable as exc:
+        raise ValueError(f"--agent claude-code: {exc}") from exc
+    try:
+        ran = subprocess.run(probe, capture_output=True, check=False, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f"--agent claude-code: the agent sandbox does not run: {exc}") from exc
+    if ran.returncode != 0:
+        detail = ran.stderr.decode("utf-8", "replace").strip()[:200] or f"exit {ran.returncode}"
+        raise ValueError(
+            f"--agent claude-code: the agent sandbox does not run on this host ({detail}); "
+            "fix it or set PPMA_AGENT_SANDBOX=off"
+        )
+
+
 def build_agent(
     kind: str,
     *,
@@ -78,11 +101,7 @@ def build_agent(
     if kind == "fake":
         inner = FakeAgent(clock=clock)
     elif kind == "claude-code":
-        try:
-            # Fail at startup, not on every ask, when the agent process cannot be sandboxed.
-            sandboxed(("true",), AGENT_HIDDEN_PATHS, environ=os.environ)
-        except SandboxUnavailable as exc:
-            raise ValueError(f"--agent claude-code: {exc}") from exc
+        check_agent_sandbox()
         inner = ClaudeCodeAgent(
             model=model or DEFAULT_CLAUDE_MODEL, clock=clock, hidden=AGENT_HIDDEN_PATHS
         )
