@@ -71,6 +71,10 @@ jobs:
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: make conformance-fake
 
+      - name: Conformance vs the default path (make conformance-default)
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: make conformance-default
+
       - name: Contract drift (make contracts-check)
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: make contracts-check

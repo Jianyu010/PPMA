@@ -1,7 +1,7 @@
 """Commit-observation vocabulary: what a reader of the sole commit path sees (PPMA#54).
 
 Read-side only. ``epistemic.commit`` produces these values on every new ledger append and every
-state commit; an observer (the demo ledger tap) renders diagnostic records from them and must never
+state commit; an observer (the ledger tap) renders diagnostic records from them and must never
 write authoritative state. Kept separate from ``persistence.write`` so no observer needs a write
 port (AGENTS.md invariant 3): the vocabulary uses ``ppma.storage.ports.read`` types only.
 """

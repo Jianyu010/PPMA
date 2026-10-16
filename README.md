@@ -42,23 +42,22 @@ the feed; closing the window keeps PPMA running, and you quit from the menu bar 
 bottom-left corner opens *Configure your model*, *Link your apps* and *Import*. The screens and their
 backend seams are described in [`docs/specs/ppma-app.md`](docs/specs/ppma-app.md).
 
-**What works today:** the install, the app, PPMA's core running behind it, and the screens. Two
-limits:
-- The app starts the core with `--profile fake` (the fake agent, in-memory storage), because a
-  profile for real use doesn't exist yet (#113). So PPMA runs and processes events, but makes no
-  real model calls and **keeps nothing across restarts yet**. When #113 lands, only `profile` in
-  `desktop.json` changes; the install stays the same.
-- The backends behind the screens are still being built (HyperAgent #289, bridge #290/#137), so
-  each screen says *Preview* until its backend answers.
+**What works today:** the install, the app, and PPMA's core running behind it on the real path:
+everything it learns is kept in `~/.local/share/ppma` and survives a restart (ADR-0031). The agent
+behind it is Claude Code when the installer found the `claude` CLI, else the fake agent (no model
+calls); `"agent"` in `desktop.json` changes it. The backends behind some screens are still being
+built (HyperAgent #289, bridge #290/#137), so those screens say *Preview* until their backend
+answers.
 
 | Where | What |
 |---|---|
-| `~/.config/ppma/desktop.json` | `port`, `profile` and the path to `ppma`; an upgrade keeps your port and profile |
+| `~/.config/ppma/desktop.json` | `port`, `auth`, `agent` and the path to `ppma`; an upgrade keeps your port, auth and agent |
+| `~/.local/share/ppma/` | PPMA's data: `ppma.sqlite` (ledger and state), `files/` (imports), `sandbox/` |
 | `~/Library/Logs/PPMA/ppma.log` (macOS) | the background PPMA's log, if the app says it couldn't start |
 
 Re-run the same command to upgrade. To uninstall, pass `--uninstall` (`… | sh -s -- --uninstall`, or
 `sh scripts/install.sh --uninstall`). That removes the app and the `ppma` command and keeps
-`~/.config/ppma` (your settings and data). A signed `.dmg` and a Windows installer built on release
+`~/.config/ppma` (your settings) and `~/.local/share/ppma` (your data). A signed `.dmg` and a Windows installer built on release
 tags come later (#284).
 
 ## Run the fake backend

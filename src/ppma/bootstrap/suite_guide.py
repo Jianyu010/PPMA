@@ -1,4 +1,4 @@
-"""Demo-only configuration data, read before building the runtime graph."""
+"""The suite guide: Markdown read before building the runtime graph and seeded as a plug-in."""
 
 import os
 from dataclasses import dataclass

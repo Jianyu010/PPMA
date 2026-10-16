@@ -551,7 +551,6 @@ async def test_restart_arms_a_pending_plan_step_and_requeues_the_wake(
         Sandbox(tmp_path),
         clock=lambda: NOW,
         state=state,
-        recovery_spaces=(),
     )
     await committer.mark_space(SPACE)
     provenance = CommitProvenance(actor="test", trigger="test", decision_id=None, basis=(), at=NOW)
@@ -709,7 +708,6 @@ async def test_start_restores_an_open_import_before_anything_is_routed(tmp_path:
         Sandbox(tmp_path),
         clock=lambda: NOW,
         state=state,
-        recovery_spaces=(),
     )
     await committer.mark_space(SPACE)
     provenance = CommitProvenance(actor="test", trigger="test", decision_id=None, basis=(), at=NOW)

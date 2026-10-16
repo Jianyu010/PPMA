@@ -7,12 +7,12 @@ from pathlib import Path
 import pytest
 
 from ppma.core.triggers import TimerTrigger
-from ppma.runtime.demo.clock import DemoClock
 from ppma.runtime.timers.scheduler import Scheduler
 from ppma.storage.adapters.memory import InMemoryStateStore
 from ppma.storage.adapters.sqlite import SqliteStateStore
 from ppma.storage.ports.read import CommitProvenance
 from ppma.storage.ports.write import StateChange
+from tests.runtime.manual_clock import ManualClock
 
 NOW = datetime(2026, 10, 13, 6, tzinfo=UTC)
 
@@ -21,7 +21,7 @@ async def save(
     state: InMemoryStateStore | SqliteStateStore, due: datetime, *, status: str = "pending"
 ) -> None:
     await state.commit(
-        "demo",
+        "space",
         (
             StateChange(
                 key="scheduler/timers/t1",
@@ -44,11 +44,11 @@ async def settle() -> None:
 
 @pytest.mark.anyio
 async def test_schedules_committed_timer_once_at_virtual_deadline() -> None:
-    clock, state = DemoClock(start=NOW), InMemoryStateStore()
+    clock, state = ManualClock(NOW), InMemoryStateStore()
     fired: list[TimerTrigger] = []
     await save(state, NOW + timedelta(hours=1))
     scheduler = Scheduler(state, clock=clock.now, sleep=clock.sleep, submit=fired.append)
-    await scheduler.refresh("demo")
+    await scheduler.refresh("space")
     await settle()
     await clock.advance_seconds(3599)
     await settle()
@@ -59,7 +59,7 @@ async def test_schedules_committed_timer_once_at_virtual_deadline() -> None:
     assert isinstance(fired[0], TimerTrigger)
     assert fired[0].payload["kind"] == "plan_step"
     assert fired[0].payload["timer_version"] == 1
-    await scheduler.refresh("demo")
+    await scheduler.refresh("space")
     await settle()
     assert len(fired) == 1
     await scheduler.stop()
@@ -69,23 +69,23 @@ async def test_schedules_committed_timer_once_at_virtual_deadline() -> None:
 async def test_a_fired_timer_still_pending_is_re_armed_until_it_completes() -> None:
     # A fire whose handler fails leaves the timer pending (the Core never completed it), so the
     # next refresh must re-arm it rather than leave it stuck (PPMA#109).
-    clock, state = DemoClock(start=NOW), InMemoryStateStore()
+    clock, state = ManualClock(NOW), InMemoryStateStore()
     fired: list[TimerTrigger] = []
     await save(state, NOW + timedelta(hours=1))
     scheduler = Scheduler(
         state, clock=clock.now, sleep=clock.sleep, submit=fired.append, rearm_grace=0.0
     )
-    await scheduler.refresh("demo")
+    await scheduler.refresh("space")
     await settle()
     await clock.advance_seconds(3600)
     await settle()
     assert len(fired) == 1
-    await scheduler.refresh("demo")
+    await scheduler.refresh("space")
     await settle()
     assert len(fired) == 2
     # Once the Core completes it, refresh drops it and it never fires again.
     await save(state, NOW + timedelta(hours=1), status="completed")
-    await scheduler.refresh("demo")
+    await scheduler.refresh("space")
     await settle()
     assert len(fired) == 2
     await scheduler.stop()
@@ -93,20 +93,20 @@ async def test_a_fired_timer_still_pending_is_re_armed_until_it_completes() -> N
 
 @pytest.mark.anyio
 async def test_updated_timer_cancels_stale_deadline_and_recovers_after_restart() -> None:
-    clock, state = DemoClock(start=NOW), InMemoryStateStore()
+    clock, state = ManualClock(NOW), InMemoryStateStore()
     fired: list[TimerTrigger] = []
     await save(state, NOW + timedelta(hours=1))
     scheduler = Scheduler(state, clock=clock.now, sleep=clock.sleep, submit=fired.append)
-    await scheduler.refresh("demo")
+    await scheduler.refresh("space")
     await settle()
     await save(state, NOW + timedelta(hours=2))
-    await scheduler.refresh("demo")
+    await scheduler.refresh("space")
     await clock.advance_seconds(3600)
     await settle()
     assert fired == []
     await scheduler.stop()
     restarted = Scheduler(state, clock=clock.now, sleep=clock.sleep, submit=fired.append)
-    await restarted.refresh("demo")
+    await restarted.refresh("space")
     await clock.advance_seconds(3600)
     await settle()
     assert len(fired) == 1
@@ -116,12 +116,12 @@ async def test_updated_timer_cancels_stale_deadline_and_recovers_after_restart()
 
 @pytest.mark.anyio
 async def test_completed_timer_and_other_space_never_fire() -> None:
-    clock, state = DemoClock(start=NOW), InMemoryStateStore()
+    clock, state = ManualClock(NOW), InMemoryStateStore()
     fired: list[TimerTrigger] = []
     await save(state, NOW, status="completed")
     scheduler = Scheduler(state, clock=clock.now, sleep=clock.sleep, submit=fired.append)
     await scheduler.refresh("elsewhere")
-    await scheduler.refresh("demo")
+    await scheduler.refresh("space")
     await settle()
     assert fired == []
     await scheduler.stop()
@@ -136,11 +136,11 @@ async def test_overdue_timer_recovers_from_reopened_sqlite(tmp_path: Path) -> No
     await save(state, NOW + timedelta(hours=1))
     await state.close()
     reopened = SqliteStateStore(path)
-    clock = DemoClock(start=NOW + timedelta(hours=2))
+    clock = ManualClock(NOW + timedelta(hours=2))
     fired: list[TimerTrigger] = []
     scheduler = Scheduler(reopened, clock=clock.now, sleep=clock.sleep, submit=fired.append)
     try:
-        await scheduler.refresh("demo")
+        await scheduler.refresh("space")
         for _ in range(100):
             if fired:
                 break
@@ -155,11 +155,11 @@ async def test_overdue_timer_recovers_from_reopened_sqlite(tmp_path: Path) -> No
 
 @pytest.mark.anyio
 async def test_a_day_jump_fires_hourly_timers_in_order_with_their_own_due_times() -> None:
-    clock, state = DemoClock(start=NOW), InMemoryStateStore()
+    clock, state = ManualClock(NOW), InMemoryStateStore()
     fired: list[tuple[TimerTrigger, datetime]] = []
     order = [7, 2, 11, 0, 5, 9, 1, 10, 3, 8, 4, 6]  # committed out of deadline order
     await state.commit(
-        "demo",
+        "space",
         tuple(
             StateChange(
                 key=f"scheduler/timers/t{index:02d}",
@@ -180,7 +180,7 @@ async def test_a_day_jump_fires_hourly_timers_in_order_with_their_own_due_times(
         sleep=clock.sleep,
         submit=lambda trigger: fired.append((trigger, clock.now())),
     )
-    await scheduler.refresh("demo")
+    await scheduler.refresh("space")
     await settle()
     await clock.advance_seconds(24 * 3600)
     await settle()

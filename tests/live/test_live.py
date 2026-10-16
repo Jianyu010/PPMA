@@ -78,7 +78,7 @@ async def live_backend(tmp_path: Path) -> AsyncIterator[tuple[Any, Counting]]:
     agent = Counting(
         ClaudeCodeAgent(model=MODEL, clock=_utcnow, timeout=240.0, hidden=AGENT_HIDDEN_PATHS)
     )
-    app = build("fake", sandbox_root=tmp_path, agent_instance=agent)
+    app = build("default", data_dir=tmp_path / "data", agent_instance=agent)
     async with app.router.lifespan_context(app):
         yield app, agent
 

@@ -5,7 +5,7 @@ and calls it for every trigger; the API reaches it for manifests and plug-ins. E
 does commits through the ``Committer`` (invariant 3). The Core never imports or touches Runtime.
 """
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -48,12 +48,6 @@ class Core(Protocol):
 
     async def ingest(self, message: Message) -> Ingested: ...
 
-    async def hold_inbound(self, message: Message, arrival: int) -> bool: ...
-
-    async def release_inbound(self, space: str, message_id: str) -> None: ...
-
-    async def held_inbound(self) -> list[tuple[int, Message]]: ...
-
     async def register_manifest(self, manifest: AppManifest) -> ManifestReceipt: ...
 
     async def issue_app_token(self, app: str, *, revoke_previous: bool) -> Issued: ...
@@ -81,6 +75,10 @@ class Core(Protocol):
     async def record_failure(
         self, trigger: Trigger, reason: str, *, permanent: bool
     ) -> Applied: ...
+
+    async def unhandled(self, space: str) -> Sequence[LedgerEntry]: ...
+
+    async def mark_recovered(self, space: str, owed: Sequence[LedgerEntry]) -> None: ...
 
     async def dispatch_status(
         self,

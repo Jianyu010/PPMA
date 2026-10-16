@@ -1,7 +1,6 @@
 """``bootstrap.build`` and the ``ppma serve`` flags: validation, defaults, the calibration file."""
 
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -36,7 +35,7 @@ def test_build_openai_without_base_url_is_a_clear_error(
 ) -> None:
     monkeypatch.delenv("PPMA_LLM_BASE_URL", raising=False)
     with pytest.raises(ValueError, match="PPMA_LLM_BASE_URL"):
-        build("demo", sandbox_root=tmp_path, agent="openai")
+        build("default", data_dir=tmp_path, agent="openai")
 
 
 def test_build_replay_does_not_require_a_base_url(
@@ -45,8 +44,8 @@ def test_build_replay_does_not_require_a_base_url(
     monkeypatch.delenv("PPMA_LLM_BASE_URL", raising=False)
     (tmp_path / "take.json").write_text('{"version": 1, "records": []}', encoding="utf-8")
     app = build(
-        "demo",
-        sandbox_root=tmp_path / "sandbox",
+        "default",
+        data_dir=tmp_path / "data",
         agent="openai",
         inference="replay",
         cassette=tmp_path / "take.json",
@@ -57,27 +56,20 @@ def test_build_replay_does_not_require_a_base_url(
 @pytest.mark.parametrize("inference", ["record", "replay"])
 def test_build_record_and_replay_require_a_cassette(tmp_path: Path, inference: str) -> None:
     with pytest.raises(ValueError, match="cassette"):
-        build("demo", sandbox_root=tmp_path, inference=inference)
+        build("default", data_dir=tmp_path, inference=inference)
 
 
 def test_build_rejects_unknown_inference_agent_and_profile(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="inference"):
-        build("demo", sandbox_root=tmp_path, inference="builtin")
+        build("default", data_dir=tmp_path, inference="builtin")
     with pytest.raises(ValueError, match="agent"):
-        build("fake", sandbox_root=tmp_path, agent="legacy")
+        build("fake", agent="legacy")
     with pytest.raises(ValueError, match="profile"):
-        build("nope", sandbox_root=tmp_path)
-
-
-def test_build_explicit_settle_timeout_overrides_the_default(tmp_path: Path) -> None:
-    app = build("demo", sandbox_root=tmp_path, settle_timeout=12.5)
-    assert float(app.state.demo.current.clock.settle_timeout) == 12.5
-
-
-@pytest.mark.parametrize("seconds", [0.0, -1.0])
-def test_build_rejects_a_non_positive_settle_timeout(tmp_path: Path, seconds: float) -> None:
-    with pytest.raises(ValueError, match="settle_timeout"):
-        build("demo", sandbox_root=tmp_path, settle_timeout=seconds)
+        build("nope", data_dir=tmp_path)
+    with pytest.raises(ValueError, match="profile"):
+        build("demo", data_dir=tmp_path)
+    with pytest.raises(ValueError, match="data_dir"):
+        build("fake", data_dir=tmp_path)
 
 
 # ----------------------------------------------------------------- CLI
@@ -86,7 +78,7 @@ def test_build_rejects_a_non_positive_settle_timeout(tmp_path: Path, seconds: fl
 @pytest.mark.parametrize("inference", ["record", "replay"])
 def test_cli_record_and_replay_require_a_cassette(inference: str) -> None:
     with pytest.raises(SystemExit) as info:
-        main(["serve", "--profile", "demo", "--inference", inference])
+        main(["serve", "--inference", inference])
     assert info.value.code == 2
 
 
@@ -96,34 +88,15 @@ def test_cli_rejects_the_removed_legacy_flags() -> None:
         ["serve", "--inference", "builtin"],
         ["serve", "--inference-fixtures", "x.json"],
         ["serve", "--intake-batch-size", "3"],
+        ["serve", "--profile", "demo"],
+        ["serve", "--take-dir", "x"],
+        ["serve", "--resume"],
+        ["serve", "--settle-timeout", "5"],
+        ["serve", "--demo-epoch", "2026-10-13"],
     ):
         with pytest.raises(SystemExit) as info:
             main(argv)
         assert info.value.code == 2, argv
-
-
-def test_cli_settle_timeout_non_positive_exits_two() -> None:
-    with pytest.raises(SystemExit) as info:
-        main(["serve", "--profile", "demo", "--settle-timeout", "0"])
-    assert info.value.code == 2
-
-
-def test_cli_settle_timeout_threads_through(monkeypatch: pytest.MonkeyPatch) -> None:
-    import uvicorn
-
-    import ppma.cli as cli
-
-    seen: dict[str, Any] = {}
-
-    def fake_build(profile: str, **kwargs: Any) -> Any:
-        seen.update(kwargs, profile=profile)
-        return object()
-
-    monkeypatch.setattr(cli, "build", fake_build)
-    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
-    assert cli.main(["serve", "--profile", "demo", "--settle-timeout", "7.5"]) == 0
-    assert seen["settle_timeout"] == 7.5
-    assert seen["profile"] == "demo"
 
 
 @pytest.mark.anyio
@@ -134,7 +107,7 @@ async def test_build_wires_strict_auth_with_the_owner_token(
 
     owner = "owner-secret-0123456789abcdefghijklmnop"
     monkeypatch.setenv("PPMA_OWNER_TOKEN", owner)
-    app = build("fake", sandbox_root=tmp_path, auth="strict")
+    app = build("fake", auth="strict")
     async with app.router.lifespan_context(app):
         path = "/v0/spaces/s1/dispatches"
         guess = await helpers.request(app, "GET", path, headers={"authorization": "Bearer dev"})
@@ -144,7 +117,7 @@ async def test_build_wires_strict_auth_with_the_owner_token(
 
 def test_build_rejects_an_unknown_auth_mode(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="auth"):
-        build("fake", sandbox_root=tmp_path, auth="open")
+        build("fake", auth="open")
 
 
 def test_strict_auth_over_the_in_memory_fake_profile_warns(
@@ -152,5 +125,5 @@ def test_strict_auth_over_the_in_memory_fake_profile_warns(
 ) -> None:
     monkeypatch.setenv("PPMA_OWNER_TOKEN", "owner-secret-0123456789abcdefghijklmnop")
     with caplog.at_level("WARNING", logger="ppma.bootstrap"):
-        build("fake", sandbox_root=tmp_path, auth="strict")
+        build("fake", auth="strict")
     assert any("app tokens" in record.getMessage() for record in caplog.records)

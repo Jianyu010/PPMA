@@ -24,9 +24,9 @@ from ppma.core.views import Views
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports import PermanentInferenceError, TransientInferenceError
 from ppma.missions.sandbox import Sandbox
-from ppma.runtime.demo.activity import DemoActivity
-from ppma.runtime.demo.tap import CursorPool, DemoTap
 from ppma.runtime.lanes import LaneItem, RetryPolicy
+from ppma.runtime.observe.activity import ActivityBoard
+from ppma.runtime.observe.tap import CursorPool, LedgerTap
 from ppma.runtime.service import Runtime
 from ppma.runtime.timers.activation import Sleeper, default_sleep
 from ppma.runtime.timers.scheduler import MAX_TRANSIENT_REFIRES
@@ -52,7 +52,7 @@ def _build(
     observer: Observer | None = None,
     sleep: Sleeper = default_sleep,
     retry_sleep: Sleeper = default_sleep,
-    activity: DemoActivity | None = None,
+    activity: ActivityBoard | None = None,
 ) -> tuple[Runtime, InMemoryStateStore, Views, FakeAgent]:
     ledger = InMemoryEventLedger()
     state = InMemoryStateStore()
@@ -74,7 +74,6 @@ def _build(
         wired.harness,
         Sandbox(tmp_path),
         state=state,
-        recovery_spaces=(),
         retry=RetryPolicy(base_delay=0.0),
         sleep=sleep,
         retry_sleep=retry_sleep,
@@ -153,7 +152,7 @@ async def test_transient_retry_uses_wall_time_not_the_domain_clock(tmp_path: Pat
 
 
 @pytest.mark.anyio
-async def test_demo_status_reports_a_lane_waiting_to_retry(tmp_path: Path) -> None:
+async def test_status_reports_a_lane_waiting_to_retry(tmp_path: Path) -> None:
     # PPMA#202: between attempts no activity is current, so without the board's retry set the
     # status would read idle while the interactive lane is parked on its backoff.
     release = asyncio.Event()
@@ -161,7 +160,7 @@ async def test_demo_status_reports_a_lane_waiting_to_retry(tmp_path: Path) -> No
     async def hold(seconds: float) -> None:
         await release.wait()
 
-    board = DemoActivity(sim_clock=lambda: _NOW, wall_clock=lambda: _NOW, state=None)
+    board = ActivityBoard(clock=lambda: _NOW, state=None)
     agent = helpers.fake_agent(
         {"ingest.extract": _flaky_extract(1, TransientInferenceError("429 rate limited"))}
     )
@@ -191,7 +190,7 @@ async def test_demo_status_reports_a_lane_waiting_to_retry(tmp_path: Path) -> No
 async def test_permanent_failure_is_visible_in_the_ledger_and_in_explain(tmp_path: Path) -> None:
     # A permanent failure of a stage is contained by the Core (plan §9.1 rule 9): recorded as a
     # ``ppma.trigger_failed`` event plus an explainable NOOP, and PPMA keeps running.
-    tap = DemoTap(CursorPool())
+    tap = LedgerTap(CursorPool())
     agent = helpers.fake_agent({"ingest.gate": PermanentInferenceError("malformed JSON")})
     runtime, _, views, _ = _build(tmp_path, agent=agent, observer=tap.observe)
     await runtime.start()
@@ -233,7 +232,7 @@ async def test_permanent_timer_failure_marks_the_timer_failed(tmp_path: Path) ->
     )
 
 
-async def _wait_for_entry(tap: DemoTap, space: str, kind: str) -> dict[str, object]:
+async def _wait_for_entry(tap: LedgerTap, space: str, kind: str) -> dict[str, object]:
     with anyio.fail_after(5.0):
         while True:
             _, entries = tap.snapshot(space, after=0, limit=1000)
@@ -267,7 +266,7 @@ async def _pending_timer(state: Any, key: str) -> int:
 @pytest.mark.anyio
 async def test_transient_timer_failures_stop_re_arming_after_the_cap(tmp_path: Path) -> None:
     # Review P1 on #140: a timer whose handler keeps failing transiently must not re-fire without
-    # bound (each demo clock move would otherwise wake it again and again). After the cap the
+    # bound (each re-arm would otherwise wake it again and again). After the cap the
     # failure is recorded as permanent and the timer is marked failed, visibly.
     runtime, state, _, _ = _build(tmp_path)
     key = "scheduler/timers/t1"

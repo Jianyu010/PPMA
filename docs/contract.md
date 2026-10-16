@@ -295,9 +295,8 @@ What each may do (`403 forbidden` otherwise):
 
 A backend serves this **strict** mode with `ppma serve --auth strict`. The default `--auth dev`
 (for app development against `ppma serve --profile fake`) accepts any non-empty token as the owner
-and every app at once, and checks no binding. Demo-only operational routes (`/_demo/*`) carry no
-app auth: a server that mounts them binds a loopback address only and serves loopback clients
-only, whatever `--auth` says. Not in v0: user accounts, several users per install, OAuth,
+and every app at once, and checks no binding. The local operational routes (`/_local/*`, §11) are
+the owner's and serve loopback clients only, whatever `--auth` says. Not in v0: user accounts, several users per install, OAuth,
 per-tool scopes on app tokens.
 
 ## 9. Out of scope for v0 (open questions)
@@ -325,79 +324,40 @@ One line per module of `ppma_contracts`:
 | `http` | The declarative `Route` table (`ROUTES`, `ROUTES_BY_ID`). |
 | `catalog` | `SCHEMA_MODELS` — every model exported to JSON Schema. |
 
-## 11. Demo-only operational surface (NOT part of the contract)
+## 11. Local operational surface (NOT part of the contract)
 
-The `demo` profile (`ppma serve --profile demo`) mounts five routes under `/_demo` for the suite
-director and the PPMA stage. They are **outside the north contract**: not in the route table, not
-versioned, not part of the published spec, and they carry **no auth** (the demo runs behind a
-loopback proxy). The `fake` profile mounts none of them. Contract routes keep their auth.
+Every profile mounts three read routes under `/_local` (ADR-0031), next to the GUI's local routes
+(docs/specs/ppma-app.md). They are **outside the north contract**: not in the route table, not
+versioned, not part of the published spec. They serve loopback clients only and the owner only (the
+contract's owner bearer token; any token under `--auth dev`), and they never change state. The
+space defaults to `me`, the PPMA app's space.
 
-- `GET /_demo/clock` → `{now, epoch}`.
-- `POST /_demo/clock` → body exactly one of `{now: ISO-8601}` (jump) or
-  `{advance_seconds: number}` (forward step); returns `{now, epoch}`. Naive timestamps, negative
-  advances, both/neither fields are rejected `422`. A backward move is rejected `409` (see policy).
-- `POST /_demo/reset` → starts a fresh take (new clock, runtime, stores, core, views, lanes, expiry
-  and dispatch tasks, manifests cleared, memory and decisions cleared) and returns `{epoch, now}`.
-  Tests and rehearsals reset rather than rewind.
-- `GET /_demo/ledger?space=demo&after=0&limit=200` →
-  `{space, head, clock, epoch, entries}`. `head` is the highest cursor for the space; `limit` is
-  bounded `1..10000`; `after` is `>= 0`; `head` is reported even for an empty or truncated page.
-- `GET /_demo/status?space=demo` →
-  `{space, epoch, clock, state, current, waiting_for, head, recent}`. Diagnostic and read-only:
-  `state` is `working` while a lane activity runs, else `waiting` while a command has no outcome
-  yet (and is unexpired), a dispatch is still in flight, or a lane is backing off a transient
-  model-call failure, else `idle`; `current` is the newest running activity (or `null`); `recent` is
-  the last 20 activities oldest-first and `head` their newest `seq` in this take. A `waiting_for`
-  entry with `kind: retry` names the lane waiting out a transient failure (the exception class only,
-  never its message). It never changes state and never adds a ledger entry.
-  `failed_dispatches` adds the latest 20 terminal failures with their `id`, `title`, combined
-  `summary`, `updated_at` and bounded internal `diagnostics`: outcome, Gate reasons, harness report,
-  evidence, worker log and source provenance. They do not count as waiting work. Report/log bounds
-  are 4096/2048 characters, evidence and Gate reasons at most eight entries of 512 characters;
-  truncation is marked explicitly. The demo ledger's dispatch rows retain the same diagnostics.
-  These fields are demo/internal provenance only; published north schemas are unchanged (#253).
+- `GET /_local/ledger?space=me&after=0&limit=200` → `{space, head, first, now, entries}`. A
+  diagnostic, append-only tap of *actually committed* records since this server started (never
+  authoritative state; the durable record is the ledger and the skeleton). `cursor` is per space and
+  strictly ascending, and starts again at 1 after a restart. `head` is the highest cursor;
+  `first` the oldest one still kept (a space keeps its newest 10 000 entries); `limit` is
+  `1..10000`, `after` `>= 0`.
+- `GET /_local/status?space=me` → `{space, now, state, current, waiting_for, failed_dispatches,
+  head, recent, inference}`. `state` is `working` while a lane activity runs, else `waiting` while
+  a command has no outcome yet (and is unexpired), a dispatch is still in flight, or a lane is
+  backing off a transient model-call failure, else `idle`; `current` is the newest running activity
+  (or `null`); `recent` is the last 20 activities oldest-first and `head` their newest `seq`. A
+  `waiting_for` entry with `kind: retry` names the lane waiting out a transient failure (the
+  exception class only, never its message). `failed_dispatches` lists the latest 20 terminal
+  failures with `id`, `title`, `summary`, `updated_at` and bounded internal `diagnostics` (outcome,
+  Gate reasons, harness report, evidence, worker log, source provenance; report/log bounds
+  4096/2048 characters, at most eight evidence and Gate entries of 512 characters, truncation
+  marked). `inference` is the agent's call tally when the agent keeps one, else `null`.
+- `POST /_local/settle?space=me` (optional body `{timeout}` wall seconds, default 600) →
+  `{space, head, issued, now}`. The acknowledge-then-settle barrier: the caller first makes its apps
+  deliver what they hold (everything sent is accepted, `202`), then calls this. It returns once the
+  lanes are empty, no dispatch or due timer is running, and no listening app still owes an outcome
+  for a command (a `ui.ask` is not owed; neither is an expired command); `504` if that does not
+  happen within `timeout`. No clock moves: a timer due later stays asleep. `issued` counts commands
+  issued per target app, so an app can check that none is still on the wire to it.
 
-- `POST /_demo/drain` (optional body `{timeout}` wall seconds) → `{head, issued, now, epoch,
-  unsettled}`. The acknowledge-then-settle barrier (PPMA#224): the director first makes every app
-  deliver what it holds (so everything sent is admitted, `202`), then calls this. PPMA records the
-  held messages without the 0.1 s quiet window and returns once they and the work they caused are
-  done or parked on the clock; `504` if the take does not go idle within `timeout` (default: the
-  settle bound). `issued` counts commands issued per target app, so an app can check that none is
-  still on the wire to it. `unsettled` (also on `/_demo/clock`) counts settle waits that gave up
-  in this take: anything above 0 means its ledger order is not firm, and a gate must fail it.
-
-**Time policy.** The clock is UTC and freezes between director moves. Forward moves are always
-allowed. Exactly one initial rewind is allowed — from the deterministic default
-`2026-10-13T06:00:00Z` back to the history date — and only before any move, recorded activity or pending sleeper;
-after that, a backward move needs `POST /_demo/reset`. Virtual `sleep` wakes when a move reaches its
-target and removes itself on cancellation, so command-expiry and dispatch timers follow sim time.
-A move steps through due sleepers in deadline order: the clock stands at each sleeper's target
-while the work it woke runs to quiescence (bounded by `--settle-timeout`, default 5 s, 600 s with
-`--inference llm|record`), then lands on the requested instant. The
-`POST` returns after that work. Before moving, a move lets the current instant finish: it waits
-until the take has been quiet for 0.1 s of wall time, so an event an app posted just before the
-move is recorded at the instant it was sent. While a move steps, the apps already live at its
-destination, so PPMA never issues a command whose `expires_at` is not after the destination; the
-decision records it as not issued instead (core-wide, a command already past its deadline at the
-decision's own time is never issued). A long jump therefore records the same ledger as several
-short moves, except for commands that would only ever have reached the apps expired.
-
-**Inbound order.** Apps answer commands concurrently, so in the demo profile accepted messages are
-held (the `POST` still answers `202` with `accepted`/`duplicates` at once) and recorded one at a
-time, each once the take is idle and inbound has been quiet for 0.1 s, so a message's processing
-always lands before the next message. The next message is the canonical first of those held: each
-app's messages keep their arrival order, and apps interleave by `(occurred_at, app)`. Two takes
-of one scenario therefore record the same ledger whatever order the apps' posts raced in. A held
-message is staged durably in the take's store before the `202`, so `accepted` still means kept: a
-failed record is retried, and a message staged when the process stopped is recovered by the next
-run over the same store (ledger dedupe on `id` makes the recovery idempotent).
-
-**Ledger.** A diagnostic, append-only tap of *actually committed* records (never authoritative
-state). Common fields are `cursor`, `at` (demo time) and `kind`; `cursor` is per space, strictly
-ascending, within a take. Reset clears the head to zero and restarts cursors; the fresh string
-`epoch` identifies each take, including across server restarts. Reset ends existing SSE streams
-and sends an empty SSE id to clear the resume cursor; clients reconnect to the new take.
-Finite requests are serialized with reset. Kinds and fields:
+Ledger kinds and fields (common: `cursor`, `at`, `kind`):
 
 - `event`: `message_id, type, source_app, occurred_at, payload`.
 - `outcome`: `message_id, command_id, command_type|null, source_app, status, path, result?`
@@ -407,30 +367,26 @@ Finite requests are serialized with reset. Kinds and fields:
   `dispatch` (`dispatch:<id>`) or `surface` (`surface:<version>`, an action pass).
 - `command`: `command_id, decision_id, target, type, args, confidence (the emitted calibrated
   value), expires_at`.
-- `memory`: `view, statement_id, op(added|updated|retired), text, confidence, origin, decision_id?`.
-- `dispatch`: `dispatch_id, decision_id, title, status, summary?`.
+- `memory`: `view, statement_id, op(added|updated|retired), text, confidence, origin, category?, tier?, decision_id?` (a surface entry renders with `view: about_me`).
+- `dispatch`: `dispatch_id, decision_id, title, status, summary?, diagnostics?`.
+- `failure`: `message_id, trigger, reason, decision_id` (a `ppma.trigger_failed`).
+- `plan`: `plan_id, version, status, steps, ends, decision_id`.
 
 - `timer`: `timer_id, name, due_at, status, decision_id?`, from committed scheduler records.
 
-Memory entries preserve intermediate updates and retirements. Timer entries describe committed
-intents rather than invented future decisions. Command-expiry tasks themselves are ephemeral.
-Manifest registration does not consume the one initial history rewind. For a continuous S1/S2
-run, initialize history once (`demo-fresh`), then advance chronologically; do not reload the S2
-history or rewind between scenes. Core clock semantics need no relaxation.
+The `demo` profile and its `/_demo/clock`, `/_demo/reset`, `/_demo/drain`, `/_demo/ledger` and
+`/_demo/status` routes are gone (ADR-0031), with the virtual clock, the inbound sequencer and take
+directories. A test with a model loads a prepared history through an import session and checks
+errors, liveness and call counts; it does not replay a trace.
 
-The demo loads a UTF-8 Markdown guide (including frontmatter) from `--suite-guide` or
-`PPMA_SUITE_GUIDE` and registers it as the guide plug-in: plug-in text in every Commander prompt,
-versioned in the skeleton and cited in each decision's basis, never an entry or an `about_me`
-statement. Replicas (an event's raw text, such as a mail body) never reach a surface or a view.
-
-`--demo-epoch`
-(or `PPMA_DEMO_EPOCH`, date default 2026-10-13) must match the suite epoch configuration. It sets
-the initial demo clock to that date at 06:00 UTC.
+`--suite-guide <file>` (or `PPMA_SUITE_GUIDE`) loads a UTF-8 Markdown guide and registers it as
+the guide plug-in: plug-in text in every Commander prompt, versioned in the skeleton and cited in
+each decision's basis, never an entry or an `about_me` statement. Replicas (an event's raw text,
+such as a mail body) never reach a surface or a view.
 `--agent {fake,claude-code,openai}` names the agent behind every model question (default
 `fake`; `--agent-model` for Claude Code; `openai` reads `PPMA_LLM_*`), `--plugins <dir>` registers
 a suite's plug-ins at startup, and `--inference record|replay --cassette <file>` records the
-agent's answers or replays them with no model call (a miss fails the trigger loudly). The
-hand-written fixture inference of the legacy pipeline is gone (#278 S1, S3).
+agent's answers or replays them with no model call (a miss fails the trigger loudly).
 
 Commands include their decision ids for explanation; model provenance and cost are in the decision
 basis. The Core calibrates every emitted confidence (`--calibration` loads the suite's priors,

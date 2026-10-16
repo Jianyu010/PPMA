@@ -37,8 +37,10 @@ async def test_new_inbound_is_observed_once_and_a_duplicate_not_again() -> None:
     await committer.record_inbound(message)
     await committer.record_inbound(message)
 
-    assert len(seen) == 1
-    observed = seen[0]
+    # The space's recovery marker is a system-space commit; the event is observed once.
+    appended = [item for item in seen if isinstance(item, LedgerObserved)]
+    assert len(appended) == 1
+    observed = appended[0]
     assert isinstance(observed, LedgerObserved)
     assert observed.entry.message.id == message.id
 

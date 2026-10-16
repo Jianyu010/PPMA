@@ -31,7 +31,8 @@ a live backend answered (hover for which): engines, apps, feed and imports.
   card or app) is shown as an error, never replaced by preview data. Preview is an in-memory stand-in (`js/preview.js`), clearly labelled,
   that never claims a test passed or an app is alive. `?sample=1` starts preview with sample cards
   and tiles for design review.
-- `desktop/`: the Electron shell (ADR-0027). It starts or attaches to PPMA, opens `/app/`, hides on
+- `desktop/`: the Electron shell (ADR-0027). It starts or attaches to PPMA (a sidecar runs the default
+  path, so what PPMA learns is kept in `~/.local/share/ppma`, ADR-0031), opens `/app/`, hides on
   close, quits from the tray, and hands the page the setup token over IPC (`window.ppmaShell`) —
   only while the server is the sidecar it started. The setup token is the owner token of auth v0
   (ADR-0030): a new install's sidecar runs `ppma serve --auth strict` (`"auth": "dev"` in
@@ -44,6 +45,9 @@ a live backend answered (hover for which): engines, apps, feed and imports.
   as is, so write it for a user.
 
 ## 3. The seams
+
+PPMA itself already serves three local observation reads under the same prefix (`/_local/ledger`,
+`/_local/status`, `POST /_local/settle`; docs/contract.md §11, ADR-0031); the GUI doesn't use them.
 
 All routes are PPMA's **local** API (`/_local/*`), not the north contract: loopback only, same
 origin, `X-PPMA-Setup-Token` required (PR #325's rules apply to all three areas). Responses are

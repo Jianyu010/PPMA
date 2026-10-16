@@ -18,7 +18,6 @@ from ppma.core.expiry import ExpiryPolicy
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma.hyper_agent.ports.harness import DispatchEnvelope, DispatchResult
 from ppma.missions.sandbox import Sandbox
-from ppma.runtime.demo.clock import DemoClock
 from ppma.runtime.service import Runtime
 from ppma_contracts.converse import ConverseDelta, ConverseDone, ConverseRequest
 from ppma_contracts.ingest import MessageBatch
@@ -26,6 +25,7 @@ from ppma_contracts.manifest import AppManifest
 from ppma_contracts.standard import PPMA_DISPATCH_UPDATED, PPMA_MEMORY_UPDATED, UI_NOTIFY
 from tests.api import system_helpers as v0
 from tests.runtime import helpers
+from tests.runtime.manual_clock import ManualClock
 
 _SPACE = "space1"
 
@@ -283,7 +283,7 @@ async def test_stop_returns_promptly_while_a_dispatch_is_inflight(tmp_path: Path
 
 @pytest.mark.anyio
 async def test_dispatch_budget_expires_when_virtual_time_advances(tmp_path: Path) -> None:
-    clock = DemoClock()
+    clock = ManualClock()
     slow = _SlowHarness()
     built = helpers.build_runtime(
         tmp_path,
@@ -302,7 +302,6 @@ async def test_dispatch_budget_expires_when_virtual_time_advances(tmp_path: Path
         clock=clock.now,
         sleep=clock.sleep,
         state=built.state,
-        recovery_spaces=(),
     )
     await built.core.register_manifest(_manifest())
     await runtime.start()

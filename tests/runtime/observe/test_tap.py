@@ -1,11 +1,11 @@
-"""Unit tests for ``ppma.runtime.demo.tap`` — rendering and cursor guarantees (PPMA#54)."""
+"""Unit tests for ``ppma.runtime.observe.tap`` — rendering and cursor guarantees (PPMA#54)."""
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ppma.core.observations import LedgerObserved, StateChangeObserved, StateObserved
-from ppma.runtime.demo.tap import CursorPool, DemoTap
+from ppma.runtime.observe.tap import CursorPool, LedgerTap
 from ppma.storage.ports.read import LedgerEntry
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
@@ -59,7 +59,7 @@ def _state(space: str, decision_id: str | None, *changes: tuple[str, Any]) -> St
 
 
 def test_event_entry_renders_message_fields() -> None:
-    tap = DemoTap(CursorPool())
+    tap = LedgerTap(CursorPool())
     message = _event("notes.page_saved", payload={"page": 3})
     tap.observe(LedgerObserved(entry=_entry(message)))
     _, page = tap.snapshot(_SPACE, after=0, limit=10)
@@ -70,7 +70,7 @@ def test_event_entry_renders_message_fields() -> None:
 
 
 def test_outcome_resolves_its_command_type_and_result() -> None:
-    tap = DemoTap(CursorPool())
+    tap = LedgerTap(CursorPool())
     command = _command(new_ulid())
     tap.observe(LedgerObserved(entry=_entry(command)))
     outcome = _event(
@@ -90,7 +90,7 @@ def test_outcome_resolves_its_command_type_and_result() -> None:
 
 
 def test_outcome_with_unknown_command_type_is_null_not_invented() -> None:
-    tap = DemoTap(CursorPool())
+    tap = LedgerTap(CursorPool())
     outcome = _event("command.outcome", payload={"status": "expired", "path": "asked"}).model_copy(
         update={"causation_id": "missing"}
     )
@@ -101,7 +101,7 @@ def test_outcome_with_unknown_command_type_is_null_not_invented() -> None:
 
 
 def test_decision_and_command_link_by_ids() -> None:
-    tap = DemoTap(CursorPool())
+    tap = LedgerTap(CursorPool())
     decision_id = new_ulid()
     command = _command(decision_id)
     tap.observe(
@@ -135,7 +135,7 @@ def test_decision_and_command_link_by_ids() -> None:
 
 
 def test_memory_entries_track_added_updated_retired() -> None:
-    tap = DemoTap(CursorPool())
+    tap = LedgerTap(CursorPool())
     key = "memory/about_me/statements/s1"
     value = {"text": "prefers mornings", "origin": "user", "confidence": 1.0, "editable": True}
     tap.observe(_state(_SPACE, None, (key, value)))
@@ -150,7 +150,7 @@ def test_memory_entries_track_added_updated_retired() -> None:
 
 
 def test_dispatch_entry_renders_summary_when_present() -> None:
-    tap = DemoTap(CursorPool())
+    tap = LedgerTap(CursorPool())
     tap.observe(
         _state(
             _SPACE,
@@ -173,7 +173,7 @@ def test_dispatch_entry_renders_summary_when_present() -> None:
 
 
 def test_cursors_are_monotonic_and_polling_does_not_duplicate() -> None:
-    tap = DemoTap(CursorPool())
+    tap = LedgerTap(CursorPool())
     for index in range(3):
         tap.observe(LedgerObserved(entry=_entry(_event(f"notes.e{index}"), seq=index + 1)))
 
@@ -187,7 +187,7 @@ def test_cursors_are_monotonic_and_polling_does_not_duplicate() -> None:
 
 
 def test_spaces_are_isolated() -> None:
-    tap = DemoTap(CursorPool())
+    tap = LedgerTap(CursorPool())
     tap.observe(LedgerObserved(entry=_entry(_event("notes.a"))))
     other = _event("mail.b", app="mail").model_copy(update={"space": "elsewhere"})
     tap.observe(LedgerObserved(entry=_entry(other)))
@@ -199,7 +199,7 @@ def test_spaces_are_isolated() -> None:
 
 
 def test_snapshot_cannot_mutate_diagnostic_history() -> None:
-    tap = DemoTap(CursorPool())
+    tap = LedgerTap(CursorPool())
     tap.observe(LedgerObserved(entry=_entry(_event("notes.a", payload={"nested": {"x": 1}}))))
     _, first = tap.snapshot(_SPACE, after=0, limit=10)
     first[0]["payload"]["nested"]["x"] = 2
@@ -210,7 +210,7 @@ def test_snapshot_cannot_mutate_diagnostic_history() -> None:
 def test_decision_links_are_complete_before_command_observation() -> None:
     from dataclasses import replace
 
-    tap = DemoTap(CursorPool())
+    tap = LedgerTap(CursorPool())
     command = _command(new_ulid())
     observation = _state(
         _SPACE,
@@ -227,7 +227,7 @@ def test_decision_links_are_complete_before_command_observation() -> None:
 
 
 def test_retirement_links_the_retiring_decision() -> None:
-    tap = DemoTap(CursorPool())
+    tap = LedgerTap(CursorPool())
     key = "memory/about_me/statements/s1"
     value = {"text": "old belief", "origin": "inferred", "confidence": 0.7}
     tap.observe(_state(_SPACE, "creator", (key, value)))
@@ -238,7 +238,7 @@ def test_retirement_links_the_retiring_decision() -> None:
 
 
 def test_timer_entries_describe_only_committed_intents() -> None:
-    tap = DemoTap(CursorPool())
+    tap = LedgerTap(CursorPool())
     due = (_AT + timedelta(hours=1)).isoformat()
     tap.observe(
         _state(
@@ -281,7 +281,7 @@ def test_timer_entries_describe_only_committed_intents() -> None:
 
 
 def test_decision_trigger_kinds_name_their_source() -> None:
-    tap = DemoTap(CursorPool())
+    tap = LedgerTap(CursorPool())
     refs = {
         "surface:7": "surface",
         "timer:expiry:c1": "timer",
@@ -305,7 +305,7 @@ def test_decision_trigger_kinds_name_their_source() -> None:
 
 
 def test_surface_entries_render_as_about_me_memory_and_plans_as_plans() -> None:
-    tap = DemoTap(CursorPool())
+    tap = LedgerTap(CursorPool())
     key = "surface/entries/e1"
     entry = {
         "entry_id": "e1",
