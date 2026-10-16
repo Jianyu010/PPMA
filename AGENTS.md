@@ -433,6 +433,8 @@ make lint | types | arch | test      # individual steps of the gate
 make fmt                             # auto-fix formatting and lint
 make contracts                       # re-export contracts/generated/ (contracts-check verifies)
 uv run ppma serve --profile fake     # local backend: v0 Core on the fake agent (app-dev mock)
+open http://127.0.0.1:8765/app/      # PPMA's GUI, served by that backend (?sample=1 for samples)
+PPMA_SOURCE=. sh scripts/install.sh  # install this tree as the desktop app (macOS/Linux)
 make hygiene | secrets               # tier 1 PR rules (needs gh) / secrets scan (needs gitleaks)
 make nightly                         # tier 5 locally: tier 1 on main
 uv run pytest -m live                # live-model system tests (needs an agent; never in PR CI)
