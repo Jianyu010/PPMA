@@ -15,6 +15,7 @@ from ppma.core.decisions import (
     Delta,
     scored_basis,
 )
+from ppma.core.dispatch_diagnostics import failure_fields
 from ppma.core.gate import Gate
 from ppma.core.memory.hub import Hub
 from ppma.core.pipeline.dispatch_scope import check_scope
@@ -126,6 +127,7 @@ async def review_dispatch(
             else (finding or "Re-check found no new findings"),
             "progress": 1.0,
             "reviewed_at": clock().isoformat(),
+            **(failure_fields(result, reasons) if reasons else {}),
         },
     )
     deltas = [delta]
