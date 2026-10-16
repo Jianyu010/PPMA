@@ -63,6 +63,7 @@ def test_live_mode_counts_every_answer_as_live() -> None:
     }
     assert snapshot["hits"]["asks"] == 0
     assert snapshot["misses"] == 0
+    assert snapshot["tasks"] == {"ingest.gate": {"live": 2, "hits": 0}}
     assert tally.name == "costly"
 
 
@@ -82,6 +83,7 @@ def test_record_mode_counts_live_calls_and_hits_apart(tmp_path: Path) -> None:
         "output_tokens": 2,
         "cost_usd": 0.01,
     }
+    assert snapshot["tasks"] == {"ingest.gate": {"live": 2, "hits": 1}}
 
 
 def test_replay_mode_counts_hits_and_misses(tmp_path: Path) -> None:

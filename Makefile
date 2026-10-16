@@ -5,7 +5,7 @@
 RUN := uv run --locked
 
 .DEFAULT_GOAL := check
-.PHONY: check lint fmt types arch test hygiene secrets nightly conformance-fake contracts contracts-check contracts-breaking conformance contracts-ts
+.PHONY: check lint fmt types arch test hygiene secrets nightly replay-system record-system conformance-fake contracts contracts-check contracts-breaking conformance contracts-ts
 
 check: lint types arch test conformance-fake contracts-check contracts-breaking ## Full gate = CI
 
@@ -27,7 +27,8 @@ test: ## Unit + integration tests, fake adapters only
 	$(RUN) pytest
 
 # ---- Layered CI beyond `make check` (ADR-0021, amended 2026-10-16). Tier 1 also runs `hygiene`
-# and `secrets`; tier 5 (`nightly`) runs on main. The fixture scenario gate (tier 3) is gone (#278).
+# and `secrets`; tier 5 (`nightly`) runs on main: tier 1 plus the recorded system flows replayed
+# with no model call (#324). The fixture scenario gate (tier 3) is gone (#278).
 
 hygiene: ## Tier 1: PR rules for the current branch's PR (needs gh): linked issue, title, paths
 	python3 scripts/ci_hygiene.py --from-gh
@@ -35,7 +36,13 @@ hygiene: ## Tier 1: PR rules for the current branch's PR (needs gh): linked issu
 secrets: ## Tier 1: scan this branch's commits for secrets (needs gitleaks)
 	gitleaks git --no-banner --redact --exit-code 1 --log-opts="--no-merges origin/main..HEAD"
 
-nightly: check ## Tier 5 locally: tier 1 on main (live-model tests join later, `pytest -m live`)
+nightly: check replay-system ## Tier 5 locally: tier 1 + the replayed system flows
+
+replay-system: ## Tier 5: replay ci/cassettes/system.json through the system flows (no model call)
+	$(RUN) pytest -m replay tests/replay -s
+
+record-system: ## Re-record ci/cassettes/system.json live (claude CLI; costs tokens; maintainers)
+	PPMA_RECORD_SYSTEM=1 $(RUN) pytest -m live tests/replay -s
 
 contracts: ## Re-export contracts/generated/ from the Pydantic models
 	$(RUN) python contracts/scripts/export.py

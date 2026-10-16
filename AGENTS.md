@@ -247,6 +247,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `--inference record` starts a fresh cassette (an existing one with records is refused unless
   `--cassette-reuse`), `replay` refuses a missing cassette, startup logs the mode and record count,
   and `/_demo/status` has `inference`: live calls against cassette hits, with tokens and cost.
+- 2026-10-16 — **Replayed nightly (#324, part 2)**: the live system tests' flows run on the demo
+  profile with fixed inputs (`tests/replay/flows.py`), so a take replays byte for byte. Tier 5
+  replays `ci/cassettes/system.json` (recorded live on Claude Code) with no model call
+  (`make replay-system`); the PR that changes a prompt, schema or flow re-records it
+  (`make record-system`). Matching stays exact; a semantic fallback key is proposed on #324.
+  ADR-0021 is amended.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
@@ -412,7 +418,9 @@ make fmt                             # auto-fix formatting and lint
 make contracts                       # re-export contracts/generated/ (contracts-check verifies)
 uv run ppma serve --profile fake     # local backend: v0 Core on the fake agent (app-dev mock)
 make hygiene | secrets               # tier 1 PR rules (needs gh) / secrets scan (needs gitleaks)
-make nightly                         # tier 5 locally: tier 1 on main
+make nightly                         # tier 5 locally: tier 1 + make replay-system
+make replay-system                   # replay ci/cassettes/system.json through the system flows
+make record-system                   # re-record it live (claude CLI, costs tokens; see §11)
 uv run pytest -m live                # live-model system tests (needs an agent; never in PR CI)
 ```
 
@@ -436,7 +444,14 @@ failure locally with the same target.
 4. **Tier 4**: merge when `merge-gate` is green on the head commit and the branch is up to date
    with `main` (the ruleset will require both). Once `ready` is accepted, `merge-gate` goes green
    while tier 1 stays green.
-5. **Tier 5** nightly on `main` (`make nightly`): tier 1; failures open a `nightly-failure` issue.
+5. **Tier 5** nightly on `main` (`make nightly`): tier 1, and `replay`: the system flows
+   (`tests/replay/flows.py`) replayed from `ci/cassettes/system.json` with no model call (#324).
+   Failures open a `nightly-failure` issue.
+
+| Step | Fails when | Fix |
+|---|---|---|
+| replay: miss | a model question no longer matches the recording (a prompt, rendering, answer schema or flow changed) | intended: `make record-system` and commit the cassette (in the PR that made the change); never skip the job |
+| replay: flow check | a recorded flow no longer makes its entry, decision or answer | a regression: fix PPMA |
 
 | Step | Fails when | Fix |
 |---|---|---|

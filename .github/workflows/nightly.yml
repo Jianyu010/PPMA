@@ -2,6 +2,10 @@
 # with `make nightly`.
 #
 # - check: tier 1 (`make check`) on main, reusing ci.yml.
+# - replay: the system flows replayed from ci/cassettes/system.json with no model call
+#   (`make replay-system`, #324). It fails on a replay miss (the recording is stale: a prompt,
+#   rendering, answer schema or flow changed; `make record-system` re-records it), a live call, or
+#   a flow check.
 # - report: one `nightly-failure` issue, opened or updated on failure, closed on green
 #   (scripts/ci_nightly.py).
 # The fixture scenario takes were removed with the fixture backend (#278). Live-model system tests
@@ -25,8 +29,28 @@ jobs:
     permissions:
       contents: read
 
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Install (Python from .python-version, packages from uv.lock)
+        run: uv sync --locked
+
+      - name: Replay the recorded system flows (make replay-system)
+        run: make replay-system
+
   report:
-    needs: [check]
+    needs: [check, replay]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

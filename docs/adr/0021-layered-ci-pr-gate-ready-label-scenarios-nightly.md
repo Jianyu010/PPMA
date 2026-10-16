@@ -131,3 +131,30 @@ takes in decision 1's tiers 3 and 5 are withdrawn:
   on the fake agent in tier 1, the same flows live by hand. No golden, no partner pin.
 - `scripts/ci_*.py` stay byte-identical with the suite's, so `ci_gate.py`'s wording still names a
   scenario gate; the suite's own tier 3 is its decision (ppma-health-suite#169).
+
+## Amendment (2026-10-16, #324): a replayed nightly
+
+Record/replay is honest on the real backend (#324): a live answer reads `record:<agent>`, a
+cassette answer `replay:<agent>`, a record take starts a fresh cassette, and the take reports its
+live calls against its hits. Tier 5 gains a job that checks flows, not just units:
+
+- **What is replayed.** The flows of the live system tests (`tests/live/test_live.py`: a meal over
+  target becomes an entry and a decision; a user request is answered), played by one driver
+  (`tests/replay/flows.py`) on the demo profile with fixed inputs: the demo clock, sequential ids,
+  app messages with fixed ids and times. A replay matches each model question byte for byte and a
+  recorded answer names entry ids, so only a take with fixed inputs is replayable. The health
+  suite is not the source until it follows `main` (#137).
+- **Tier 5** is tier 1 plus `replay` (`make replay-system`): the flows replayed from
+  `ci/cassettes/system.json` with zero model calls (decision 7 and AGENTS.md §4 inv. 12 hold).
+  It fails on a replay miss, on any live call, or on a flow check. Tier 1 runs the same driver on
+  the fake agent, record then replay, so a change that makes the flows unreplayable fails its PR.
+- **Re-record policy.** Matching is exact (`ask_request_key`): a change to a prompt, a context
+  rendering, an answer schema or a flow makes the recording miss from that question on. The PR
+  that makes such a change re-records in the same PR (`make record-system`: a maintainer with the
+  `claude` CLI; it replays the fresh recording before replacing the old one and prints the cost,
+  which goes in the PR body), as the golden was re-blessed before. A night that fails only on
+  misses means the recording is stale: re-record it, never skip or delete the job.
+- **Proposed, not decided:** a semantic fallback key (the Core names a question's subject on
+  `AskRequest`; the replay answers a changed question from its subject as a counted *stale hit*,
+  nightly only, never in a demo). It changes the `ask` port, so it waits for the owner's answer
+  on #324 and would amend this section.

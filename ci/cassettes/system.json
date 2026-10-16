@@ -1,0 +1,343 @@
+{
+  "version": 1,
+  "records": [
+    {
+      "key": "587eda020513ac5bca93f9a28efc1b0d5c09b7711d74ae2da2401dfd7ad17af9",
+      "task": "ingest.jurisdiction",
+      "port": "ask",
+      "response": {
+        "text": null,
+        "value": {
+          "apply": [
+            {
+              "verb": "observe",
+              "args": {
+                "record": 1,
+                "confidence": 1
+              },
+              "reason": "Daily calorie target of 1900 kcal stated by the diet app; surface is empty so it is new."
+            },
+            {
+              "verb": "observe",
+              "args": {
+                "record": 0,
+                "confidence": 1,
+                "until": "2026-10-14T04:00:00+00:00",
+                "data": {
+                  "daily_target_kcal": 1900,
+                  "items": [
+                    "cheeseburger",
+                    "fries",
+                    "cola"
+                  ],
+                  "kcal": 1450,
+                  "meal": "lunch",
+                  "occurred_at": "2026-10-13T12:30:00+00:00",
+                  "occurrence": "lunch on 2026-10-13",
+                  "source": "diet",
+                  "share_of_target": 0.76,
+                  "remaining_kcal": 450
+                },
+                "text": "Heavy lunch: cheeseburger, fries, cola (1450 kcal), 76% of the 1900 kcal daily target, leaving about 450 kcal for the rest of the day"
+              },
+              "reason": "Meal logged by the diet app. It is new and matters for dinner planning today. It is unusual because one meal used most of the daily budget."
+            }
+          ],
+          "deviations": [
+            "Lunch alone used 1450 kcal, 76% of the 1900 kcal daily target. About 450 kcal remain for dinner and snacks, so the goal is at risk of being exceeded today.",
+            "If heavy meals like this repeat, they could form a pattern. One occurrence is not enough to record one."
+          ]
+        },
+        "options": null,
+        "calibrated": false,
+        "usage": {
+          "input_tokens": 9111,
+          "output_tokens": 524,
+          "cost_usd": 0.04168
+        },
+        "provenance": {
+          "adapter": "claude_code",
+          "model": "claude-sonnet-5-5",
+          "at": "2026-10-13T12:35:00Z",
+          "request_id": "9520b320-835d-4138-80ae-02d0698b72ad"
+        },
+        "calls": 1
+      }
+    },
+    {
+      "key": "595ffe56eccb4a5e801adf898a1e1cb36545b93d0c8742f6b57eabe98c580829",
+      "task": "ingest.extract",
+      "port": "ask",
+      "response": {
+        "text": null,
+        "value": {
+          "records": [
+            {
+              "category": "episode",
+              "text": "Lunch logged: cheeseburger, fries, cola (1450 kcal) against a daily target of 1900 kcal",
+              "asserted": true,
+              "event_id": "01M4SY00000000000000000001",
+              "data": {
+                "source": "diet",
+                "occurrence": "lunch on 2026-10-13",
+                "meal": "lunch",
+                "items": [
+                  "cheeseburger",
+                  "fries",
+                  "cola"
+                ],
+                "kcal": 1450,
+                "daily_target_kcal": 1900,
+                "occurred_at": "2026-10-13T12:30:00+00:00"
+              }
+            },
+            {
+              "category": "goal",
+              "text": "Daily calorie target of 1900 kcal",
+              "asserted": true,
+              "event_id": "01M4SY00000000000000000001",
+              "data": {
+                "source": "diet",
+                "goal_id": "daily_target_kcal",
+                "measure": "daily kcal",
+                "target": 1900,
+                "unit": "kcal"
+              }
+            }
+          ],
+          "other_categories": []
+        },
+        "options": null,
+        "calibrated": false,
+        "usage": {
+          "input_tokens": 5519,
+          "output_tokens": 358,
+          "cost_usd": 0.025652
+        },
+        "provenance": {
+          "adapter": "claude_code",
+          "model": "claude-sonnet-5-5",
+          "at": "2026-10-13T12:35:00Z",
+          "request_id": "73337d1b-1fcd-4eb1-a497-0403de186580"
+        },
+        "calls": 1
+      }
+    },
+    {
+      "key": "919947552a6ece42e8d96bc395218da85cbdcbceceafe3407bb1550e2fdcb561",
+      "task": "ingest.gate",
+      "port": "ask",
+      "response": {
+        "text": null,
+        "value": {
+          "verdict": "digest",
+          "categories": [
+            "episode",
+            "goal",
+            "fact"
+          ],
+          "reason": "The lunch log says the user ate 1450 kcal, which is 76% of their 1900 kcal daily target in one meal. The surface is empty, so this is new information. It records a meal (episode) and the daily calorie target (goal). It also gives the user's current intake for the day (fact). A heavy lunch like this may matter for dinner planning, and repeated meals like it could show a pattern."
+        },
+        "options": null,
+        "calibrated": false,
+        "usage": {
+          "input_tokens": 4562,
+          "output_tokens": 232,
+          "cost_usd": 0.020564
+        },
+        "provenance": {
+          "adapter": "claude_code",
+          "model": "claude-sonnet-5-5",
+          "at": "2026-10-13T12:35:00Z",
+          "request_id": "f3f10b37-40f2-4f3e-af38-7ec1543ad087"
+        },
+        "calls": 1
+      }
+    },
+    {
+      "key": "b0ad574551a840b93f3a044001b7b47c4a4045047d7115f4f32e0ce16bcf0ea2",
+      "task": "command.decide",
+      "port": "ask",
+      "response": {
+        "text": null,
+        "value": {
+          "commands": [
+            {
+              "target": "diet",
+              "type": "diet.suggest_meal",
+              "args": {
+                "max_kcal": 450
+              },
+              "about": [
+                "01M4TM4K900000000000000002",
+                "01M4TM4K900000000000000003"
+              ],
+              "confidence": 0.9,
+              "reason": "Heavy lunch used 1450 of 1900 kcal; suggest a dinner within the remaining ~450 kcal. Read-only suggestion, no confirmation required."
+            }
+          ],
+          "review": "Lunch was 1450 kcal (76% of the 1900 kcal target), leaving about 450 kcal. Asking the Diet app for a next-meal suggestion within that budget helps the user now and is low-risk.",
+          "plans": [],
+          "unmet": [],
+          "dispatch": null,
+          "silence": null
+        },
+        "options": null,
+        "calibrated": false,
+        "usage": {
+          "input_tokens": 9231,
+          "output_tokens": 375,
+          "cost_usd": 0.04067
+        },
+        "provenance": {
+          "adapter": "claude_code",
+          "model": "claude-sonnet-5-5",
+          "at": "2026-10-13T12:35:00Z",
+          "request_id": "a4fd51cc-a540-41e0-bb64-7fba533f7e67"
+        },
+        "calls": 1
+      }
+    },
+    {
+      "key": "cd5670f002a14ef5c30e3c498d1df3a1b699aa5196569286d1a879cda02b0129",
+      "task": "ingest.extract",
+      "port": "ask",
+      "response": {
+        "text": null,
+        "value": {
+          "records": [
+            {
+              "category": "episode",
+              "text": "Had a heavy lunch (user says so on 2026-10-13)",
+              "data": {
+                "source": "diet",
+                "occurrence": "heavy lunch",
+                "time": "2026-10-13"
+              },
+              "asserted": false
+            },
+            {
+              "category": "preference",
+              "text": "Wants something light for dinner after a heavy lunch",
+              "data": {
+                "dimension": "dinner weight",
+                "context": "after a heavy lunch",
+                "value": "light"
+              },
+              "asserted": false
+            }
+          ],
+          "other_categories": []
+        },
+        "options": null,
+        "calibrated": false,
+        "usage": {
+          "input_tokens": 6205,
+          "output_tokens": 221,
+          "cost_usd": 0.0209069
+        },
+        "provenance": {
+          "adapter": "claude_code",
+          "model": "claude-sonnet-5-5",
+          "at": "2026-10-13T12:35:00Z",
+          "request_id": "701190d1-f606-480f-944d-dfe2d9ebd370"
+        },
+        "calls": 1
+      }
+    },
+    {
+      "key": "e2761289bb9538f8943f1abf856a73fa7d8dc39d2cb99ea3f25106a1674be29f",
+      "task": "command.decide",
+      "port": "ask",
+      "response": {
+        "text": null,
+        "value": {
+          "commands": [
+            {
+              "target": "diet",
+              "type": "diet.suggest_meal",
+              "args": {
+                "max_kcal": 500
+              },
+              "confidence": 0.7,
+              "about": [
+                "01M4TM4K90000G000000000002",
+                "01M4TM4K90000G000000000003"
+              ],
+              "reason": "User had a heavy lunch and wants a light dinner tonight; request a suggestion capped at a modest calorie budget (500 kcal is an assumed value for a light dinner).",
+              "expires_at": "2026-10-13T23:59:00+00:00"
+            }
+          ],
+          "review": "The user had a heavy lunch today and wants a light dinner. The diet app can suggest a meal within a calorie cap, so I request a light dinner suggestion with a 500 kcal limit. The limit is my assumption, since the user gave no number.",
+          "plans": [],
+          "unmet": [],
+          "dispatch": null,
+          "silence": null
+        },
+        "options": null,
+        "calibrated": false,
+        "usage": {
+          "input_tokens": 9129,
+          "output_tokens": 409,
+          "cost_usd": 0.0308364
+        },
+        "provenance": {
+          "adapter": "claude_code",
+          "model": "claude-sonnet-5-5",
+          "at": "2026-10-13T12:35:00Z",
+          "request_id": "2d6c433d-567d-4f4a-8519-c07d990e0184"
+        },
+        "calls": 1
+      }
+    },
+    {
+      "key": "ecd15121331afd12509f10e3b834afb2972526f81b14d837ca2b4d3bfa08a15e",
+      "task": "ingest.jurisdiction",
+      "port": "ask",
+      "response": {
+        "text": null,
+        "value": {
+          "apply": [
+            {
+              "verb": "observe",
+              "args": {
+                "record": 0,
+                "confidence": 0.95,
+                "until": "2026-10-14T04:00:00+00:00"
+              },
+              "reason": "User stated a heavy lunch today; short-lived episode context for dinner choice."
+            },
+            {
+              "verb": "observe",
+              "args": {
+                "record": 1,
+                "confidence": 0.9,
+                "tier": "situation",
+                "tier_reason": "Applies only to tonight's dinner after this heavy lunch, not a lasting preference.",
+                "until": "2026-10-13T23:59:00+00:00"
+              },
+              "reason": "User stated wanting a light dinner; contextual to today."
+            }
+          ],
+          "deviations": [
+            "Heavy lunch today may be a departure from lighter eating; user is compensating with a light dinner. No existing entries to compare against."
+          ]
+        },
+        "options": null,
+        "calibrated": false,
+        "usage": {
+          "input_tokens": 8838,
+          "output_tokens": 315,
+          "cost_usd": 0.0328859
+        },
+        "provenance": {
+          "adapter": "claude_code",
+          "model": "claude-sonnet-5-5",
+          "at": "2026-10-13T12:35:00Z",
+          "request_id": "3b2ab3ee-ed52-45fb-8432-b74d2b004b05"
+        },
+        "calls": 1
+      }
+    }
+  ]
+}

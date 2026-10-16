@@ -88,8 +88,11 @@ explicit_package_bases = true
 # (e.g. ``from tests.storage import kit``) under ``--import-mode=importlib``.
 pythonpath = ["."]
 testpaths = ["tests", "contracts/tests", "conformance/tests"]
-addopts = ["--import-mode=importlib", "-m", "not live", "--strict-markers"]
-markers = ["live: calls a real model provider; needs secrets; excluded by default"]
+addopts = ["--import-mode=importlib", "-m", "not live and not replay", "--strict-markers"]
+markers = [
+  "live: calls a real model provider; needs secrets; excluded by default",
+  "replay: replays a recorded take from ci/cassettes/ (no model call); nightly, excluded by default",
+]
 
 # ---------------------------------------------------------------- import-linter
 # Mechanical enforcement of AGENTS.md §4 invariants 3-7 and the layer order in ARCHITECTURE.md §11.
