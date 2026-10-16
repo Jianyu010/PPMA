@@ -26,7 +26,7 @@ def _request(question: str = "q") -> AskRequest:
 
 
 class _Costly:
-    """A live agent whose every answer costs one call, 10 tokens in, 2 out and $0.01."""
+    """A live agent whose every answer costs one call, 10 tokens in and 2 out."""
 
     def __init__(self) -> None:
         self._inner = FakeAgent({"ingest.gate": {"verdict": "noise"}}, clock=lambda: FIXED_TIME)
