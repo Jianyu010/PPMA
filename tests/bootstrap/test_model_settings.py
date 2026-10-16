@@ -72,7 +72,9 @@ def test_insecure_saved_file_is_rejected(tmp_path: Path) -> None:
             read_settings(path)
 
 
-def test_settings_feed_existing_llm_adapter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_settings_feed_existing_llm_adapter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     path = tmp_path / "models.json"
     monkeypatch.setenv("PPMA_MODEL_SETTINGS_FILE", str(path))
     for name in ("PPMA_LLM_BASE_URL", "PPMA_LLM_MODEL", "PPMA_LLM_API_KEY"):

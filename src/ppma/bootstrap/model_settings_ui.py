@@ -56,7 +56,11 @@ def create_settings_app(token: str, *, path: Path | None = None) -> FastAPI:
         return response
 
     def require_auth(authorization: str | None) -> None:
-        candidate = authorization[7:] if authorization and authorization.startswith("Bearer ") else ""
+        candidate = (
+            authorization[7:]
+            if authorization and authorization.startswith("Bearer ")
+            else ""
+        )
         if not hmac.compare_digest(candidate, token):
             raise HTTPException(status_code=401, detail="Invalid settings token")
 
