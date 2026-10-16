@@ -30,6 +30,7 @@ from fastapi import FastAPI
 from ppma.api.app import create_app
 from ppma.api.auth import DevTokenAuth
 from ppma.bootstrap.demo_config import SuiteGuide, load_guide
+from ppma.bootstrap.model_settings import read_settings
 from ppma.core.calibration import FixedCalibrator
 from ppma.core.commit import Committer
 from ppma.core.core import EpistemicCore
@@ -104,13 +105,23 @@ def build_llm_client() -> LLMClient:
     Config: ``PPMA_LLM_BASE_URL`` (required), ``PPMA_LLM_API_KEY`` (optional),
     ``PPMA_LLM_MODEL`` (default ``DeepSeek-V4.1-Flash``) and ``PPMA_LLM_TIMEOUT`` (seconds).
     """
-    base_url = os.environ.get("PPMA_LLM_BASE_URL")
+    saved = read_settings()
+    override = os.environ.get("PPMA_LLM_BASE_URL")
+    if not override and saved.primary_mode != "api":
+        raise ValueError(
+            f"{saved.primary_mode} is a preview choice without a runtime inference adapter; "
+            "select URL + API Key in the local settings UI"
+        )
+    base_url = override or saved.primary_base_url
     if not base_url:
-        raise ValueError("PPMA_LLM_BASE_URL is required for --inference llm/record")
+        raise ValueError(
+            "PPMA_LLM_BASE_URL or a configured model settings API URL is required "
+            "for --inference llm/record"
+        )
     return LLMClient(
         base_url=base_url,
-        model=os.environ.get("PPMA_LLM_MODEL", DEFAULT_LLM_MODEL),
-        api_key=os.environ.get("PPMA_LLM_API_KEY") or None,
+        model=os.environ.get("PPMA_LLM_MODEL") or saved.primary_model or DEFAULT_LLM_MODEL,
+        api_key=os.environ.get("PPMA_LLM_API_KEY") or saved.primary_api_key or None,
         timeout=_llm_timeout(),
     )
 

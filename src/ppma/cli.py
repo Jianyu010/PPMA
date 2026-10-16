@@ -8,11 +8,14 @@ from pathlib import Path
 import uvicorn
 
 from ppma.bootstrap import build
+from ppma.bootstrap.model_settings_ui import create_settings_app, fresh_token
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ppma", description="PPMA backend.")
     commands = parser.add_subparsers(dest="command", required=True)
+    settings = commands.add_parser("settings", help="Open the local model configuration UI.")
+    settings.add_argument("--port", type=int, default=8766)
     serve = commands.add_parser("serve", help="Run a PPMA backend.")
     serve.add_argument("--profile", default="fake", choices=["fake", "demo"])
     serve.add_argument("--host", default="127.0.0.1")
@@ -58,6 +61,14 @@ def main(argv: list[str] | None = None) -> int:
         help="Suite epoch date shared by clock and relative fixtures (demo only).",
     )
     args = parser.parse_args(argv)
+    if args.command == "settings":
+        if not 1 <= args.port <= 65535:
+            parser.error("--port must be between 1 and 65535")
+        token = fresh_token()
+        print(f"PPMA model settings: http://127.0.0.1:{args.port}", flush=True)
+        print(f"Temporary access token (paste into the page): {token}", flush=True)
+        uvicorn.run(create_settings_app(token), host="127.0.0.1", port=args.port)
+        return 0
     if args.command == "serve":
         if args.inference != "builtin" and args.inference_fixtures is not None:
             parser.error("--inference-fixtures is only valid with --inference builtin")
