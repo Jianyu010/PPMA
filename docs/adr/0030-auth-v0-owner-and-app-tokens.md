@@ -1,6 +1,6 @@
 # ADR-0030: Auth v0: one owner per install, app tokens bound to `source_app`
 
-- Status: Proposed
+- Status: Accepted (2026-10-16, owner, #334)
 - Date: 2026-10-16
 - Issues: #93 (decision), #332 (implementation), #137 (bridge), #325 (engine settings' owner
   token)
