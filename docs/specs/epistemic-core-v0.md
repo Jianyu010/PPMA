@@ -345,6 +345,11 @@ app's execution policy and the user's own answer (#111), not a scope language th
 (the `authorized_scope` rules of #244 go). Long-lived missions and injecting updates into a
 running mission come later (#170, #279).
 
+A mission does not start before the answers its decision asked for (#252). When one Commander
+answer issues a query (a tool declared `effect: none`) or a `ui.ask` and also a dispatch, the
+dispatch is not queued: it is recorded as unmet ("held until the answers … are in"), and the
+answers wake the Commander, which dispatches with them in `OPEN_WORK`.
+
 ## 9. `until` and the exit check
 
 - Jurisdiction sets a situation's `until` when it creates or changes it. New evidence may move it.
