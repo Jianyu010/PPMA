@@ -339,6 +339,8 @@ class DemoTap:
         }
         if value.get("summary") is not None:
             entry["summary"] = value["summary"]
+        if value.get("diagnostics") is not None:
+            entry["diagnostics"] = copy.deepcopy(value["diagnostics"])
         self._append(space, entry)
 
     def _trigger(self, ref: str) -> Entry:

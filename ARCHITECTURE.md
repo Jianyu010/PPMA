@@ -688,6 +688,13 @@ is the health suite demo (`docs/plans/2026-10-09-route-a-health-demo.md`).
 
 ## 11. Invariants (enforced where possible)
 
+Failed dispatch review preserves the Gate verdict alongside bounded harness report/evidence and
+worker log in an internal `diagnostics` field (#253). Both the default and pipeline review paths
+commit it, and so does the v0 Core's mission-report handler (the mission outcome stands in for the
+Gate verdict); the demo tap projects it with a combined summary. Demo status lists the latest 20
+`failed_dispatches`, without treating terminal failures as waiting work. No diagnostic text is
+accepted as an effect, and the published dispatch event schema remains unchanged.
+
 | # | Invariant | Enforced by |
 |---|---|---|
 | 1 | Apps report facts; PPMA decides. Apps never send commands to PPMA. | contract (`/messages` rejects commands) |
