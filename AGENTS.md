@@ -242,6 +242,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - 2026-10-16 — **Contracts 0.3.0 released** (`contracts-v0.3.0`, #296): `import.*` session types,
   `Explanation.summary`/`steps`, `StatementOrigin.app`, and `import` as a reserved namespace.
   Suites pin the tag; the suite's move to it waits for the bridge (#137).
+- 2026-10-16 — **Task registry (#333)**: `hyper_agent/ports/tasks.py` holds `Task` and
+  `check_route_key`; every `AskRequest.task` (the Ingestor's, the Commander's, converse, missions)
+  comes from it, `RoutingAgent` checks each table key and `Profile.routing` each mapping key at
+  construction, and the core's old string constants stay as aliases, so a misspelt task or media
+  class fails at startup instead of routing silently to the default agent.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
