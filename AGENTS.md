@@ -276,6 +276,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   nothing recorded); memory views, dispatches, explain and converse are owner-only. `--auth dev`
   stays the default. `/_demo` serves loopback only. Contracts `0.4.0` (unreleased); `make
   conformance-fake` runs the suite in dev and strict mode.
+- 2026-10-17 — **Contracts 0.4.0 released** (`contracts-v0.4.0`, auth v0). **The PPMA app is the
+  owner (#332 follow-up)**: the GUI sends the owner token as the bearer and as
+  `X-PPMA-Setup-Token`; the desktop shell starts its sidecar with `--auth strict` (`"auth"` in
+  `desktop.json` / `PPMA_AUTH`, `dev` for app development) and reads the token as the server does.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).

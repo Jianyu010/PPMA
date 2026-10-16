@@ -1,0 +1,98 @@
+"""The GUI and the desktop shell speak as the owner under strict auth (ADR-0030, #332).
+
+The page sends the owner token as a bearer (contract routes) and as ``X-PPMA-Setup-Token`` (local
+routes); the shell starts its sidecar with ``--auth`` and hands the page the same token the server
+reads (``PPMA_OWNER_TOKEN`` first, then ``~/.config/ppma/setup-token``). Run with node.
+"""
+
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from ppma.api.gui import ASSETS
+
+DESKTOP = Path(__file__).resolve().parents[2] / "desktop"
+
+pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+
+
+def _node(script: str, *, module: bool) -> object:
+    command = ["node", "--input-type=module" if module else "--input-type=commonjs"]
+    result = subprocess.run(
+        command, input=script, capture_output=True, text=True, check=False, timeout=30
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def test_the_page_sends_the_owner_token_as_bearer_and_setup_header() -> None:
+    client = (ASSETS / "js" / "client.js").as_uri()
+    seen = _node(
+        f"""
+        globalThis.window = {{ location: {{ search: "" }} }};
+        const calls = [];
+        globalThis.fetch = async (path, init) => {{
+          calls.push({{ path, headers: init.headers }});
+          return new Response("[]", {{ status: 200 }});
+        }};
+        const client = await import({json.dumps(client)});
+        await client.engines.list();
+        client.setSetupToken("owner-token");
+        await client.engines.list();
+        console.log(JSON.stringify(calls.map((c) => c.headers)));
+        """,
+        module=True,
+    )
+    assert isinstance(seen, list)
+    without, with_token = seen
+    assert "Authorization" not in without
+    assert "X-PPMA-Setup-Token" not in without
+    assert with_token["Authorization"] == "Bearer owner-token"
+    assert with_token["X-PPMA-Setup-Token"] == "owner-token"
+
+
+def _sidecar(call: str) -> object:
+    module = json.dumps(str(DESKTOP / "sidecar.js"))
+    return _node(f"const s = require({module}); console.log(JSON.stringify({call}));", module=False)
+
+
+def test_the_sidecar_starts_with_strict_auth_unless_told_otherwise() -> None:
+    assert _sidecar("s.authMode({}, {})") == "strict"
+    assert _sidecar('s.authMode({ auth: "dev" }, {})') == "dev"
+    assert _sidecar('s.authMode({ auth: "dev" }, { PPMA_AUTH: "strict" })') == "strict"
+    assert _sidecar('s.authMode({ auth: "open" }, {})') == "strict"
+    assert _sidecar('s.serveArgs({ profile: "fake", port: 8765, auth: "strict" })') == [
+        "serve",
+        "--profile",
+        "fake",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8765",
+        "--auth",
+        "strict",
+    ]
+
+
+def test_the_shell_reads_the_token_the_server_reads(tmp_path: Path) -> None:
+    (tmp_path / "setup-token").write_text("from-file\n")
+    directory = json.dumps(str(tmp_path))
+    assert _sidecar(f"s.ownerToken({directory}, {{}})") == "from-file"
+    assert (
+        _sidecar(f's.ownerToken({directory}, {{ PPMA_OWNER_TOKEN: " from-env " }})') == "from-env"
+    )
+    missing = json.dumps(str(tmp_path / "nowhere"))
+    assert _sidecar(f"s.ownerToken({missing}, {{}})") is None
+
+
+def test_the_installer_copies_every_module_the_shell_requires() -> None:
+    install = (DESKTOP.parent / "scripts" / "install.sh").read_text(encoding="utf-8")
+    for source in ("main.js", "preload.js", "sidecar.js"):
+        for target in re.findall(r'require\("\./([^"]+)"\)', (DESKTOP / source).read_text()):
+            name = target if target.endswith(".js") else f"{target}.js"
+            assert f'"$SRC/desktop/{name}"' in install, f"install.sh does not copy {name}"
+    assert '"$SRC/desktop/sidecar.js"' in install

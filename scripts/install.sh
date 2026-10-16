@@ -145,7 +145,7 @@ unzip -q "$CACHE_DIR/$ZIP" -d "$WORK/electron"
 copy_shell() { # $1 = resources dir
   rm -rf "$1/app" "$1/default_app.asar"
   mkdir -p "$1/app"
-  cp "$SRC/desktop/package.json" "$SRC/desktop/main.js" "$SRC/desktop/preload.js" \
+  cp "$SRC/desktop/package.json" "$SRC/desktop/main.js" "$SRC/desktop/preload.js" "$SRC/desktop/sidecar.js" \
     "$SRC/desktop/trayTemplate.png" "$SRC/desktop/trayTemplate@2x.png" "$1/app/"
 }
 
@@ -203,19 +203,23 @@ fi
 
 mkdir -p "$CONFIG_DIR"
 chmod 700 "$CONFIG_DIR"
-# An upgrade keeps the user's port and profile; only the ppma path is refreshed.
+# An upgrade keeps the user's port, profile and auth; only the ppma path is refreshed.
 PROFILE="fake"
+AUTH="strict"
 if [ -f "$CONFIG_DIR/desktop.json" ]; then
   old_port="$(sed -n 's/.*"port": *\([0-9][0-9]*\).*/\1/p' "$CONFIG_DIR/desktop.json")"
   old_profile="$(sed -n 's/.*"profile": *"\([A-Za-z0-9_-]*\)".*/\1/p' "$CONFIG_DIR/desktop.json")"
   [ -z "${PPMA_PORT:-}" ] && [ -n "$old_port" ] && PORT="$old_port"
+  old_auth="$(sed -n 's/.*"auth": *"\([a-z]*\)".*/\1/p' "$CONFIG_DIR/desktop.json")"
   [ -n "$old_profile" ] && PROFILE="$old_profile"
+  [ -n "$old_auth" ] && AUTH="$old_auth"
 fi
 cat >"$CONFIG_DIR/desktop.json" <<EOF
 {
   "ppma": "$PPMA_BIN",
   "port": $PORT,
-  "profile": "$PROFILE"
+  "profile": "$PROFILE",
+  "auth": "$AUTH"
 }
 EOF
 
