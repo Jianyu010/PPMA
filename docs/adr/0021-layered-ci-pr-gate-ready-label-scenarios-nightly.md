@@ -3,6 +3,8 @@
 - Status: Proposed (#117)
 - Date: 2026-10-13
 - On acceptance, amends: ADR-0010 ("CI runs `make check` and nothing else")
+- Amended 2026-10-16 (#318, owner): tier 3 (the scenario gate) and the nightly's takes are
+  removed with the fixture backend (#278). See "Amendment" at the end.
 
 ## Context
 
@@ -113,3 +115,19 @@ so it would be ignored).
   `PPMA_DEPLOY_KEY`. Actions must be allowed for both repos in the organisation.
 - Enforced by: `.github/workflows/{ci,hygiene,gate,nightly}.yml`, `scripts/ci_*.py`, the suite's
   `scripts/scenario_*.py` and plan-sync check, and (from 2026-10-16) the `main` ruleset.
+
+## Amendment (2026-10-16, #318)
+
+The fixture backend the scenario gate played is gone (#278), and the demo video it protected is
+recorded. Decisions 5 and 6 (settled takes, the trace, `ci/suite.ref` and `ci/golden/`) and the
+takes in decision 1's tiers 3 and 5 are withdrawn:
+
+- Tier 3 is gone. `merge-gate` goes green when `ready` is accepted on a head whose tier-1 checks
+  pass, and stays green while they do (decision 4 otherwise unchanged; `gate.yml` calls
+  `ci_gate.py finish --result success`).
+- Tier 5 is tier 1 on `main`; live-model system tests (`@pytest.mark.live`) join it later as their
+  own job with a budget (decision 7).
+- Behaviour is verified by function (spec `epistemic-core-v0.md` §17): the system and rule tests
+  on the fake agent in tier 1, the same flows live by hand. No golden, no partner pin.
+- `scripts/ci_*.py` stay byte-identical with the suite's, so `ci_gate.py`'s wording still names a
+  scenario gate; the suite's own tier 3 is its decision (ppma-health-suite#169).

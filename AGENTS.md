@@ -220,6 +220,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   for entries, surfaces, `until`, the Ingestor and the Commander; the ADR index marks what ADR-0025
   and ADR-0026 supersede on acceptance; specs and plans of the removed pipeline carry a historical
   banner. Status entries above this line describe what was true on their date.
+- 2026-10-16 — **Scenario gate removed (#318)**: the demo video is recorded, so the fixture take
+  has no job left. `ci/` (the S1+S2 golden and the suite pin), `make scenarios`/`scenarios-bless`,
+  the gate's scenario job and the nightly's takes are gone; `merge-gate` follows `ready` and tier
+  1; the nightly is tier 1. ADR-0021 is amended (Proposed). Verification is functional (spec §17).
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
@@ -385,8 +389,8 @@ make fmt                             # auto-fix formatting and lint
 make contracts                       # re-export contracts/generated/ (contracts-check verifies)
 uv run ppma serve --profile fake     # local backend: v0 Core on the fake agent (app-dev mock)
 make hygiene | secrets               # tier 1 PR rules (needs gh) / secrets scan (needs gitleaks)
-make scenarios [repeat=N]            # tier 3: S1+S2 takes; needs the suite in SUITE_DIR + its `make install`
-make scenarios-bless                 # re-record ci/golden/ after an intended behaviour change
+make nightly                         # tier 5 locally: tier 1 on main
+uv run pytest -m live                # live-model system tests (needs an agent; never in PR CI)
 ```
 
 Secrets: `.env` (gitignored). Never commit keys. `.env.example` lists variables.
@@ -403,13 +407,13 @@ failure locally with the same target.
    (`make check`, table below) and `hygiene` (PR rules, secrets).
 2. **Tier 2**: a maintainer reviews and adds `ready`. Only admins/maintainers; only on a green,
    non-draft, conflict-free head; new commits and title/body/base edits remove it.
-3. **Tier 3** on `ready`: `make scenarios` — S1+S2 takes on `--profile demo` with the suite at
-   `ci/suite.ref`, no model calls; invariants + trace vs `ci/golden/s1+s2.json`.
+3. **Tier 3** (the fixture scenario gate) was removed with the fixture backend (#278): PPMA is
+   verified by function, through the system tests in tier 1 (`tests/api/test_v0_*.py`) and the
+   same flows live (`@pytest.mark.live`, by hand), spec §17.
 4. **Tier 4**: merge when `merge-gate` is green on the head commit and the branch is up to date
-   with `main` (the ruleset will require both).
-5. **Tier 5** nightly on `main` (`make nightly`, with a second suite checkout at `main` in
-   `SUITE_MAIN_DIR`): tier 1 + takes against the pinned suite and suite `main`; failures open a
-   `nightly-failure` issue.
+   with `main` (the ruleset will require both). Once `ready` is accepted, `merge-gate` goes green
+   while tier 1 stays green.
+5. **Tier 5** nightly on `main` (`make nightly`): tier 1; failures open a `nightly-failure` issue.
 
 | Step | Fails when | Fix |
 |---|---|---|
@@ -418,9 +422,6 @@ failure locally with the same target.
 | hygiene: generated | `contracts/generated/` changed without `contracts/src/` | change the models, `make contracts` |
 | hygiene: secrets | gitleaks finds a secret in the PR's commits | remove it from history, rotate the secret |
 | `ready` removed | not a maintainer / draft / conflicts (or not computed yet) / tier 1 not green / new commits / title, body or base edited | fix that; a maintainer re-adds `ready` |
-| scenarios: golden | the take's trace differs from `ci/golden/` | a bug: fix it; intended: `make scenarios-bless`, commit the golden |
-| scenarios: invariant | a command lacks its decision or outcome, is past its deadline, ... | fix PPMA; never bless an invariant failure |
-| scenarios: nondeterminism | repeated takes give different traces | a real race: file an issue, fix it |
 
 | Step | Fails when | Fix |
 |---|---|---|
