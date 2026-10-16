@@ -86,3 +86,18 @@ def test_expired_commands_are_dropped_on_write_and_the_map_is_capped(
     for message in later:
         _observe(owed, message)
     assert list(owed._owed) == [message.id for message in later[-3:]]
+
+
+def test_commands_from_before_a_restart_are_owed_again() -> None:
+    owed = OwedAnswers(lambda: _AT, lambda: {("demo", "notes")})
+    later = (_AT + timedelta(hours=1)).isoformat()
+    owed.restore(
+        "demo",
+        [
+            ("c1", {"type": "ui.notify", "target": "notes", "expires_at": later}),
+            ("c2", {"type": "ui.ask", "target": "notes", "expires_at": later}),
+            ("c3", {"type": "ui.notify", "target": "notes", "expires_at": later}),
+        ],
+        {"c3"},
+    )
+    assert owed.count() == 1, "c1 only: c2 is a question, c3 was answered"
