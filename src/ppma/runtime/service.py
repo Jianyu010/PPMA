@@ -239,6 +239,15 @@ class Runtime:
                             )
                         )
                 await self._core.mark_recovered(space, owed)
+                if self._owed is not None:
+                    # Commands issued before the restart that no app answered are still owed.
+                    commands = await self._state.list(space, prefix="commands/")
+                    labels = await self._state.list(space, prefix="calibration/labels/")
+                    self._owed.restore(
+                        space,
+                        [(r.key.removeprefix("commands/"), dict(r.value)) for r in commands],
+                        {r.key.removeprefix("calibration/labels/") for r in labels},
+                    )
                 # v0 wakes are state: a wake record left behind by a crash is re-queued here.
                 pending = await self._state.list(space, prefix="surface/wake/")
                 if pending:
