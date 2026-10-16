@@ -1,0 +1,230 @@
+// PPMA desktop shell (ADR-0027). A thin Electron window around the GUI PPMA serves at /app/.
+//
+// - Attaches to a PPMA already listening on the configured port, or starts one as a sidecar.
+// - Closing the window hides it; PPMA keeps running. Quit is explicit (tray / menu bar / Cmd-Q).
+// - Hands the local setup token (~/.config/ppma/setup-token, PR #325) to the page over IPC,
+//   only to PPMA's own origin. No Node in the page: contextIsolation + sandbox.
+//
+// Config: ~/.config/ppma/desktop.json (written by scripts/install.sh), overridden by env:
+//   PPMA_BIN      path to the `ppma` command        (default: `ppma` on PATH, then ~/.local/bin)
+//   PPMA_PORT     port PPMA listens on (loopback)   (default 8765)
+//   PPMA_PROFILE  profile for a sidecar it starts   (default "fake" until #113's real profile)
+
+"use strict";
+
+const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, shell } = require("electron");
+const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+const http = require("node:http");
+const os = require("node:os");
+const path = require("node:path");
+
+const CONFIG_DIR = path.join(os.homedir(), ".config", "ppma");
+const config = readConfig();
+const PORT = Number(process.env.PPMA_PORT || config.port || 8765);
+const PROFILE = process.env.PPMA_PROFILE || config.profile || "fake";
+const ORIGIN = `http://127.0.0.1:${PORT}`;
+const HOME_URL = `${ORIGIN}/app/`;
+
+let win = null;
+let tray = null;
+let sidecar = null; // the PPMA process we started, if any
+let quitting = false;
+
+function readConfig() {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(CONFIG_DIR, "desktop.json"), "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+function ppmaCommand() {
+  if (process.env.PPMA_BIN) return process.env.PPMA_BIN;
+  if (config.ppma && fs.existsSync(config.ppma)) return config.ppma;
+  const local = path.join(os.homedir(), ".local", "bin", process.platform === "win32" ? "ppma.exe" : "ppma");
+  return fs.existsSync(local) ? local : "ppma";
+}
+
+/** Resolves true when PPMA answers on its GUI route. */
+function ppmaIsUp() {
+  return new Promise((resolve) => {
+    const request = http.get(HOME_URL, { timeout: 1500 }, (response) => {
+      response.resume();
+      resolve(response.statusCode === 200);
+    });
+    request.on("error", () => resolve(false));
+    request.on("timeout", () => {
+      request.destroy();
+      resolve(false);
+    });
+  });
+}
+
+/** Resolves true when anything at all answers HTTP on the port. */
+function portAnswers() {
+  return new Promise((resolve) => {
+    const request = http.get(`${ORIGIN}/`, { timeout: 1500 }, (response) => {
+      response.resume();
+      resolve(true);
+    });
+    request.on("error", () => resolve(false));
+    request.on("timeout", () => {
+      request.destroy();
+      resolve(false);
+    });
+  });
+}
+
+async function ensurePpma() {
+  if (await ppmaIsUp()) return { ok: true };
+  const logDir = app.getPath("logs");
+  fs.mkdirSync(logDir, { recursive: true });
+  const logPath = path.join(logDir, "ppma.log");
+  if (await portAnswers()) {
+    return {
+      ok: false,
+      logPath,
+      reason: `Another program (or an older PPMA without the app) is using port ${PORT}. Stop it, or set "port" in ~/.config/ppma/desktop.json.`,
+    };
+  }
+  const log = fs.openSync(logPath, "a");
+  const command = ppmaCommand();
+  const args = ["serve", "--profile", PROFILE, "--host", "127.0.0.1", "--port", String(PORT)];
+  fs.writeSync(log, `\n--- ${new Date().toISOString()} starting: ${command} ${args.join(" ")}\n`);
+  try {
+    sidecar = spawn(command, args, { stdio: ["ignore", log, log], env: process.env });
+  } catch (error) {
+    return { ok: false, logPath, reason: String(error) };
+  }
+  let exited = null;
+  sidecar.on("exit", (code, signal) => {
+    exited = `PPMA exited (${signal ?? code})`;
+    sidecar = null;
+  });
+  sidecar.on("error", (error) => {
+    exited = `Couldn't start ${command}: ${error.message}`;
+  });
+  for (let i = 0; i < 60 && exited === null; i += 1) {
+    if (await ppmaIsUp()) return { ok: true };
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return { ok: false, logPath, reason: exited ?? "PPMA didn't answer within 30 seconds" };
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1100,
+    height: 780,
+    minWidth: 420,
+    minHeight: 520,
+    title: "PPMA",
+    show: false,
+    backgroundColor: "#f6f3ec",
+    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+    },
+  });
+  win.once("ready-to-show", () => win.show());
+  // Stay on PPMA's origin; anything else opens in the user's browser.
+  win.webContents.on("will-navigate", (event, url) => {
+    if (!url.startsWith(ORIGIN + "/")) {
+      event.preventDefault();
+      if (/^https?:/.test(url)) shell.openExternal(url);
+    }
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/.test(url)) shell.openExternal(url);
+    return { action: "deny" };
+  });
+  win.on("close", (event) => {
+    if (!quitting) {
+      event.preventDefault();
+      win.hide();
+    }
+  });
+  win.loadURL(HOME_URL);
+}
+
+function showWindow() {
+  if (!win) createWindow();
+  else {
+    win.show();
+    win.focus();
+  }
+}
+
+function createTray() {
+  const icon = nativeImage.createFromPath(path.join(__dirname, "trayTemplate.png"));
+  icon.setTemplateImage(true);
+  tray = new Tray(icon);
+  tray.setToolTip("PPMA");
+  const refresh = () =>
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        { label: "Open PPMA", click: showWindow },
+        { type: "separator" },
+        { label: `Running on 127.0.0.1:${PORT}${sidecar ? "" : " (attached)"}`, enabled: false },
+        {
+          label: "Open at login",
+          type: "checkbox",
+          checked: app.getLoginItemSettings().openAtLogin,
+          click: (item) => {
+            app.setLoginItemSettings({ openAtLogin: item.checked, openAsHidden: true });
+            refresh();
+          },
+        },
+        { type: "separator" },
+        { label: "Quit PPMA", click: () => app.quit() },
+      ]),
+    );
+  refresh();
+  if (process.platform !== "darwin") tray.on("click", showWindow);
+}
+
+ipcMain.handle("ppma:setup-token", (event) => {
+  if (!event.senderFrame || !event.senderFrame.url.startsWith(ORIGIN + "/")) return null;
+  try {
+    return fs.readFileSync(path.join(CONFIG_DIR, "setup-token"), "utf8").trim() || null;
+  } catch {
+    return null;
+  }
+});
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.setName("PPMA");
+  app.on("second-instance", showWindow);
+  app.on("activate", showWindow);
+  app.on("before-quit", () => {
+    quitting = true;
+    if (sidecar) sidecar.kill("SIGTERM");
+  });
+  app.on("window-all-closed", () => {
+    /* keep running in the tray */
+  });
+
+  app.whenReady().then(async () => {
+    createTray();
+    const started = await ensurePpma();
+    if (!started.ok) {
+      const choice = dialog.showMessageBoxSync({
+        type: "error",
+        title: "PPMA couldn't start",
+        message: "PPMA couldn't start.",
+        detail: `${started.reason}\n\nLog: ${started.logPath}`,
+        buttons: ["Open log", "Quit"],
+      });
+      if (choice === 0 && started.logPath) shell.openPath(started.logPath);
+      app.quit();
+      return;
+    }
+    const hidden = app.getLoginItemSettings().wasOpenedAsHidden || process.argv.includes("--hidden");
+    if (!hidden) createWindow();
+  });
+}

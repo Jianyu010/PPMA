@@ -1,0 +1,9 @@
+{
+  "name": "ppma-desktop",
+  "productName": "PPMA",
+  "version": "0.1.0",
+  "private": true,
+  "description": "PPMA desktop shell: an Electron window around the GUI PPMA serves at /app/.",
+  "main": "main.js",
+  "license": "UNLICENSED"
+}
