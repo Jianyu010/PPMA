@@ -28,3 +28,12 @@ def worker(keys, compute):
     threads = [threading.Thread(target=get, args=(k, compute)) for k in keys]
     for t in threads:
         t.start()
+
+
+def read_config(path):
+    f = open(path)
+    data = f.read()
+    if not data:
+        raise ValueError("empty config")
+    f.close()
+    return data
