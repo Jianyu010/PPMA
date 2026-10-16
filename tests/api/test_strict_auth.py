@@ -8,11 +8,12 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import anyio
 import pytest
 
 from ppma.api.auth import StrictAuth
 from ppma_contracts.converse import ConverseRequest
-from ppma_contracts.errors import FORBIDDEN, NOT_FOUND, UNAUTHORIZED, ErrorResponse
+from ppma_contracts.errors import FORBIDDEN, NOT_FOUND, UNAUTHORIZED, VALIDATION, ErrorResponse
 from ppma_contracts.ids import new_ulid
 from ppma_contracts.ingest import IngestResult, MessageBatch
 from ppma_contracts.tokens import AppToken, AppTokenRequest, AppTokenRevocation
@@ -260,3 +261,40 @@ async def test_dev_auth_lets_any_token_mint_and_post_as_any_app(tmp_path: Path) 
         assert minted.status == 200
         posted = await _post(built, "dev", helpers.event(_SPACE, "mail.received", app="mail"))
         assert posted.status == 202
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("method", ["POST", "DELETE"])
+async def test_a_malformed_app_id_on_the_token_routes_is_a_validation_error(
+    tmp_path: Path, method: str
+) -> None:
+    async with _strict(tmp_path) as built:
+        response = await helpers.request(
+            built.app,
+            method,
+            "/v0/apps/Bad-App/token",
+            headers=_OWNER_HEADERS,
+            body=b"{}" if method == "POST" else b"",
+        )
+        _assert_error(response, 422, VALIDATION)
+
+
+@pytest.mark.anyio
+async def test_revoking_a_token_ends_its_open_stream(tmp_path: Path) -> None:
+    async with _strict(tmp_path) as built:
+        notes = await _app(built, "notes")
+        status, _, body = await helpers.open_stream(
+            built.app, "GET", f"/v0/spaces/{_SPACE}/stream?app=notes", headers=_bearer(notes)
+        )
+        try:
+            assert status == 200
+            await anext(body)
+            revoked = await helpers.request(
+                built.app, "DELETE", "/v0/apps/notes/token", headers=_bearer(_OWNER)
+            )
+            assert revoked.status == 200
+            with anyio.fail_after(2):
+                async for _ in body:
+                    pass  # heartbeats until the stream notices the revocation and ends
+        finally:
+            await body.aclose()

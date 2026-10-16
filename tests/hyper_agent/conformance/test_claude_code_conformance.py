@@ -88,7 +88,7 @@ def _claude_factory(script: EngineScript) -> ClaudeCodeAgent:
         raise UnsupportedScript("Claude Code runs a local subprocess; it has no HTTP status")
     if script.behaviour is EngineBehaviour.CONNECTION_DROPPED:
         raise UnsupportedScript("Claude Code runs a local subprocess; it holds no connection")
-    return ClaudeCodeAgent(clock=_fixed_clock, run=ScriptedRunner(script), environ=ENV)
+    return ClaudeCodeAgent(clock=_fixed_clock, run=ScriptedRunner(script), environ=ENV, hidden=())
 
 
 class TestClaudeCodeConformance(AgentConformance):
