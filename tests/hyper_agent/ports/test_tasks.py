@@ -46,7 +46,15 @@ def test_check_route_key_accepts_prefixes_and_media() -> None:
 
 
 def test_check_route_key_rejects_unknown_task_and_media() -> None:
-    for key in ("ingest.gaet", "foo", "default", "converse.turn", "ingest.gate@video"):
+    for key in (
+        "ingest.gaet",
+        "foo",
+        "default",
+        "converse.turn",
+        "ingest.gate@video",
+        "ingest@image",
+        "ingest.@image",
+    ):
         with pytest.raises(ValueError, match=re.escape(key)):
             check_route_key(key)
 

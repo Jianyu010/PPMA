@@ -38,7 +38,8 @@ def check_route_key(key: str) -> None:
     """Raise ``ValueError`` naming ``key`` unless it is a routable ``<task>[@<media>]`` key.
 
     The task is a known :class:`Task` value or a dotted prefix of one (``"ingest"`` and
-    ``"ingest."`` both name the ``ingest.*`` tasks); the media, when present, must be a class
+    ``"ingest."`` both name the ``ingest.*`` tasks); a media suffix is allowed only on a full task
+    name (the router looks up ``<task>@<media>`` for the exact task), and must be a class
     ``_media.media_class`` can return. The router's fallback agent is its own argument, never a
     table key.
     """
@@ -47,6 +48,11 @@ def check_route_key(key: str) -> None:
         known = ", ".join(sorted(_TASK_VALUES))
         raise ValueError(
             f"unknown ask task or prefix {task!r} in routing key {key!r}; known tasks: {known}"
+        )
+    if media_sep and task not in _TASK_VALUES:
+        raise ValueError(
+            f"routing key {key!r} scopes a media class to a prefix; the router matches"
+            f" '<task>@<media>' only for a full task name"
         )
     if media_sep and media not in MEDIA_CLASSES:
         known = ", ".join(sorted(MEDIA_CLASSES))
