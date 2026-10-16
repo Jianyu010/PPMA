@@ -145,3 +145,16 @@ def test_cli_serve_defaults_to_the_fake_agent_live(monkeypatch: pytest.MonkeyPat
     assert seen["agent"] == "fake"
     assert seen["inference"] == "live"
     assert "core" not in seen
+
+
+def test_the_claude_code_agent_hides_ppmas_config_dir() -> None:
+    from datetime import UTC, datetime
+
+    from ppma.api.auth import OWNER_TOKEN_PATH
+    from ppma.bootstrap.wiring import build_agent
+    from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
+
+    agent = build_agent("claude-code", clock=lambda: datetime.now(UTC))
+    inner = agent._default  # type: ignore[attr-defined]
+    assert isinstance(inner, ClaudeCodeAgent)
+    assert OWNER_TOKEN_PATH.expanduser().parent in inner.hidden

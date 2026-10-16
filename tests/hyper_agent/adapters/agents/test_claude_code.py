@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from ppma.hyper_agent.adapters.agents._sandbox import SandboxUnavailable
 from ppma.hyper_agent.adapters.agents.claude_code import (
     SCRUBBED_ENV,
     ClaudeCodeAgent,
@@ -351,4 +352,30 @@ def test_malformed_data_uri_is_permanent_and_never_starts_the_cli() -> None:
     )
     with pytest.raises(PermanentInferenceError, match=r"scan\.png"):
         asyncio.run(_agent(runner).ask(request))
+    assert runner.invocations == []
+
+
+def test_the_child_runs_inside_the_sandbox_hiding_the_given_paths(tmp_path: Path) -> None:
+    seen: list[tuple[tuple[str, ...], tuple[Path, ...]]] = []
+
+    def sandbox(argv: tuple[str, ...], hidden: Any, *, environ: Any) -> tuple[str, ...]:
+        seen.append((argv, tuple(hidden)))
+        return ("jail", *argv)
+
+    runner = StubRunner([_ok(_result(text="fine"))])
+    agent = _agent(runner, hidden=(tmp_path,), sandbox=sandbox)
+    asyncio.run(agent.ask(_request(TextShape())))
+    (invocation,) = runner.invocations
+    assert invocation.argv[0] == "jail"
+    assert seen[0][1] == (tmp_path,)
+
+
+def test_no_sandbox_is_a_permanent_failure_and_runs_nothing(tmp_path: Path) -> None:
+    def sandbox(argv: tuple[str, ...], hidden: Any, *, environ: Any) -> tuple[str, ...]:
+        raise SandboxUnavailable("no sandbox here")
+
+    runner = StubRunner([_ok(_result(text="fine"))])
+    agent = _agent(runner, hidden=(tmp_path,), sandbox=sandbox)
+    with pytest.raises(PermanentInferenceError, match="no sandbox"):
+        asyncio.run(agent.ask(_request(TextShape())))
     assert runner.invocations == []

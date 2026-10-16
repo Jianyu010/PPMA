@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from ppma.api.auth import OWNER_TOKEN_PATH
 from ppma.core.calibration import Calibrator
 from ppma.core.commander.commander import Commander
 from ppma.core.commit import Committer
@@ -52,6 +53,10 @@ def is_live(agent: str, inference_mode: str) -> bool:
     return agent in LIVE_AGENTS and inference_mode != "replay"
 
 
+AGENT_HIDDEN_PATHS = (OWNER_TOKEN_PATH.expanduser().parent,)
+"""What an agent's child process may not read: PPMA's config dir (the owner token, ADR-0030)."""
+
+
 def build_agent(
     kind: str,
     *,
@@ -71,7 +76,9 @@ def build_agent(
     if kind == "fake":
         inner = FakeAgent(clock=clock)
     elif kind == "claude-code":
-        inner = ClaudeCodeAgent(model=model or DEFAULT_CLAUDE_MODEL, clock=clock)
+        inner = ClaudeCodeAgent(
+            model=model or DEFAULT_CLAUDE_MODEL, clock=clock, hidden=AGENT_HIDDEN_PATHS
+        )
     else:
         if client is None:
             raise ValueError(
