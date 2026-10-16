@@ -201,7 +201,9 @@ class EpistemicCoreV0:
             case EventTrigger(message=message, seq=seq):
                 return await self._event(space, message, seq)
             case UserMessageTrigger(turn_id=turn_id, request=request):
-                return await self._events.converse(space, turn_id, request)
+                return await self._events.converse(
+                    space, turn_id, request, on_delta=on_delta if profile.stream else None
+                )
             case TimerTrigger():
                 return await self._timer(trigger)
             case SurfaceChangedTrigger():
