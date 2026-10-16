@@ -377,6 +377,8 @@ Finite requests are serialized with reset. Kinds and fields:
   value), expires_at`.
 - `memory`: `view, statement_id, op(added|updated|retired), text, confidence, origin, decision_id?`.
 - `dispatch`: `dispatch_id, decision_id, title, status, summary?`.
+- `failure`: `message_id, trigger, reason, decision_id`, from a `ppma.trigger_failed` (a trigger
+  PPMA could not decide on, PPMA#109).
 
 - `timer`: `timer_id, name, due_at, status, decision_id?`, from committed scheduler records.
 

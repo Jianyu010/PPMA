@@ -11,8 +11,11 @@
 The driver never branches on what PPMA answers. *Settling* is the drain barrier
 (``POST /_demo/drain``) after every stand-in has delivered its outcomes, repeated until the take
 is idle and the ledger stops growing. While it waits, the driver watches for a **stall**: the
-take not idle and neither the status nor the ledger moving for ``stall_seconds``. Everything it
-saw is returned as an ``Observation``; ``checks`` and ``metrics`` judge it, the driver does not.
+take not idle and neither the status nor the ledger moving for ``stall_seconds``; a phase whose
+stall lasts twice that is given up. Any failure of the driver itself (a stream that never opens,
+a diagnostic route that errors) becomes a ``problems`` line and the night is still reported.
+Everything it saw is returned as an ``Observation``; ``checks`` and ``metrics`` judge it, the
+driver does not.
 """
 
 import asyncio
@@ -153,6 +156,12 @@ class Night:
                     }
                 )
                 logger.warning("soak: %s stalled in state %s", phase, now_status.get("state"))
+            if stalled and now - last_progress >= 2 * self._stall:
+                self.seen.problems.append(
+                    f"{phase}: gave up after {now - last_progress:.0f}s with no progress "
+                    f"(state {now_status.get('state')})"
+                )
+                return
             if now - started >= self._phase_timeout:
                 self.seen.problems.append(
                     f"{phase}: not settled after {self._phase_timeout:g}s "
@@ -182,50 +191,64 @@ class Night:
         logger.info("soak: %s settled in %.1fs", name, self.seen.phases[name])
 
     async def run(self) -> Observation:
-        """Play the scenario; see the module docstring."""
+        """Play the scenario; see the module docstring. A driver failure is a ``problems`` line."""
         readers = [asyncio.create_task(stand_in.run(self._app)) for stand_in in self.apps.values()]
         try:
-            for stand_in in self.apps.values():
-                await asyncio.wait_for(stand_in.connected.wait(), timeout=10)
-            for manifest in scenario.MANIFESTS:
-                response = await helpers.request(
-                    self._app,
-                    "PUT",
-                    f"/v0/apps/{manifest.app}/manifest",
-                    headers=HEADERS,
-                    body=helpers.json_body(manifest),
-                )
-                if response.status != 200:
-                    self.seen.problems.append(f"manifest {manifest.app}: {response.status}")
-            await self._phase(
-                "history", *(self._post("history", *item.messages) for item in scenario.HISTORY)
-            )
-            first, *later = scenario.CLOCK_MOVES
-            await self._move("operations", first)
-            await self._phase(
-                "operations",
-                asyncio.gather(
-                    *(self._post("operations", message) for message in scenario.OPERATIONS)
-                ),
-            )
-            for index, move in enumerate(later, start=1):
-                await self._phase(f"clock-{index}", self._move(f"clock-{index}", move))
+            await self._play()
+        except Exception as exc:  # the night is still reported, with the failure in it
+            logger.warning("soak: the driver stopped: %r", exc)
+            self.seen.problems.append(f"driver stopped: {exc!r}")
         finally:
             for reader in readers:
                 reader.cancel()
             await asyncio.gather(*readers, return_exceptions=True)
         for stand_in in self.apps.values():
             self.seen.problems.extend(stand_in.problems)
-        self.seen.ledger = await ledger(self._app)
-        self.seen.status = await status(self._app)
-        self.seen.clock = await _get(self._app, "/_demo/clock")
+        for name, read in (("ledger", ledger), ("status", status)):
+            try:
+                setattr(self.seen, name, await read(self._app))
+            except Exception as exc:
+                self.seen.problems.append(f"could not read the {name}: {exc!r}")
+        try:
+            self.seen.clock = await _get(self._app, "/_demo/clock")
+        except Exception as exc:
+            self.seen.problems.append(f"could not read the clock: {exc!r}")
         return self.seen
+
+    async def _play(self) -> None:
+        """The phases: stand-ins up, manifests, history, operations, clock moves."""
+        for stand_in in self.apps.values():
+            try:
+                await asyncio.wait_for(stand_in.connected.wait(), timeout=10)
+            except TimeoutError:
+                self.seen.problems.append(f"{stand_in.name}: /stream did not open in 10s")
+        for manifest in scenario.MANIFESTS:
+            response = await helpers.request(
+                self._app,
+                "PUT",
+                f"/v0/apps/{manifest.app}/manifest",
+                headers=HEADERS,
+                body=helpers.json_body(manifest),
+            )
+            if response.status != 200:
+                self.seen.problems.append(f"manifest {manifest.app}: {response.status}")
+        await self._phase(
+            "history", *(self._post("history", *item.messages) for item in scenario.HISTORY)
+        )
+        first, *later = scenario.CLOCK_MOVES
+        await self._move("operations", first)
+        await self._phase(
+            "operations",
+            asyncio.gather(*(self._post("operations", message) for message in scenario.OPERATIONS)),
+        )
+        for index, move in enumerate(later, start=1):
+            await self._phase(f"clock-{index}", self._move(f"clock-{index}", move))
 
 
 async def play(
     app: Any,
     *,
-    stall_seconds: float = 300.0,
+    stall_seconds: float = 600.0,
     phase_timeout: float = 3600.0,
     drain_timeout: float = 1800.0,
 ) -> Observation:

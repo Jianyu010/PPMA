@@ -19,7 +19,7 @@ def _observation() -> Observation:
             {"kind": "decision", "activation": "noop"},
             {"kind": "command"},
             {"kind": "outcome"},
-            {"kind": "event", "type": "ppma.trigger_failed", "source_app": "ppma"},
+            {"kind": "failure", "reason": "broken"},
             {"kind": "memory"},
         ],
         status={
@@ -38,7 +38,7 @@ def _observation() -> Observation:
 def test_measure_counts_calls_reasks_retries_and_decisions() -> None:
     metrics = measure(_observation())
     assert {name: metrics[name] for name in THRESHOLDS} == {
-        "model_calls": 8,
+        "model_calls": 11,
         "correction_rate": 0.3333,
         "retries": 2,
         "failed_asks": 1,
@@ -46,8 +46,8 @@ def test_measure_counts_calls_reasks_retries_and_decisions() -> None:
         "empty_decisions": 1,
         "asks_per_event": 2.0,
     }
-    assert metrics["reasks"] == 2
-    assert metrics["events"] == 3, "two app events and one outcome; PPMA's own event is not one"
+    assert metrics["reasks"] == 2, "of the answered asks"
+    assert metrics["events"] == 3, "two app events and one outcome"
     assert metrics["decisions"] == 2
     assert metrics["commands"] == 1
     assert metrics["wall_seconds"] == 3.5

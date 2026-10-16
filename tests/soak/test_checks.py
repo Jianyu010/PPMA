@@ -76,7 +76,7 @@ def test_a_healthy_night_passes_every_check() -> None:
 def test_errors_fail_group_a() -> None:
     seen = _healthy()
     seen.errors = ["ppma.runtime ERROR: boom"]
-    seen.ledger.append(_event(10, "f1", "ppma.trigger_failed", app="ppma", reason="x"))
+    seen.ledger.append({"cursor": 10, "kind": "failure", "message_id": "f1", "reason": "x"})
     seen.status["failed_dispatches"] = [{"id": "d1", "summary": "crashed"}]
     seen.ledger.append({"cursor": 11, "kind": "dispatch", "dispatch_id": "d2", "status": "failed"})
     seen.ledger.append({**_decision(12, "e1"), "rationale": "could not decide on e1 because x"})

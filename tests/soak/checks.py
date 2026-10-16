@@ -12,7 +12,9 @@ it decided. Each check is a pure function of an ``Observation``.
     timed out, a phase that never settled).
 (b) **no response**: ``requests_answered`` (every ``user.request`` got a command to the asking
     app) and ``events_decided`` (every app event has a decision triggered by it; an event
-    inside an import session is covered by the decision on its ``import.finished``).
+    inside an import session is covered by the decision on its ``import.finished``; a session closed
+    by its idle timeout instead would be reported as undecided, which the fixed scenario, always
+    posting ``import.finished``, never does).
 (c) **silent dead end**: ``no_stall`` (no wait saw the take not idle with no progress),
     ``ends_idle`` (``/_demo/status`` is ``idle`` at the end) and ``no_owed_answers`` (every command
     has an outcome, except a ``ui.ask`` or a command already expired at the end).
@@ -70,11 +72,17 @@ def error_logs(seen: Observation) -> Check:
 
 
 def failed_trigger_entries(seen: Observation) -> list[dict[str, Any]]:
-    """Every ``ppma.trigger_failed`` event and every decision that records a failure."""
+    """Every recorded ``ppma.trigger_failed`` and every decision that records a failure.
+
+    The demo ledger shows a ``ppma.trigger_failed`` as a ``failure`` entry
+    (``runtime/demo/tap.py``); an ``event`` of that type is matched too, in case a tap ever records
+    it as an event.
+    """
     return [
         entry
         for entry in seen.ledger
-        if (entry.get("kind") == "event" and entry.get("type") == TRIGGER_FAILED)
+        if entry.get("kind") == "failure"
+        or (entry.get("kind") == "event" and entry.get("type") == TRIGGER_FAILED)
         or (
             entry.get("kind") == "decision"
             and str(entry.get("rationale") or "").startswith(FAILURE_RATIONALE)
@@ -89,7 +97,7 @@ def failed_triggers(seen: Observation) -> Check:
         "errors",
         [
             f"cursor {entry.get('cursor')}: "
-            f"{entry.get('rationale') if entry.get('kind') == 'decision' else entry.get('payload')}"
+            f"{entry.get('rationale') or entry.get('reason') or entry.get('payload')}"
             for entry in failed_trigger_entries(seen)
         ],
     )

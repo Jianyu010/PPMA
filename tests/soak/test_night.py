@@ -77,8 +77,11 @@ async def test_a_commander_that_always_fails_fails_the_night(tmp_path: Path) -> 
     seen = await _night(tmp_path, agent)
     failed = {check.name for check in run_checks(seen) if not check.ok}
     assert failed == {"failed_triggers", "failed_asks"}
-    assert measure(seen)["failed_decisions"] > 0
-    assert measure(seen)["failed_asks"] > 0
+    failures = [entry for entry in seen.ledger if entry["kind"] == "failure"]
+    metrics = measure(seen)
+    assert metrics["failed_decisions"] >= len(failures)
+    assert metrics["failed_asks"] > 0
+    assert metrics["model_calls"] == len(agent.requests), "a failed ask's call is counted too"
 
 
 def test_the_cli_writes_a_report_and_compares_the_next_night(tmp_path: Path) -> None:

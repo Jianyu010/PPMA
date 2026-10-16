@@ -35,7 +35,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--cassette", type=Path, default=None, help="default: next to the report")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="report directory")
     parser.add_argument("--previous", type=Path, default=None, help="default: newest in --out")
-    parser.add_argument("--stall-seconds", type=float, default=300.0)
+    # Above two 120 s asks (one re-ask) plus a lane backoff, so one slow answer is not a stall.
+    parser.add_argument("--stall-seconds", type=float, default=600.0)
     parser.add_argument("--phase-timeout", type=float, default=3600.0)
     parser.add_argument("--drain-timeout", type=float, default=1800.0)
     return parser

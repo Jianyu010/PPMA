@@ -4,14 +4,15 @@ Metrics are reported, never judged as pass/fail. They are the measurable factors
 automatic rollback will read, so each has a threshold here and ``compare`` lists the breaches;
 nothing acts on them yet. No dollar cost is measured, only counts.
 
-- ``model_calls``: every call made to the model (``live.calls``; re-asks included).
+- ``model_calls``: calls made to the model: ``live.calls`` (re-asks included) plus one per failed
+  ask (a lower bound: a failed ask reports no count of its own).
 - ``asks``: questions answered live. ``hits`` are cassette answers (0 on a fresh recording).
 - ``reasks``: ``model_calls - asks``, the calls spent on correcting a malformed answer.
 - ``correction_rate``: ``reasks / asks``.
 - ``retries``: asks that failed transiently, each retried by its lane.
 - ``failed_asks``: asks that failed permanently.
-- ``failed_decisions``: triggers PPMA could not decide on (``ppma.trigger_failed`` events and
-  decisions recording a failure; see ``checks.failed_triggers``).
+- ``failed_decisions``: triggers PPMA could not decide on (``failure`` ledger entries and decisions
+  recording a failure; see ``checks.failed_triggers``).
 - ``empty_decisions``: decisions with activation ``noop``.
 - ``decisions``, ``commands``, ``events`` (app events and outcomes recorded) and
   ``asks_per_event``: ``asks / events``.
@@ -57,6 +58,8 @@ def measure(seen: Observation) -> dict[str, Any]:
     hits = tally.get("hits") or {}
     failures = tally.get("failures") or {}
     calls = int(live.get("calls") or 0)
+    # A failed ask raised instead of answering, so its own call count is unknown: count one.
+    failed = int(failures.get("transient") or 0) + int(failures.get("permanent") or 0)
     asks = int(live.get("asks") or 0)
     kinds = [entry.get("kind") for entry in seen.ledger]
     events = sum(
@@ -67,7 +70,7 @@ def measure(seen: Observation) -> dict[str, Any]:
     )
     decisions = [entry for entry in seen.ledger if entry.get("kind") == "decision"]
     return {
-        "model_calls": calls,
+        "model_calls": calls + failed,
         "asks": asks,
         "hits": int(hits.get("asks") or 0),
         "misses": int(tally.get("misses") or 0),
