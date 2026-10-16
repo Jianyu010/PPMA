@@ -253,6 +253,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   PR #325's API, apps and feed are proposed for the bridge (#290, #137) in `docs/specs/ppma-app.md`.
   Electron shell in `desktop/` (ADR-0027, Proposed); `scripts/install.sh` is the one-step install
   (macOS/Linux; uv + `ppma` + Electron runtime, no Node). Sidecar profile is `fake` until #113.
+- 2026-10-16 — **A mission waits for its decision's queries (#252)**: when one Commander answer
+  issues a query (a tool with `effect: none`, or `resources.read`) or a `ui.ask` together with a
+  dispatch, the dispatch is recorded as unmet ("held until the answers … are in"); the answers
+  wake the Commander, which dispatches with them in `OPEN_WORK`. Spec §8.6, prompts doc §5.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).

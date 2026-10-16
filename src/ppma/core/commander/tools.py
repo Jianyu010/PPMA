@@ -19,8 +19,9 @@ from ppma.core import records
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.base import RESERVED_NAMESPACES
 from ppma_contracts.envelope import Kind
-from ppma_contracts.manifest import AppManifest
+from ppma_contracts.manifest import AppManifest, ToolEffect
 from ppma_contracts.standard import (
+    RESOURCES_READ,
     STANDARD_TYPES,
     UI_ASK,
     UI_DELIVER_BRIEF,
@@ -136,3 +137,14 @@ def _first_error(exc: ValidationError) -> str:
     location = ".".join(str(part) for part in first.get("loc", ()))
     message = str(first.get("msg", ""))
     return f"{location}: {message}" if location else message
+
+
+def awaits_answer(target: str, type_: str, manifests: Mapping[str, AppManifest]) -> bool:
+    """True for a command issued for its answer: ``ui.ask``, ``resources.read`` or a tool
+    declared ``effect: none``."""
+    if type_ in (UI_ASK, RESOURCES_READ):
+        return True
+    manifest = manifests.get(target)
+    if manifest is None:
+        return False
+    return any(tool.name == type_ and tool.effect is ToolEffect.NONE for tool in manifest.tools)

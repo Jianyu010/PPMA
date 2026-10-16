@@ -152,7 +152,8 @@ Context: `NOW`, `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_WORK`, `TOOLS`, `GUIDE`.
 > - Use only tools listed in `TOOLS`, with exactly the app id as `target` and the tool name as
 >   `type`. Read each app's usage instructions. If what you want no app can do, say so in `unmet`.
 > - Ask the user (`ui.ask`) when the decision is theirs or you lack something only they know.
-> - Use a mission for work that needs several steps, research or drafting.
+> - Use a mission for work that needs several steps, research or drafting. If it needs the answer
+>   to a query or an ask, issue that first and dispatch the mission once the answer is in.
 > - Use a plan for work that runs over time: effect steps run on schedule without asking you
 >   again; review steps wake you with a question.
 > - Bind everything to the entries it serves with `about`.
