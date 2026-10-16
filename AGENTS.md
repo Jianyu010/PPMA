@@ -242,6 +242,21 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - 2026-10-16 — **Contracts 0.3.0 released** (`contracts-v0.3.0`, #296): `import.*` session types,
   `Explanation.summary`/`steps`, `StatementOrigin.app`, and `import` as a reserved namespace.
   Suites pin the tag; the suite's move to it waits for the bridge (#137).
+- 2026-10-16 — **Task registry (#333)**: `hyper_agent/ports/tasks.py` holds `Task` and
+  `check_route_key`; every `AskRequest.task` (the Ingestor's, the Commander's, converse, missions)
+  comes from it, `RoutingAgent` checks each table key and `Profile.routing` each mapping key at
+  construction, and the core's old string constants stay as aliases, so a misspelt task or media
+  class fails at startup instead of routing silently to the default agent.
+- 2026-10-16 — **PPMA app shell (#283; #284–#288)**: PPMA serves its own GUI at `/app/` (feed,
+  *Configure your model*, *Link your apps*; plain HTML/CSS/ES modules in `api/gui_assets/`). Each
+  area runs on a live `/_local/*` route when one exists, else a labelled preview: engines target
+  PR #325's API, apps and feed are proposed for the bridge (#290, #137) in `docs/specs/ppma-app.md`.
+  Electron shell in `desktop/` (ADR-0027, Proposed); `scripts/install.sh` is the one-step install
+  (macOS/Linux; uv + `ppma` + Electron runtime, no Node). Sidecar profile is `fake` until #113.
+- 2026-10-16 — **A mission waits for its decision's queries (#252)**: when one Commander answer
+  issues a query (a tool with `effect: none`, or `resources.read`) or a `ui.ask` together with a
+  dispatch, the dispatch is recorded as unmet ("held until the answers … are in"); the answers
+  wake the Commander, which dispatches with them in `OPEN_WORK`. Spec §8.6, prompts doc §5.
 - 2026-10-16 — **Boundary ADRs proposed**: ADR-0028 (HyperAgent: scope, the ports as a shared
   contract, failure classes, one retry level, prompts carry no domain text; #153, #331), ADR-0029
   (Missions: scope, invariant 4 restated, the Harness edge; #169) and ADR-0030 (auth v0: one owner
@@ -323,7 +338,8 @@ contracts/           dist `ppma-contracts` — Pydantic source of truth, publish
 conformance/         dist `ppma-conformance` — black-box tests against any backend URL
   src/ppma_conformance/suite/   tests; run with `pytest --pyargs ppma_conformance.suite`
 src/ppma/            one directory per component (ADR-0023); ARCHITECTURE.md §3 has the old→new table
-  api/               API: FastAPI binding of the contract (thin, no domain logic)
+  api/               API: FastAPI binding of the contract (thin, no domain logic); serves the GUI
+                     at /app/ (gui.py, gui_assets/)
   runtime/           Runtime: service, lanes, delivery, dispatches; ingress/ (doorbell, router,
                      sequencer), timers/ (activation, scheduler), demo/ (director controls)
   core/              Epistemic Core: core.py (the Core seam), commit, calibration, expiry, asking, views;
@@ -341,6 +357,7 @@ src/ppma/            one directory per component (ADR-0023); ARCHITECTURE.md §3
   common/            boundary types and Protocols (empty until #152)
   bootstrap/         composition root: config → adapters (demo_config.py: suite guide)
   cli.py             `ppma` command
+desktop/             Electron shell for PPMA's GUI (ADR-0027); installed by scripts/install.sh
 tests/               tests for src/ppma (fake adapters only); test_layout.py guards the component list
 .github/             workflows/ci.yml, pull_request_template.md
 ```

@@ -1,0 +1,278 @@
+// Settings → Configure your model (#287). Two HyperAgent slots (#289): the main agent, and an
+// optional System-1 model. Unchecked System-1 means HyperAgent sends fast typed questions to the
+// main agent (today's behaviour). Field names follow EngineUpdate/EngineView (PR #325).
+
+import { engines, PpmaError, sources } from "./client.js";
+import { fill, h } from "./dom.js";
+
+export const MAIN_KINDS = [
+  {
+    kind: "claude-code",
+    label: "Claude Code",
+    hint: "Uses the claude CLI you're logged in to on this computer. No key needed.",
+    cli: "claude",
+  },
+  {
+    kind: "codex",
+    label: "Codex",
+    hint: "Uses the codex CLI you're logged in to on this computer. No key needed.",
+    cli: "codex",
+  },
+  {
+    kind: "opencode",
+    label: "opencode",
+    hint: "Uses the opencode CLI and the providers you set up in it.",
+    cli: "opencode",
+  },
+  {
+    kind: "openai",
+    label: "API: URL + API key",
+    hint: "Any OpenAI-compatible endpoint. The key goes to your system keychain, never to a file.",
+    cli: null,
+  },
+];
+
+const STATUS_TEXT = {
+  not_configured: "Not set up",
+  untested: "Saved, not tested",
+  works: "Works",
+  failing: "Failing",
+};
+
+export function renderModel(root) {
+  const state = { loaded: false, main: null, system1: null, s1Enabled: false, busy: null, message: null };
+
+  const load = async () => {
+    try {
+      const views = await engines.list();
+      state.main = views.find((v) => v.slot === "main") ?? null;
+      state.system1 = views.find((v) => v.slot === "system1") ?? null;
+      state.s1Enabled = Boolean(state.system1?.kind);
+    } catch (error) {
+      state.message = { slot: "main", tone: "error", text: describe(error) };
+    }
+    // The form starts from what is saved, never from a default: Save must not change the kind.
+    form.main.kind = state.main?.kind ?? "claude-code";
+    state.loaded = true;
+    draw();
+  };
+
+  // Form values survive redraws: we read them back from the DOM before re-rendering.
+  const form = { main: {}, system1: {} };
+
+  const draw = () => {
+    const main = state.main ?? { kind: null };
+    if (!state.loaded) {
+      fill(root, h("p", { class: "panel-intro" }, "Reading your model settings…"));
+      return;
+    }
+    fill(root, 
+      h("p", { class: "panel-intro" }, "Choose the AI that PPMA thinks with. You can change it any time; PPMA picks it up without a restart."),
+      sources.engines.mode === "preview" && previewNote(),
+      slotCard("main", "Main agent", "Answers every question PPMA asks today.", main),
+      s1Card(),
+    );
+  };
+
+  const previewNote = () =>
+    h(
+      "div",
+      { class: "note" },
+      h("strong", {}, "Preview. "),
+      "HyperAgent isn't connected (",
+      sources.engines.reason,
+      "), so changes stay in this window and nothing is tested.",
+    );
+
+  const slotCard = (slot, title, subtitle, view) => {
+    const values = form[slot];
+    const kind = values.kind;
+    const meta = MAIN_KINDS.find((k) => k.kind === kind) ?? MAIN_KINDS[3];
+    const isApi = kind === "openai";
+
+    const select =
+      slot === "main"
+        ? h(
+            "select",
+            {
+              class: "input",
+              id: `${slot}-kind`,
+              onchange: (event) => {
+                values.kind = event.target.value;
+                state.message = null;
+                draw();
+              },
+            },
+            MAIN_KINDS.map((k) => h("option", { value: k.kind, selected: k.kind === kind }, k.label)),
+          )
+        : null;
+
+    const fields = isApi
+      ? [
+          field(slot, "base_url", "Base URL", "url", "https://api.example.com/v1", view.base_url),
+          field(slot, "api_key", "API key", "password", view.has_api_key ? "Saved in keychain (leave blank to keep)" : "sk-…", ""),
+          field(slot, "model", "Model", "text", "model name", view.model),
+        ]
+      : [];
+
+    // System-1 sits nested under its checkbox: no heading of its own, just the status.
+    const head = title
+      ? h(
+          "div",
+          { class: "slot-head" },
+          h("div", {}, h("h3", { class: "slot-title" }, title), h("p", { class: "slot-sub" }, subtitle)),
+          statusPill(view),
+        )
+      : h("div", { class: "slot-head nested-head" }, statusPill(view));
+    return h(
+      "section",
+      { class: title ? "slot" : "slot nested" },
+      head,
+      select && h("label", { class: "field" }, h("span", { class: "field-label" }, "Connect"), select),
+      select && h("p", { class: "hint" }, meta.hint),
+      ...fields,
+      !isApi && meta.cli && h("p", { class: "hint mono" }, `$ ${meta.cli}  ·  login checked when you test`),
+      view.detail && view.kind && h("p", { class: `detail status-${view.status}` }, view.detail),
+      messageFor(slot),
+      h(
+        "div",
+        { class: "row" },
+        h("button", { class: "btn btn-primary", type: "button", disabled: state.busy !== null, onclick: () => save(slot) }, state.busy === `save-${slot}` ? "Saving…" : "Save"),
+        h("button", { class: "btn", type: "button", disabled: state.busy !== null || !view.kind, onclick: () => test(slot) }, state.busy === `test-${slot}` ? "Testing…" : "Test connection"),
+        view.kind &&
+          h("button", { class: "link-btn danger", type: "button", disabled: state.busy !== null, onclick: () => disconnect(slot) }, "Disconnect"),
+      ),
+    );
+  };
+
+  const s1Card = () => {
+    const view = state.system1 ?? { kind: null, status: "not_configured" };
+    form.system1.kind = "openai";
+    return h(
+      "section",
+      { class: "slot" },
+      h(
+        "label",
+        { class: "check" },
+        h("input", {
+          type: "checkbox",
+          checked: state.s1Enabled,
+          onchange: (event) => {
+            state.s1Enabled = event.target.checked;
+            state.message = null;
+            if (!state.s1Enabled && state.system1?.kind) disconnect("system1");
+            else draw();
+          },
+        }),
+        h(
+          "span",
+          {},
+          h("span", { class: "slot-title" }, "Include a System-1 model"),
+          h(
+            "span",
+            { class: "slot-sub block" },
+            "A fast model for quick typed choices (triage, scoring). Off: the main agent answers them.",
+          ),
+        ),
+      ),
+      state.s1Enabled && slotCard("system1", null, null, view),
+    );
+  };
+
+  const field = (slot, name, label, type, placeholder, value) => {
+    const input = h("input", {
+      class: "input",
+      type,
+      name,
+      placeholder,
+      autocomplete: type === "password" ? "off" : null,
+      spellcheck: "false",
+      value: form[slot][name] ?? value ?? "",
+      oninput: (event) => {
+        form[slot][name] = event.target.value;
+      },
+    });
+    return h("label", { class: "field" }, h("span", { class: "field-label" }, label), input);
+  };
+
+  const statusPill = (view) => {
+    const status = view?.status ?? "not_configured";
+    return h("span", { class: `status status-${status}` }, h("span", { class: "light" }), STATUS_TEXT[status] ?? status);
+  };
+
+  const messageFor = (slot) =>
+    state.message?.slot === slot ? h("p", { class: `message ${state.message.tone}` }, state.message.text) : null;
+
+  const changeFor = (slot) => {
+    const values = form[slot];
+    const kind = values.kind;
+    if (kind !== "openai") return { kind, model: null };
+    const change = {
+      kind,
+      base_url: (values.base_url ?? state[slot]?.base_url ?? "").trim() || null,
+      model: (values.model ?? state[slot]?.model ?? "").trim() || null,
+    };
+    const key = (values.api_key ?? "").trim();
+    if (key) change.api_key = key;
+    return change;
+  };
+
+  const run = async (slot, busy, action, success) => {
+    state.busy = `${busy}-${slot}`;
+    state.message = null;
+    draw();
+    try {
+      const view = await action();
+      state[slot] = view;
+      form[slot].api_key = "";
+      state.message = success(view);
+    } catch (error) {
+      state.message = { slot, tone: "error", text: describe(error, form[slot].kind) };
+    }
+    state.busy = null;
+    draw();
+  };
+
+  const save = (slot) => {
+    const change = changeFor(slot);
+    if (change.kind === "openai" && (!change.base_url || !change.model)) {
+      state.message = { slot, tone: "error", text: "Base URL and model are both needed." };
+      draw();
+      return;
+    }
+    return run(slot, "save", () => engines.update(slot, change), () => ({ slot, tone: "ok", text: "Saved. Test the connection to be sure it works." }));
+  };
+
+  const test = (slot) =>
+    run(slot, "test", () => engines.test(slot), (view) =>
+      view.status === "works"
+        ? { slot, tone: "ok", text: "Connected. PPMA can think with this model." }
+        : view.status === "failing"
+          ? { slot, tone: "error", text: view.detail ?? "The test failed." }
+          : null,
+    );
+
+  const disconnect = async (slot) => {
+    await run(slot, "save", () => engines.update(slot, { kind: null }), () => ({ slot, tone: "ok", text: "Disconnected." }));
+    // If the disconnect failed, System-1 is still in use: keep its section (and the error) visible.
+    if (slot === "system1") {
+      state.s1Enabled = Boolean(state.system1?.kind);
+      draw();
+    }
+  };
+
+  draw();
+  load();
+}
+
+function describe(error, kind) {
+  if (error instanceof PpmaError) {
+    if (error.status === 422 && (kind === "codex" || kind === "opencode")) {
+      return `This PPMA can't use ${kind} yet (HyperAgent #292). ${error.message}`;
+    }
+    if (error.status === 503) return "Couldn't save: your system keychain is locked or unavailable.";
+    return error.message;
+  }
+  return String(error?.message ?? error);
+}
+

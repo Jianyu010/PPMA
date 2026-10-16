@@ -18,15 +18,16 @@ from ppma.core.surface.render import OpenWorkItem, render_surface
 from ppma.core.surface.verb_types import ExtractRecord, Verb
 from ppma.core.surface.verbs import render_verbs
 from ppma.hyper_agent.ports.ask import Attachment, ContextBlock
+from ppma.hyper_agent.ports.tasks import Task
 from ppma_contracts.envelope import Message, ResourceRef
 
 # ------------------------------------------------------------------ task names
-GATE = "ingest.gate"
-EXTRACT = "ingest.extract"
-JURISDICTION = "ingest.jurisdiction"
-BATCH_EXTRACT = "ingest.batch_extract"
-BATCH_JURISDICTION = "ingest.batch_jurisdiction"
-TRIM = "ingest.trim"
+GATE = Task.INGEST_GATE
+EXTRACT = Task.INGEST_EXTRACT
+JURISDICTION = Task.INGEST_JURISDICTION
+BATCH_EXTRACT = Task.INGEST_BATCH_EXTRACT
+BATCH_JURISDICTION = Task.INGEST_BATCH_JURISDICTION
+TRIM = Task.INGEST_TRIM
 
 # ------------------------------------------------------------------ framings (§1-§4, §7)
 GATE_FRAMING = """\

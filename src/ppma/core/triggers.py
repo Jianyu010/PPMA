@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Any
 
 from ppma.hyper_agent.ports.harness import DispatchResult
+from ppma.hyper_agent.ports.tasks import check_route_key
 from ppma_contracts.converse import ConverseRequest
 from ppma_contracts.envelope import Message
 
@@ -110,6 +111,10 @@ class Profile:
     stream: bool = False
     cost_cap_usd: float | None = None
     routing: Mapping[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        for key in self.routing:
+            check_route_key(key)
 
 
 INTERACTIVE = Profile(name="interactive", latency_budget_s=10.0, stream=True)

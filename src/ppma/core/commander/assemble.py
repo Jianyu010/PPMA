@@ -3,10 +3,13 @@
 Each answered command goes through ``tools.check_command``: a valid one becomes a
 ``CommandDraft`` (``calibrated=False``: the facade calibrates), an invalid one an unmet
 capability cited in the basis, and the others still issue (rule 9). The dispatch's budget
-derives from its deadline (plan §12 deviation 8). Plan ops are validated step by step. The
-rule 2 fallback adds a core ``ui.notify`` acknowledgement to the app a ``user_request`` came
-from when no ``ui.*`` command targets it. ``about`` ids that name no entry of the space are
-dropped from the binding (nothing dangles); the kept ones are cited as ``memory`` basis refs.
+derives from its deadline (plan §12 deviation 8). A dispatch decided together with a query or
+a ``ui.ask`` that will be issued is held as unmet: the mission would start before the answer it
+may need (#252); the answer wakes the Commander, which dispatches with it in ``OPEN_WORK``. Plan
+ops are validated step by step. The rule 2 fallback adds a core ``ui.notify`` acknowledgement to the
+app a ``user_request`` came from when no ``ui.*`` command targets it. ``about`` ids that name no
+entry of the space are dropped from the binding (nothing dangles); the kept ones are cited as
+``memory`` basis refs.
 """
 
 import logging
@@ -20,7 +23,7 @@ from ppma.core.commander.call import SpaceView, entry_key
 from ppma.core.commander.plan_ops import validate_op
 from ppma.core.commander.plans import PlanOp
 from ppma.core.commander.proposal import CommandProposal
-from ppma.core.commander.tools import check_command
+from ppma.core.commander.tools import awaits_answer, check_command
 from ppma.core.commander.wakes import WokeBy
 from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
 from ppma.hyper_agent.ports.harness import Budget, ContextItem
@@ -102,6 +105,19 @@ class _Assembly:
         seconds = int((deadline - now).total_seconds())
         if seconds <= 0:
             self.miss("dispatch", f"deadline {deadline.isoformat()} already passed")
+            return None
+        pending = [
+            f"{d.target}.{d.type}"
+            for d in self.commands
+            if awaits_answer(d.target, d.type, self._view.manifests)
+            # an already expired query is withheld at issue: no answer would ever wake us
+            and (d.expires_at is None or d.expires_at > now)
+        ]
+        if pending:
+            self.miss(
+                "dispatch",
+                f"held until the answers to {', '.join(pending)} are in; dispatch on that wake",
+            )
             return None
         about = self.bind(answered.about)
         return DispatchRequest(

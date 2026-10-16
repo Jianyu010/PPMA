@@ -145,6 +145,10 @@ Planned splits, each cheap once components are reached through Protocols (#152):
 FastAPI binding of the north contract (`docs/contract.md` §8). Thin: validates with `ppma_contracts`
 models, hands events to the Runtime doorbell, serves snapshot reads and streams SSE. No domain logic.
 
+It also serves **PPMA's own GUI** (`api/gui.py`, static files in `api/gui_assets/`) at `/app/`: the
+feed, model setup and linked apps. The GUI is a client like any other (HTTP only, through
+`js/client.js`); the Electron shell in `desktop/` opens it (ADR-0027, `docs/specs/ppma-app.md`).
+
 ### Runtime — `src/ppma/runtime/` (Built)
 
 The persistent, doorbell-triggered daemon.
@@ -315,9 +319,12 @@ layer maps it (invariant 10). Validation and the one re-ask on a malformed answe
 `ask`; the Core never puts CLI flags, chat roles or model names in a request.
 
 Routing (which agent answers which task, and which one reads which media class) is configuration
-in `bootstrap`. The fake agent is used by all tests and by `ppma serve --profile fake`, the mock
-backend app repos develop against. The ports are internal and unversioned until they need to be
-published.
+in `bootstrap`, and the task names are one registry: `hyper_agent/ports/tasks.py` holds `Task`
+and `check_route_key`. Every `AskRequest.task` comes from `Task`, and `RoutingAgent` checks each
+table key (and `Profile.routing` each mapping key) at construction, so a misspelt task or media
+class fails at startup instead of routing silently to the default agent. The fake agent is used by
+all tests and by `ppma serve --profile fake`, the mock backend app repos develop against. The
+ports are internal and unversioned until they need to be published.
 
 **In HyperAgent** (planned, #162): routing and fallback chains (#156), vendor translation, strict
 answer validation and honest provenance (#155), timeouts, retries, rate limits and budgets (#157),
@@ -357,7 +364,7 @@ import only `common` and the component's own `_common`). Until then, CI enforces
 | Epistemic Core | `core.core` (the `Core` seam), `triggers`, `decisions`, `records`, `observations`, `calibration`, `expiry`, `commit`, `dispatch_diagnostics`, `asking`, `views`; `core.facade` (facade: `commits`, `events`, `wake`, `timers`, `imports`); `core.surface.*` (entry, primitives, verbs, categories, render, chunking, size); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, tools, wakes, work) | flow-policy check (#137); media routing live; Codex/opencode agents |
 | Missions | `missions.sandbox`, `worker`, `staging` | scope (#169); long-lived missions (#170); durability (#171); isolation (#164) |
 | Storage | `storage.ports.read`, `write`; `storage.adapters.memory`, `sqlite` | other backends; a derived index builder |
-| HyperAgent | `hyper_agent.ports.{types, harness, errors, ask}`; `hyper_agent.adapters.agents.{fake, claude_code, openai_compat, llm_client, replay, routing}`, `adapters.harnesses.ask`, `adapters.replay.cassette` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
+| HyperAgent | `hyper_agent.ports.{types, harness, errors, ask, tasks}`; `hyper_agent.adapters.agents.{fake, claude_code, openai_compat, llm_client, replay, routing}`, `adapters.harnesses.ask`, `adapters.replay.cassette` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
 | Common | `common` (empty) | boundary types and Protocols (#152) |
 | Composition | `bootstrap.build(profile)`, `bootstrap.wiring` (agents, the object graph, plug-in dirs), `bootstrap.demo_config`, `cli` | the agent routing table as configuration |
 

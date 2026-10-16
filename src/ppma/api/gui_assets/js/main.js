@@ -1,0 +1,144 @@
+// App frame: the feed fills the window; a gear in the bottom-left corner opens a two-item menu,
+// and each item opens a settings sheet over the feed.
+
+import { onSourceChange, setSetupToken, sources } from "./client.js";
+import { renderApps } from "./apps.js";
+import { fill, h, icon } from "./dom.js";
+import { renderFeed } from "./feed.js";
+import { renderModel } from "./model.js";
+
+const PAGES = {
+  model: { title: "Configure your model", render: renderModel },
+  apps: { title: "Link your apps", render: renderApps },
+};
+
+async function boot() {
+  // The desktop shell (desktop/preload.js) hands over the local setup token; never in a URL query.
+  // A browser during development may pass it in the fragment (#token=…), which never leaves the page.
+  const shell = window.ppmaShell;
+  if (shell) {
+    document.body.classList.add("in-shell", `os-${shell.platform}`);
+    setSetupToken(await shell.setupToken().catch(() => null));
+  } else {
+    const fragment = new URLSearchParams(window.location.hash.slice(1));
+    if (fragment.has("token")) {
+      setSetupToken(fragment.get("token"));
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+  }
+
+  const app = document.getElementById("app");
+  const feedRoot = h("main", { class: "feed", id: "feed" });
+  const status = h("div", { class: "conn", role: "status" });
+  const menu = h("div", { class: "menu", role: "menu", hidden: true });
+  const gear = h("button", { class: "gear", type: "button", "aria-label": "Settings", "aria-haspopup": "menu", "aria-expanded": "false" }, icon("gear", 20));
+  const scrim = h("div", { class: "scrim", hidden: true });
+  const sheet = h("aside", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-labelledby": "sheet-title", hidden: true });
+
+  fill(app, 
+    h("div", { class: "titlebar" }, h("span", { class: "wordmark" }, "PPMA"), status),
+    feedRoot,
+    gear,
+    menu,
+    scrim,
+    sheet,
+  );
+
+  const toggleMenu = (open) => {
+    menu.hidden = !open;
+    gear.setAttribute("aria-expanded", String(open));
+    gear.classList.toggle("open", open);
+    if (open) menu.querySelector("button")?.focus();
+  };
+
+  menu.append(
+    menuItem("cpu", "Configure your model", "Main agent and System-1", () => openSheet("model")),
+    menuItem("link", "Link your apps", "Connect apps through the bridge", () => openSheet("apps")),
+  );
+
+  function menuItem(iconName, label, sub, onclick) {
+    return h(
+      "button",
+      {
+        class: "menu-item",
+        type: "button",
+        role: "menuitem",
+        onclick: () => {
+          toggleMenu(false);
+          onclick();
+        },
+      },
+      h("span", { class: "menu-icon" }, icon(iconName, 18)),
+      h("span", {}, h("span", { class: "menu-label" }, label), h("span", { class: "menu-sub" }, sub)),
+      icon("chevron", 16),
+    );
+  }
+
+  let lastFocus = null;
+  function openSheet(page) {
+    lastFocus = document.activeElement;
+    const body = h("div", { class: "sheet-body" });
+    fill(sheet, 
+      h(
+        "header",
+        { class: "sheet-head" },
+        h("div", {}, h("p", { class: "eyebrow" }, "Settings"), h("h2", { id: "sheet-title" }, PAGES[page].title)),
+        h("button", { class: "icon-btn", type: "button", "aria-label": "Close settings", onclick: closeSheet }, icon("close", 18)),
+      ),
+      body,
+    );
+    sheet.dataset.page = page;
+    sheet.hidden = false;
+    scrim.hidden = false;
+    requestAnimationFrame(() => document.body.classList.add("sheet-open"));
+    PAGES[page].render(body);
+    sheet.querySelector(".icon-btn")?.focus();
+    location.hash = page;
+  }
+
+  function closeSheet() {
+    document.body.classList.remove("sheet-open");
+    delete sheet.dataset.page;
+    sheet.hidden = true;
+    scrim.hidden = true;
+    if (location.hash) history.replaceState(null, "", window.location.pathname + window.location.search);
+    lastFocus?.focus?.();
+  }
+
+  gear.addEventListener("click", (event) => {
+    event.stopPropagation();
+    toggleMenu(menu.hidden);
+  });
+  document.addEventListener("click", (event) => {
+    if (!menu.hidden && !menu.contains(event.target)) toggleMenu(false);
+  });
+  scrim.addEventListener("click", closeSheet);
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    if (!menu.hidden) toggleMenu(false);
+    else if (!sheet.hidden) closeSheet();
+  });
+
+  const drawStatus = () => {
+    const live = Object.values(sources).filter((s) => s.mode === "live").length;
+    fill(status, 
+      h("span", { class: `light ${live === 3 ? "green" : live > 0 ? "orange" : "gray"}` }),
+      live === 3 ? "Connected" : live > 0 ? "Partly connected" : "Preview",
+    );
+    status.title = Object.entries(sources)
+      .map(([area, s]) => `${area}: ${s.mode}${s.reason ? ` (${s.reason})` : ""}`)
+      .join("\n");
+  };
+  onSourceChange(drawStatus);
+  drawStatus();
+
+  renderFeed(feedRoot, { openApps: () => openSheet("apps") });
+  const followHash = () => {
+    const page = location.hash.slice(1);
+    if (PAGES[page] && sheet.dataset.page !== page) openSheet(page);
+  };
+  window.addEventListener("hashchange", followHash);
+  followHash();
+}
+
+boot();

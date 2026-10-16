@@ -14,9 +14,10 @@ from ppma.core.commander.work import WorkRecord, render_work
 from ppma.core.surface.entry import Entry
 from ppma.core.surface.render import OpenWorkItem, render_entry, render_surface
 from ppma.hyper_agent.ports.ask import ContextBlock
+from ppma.hyper_agent.ports.tasks import Task
 
-DECIDE_TASK = "command.decide"
-EXIT_TASK = "command.exit_check"
+DECIDE_TASK = Task.COMMAND_DECIDE
+EXIT_TASK = Task.COMMAND_EXIT_CHECK
 
 DECIDE_FRAMING = """\
 You decide what PPMA does next for the user, through the user's apps. Something changed
@@ -29,7 +30,8 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
 - Use only tools listed in `TOOLS`, with exactly the app id as `target` and the tool name as
   `type`. Read each app's usage instructions. If what you want no app can do, say so in `unmet`.
 - Ask the user (`ui.ask`) when the decision is theirs or you lack something only they know.
-- Use a mission for work that needs several steps, research or drafting.
+- Use a mission for work that needs several steps, research or drafting. If it needs the answer
+  to a query or an ask, issue that first and dispatch the mission once the answer is in.
 - Use a plan for work that runs over time: effect steps run on schedule without asking you
   again; review steps wake you with a question.
 - Bind everything to the entries it serves with `about`.
