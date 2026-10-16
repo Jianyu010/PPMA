@@ -483,6 +483,10 @@ These hold whatever the model answers. They are the guarantee tests (§17).
   decision readable by `explain`), and processing continues with the next event, chunk or wake.
 - **Transport failures** (timeouts, dropped connections) are retried by the lane with backoff, as
   today (#109, #200); once retries are exhausted they are recorded the same way.
+  **Amended by ADR-0028 §6 (accepted 2026-10-16):** once HyperAgent's call policy (#157) exists,
+  one engine call is retried there, bounded by its deadline and `AskBudget`; adapters stop
+  retrying on their own, and the lane keeps a trigger-level retry with two attempts for live
+  agents, only for outages longer than one call's budget.
 - No failure inside one stage, event, chunk or wake may stop the lanes, the scheduler or the server.
 - **Cost:** each decision records its calls and tokens in its basis (#225).
 

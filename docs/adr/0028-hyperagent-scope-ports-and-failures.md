@@ -1,6 +1,6 @@
 # ADR-0028: HyperAgent: scope, a shared port contract, failures and one retry level
 
-- Status: Proposed
+- Status: Accepted (2026-10-16, owner, #334)
 - Date: 2026-10-16
 - Issues: #153 (this ADR), #331 (port rules), #333 (task registry), #157 (call policy),
   #161 (conformance kit), #159 (trust levels); tracker #162

@@ -1,6 +1,6 @@
 # ADR-0029: Missions: scope, invariant 4 restated, and the Harness edge
 
-- Status: Proposed
+- Status: Accepted (2026-10-16, owner, #334)
 - Date: 2026-10-16
 - Issues: #169 (this ADR), #172 (Missions tracker), #170 (long-lived missions), #171 (mission
   state across restarts), #164 (isolation outside PPMA's process)
