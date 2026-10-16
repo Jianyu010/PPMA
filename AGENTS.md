@@ -291,6 +291,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   sidecar runs the default path (`desktop.json` drops `profile`, names an `agent`). `make check`
   adds `conformance-default` (the suite on a temporary data dir). The system tests run on the
   default path.
+- 2026-10-17 — **Restart is model-free (#113 item 2, ADR-0031 point 4)**: `Core.start` catches up
+  on what fell due while PPMA was down (`core/facade/catch_up.py`): overdue plan steps and `until`
+  checks are marked `missed` (re-armed after now), overdue expiries record silence, one commit
+  and one wake record per space, so the Commander wakes once. An interrupted import resumes from
+  its last committed chunk; a finished one never runs again. The wake lock no longer drops a
+  record committed as a running wake ends. Tests: `tests/api/test_restart.py`.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).

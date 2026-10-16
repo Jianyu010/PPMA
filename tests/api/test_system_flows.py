@@ -526,11 +526,12 @@ NOW = datetime(2026, 10, 16, 8, tzinfo=UTC)
 
 
 @pytest.mark.anyio
-async def test_restart_arms_a_pending_plan_step_and_requeues_the_wake(
+async def test_restart_marks_an_overdue_plan_step_missed_and_requeues_the_wakes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``Runtime.start()`` over state that already holds a marked space with a pending plan-step
-    timer and a wake record arms the timer (it fires at once, being overdue) and queues the wake."""
+    """``Runtime.start()`` over state that already holds a marked space with an overdue plan-step
+    timer and a wake record does not fire the step: the catch-up marks it ``missed`` with a wake
+    record of its own (ADR-0031 point 4), and one trigger queues both wakes."""
     ledger = InMemoryEventLedger(clock=lambda: NOW)
     state = InMemoryStateStore(clock=lambda: NOW)
     committer = Committer(ledger, state, clock=lambda: NOW)
@@ -584,18 +585,19 @@ async def test_restart_arms_a_pending_plan_step_and_requeues_the_wake(
     monkeypatch.setattr(runtime._lanes[BACKGROUND.name], "submit_detached", queued.append)
     await runtime.start()
     try:
-        await v0.wait_for(lambda: len(queued) >= 2, timeout=2.0)
+        await v0.wait_for(lambda: len(queued) >= 1, timeout=2.0)
+        await asyncio.sleep(0.05)
     finally:
         await runtime.stop()
     wakes = [item.trigger for item in queued if isinstance(item.trigger, SurfaceChangedTrigger)]
     timers = [item.trigger for item in queued if isinstance(item.trigger, TimerTrigger)]
     assert len(wakes) == 1
-    assert wakes[0].diff == ("surface/wake/w1",)
-    assert len(timers) == 1
-    assert timers[0].timer_id == "plan:p1:s1:20261016T075500Z"
-    assert timers[0].payload["kind"] == "plan_step"
-    assert timers[0].payload["timer_key"] == "scheduler/timers/plan:p1:s1:20261016T075500Z"
-    assert isinstance(timers[0].payload["timer_version"], int)
+    assert "surface/wake/w1" in wakes[0].diff
+    assert len(wakes[0].diff) == 2, "the catch-up's own wake record joins the same trigger"
+    assert timers == [], "an overdue step is not fired after a restart"
+    record = await state.get(SPACE, "scheduler/timers/plan:p1:s1:20261016T075500Z")
+    assert record is not None
+    assert record.value["status"] == "missed"
 
 
 # ---------------------------------------------------------------- converse

@@ -198,6 +198,15 @@ The persistent, doorbell-triggered daemon.
   unanswered the Core records `no_outcome`, ADR-0011), plan steps, `until` checks and import idle
   checks. The scheduler (`runtime/timers/scheduler.py`) reads them back, discards stale versions
   and re-arms pending ones after a restart. There is no in-memory timer.
+- **Restart (ADR-0031)** — model-free. `Core.start` restores open import sessions, seeds
+  plug-ins, marks a dispatch a restart interrupted failed, and catches up (`core/facade/catch_up.py`):
+  plan steps and `until` checks that fell due while PPMA was down are marked `missed` (a recurring
+  step re-armed at its next occurrence after now, an `until` re-checked a day later) and command
+  expiries record the silence, in one commit per space that leaves one wake record, so the
+  Commander wakes once. An import whose close was interrupted has its idle check set due now and
+  resumes from its last committed chunk; a finished import never runs again. `Runtime.start` then
+  re-arms the timers, routes again any accepted event no decision names (`core/facade/recovery.py`),
+  and re-queues the wake records.
 
 Runtime executes routing and lifecycle. It never decides domain truth or commits state.
 

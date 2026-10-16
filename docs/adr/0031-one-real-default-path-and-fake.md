@@ -40,11 +40,14 @@ action and checks errors, liveness and call counts.
    settled; no clock). They are outside the north contract (docs/contract.md §11).
 4. **Restart is cheap and model-free (proposed).** Loading state, restoring open import sessions,
    seeding plug-ins and re-arming timers ask no model. A timer that fell due while PPMA was down is
-   not fired one by one: plan steps and `until` checks overdue at start are marked `missed` in one
-   commit per space and coalesced into one wake of the Commander per space. Housekeeping timers
-   that owe no judgement keep firing at once: a command expiry (it records the app's silence) and
-   an import's idle check (it resumes an interrupted import from its last committed chunk). A
-   finished import never runs again.
+   not fired one by one: plan steps and `until` checks overdue at start are marked `missed` (a
+   recurring step is re-armed at its next occurrence after now; an `until` check is re-armed a
+   day later, so the entry is still re-examined), overdue command expiries record the app's
+   silence, all in one commit per space that leaves one wake record, so the Commander wakes once
+   per space. Plan ends and an import's idle check fire as usual (no model); an interrupted import
+   resumes at once from its last committed chunk. A finished import never runs again. An event
+   accepted but not handled when PPMA stopped is routed again; a dispatch in flight is marked
+   failed until missions can resume (#171).
 5. **The app imports files as the app `files` (proposed).** The GUI's Import stores each file
    content-addressed under the data directory and posts, on the one ingestion path,
    `import.started`, one `import.item` per file (the file as a `ResourceRef` with URI

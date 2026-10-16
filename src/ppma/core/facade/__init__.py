@@ -24,6 +24,7 @@ from ppma.core.core import Handled, Ingested
 from ppma.core.credentials import Credentials, Issued, Revoked
 from ppma.core.decisions import ActivationDecision, BasisRef
 from ppma.core.expiry import ExpiryPolicy
+from ppma.core.facade.catch_up import CatchUp
 from ppma.core.facade.commits import Commit, decision
 from ppma.core.facade.events import PPMA_MISSION_REPORTED, Events, mission_message
 from ppma.core.facade.imports import IMPORT_IDLE, Imports
@@ -115,6 +116,7 @@ class EpistemicCore:
         self._events = Events(commit, ingestor, agent, ids=ids, trim_threshold=trim_threshold)
         self._wake = Wake(commit, commander, ids=ids)
         self._timers = Timers(commit, ingestor, commander, self._wake, ids=ids)
+        self._catch_up = CatchUp(commit, self._timers)
         self._imports = Imports(
             commit, ingestor, ledger, ids=ids, idle=import_idle, after_entries=self._after_entries
         )
@@ -131,10 +133,15 @@ class EpistemicCore:
         open (a restart) holds the apps' events again from the first message, and the plug-ins
         exist in the store. A seed whose stored record already carries the same body is left
         alone, so a restart does not grow a plug-in version; a rejected seed is logged and
-        skipped. No model is asked.
+        skipped. Then each space catches up on what fell due while PPMA was down (ADR-0031 point
+        4, ``catch_up``) and an import whose close a restart interrupted is set to resume at once.
+        No model is asked.
         """
-        for record in await self._state.list(SYSTEM_SPACE, prefix=SPACES_PREFIX):
-            space = record.key.removeprefix(SPACES_PREFIX)
+        spaces = [
+            record.key.removeprefix(SPACES_PREFIX)
+            for record in await self._state.list(SYSTEM_SPACE, prefix=SPACES_PREFIX)
+        ]
+        for space in spaces:
             await self._imports.restore(space)
             await self._recovery.interrupt_dispatches(space)
         for seed in self._plugins:
@@ -142,6 +149,9 @@ class EpistemicCore:
                 await self._seed(seed)
             except ValueError:
                 logger.exception("core: plug-in %s/%s was rejected", seed.kind, seed.name)
+        for space in spaces:
+            await self._catch_up.run(space)
+            await self._imports.resume_interrupted(space)
 
     async def _seed(self, seed: PluginSeed) -> None:
         stored = await self._state.get(SYSTEM_SPACE, plugin_key(PluginKind(seed.kind), seed.name))
