@@ -492,3 +492,23 @@ async def test_an_accepted_message_is_durably_staged_before_202_and_recorded_lat
         assert [entry["message_id"] for entry in entries if entry["kind"] == "event"] == [
             message.id
         ]
+
+
+# ------------------------------------------------------------------ drain
+
+
+@pytest.mark.anyio
+async def test_drain_records_admitted_messages_and_reports_the_head(tmp_path: Path) -> None:
+    async with running_demo(tmp_path) as app:
+        await _register(app, "notes")
+        message = helpers.event(DEMO, "notes.note_added", payload={"title": "x"})
+        assert (await _ingest(app, DEMO, message)).status == 202
+        response = await helpers.request(app, "POST", "/_demo/drain", headers=JSON, body=b"")
+        assert response.status == 200, response.body
+        body = response.json()
+        assert body["unsettled"] == 0
+        ledger = await _ledger(app)
+        assert body["head"] == ledger["head"]
+        commands = [e["target"] for e in ledger["entries"] if e["kind"] == "command"]
+        assert body["issued"] == {app: commands.count(app) for app in set(commands)}
+        assert any(entry.get("message_id") == message.id for entry in ledger["entries"])

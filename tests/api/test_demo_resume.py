@@ -13,13 +13,13 @@ from typing import Any
 
 import pytest
 
-from ppma.adapters.storage.sqlite import SqliteStateStore
-from ppma.agents.sandbox import Sandbox
 from ppma.bootstrap import build
-from ppma.persistence.read import CommitProvenance
-from ppma.persistence.write import StateChange
-from ppma.runtime.demo_ids import SequentialIds
+from ppma.missions.sandbox import Sandbox
+from ppma.runtime.demo.ids import SequentialIds
 from ppma.runtime.take import TakeDirectory
+from ppma.storage.adapters.sqlite import SqliteStateStore
+from ppma.storage.ports.read import CommitProvenance
+from ppma.storage.ports.write import StateChange
 from ppma_contracts.ingest import MessageBatch
 from tests.api import helpers
 

@@ -8,9 +8,10 @@ projection event is already a ledger entry.
 """
 
 import asyncio
+from collections import Counter
 from collections.abc import AsyncIterator
 
-from ppma.persistence.read import EventLedgerReader, LedgerEntry
+from ppma.storage.ports.read import EventLedgerReader, LedgerEntry
 from ppma_contracts.envelope import Kind
 from ppma_contracts.standard import STANDARD_TYPES, Direction
 
@@ -21,6 +22,12 @@ class Delivery:
     def __init__(self, ledger: EventLedgerReader) -> None:
         self._ledger = ledger
         self._closed = asyncio.Event()
+        self._streams: Counter[tuple[str, str]] = Counter()
+
+    @property
+    def listening(self) -> frozenset[tuple[str, str]]:
+        """The ``(space, app)`` pairs that hold an open stream (a listener answers commands)."""
+        return frozenset(self._streams)
 
     def close(self) -> None:
         """End followers when their Runtime stops."""
@@ -55,17 +62,24 @@ class Delivery:
                 await asyncio.gather(*tasks, return_exceptions=True)
 
         async def filtered() -> AsyncIterator[LedgerEntry]:
-            async for entry in live():
-                message = entry.message
-                if message.source.app != "ppma":
-                    continue
-                if message.target is not None and message.target != app:
-                    continue
-                if message.kind is Kind.COMMAND:
-                    yield entry
-                    continue
-                standard = STANDARD_TYPES.get(message.type)
-                if standard is not None and standard.direction is Direction.PPMA_TO_APP:
-                    yield entry
+            key = (space, app)
+            self._streams[key] += 1
+            try:
+                async for entry in live():
+                    message = entry.message
+                    if message.source.app != "ppma":
+                        continue
+                    if message.target is not None and message.target != app:
+                        continue
+                    if message.kind is Kind.COMMAND:
+                        yield entry
+                        continue
+                    standard = STANDARD_TYPES.get(message.type)
+                    if standard is not None and standard.direction is Direction.PPMA_TO_APP:
+                        yield entry
+            finally:
+                self._streams[key] -= 1
+                if not self._streams[key]:
+                    del self._streams[key]
 
         return filtered()

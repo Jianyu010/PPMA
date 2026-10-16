@@ -11,14 +11,14 @@ enforces the budget and stages a proposal; nothing here commits state (invariant
 from collections.abc import Callable
 from datetime import UTC, datetime
 
-from ppma.agents.sandbox import Sandbox
-from ppma.agents.worker import run_dispatch
-from ppma.epistemic.core import EpistemicCore
-from ppma.epistemic.decisions import ActivationDecision
-from ppma.epistemic.triggers import DispatchResultTrigger
-from ppma.gateway.harness import DispatchEnvelope, Harness
-from ppma.runtime.activation import Sleeper, default_sleep
+from ppma.core.core import EpistemicCore
+from ppma.core.decisions import ActivationDecision
+from ppma.core.triggers import DispatchResultTrigger
+from ppma.hyper_agent.ports.harness import DispatchEnvelope, Harness
+from ppma.missions.sandbox import Sandbox
+from ppma.missions.worker import run_dispatch
 from ppma.runtime.lanes import LaneItem, Lanes
+from ppma.runtime.timers.activation import Sleeper, default_sleep
 from ppma_contracts.dispatches import DispatchStatus
 
 

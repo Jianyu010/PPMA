@@ -12,7 +12,7 @@ from typing import Any
 import anyio
 import pytest
 
-from ppma.epistemic.pipeline import CORE_REQUEST_FALLBACK
+from ppma.core.pipeline import CORE_REQUEST_FALLBACK
 from tests.api.test_demo import DEMO, _ingest, running_demo
 from tests.api.test_demo_scenarios import event, register
 

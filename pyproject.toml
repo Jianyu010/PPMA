@@ -14,7 +14,8 @@ dependencies = [
 [project.scripts]
 ppma = "ppma.cli:main"
 
-# Vendor SDKs are optional extras, imported only under ppma.adapters (AGENTS.md invariant 5).
+# Vendor SDKs are optional extras, imported only under ppma.hyper_agent.adapters and
+# ppma.storage.adapters (AGENTS.md invariant 5).
 [project.optional-dependencies]
 
 [build-system]
@@ -84,14 +85,16 @@ explicit_package_bases = true
 # ---------------------------------------------------------------- pytest
 [tool.pytest.ini_options]
 # The repository root goes on sys.path so test modules can import the ``tests`` package by name
-# (e.g. ``from tests.persistence import kit``) under ``--import-mode=importlib``.
+# (e.g. ``from tests.storage import kit``) under ``--import-mode=importlib``.
 pythonpath = ["."]
 testpaths = ["tests", "contracts/tests", "conformance/tests"]
 addopts = ["--import-mode=importlib", "-m", "not live", "--strict-markers"]
 markers = ["live: calls a real model provider; needs secrets; excluded by default"]
 
 # ---------------------------------------------------------------- import-linter
-# Mechanical enforcement of AGENTS.md §4 invariants 3-7 and the layer order in ARCHITECTURE.md.
+# Mechanical enforcement of AGENTS.md §4 invariants 3-7 and the layer order in ARCHITECTURE.md §11.
+# One package per component (ADR-0023): api, runtime, core (the Epistemic Core, with its memory
+# kernel core.memory), missions, storage (ports + adapters), hyper_agent (ports + adapters), common.
 [tool.importlinter]
 root_packages = ["ppma", "ppma_contracts", "ppma_conformance"]
 include_external_packages = true
@@ -109,58 +112,72 @@ source_modules = ["ppma_conformance"]
 forbidden_modules = ["ppma"]
 
 [[tool.importlinter.contracts]]
-name = "Inv 5: vendor SDKs only under ppma.adapters"
+name = "Inv 5: vendor SDKs only under ppma.hyper_agent.adapters and ppma.storage.adapters"
 type = "forbidden"
 source_modules = [
-    "ppma_contracts", "ppma.api", "ppma.runtime", "ppma.epistemic",
-    "ppma.agents", "ppma.persistence", "ppma.gateway", "ppma.memory",
+    "ppma_contracts", "ppma.api", "ppma.runtime", "ppma.core", "ppma.missions",
+    "ppma.storage.ports", "ppma.hyper_agent.ports", "ppma.common", "ppma.bootstrap", "ppma.cli",
+]
+forbidden_modules = [
+    "anthropic", "openai", "claude_agent_sdk", "typesafe",
+    "mistralai", "cohere", "litellm", "langchain", "langchain_core", "ollama",
+]
+
+[[tool.importlinter.contracts]]
+name = "Inv 6: no component imports an adapters package (only bootstrap wires them); ports never import their adapters"
+type = "forbidden"
+source_modules = [
+    "ppma.api", "ppma.runtime", "ppma.core", "ppma.missions",
+    "ppma.storage.ports", "ppma.hyper_agent.ports", "ppma.common",
+]
+forbidden_modules = ["ppma.hyper_agent.adapters", "ppma.storage.adapters"]
+
+[[tool.importlinter.contracts]]
+name = "Inv 4: missions never touch storage or the Epistemic Core (memory included)"
+type = "forbidden"
+source_modules = ["ppma.missions"]
+forbidden_modules = ["ppma.storage", "ppma.core"]
+
+[[tool.importlinter.contracts]]
+name = "Memory is pure: core.memory imports no other core module, no other component, no vendor SDK"
+type = "forbidden"
+source_modules = ["ppma.core.memory"]
+forbidden_modules = [
+    "ppma.core.core", "ppma.core.triggers", "ppma.core.decisions", "ppma.core.records",
+    "ppma.core.observations", "ppma.core.deliberation", "ppma.core.gate", "ppma.core.calibration",
+    "ppma.core.expiry", "ppma.core.commit", "ppma.core.views", "ppma.core.pipeline",
+    "ppma.api", "ppma.runtime", "ppma.missions", "ppma.storage", "ppma.hyper_agent",
+    "ppma.bootstrap", "ppma.cli",
+    "anthropic", "openai", "claude_agent_sdk", "typesafe",
+    "mistralai", "cohere", "litellm", "langchain", "langchain_core", "ollama",
+]
+
+[[tool.importlinter.contracts]]
+name = "Common imports nothing from any component"
+type = "forbidden"
+source_modules = ["ppma.common"]
+forbidden_modules = [
+    "ppma.api", "ppma.runtime", "ppma.core", "ppma.missions", "ppma.storage", "ppma.hyper_agent",
     "ppma.bootstrap", "ppma.cli",
 ]
-forbidden_modules = [
-    "anthropic", "openai", "claude_agent_sdk", "typesafe",
-    "mistralai", "cohere", "litellm", "langchain", "langchain_core", "ollama",
-]
 
 [[tool.importlinter.contracts]]
-name = "Inv 6: core components never import adapters (only bootstrap wires them)"
+name = "Inv 3: only core.commit imports the storage write ports (the storage adapters implement them)"
 type = "forbidden"
 source_modules = [
-    "ppma.api", "ppma.runtime", "ppma.epistemic", "ppma.agents",
-    "ppma.persistence", "ppma.gateway", "ppma.memory",
+    "ppma.api", "ppma.runtime", "ppma.core", "ppma.missions", "ppma.hyper_agent", "ppma.common",
 ]
-forbidden_modules = ["ppma.adapters"]
-
-[[tool.importlinter.contracts]]
-name = "Inv 4: agents never touch persistence, the Epistemic Core or memory"
-type = "forbidden"
-source_modules = ["ppma.agents"]
-forbidden_modules = ["ppma.persistence", "ppma.epistemic", "ppma.memory"]
-
-[[tool.importlinter.contracts]]
-name = "Memory is pure: never imports another ppma layer or a vendor SDK"
-type = "forbidden"
-source_modules = ["ppma.memory"]
-forbidden_modules = [
-    "ppma.api", "ppma.runtime", "ppma.epistemic", "ppma.agents",
-    "ppma.gateway", "ppma.persistence", "ppma.adapters", "ppma.bootstrap", "ppma.cli",
-    "anthropic", "openai", "claude_agent_sdk", "typesafe",
-    "mistralai", "cohere", "litellm", "langchain", "langchain_core", "ollama",
-]
-
-[[tool.importlinter.contracts]]
-name = "Inv 3: only epistemic.commit imports persistence write ports"
-type = "forbidden"
-source_modules = ["ppma.api", "ppma.runtime", "ppma.epistemic", "ppma.agents", "ppma.gateway"]
-forbidden_modules = ["ppma.persistence.write"]
-ignore_imports = ["ppma.epistemic.commit -> ppma.persistence.write"]
+forbidden_modules = ["ppma.storage.ports.write"]
+ignore_imports = ["ppma.core.commit -> ppma.storage.ports.write"]
 unmatched_ignore_imports_alerting = "none"
 
 [[tool.importlinter.contracts]]
-name = "Layers: api > runtime > (epistemic | agents) > (gateway | persistence | memory)"
+name = "Layers: api > runtime > (core | missions) > (hyper_agent | storage) > common"
 type = "layers"
 layers = [
     "ppma.api",
     "ppma.runtime",
-    "ppma.epistemic | ppma.agents",
-    "ppma.gateway | ppma.persistence | ppma.memory",
+    "ppma.core | ppma.missions",
+    "ppma.hyper_agent | ppma.storage",
+    "ppma.common",
 ]

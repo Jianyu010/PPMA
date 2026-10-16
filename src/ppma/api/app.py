@@ -20,10 +20,10 @@ from ppma.api.auth import Authenticator
 from ppma.api.demo import DemoIsolation
 from ppma.api.demo import router as demo_router
 from ppma.api.sse import frame, with_heartbeats
-from ppma.epistemic.core import EpistemicCore
-from ppma.epistemic.views import Views
-from ppma.runtime.demo import DemoController, Generation
-from ppma.runtime.doorbell import IngestRejected
+from ppma.core.core import EpistemicCore
+from ppma.core.views import Views
+from ppma.runtime.demo.controller import DemoController, Generation
+from ppma.runtime.ingress.doorbell import IngestRejected
 from ppma.runtime.service import Runtime
 from ppma_contracts.converse import ConverseRequest
 from ppma_contracts.dispatches import DispatchList, DispatchView

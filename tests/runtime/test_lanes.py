@@ -8,11 +8,11 @@ from datetime import UTC, datetime
 
 import pytest
 
-from ppma.epistemic.commit import Applied
-from ppma.epistemic.core import Handled
-from ppma.epistemic.decisions import ActivationDecision, DecisionKind
-from ppma.epistemic.triggers import BACKGROUND, Profile, TimerTrigger, Trigger
-from ppma.gateway import TransientInferenceError
+from ppma.core.commit import Applied
+from ppma.core.core import Handled
+from ppma.core.decisions import ActivationDecision, DecisionKind
+from ppma.core.triggers import BACKGROUND, Profile, TimerTrigger, Trigger
+from ppma.hyper_agent.ports import TransientInferenceError
 from ppma.runtime.lanes import Lane, LaneItem, RetryPolicy
 
 _NOW = datetime(2026, 10, 9, 12, 0, 0, tzinfo=UTC)

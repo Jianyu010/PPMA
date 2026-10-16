@@ -4,7 +4,7 @@ Every model question used to receive the whole compiled context (`Pipeline._cont
 memory, hubs, state records, manifests, the trigger and the guide. That grows with the user's
 history and cost, raises latency, can exceed a model's context window, and buries the facts that
 matter. This spec defines the bounded, relevant context each question gets instead. The code is
-`src/ppma/epistemic/_context_select.py`; the budgets are the constants at its top.
+`src/ppma/core/pipeline/context_select.py`; the budgets are the constants at its top.
 
 ## The context compiler
 
@@ -18,12 +18,12 @@ Questions that go through the selector:
 
 | Task | Port | Site |
 |---|---|---|
-| `memory.interpret` | `extract` | `_pipeline_intake.intake` (intake) |
+| `memory.interpret` | `extract` | `pipeline.intake.intake` (intake) |
 | `surface.action` | `generate` | `Pipeline._action` (action) |
 
 A command score no longer selects its own context: it reuses the action review's selection
 (PPMA#234, below). `surface.action_plan` parses the generation's own output (not the compiled
-context), and dispatch review (`_pipeline_dispatch`) already sends only the authorized scope and the
+context), and dispatch review (`pipeline.dispatch`) already sends only the authorized scope and the
 candidate; neither needs the selector. Both still have budgets defined.
 
 An action review binds every command without a `hub_id` (and a dispatch without one) to the single
@@ -57,7 +57,7 @@ decision basis (invariant 9), exactly as for an issued command.
 
 A proposed dispatch that would let the sandbox propose effects must carry an explicit
 `authorized_scope` (PPMA#244). The plan's `DispatchCandidate.authorized_scope` is validated by
-`_dispatch_scope.scope_problems` (`max_commands`, optional `unique_paths`, and `rules` of the
+`pipeline.dispatch_scope.scope_problems` (`max_commands`, optional `unique_paths`, and `rules` of the
 `equals` / `one_of` / `contains` / correlated shapes); a valid scope is serialized, sorted, into an
 `authorized_scope` context item unless the fixture already supplied one. When any tool in
 `tool_scope` has a manifest effect — or a tool no manifest declares, whose effect cannot be told —

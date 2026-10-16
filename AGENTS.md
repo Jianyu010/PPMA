@@ -77,7 +77,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   training watch are `warning`; routine reminders and info notices are `info`. Titles no longer
   carry `Warning:`/`Info:` prefixes. The north contract is unchanged.
 - 2026-10-13 — **Bounded context (PPMA#112)**: every model question gets a bounded, relevant
-  context from `epistemic._context_select` under a per-task character budget, recorded in the
+  context from `core.pipeline.context_select` under a per-task character budget, recorded in the
   decision basis. Selection rule and budgets: `docs/specs/core-epistemic.md`. The built-in/replay
   demo inference scans the whole history, so it keeps the full context behind the named
   `bounded_context` switch; a real-inference wiring uses the bounded default.
@@ -123,8 +123,8 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   its authoritative app (the `goal` category's identity source, e.g. `health.goal_set`,
   `diet.target_set`, `workout.plan_set`) is a memory item with origin `app` and the source's
   authority in its confidence, not an observation count. The wire `StatementOrigin` gains `app`
-   (additive, `contracts/CHANGELOG.md` Unreleased); `about_me` renders those as "from the apps" and
-   inferred patterns keep their growing count confidence.
+  (additive, `contracts/CHANGELOG.md` Unreleased); `about_me` renders those as "from the apps" and
+  inferred patterns keep their growing count confidence.
 - 2026-10-13 — **`app` origin is derived, never extractor-supplied (PPMA#139)**: admission turns a
   proposed `origin: app` into `app_fact` and re-authenticates it against the reporting app, so a
   model cannot forge an authoritative app record for a user event, an inference or a mismatched
@@ -144,6 +144,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   core category vocabulary, and an operation naming an unknown category or a non-active item is
   dropped with the reason in the decision. `user.*` events stay unbatched; the built-in/fixture path
   is byte-identical.
+- 2026-10-14 — **Demo drain barrier (PPMA#224)**: `POST /_demo/drain` replaces guessing "quiet"
+  with an acknowledgement: apps deliver their outboxes first, then PPMA records the held messages
+  without the quiet window and settles; `/_demo/clock` and `/_demo/drain` report `unsettled`
+  (settle waits that gave up) and drain reports `issued` commands per app. Demo-only; the north
+  contract is unchanged. The suite director/apps side is in the suite repo.
 - If a path or command below does not exist yet, it is **planned**. Do not invent it silently:
   create it as specified here, or ask. Fill a stub module in place rather than adding a sibling.
 - 2026-10-13 — **Layered CI drafted (ADR-0021, Proposed; #117–#121)**: tier 1 `make check` +
@@ -156,6 +161,17 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   Persistence + storage adapters), HyperAgent (gateway + model/harness adapters, #162), Common (#152).
   Packages keep their old names until renamed. The bridge is a package in this repo (#137). CI
   workflows exist but have never run on GitHub: Actions is disabled at the org level (#163).
+- 2026-10-13 — **Package layout follows the component map (#186, ADR-0023)**: `src/ppma/` holds
+  exactly `api/`, `runtime/`, `core/` (the Epistemic Core, memory kernel in `core/memory/`),
+  `missions/`, `storage/` (`ports/` + `adapters/`), `hyper_agent/` (`ports/` + `adapters/`),
+  `common/` (empty until #152), plus `bootstrap/` and `cli.py`; `tests/` mirrors it. Moves only:
+  import-linter contracts restated for the new tree, no behaviour change (the scenario trace is
+  the gate). Old→new paths: `ARCHITECTURE.md` §3 "Path translation".
+- 2026-10-14 — **Enum values are extensible (ADR-0024, Proposed)**: the tolerant-reader rule covers
+  enum values (an unknown value reads as the enum's documented fallback; `StatementOrigin` →
+  `inferred`), so an added value is additive; `breaking.py` lowers oasdiff's
+  `response-property-enum-value-added` to `info` (`contracts/oasdiff-levels.txt`). `app` is back on
+  the public `StatementOrigin` (reverting the #243 stopgap).
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
@@ -182,13 +198,15 @@ Do not work around them (no import-linter ignores, no "temporary" bypasses).
 
 1. **Apps report facts; PPMA decides.** Apps never send commands to PPMA.
 2. **One ingestion path.** All app→PPMA traffic is events on `POST /v0/spaces/{space}/messages`.
-3. **Epistemic Core is the sole commit authority.** Only `ppma.epistemic.commit` imports
-   persistence write interfaces.
-4. **Agents propose, never commit.** `ppma.agents` never imports `ppma.persistence` or
-   `ppma.epistemic`.
+3. **Epistemic Core is the sole commit authority.** Only `ppma.core.commit` imports the
+   storage write ports (`ppma.storage.ports.write`).
+4. **Missions propose, never commit.** `ppma.missions` never imports `ppma.storage` or
+   `ppma.core` (memory included).
 5. **Engine independence.** Vendor SDKs (`anthropic`, `openai`, JEV/TypeSafe SDK,
-   `claude_agent_sdk`, …) are imported only under `ppma.adapters`.
-6. **Core never imports adapters.** Only `ppma.bootstrap` wires adapters to ports.
+   `claude_agent_sdk`, …) are imported only under `ppma.hyper_agent.adapters` and
+   `ppma.storage.adapters`.
+6. **No component imports an adapters package.** Ports never import their adapters; only
+   `ppma.bootstrap` wires adapters to ports.
 7. **Contracts are independent.** `ppma_contracts` imports nothing from `ppma`; its only runtime
    dependency is Pydantic.
 8. **The contract is public API.** Breaking changes need a version bump + CHANGELOG entry.
@@ -202,11 +220,11 @@ Do not work around them (no import-linter ignores, no "temporary" bypasses).
     `@pytest.mark.live`.
 
 Invariants 3–7 are enforced by `lint-imports` (config: `[tool.importlinter]` in `pyproject.toml`),
-plus the current layer order `api > runtime > (epistemic | agents) > (gateway | persistence)`:
-a layer may import layers below it, never above; `|` siblings may not import each other. Planned
-(ADR-0016): add `memory` to the bottom layer and forbid `agents` from importing it; agents get
-context as data in the dispatch envelope. Those memory rules will be added to import-linter in
-the implementation PR. 8 is enforced by the contract step in CI.
+plus the layer order `api > runtime > (core | missions) > (hyper_agent | storage) > common`: a
+layer may import layers below it, never above; `|` siblings may not import each other.
+`ppma.core.memory` imports no other `core` module and no other component; `common` imports
+nothing. #152 replaces the layers with independence contracts. 8 is enforced by the contract step
+in CI.
 
 ## 5. Repo map
 
@@ -230,17 +248,20 @@ contracts/           dist `ppma-contracts` — Pydantic source of truth, publish
   CHANGELOG.md
 conformance/         dist `ppma-conformance` — black-box tests against any backend URL
   src/ppma_conformance/suite/   tests; run with `pytest --pyargs ppma_conformance.suite`
-src/ppma/
+src/ppma/            one directory per component (ADR-0023); ARCHITECTURE.md §3 has the old→new table
   api/               API: FastAPI binding of the contract (thin, no domain logic)
-  runtime/           Runtime: doorbell, System-1 router, activation policy, lanes, delivery
-  epistemic/         Epistemic Core: interpret, context compiler, Deliberation, gate, commit, calibration
-  memory/            Epistemic Core's memory kernel: pure rules for items and hubs (no I/O)
-  agents/            Missions (rename planned, #169): sandbox, worker, result staging
-  persistence/       Storage PORTS: EventLedger, StateStore, FileStore, Index
-    read.py / write.py   write ports importable only by epistemic.commit
-  gateway/           HyperAgent PORTS: decide, extract, perceive, generate, embed, Harness
-  adapters/          models/ harnesses/ (HyperAgent), storage/ (Storage) — the only home of vendor SDKs
-  bootstrap.py       composition root: config → adapters
+  runtime/           Runtime: service, lanes, delivery, dispatches; ingress/ (doorbell, router,
+                     sequencer), timers/ (activation, scheduler), demo/ (director controls)
+  core/              Epistemic Core: core.py (facade), Deliberation, gate, commit, calibration, views;
+    pipeline/          intake → surface → action passes, context selection, dispatch scope
+    memory/            the memory kernel: pure rules for items and hubs (no I/O)
+  missions/          Missions (scope: #169): sandbox, worker, result staging
+  storage/           Storage: ports/ (read.py / write.py — write ports importable only by core.commit)
+    adapters/          in-memory, SQLite
+  hyper_agent/       HyperAgent: ports/ (decide, extract, perceive, generate, embed, Harness)
+    adapters/          models/ harnesses/ replay/ — with storage/adapters, the only home of vendor SDKs
+  common/            boundary types and Protocols (empty until #152)
+  bootstrap/         composition root: config → adapters (demo_config.py: suite guide)
   cli.py             `ppma` command
 tests/               tests for src/ppma (fake adapters only); test_layout.py guards the component list
 .github/             workflows/ci.yml, pull_request_template.md
@@ -268,22 +289,23 @@ deprecate old); new message types use a namespace (`<app>.*`, or reserved `ppma.
 
 ## 7. Working on core
 
-- **Ports are `typing.Protocol`s** in `gateway/` and `persistence/`. Core code depends on ports only.
+- **Ports are `typing.Protocol`s** in `hyper_agent/ports/` and `storage/ports/`. Core code depends on ports only.
 - **Pydantic models at every boundary**; plain dataclasses or functions inside.
 - **Async for I/O.** No blocking calls in request or lane paths.
 - **No global state.** Dependencies are passed in; `bootstrap` builds the object graph.
 - **Datetimes are timezone-aware UTC.** IDs are ULIDs.
-- **Deliberation is the single reasoning entry point** (`epistemic.Deliberation.run(trigger, profile)`).
+- **Deliberation is the single reasoning entry point** (`core.Deliberation.run(trigger, profile)`).
   Never add a second reasoning path; add a `Trigger` variant or a Runtime lane/profile (ADR-0009).
-- **Every state change goes through `epistemic.commit`** with provenance attached.
+- **Every state change goes through `core.commit`** with provenance attached.
 - Keep modules focused (rough guide: < 300 lines). Large files mean split responsibilities.
 
 ## 8. Adding an adapter (model, harness, storage)
 
-1. Implement the port's Protocol in `src/ppma/adapters/<models|harnesses|storage>/<name>.py`.
+1. Implement the port's Protocol in `src/ppma/hyper_agent/adapters/<models|harnesses>/<name>.py`
+   (models, harnesses) or `src/ppma/storage/adapters/<name>.py` (storage).
 2. Import the vendor SDK there only. Add the SDK as an **optional extra** in `pyproject.toml`
    (e.g. `ppma[anthropic]`), never a core dependency.
-3. Register it in `bootstrap.py` config. Secrets come from env vars (document them in `.env.example`).
+3. Register it in `bootstrap/` config. Secrets come from env vars (document them in `.env.example`).
 4. Unit-test it against recorded/fake responses. Real calls only in `@pytest.mark.live` tests.
 5. Models whose confidence is not calibrated must say so (`calibrated=False`); the Epistemic
    Core's calibration layer handles it.
@@ -360,7 +382,8 @@ failure locally with the same target.
 
 - Branch from `main`: `<type>/<short-desc>` (e.g. `feat/contracts-envelope`).
 - Conventional Commits: `feat|fix|docs|refactor|test|ci|chore(<scope>): summary`.
-  Scopes: `contracts`, `api`, `runtime`, `epistemic`, `agents`, `persistence`, `gateway`, `adapters`, `ci`, `docs`.
+  Scopes: `contracts`, `api`, `runtime`, `core`, `missions`, `storage`, `hyper_agent`, `common`,
+  `bootstrap`, `ci`, `docs`.
 - Small PRs, one concern each. `make check` green before asking for review. Open as a draft
   while working; mark it ready for review to start tier 1.
 - **`ready` is a maintainer's review, never an agent's.** Agents (Claude Code, Codex, opencode,

@@ -7,6 +7,9 @@ fields and message types (tolerant reader), so additive changes are non-breaking
 - `StatementOrigin` gains `app`: a memory statement an app reports as its own authoritative record
   (e.g. a goal its owner app holds). Additive and non-breaking (tolerant reader); `user` and
   `inferred` keep their meaning. PPMA#87.
+- Tolerant reader covers enum values: a consumer reads an unknown enum value as the enum's
+  documented fallback (`StatementOrigin` → `inferred`), so adding a value is additive. Removing or
+  renaming a value stays breaking. ADR-0024.
 
 ## 0.2.0 — 2026-10-11
 - `ui.notify` gains an optional `severity: info|warning|critical` (default `info`). Additive and

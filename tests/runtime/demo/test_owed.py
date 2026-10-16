@@ -1,0 +1,67 @@
+"""Unit tests for ``ppma.runtime.demo.owed`` — the answers apps owe for issued commands."""
+
+from datetime import UTC, datetime, timedelta
+
+from ppma.core.observations import LedgerObserved
+from ppma.runtime.demo.owed import OwedAnswers
+from ppma.storage.ports.read import LedgerEntry
+from ppma_contracts.envelope import Kind, Message, Source
+from ppma_contracts.ids import new_ulid
+
+_AT = datetime(2026, 10, 13, 6, 0, 0, tzinfo=UTC)
+
+
+def _command(type_: str = "ui.notify", *, target: str = "notes") -> Message:
+    return Message(
+        id=new_ulid(),
+        kind=Kind.COMMAND,
+        type=type_,
+        space="demo",
+        source=Source(app="ppma", app_version="0.0.0"),
+        target=target,
+        occurred_at=_AT,
+        expires_at=_AT + timedelta(hours=1),
+        payload={"title": "t", "body": "b"},
+        confidence=0.5,
+        rationale="why",
+        decision_id=new_ulid(),
+    )
+
+
+def _observe(owed: OwedAnswers, message: Message) -> None:
+    entry = LedgerEntry(space=message.space, seq=1, message=message, recorded_at=_AT)
+    owed.observe(LedgerObserved(entry=entry))
+
+
+def test_a_command_is_owed_until_its_outcome_is_admitted() -> None:
+    now = [_AT]
+    owed = OwedAnswers(lambda: now[0], lambda: {("demo", "notes")})
+    command = _command()
+    _observe(owed, command)
+    assert owed.count() == 1
+    owed.answered(command.id)
+    assert owed.count() == 0
+
+
+def test_silence_is_legitimate_for_an_app_not_listening_or_past_the_deadline() -> None:
+    now = [_AT]
+    listening: set[tuple[str, str]] = set()
+    owed = OwedAnswers(lambda: now[0], lambda: listening)
+    _observe(owed, _command())
+    assert owed.count() == 0  # the target holds no stream
+    listening.add(("demo", "notes"))
+    assert owed.count() == 1
+    now[0] = _AT + timedelta(hours=2)
+    assert owed.count() == 0  # expiry has its own timer
+
+
+def test_a_ui_ask_is_never_owed_it_waits_for_a_person() -> None:
+    owed = OwedAnswers(lambda: _AT, lambda: {("demo", "notes")})
+    _observe(owed, _command("ui.ask"))
+    assert owed.count() == 0
+
+
+def test_a_listener_in_another_space_does_not_owe_this_spaces_command() -> None:
+    owed = OwedAnswers(lambda: _AT, lambda: {("other", "notes")})
+    _observe(owed, _command())
+    assert owed.count() == 0
