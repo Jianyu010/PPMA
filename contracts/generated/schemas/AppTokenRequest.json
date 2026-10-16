@@ -1,0 +1,13 @@
+{
+  "description": "Body of ``POST /v0/apps/{app}/token``.",
+  "properties": {
+    "revoke_previous": {
+      "default": false,
+      "description": "Invalidate the app's previous tokens at once (a lost or leaked token) instead of keeping them valid for the rotation grace period.",
+      "title": "Revoke Previous",
+      "type": "boolean"
+    }
+  },
+  "title": "AppTokenRequest",
+  "type": "object"
+}

@@ -1,7 +1,8 @@
 """Doorbell & ingress: validate a batch, then record and route it (ARCHITECTURE.md §2, 01).
 
 Every inbound message enters here. The whole batch is validated first so a rejected batch records
-nothing (docs/contract.md §8): a ``kind: command`` message, a space disagreement, or any message
+nothing (docs/contract.md §8): a message whose ``source.app`` is not the caller's app (403
+``forbidden``, ADR-0030), a ``kind: command`` message, a space disagreement, or any message
 failing the contract's ingress rules raises ``IngestRejected`` with the matching error code.
 Accepted messages are recorded through the Core (dedupe on id); non-duplicates are then routed and
 submitted to a lane fire-and-forget, so the doorbell never awaits a decision. With a sequencer
@@ -20,7 +21,7 @@ from ppma.core.triggers import EventTrigger
 from ppma.runtime.ingress.router import Routing
 from ppma.runtime.lanes import LaneItem, Lanes
 from ppma_contracts.envelope import Message
-from ppma_contracts.errors import COMMANDS_NOT_ACCEPTED, SPACE_MISMATCH, VALIDATION
+from ppma_contracts.errors import COMMANDS_NOT_ACCEPTED, FORBIDDEN, SPACE_MISMATCH, VALIDATION
 from ppma_contracts.ingest import IngestResult, MessageBatch
 from ppma_contracts.standard import COMMAND_OUTCOME, check_inbound
 
@@ -28,7 +29,8 @@ from ppma_contracts.standard import COMMAND_OUTCOME, check_inbound
 class IngestRejected(Exception):
     """A batch was rejected as a whole; ``code``/``detail``/``ids`` map to ``ErrorResponse``."""
 
-    def __init__(self, code: str, detail: str, ids: list[str]) -> None:
+    def __init__(self, code: str, detail: str, ids: list[str], *, status: int = 422) -> None:
+        self.status = status
         self.code = code
         self.detail = detail
         self.ids = ids
@@ -52,7 +54,25 @@ class Doorbell:
         self.on_outcome: Callable[[str | None], None] | None = None
         """Told the causation id of every accepted ``command.outcome`` (the demo's owed answers)."""
 
-    async def ingest(self, space: str, batch: MessageBatch) -> IngestResult:
+    async def ingest(
+        self, space: str, batch: MessageBatch, *, source_app: str | None = None
+    ) -> IngestResult:
+        """Validate ``batch`` as a whole, then record it.
+
+        ``source_app`` is the app the caller authenticated as (ADR-0030 decision 4): every
+        message must carry it as ``source.app``. ``None`` means an unbound caller (dev auth,
+        in-process callers), whose messages may name any app.
+        """
+        if source_app is not None:
+            foreign = [m.id for m in batch.messages if m.source.app != source_app]
+            if foreign:
+                raise IngestRejected(
+                    FORBIDDEN,
+                    f"the token is bound to app {source_app!r}; every message's source.app "
+                    "must be that app",
+                    foreign,
+                    status=403,
+                )
         command_ids = [message.id for message in batch.messages if message.is_command]
         if command_ids:
             raise IngestRejected(

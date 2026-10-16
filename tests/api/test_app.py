@@ -52,6 +52,8 @@ async def test_every_route_requires_auth(tmp_path: Path) -> None:
             helpers.JSON_HEADERS,
         ),
         ("GET", f"/v0/spaces/{_SPACE}/stream?app=notes", b"", {}),
+        ("POST", "/v0/apps/notes/token", b"{}", helpers.JSON_HEADERS),
+        ("DELETE", "/v0/apps/notes/token", b"", {}),
         (
             "POST",
             f"/v0/spaces/{_SPACE}/converse",

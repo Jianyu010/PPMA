@@ -5,6 +5,21 @@ fields and message types (tolerant reader), so additive changes are non-breaking
 
 ## Unreleased
 
+## 0.4.0 — 2026-10-17
+Minor bump (0.x): auth v0 (ADR-0030, PPMA#332). Every addition is additive for a tolerant reader;
+the minor bump marks the new routes and that a strict backend now refuses what dev auth allowed.
+- `POST /v0/apps/{app}/token` (owner only) mints an app's bearer token and returns it once
+  (`AppTokenRequest{revoke_previous}` → `AppToken{app, token, issued_at, previous_valid_until}`).
+  Calling it again rotates: the previous tokens stay valid for a short grace period, or end at once
+  with `revoke_previous: true`. The app must have a registered manifest (404 otherwise).
+- `DELETE /v0/apps/{app}/token` (owner only) revokes every token of the app at once
+  (`AppTokenRevocation{app, revoked, revoked_at}`); a revoked token gets 401.
+- Error code `forbidden` (403): a message whose `source.app` is not the token's app (the whole
+  batch is rejected and nothing is recorded), another app's stream or manifest, an app token on an
+  owner-only route (memory views, dispatches, explain, converse, the token routes), or app traffic
+  sent with the owner token. Every authenticated route lists 403.
+- The HTTP route table's `Method` gains `DELETE`.
+
 ## 0.3.0 — 2026-10-16
 Minor bump: the reserved `import` namespace makes an app id that 0.2.0 accepted (`import`)
 invalid at manifest registration and ingress. No app uses it; the wire shapes are additive.

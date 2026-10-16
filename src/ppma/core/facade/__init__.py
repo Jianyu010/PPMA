@@ -21,6 +21,7 @@ from ppma.core.commander.commander import Commander
 from ppma.core.commander.plan_timers import PLAN_END, PLAN_STEP
 from ppma.core.commit import Applied, Committer, emitted_id
 from ppma.core.core import Handled, Ingested
+from ppma.core.credentials import Credentials, Issued, Revoked
 from ppma.core.decisions import ActivationDecision, BasisRef
 from ppma.core.expiry import ExpiryPolicy
 from ppma.core.facade.commits import Commit, decision
@@ -99,6 +100,7 @@ class EpistemicCore:
         self._clock = clock
         self._ids = ids
         self._plugins = tuple(plugins)
+        self._credentials = Credentials(committer, state, clock=clock)
         commit = Commit(
             committer,
             state,
@@ -173,6 +175,18 @@ class EpistemicCore:
         return ManifestReceipt(
             app=manifest.app, version=manifest.version, registered_at=record.updated_at
         )
+
+    async def issue_app_token(self, app: str, *, revoke_previous: bool) -> Issued:
+        """Mint (or rotate) a registered app's token (ADR-0030); ``LookupError`` if unregistered."""
+        return await self._credentials.issue(app, revoke_previous=revoke_previous)
+
+    async def revoke_app_tokens(self, app: str) -> Revoked:
+        """Revoke every still-valid token of ``app`` at once (ADR-0030)."""
+        return await self._credentials.revoke(app)
+
+    async def app_for_token(self, token: str) -> str | None:
+        """The app a still-valid token is bound to, read from committed records (ADR-0030)."""
+        return await self._credentials.app_for(token)
 
     async def register_plugin(
         self, kind: str, name: str, body: Mapping[str, Any], *, registered_by: str
