@@ -345,6 +345,12 @@ app's execution policy and the user's own answer (#111), not a scope language th
 (the `authorized_scope` rules of #244 go). Long-lived missions and injecting updates into a
 running mission come later (#170, #279).
 
+A mission does not start before the answers its decision asked for (#252). When one Commander
+answer issues a query (a tool declared `effect: none`, or `resources.read`) or a `ui.ask` and
+also a dispatch, the dispatch is not queued (a query already past its deadline does not count:
+the Core withholds it, so no answer would come): it is recorded as unmet ("held until the answers … are in"), and the
+answers wake the Commander, which dispatches with them in `OPEN_WORK`.
+
 ## 9. `until` and the exit check
 
 - Jurisdiction sets a situation's `until` when it creates or changes it. New evidence may move it.
@@ -477,6 +483,10 @@ These hold whatever the model answers. They are the guarantee tests (§17).
   decision readable by `explain`), and processing continues with the next event, chunk or wake.
 - **Transport failures** (timeouts, dropped connections) are retried by the lane with backoff, as
   today (#109, #200); once retries are exhausted they are recorded the same way.
+  **Amended by ADR-0028 §6 (accepted 2026-10-16):** once HyperAgent's call policy (#157) exists,
+  one engine call is retried there, bounded by its deadline and `AskBudget`; adapters stop
+  retrying on their own, and the lane keeps a trigger-level retry with two attempts for live
+  agents, only for outages longer than one call's budget.
 - No failure inside one stage, event, chunk or wake may stop the lanes, the scheduler or the server.
 - **Cost:** each decision records its calls and tokens in its basis (#225).
 

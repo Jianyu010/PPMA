@@ -19,6 +19,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from ppma.api.auth import Authenticator
 from ppma.api.demo import DemoIsolation
 from ppma.api.demo import router as demo_router
+from ppma.api.gui import mount_gui
 from ppma.api.sse import frame, with_heartbeats
 from ppma.core.core import Core
 from ppma.core.views import Views
@@ -335,4 +336,5 @@ def create_app(
     if demo is not None:
         app.include_router(demo_router)
         app.add_middleware(DemoIsolation, controller=demo)
+    mount_gui(app)
     return app

@@ -22,6 +22,7 @@ from ppma.core.ingestor.proposal import SurfaceProposal
 from ppma.core.surface.render import render_surface, split
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.harness import DispatchResult
+from ppma.hyper_agent.ports.tasks import Task
 from ppma_contracts.converse import ConverseRequest
 from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Message
@@ -201,7 +202,7 @@ class Events:
         entries = await self._commit.entries(space)
         external, _ = split(entries.values(), await self._commit.registry.thresholds())
         text, _answer = await self._asks.text(
-            "converse.reply",
+            Task.CONVERSE_REPLY,
             CONVERSE_FRAMING,
             "Reply to the user's turn.",
             context=[

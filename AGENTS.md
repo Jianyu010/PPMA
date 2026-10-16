@@ -242,6 +242,31 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - 2026-10-16 — **Contracts 0.3.0 released** (`contracts-v0.3.0`, #296): `import.*` session types,
   `Explanation.summary`/`steps`, `StatementOrigin.app`, and `import` as a reserved namespace.
   Suites pin the tag; the suite's move to it waits for the bridge (#137).
+- 2026-10-16 — **Task registry (#333)**: `hyper_agent/ports/tasks.py` holds `Task` and
+  `check_route_key`; every `AskRequest.task` (the Ingestor's, the Commander's, converse, missions)
+  comes from it, `RoutingAgent` checks each table key and `Profile.routing` each mapping key at
+  construction, and the core's old string constants stay as aliases, so a misspelt task or media
+  class fails at startup instead of routing silently to the default agent.
+- 2026-10-16 — **PPMA app shell (#283; #284–#288)**: PPMA serves its own GUI at `/app/` (feed,
+  *Configure your model*, *Link your apps*; plain HTML/CSS/ES modules in `api/gui_assets/`). Each
+  area runs on a live `/_local/*` route when one exists, else a labelled preview: engines target
+  PR #325's API, apps and feed are proposed for the bridge (#290, #137) in `docs/specs/ppma-app.md`.
+  Electron shell in `desktop/` (ADR-0027, accepted 2026-10-17, closes #285); `scripts/install.sh` is the one-step install
+  (macOS/Linux; uv + `ppma` + Electron runtime, no Node). Sidecar profile is `fake` until #113.
+  Gear → **Import** (#345): drop a file; the importer (bridge) posts its facts as events on the one
+  ingestion path with their original `occurred_at` (`/_local/imports`, spec §3.4).
+- 2026-10-16 — **A mission waits for its decision's queries (#252)**: when one Commander answer
+  issues a query (a tool with `effect: none`, or `resources.read`) or a `ui.ask` together with a
+  dispatch, the dispatch is recorded as unmet ("held until the answers … are in"); the answers
+  wake the Commander, which dispatches with them in `OPEN_WORK`. Spec §8.6, prompts doc §5.
+- 2026-10-16 — **Boundary ADRs proposed**: ADR-0028 (HyperAgent: scope, the ports as a shared
+  contract, failure classes, one retry level, prompts carry no domain text; #153, #331), ADR-0029
+  (Missions: scope, invariant 4 restated, the Harness edge; #169) and ADR-0030 (auth v0: one owner
+  per install, app tokens bound to `source_app`; #93, #332). Proposed until the owner accepts.
+- 2026-10-16 — **ADR-0028, 0029, 0030 accepted (owner, #334)**: HyperAgent's edge, Missions' scope
+  and auth v0 are decided. Spec §15 is amended: once #157's call policy exists, one engine call is
+  retried inside HyperAgent and the lane keeps two attempts for live agents. The owner credential is
+  #325's per-install setup token. Implementation: #331 (port rules), #332 (auth), #157, #159, #170.
 - 2026-10-16 — **Honest record/replay (#324, part 1)**: a live answer in record mode reads
   `record:<agent>` and every cassette answer `replay:<agent>` (it used to say `replay:` for both);
   `--inference record` starts a fresh cassette (an existing one with records is refused unless
@@ -331,7 +356,8 @@ contracts/           dist `ppma-contracts` — Pydantic source of truth, publish
 conformance/         dist `ppma-conformance` — black-box tests against any backend URL
   src/ppma_conformance/suite/   tests; run with `pytest --pyargs ppma_conformance.suite`
 src/ppma/            one directory per component (ADR-0023); ARCHITECTURE.md §3 has the old→new table
-  api/               API: FastAPI binding of the contract (thin, no domain logic)
+  api/               API: FastAPI binding of the contract (thin, no domain logic); serves the GUI
+                     at /app/ (gui.py, gui_assets/)
   runtime/           Runtime: service, lanes, delivery, dispatches; ingress/ (doorbell, router,
                      sequencer), timers/ (activation, scheduler), demo/ (director controls)
   core/              Epistemic Core: core.py (the Core seam), commit, calibration, expiry, asking, views;
@@ -349,6 +375,7 @@ src/ppma/            one directory per component (ADR-0023); ARCHITECTURE.md §3
   common/            boundary types and Protocols (empty until #152)
   bootstrap/         composition root: config → adapters (demo_config.py: suite guide)
   cli.py             `ppma` command
+desktop/             Electron shell for PPMA's GUI (ADR-0027); installed by scripts/install.sh
 tests/               tests for src/ppma (fake adapters only); test_layout.py guards the component list
 .github/             workflows/ci.yml, pull_request_template.md
 ```
@@ -418,6 +445,8 @@ make lint | types | arch | test      # individual steps of the gate
 make fmt                             # auto-fix formatting and lint
 make contracts                       # re-export contracts/generated/ (contracts-check verifies)
 uv run ppma serve --profile fake     # local backend: v0 Core on the fake agent (app-dev mock)
+open http://127.0.0.1:8765/app/      # PPMA's GUI, served by that backend (?sample=1 for samples)
+PPMA_SOURCE=. sh scripts/install.sh  # install this tree as the desktop app (macOS/Linux)
 make hygiene | secrets               # tier 1 PR rules (needs gh) / secrets scan (needs gitleaks)
 make nightly                         # tier 5 locally: tier 1 on main
 make soak [SOAK_ARGS=...]            # live soak by hand (claude-code, spends tokens); report in .ppma/soak/
@@ -537,7 +566,7 @@ failure locally with the same target.
 
 ## 15. Open questions — ask, don't guess
 
-Orbit integration shape (postponed until after the demo) · auth and accounts · offline sync for tablet apps · shared spaces ·
+Orbit integration shape (postponed until after the demo) · auth beyond v0 (accounts, several users; v0 is ADR-0030) · offline sync for tablet apps · shared spaces ·
 how a suite guide reaches PPMA (demo: config) · when to publish south ports ·
 which agents may read a space's memory (ADR-0020).
 

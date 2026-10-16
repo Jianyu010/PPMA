@@ -16,6 +16,51 @@ the south. Details: [`ARCHITECTURE.md`](ARCHITECTURE.md) §2.
 - Decisions: [`docs/adr/`](docs/adr/README.md)
 - Vision: [`docs/vision/`](docs/vision/)
 
+## Install the PPMA app
+
+One step installs **PPMA itself** (the `ppma` package: API, Runtime, Epistemic Core, HyperAgent,
+Storage, the same code as `uv run ppma serve`) **and the desktop app** that runs it and shows its GUI.
+On **macOS or Linux** (Windows: #336). While the repo is private this needs your GitHub
+access, through `gh auth login` or an ssh key:
+
+```bash
+gh api repos/Jianyu010/PPMA/contents/scripts/install.sh -H 'Accept: application/vnd.github.raw' | sh
+```
+
+From a checkout: `sh scripts/install.sh`, or `PPMA_SOURCE=. sh scripts/install.sh` to install that
+tree. Needs `curl`, `unzip` and `gh` or git; it brings its own Python (through `uv`) and needs no Node.
+
+What it does:
+1. installs `uv` if it is missing, then PPMA as the `ppma` command (`uv tool install`, into
+   `~/.local/bin`; usable from a terminal too);
+2. downloads the Electron runtime (pinned version, checksum verified) and installs the desktop app:
+   `~/Applications/PPMA.app` on macOS, a menu entry plus `ppma-app` on Linux;
+3. writes `~/.config/ppma/desktop.json` and opens PPMA.
+
+Open PPMA like any other app. It starts its own PPMA in the background on `127.0.0.1:8765` and shows
+the feed; closing the window keeps PPMA running, and you quit from the menu bar / tray. The gear in the
+bottom-left corner opens *Configure your model*, *Link your apps* and *Import*. The screens and their
+backend seams are described in [`docs/specs/ppma-app.md`](docs/specs/ppma-app.md).
+
+**What works today:** the install, the app, PPMA's core running behind it, and the screens. Two
+limits:
+- The app starts the core with `--profile fake` (the fake agent, in-memory storage), because a
+  profile for real use doesn't exist yet (#113). So PPMA runs and processes events, but makes no
+  real model calls and **keeps nothing across restarts yet**. When #113 lands, only `profile` in
+  `desktop.json` changes; the install stays the same.
+- The backends behind the screens are still being built (HyperAgent #289, bridge #290/#137), so
+  each screen says *Preview* until its backend answers.
+
+| Where | What |
+|---|---|
+| `~/.config/ppma/desktop.json` | `port`, `profile` and the path to `ppma`; an upgrade keeps your port and profile |
+| `~/Library/Logs/PPMA/ppma.log` (macOS) | the background PPMA's log, if the app says it couldn't start |
+
+Re-run the same command to upgrade. To uninstall, pass `--uninstall` (`… | sh -s -- --uninstall`, or
+`sh scripts/install.sh --uninstall`). That removes the app and the `ppma` command and keeps
+`~/.config/ppma` (your settings and data). A signed `.dmg` and a Windows installer built on release
+tags come later (#284).
+
 ## Run the fake backend
 
 ```bash
@@ -23,7 +68,11 @@ uv run ppma serve --profile fake            # 127.0.0.1:8765, in-memory + fake a
 ```
 
 This serves the north contract v0 (docs/contract.md §8) on deterministic fake models and
-in-memory storage — the mock backend app repos develop against. The conformance suite runs against
+in-memory storage — the mock backend app repos develop against. It also serves PPMA's own GUI at
+<http://127.0.0.1:8765/app/>; add `?sample=1` for sample cards and tiles while designing. The conformance suite runs against
 any running backend: `PPMA_BASE_URL=http://127.0.0.1:8765 uv run pytest --pyargs ppma_conformance.suite`.
+
+To work on the desktop shell without installing it, run PPMA as above and start the shell from the
+repo: `npx electron@44.4.5 desktop` (needs Node; see [`desktop/README.md`](desktop/README.md)).
 
 Status: see `AGENTS.md` §2.
