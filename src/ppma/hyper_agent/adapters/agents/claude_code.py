@@ -7,6 +7,9 @@ can be 100k+ characters), the result is one JSON object on stdout (``--output-fo
 no session persistence, no settings, no MCP servers and no skills, in a private temporary
 directory, with the ``CLAUDECODE``/``CLAUDE_CODE_ENTRYPOINT`` variables scrubbed so it also works
 from inside a Claude Code session. ``--bare`` is deliberately not passed: it drops the login.
+The child runs inside an OS sandbox (``_sandbox.sandboxed``) that hides ``hidden`` (bootstrap passes
+PPMA's config dir, which holds the owner token); with no sandbox available the ask fails
+permanently rather than run unsandboxed.
 
 ``--max-budget-usd`` (from ``AskBudget.max_cost_usd``) is checked by the CLI after the turn: a
 single-turn ask that costs more than the cap ends as ``error_max_budget_usd`` with ``is_error``
@@ -30,7 +33,7 @@ import json
 import os
 import shutil
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -43,6 +46,7 @@ from ppma.hyper_agent.adapters.agents._render import (
     is_text_attachment,
     render_prompt,
 )
+from ppma.hyper_agent.adapters.agents._sandbox import Sandboxer, SandboxUnavailable, sandboxed
 from ppma.hyper_agent.adapters.agents._subprocess import (
     SCRUBBED_ENV,
     CompletedRun,
@@ -83,6 +87,7 @@ class ClaudeCodeAgent:
     def __init__(
         self,
         *,
+        hidden: Sequence[Path],
         model: str | None = None,
         command: str = "claude",
         clock: Callable[[], datetime],
@@ -90,6 +95,7 @@ class ClaudeCodeAgent:
         cwd: Path | None = None,
         run: Runner = run_subprocess,
         environ: Mapping[str, str] | None = None,
+        sandbox: Sandboxer = sandboxed,
     ) -> None:
         self._model = model
         self._command = command
@@ -98,6 +104,13 @@ class ClaudeCodeAgent:
         self._cwd = cwd
         self._run = run
         self._environ = environ
+        self._hidden = tuple(hidden)
+        self._sandbox = sandbox
+
+    @property
+    def hidden(self) -> tuple[Path, ...]:
+        """The paths the child process cannot read."""
+        return self._hidden
 
     @property
     def name(self) -> str:
@@ -113,8 +126,16 @@ class ClaudeCodeAgent:
             # File writes are blocking I/O; they run in a worker thread (AGENTS.md §7).
             files = await asyncio.to_thread(_write_binary_attachments, request, workdir)
             prompt = render_prompt(request, files=files)
-            argv = self._argv(request, workdir, with_files=bool(files))
-            env = scrub_env(self._environ if self._environ is not None else os.environ)
+            environ = self._environ if self._environ is not None else os.environ
+            try:
+                argv = self._sandbox(
+                    self._argv(request, workdir, with_files=bool(files)),
+                    self._hidden,
+                    environ=environ,
+                )
+            except SandboxUnavailable as exc:
+                raise PermanentInferenceError(f"claude code task={request.task}: {exc}") from exc
+            env = scrub_env(environ)
 
             async def call(reask: ReAsk | None) -> RawAnswer:
                 text = prompt
@@ -267,4 +288,4 @@ def _model_name(model_usage: Any) -> str | None:
 
 
 if TYPE_CHECKING:
-    _check_agent: Agent = ClaudeCodeAgent(clock=datetime.now)
+    _check_agent: Agent = ClaudeCodeAgent(clock=datetime.now, hidden=())

@@ -284,6 +284,9 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `/stream` (rechecked per frame and heartbeat); the owner token is scrubbed from agent
   subprocess environments; a malformed app id on the token routes is a 422; strict auth over the
   in-memory `fake` profile warns that tokens do not survive a restart.
+- 2026-10-17 — **Agents cannot read the owner token**: the Claude Code child process runs in an
+  OS sandbox that hides `~/.config/ppma` (macOS `sandbox-exec`; Linux `bwrap`, own PID namespace
+  so no `/proc/<ppma>/environ`); no sandbox means the ask fails unless `PPMA_AGENT_SANDBOX=off`.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).

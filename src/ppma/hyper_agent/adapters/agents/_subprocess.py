@@ -13,7 +13,9 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-SCRUBBED_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "PPMA_OWNER_TOKEN")
+from ppma.hyper_agent.adapters.agents._sandbox import ENV_SECRETS
+
+SCRUBBED_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", *ENV_SECRETS)
 """Environment variables removed from the child: the markers of a running Claude Code session
 (so it runs from inside one) and PPMA's owner token (ADR-0030; no agent may hold it)."""
 
