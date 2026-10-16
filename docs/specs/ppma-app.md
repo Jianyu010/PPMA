@@ -24,12 +24,17 @@ a live backend answered (hover for which).
   PPMA serves them at **`/app/`** (`src/ppma/api/gui.py`); `/` redirects there. Same origin as the
   API, so the loopback-only `/_local/*` routes can require a same-origin request (PR #325).
 - `js/client.js` is the **only** module that talks to PPMA. Screens call it; it calls HTTP.
-- Each area is **live** when PPMA answers its route and **preview** when the route is missing (404,
-  405) or PPMA is unreachable. Preview is an in-memory stand-in (`js/preview.js`), clearly labelled,
+- Each area is **live** when PPMA answers its collection read (`GET /_local/engines`, `/_local/apps`,
+  `/_local/apps/available`, `/_local/feed`) and **preview** when that route is missing (404, 405) or
+  PPMA is unreachable. Only those reads probe: on a live area, a 404 from any other call (an unknown
+  card or app) is shown as an error, never replaced by preview data. Preview is an in-memory stand-in (`js/preview.js`), clearly labelled,
   that never claims a test passed or an app is alive. `?sample=1` starts preview with sample cards
   and tiles for design review.
 - `desktop/`: the Electron shell (ADR-0027). It starts or attaches to PPMA, opens `/app/`, hides on
-  close, quits from the tray, and hands the page the setup token over IPC (`window.ppmaShell`).
+  close, quits from the tray, and hands the page the setup token over IPC (`window.ppmaShell`) —
+  only while the server is the sidecar it started. A 200 on `/app/` doesn't prove who is listening,
+  so an attached PPMA gets no token (`PPMA_TRUST_ATTACHED=1` for development). A proper handshake
+  (PPMA proving it holds the token) can replace this once #325's routes exist.
 - Errors from a live route are shown in plain words: the JSON body's `detail` string is displayed
   as is, so write it for a user.
 
@@ -114,7 +119,9 @@ FeedItem { id, kind: notification | question | brief, title, body,
 - The inbox is an ordinary app to PPMA (#137): it receives `ui.notify` / `ui.ask` commands on its
   stream, turns them into `FeedItem`s, and reports `command.outcome` (answered → executed with the
   answer; dismissed → `dismissed`; expired → `expired`). The GUI only reads the result.
-- If SSE drops, the GUI polls `GET /_local/feed` every 5 s.
+- The GUI reads the stream with `fetch` (not `EventSource`, which can't send headers), so the
+  `X-PPMA-Setup-Token` header goes along like on every other route. Heartbeat comments are fine.
+  If the stream drops, the GUI polls `GET /_local/feed` every 5 s and reconnects.
 
 ## 4. Not in v0
 

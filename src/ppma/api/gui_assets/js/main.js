@@ -3,7 +3,7 @@
 
 import { onSourceChange, setSetupToken, sources } from "./client.js";
 import { renderApps } from "./apps.js";
-import { h, icon } from "./dom.js";
+import { fill, h, icon } from "./dom.js";
 import { renderFeed } from "./feed.js";
 import { renderModel } from "./model.js";
 
@@ -35,7 +35,7 @@ async function boot() {
   const scrim = h("div", { class: "scrim", hidden: true });
   const sheet = h("aside", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-labelledby": "sheet-title", hidden: true });
 
-  app.replaceChildren(
+  fill(app, 
     h("div", { class: "titlebar" }, h("span", { class: "wordmark" }, "PPMA"), status),
     feedRoot,
     gear,
@@ -78,7 +78,7 @@ async function boot() {
   function openSheet(page) {
     lastFocus = document.activeElement;
     const body = h("div", { class: "sheet-body" });
-    sheet.replaceChildren(
+    fill(sheet, 
       h(
         "header",
         { class: "sheet-head" },
@@ -121,7 +121,7 @@ async function boot() {
 
   const drawStatus = () => {
     const live = Object.values(sources).filter((s) => s.mode === "live").length;
-    status.replaceChildren(
+    fill(status, 
       h("span", { class: `light ${live === 3 ? "green" : live > 0 ? "orange" : "gray"}` }),
       live === 3 ? "Connected" : live > 0 ? "Partly connected" : "Preview",
     );

@@ -1,7 +1,10 @@
 """PPMA's own GUI is served at ``/app/`` from the package, and ``/`` leads there (#286-#288)."""
 
 import re
+import shutil
+import subprocess
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -42,3 +45,17 @@ def test_the_gui_only_talks_to_its_own_origin() -> None:
         text = module.read_text(encoding="utf-8")
         assert not re.search(r"fetch\(\s*[\"'`]https?://", text), module.name
         assert not re.search(r"EventSource\(\s*[\"'`]https?://", text), module.name
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to parse the modules")
+def test_every_module_parses_as_an_es_module() -> None:
+    # No bundler, so nothing else parses these before a user opens the window.
+    for module in sorted((ASSETS / "js").glob("*.js")):
+        result = subprocess.run(
+            ["node", "--check", "--input-type=module"],
+            input=module.read_text(encoding="utf-8"),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, f"{module.name}: {result.stderr}"

@@ -3,7 +3,7 @@
 // job (#290); this page only shows them.
 
 import { apps, PpmaError, sources } from "./client.js";
-import { ago, h, icon } from "./dom.js";
+import { ago, fill, h, icon } from "./dom.js";
 
 const STATUS = {
   connected: { label: "Connected", tone: "green" },
@@ -28,7 +28,7 @@ export function renderApps(root) {
   const draw = () => {
     const content =
       state.view === "pick" ? picker() : state.view === "detail" ? detail() : grid();
-    root.replaceChildren(
+    fill(root, 
       sources.apps.mode === "preview" &&
         h("div", { class: "note" }, h("strong", {}, "Preview. "), "The bridge isn't connected (", sources.apps.reason, "), so links stay in this window."),
       content,

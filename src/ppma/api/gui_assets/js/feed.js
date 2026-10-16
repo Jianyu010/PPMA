@@ -1,7 +1,7 @@
 // The home screen: PPMA's feed (#286). Questions that need you on top, everything else below.
 
 import { feed, sources } from "./client.js";
-import { ago, h, icon } from "./dom.js";
+import { ago, fill, h, icon } from "./dom.js";
 
 const KIND_ICON = { notification: "bell", question: "ask", brief: "brief" };
 
@@ -9,9 +9,19 @@ export function renderFeed(root, { openApps }) {
   let items = [];
   const openWhy = new Set();
   const reasons = new Map(); // id -> Promise<Explanation>, so redraws don't refetch
+  const drafts = new Map(); // id -> free-text answer being typed, so redraws don't lose it
+  const errors = new Map(); // id -> why the last answer/dismiss failed
+  let shown = null; // the item list last drawn, as JSON
 
   const draw = () => {
-    root.replaceChildren(header(), body());
+    // Keep the caret in a free-text answer across a redraw.
+    const focused = document.activeElement?.dataset?.draft ?? null;
+    fill(root, header(), body());
+    if (focused) {
+      const input = root.querySelector(`input[data-draft="${CSS.escape(focused)}"]`);
+      input?.focus();
+      input?.setSelectionRange(input.value.length, input.value.length);
+    }
   };
 
   const header = () => {
@@ -89,6 +99,7 @@ export function renderFeed(root, { openApps }) {
       h("h3", { class: "card-title" }, item.title),
       item.body && h("p", { class: "card-body" }, item.body),
       item.kind === "question" && item.status === "pending" && questionActions(item),
+      errors.has(item.id) && h("p", { class: "message error" }, errors.get(item.id)),
       answered && item.answer && h("p", { class: "card-answer" }, icon("check", 14), "You answered: ", item.answer.answer),
       expired && h("p", { class: "card-answer muted" }, "This question expired."),
       h(
@@ -111,7 +122,7 @@ export function renderFeed(root, { openApps }) {
           ),
         item.kind === "question" &&
           item.status === "pending" &&
-          h("button", { class: "link-btn", type: "button", onclick: () => feed.dismiss(item.id).then(refresh) }, "Dismiss"),
+          h("button", { class: "link-btn", type: "button", onclick: () => act(item.id, () => feed.dismiss(item.id)) }, "Dismiss"),
       ),
       openWhy.has(item.id) && whyPanel(item),
     );
@@ -119,9 +130,21 @@ export function renderFeed(root, { openApps }) {
 
   const questionActions = (item) => {
     const input = item.allow_free_text
-      ? h("input", { class: "input", type: "text", placeholder: "Or answer in your own words", "aria-label": "Your answer" })
+      ? h("input", {
+          class: "input",
+          type: "text",
+          placeholder: "Or answer in your own words",
+          "aria-label": "Your answer",
+          value: drafts.get(item.id) ?? "",
+          dataset: { draft: item.id },
+          oninput: (event) => drafts.set(item.id, event.target.value),
+        })
       : null;
-    const send = (answer) => feed.answer(item.id, answer).then(refresh);
+    const send = (answer) =>
+      act(item.id, async () => {
+        await feed.answer(item.id, answer);
+        drafts.delete(item.id);
+      });
     return h(
       "div",
       { class: "card-actions" },
@@ -155,7 +178,7 @@ export function renderFeed(root, { openApps }) {
     reasons
       .get(item.id)
       .then((explanation) => {
-        panel.replaceChildren(
+        fill(panel, 
           h("p", { class: "why-rationale" }, explanation.rationale),
           explanation.basis?.length > 0 &&
             h(
@@ -167,19 +190,33 @@ export function renderFeed(root, { openApps }) {
       })
       .catch((error) => {
         reasons.delete(item.id);
-        panel.replaceChildren(h("p", { class: "error" }, String(error.message ?? error)));
+        fill(panel, h("p", { class: "error" }, String(error.message ?? error)));
       });
     return panel;
   };
 
-  const refresh = () => feed.list().then(update);
-  const update = (next) => {
+  /** Run an answer/dismiss; on failure, say so on the card instead of failing silently. */
+  const act = async (id, action) => {
+    errors.delete(id);
+    try {
+      await action();
+    } catch (error) {
+      errors.set(id, `Not sent: ${error?.message ?? error}`);
+    }
+    await refresh();
+  };
+
+  const refresh = () => feed.list().then(update, () => draw());
+  const update = (next, force = true) => {
+    const json = JSON.stringify(next);
+    if (!force && json === shown) return; // a poll with no news: leave the page alone
+    shown = json;
     items = next;
     draw();
   };
 
   draw();
-  return feed.subscribe(update);
+  return feed.subscribe((next) => update(next, false));
 }
 
 function labelFor(item) {

@@ -4,6 +4,7 @@
 #   curl -fsSL <raw URL of this file> | sh            # once the repo is public
 #   gh api repos/Jianyu010/PPMA/contents/scripts/install.sh -H 'Accept: application/vnd.github.raw' | sh
 #   sh scripts/install.sh                             # from a checkout
+#   ... | sh -s -- --uninstall                        # uninstall the same way
 #
 # What it does (macOS and Linux; Windows is install.ps1, planned):
 #   1. installs uv if it is missing (astral.sh's official installer);
@@ -59,6 +60,9 @@ if [ "${1:-}" = "--uninstall" ]; then
   if [ "$PLATFORM" = darwin ]; then
     osascript -e 'quit app "PPMA"' >/dev/null 2>&1 || true
   else
+    # SIGTERM makes the shell quit properly, which stops the PPMA it started.
+    pkill -TERM -f "$APP_DIR/electron" 2>/dev/null || true
+    sleep 2
     rm -f "$HOME/.local/share/applications/ppma.desktop" "$HOME/.local/bin/ppma-app"
   fi
   rm -rf "$APP_DIR"
@@ -171,6 +175,7 @@ if [ "$PLATFORM" = darwin ]; then
   xattr -dr com.apple.quarantine "$APP_DIR" 2>/dev/null || true
   touch "$APP_DIR"
 else
+  pkill -TERM -f "$APP_DIR/electron" 2>/dev/null && sleep 2 || true
   rm -rf "$APP_DIR"
   mkdir -p "$(dirname "$APP_DIR")"
   mv "$WORK/electron" "$APP_DIR"
@@ -198,11 +203,19 @@ fi
 
 mkdir -p "$CONFIG_DIR"
 chmod 700 "$CONFIG_DIR"
+# An upgrade keeps the user's port and profile; only the ppma path is refreshed.
+PROFILE="fake"
+if [ -f "$CONFIG_DIR/desktop.json" ]; then
+  old_port="$(sed -n 's/.*"port": *\([0-9][0-9]*\).*/\1/p' "$CONFIG_DIR/desktop.json")"
+  old_profile="$(sed -n 's/.*"profile": *"\([A-Za-z0-9_-]*\)".*/\1/p' "$CONFIG_DIR/desktop.json")"
+  [ -z "${PPMA_PORT:-}" ] && [ -n "$old_port" ] && PORT="$old_port"
+  [ -n "$old_profile" ] && PROFILE="$old_profile"
+fi
 cat >"$CONFIG_DIR/desktop.json" <<EOF
 {
   "ppma": "$PPMA_BIN",
   "port": $PORT,
-  "profile": "fake"
+  "profile": "$PROFILE"
 }
 EOF
 
@@ -212,7 +225,8 @@ if [ "$PLATFORM" = darwin ]; then
 else
   echo "    Open it from your app menu, or run: ppma-app"
 fi
-echo "    Uninstall: sh install.sh --uninstall   (keeps your data)"
+echo "    Uninstall (keeps your data):"
+echo "      gh api repos/$REPO/contents/scripts/install.sh -H 'Accept: application/vnd.github.raw' | sh -s -- --uninstall"
 
 if [ -z "${PPMA_NO_OPEN:-}" ]; then
   if [ "$PLATFORM" = darwin ]; then

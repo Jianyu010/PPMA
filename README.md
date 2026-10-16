@@ -27,7 +27,8 @@ gh api repos/Jianyu010/PPMA/contents/scripts/install.sh -H 'Accept: application/
 
 From a checkout: `sh scripts/install.sh` (or `PPMA_SOURCE=. sh scripts/install.sh` to install this
 tree). It installs `uv` if needed, the `ppma` command, and the desktop app (`~/Applications/PPMA.app`
-on macOS). Uninstall with `sh scripts/install.sh --uninstall`; your settings and data stay. The GUI
+on macOS). Uninstall by passing `--uninstall` (`… | sh -s -- --uninstall`, or
+`sh scripts/install.sh --uninstall`); your settings and data stay. The GUI
 and its seams: [`docs/specs/ppma-app.md`](docs/specs/ppma-app.md).
 
 ## Run the fake backend

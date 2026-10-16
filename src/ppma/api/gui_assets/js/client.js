@@ -5,8 +5,10 @@
 //   apps     ->  bridge       /_local/apps               (#290, proposed here)
 //   feed     ->  bridge inbox /_local/feed               (#137/#286, megaentrance FeedItem shape)
 //
-// Each area is "live" when PPMA answers its route, and falls back to "preview" (in-memory stand-in,
-// labelled in the UI) when the route is missing (404) or PPMA is unreachable. Nothing in preview is
+// Each area is "live" when PPMA answers its collection route, and falls back to "preview" (in-memory
+// stand-in, labelled in the UI) when that route is missing (404/405) or PPMA is unreachable. Only
+// the collection reads probe; once an area is live, a 404 from any other call is a real error
+// (a missing card, an unknown app), never a reason to show preview data. Nothing in preview is
 // ever sent anywhere. When a backend lands, its area turns live with no GUI change.
 
 import * as preview from "./preview.js";
@@ -50,17 +52,37 @@ export class PpmaError extends Error {
   }
 }
 
-class Missing extends Error {}
+/** The route (or PPMA itself) isn't there. Becomes preview on a probe, a PpmaError otherwise. */
+class Missing extends Error {
+  constructor(message, status = 0, detail = null) {
+    super(message);
+    this.status = status;
+    this.detail = detail; // the server's own words, shown when this isn't a probe
+  }
+}
 
-async function call(method, path, body) {
+async function detailOf(response) {
+  try {
+    const payload = await response.json();
+    return typeof payload.detail === "string" ? payload.detail : JSON.stringify(payload.detail);
+  } catch {
+    return response.statusText;
+  }
+}
+
+function headersFor(body) {
   const headers = { Accept: "application/json" };
   if (setupToken) headers[SETUP_HEADER] = setupToken;
   if (body !== undefined) headers["Content-Type"] = "application/json";
+  return headers;
+}
+
+async function call(method, path, body) {
   let response;
   try {
     response = await fetch(path, {
       method,
-      headers,
+      headers: headersFor(body),
       body: body === undefined ? undefined : JSON.stringify(body),
       cache: "no-store",
     });
@@ -68,36 +90,36 @@ async function call(method, path, body) {
     throw new Missing("PPMA is not reachable");
   }
   if (response.status === 404 || response.status === 405) {
-    throw new Missing("this PPMA does not serve " + path.split("/").slice(0, 3).join("/") + " yet");
+    const area = path.split("/").slice(0, 3).join("/");
+    const detail = await detailOf(response);
+    throw new Missing(`this PPMA does not serve ${area} yet`, response.status, detail);
   }
   if (response.status === 401 && !setupToken) {
-    throw new Missing("open PPMA from its app to change settings (no setup token)");
+    throw new Missing("open PPMA from its app to change settings (no setup token)", 401);
   }
-  if (!response.ok) {
-    let detail = response.statusText;
-    try {
-      const payload = await response.json();
-      detail = typeof payload.detail === "string" ? payload.detail : JSON.stringify(payload.detail);
-    } catch {
-      /* keep statusText */
-    }
-    throw new PpmaError(response.status, detail);
-  }
+  if (!response.ok) throw new PpmaError(response.status, await detailOf(response));
   return response.status === 204 ? null : response.json();
 }
 
-/** Try the live route; on Missing, mark the area as preview and run the stand-in instead. */
-async function live(area, attempt, fallback) {
+/**
+ * Run the live call. A probe (an area's collection read) decides live vs preview. Any other call
+ * uses the stand-in only while the area is already in preview; on a live area, Missing is an error.
+ */
+async function live(area, attempt, fallback, { probe = false } = {}) {
+  if (!probe && sources[area].mode === "preview") return fallback();
   try {
     const result = await attempt();
-    setSource(area, "live");
+    if (probe) setSource(area, "live");
     return result;
   } catch (error) {
     if (!(error instanceof Missing)) throw error;
+    if (!probe) throw new PpmaError(error.status, error.detail || error.message);
     setSource(area, "preview", error.message);
     return fallback();
   }
 }
+
+const PROBE = { probe: true };
 
 // ------------------------------------------------------------------ engines (HyperAgent, #289)
 //
@@ -109,7 +131,7 @@ async function live(area, attempt, fallback) {
 //               refused with a 422 until then, which the page shows in plain words)
 
 export const engines = {
-  list: () => live("engines", () => call("GET", "/_local/engines"), preview.engines.list),
+  list: () => live("engines", () => call("GET", "/_local/engines"), preview.engines.list, PROBE),
   update: (slot, change) =>
     live(
       "engines",
@@ -134,9 +156,9 @@ export const engines = {
 // LinkRequest  { candidate_id } | { address }
 
 export const apps = {
-  list: () => live("apps", () => call("GET", "/_local/apps"), preview.apps.list),
+  list: () => live("apps", () => call("GET", "/_local/apps"), preview.apps.list, PROBE),
   available: () =>
-    live("apps", () => call("GET", "/_local/apps/available"), preview.apps.available),
+    live("apps", () => call("GET", "/_local/apps/available"), preview.apps.available, PROBE),
   link: (request) =>
     live(
       "apps",
@@ -160,7 +182,7 @@ export const apps = {
 // Explanation  { decision_id, rationale, basis: [{ kind, ref, note }] }   (north contract)
 
 export const feed = {
-  list: () => live("feed", () => call("GET", "/_local/feed"), preview.feed.list),
+  list: () => live("feed", () => call("GET", "/_local/feed"), preview.feed.list, PROBE),
   answer: (id, answer) =>
     live(
       "feed",
@@ -182,47 +204,72 @@ export const feed = {
 
   /**
    * Keep `onItems(items)` current: the full list, oldest first. Live over SSE
-   * (`/_local/feed/events`, each message the whole list); polls every 5 s if the stream drops.
-   * Returns a stop function.
+   * (`/_local/feed/events`, each `data:` frame the whole list), read with fetch so the setup token
+   * header goes along (EventSource can't send headers, and the token never goes in a URL). Polls
+   * every 5 s while the stream is down. Returns a stop function.
    */
   subscribe(onItems) {
-    let stopped = false;
-    let source = null;
+    const abort = new AbortController();
     let timer = null;
+    const stopped = () => abort.signal.aborted;
     const poll = async () => {
       try {
         onItems(await feed.list());
       } catch {
         /* try again next tick */
       }
-      if (!stopped) timer = window.setTimeout(poll, 5000);
+      if (!stopped()) timer = window.setTimeout(connect, 5000);
+    };
+    const connect = async () => {
+      timer = null;
+      try {
+        await readEvents("/_local/feed/events", onItems, abort.signal);
+      } catch {
+        /* fall through to polling */
+      }
+      if (!stopped()) poll();
     };
     (async () => {
       onItems(await feed.list().catch(() => []));
-      if (stopped) return;
-      if (sources.feed.mode === "preview") {
-        preview.feed.watch(onItems);
-        return;
-      }
-      source = new EventSource("/_local/feed/events");
-      source.onmessage = (event) => {
-        try {
-          onItems(JSON.parse(event.data));
-        } catch {
-          /* ignore a malformed frame */
-        }
-      };
-      source.onerror = () => {
-        source?.close();
-        source = null;
-        if (!stopped && timer === null) poll();
-      };
+      if (stopped()) return;
+      if (sources.feed.mode === "preview") preview.feed.watch(onItems);
+      else connect();
     })();
     return () => {
-      stopped = true;
-      source?.close();
+      abort.abort();
       if (timer !== null) window.clearTimeout(timer);
       preview.feed.watch(null);
     };
   },
 };
+
+/** Read a server-sent event stream with fetch; calls onData(JSON) per `data:` event until it ends. */
+async function readEvents(path, onData, signal) {
+  const headers = headersFor();
+  headers.Accept = "text/event-stream";
+  const response = await fetch(path, { headers, signal, cache: "no-store" });
+  if (!response.ok || !response.body) throw new PpmaError(response.status, "stream unavailable");
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    buffer += value.replace(/\r\n?/g, "\n");
+    let end;
+    while ((end = buffer.indexOf("\n\n")) >= 0) {
+      const block = buffer.slice(0, end);
+      buffer = buffer.slice(end + 2);
+      const data = block
+        .split("\n")
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).replace(/^ /, ""))
+        .join("\n");
+      if (!data) continue; // heartbeat or comment
+      try {
+        onData(JSON.parse(data));
+      } catch {
+        /* ignore a malformed frame */
+      }
+    }
+  }
+}

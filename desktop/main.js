@@ -2,17 +2,20 @@
 //
 // - Attaches to a PPMA already listening on the configured port, or starts one as a sidecar.
 // - Closing the window hides it; PPMA keeps running. Quit is explicit (tray / menu bar / Cmd-Q).
-// - Hands the local setup token (~/.config/ppma/setup-token, PR #325) to the page over IPC,
-//   only to PPMA's own origin. No Node in the page: contextIsolation + sandbox.
+// - Hands the local setup token (~/.config/ppma/setup-token, PR #325) to the page over IPC, only
+//   while the server on the port is the sidecar this shell started (a 200 on /app/ proves nothing
+//   about who is listening). An attached PPMA gets no token unless PPMA_TRUST_ATTACHED=1 (dev).
+//   No Node in the page: contextIsolation + sandbox.
 //
 // Config: ~/.config/ppma/desktop.json (written by scripts/install.sh), overridden by env:
 //   PPMA_BIN      path to the `ppma` command        (default: `ppma` on PATH, then ~/.local/bin)
 //   PPMA_PORT     port PPMA listens on (loopback)   (default 8765)
 //   PPMA_PROFILE  profile for a sidecar it starts   (default "fake" until #113's real profile)
+//   PPMA_TRUST_ATTACHED=1  hand the setup token to a PPMA this shell didn't start (development)
 
 "use strict";
 
-const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, shell } = require("electron");
+const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -91,11 +94,13 @@ async function ensurePpma() {
   const log = fs.openSync(logPath, "a");
   const command = ppmaCommand();
   const args = ["serve", "--profile", PROFILE, "--host", "127.0.0.1", "--port", String(PORT)];
-  fs.writeSync(log, `\n--- ${new Date().toISOString()} starting: ${command} ${args.join(" ")}\n`);
   try {
+    fs.writeSync(log, `\n--- ${new Date().toISOString()} starting: ${command} ${args.join(" ")}\n`);
     sidecar = spawn(command, args, { stdio: ["ignore", log, log], env: process.env });
   } catch (error) {
     return { ok: false, logPath, reason: String(error) };
+  } finally {
+    fs.closeSync(log); // the child has its own copy
   }
   let exited = null;
   sidecar.on("exit", (code, signal) => {
@@ -150,6 +155,35 @@ function createWindow() {
   win.loadURL(HOME_URL);
 }
 
+const escapeHtml = (text) =>
+  String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+/**
+ * Explain a failed start in a small ordinary window, not a native alert: a modal alert blocks the
+ * event loop on macOS, so a SIGTERM (uninstall, logout) could not stop the app while it showed.
+ */
+function showStartError(started) {
+  quitting = true;
+  const errorWindow = new BrowserWindow({
+    width: 480,
+    height: 260,
+    resizable: false,
+    title: "PPMA couldn't start",
+    backgroundColor: "#f6f3ec",
+    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
+  });
+  const html = `<!doctype html><meta charset="utf-8"><title>PPMA couldn't start</title>
+<style>body{font:14px/1.5 -apple-system,system-ui,sans-serif;margin:28px;color:#1f1d19;background:#f6f3ec}
+h1{font:400 22px ui-serif,Georgia,serif;margin:0 0 10px}p{margin:0 0 10px}
+code{font:12px ui-monospace,Menlo,monospace;color:#6f6a60;word-break:break-all}
+@media (prefers-color-scheme:dark){body{background:#141512;color:#ece8de}code{color:#a19c90}}</style>
+<h1>PPMA couldn't start.</h1><p>${escapeHtml(started.reason)}</p>
+<p>Log: <code>${escapeHtml(started.logPath ?? "none")}</code></p><p>Close this window to quit.</p>`;
+  errorWindow.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html));
+  errorWindow.webContents.on("will-navigate", (event) => event.preventDefault());
+  errorWindow.on("closed", () => app.quit());
+}
+
 function showWindow() {
   if (!win) createWindow();
   else {
@@ -169,25 +203,32 @@ function createTray() {
         { label: "Open PPMA", click: showWindow },
         { type: "separator" },
         { label: `Running on 127.0.0.1:${PORT}${sidecar ? "" : " (attached)"}`, enabled: false },
-        {
+        // Login items are a macOS/Windows API; Linux autostart (XDG) is not wired yet.
+        process.platform !== "linux" && {
           label: "Open at login",
           type: "checkbox",
           checked: app.getLoginItemSettings().openAtLogin,
           click: (item) => {
-            app.setLoginItemSettings({ openAtLogin: item.checked, openAsHidden: true });
+            app.setLoginItemSettings({ openAtLogin: item.checked, args: ["--hidden"] });
             refresh();
           },
         },
         { type: "separator" },
         { label: "Quit PPMA", click: () => app.quit() },
-      ]),
+      ].filter(Boolean)),
     );
   refresh();
   if (process.platform !== "darwin") tray.on("click", showWindow);
 }
 
+/** True while the port is served by the PPMA we spawned (or the user opted into trusting it). */
+function trustedServer() {
+  return sidecar !== null || process.env.PPMA_TRUST_ATTACHED === "1";
+}
+
 ipcMain.handle("ppma:setup-token", (event) => {
   if (!event.senderFrame || !event.senderFrame.url.startsWith(ORIGIN + "/")) return null;
+  if (!trustedServer()) return null;
   try {
     return fs.readFileSync(path.join(CONFIG_DIR, "setup-token"), "utf8").trim() || null;
   } catch {
@@ -208,23 +249,23 @@ if (!app.requestSingleInstanceLock()) {
   app.on("window-all-closed", () => {
     /* keep running in the tray */
   });
+  // An uninstall or logout sends SIGTERM: stop the sidecar and exit.
+  process.on("SIGTERM", () => {
+    quitting = true;
+    if (sidecar) sidecar.kill("SIGTERM");
+    app.exit(0);
+  });
 
   app.whenReady().then(async () => {
     createTray();
     const started = await ensurePpma();
     if (!started.ok) {
-      const choice = dialog.showMessageBoxSync({
-        type: "error",
-        title: "PPMA couldn't start",
-        message: "PPMA couldn't start.",
-        detail: `${started.reason}\n\nLog: ${started.logPath}`,
-        buttons: ["Open log", "Quit"],
-      });
-      if (choice === 0 && started.logPath) shell.openPath(started.logPath);
-      app.quit();
+      showStartError(started);
       return;
     }
-    const hidden = app.getLoginItemSettings().wasOpenedAsHidden || process.argv.includes("--hidden");
+    // Started at login: stay in the tray. (Electron 44 dropped openAsHidden/wasOpenedAsHidden;
+    // macOS reports wasOpenedAtLogin, Windows passes the --hidden arg we registered.)
+    const hidden = process.argv.includes("--hidden") || app.getLoginItemSettings().wasOpenedAtLogin === true;
     if (!hidden) createWindow();
   });
 }

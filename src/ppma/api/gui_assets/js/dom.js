@@ -14,6 +14,13 @@ export function h(tag, props = {}, ...children) {
   return element;
 }
 
+/** Replace an element's children; like replaceChildren, but skips false/null/undefined. */
+export function fill(element, ...children) {
+  element.replaceChildren();
+  append(element, children);
+  return element;
+}
+
 function append(element, children) {
   for (const child of children.flat(Infinity)) {
     if (child === null || child === undefined || child === false) continue;

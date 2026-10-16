@@ -3,7 +3,7 @@
 // main agent (today's behaviour). Field names follow EngineUpdate/EngineView (PR #325).
 
 import { engines, PpmaError, sources } from "./client.js";
-import { h } from "./dom.js";
+import { fill, h } from "./dom.js";
 
 export const MAIN_KINDS = [
   {
@@ -40,7 +40,7 @@ const STATUS_TEXT = {
 };
 
 export function renderModel(root) {
-  const state = { main: null, system1: null, s1Enabled: false, busy: null, message: null };
+  const state = { loaded: false, main: null, system1: null, s1Enabled: false, busy: null, message: null };
 
   const load = async () => {
     try {
@@ -51,6 +51,9 @@ export function renderModel(root) {
     } catch (error) {
       state.message = { slot: "main", tone: "error", text: describe(error) };
     }
+    // The form starts from what is saved, never from a default: Save must not change the kind.
+    form.main.kind = state.main?.kind ?? "claude-code";
+    state.loaded = true;
     draw();
   };
 
@@ -59,8 +62,11 @@ export function renderModel(root) {
 
   const draw = () => {
     const main = state.main ?? { kind: null };
-    if (form.main.kind === undefined) form.main.kind = main.kind ?? "claude-code";
-    root.replaceChildren(
+    if (!state.loaded) {
+      fill(root, h("p", { class: "panel-intro" }, "Reading your model settings…"));
+      return;
+    }
+    fill(root, 
       h("p", { class: "panel-intro" }, "Choose the AI that PPMA thinks with. You can change it any time; PPMA picks it up without a restart."),
       sources.engines.mode === "preview" && previewNote(),
       slotCard("main", "Main agent", "Answers every question PPMA asks today.", main),
@@ -246,8 +252,14 @@ export function renderModel(root) {
           : null,
     );
 
-  const disconnect = (slot) =>
-    run(slot, "save", () => engines.update(slot, { kind: null }), () => ({ slot, tone: "ok", text: "Disconnected." }));
+  const disconnect = async (slot) => {
+    await run(slot, "save", () => engines.update(slot, { kind: null }), () => ({ slot, tone: "ok", text: "Disconnected." }));
+    // If the disconnect failed, System-1 is still in use: keep its section (and the error) visible.
+    if (slot === "system1") {
+      state.s1Enabled = Boolean(state.system1?.kind);
+      draw();
+    }
+  };
 
   draw();
   load();
