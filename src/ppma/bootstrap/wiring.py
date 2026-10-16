@@ -9,6 +9,7 @@ facade over the shared stores; ``load_plugin_dir`` reads a suite's plug-ins (``*
 
 import json
 import logging
+import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -24,6 +25,7 @@ from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD
 from ppma.core.views import Views
+from ppma.hyper_agent.adapters.agents._sandbox import SandboxUnavailable, sandboxed
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
@@ -76,6 +78,11 @@ def build_agent(
     if kind == "fake":
         inner = FakeAgent(clock=clock)
     elif kind == "claude-code":
+        try:
+            # Fail at startup, not on every ask, when the agent process cannot be sandboxed.
+            sandboxed(("true",), AGENT_HIDDEN_PATHS, environ=os.environ)
+        except SandboxUnavailable as exc:
+            raise ValueError(f"--agent claude-code: {exc}") from exc
         inner = ClaudeCodeAgent(
             model=model or DEFAULT_CLAUDE_MODEL, clock=clock, hidden=AGENT_HIDDEN_PATHS
         )

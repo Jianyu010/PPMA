@@ -5,10 +5,14 @@ same OS user, so without a wall it could read them. ``sandboxed`` prefixes the c
 platform's sandbox:
 
 - macOS: ``sandbox-exec`` with a Seatbelt profile that allows everything except reading or
-  writing the hidden paths. (macOS does not show another process's environment to ``ps``.)
+  writing the hidden paths. macOS lets any process of the same user read another's exec-time
+  environment (``KERN_PROCARGS2``, ``ps eww``) and Seatbelt cannot block that, so while a secret
+  of ``ENV_SECRETS`` is in PPMA's environment (and so in its parents') the agent does not run:
+  the owner keeps the token in the file instead.
 - Linux: ``bwrap`` binds the whole filesystem, mounts an empty tmpfs over each hidden path that
-  exists, and gives the child its own PID namespace and ``/proc``, so it cannot read
-  ``/proc/<ppma>/environ`` either.
+  exists, and gives the child its own PID namespace and ``/proc`` (no ``/proc/<ppma>/environ``)
+  and its own user namespace with nested ones disabled, so it cannot remount its way back to the
+  hidden path.
 
 With no sandbox tool the call raises ``SandboxUnavailable``: the agent does not run. The owner
 may set ``PPMA_AGENT_SANDBOX=off`` to run unsandboxed on purpose. Stdlib only.
@@ -22,6 +26,9 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Protocol
+
+ENV_SECRETS = ("PPMA_OWNER_TOKEN",)
+"""Environment variables that hold a PPMA secret (ADR-0030's owner token)."""
 
 SANDBOX_ENV = "PPMA_AGENT_SANDBOX"
 """Set to ``off`` to run agent processes without the sandbox (the owner's explicit choice)."""
@@ -65,14 +72,21 @@ def sandboxed(
         return command
     paths = [os.path.realpath(path) for path in hidden]
     if platform == "darwin":
+        exposed = [name for name in ENV_SECRETS if name in environ]
+        if exposed:
+            raise SandboxUnavailable(
+                f"on macOS any process of this user can read {', '.join(exposed)} from PPMA's "
+                "environment; keep the owner token in ~/.config/ppma/setup-token instead, or set "
+                f"{SANDBOX_ENV}=off"
+            )
         tool = which("sandbox-exec")
         if tool is not None:
             return (tool, "-p", seatbelt_profile(paths), *command)
     elif platform.startswith("linux"):
         tool = which("bwrap")
         if tool is not None:
-            wrapper = [tool, "--dev-bind", "/", "/", "--unshare-pid", "--proc", "/proc"]
-            wrapper.append("--die-with-parent")
+            wrapper = [tool, "--unshare-user", "--disable-userns", "--dev-bind", "/", "/"]
+            wrapper += ["--unshare-pid", "--proc", "/proc", "--die-with-parent"]
             for path in paths:
                 if os.path.exists(path):
                     wrapper += ["--tmpfs", path]

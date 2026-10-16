@@ -95,6 +95,7 @@ def _ok(stdout: bytes) -> CompletedRun:
 
 
 def _agent(runner: StubRunner, **kwargs: Any) -> ClaudeCodeAgent:
+    kwargs.setdefault("hidden", ())
     return ClaudeCodeAgent(clock=_fixed_clock, run=runner, environ=ENV, **kwargs)
 
 
@@ -379,3 +380,9 @@ def test_no_sandbox_is_a_permanent_failure_and_runs_nothing(tmp_path: Path) -> N
     with pytest.raises(PermanentInferenceError, match="no sandbox"):
         asyncio.run(agent.ask(_request(TextShape())))
     assert runner.invocations == []
+
+
+def test_the_paths_to_hide_must_be_named() -> None:
+    # No silent default: a caller states what the child may not read (fail closed).
+    with pytest.raises(TypeError, match="hidden"):
+        ClaudeCodeAgent(clock=_fixed_clock)  # type: ignore[call-arg]

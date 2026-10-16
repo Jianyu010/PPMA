@@ -158,3 +158,19 @@ def test_the_claude_code_agent_hides_ppmas_config_dir() -> None:
     inner = agent._default  # type: ignore[attr-defined]
     assert isinstance(inner, ClaudeCodeAgent)
     assert OWNER_TOKEN_PATH.expanduser().parent in inner.hidden
+
+
+def test_a_missing_sandbox_stops_the_claude_code_agent_at_startup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    import ppma.bootstrap.wiring as wiring
+    from ppma.hyper_agent.adapters.agents._sandbox import SandboxUnavailable
+
+    def unavailable(*args: object, **kwargs: object) -> tuple[str, ...]:
+        raise SandboxUnavailable("no sandbox here")
+
+    monkeypatch.setattr(wiring, "sandboxed", unavailable)
+    with pytest.raises(ValueError, match="no sandbox here"):
+        wiring.build_agent("claude-code", clock=lambda: datetime.now(UTC))

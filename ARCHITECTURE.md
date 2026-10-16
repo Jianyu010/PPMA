@@ -329,10 +329,13 @@ calls two ports:
 | `Harness.run` | DispatchEnvelope → DispatchResult | `AskHarness`: one `mission.run` ask of the configured agent |
 
 An agent that runs as a child process (headless Claude Code) runs inside an OS sandbox
-(`adapters/agents/_sandbox.py`: macOS `sandbox-exec`, Linux `bwrap` with its own PID namespace)
-that hides PPMA's config dir, where the owner token lives (ADR-0030), and its environment never
-carries `PPMA_OWNER_TOKEN`. With no sandbox available the ask fails permanently unless the owner
-sets `PPMA_AGENT_SANDBOX=off`. Walling a tool-using harness off from PPMA's state is #164.
+(`adapters/agents/_sandbox.py`: macOS `sandbox-exec`; Linux `bwrap` with its own PID and user
+namespaces, nested ones disabled) that hides PPMA's config dir, where the owner token lives
+(ADR-0030), and its environment never carries `PPMA_OWNER_TOKEN`. On macOS a token in PPMA's
+environment cannot be hidden (same-user processes read each other's exec-time environment), so
+the agent refuses to run while `PPMA_OWNER_TOKEN` is set. Every caller names the paths to hide
+(`hidden` is required); with no sandbox the agent fails at startup (`build_agent`) unless the
+owner sets `PPMA_AGENT_SANDBOX=off`. Walling a tool-using harness off from PPMA's state is #164.
 
 A closed-option ask is the System-1 shape (a JEV-class model answers it with a calibrated
 probability, `calibrated=True`); an LLM answers `calibrated=False` and the Core's calibration

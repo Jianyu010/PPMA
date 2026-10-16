@@ -87,6 +87,7 @@ class ClaudeCodeAgent:
     def __init__(
         self,
         *,
+        hidden: Sequence[Path],
         model: str | None = None,
         command: str = "claude",
         clock: Callable[[], datetime],
@@ -94,7 +95,6 @@ class ClaudeCodeAgent:
         cwd: Path | None = None,
         run: Runner = run_subprocess,
         environ: Mapping[str, str] | None = None,
-        hidden: Sequence[Path] = (),
         sandbox: Sandboxer = sandboxed,
     ) -> None:
         self._model = model
@@ -288,4 +288,4 @@ def _model_name(model_usage: Any) -> str | None:
 
 
 if TYPE_CHECKING:
-    _check_agent: Agent = ClaudeCodeAgent(clock=datetime.now)
+    _check_agent: Agent = ClaudeCodeAgent(clock=datetime.now, hidden=())

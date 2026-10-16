@@ -44,6 +44,9 @@ def test_linux_hides_the_paths_and_other_processes(tmp_path: Path) -> None:
     assert argv[0] == "/usr/bin/bwrap"
     assert ("--tmpfs", os.path.realpath(tmp_path)) in itertools.pairwise(argv)
     assert "--unshare-pid" in argv
+    # No nested user namespace may rearrange the mounts and uncover the hidden path.
+    assert "--unshare-user" in argv
+    assert "--disable-userns" in argv
     assert argv[argv.index("--") + 1 :] == _CMD
 
 
@@ -52,6 +55,19 @@ def test_no_sandbox_tool_refuses_to_run(tmp_path: Path) -> None:
         sandboxed(_CMD, (tmp_path,), platform="linux", which=_which(), environ={})
     with pytest.raises(SandboxUnavailable):
         sandboxed(_CMD, (tmp_path,), platform="win32", which=_which("bwrap"), environ={})
+
+
+def test_macos_refuses_while_the_owner_token_is_in_the_environment(tmp_path: Path) -> None:
+    # Any process of this user can read another's exec-time environment on macOS
+    # (KERN_PROCARGS2), and Seatbelt cannot stop it: only the file can be hidden.
+    with pytest.raises(SandboxUnavailable, match="PPMA_OWNER_TOKEN"):
+        sandboxed(
+            _CMD,
+            (tmp_path,),
+            platform="darwin",
+            which=_which("sandbox-exec"),
+            environ={"PPMA_OWNER_TOKEN": "secret"},
+        )
 
 
 def test_the_owner_may_turn_the_sandbox_off(tmp_path: Path) -> None:
