@@ -12,11 +12,12 @@ checkout or execute PR code. The model has no code execution or GitHub tools.
 
 An administrator must explicitly approve sending proprietary PR patches to
 the chosen model provider, including retention and organizational policy.
-Set the repository Actions variable \`AI_REVIEW_ENABLED\` to \`true\` and the
-Actions secret \`AI_REVIEW_API_KEY\` to the selected provider's key. Optionally set
-\`AI_REVIEW_MODEL\`; otherwise the default is \`gpt-4.1-mini\`. The script currently
-uses OpenAI Chat Completions JSON output through HTTPS; changing providers
-requires a reviewed adapter change. Do not paste credentials into YAML or comments.
+Set the repository Actions variable `AI_REVIEW_ENABLED` to `true` and the
+Actions secret `AI_REVIEW_API_KEY` to a newly rotated provider key.
+The currently reviewed workflow pins GLM-5.3 and its HTTP endpoint; see
+the temporary deployment section below. The script uses OpenAI-compatible Chat Completions JSON output. The current
+gateway is explicitly unencrypted HTTP; changing its approved configuration
+requires a reviewed workflow and integrity-gate change. Do not paste credentials into YAML or comments.
 
 Unconfigured, disabled or failed model review is not evidence of success. The
 secret is exposed only to the trusted workflow; \`pull_request_target\` must never
@@ -83,15 +84,26 @@ Do not publish a receipt from a candidate checkout or trust one supplied by a PR
 
 ## Configuring a different OpenAI-compatible model gateway
 
-The reviewer no longer hard-codes the OpenAI API URL for all deployments.
-GitHub Actions `Variables` now accept:
+**Temporary PR #230 configuration (2026-10-16, explicitly requested):**
+The trusted workflow pins `AI_REVIEW_MODEL=GLM-5.3`,
+`AI_REVIEW_BASE_URL=http://113.46.219.251:8080/` and
+`AI_REVIEW_ALLOW_INSECURE_HTTP=true` in the job environment. The
+integrity gate locks all three values, so changing them requires review.
+No API key is committed. **This is a temporary insecure exception:**
+once enabled, private PR diffs and the model API credential cross a
+public unencrypted HTTP connection. Switch to a verified HTTPS address
+and remove this override before using confidential/production data.
+The model's response format and endpoint path have not been verified
+against this service.
+
+The reviewer accepts these environment variables; a future reviewed
+workflow revision may return to repository Variables:
 
 - `AI_REVIEW_BASE_URL`: provider base URL, e.g. `http://113.46.219.251:8080/`;
   the script appends `/v1/chat/completions` (or `/chat/completions` when the
   base already ends in `/v1`), unless a full `/chat/completions` path is given.
-- `AI_REVIEW_MODEL`: model ID actually served by this provider. The previous
-  default `gpt-4.1-mini` only applies when unset; a compatible model ID is
-  not discoverable from the bare gateway URL and must be supplied by its owner.
+- `AI_REVIEW_MODEL`: actual provider model ID; currently pinned to `GLM-5.3`
+  in the workflow. The Python default is `gpt-4.1-mini` only when unset.
 - `AI_REVIEW_ALLOW_INSECURE_HTTP`: leave unset/false for HTTPS deployments.
   It **must** be exactly `true` for an external HTTP endpoint. This explicit
   exception exposes API credentials and private PR source text to network

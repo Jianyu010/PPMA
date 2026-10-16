@@ -513,9 +513,9 @@ def test_shared_checkout_policy_rejects_execution_overrides(
 
 @pytest.mark.parametrize(
     "field",
-    ["AI_REVIEW_BASE_URL", "AI_REVIEW_ALLOW_INSECURE_HTTP"],
+    ["AI_REVIEW_MODEL", "AI_REVIEW_BASE_URL", "AI_REVIEW_ALLOW_INSECURE_HTTP"],
 )
-def test_ai_model_gateway_settings_remain_trusted_variables(
+def test_ai_model_gateway_settings_are_locked_to_reviewed_values(
     checkout: Path, field: str
 ) -> None:
     path, data = workflow(checkout, "ai-review.yml")

@@ -203,9 +203,9 @@ def validate(root: Path) -> list[str]:
             expected_env = {
                 "AI_REVIEW_ENABLED": "${{ vars.AI_REVIEW_ENABLED }}",
                 "AI_REVIEW_API_KEY": "${{ secrets.AI_REVIEW_API_KEY }}",
-                "AI_REVIEW_MODEL": "${{ vars.AI_REVIEW_MODEL }}",
-                "AI_REVIEW_BASE_URL": "${{ vars.AI_REVIEW_BASE_URL }}",
-                "AI_REVIEW_ALLOW_INSECURE_HTTP": "${{ vars.AI_REVIEW_ALLOW_INSECURE_HTTP }}",
+                "AI_REVIEW_MODEL": "GLM-5.3",
+                "AI_REVIEW_BASE_URL": "http://113.46.219.251:8080/",
+                "AI_REVIEW_ALLOW_INSECURE_HTTP": "true",
                 "GH_TOKEN": "${{ github.token }}",
                 "GITHUB_REPOSITORY": "${{ github.repository }}",
                 "PR_NUMBER": "${{ github.event.pull_request.number }}",
