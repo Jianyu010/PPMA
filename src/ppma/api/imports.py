@@ -190,6 +190,7 @@ def imports_router(dependencies: Sequence[Depends]) -> APIRouter:
     router = APIRouter(tags=["local"], dependencies=list(dependencies))
     registered: set[int] = set()
     uploading: dict[str, asyncio.Lock] = {}
+    registering = asyncio.Lock()
 
     @router.get("/_local/imports/formats")
     async def formats() -> list[dict[str, Any]]:
@@ -244,7 +245,7 @@ def imports_router(dependencies: Sequence[Depends]) -> APIRouter:
         # One upload at a time per space: the Core holds one open import per space and reads its
         # members from the ledger range, so two sessions must never interleave.
         async with uploading.setdefault(space, asyncio.Lock()):
-            job = await _post(core, runtime, space, files, registered)
+            job = await _post(core, runtime, space, files, registered, registering)
         return JSONResponse(job, status_code=202, headers={"Cache-Control": "no-store"})
 
     return router
@@ -256,11 +257,13 @@ async def _post(
     space: str,
     files: list[tuple[str, str, bytes]],
     registered: set[int],
+    registering: asyncio.Lock,
 ) -> dict[str, Any]:
     """Keep the files and post one import session for them; the job as first listed."""
-    if id(core) not in registered:
-        await core.register_manifest(MANIFEST)
-        registered.add(id(core))
+    async with registering:
+        if id(core) not in registered:
+            await core.register_manifest(MANIFEST)
+            registered.add(id(core))
     resources: list[tuple[str, ResourceRef]] = []
     for name, media, data in files:
         stored = await core.store_file(space, data, mime_type=media, origin_uri=None)

@@ -81,7 +81,7 @@ __all__ = [
 _STDERR_TAIL = 400
 
 INLINE_TEXT = 256 * 1024
-"""A text attachment up to this many bytes goes in the prompt; a bigger one is a file to Read."""
+"""Bytes of attachment text one prompt carries inline, in total; past it a text file is Read."""
 
 
 class ClaudeCodeAgent:
@@ -251,9 +251,14 @@ def _write_binary_attachments(request: AskRequest, workdir: Path) -> dict[int, s
     """Write inline binary attachments into ``workdir``; return position → path for the prompt
     (by position: two attachments may carry the same name and must stay two files)."""
     files: dict[int, str] = {}
+    inline_left = INLINE_TEXT  # one budget for all inline text; the rest is read from files
     for index, attachment in enumerate(request.attachments):
-        small_text = is_text_attachment(attachment) and len(attachment.data or b"") <= INLINE_TEXT
-        if attachment.data is None or small_text:
+        size = len(attachment.data or b"")
+        small_text = is_text_attachment(attachment) and size <= inline_left
+        if attachment.data is None:
+            continue
+        if small_text:
+            inline_left -= size
             continue
         safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in attachment.name) or "file"
         path = workdir / f"{index}-{safe}"

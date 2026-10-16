@@ -366,7 +366,9 @@ class EpistemicCore:
         async with lock:
             handled: Handled | None = None
             rounds = 0
-            while rounds < WAKE_ROUNDS:
+            # A trigger that joined counts as owed work: the holder may run past ``WAKE_ROUNDS``
+            # for it, up to twice that, so a record flagged during the last round still runs.
+            while rounds < WAKE_ROUNDS or (space in self._rewake and rounds < 2 * WAKE_ROUNDS):
                 rounds += 1
                 self._rewake.discard(space)
                 result = await self._wake.run(space, trigger=trigger_ref)

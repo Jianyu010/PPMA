@@ -440,3 +440,26 @@ def test_the_paths_to_hide_must_be_named() -> None:
     # No silent default: a caller states what the child may not read (fail closed).
     with pytest.raises(TypeError, match="hidden"):
         ClaudeCodeAgent(clock=_fixed_clock)  # type: ignore[call-arg]
+
+
+def test_inline_text_shares_one_budget_and_the_rest_is_read_from_files() -> None:
+    from ppma.hyper_agent.adapters.agents.claude_code import INLINE_TEXT
+
+    seen: dict[str, bytes] = {}
+
+    class _Peeking(StubRunner):
+        async def __call__(self, invocation: Invocation) -> CompletedRun:
+            seen.update({p.name: p.read_bytes() for p in invocation.cwd.iterdir()})
+            return await super().__call__(invocation)
+
+    part = b"y" * (INLINE_TEXT // 2 + 1)
+    runner = _Peeking([_ok(_result(text="seen"))])
+    request = _request(
+        TextShape(),
+        attachments=(
+            Attachment("one.json", "application/json", data=part),
+            Attachment("two.json", "application/json", data=part),
+        ),
+    )
+    asyncio.run(_agent(runner).ask(request))
+    assert list(seen) == ["1-two.json"], "the second would exceed the budget: a file to read"
