@@ -15,7 +15,7 @@ from typing import Any
 import anyio
 import pytest
 
-from ppma.bootstrap.v0 import wire_v0
+from ppma.bootstrap.wiring import wire_core
 from ppma.core.calibration import FixedCalibrator
 from ppma.core.commit import Committer
 from ppma.core.observations import Observer
@@ -58,7 +58,7 @@ def _build(
     state = InMemoryStateStore()
     committer = Committer(ledger, state, observe=observer)
     fake = agent if agent is not None else helpers.fake_agent()
-    wired = wire_v0(
+    wired = wire_core(
         committer,
         state,
         ledger,

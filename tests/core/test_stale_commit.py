@@ -54,7 +54,6 @@ async def test_dispatch_lifecycle_preserves_accepted_scope() -> None:
             (ContextItem("authorized_scope", "{}"),),
             Budget(30),
             ("mail.send",),
-            effect_key="invitation1",
         ),
     )
     await committer.apply(
@@ -63,6 +62,5 @@ async def test_dispatch_lifecycle_preserves_accepted_scope() -> None:
     await committer.update_dispatch("demo", "d1", status=DispatchStatus.RUNNING)
     record = await state.get("demo", "dispatches/d1")
     assert record is not None
-    assert record.value["effect_key"] == "invitation1"
     assert record.value["tool_scope"] == ["mail.send"]
     assert record.value["context"] == [{"ref": "authorized_scope", "content": "{}"}]

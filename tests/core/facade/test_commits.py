@@ -1,9 +1,9 @@
-"""``core.v0.commits``: the deadline filter a decision's commands pass before commit (ADR-0011)."""
+"""``core.facade.commits``: the deadline filter commands pass before commit (ADR-0011)."""
 
 from datetime import UTC, datetime, timedelta
 
 from ppma.core.decisions import CommandDraft
-from ppma.core.v0.commits import expired
+from ppma.core.facade.commits import expired
 
 NOW = datetime(2026, 10, 16, 12, 0, tzinfo=UTC)
 

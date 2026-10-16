@@ -5,7 +5,7 @@ and ``about_me`` announces it; the Commander issues a command that reaches ``/st
 answer comes back; ``explain`` reads well; an unknown tool is recorded, never dropped with the
 others; a ``user.request`` is answered even when the model is silent (spec §14 rule 2). The agent
 answers by task from the plan's prompts, never from a scenario script. The remaining flows are
-in ``test_v0_flows.py``; the fixed rules in ``test_v0_rules.py``.
+in ``test_system_flows.py``; the fixed rules in ``test_core_rules.py``.
 """
 
 from pathlib import Path
@@ -16,8 +16,8 @@ import pytest
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma_contracts.standard import PPMA_MEMORY_UPDATED, UI_NOTIFY
-from tests.api import v0_helpers as v0
-from tests.api.v0_helpers import SPACE
+from tests.api import system_helpers as v0
+from tests.api.system_helpers import SPACE
 
 
 @pytest.mark.anyio

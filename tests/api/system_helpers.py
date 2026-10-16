@@ -20,7 +20,7 @@ from fastapi import FastAPI
 from ppma.api.app import create_app
 from ppma.api.auth import DevTokenAuth
 from ppma.bootstrap import build
-from ppma.bootstrap.v0 import wire_v0
+from ppma.bootstrap.wiring import wire_core
 from ppma.core.calibration import Calibrator, FixedCalibrator
 from ppma.core.commit import Committer
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
@@ -211,7 +211,7 @@ async def v0_backend_tuned(
 ) -> AsyncIterator[FastAPI]:
     """The same app, wired by hand so a facade knob (``trim_threshold``, the calibrator) can be set.
 
-    Mirrors ``bootstrap._wire_v0`` + ``_build_fake`` over in-memory stores.
+    Mirrors ``bootstrap._wire`` + ``_build_fake`` over in-memory stores.
     """
     ledger = InMemoryEventLedger()
     state = InMemoryStateStore()
@@ -219,7 +219,7 @@ async def v0_backend_tuned(
     kwargs: dict[str, Any] = {}
     if trim_threshold is not None:
         kwargs["trim_threshold"] = trim_threshold
-    wired = wire_v0(
+    wired = wire_core(
         committer,
         state,
         ledger,

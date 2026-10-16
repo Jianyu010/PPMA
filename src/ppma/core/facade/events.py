@@ -16,10 +16,10 @@ from ppma.core.commander.wakes import APP_REF_PREFIX
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.dispatch_diagnostics import failure_fields
+from ppma.core.facade.commits import Commit, decision, label_delta
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.ingestor.proposal import SurfaceProposal
 from ppma.core.surface.render import render_surface, split
-from ppma.core.v0.commits import Commit, decision, label_delta
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.harness import DispatchResult
 from ppma_contracts.converse import ConverseRequest
@@ -71,7 +71,7 @@ def with_requesting_app(proposal: SurfaceProposal, message: Message) -> SurfaceP
 
 
 class Events:
-    """The event-side handlers of the v0 facade."""
+    """The event-side handlers of the facade."""
 
     def __init__(
         self,
@@ -195,8 +195,8 @@ class Events:
     ) -> Handled:
         """A converse turn: one text ask over the external surface; the reply, no state change.
 
-        ``on_delta`` (the API's streamed reply) receives the reply text before the commit, as the
-        legacy Deliberation does; the reply is also the decision's ``reply``.
+        ``on_delta`` (the API's streamed reply) receives the reply text before the commit; the
+        reply is also the decision's ``reply``.
         """
         entries = await self._commit.entries(space)
         external, _ = split(entries.values(), await self._commit.registry.thresholds())
@@ -246,7 +246,7 @@ class Events:
         try:
             await self._commit.announce(space, handled.applied, trigger=trigger)
         except Exception:
-            logger.exception("v0: could not announce the about_me change for %s", trigger)
+            logger.exception("core: could not announce the about_me change for %s", trigger)
         if space in self._trimming:
             return handled
         try:
@@ -259,7 +259,7 @@ class Events:
             finally:
                 self._trimming.discard(space)
         except Exception:
-            logger.exception("v0: the trimming pass failed; the next commit re-checks the size")
+            logger.exception("core: the trimming pass failed; the next commit re-checks the size")
             return handled
 
     async def _trim(self, space: str, previous: Handled, measured: int) -> Handled:

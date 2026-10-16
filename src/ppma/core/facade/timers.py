@@ -21,11 +21,11 @@ from ppma.core.commander.work import WorkRecord
 from ppma.core.commit import PPMA_TRIGGER_FAILED, command_id
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
+from ppma.core.facade.commits import Commit, decision, label_delta
+from ppma.core.facade.wake import Wake, WakeInput
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.ingestor.proposal import WakeNote
 from ppma.core.triggers import TimerTrigger
-from ppma.core.v0.commits import Commit, decision, label_delta
-from ppma.core.v0.wake import Wake, WakeInput
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +45,7 @@ class FiredTimer:
 
 
 class Timers:
-    """The timer-side handlers of the v0 facade."""
+    """The timer-side handlers of the facade."""
 
     def __init__(
         self,

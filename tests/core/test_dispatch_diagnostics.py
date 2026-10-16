@@ -1,7 +1,7 @@
 """Failed dispatch diagnoses stay bounded and survive the worker's own failures (#253).
 
 The Core side (a failed mission keeps its ``diagnostics`` on the dispatch record) is asserted
-through the API in ``tests/api/test_v0_rules.py``.
+through the API in ``tests/api/test_core_rules.py``.
 """
 
 from dataclasses import replace

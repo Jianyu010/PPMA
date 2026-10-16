@@ -1,7 +1,7 @@
 """Epistemic Core — what PPMA believes, on what basis, and which changes are accepted.
 
 One idea (spec ``docs/specs/epistemic-core-v0.md``): the surface is everything a model ever sees,
-and every model call goes through one boundary, ``ask``. ``core.v0.EpistemicCoreV0`` is the
+and every model call goes through one boundary, ``ask``. ``core.facade.EpistemicCore`` is the
 Core the Runtime holds: ``handle`` is the single entry point for every trigger, every change
 commits through ``commit`` (the sole commit authority), and every decision is recorded with its
 basis. Returns typed Activation Decisions: NOOP, UPDATE_STATE, ISSUE_COMMAND, DISPATCH.

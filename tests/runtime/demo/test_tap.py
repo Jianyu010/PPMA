@@ -304,7 +304,7 @@ def test_decision_trigger_kinds_name_their_source() -> None:
     assert {entry["trigger"]["ref"]: entry["trigger"]["kind"] for entry in page} == refs
 
 
-def test_v0_surface_entries_render_as_about_me_memory_and_plans_as_plans() -> None:
+def test_surface_entries_render_as_about_me_memory_and_plans_as_plans() -> None:
     tap = DemoTap(CursorPool())
     key = "surface/entries/e1"
     entry = {

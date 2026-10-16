@@ -4,7 +4,7 @@ A pure proposer inside the Epistemic Core v0. One event at a time per space it r
 stages over ``core.asking.Asks`` (gate → extract → jurisdiction), applies the answered verbs on a
 working copy of the space's entries with the surface primitives, and returns a
 :class:`SurfaceProposal`: the deltas (entries, skeleton nodes, ``until`` timers, a wake record),
-the rationale, the basis refs and the cost. It never commits: the facade (``core/v0.py``) does,
+the rationale, the basis refs and the cost. It never commits: the facade (``core/facade/``) does,
 and on a stale commit asks the Ingestor to :meth:`Ingestor.reapply` the same verb applications
 on fresh entries without a new model call.
 

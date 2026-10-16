@@ -147,7 +147,7 @@ forbidden_modules = [
     "ppma.core.observations", "ppma.core.calibration",
     "ppma.core.expiry", "ppma.core.commit", "ppma.core.views", 
     "ppma.core.plugins", "ppma.core.skeleton", "ppma.core.ingestor",
-    "ppma.core.commander", "ppma.core.asking", "ppma.core.v0",
+    "ppma.core.commander", "ppma.core.asking", "ppma.core.facade",
     "ppma.api", "ppma.runtime", "ppma.missions", "ppma.storage", "ppma.hyper_agent",
     "ppma.bootstrap", "ppma.cli",
     "anthropic", "openai", "claude_agent_sdk", "typesafe",

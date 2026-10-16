@@ -30,18 +30,18 @@ from fastapi import FastAPI
 from ppma.api.app import create_app
 from ppma.api.auth import DevTokenAuth
 from ppma.bootstrap.demo_config import load_guide
-from ppma.bootstrap.v0 import (
+from ppma.bootstrap.wiring import (
     AGENTS,
     build_agent,
     is_live,
     load_plugin_dir,
-    wire_v0,
+    wire_core,
 )
 from ppma.core.calibration import FixedCalibrator
 from ppma.core.commit import Committer
 from ppma.core.core import Core
+from ppma.core.facade import PluginSeed
 from ppma.core.observations import Observation, Observer, StateObserved
-from ppma.core.v0 import PluginSeed
 from ppma.core.views import Views
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
@@ -188,7 +188,7 @@ def _wire(
         SequentialIds(clock, generation=generation, after=after_id) if demo else new_ulid
     )
     committer = Committer(ledger, state, clock=clock, observe=observer, ids=ids)
-    wired = wire_v0(
+    wired = wire_core(
         committer,
         state,
         ledger,

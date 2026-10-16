@@ -13,11 +13,11 @@ from typing import Any
 
 import anyio
 
-from ppma.bootstrap.v0 import wire_v0
+from ppma.bootstrap.wiring import wire_core
 from ppma.core.calibration import FixedCalibrator
 from ppma.core.commit import Committer
 from ppma.core.expiry import ExpiryPolicy
-from ppma.core.v0 import EpistemicCoreV0
+from ppma.core.facade import EpistemicCore
 from ppma.core.views import Views
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent, block_value
 from ppma.hyper_agent.ports.ask import AskRequest
@@ -63,7 +63,7 @@ class Built:
     """A fully-wired Runtime on the fake agent plus handles on its stores for assertions."""
 
     runtime: Runtime
-    core: EpistemicCoreV0
+    core: EpistemicCore
     ledger: InMemoryEventLedger
     state: InMemoryStateStore
     views: Views
@@ -88,7 +88,7 @@ def build_runtime(
     state = InMemoryStateStore(clock=clock)
     committer = Committer(ledger, state, clock=clock)
     fake = agent if agent is not None else fake_agent(clock=clock)
-    wired = wire_v0(
+    wired = wire_core(
         committer,
         state,
         ledger,

@@ -210,7 +210,7 @@ async def test_summaries_name_the_surface_for_an_action_and_a_kind_for_a_timer()
     timer = board.start(TimerTrigger(SPACE, "t1", NOW, {"kind": "plan_step"}), "background")
     assert (timer.phase, timer.summary) == ("timer", "timer: plan_step")
     assert (action.phase, action.summary) == ("action", "reviewing the surface")
-    assert action.hub_id is None  # no v0 meaning; the field stays in the status shape
+    assert action.render()["hub_id"] is None  # the status shape keeps the key (spec §16)
 
 
 @pytest.mark.anyio

@@ -194,7 +194,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   and its deviations from the spec: `docs/plans/2026-10-16-core-v0-implementation.md` (§12);
   ADRs follow on acceptance.
 - 2026-10-16 — **v0 is the default Core (#307, plan #305 §3.1)**: `ppma serve` and
-  `bootstrap.build()` wire `EpistemicCoreV0` with `--agent fake` unless `--core legacy` is given;
+  `bootstrap.build()` wire `EpistemicCore` with `--agent fake` unless `--core legacy` is given;
   `make check` and `make conformance-fake` run on v0. The legacy pipeline and its fixture take stay
   behind `--core legacy` for one PR cycle (the 2026-10-21 fallback) and go with #278 (plan §5).
 - 2026-10-16 — **One Core (#278 S1, plan #305 §5)**: the legacy pipeline is gone. Removed:
@@ -229,6 +229,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   is `ExpiryPolicy.grace`), the sequencer's intake batches and `Doorbell.record_batch` (PPMA#168;
   batching is the import session's job), `EventTrigger.batch` and the legacy `hub_action` timer
   case. `runtime/timers/activation.py` only names the sleep seam.
+- 2026-10-16 — **Names for one Core (#320)**: `EpistemicCoreV0` → `EpistemicCore` (in
+  `core/facade/`, was `core/v0/`), `bootstrap/v0.py` → `bootstrap/wiring.py` (`wire_core`,
+  `WiredCore`), the system tests are `tests/api/test_system*.py` and `test_core_rules.py`. Dead
+  decision fields of the legacy pipeline are gone (`hub_id`, `effect_key`, `scored_by`,
+  `CommandDraft.sources`, `return_to`); the resume id scan reads entry ids instead of hub and item
+  ids (a resumed take could otherwise reissue an entry's id). "v0" stays the spec's name.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
@@ -310,7 +316,7 @@ src/ppma/            one directory per component (ADR-0023); ARCHITECTURE.md §3
   runtime/           Runtime: service, lanes, delivery, dispatches; ingress/ (doorbell, router,
                      sequencer), timers/ (activation, scheduler), demo/ (director controls)
   core/              Epistemic Core: core.py (the Core seam), commit, calibration, expiry, asking, views;
-    v0/                EpistemicCoreV0, the facade the Runtime holds: one commit per handle
+    facade/            EpistemicCore, the facade the Runtime holds: one commit per handle
     ingestor/          gate → extract → jurisdiction, batch intake, trimming
     commander/         wakes, plans, tools, the exit check
     surface/           entries, primitives, verbs, categories, rendering (pure)
@@ -356,7 +362,7 @@ deprecate old); new message types use a namespace (`<app>.*`, or reserved `ppma.
 - **Async for I/O.** No blocking calls in request or lane paths.
 - **No global state.** Dependencies are passed in; `bootstrap` builds the object graph.
 - **Datetimes are timezone-aware UTC.** IDs are ULIDs.
-- **`EpistemicCoreV0.handle(trigger, profile)` is the single entry point** for every trigger,
+- **`EpistemicCore.handle(trigger, profile)` is the single entry point** for every trigger,
   every model question goes through `ask`, and every change through the `Committer` (ADR-0009 as
   amended by ADR-0026). Never add a second reasoning path; add a `Trigger` variant, a wake kind
   or a Runtime lane/profile.
@@ -413,7 +419,7 @@ failure locally with the same target.
 2. **Tier 2**: a maintainer reviews and adds `ready`. Only admins/maintainers; only on a green,
    non-draft, conflict-free head; new commits and title/body/base edits remove it.
 3. **Tier 3** (the fixture scenario gate) was removed with the fixture backend (#278): PPMA is
-   verified by function, through the system tests in tier 1 (`tests/api/test_v0_*.py`) and the
+   verified by function, through the system tests in tier 1 (`tests/api/test_system*.py, test_core_rules.py`) and the
    same flows live (`@pytest.mark.live`, by hand), spec §17.
 4. **Tier 4**: merge when `merge-gate` is green on the head commit and the branch is up to date
    with `main` (the ruleset will require both). Once `ready` is accepted, `merge-gate` goes green

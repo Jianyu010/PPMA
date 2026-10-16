@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from ppma.bootstrap.v0 import wire_v0
+from ppma.bootstrap.wiring import wire_core
 from ppma.core import records
 from ppma.core.calibration import FixedCalibrator
 from ppma.core.commit import Committer
@@ -36,7 +36,7 @@ def _build(
 ) -> tuple[Runtime, Committer]:
     ledger = InMemoryEventLedger(clock=lambda: NOW)
     committer = Committer(ledger, state, clock=lambda: NOW)
-    wired = wire_v0(
+    wired = wire_core(
         committer,
         state,
         ledger,

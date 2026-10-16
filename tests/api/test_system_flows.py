@@ -15,11 +15,11 @@ from typing import Any
 
 import pytest
 
-from ppma.bootstrap.v0 import wire_v0
+from ppma.bootstrap.wiring import wire_core
 from ppma.core.calibration import FixedCalibrator
 from ppma.core.commit import Committer
+from ppma.core.facade.imports import IMPORT_IDLE
 from ppma.core.triggers import BACKGROUND, SurfaceChangedTrigger, TimerTrigger
-from ppma.core.v0.imports import IMPORT_IDLE
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent, default_answer
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma.hyper_agent.ports.errors import TransientInferenceError
@@ -34,8 +34,8 @@ from ppma_contracts.converse import ConverseRequest
 from ppma_contracts.dispatches import DispatchList
 from ppma_contracts.standard import PPMA_IMPORT_FINISHED, PPMA_IMPORT_PROGRESS, PPMA_MEMORY_UPDATED
 from tests.api import helpers
-from tests.api import v0_helpers as v0
-from tests.api.v0_helpers import AUTH, JSON, SPACE
+from tests.api import system_helpers as v0
+from tests.api.system_helpers import AUTH, JSON, SPACE
 
 ADD_BLOCK = "notes.add_block"
 
@@ -534,7 +534,7 @@ async def test_restart_arms_a_pending_plan_step_and_requeues_the_wake(
     ledger = InMemoryEventLedger(clock=lambda: NOW)
     state = InMemoryStateStore(clock=lambda: NOW)
     committer = Committer(ledger, state, clock=lambda: NOW)
-    wired = wire_v0(
+    wired = wire_core(
         committer,
         state,
         ledger,
@@ -692,7 +692,7 @@ async def test_start_restores_an_open_import_before_anything_is_routed(tmp_path:
     ledger = InMemoryEventLedger(clock=lambda: NOW)
     state = InMemoryStateStore(clock=lambda: NOW)
     committer = Committer(ledger, state, clock=lambda: NOW)
-    wired = wire_v0(
+    wired = wire_core(
         committer,
         state,
         ledger,
