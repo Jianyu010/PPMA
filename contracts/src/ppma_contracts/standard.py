@@ -1,9 +1,9 @@
 """Payloads of reserved message types (docs/contract.md §4).
 
 The contract reserves a set of namespaces and defines their payload schemas:
-``command.outcome``, ``user.*``, ``policy.*``, ``ppma.*``, ``ui.*``, ``resources.read``
-and ``policy.set_threshold``. This module models each payload and registers the set so a
-``Message``'s payload can be validated against its declared type.
+``command.outcome``, ``user.*``, ``policy.*``, ``import.*``, ``ppma.*``, ``ui.*``,
+``resources.read`` and ``policy.set_threshold``. This module models each payload and registers
+the set so a ``Message``'s payload can be validated against its declared type.
 """
 
 import builtins
@@ -107,6 +107,52 @@ class DispatchUpdatedPayload(ContractModel):
     progress: Probability | None = None
 
 
+class ImportStartedPayload(ContractModel):
+    """An app opened an import session (``import.started``; docs/contract.md §4).
+
+    The envelope's ``correlation_id`` is the ``import_id``: every message carrying it belongs
+    to the session until ``import.finished`` or the idle timeout closes it.
+    """
+
+    import_id: NonEmptyStr
+    source: NonEmptyStr = Field(description="What is imported, free text (``diet history``).")
+    expected: int | None = Field(default=None, ge=0, description="Expected item count.")
+
+
+class ImportItemPayload(ContractModel):
+    """Material with no app event type (``import.item``): a file, a note, an export.
+
+    The material itself travels in the envelope's ``resources`` (``ResourceRef``: URI plus
+    media type); ``text`` is an optional inline note or caption.
+    """
+
+    text: str | None = None
+
+
+class ImportFinishedPayload(ContractModel):
+    """An app closed an import session (``import.finished``); batch intake runs."""
+
+    import_id: NonEmptyStr
+    count: int | None = Field(default=None, ge=0, description="Items the app sent, if known.")
+
+
+class ImportProgressPayload(ContractModel):
+    """PPMA's progress on an import session (``ppma.import_progress``), once per chunk."""
+
+    import_id: NonEmptyStr
+    chunks_done: int = Field(ge=0)
+    chunks_total: int = Field(ge=0)
+
+
+class ImportFinishedResultPayload(ContractModel):
+    """PPMA's final report on an import session (``ppma.import_finished``)."""
+
+    import_id: NonEmptyStr
+    events: int = Field(ge=0, description="Messages the session carried.")
+    entries_created: int = Field(ge=0, description="Memory entries created from them.")
+    failures: list[str] = Field(default_factory=list, description="Chunks or items that failed.")
+
+
 class UiNotifyArgs(ContractModel):
     """Arguments of the standard ``ui.notify`` command.
 
@@ -189,8 +235,13 @@ COMMAND_OUTCOME = "command.outcome"
 USER_CORRECTION = "user.correction"
 USER_REQUEST = "user.request"
 POLICY_CHANGED = "policy.changed"
+IMPORT_STARTED = "import.started"
+IMPORT_ITEM = "import.item"
+IMPORT_FINISHED = "import.finished"
 PPMA_MEMORY_UPDATED = "ppma.memory_updated"
 PPMA_DISPATCH_UPDATED = "ppma.dispatch_updated"
+PPMA_IMPORT_PROGRESS = "ppma.import_progress"
+PPMA_IMPORT_FINISHED = "ppma.import_finished"
 UI_NOTIFY = "ui.notify"
 UI_ASK = "ui.ask"
 UI_DELIVER_BRIEF = "ui.deliver_brief"
@@ -230,11 +281,26 @@ STANDARD_TYPES: Mapping[str, StandardType] = MappingProxyType(
         POLICY_CHANGED: StandardType(
             POLICY_CHANGED, Kind.EVENT, Direction.APP_TO_PPMA, PolicyChangedPayload
         ),
+        IMPORT_STARTED: StandardType(
+            IMPORT_STARTED, Kind.EVENT, Direction.APP_TO_PPMA, ImportStartedPayload
+        ),
+        IMPORT_ITEM: StandardType(
+            IMPORT_ITEM, Kind.EVENT, Direction.APP_TO_PPMA, ImportItemPayload
+        ),
+        IMPORT_FINISHED: StandardType(
+            IMPORT_FINISHED, Kind.EVENT, Direction.APP_TO_PPMA, ImportFinishedPayload
+        ),
         PPMA_MEMORY_UPDATED: StandardType(
             PPMA_MEMORY_UPDATED, Kind.EVENT, Direction.PPMA_TO_APP, MemoryUpdatedPayload
         ),
         PPMA_DISPATCH_UPDATED: StandardType(
             PPMA_DISPATCH_UPDATED, Kind.EVENT, Direction.PPMA_TO_APP, DispatchUpdatedPayload
+        ),
+        PPMA_IMPORT_PROGRESS: StandardType(
+            PPMA_IMPORT_PROGRESS, Kind.EVENT, Direction.PPMA_TO_APP, ImportProgressPayload
+        ),
+        PPMA_IMPORT_FINISHED: StandardType(
+            PPMA_IMPORT_FINISHED, Kind.EVENT, Direction.PPMA_TO_APP, ImportFinishedResultPayload
         ),
         UI_NOTIFY: StandardType(UI_NOTIFY, Kind.COMMAND, Direction.PPMA_TO_APP, UiNotifyArgs),
         UI_ASK: StandardType(UI_ASK, Kind.COMMAND, Direction.PPMA_TO_APP, UiAskArgs, UiAskResult),

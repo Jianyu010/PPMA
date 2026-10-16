@@ -172,6 +172,20 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `inferred`), so an added value is additive; `breaking.py` lowers oasdiff's
   `response-property-enum-value-added` to `info` (`contracts/oasdiff-levels.txt`). `app` is back on
   the public `StatementOrigin` (reverting the #243 stopgap).
+- 2026-10-16 — **Epistemic Core v0 built alongside the pipeline (#281, PR #291, on
+  `route-a/real-model` after #282 merged `main` into it)**: `--core v0` selects the Core of
+  `docs/specs/epistemic-core-v0.md` (surface of entries, plug-ins as state, the skeleton and
+  readable `explain`, the Ingestor, import sessions with batch intake, the Commander with
+  plans and missions through `ask`, trimming) over the same Runtime and stores; `--agent
+  {fake,claude-code,openai}` names the agent behind every model question. `--core legacy`
+  (default) and the fixture take are unchanged. Contract: `import.*` session types and
+  `Explanation.summary`/`steps` (additive), and `import` becomes a reserved namespace, so the
+  package is `0.3.0` (unreleased; a minor bump, since an app id 0.2.0 accepted is now invalid).
+  Review fixes after the first round (Codex): `Core.start()` restores the open-import flag and
+  seeds plug-ins on every generation, stale timer triggers do nothing, every NOOP is a committed
+  decision, import chunks run the post-entry hooks, the demo agent reads the demo clock. The plan
+  and its deviations from the spec: `docs/plans/2026-10-16-core-v0-implementation.md` (§12);
+  ADRs follow on acceptance.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
@@ -285,7 +299,8 @@ The contract is what app repos depend on. Treat every change as a public API cha
 
 Rules: new fields are optional with defaults; never rename or retype a field in place (add new,
 deprecate old); new message types use a namespace (`<app>.*`, or reserved `ppma.*`, `command.*`,
-`user.*`, `policy.*`, `ui.*`, `resources.*`, `converse.*`); one tool per effect (`add_block` / `delete_block`).
+`user.*`, `policy.*`, `import.*`, `ui.*`, `resources.*`, `converse.*`); one tool per effect
+(`add_block` / `delete_block`).
 
 ## 7. Working on core
 

@@ -1,0 +1,27 @@
+{
+  "description": "PPMA's progress on an import session (``ppma.import_progress``), once per chunk.",
+  "properties": {
+    "chunks_done": {
+      "minimum": 0,
+      "title": "Chunks Done",
+      "type": "integer"
+    },
+    "chunks_total": {
+      "minimum": 0,
+      "title": "Chunks Total",
+      "type": "integer"
+    },
+    "import_id": {
+      "minLength": 1,
+      "title": "Import Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "import_id",
+    "chunks_done",
+    "chunks_total"
+  ],
+  "title": "ImportProgressPayload",
+  "type": "object"
+}

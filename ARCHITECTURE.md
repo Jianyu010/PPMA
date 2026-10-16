@@ -281,6 +281,56 @@ stored by Storage and written only through `commit`. Only the Epistemic Core use
 of that component, not a peer (decided 2026-10-13; moved inside `core/` by #186). Details in §4
 and §5.
 
+### Epistemic Core v0 — `src/ppma/core/{surface,plugins,skeleton,ingestor,commander,v0}/` (built; `--core v0`)
+
+The Core rebuilt around one idea (spec `docs/specs/epistemic-core-v0.md`, PPMA#256/#281): **the
+surface is everything a model ever sees, and every model call goes through one boundary**,
+`ask` (`hyper_agent/ports/ask.py`). Built beside the pipeline above and selected in `bootstrap`
+with `--core v0`; `--core legacy` (the default) is unchanged and stays the 2026-10-21 fallback.
+The implementation plan (`docs/plans/2026-10-16-core-v0-implementation.md`) is the map of the
+modules and their record shapes; its §12 lists where the code deviates from the spec and why.
+
+- **Surface** (`core/surface/`, pure) ─ an *entry* (claim, origin, confidence, tier, `until`,
+  links, evidence as replicas) replaces the memory item and the hub; nine primitives enforce the
+  only memory rules (ids exist, retired entries are read-only, origin comes from the event's real
+  source, an app's or the user's own record changes only by them, the Core may retire attention);
+  nine verbs are data over the primitives; ten categories are data the model reads; the external
+  and internal surfaces are a derived split by confidence (default 0.5); rendering never shows a
+  replica. Chunking and size measurement live here too.
+- **Plug-ins** (`core/plugins/`) ─ categories, verbs, app usage instructions and the suite guide
+  are state records in `SYSTEM_SPACE`, read on every call, extension-only (namespaced, never a
+  built-in or another app's), each version a skeleton node (`register_plugin`, `--plugins`,
+  `--suite-guide`).
+- **Skeleton** (`core/skeleton/`) ─ the permanent record: a node per event, entry, decision,
+  command, outcome, mission, plan and plug-in version with typed links and a one-line summary,
+  written in the same commit as the change; `explain` reads it and returns a readable `summary`
+  and `steps` (contract: additive).
+- **Ingestor** (`core/ingestor/`) ─ gate → extract → jurisdiction → one commit per event, each
+  stage one `ask`; `user.*`, outcomes and mission reports skip the gate; jurisdiction's verbs are
+  validated against the primitives and the invalid ones dropped with their reason; batch intake
+  (an import session) chunks the history and runs extract and jurisdiction per chunk; the trimming
+  pass runs when the rendered surface passes the threshold (64k estimated tokens).
+- **Commander** (`core/commander/`) ─ wakes on an external surface change, an answer or outcome,
+  a due plan step, an entry's `until`, or a finished batch; one `ask` with the surface, the open
+  work, the tools (manifests, usage instructions, the standard `ui.*` commands) and the guide;
+  per-command validation records an unknown tool as an unmet capability and issues the rest;
+  `about` binds commands, dispatches and plans to entries; plans are committed timers (effect
+  steps issue with no model call); the exit check decides keep, act or let go.
+- **Facade** (`core/v0/`) ─ `EpistemicCoreV0` behind the `Core` Protocol the Runtime holds: one
+  commit per handle with an optimistic version, wakes as `surface/wake/*` records consumed by the
+  Commander's commit (coalescing and restart recovery follow from state), fired timers completed
+  in their own commit, durable command expiries, import sessions resumable across a lane retry,
+  `about_me` as the external surface, every failure contained and recorded (`ppma.trigger_failed`
+  plus an explainable NOOP); every NOOP is a committed decision, so `explain` answers for each id
+  the Runtime sees. `Core.start()` runs before the Runtime routes anything, on every generation:
+  it restores the open-import flag from state and seeds the configured plug-ins. v0 does not run
+  through `Deliberation.run`: it is a second Core selected by `--core`, with one `handle` entry
+  point of its own (plan §12, deviation 13). `core/asking.py` is the Core's side of `ask`: the
+  preamble, typed JSON asks and the cost per decision.
+- **Agents** (`hyper_agent/adapters/agents/`) ─ `fake` (scriptable per task; every test),
+  headless Claude Code (`claude -p`, the development agent), OpenAI-compatible, record/replay, a
+  routing table by task and media class; missions run as one `mission.run` ask (`AskHarness`).
+
 ### Missions — `src/ppma/missions/` (scope: ADR pending, #169; tracker #172)
 
 Delegated work that can live for days. A mission has a goal and a lifetime, its own sandbox, a budget
@@ -377,9 +427,10 @@ import only `common` and the component's own `_common`). Until then, CI enforces
 | API | `api.app`, `api.sse`, `api.auth`, `api.demo` (`/_demo` only) | `recall` read route and MCP (ADR-0020, #94) |
 | Runtime | `runtime.service`, `lanes`, `delivery`, `dispatches`; `runtime.ingress.{doorbell, router, sequencer}`; `runtime.timers.{activation, scheduler}`; `runtime.demo.{controller, clock, tap, activity, ids}` | command delivery/expiry recovery (#92) |
 | Epistemic Core | `core.core`, `triggers`, `decisions`, `records`, `observations`, `deliberation`, `gate`, `calibration`, `expiry`, `commit`, `views`; `core.pipeline` (`intake`, `surface`, `dispatch`, `pending`, `plans`, `sources`, `timers`, `context_select`, `dispatch_scope`); memory kernel `core.memory.*` (item/replica/category types, reducer, verbs, support, policies, hub/surface) | production model-backed intake/action; flow-policy check (#137) |
+| Epistemic Core v0 | `core.v0` (facade: `commits`, `events`, `wake`, `timers`, `imports`); `core.asking`; `core.surface.*` (entry, primitives, verbs, categories, render, chunking, size); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, tools, wakes, work); `core.views_v0` | retire the legacy pipeline after the demo (#278); media routing live; Codex/opencode agents |
 | Missions | `missions.sandbox`, `worker`, `staging` | scope (#169); long-lived missions (#170); durability (#171); isolation (#164) |
 | Storage | `storage.ports.read`, `write`; `storage.adapters.memory`, `sqlite` | other backends; a derived index builder |
-| HyperAgent | `hyper_agent.ports.{types, models, harness, errors}`; `hyper_agent.adapters.models.{fake, replay, demo, llm, gate}`, `adapters.harnesses.{fake, replay, demo, llm}`, `adapters.replay.{cassette, fixtures, fixture_times}` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
+| HyperAgent | `hyper_agent.ports.{types, models, harness, errors, ask}`; `hyper_agent.adapters.agents.{fake, claude_code, openai_compat, replay, routing}`, `adapters.harnesses.ask`; `hyper_agent.adapters.models.{fake, replay, demo, llm, gate}`, `adapters.harnesses.{fake, replay, demo, llm}`, `adapters.replay.{cassette, fixtures, fixture_times}` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
 | Common | `common` (empty) | boundary types and Protocols (#152) |
 | Composition | `bootstrap.build(profile)`, `bootstrap.demo_config`, `cli` | category/operation/policy registration lists |
 

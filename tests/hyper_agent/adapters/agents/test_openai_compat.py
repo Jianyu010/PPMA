@@ -1,0 +1,201 @@
+"""Tests for ``OpenAIAgent`` in ``ppma.hyper_agent.adapters.agents.openai_compat``.
+
+Every test injects a fake ``post`` transport into the existing ``LLMClient``; no socket opens.
+"""
+
+import asyncio
+import email.message
+import urllib.error
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
+from ppma.hyper_agent.adapters.models.llm import LLMClient, LLMTransientError
+from ppma.hyper_agent.ports import (
+    AnswerShapeError,
+    AskBudget,
+    AskRequest,
+    Attachment,
+    ContextBlock,
+    JsonShape,
+    OptionsShape,
+    PermanentInferenceError,
+    TextShape,
+    Usage,
+    is_transient,
+)
+
+FIXED_TIME = datetime(2026, 10, 16, 8, 0, 0, tzinfo=UTC)
+SCHEMA = {
+    "type": "object",
+    "properties": {"verdict": {"enum": ["digest", "noise"]}},
+    "required": ["verdict"],
+}
+
+
+JSON_SHAPE = JsonShape(SCHEMA)
+DEFAULT_BUDGET = AskBudget()
+
+
+def _fixed_clock() -> datetime:
+    return FIXED_TIME
+
+
+def _response(content: str, *, request_id: str = "req-1") -> dict[str, Any]:
+    return {
+        "id": request_id,
+        "model": "test-model",
+        "choices": [{"message": {"role": "assistant", "content": content}}],
+        "usage": {"prompt_tokens": 3, "completion_tokens": 5},
+    }
+
+
+def _http_error(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("http://x", code, "boom", email.message.Message(), None)
+
+
+class FakeTransport:
+    def __init__(self, responses: list[dict[str, Any] | Exception]) -> None:
+        self.responses = responses
+        self.calls: list[tuple[str, dict[str, str], dict[str, Any], float]] = []
+
+    def __call__(
+        self, url: str, headers: dict[str, str], body: dict[str, Any], timeout: float
+    ) -> dict[str, Any]:
+        self.calls.append((url, headers, body, timeout))
+        item = self.responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def _agent(transport: FakeTransport) -> OpenAIAgent:
+    client = LLMClient(
+        base_url="http://127.0.0.1:18081/v1", model="test-model", post=transport, retry_delay=0.0
+    )
+    return OpenAIAgent(client, clock=_fixed_clock)
+
+
+def _request(
+    shape: TextShape | JsonShape | OptionsShape = JSON_SHAPE,
+    budget: AskBudget = DEFAULT_BUDGET,
+    attachments: tuple[Attachment, ...] = (),
+) -> AskRequest:
+    return AskRequest(
+        task="ingest.gate",
+        instructions="Preamble.",
+        question="Digest?",
+        shape=shape,
+        context=(ContextBlock("NOW", '"2026-10-16T08:00:00Z"'),),
+        attachments=attachments,
+        budget=budget,
+    )
+
+
+def test_data_uri_attachments_are_resolved_before_the_body_is_rendered() -> None:
+    transport = FakeTransport([_response("ok")])
+    agent = _agent(transport)
+    request = _request(
+        TextShape(),
+        attachments=(
+            Attachment("note.txt", "", uri="data:text/plain,hi%20there"),
+            Attachment("scan.png", "image/png", uri="data:image/png;base64,iVBORw0KGgo="),
+            Attachment("doc.pdf", "application/pdf", uri="file:///tmp/doc.pdf"),
+        ),
+    )
+    assert asyncio.run(agent.ask(request)).text == "ok"
+    (_url, _headers, body, _timeout) = transport.calls[0]
+    content = body["messages"][1]["content"]
+    assert "- note.txt (text/plain):\n```\nhi there\n```" in content
+    assert "- scan.png (image/png), 8 bytes: binary, not readable by this agent" in content
+    assert "- doc.pdf (application/pdf): file:///tmp/doc.pdf" in content
+    assert "data:" not in content
+
+
+def test_malformed_data_uri_is_permanent_and_makes_no_call() -> None:
+    transport = FakeTransport([_response("never")])
+    request = _request(
+        TextShape(), attachments=(Attachment("scan.png", "image/png", uri="data:image/png"),)
+    )
+    with pytest.raises(PermanentInferenceError, match=r"scan\.png"):
+        asyncio.run(_agent(transport).ask(request))
+    assert transport.calls == []
+
+
+def test_json_shape_uses_json_mode_and_splits_system_from_body() -> None:
+    transport = FakeTransport([_response('{"verdict": "digest"}')])
+    agent = _agent(transport)
+    answer = asyncio.run(agent.ask(_request(budget=AskBudget(max_seconds=7.0, max_tokens=50))))
+    assert answer.json == {"verdict": "digest"}
+    assert answer.calls == 1
+    assert answer.calibrated is False
+    assert answer.usage == Usage(input_tokens=3, output_tokens=5)
+    assert answer.provenance.adapter == "openai"
+    assert answer.provenance.model == "test-model"
+    assert answer.provenance.request_id == "req-1"
+    assert answer.provenance.at == FIXED_TIME
+    assert agent.name == "openai"
+    (_url, _headers, body, timeout) = transport.calls[0]
+    assert body["response_format"] == {"type": "json_object"}
+    assert body["max_tokens"] == 50
+    assert timeout == 7.0
+    assert body["messages"][0] == {"role": "system", "content": "Preamble."}
+    user = body["messages"][1]
+    assert user["role"] == "user"
+    assert user["content"].startswith("### NOW\n")
+    assert "Preamble." not in user["content"]
+    assert "Answer with JSON matching this schema" in user["content"]
+
+
+def test_shape_failure_is_reasked_once_with_the_previous_answer() -> None:
+    transport = FakeTransport(
+        [_response('{"verdict": "maybe"}'), _response('{"verdict": "noise"}', request_id="r2")]
+    )
+    answer = asyncio.run(_agent(transport).ask(_request()))
+    assert answer.json == {"verdict": "noise"}
+    assert answer.calls == 2
+    assert answer.usage == Usage(input_tokens=6, output_tokens=10)
+    assert answer.provenance.request_id == "r2"
+    messages = transport.calls[1][2]["messages"]
+    assert messages[2] == {"role": "assistant", "content": '{"verdict": "maybe"}'}
+    assert messages[3]["role"] == "user"
+    assert messages[3]["content"].startswith(
+        "Your previous answer did not match the required shape: $.verdict"
+    )
+
+
+def test_second_shape_failure_is_permanent() -> None:
+    transport = FakeTransport([_response("nope"), _response("still nope")])
+    with pytest.raises(AnswerShapeError, match="twice"):
+        asyncio.run(_agent(transport).ask(_request()))
+    assert len(transport.calls) == 2
+
+
+def test_text_and_options_shapes_are_plain_completions() -> None:
+    transport = FakeTransport([_response("hello"), _response("'ignore'")])
+    agent = _agent(transport)
+    assert asyncio.run(agent.ask(_request(TextShape()))).text == "hello"
+    assert "response_format" not in transport.calls[0][2]
+    options = asyncio.run(agent.ask(_request(OptionsShape(("attend", "ignore"))))).options
+    assert options == {"attend": 0.0, "ignore": 1.0}
+    assert "response_format" not in transport.calls[1][2]
+
+
+@pytest.mark.parametrize("code", [429, 503])
+def test_transient_transport_failure_passes_through(code: int) -> None:
+    transport = FakeTransport([_http_error(code), _http_error(code)])
+    with pytest.raises(LLMTransientError) as info:
+        asyncio.run(_agent(transport).ask(_request()))
+    assert is_transient(info.value)
+
+
+def test_other_llm_errors_are_permanent() -> None:
+    transport = FakeTransport([_http_error(400)])
+    with pytest.raises(PermanentInferenceError, match="HTTP 400") as info:
+        asyncio.run(_agent(transport).ask(_request()))
+    assert not is_transient(info.value)
+    empty = FakeTransport([{"choices": []}])
+    with pytest.raises(PermanentInferenceError, match="no choices"):
+        asyncio.run(_agent(empty).ask(_request()))

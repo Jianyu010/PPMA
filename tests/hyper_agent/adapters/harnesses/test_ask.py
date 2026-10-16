@@ -1,0 +1,98 @@
+"""``AskHarness``: a mission is one ``mission.run`` ask; failures are proposals, not exceptions."""
+
+import asyncio
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
+from ppma.hyper_agent.ports import Budget, ContextItem, DispatchEnvelope, DispatchOutcome
+from ppma.hyper_agent.ports.errors import PermanentInferenceError, TransientInferenceError
+
+NOW = datetime(2026, 10, 16, 9, 0, tzinfo=UTC)
+
+
+def _clock() -> datetime:
+    return NOW
+
+
+def _envelope(tmp_path: Path, seconds: int = 60) -> DispatchEnvelope:
+    return DispatchEnvelope(
+        dispatch_id="d-1",
+        goal="Find out whether the night's heart rate is a concern",
+        completion_criteria=("a verdict",),
+        context=(ContextItem(ref="context", content="HR 110 at 02:14"),),
+        tool_scope=("health.schedule_ecg",),
+        budget=Budget(max_wall_seconds=seconds, max_tokens=5000),
+        deadline=NOW,
+        stop_conditions=(),
+        workspace=tmp_path,
+    )
+
+
+def test_mission_answer_becomes_a_proposal(tmp_path: Path) -> None:
+    agent = FakeAgent(
+        {
+            "mission.run": {
+                "outcome": "completed",
+                "report": "Likely benign; monitor for 3 days.",
+                "evidence": ["one reading"],
+                "proposed": {
+                    "commands": [
+                        {"target": "health", "type": "health.schedule_ecg", "args": {"n": 3}}
+                    ],
+                    "plan": {"ends": "2026-10-19T09:00:00+00:00", "steps": []},
+                },
+            }
+        },
+        clock=_clock,
+    )
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path)))
+
+    assert result.outcome is DispatchOutcome.COMPLETED
+    assert result.report.startswith("Likely benign")
+    assert result.evidence == ("one reading",)
+    assert result.proposed_delta is not None
+    assert result.proposed_delta["commands"][0]["type"] == "health.schedule_ecg"
+    assert result.provenance.adapter == "ask:fake"
+    request = agent.requests[-1]
+    assert request.task == "mission.run"
+    assert [block.label for block in request.context] == [
+        "NOW",
+        "GOAL",
+        "CONTEXT",
+        "COMPLETION",
+        "DEADLINE",
+    ]
+    assert [tool.name for tool in request.tools] == ["health.schedule_ecg"]
+    assert request.budget.max_seconds == 60.0
+    assert request.budget.max_tokens == 5000
+
+
+def test_permanent_failure_is_a_failed_proposal(tmp_path: Path) -> None:
+    agent = FakeAgent({"mission.run": PermanentInferenceError("boom")}, clock=_clock)
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path)))
+    assert result.outcome is DispatchOutcome.FAILED
+    assert "boom" in result.log
+    assert result.proposed_delta is None
+
+
+def test_answer_that_does_not_fit_is_failed(tmp_path: Path) -> None:
+    agent = FakeAgent({"mission.run": lambda request: {"outcome": "done"}}, clock=_clock)
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path)))
+    assert result.outcome is DispatchOutcome.FAILED
+
+
+def test_transient_failure_propagates(tmp_path: Path) -> None:
+    agent = FakeAgent({"mission.run": TransientInferenceError("429")}, clock=_clock)
+    with pytest.raises(TransientInferenceError):
+        asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path)))
+
+
+def test_spent_budget_times_out_without_asking(tmp_path: Path) -> None:
+    agent = FakeAgent(clock=_clock)
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path, seconds=0)))
+    assert result.outcome is DispatchOutcome.TIMED_OUT
+    assert agent.requests == []

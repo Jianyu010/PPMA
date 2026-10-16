@@ -1,0 +1,128 @@
+"""Entries: the one thing PPMA holds, in the shape it is stored (spec §4).
+
+Frozen Pydantic models because entries are state values: ``model_dump(mode="json")`` and
+``model_validate`` round-trip them. Every timestamp is a timezone-aware UTC ``datetime``; a naive
+value is rejected at the boundary. The evidence list is the one part of an entry that never
+leaves the Core (spec §14 rule 6): ``render`` shows only its count.
+"""
+
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Annotated, Literal
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+
+
+def ensure_utc(value: datetime) -> datetime:
+    """Reject naive datetimes and normalise aware ones to UTC."""
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("datetime must be timezone-aware (UTC)")
+    return value.astimezone(UTC)
+
+
+type AwareUtc = Annotated[datetime, AfterValidator(ensure_utc)]
+"""A timezone-aware UTC ``datetime``."""
+
+type JsonPrimitive = str | int | float | bool | None
+
+type JsonValue = JsonPrimitive | list[JsonValue] | dict[str, JsonValue]
+"""A JSON-serialisable value: claim data, verb arguments, rendered blocks."""
+
+
+class Origin(StrEnum):
+    """Where an entry came from (spec §4). Derived by the Core, never claimed by a model."""
+
+    USER = "user"
+    APP = "app"
+    EXTRACTED = "extracted"
+    INFERRED = "inferred"
+
+
+class Tier(StrEnum):
+    """Long-term (profile) or short-term (situation, carries an ``until``) (spec §2)."""
+
+    PROFILE = "profile"
+    SITUATION = "situation"
+
+
+class LinkKind(StrEnum):
+    """The typed relations between entries (spec §4)."""
+
+    EVIDENCE_FOR = "evidence_for"
+    DERIVED_FROM = "derived_from"
+    ABOUT = "about"
+    CONTRADICTS = "contradicts"
+    PART_OF = "part_of"
+
+
+class _Frozen(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+
+class Link(_Frozen):
+    """A typed link to another entry."""
+
+    kind: LinkKind
+    to: str
+
+
+class Evidence(_Frozen):
+    """A replica: one observation from one ledger event. Never rendered on a surface."""
+
+    event_id: str
+    at: AwareUtc
+    summary: str
+
+
+class Lifecycle(_Frozen):
+    """Active or retired; a retired entry stays in history with its reason and successor."""
+
+    state: Literal["active", "retired"] = "active"
+    replaced_by: str | None = None
+    reason: str | None = None
+
+
+class Times(_Frozen):
+    """When the entry was first seen, last seen (evidence) and last changed."""
+
+    first_seen: AwareUtc
+    last_seen: AwareUtc
+    last_changed: AwareUtc
+
+
+class Claim(_Frozen):
+    """One readable line plus the structured data that matters, per the category."""
+
+    text: str
+    data: dict[str, JsonValue] = Field(default_factory=dict)
+
+
+class Entry(_Frozen):
+    """One thing PPMA holds: identity, current claim, origin, confidence, tier, links, evidence."""
+
+    entry_id: str
+    category: str
+    claim: Claim
+    origin: Origin
+    source_app: str | None = None
+    confidence: float = Field(ge=0.0, le=1.0)
+    tier: Tier
+    tier_reason: str | None = None
+    until: AwareUtc | None = None
+    links: tuple[Link, ...] = ()
+    lifecycle: Lifecycle = Lifecycle()
+    times: Times
+    evidence: tuple[Evidence, ...] = ()
+
+    @property
+    def active(self) -> bool:
+        """True while the entry is on a surface (not retired)."""
+        return self.lifecycle.state == "active"
+
+    def has_link(self, kind: LinkKind, to: str) -> bool:
+        """True when ``kind -> to`` is already recorded."""
+        return any(link.kind is kind and link.to == to for link in self.links)
+
+
+type Entries = dict[str, Entry]
+"""A working copy of a space's entries by id; the primitives mutate it in place."""

@@ -1,0 +1,163 @@
+"""A space's surfaces as the Ingestor reads them: entries, open work, thresholds (plan §7, §9.3).
+
+``load`` reads the active entries (``surface/entries/*``) and the open work records
+(``surface/work/*``) through the ``StateReader``; ``Surfaces`` splits the entries by threshold and
+renders the two blocks. A stored record that no longer parses is skipped with a WARNING, never
+raised: one bad record must not stop intake (spec §14 rule 11).
+"""
+
+import logging
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from pydantic import ValidationError
+
+from ppma.core.ingestor.prompts import surface_blocks
+from ppma.core.surface.entry import Entries, Entry, ensure_utc
+from ppma.core.surface.render import OpenWorkItem, render_surface, split
+from ppma.core.surface.size import measure
+from ppma.hyper_agent.ports.ask import ContextBlock
+from ppma.storage.ports.read import StateReader
+
+logger = logging.getLogger(__name__)
+
+ENTRIES_PREFIX = "surface/entries/"
+WORK_PREFIX = "surface/work/"
+WAKE_PREFIX = "surface/wake/"
+SETTLED = "settled"
+
+
+def entry_key(entry_id: str) -> str:
+    """``surface/entries/<entry_id>``."""
+    return f"{ENTRIES_PREFIX}{entry_id}"
+
+
+def wake_key(decision_id: str) -> str:
+    """``surface/wake/<decision_id>``."""
+    return f"{WAKE_PREFIX}{decision_id}"
+
+
+class Thresholds(Mapping[str, float]):
+    """Per-category thresholds over a default: ``thresholds[category]`` always answers.
+
+    Iteration and ``len`` cover the overrides only; ``split`` reads through ``get``.
+    """
+
+    def __init__(self, overrides: Mapping[str, float], default: float) -> None:
+        self._overrides = dict(overrides)
+        self.default = default
+
+    def __getitem__(self, category: str) -> float:
+        return self._overrides.get(category, self.default)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._overrides)
+
+    def __len__(self) -> int:
+        return len(self._overrides)
+
+
+def _open_work_item(value: Mapping[str, Any]) -> OpenWorkItem | None:
+    kind = value.get("kind")
+    if kind not in ("command", "dispatch"):
+        return None
+    title = value.get("title") or value.get("type") or value.get("goal") or kind
+    since = value.get("issued_at")
+    if isinstance(since, str):
+        since = datetime.fromisoformat(since)
+    if not isinstance(since, datetime):
+        raise ValueError("a work record needs an issued_at time")
+    return OpenWorkItem(
+        kind=kind,
+        id=str(value.get("id", "")),
+        title=str(title),
+        status=str(value.get("status", "open")),
+        answer=value.get("answer"),
+        since=ensure_utc(since),
+    )
+
+
+async def load_entries(state: StateReader, space: str) -> Entries:
+    """Every stored entry of the space (active and retired), by id."""
+    entries: Entries = {}
+    for record in await state.list(space, prefix=ENTRIES_PREFIX):
+        try:
+            entry = Entry.model_validate(record.value)
+        except ValidationError as exc:
+            logger.warning("Entry %r does not parse; skipped: %s", record.key, exc)
+            continue
+        entries[entry.entry_id] = entry
+    return entries
+
+
+async def load_open_work(state: StateReader, space: str) -> dict[str, list[OpenWorkItem]]:
+    """The open work (commands, dispatches not yet settled) per entry it is ``about``."""
+    found: dict[str, list[OpenWorkItem]] = {}
+    for record in await state.list(space, prefix=WORK_PREFIX):
+        value = record.value
+        if value.get("status") == SETTLED:
+            continue
+        try:
+            item = _open_work_item(value)
+        except (ValidationError, ValueError, TypeError) as exc:
+            logger.warning("Work record %r does not parse; skipped: %s", record.key, exc)
+            continue
+        if item is None:
+            continue
+        about = value.get("about")
+        for entry_id in about if isinstance(about, list) else ():
+            if isinstance(entry_id, str):
+                found.setdefault(entry_id, []).append(item)
+    return found
+
+
+@dataclass
+class Surfaces:
+    """A working copy of the entries with what renders them: open work and thresholds."""
+
+    entries: Entries
+    open_work: Mapping[str, Sequence[OpenWorkItem]]
+    thresholds: Thresholds
+    before: Entries = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.before = dict(self.entries)
+
+    def split(self) -> tuple[list[Entry], list[Entry]]:
+        """The active entries by surface, ``(external, internal)``."""
+        return split(self.entries.values(), self.thresholds)
+
+    def blocks(self) -> tuple[ContextBlock, ContextBlock]:
+        """``SURFACE_EXTERNAL`` and ``SURFACE_INTERNAL`` as they stand now."""
+        external, internal = self.split()
+        return surface_blocks(external, internal, self.open_work)
+
+    def size(self) -> int:
+        """The rendered size of both surfaces, in estimated tokens."""
+        external, internal = self.split()
+        return measure(
+            render_surface(external, self.open_work), render_surface(internal, self.open_work)
+        )
+
+    def is_external(self, entry: Entry) -> bool:
+        """Whether ``entry`` is (or was) on the external surface."""
+        return entry.active and entry.confidence >= self.thresholds[entry.category]
+
+    def changed_ids(self) -> tuple[str, ...]:
+        """The ids created or changed since the working copy was taken, in id order."""
+        return tuple(
+            entry_id
+            for entry_id, entry in sorted(self.entries.items())
+            if self.before.get(entry_id) != entry
+        )
+
+
+async def load(
+    state: StateReader, space: str, *, thresholds: Mapping[str, float], default: float
+) -> Surfaces:
+    """The space's surfaces: its entries and open work, with the thresholds in force."""
+    entries = await load_entries(state, space)
+    open_work = await load_open_work(state, space)
+    return Surfaces(entries, open_work, Thresholds(thresholds, default))

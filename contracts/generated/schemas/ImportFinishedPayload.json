@@ -1,0 +1,29 @@
+{
+  "description": "An app closed an import session (``import.finished``); batch intake runs.",
+  "properties": {
+    "count": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Items the app sent, if known.",
+      "title": "Count"
+    },
+    "import_id": {
+      "minLength": 1,
+      "title": "Import Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "import_id"
+  ],
+  "title": "ImportFinishedPayload",
+  "type": "object"
+}

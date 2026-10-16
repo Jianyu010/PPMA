@@ -9,9 +9,10 @@ The Core never imports or touches Runtime.
 """
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from typing import Any, Protocol
 
 from ppma.core.calibration import Calibrator
 from ppma.core.commit import Applied, Committer
@@ -29,7 +30,7 @@ from ppma.core.triggers import (
     Trigger,
     UserMessageTrigger,
 )
-from ppma.storage.ports.read import LedgerEntry
+from ppma.storage.ports.read import LedgerEntry, StateRecord
 from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Message
 from ppma_contracts.ids import new_ulid
@@ -86,6 +87,9 @@ class EpistemicCore:
         self._horizon = clock if horizon is None else horizon
         self._space_locks: dict[str, asyncio.Lock] = {}
 
+    async def start(self) -> None:
+        """Nothing to restore: the legacy pipeline keeps no in-memory flags (the v0 facade does)."""
+
     async def ingest(self, message: Message) -> Ingested:
         """Record an inbound app event through the ledger (dedupe is the ledger's concern)."""
         result = await self._committer.record_inbound(message)
@@ -109,6 +113,20 @@ class EpistemicCore:
         return ManifestReceipt(
             app=manifest.app, version=manifest.version, registered_at=record.updated_at
         )
+
+    async def register_plugin(
+        self, kind: str, name: str, body: Mapping[str, Any], *, registered_by: str
+    ) -> StateRecord:
+        """Plug-ins are a v0 feature (spec §12); the legacy core has none."""
+        raise NotImplementedError("the legacy core has no plug-ins; run with --core v0")
+
+    def import_open(self, space: str) -> bool:
+        """Import sessions are a v0 feature (spec §6.6); the legacy core holds none."""
+        return False
+
+    def open_import_id(self, space: str) -> str | None:
+        """The open session's id; the legacy core holds none."""
+        return None
 
     async def handle(
         self,
@@ -331,3 +349,53 @@ class EpistemicCore:
                 return space, None, None, None, f"surface:{version}"
             case _:
                 raise TypeError(f"unhandled trigger type: {type(trigger).__name__}")
+
+
+class Core(Protocol):
+    """What the Runtime and the API need from a Core (plan 2026-10-16 §9.2).
+
+    Implemented by ``EpistemicCore`` (the legacy pipeline) and ``ppma.core.v0.EpistemicCoreV0``;
+    ``bootstrap`` picks one per ``--core``. Everything here commits through the ``Committer``.
+    """
+
+    async def start(self) -> None: ...
+
+    async def ingest(self, message: Message) -> Ingested: ...
+
+    async def hold_inbound(self, message: Message, arrival: int) -> bool: ...
+
+    async def release_inbound(self, space: str, message_id: str) -> None: ...
+
+    async def held_inbound(self) -> list[tuple[int, Message]]: ...
+
+    async def register_manifest(self, manifest: AppManifest) -> ManifestReceipt: ...
+
+    async def register_plugin(
+        self, kind: str, name: str, body: Mapping[str, Any], *, registered_by: str
+    ) -> StateRecord: ...
+
+    def import_open(self, space: str) -> bool: ...
+
+    def open_import_id(self, space: str) -> str | None: ...
+
+    async def handle(
+        self,
+        trigger: Trigger,
+        profile: Profile,
+        *,
+        on_delta: Callable[[str], Awaitable[None]] | None = None,
+    ) -> Handled: ...
+
+    async def record_failure(
+        self, trigger: Trigger, reason: str, *, permanent: bool
+    ) -> Applied: ...
+
+    async def dispatch_status(
+        self,
+        space: str,
+        dispatch_id: str,
+        status: DispatchStatus,
+        *,
+        progress: float | None = None,
+        summary: str | None = None,
+    ) -> Applied: ...

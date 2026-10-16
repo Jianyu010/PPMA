@@ -399,3 +399,11 @@ async def test_two_unanswered_requests_each_get_an_acknowledgement() -> None:
         "request:r-1",
         "request:r-2",
     ]
+
+
+@pytest.mark.anyio
+async def test_legacy_core_has_no_import_sessions_and_no_plugins() -> None:
+    core, _, _, _ = _core()
+    assert core.import_open(_SPACE) is False
+    with pytest.raises(NotImplementedError, match="--core v0"):
+        await core.register_plugin("verbs", "x", {"name": "x"}, registered_by="notes")

@@ -302,3 +302,52 @@ def test_decision_trigger_kinds_name_their_source() -> None:
         )
     _, page = tap.snapshot(_SPACE, after=0, limit=10)
     assert {entry["trigger"]["ref"]: entry["trigger"]["kind"] for entry in page} == refs
+
+
+def test_v0_surface_entries_render_as_about_me_memory_and_plans_as_plans() -> None:
+    tap = DemoTap(CursorPool())
+    key = "surface/entries/e1"
+    entry = {
+        "entry_id": "e1",
+        "category": "episode",
+        "claim": {"text": "Lunch 1200 kcal", "data": {}},
+        "origin": "app",
+        "confidence": 1.0,
+        "tier": "situation",
+        "lifecycle": {"state": "active"},
+        "evidence": [{"event_id": "ev1", "at": _AT.isoformat(), "summary": "secret replica"}],
+    }
+    tap.observe(_state(_SPACE, "d1", (key, entry)))
+    tap.observe(_state(_SPACE, "d2", (key, {**entry, "confidence": 0.9})))
+    tap.observe(
+        _state(_SPACE, "d3", (key, {**entry, "lifecycle": {"state": "retired", "reason": "done"}}))
+    )
+    tap.observe(
+        _state(
+            _SPACE,
+            "d4",
+            ("surface/plans/p1", {"version": 2, "status": "active", "steps": [{}, {}]}),
+        )
+    )
+
+    _, page = tap.snapshot(_SPACE, after=0, limit=10)
+    memory = [item for item in page if item["kind"] == "memory"]
+    assert [item["op"] for item in memory] == ["added", "updated", "retired"]
+    assert memory[0]["view"] == "about_me"
+    assert memory[0]["statement_id"] == "e1"
+    assert memory[0]["text"] == "Lunch 1200 kcal"
+    assert memory[0]["origin"] == "app"
+    assert memory[1]["confidence"] == 0.9
+    assert "secret replica" not in str(page)
+    plan = next(item for item in page if item["kind"] == "plan")
+    assert plan == {
+        "at": plan["at"],
+        "kind": "plan",
+        "plan_id": "p1",
+        "version": 2,
+        "status": "active",
+        "steps": 2,
+        "ends": None,
+        "decision_id": "d4",
+        "cursor": plan["cursor"],
+    }

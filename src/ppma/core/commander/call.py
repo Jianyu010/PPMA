@@ -1,0 +1,134 @@
+"""The call: everything one ``command.decide`` ask reads, gathered from state (plan §8).
+
+``gather`` reads the space's entries, open work, plans, the manifests, the plug-ins (usage,
+guide, thresholds, versions) and renders the context blocks in the prompts doc's order:
+``NOW``, ``SURFACE_EXTERNAL``, ``WOKE_BY``, ``OPEN_WORK``, ``TOOLS``, ``GUIDE``. The same
+loaders serve the exit check. Reads only, through ``StateReader``.
+"""
+
+import logging
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime
+
+from pydantic import ValidationError
+
+from ppma.core.asking import now_block
+from ppma.core.commander import prompts
+from ppma.core.commander.plan_ops import load_plans
+from ppma.core.commander.plans import Plan
+from ppma.core.commander.tools import load_manifests, render_tools
+from ppma.core.commander.wakes import WokeBy
+from ppma.core.commander.work import WorkRecord, load_work, open_work_items
+from ppma.core.plugins.registry import PluginRegistry
+from ppma.core.surface.entry import Entry
+from ppma.core.surface.render import OpenWorkItem, split
+from ppma.hyper_agent.ports.ask import ContextBlock
+from ppma.storage.ports.read import StateReader, StateRecord
+from ppma_contracts.manifest import AppManifest
+
+logger = logging.getLogger(__name__)
+
+ENTRIES_PREFIX = "surface/entries/"
+"""Prefix of every entry record in a space."""
+
+
+def entry_key(entry_id: str) -> str:
+    """``surface/entries/<entry_id>``."""
+    return f"{ENTRIES_PREFIX}{entry_id}"
+
+
+def parse_entries(records: Iterable[StateRecord]) -> dict[str, Entry]:
+    """The entries among ``records`` (active and retired), by id; a bad record is skipped."""
+    found: dict[str, Entry] = {}
+    for record in records:
+        try:
+            entry = Entry.model_validate(record.value)
+        except ValidationError as exc:
+            logger.warning("Entry record %r does not parse; skipped: %s", record.key, exc)
+            continue
+        found[entry.entry_id] = entry
+    return found
+
+
+async def load_entries(state: StateReader, space: str) -> dict[str, Entry]:
+    """Every entry of ``space``, by id."""
+    return parse_entries(await state.list(space, prefix=ENTRIES_PREFIX))
+
+
+@dataclass(frozen=True, slots=True)
+class SpaceView:
+    """What the Commander reads of one space before it asks."""
+
+    entries: dict[str, Entry]
+    external: tuple[Entry, ...]
+    open_work: dict[str, list[OpenWorkItem]]
+    work: dict[str, WorkRecord]
+    plans: dict[str, Plan]
+    manifests: dict[str, AppManifest]
+    usage: dict[str, str]
+    guide: str
+    plugin_refs: tuple[str, ...]
+
+    def active_plans(self) -> dict[str, Plan]:
+        """The plans whose steps may still run."""
+        return {plan_id: plan for plan_id, plan in self.plans.items() if plan.active}
+
+
+def plan_items(plans: Iterable[Plan]) -> dict[str, list[OpenWorkItem]]:
+    """Per entry id, the active plans hanging on it as open work items."""
+    by_entry: dict[str, list[OpenWorkItem]] = {}
+    for plan in plans:
+        if not plan.active:
+            continue
+        item = OpenWorkItem(
+            kind="plan",
+            id=plan.plan_id,
+            title=f"plan v{plan.version}: {len(plan.steps)} step(s)",
+            status=plan.status,
+            since=plan.installed_at,
+        )
+        for entry_id in plan.about:
+            by_entry.setdefault(entry_id, []).append(item)
+    return by_entry
+
+
+async def view(state: StateReader, registry: PluginRegistry, space: str) -> SpaceView:
+    """Read the space and the plug-ins: entries split by the thresholds, work, plans, tools."""
+    entries = await load_entries(state, space)
+    work = await load_work(state, space)
+    plans = await load_plans(state, space)
+    thresholds = await registry.thresholds()
+    external, _ = split(entries.values(), thresholds)
+    return SpaceView(
+        entries=entries,
+        external=tuple(external),
+        open_work=open_work_items(work, plan_items(plans.values())),
+        work=work,
+        plans=plans,
+        manifests=await load_manifests(state),
+        usage=await registry.usage(),
+        guide=await registry.guide(),
+        plugin_refs=await registry.versions(),
+    )
+
+
+def decide_blocks(
+    space_view: SpaceView, woke_by: WokeBy, *, now: datetime
+) -> tuple[ContextBlock, ...]:
+    """The ``command.decide`` context in the prompts doc's order."""
+    blocks = [
+        now_block(now),
+        prompts.surface_block(space_view.external, space_view.open_work),
+        prompts.woke_by_block(
+            woke_by,
+            entries=space_view.entries,
+            work=space_view.work,
+            plans=space_view.plans,
+        ),
+        prompts.open_work_block(space_view.work, space_view.active_plans()),
+        prompts.tools_block(render_tools(space_view.manifests, space_view.usage)),
+    ]
+    if space_view.guide:
+        blocks.append(prompts.guide_block(space_view.guide))
+    return tuple(blocks)

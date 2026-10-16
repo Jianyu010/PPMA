@@ -1,0 +1,291 @@
+"""``Commander.wake``: one scripted ask becomes a proposal that follows the fixed rules."""
+
+import asyncio
+from typing import Any
+
+import pytest
+
+from ppma.core.commander.assemble import RULE_2_RATIONALE
+from ppma.core.commander.proposal import CommandProposal
+from ppma.core.commander.wakes import APP_REF_PREFIX
+from ppma.core.skeleton.nodes import NodeKind
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.ports.errors import AnswerShapeError, TransientInferenceError
+from ppma.storage.adapters.memory import InMemoryStateStore
+from tests.core.commander.helpers import (
+    HEALTH,
+    NOW,
+    RECORD_ECG,
+    SHELL,
+    SPACE,
+    at,
+    clock,
+    command,
+    commander,
+    decide,
+    entry,
+    entry_delta,
+    health_manifest,
+    seed,
+    seed_system,
+    shell_manifest,
+    woke,
+)
+
+
+async def _wake(
+    answer: Any, *, kinds: tuple[str, ...] = ("surface_change",), refs: tuple[str, ...] = ("s1",)
+) -> tuple[CommandProposal, FakeAgent]:
+    state = InMemoryStateStore(clock=clock)
+    await seed_system(state, (health_manifest(), shell_manifest()), usage={HEALTH: "Health app."})
+    await seed(state, SPACE, [entry_delta(entry("s1")), entry_delta(entry("s2", "Sleeps badly"))])
+    agent = FakeAgent({"command.decide": answer}, clock=clock)
+    proposal = await commander(state, agent).wake(SPACE, woke(kinds, refs))
+    return proposal, agent
+
+
+def _unmet_refs(proposal: CommandProposal) -> list[tuple[str, str | None]]:
+    return [(ref.ref, ref.note) for ref in proposal.basis if ref.kind == "unmet"]
+
+
+def test_unknown_tool_is_unmet_and_the_valid_command_still_issues() -> None:
+    answer = decide(commands=[command(), command(HEALTH, "health.fly_to_moon", {}, about=("s1",))])
+    proposal, agent = asyncio.run(_wake(answer))
+    assert len(agent.requests) == 1
+    assert agent.requests[0].task == "command.decide"
+    assert [draft.type for draft in proposal.commands] == [RECORD_ECG]
+    draft = proposal.commands[0]
+    assert draft.target == HEALTH
+    assert draft.calibrated is False
+    assert draft.confidence == 0.8
+    assert draft.about == ("s1",)
+    assert draft.expires_at is None
+    assert len(proposal.unmet) == 1
+    assert "health.fly_to_moon" in proposal.unmet[0]
+    unmet = _unmet_refs(proposal)
+    assert unmet == [
+        ("health.health.fly_to_moon", "app 'health' does not declare tool 'health.fly_to_moon'")
+    ]
+    assert proposal.skipped is None
+    assert proposal.silence is None
+
+
+def test_unknown_app_is_unmet() -> None:
+    proposal, _ = asyncio.run(_wake(decide(commands=[command("diet", "diet.plan_meal", {})])))
+    assert proposal.commands == ()
+    assert _unmet_refs(proposal) == [("diet.diet.plan_meal", "no app 'diet' is registered")]
+
+
+def test_standard_command_with_bad_args_is_unmet() -> None:
+    bad = command(HEALTH, "ui.ask", {"options": ["a", "b"]})  # no question
+    good = command(HEALTH, "ui.ask", {"question": "Record an ECG now?", "options": ["yes", "no"]})
+    proposal, _ = asyncio.run(_wake(decide(commands=[bad, good])))
+    assert len(proposal.commands) == 1
+    assert proposal.commands[0].args["question"] == "Record an ECG now?"
+    (ref,) = _unmet_refs(proposal)
+    assert ref[0] == "health.ui.ask"
+    assert ref[1] is not None
+    assert "question" in ref[1]
+
+
+def test_about_binding_gives_memory_refs_and_drops_unknown_ids() -> None:
+    answer = decide(commands=[command(about=("s1", "s2", "ghost"))])
+    proposal, _ = asyncio.run(_wake(answer))
+    assert proposal.commands[0].about == ("s1", "s2")
+    memory = [ref.ref for ref in proposal.basis if ref.kind == "memory"]
+    assert memory == ["s1", "s2"]
+    assert "ghost" in proposal.review
+    assert "surface/entries/s1" in proposal.relied_on
+    assert "surface/entries/s2" in proposal.relied_on
+
+
+def test_model_times_and_confidence_are_kept_in_range() -> None:
+    answer = decide(
+        commands=[command(expires_at=at(2).isoformat(), confidence=7.0)],
+    )
+    proposal, _ = asyncio.run(_wake(answer))
+    assert proposal.commands[0].expires_at == at(2)
+    assert proposal.commands[0].confidence == 1.0
+
+
+def test_dispatch_budget_derives_from_the_deadline() -> None:
+    answer = decide(
+        dispatch={
+            "goal": "Investigate the elevated resting heart rate",
+            "context": "HR 92 vs usual 60",
+            "tools": [RECORD_ECG, RECORD_ECG],
+            "about": ["s1"],
+            "deadline": at(0.05).isoformat(),
+        }
+    )
+    proposal, _ = asyncio.run(_wake(answer))
+    assert proposal.dispatch is not None
+    assert proposal.dispatch.budget.max_wall_seconds == 180
+    assert proposal.dispatch.deadline == at(0.05)
+    assert proposal.dispatch.tool_scope == (RECORD_ECG,)
+    assert proposal.dispatch.sources == ("s1",)
+    assert proposal.dispatch.title == "Investigate the elevated resting heart rate"
+    assert proposal.dispatch.context[0].content == "HR 92 vs usual 60"
+    assert [ref.ref for ref in proposal.basis if ref.kind == "memory"] == ["s1"]
+
+
+def test_dispatch_budget_is_capped_by_mission_seconds() -> None:
+    async def scenario() -> None:
+        state = InMemoryStateStore(clock=clock)
+        await seed_system(state, (health_manifest(),))
+        await seed(state, SPACE, [entry_delta(entry("s1"))])
+        answer = decide(dispatch={"goal": "Look", "deadline": at(5).isoformat(), "about": ["s1"]})
+        agent = FakeAgent({"command.decide": answer}, clock=clock)
+        proposal = await commander(state, agent, mission_seconds=120).wake(SPACE, woke())
+        assert proposal.dispatch is not None
+        assert proposal.dispatch.budget.max_wall_seconds == 120
+        # No deadline: the expiry policy's default (24 h) bounds it, the cap still wins.
+        agent = FakeAgent({"command.decide": decide(dispatch={"goal": "Look"})}, clock=clock)
+        proposal = await commander(state, agent, mission_seconds=120).wake(SPACE, woke())
+        assert proposal.dispatch is not None
+        assert proposal.dispatch.deadline == at(24)
+        assert proposal.dispatch.budget.max_wall_seconds == 120
+
+    asyncio.run(scenario())
+
+
+def test_dispatch_past_its_deadline_is_unmet() -> None:
+    answer = decide(dispatch={"goal": "Too late", "deadline": at(-1).isoformat()})
+    proposal, _ = asyncio.run(_wake(answer))
+    assert proposal.dispatch is None
+    assert _unmet_refs(proposal)[0][0] == "dispatch"
+
+
+def test_silence_issues_nothing_with_the_reason() -> None:
+    proposal, _ = asyncio.run(
+        _wake(decide(review="All quiet.", silence="nothing changed that matters"))
+    )
+    assert proposal.commands == ()
+    assert proposal.dispatch is None
+    assert proposal.plans == ()
+    assert proposal.silence == "nothing changed that matters"
+    assert proposal.rationale == "silence: nothing changed that matters"
+    assert proposal.acts is False
+    cost = [ref for ref in proposal.basis if ref.kind == "cost"]
+    assert len(cost) == 1
+    assert cost[0].ref.startswith("calls=1 ")
+
+
+def test_models_own_unmet_is_cited() -> None:
+    proposal, _ = asyncio.run(_wake(decide(unmet=["book a cardiologist"], silence="no tool")))
+    assert proposal.unmet == ("wanted: book a cardiologist",)
+    assert ("wanted", "book a cardiologist") in _unmet_refs(proposal)
+
+
+def test_rule_2_fallback_notifies_the_requesting_app() -> None:
+    refs = ("s1", f"{APP_REF_PREFIX}{SHELL}")
+    proposal, _ = asyncio.run(
+        _wake(decide(review="Noted.", silence="nothing to do"), kinds=("user_request",), refs=refs)
+    )
+    assert len(proposal.commands) == 1
+    draft = proposal.commands[0]
+    assert (draft.target, draft.type) == (SHELL, "ui.notify")
+    assert draft.args["title"] == "Request received"
+    assert draft.args["body"] == "Noted."
+    assert draft.rationale == RULE_2_RATIONALE
+    assert draft.calibrated is False
+    assert proposal.silence is None
+
+
+def test_rule_2_fallback_is_not_added_when_a_ui_command_answers() -> None:
+    refs = ("s1", f"{APP_REF_PREFIX}{SHELL}")
+    ask = command(SHELL, "ui.ask", {"question": "Which day?"})
+    proposal, _ = asyncio.run(_wake(decide(commands=[ask]), kinds=("user_request",), refs=refs))
+    assert [draft.type for draft in proposal.commands] == ["ui.ask"]
+
+
+def test_rule_2_fallback_without_a_requesting_app_is_unmet() -> None:
+    proposal, _ = asyncio.run(_wake(decide(silence="n/a"), kinds=("user_request",), refs=("s1",)))
+    assert proposal.commands == ()
+    assert _unmet_refs(proposal)[0][0] == "ui.notify"
+
+
+def test_rule_2_fallback_to_an_unregistered_app_is_unmet() -> None:
+    refs = (f"{APP_REF_PREFIX}diet",)
+    proposal, _ = asyncio.run(_wake(decide(silence="n/a"), kinds=("user_request",), refs=refs))
+    assert proposal.commands == ()
+    assert _unmet_refs(proposal) == [("diet.ui.notify", "no app 'diet' is registered")]
+
+
+def test_malformed_answer_is_contained_as_skipped() -> None:
+    proposal, agent = asyncio.run(_wake(AnswerShapeError("still not JSON after the re-ask")))
+    assert proposal.skipped is not None
+    assert "could not decide on surface_change" in proposal.skipped
+    assert proposal.commands == ()
+    assert proposal.dispatch is None
+    assert proposal.plans == ()
+    assert proposal.rationale == proposal.skipped
+    assert [ref.kind for ref in proposal.basis] == ["plugin", "cost"]
+    assert len(agent.requests) == 1
+
+
+def test_wrong_shape_from_the_script_is_skipped_too() -> None:
+    proposal, _ = asyncio.run(_wake({"review": 42, "commands": "none"}))
+    assert proposal.skipped is not None
+
+
+def test_transient_failure_propagates() -> None:
+    with pytest.raises(TransientInferenceError):
+        asyncio.run(_wake(TransientInferenceError("timeout")))
+
+
+def test_relied_on_covers_about_review_mentions_and_open_work() -> None:
+    async def scenario() -> None:
+        from tests.core.commander.helpers import work_delta
+
+        state = InMemoryStateStore(clock=clock)
+        await seed_system(state, (health_manifest(),))
+        await seed(
+            state,
+            SPACE,
+            [
+                entry_delta(entry("s1")),
+                entry_delta(entry("s2", "Sleeps badly")),
+                work_delta("c1", about=("s1",)),
+                work_delta("c2", about=("s2",), status="settled"),
+            ],
+        )
+        answer = decide(review="Still watching s2 while the ECG is out.", silence="waiting")
+        agent = FakeAgent({"command.decide": answer}, clock=clock)
+        proposal = await commander(state, agent).wake(SPACE, woke())
+        assert proposal.relied_on == ("surface/entries/s2", "surface/work/c1")
+
+    asyncio.run(scenario())
+
+
+def test_plugin_versions_are_cited() -> None:
+    proposal, _ = asyncio.run(_wake(decide(silence="quiet")))
+    plugins = [ref.ref for ref in proposal.basis if ref.kind == "plugin"]
+    assert plugins == ["plugin:usage/health@1"]
+    assert proposal.plugin_refs == ("plugin:usage/health@1",)
+
+
+def test_nodes_for_the_facade() -> None:
+    answer = decide(
+        commands=[command(), command(HEALTH, "nope.x", {})],
+        dispatch={"goal": "Investigate", "about": ["s2"], "deadline": at(1).isoformat()},
+    )
+    proposal, _ = asyncio.run(_wake(answer))
+    nodes = proposal.nodes(
+        "d1", "issue_command", caused_by="ev9", at=NOW, command_ids=["c1"], dispatch_id="m1"
+    )
+    assert [node.kind for node in nodes] == [NodeKind.DECISION, NodeKind.COMMAND, NodeKind.MISSION]
+    decision, cmd, mission = nodes
+    assert {(link.kind, link.to) for link in decision.links} >= {
+        ("caused", "ev9"),
+        ("produced", "c1"),
+        ("produced", "m1"),
+        ("relied", "s1"),
+        ("relied", "s2"),
+        ("used", "plugin:usage/health@1"),
+    }
+    assert cmd.node_id == "c1"
+    assert cmd.refs["type"] == RECORD_ECG
+    assert [link.to for link in cmd.links] == ["s1"]
+    assert mission.summary == "Investigate"
+    assert [link.to for link in mission.links] == ["s2"]

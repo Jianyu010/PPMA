@@ -1,0 +1,19 @@
+{
+  "description": "Material with no app event type (``import.item``): a file, a note, an export.\n\nThe material itself travels in the envelope's ``resources`` (``ResourceRef``: URI plus\nmedia type); ``text`` is an optional inline note or caption.",
+  "properties": {
+    "text": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Text"
+    }
+  },
+  "title": "ImportItemPayload",
+  "type": "object"
+}

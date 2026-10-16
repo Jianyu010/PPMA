@@ -39,9 +39,12 @@ from ppma.core.observations import (
     StateObserved,
     observed_changes,
 )
+from ppma.core.plugins import records as plugins
+from ppma.core.plugins.validate import problems as plugin_problems
 from ppma.storage.ports.read import CommitProvenance, LedgerEntry, StateRecord
 from ppma.storage.ports.write import (
     AppendResult,
+    CommitResult,
     ConflictError,
     EventLedger,
     StateChange,
@@ -70,8 +73,11 @@ _DISPATCHES_PREFIX = "dispatches/"
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
-def _command_id(decision_id: str, index: int) -> str:
+def command_id(decision_id: str, index: int) -> str:
     """The stable id of command ``index`` of a decision (docs/contract.md §3).
+
+    Public so a v0 decision can name its commands' records (``surface/work/<id>``) in the
+    same commit that issues them.
 
     A ULID's first 10 chars encode its timestamp and the last 16 its entropy. Reusing the
     decision's timestamp prefix and deriving the entropy from ``sha256(f"{decision_id}:{index}")``
@@ -86,6 +92,28 @@ def _command_id(decision_id: str, index: int) -> str:
         entropy >>= 5
     chars.reverse()
     return f"{decision_id[:10]}{''.join(chars)}"
+
+
+def emitted_id(trigger_ref: str, type_: str, index: int = 0) -> str:
+    """A deterministic ULID-shaped id for an event a v0 handler emits for ``trigger_ref``.
+
+    Built like ``command_id``: the entropy is ``sha256(f"{trigger_ref}:{type_}:{index}")``;
+    the timestamp prefix is the trigger ref's own when it is a ULID, else a fixed prefix, so a
+    retried emit appends the same id and the ledger dedupes it.
+    """
+    digest = hashlib.sha256(f"{trigger_ref}:{type_}:{index}".encode()).digest()
+    entropy = int.from_bytes(digest[:10], "big")
+    chars: list[str] = []
+    for _ in range(16):
+        chars.append(_CROCKFORD[entropy & 0x1F])
+        entropy >>= 5
+    chars.reverse()
+    prefix = trigger_ref[:10] if _is_ulid_prefix(trigger_ref) else "0000000000"
+    return f"{prefix}{''.join(chars)}"
+
+
+def _is_ulid_prefix(ref: str) -> bool:
+    return len(ref) >= 10 and all(char in _CROCKFORD for char in ref[:10])
 
 
 def _utcnow() -> datetime:
@@ -393,12 +421,12 @@ class Committer:
             at=now,
         )
         for index, draft in enumerate(decision.commands):
-            command_id = _command_id(decision.decision_id, index)
+            issued_id = command_id(decision.decision_id, index)
             changes.append(
                 StateChange(
-                    key=f"commands/{command_id}",
+                    key=f"commands/{issued_id}",
                     value={
-                        "command_id": command_id,
+                        "command_id": issued_id,
                         "decision_id": decision.decision_id,
                         "issued_at": now.isoformat(),
                         "confidence": draft.confidence,
@@ -411,6 +439,7 @@ class Committer:
                         "hub_id": draft.hub_id,
                         "effect_key": draft.effect_key,
                         "scored_by": draft.scored_by,
+                        "about": list(draft.about),
                     },
                 )
             )
@@ -438,7 +467,7 @@ class Committer:
                 current = record.value if record else None
             if current is not None:
                 hub = Hub.model_validate(current).with_command(
-                    _command_id(decision.decision_id, draft_index)
+                    command_id(decision.decision_id, draft_index)
                 )
                 changes = [change for change in changes if change.key != hub_key]
                 changes.append(StateChange(key=hub_key, value=hub.model_dump(mode="json")))
@@ -456,7 +485,7 @@ class Committer:
                 decision_id=decision.decision_id,
                 changes=observed,
                 command_ids=tuple(
-                    _command_id(decision.decision_id, i) for i in range(len(decision.commands))
+                    command_id(decision.decision_id, i) for i in range(len(decision.commands))
                 ),
             )
         )
@@ -547,7 +576,7 @@ class Committer:
         correlation_id: str | None,
     ) -> AppendResult:
         message = Message(
-            id=_command_id(decision_id, index),
+            id=command_id(decision_id, index),
             kind=Kind.COMMAND,
             type=draft.type,
             space=space,
@@ -576,13 +605,16 @@ class Committer:
         *,
         causation_id: str | None = None,
         correlation_id: str | None = None,
+        target: str | None = None,
+        message_id: str | None = None,
     ) -> AppendResult:
         message = Message(
-            id=self._ids(),
+            id=message_id or self._ids(),
             kind=Kind.EVENT,
             type=type_,
             space=space,
             source=source,
+            target=target,
             occurred_at=self._clock(),
             causation_id=causation_id,
             correlation_id=correlation_id,
@@ -592,6 +624,121 @@ class Committer:
         if not result.duplicate:
             self._observed(LedgerObserved(entry=result.entry))
         return result
+
+    # ------------------------------------------------------------------ v0 seams (plan §9.2)
+    async def emit(
+        self,
+        space: str,
+        type_: str,
+        payload: Mapping[str, Any],
+        *,
+        target: str | None = None,
+        causation_id: str | None = None,
+        correlation_id: str | None = None,
+        message_id: str | None = None,
+    ) -> LedgerEntry:
+        """Append one PPMA-originated event to the ledger (``ppma.*``: progress, reports, …).
+
+        Observed like every other append; ``target`` addresses one app's stream (delivery filters
+        on it), ``None`` reaches every app. ``message_id`` makes the append idempotent: a v0
+        handler derives it from its trigger (``emitted_id``), so a lane retry that emits again
+        is a ledger duplicate, not a second event (plan §9.1 rule 2).
+        """
+        source = Source(app="ppma", app_version=self._ppma_version)
+        result = await self._append_event(
+            space,
+            source,
+            type_,
+            payload,
+            causation_id=causation_id,
+            correlation_id=correlation_id,
+            target=target,
+            message_id=message_id,
+        )
+        return result.entry
+
+    async def commit_system(
+        self, deltas: Sequence[Delta], *, trigger: str, basis: Sequence[str] = ()
+    ) -> CommitResult:
+        """Commit ``deltas`` to ``SYSTEM_SPACE`` with provenance (plug-in records, space markers).
+
+        The manifest path (``register_manifest``) stays as it is; this is the generic form for
+        the v0 records that live beside the manifests. Observed like a state commit.
+        """
+        if not deltas:
+            raise ValueError("commit_system needs at least one delta")
+        at = self._clock()
+        changes = [_to_change(delta) for delta in deltas]
+        result = await self._state.commit(
+            records.SYSTEM_SPACE,
+            changes,
+            CommitProvenance(
+                actor="epistemic.commit",
+                trigger=trigger,
+                decision_id=None,
+                basis=tuple(basis),
+                at=at,
+            ),
+        )
+        self._observed(
+            StateObserved(
+                space=records.SYSTEM_SPACE,
+                version=result.version,
+                decision_id=None,
+                changes=observed_changes([(change.key, change.value) for change in changes], at),
+            )
+        )
+        return result
+
+    async def register_plugin(
+        self,
+        kind: plugins.PluginKind,
+        name: str,
+        body: Mapping[str, Any],
+        *,
+        registered_by: str,
+    ) -> StateRecord:
+        """Register (or re-register) one plug-in: the record and its skeleton node, one commit.
+
+        Validates with ``plugins.validate.problems`` (a ``ValueError`` lists every problem),
+        bumps ``version`` (1 for a new record), appends to ``history`` and commits the record
+        under ``plugins/...`` with its ``plugin_version`` node under ``skeleton/nodes/<ref>`` in
+        ``SYSTEM_SPACE``, trigger ``plugin:<kind>/<name>`` (spec §12, plan §5).
+        """
+        key = plugins.plugin_key(kind, name)
+        stored = await self._state.get(records.SYSTEM_SPACE, key)
+        existing = plugins.PluginRecord.model_validate(stored.value) if stored else None
+        found = plugin_problems(kind, name, body, existing=existing, registered_by=registered_by)
+        if found:
+            raise ValueError(f"cannot register {kind.value} {name!r}: " + "; ".join(found))
+        at = self._clock()
+        record = plugins.bumped(
+            existing, kind=kind, name=name, body=body, registered_by=registered_by, at=at
+        )
+        result = await self.commit_system(
+            (
+                Delta(key=key, value=record.model_dump(mode="json")),
+                Delta(
+                    key=plugins.plugin_node_key(record.ref),
+                    value=plugins.node_value(record, at=at),
+                ),
+            ),
+            trigger=plugins.plugin_trigger(kind, name),
+            basis=(record.ref,),
+        )
+        return next(written for written in result.records if written.key == key)
+
+    async def mark_space(self, space: str) -> None:
+        """Record ``space`` under ``spaces/`` in ``SYSTEM_SPACE`` once, for restart recovery."""
+        if space == records.SYSTEM_SPACE:
+            return
+        key = records.space_key(space)
+        if await self._state.get(records.SYSTEM_SPACE, key) is not None:
+            return
+        await self.commit_system(
+            (Delta(key=key, value={"space": space, "first_commit_at": self._clock().isoformat()}),),
+            trigger=f"space:{space}",
+        )
 
     async def update_dispatch(
         self,

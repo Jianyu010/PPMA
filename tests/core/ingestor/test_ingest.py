@@ -1,0 +1,437 @@
+"""``Ingestor.ingest``: one event through gate, extract and jurisdiction, as a proposal."""
+
+import pytest
+
+from ppma.core.surface.entry import Origin, Tier
+from ppma.hyper_agent.ports.ask import JsonShape
+from ppma.hyper_agent.ports.errors import PermanentInferenceError, TransientInferenceError
+from ppma_contracts.envelope import ResourceRef
+from tests.core.ingestor.helpers import (
+    DECISION,
+    EVENT,
+    NOW,
+    SPACE,
+    at,
+    build,
+    delta,
+    entries_of,
+    entry,
+    extract,
+    gate,
+    jurisdiction,
+    keys,
+    message,
+    observe,
+    record,
+    seed,
+    tasks,
+    user_request,
+)
+
+pytestmark = pytest.mark.anyio
+
+
+async def test_plain_event_becomes_an_entry_with_nodes_timer_wake_and_basis() -> None:
+    until = at(6).isoformat()
+    ingestor, agent, _ = build(
+        {
+            "ingest.gate": gate("digest", ["episode"], "a logged meal"),
+            "ingest.extract": extract(record("episode", "Lunch of 1200 kcal", kcal=1200)),
+            "ingest.jurisdiction": jurisdiction(observe(0, 0.8, until=until)),
+        }
+    )
+    proposal = await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+
+    assert tasks(agent) == ["ingest.gate", "ingest.extract", "ingest.jurisdiction"]
+    assert proposal.skipped is None
+    assert proposal.changed == ("e0001",)
+    created = entries_of(proposal)["e0001"]
+    assert created.category == "episode"
+    assert created.claim.text == "Lunch of 1200 kcal"
+    assert created.claim.data == {"kcal": 1200}
+    assert created.origin is Origin.EXTRACTED
+    assert created.confidence == 0.8
+    assert created.tier is Tier.SITUATION
+    assert created.until == at(6)
+    assert [replica.event_id for replica in created.evidence] == [EVENT]
+    assert proposal.external_changed is True
+
+    event_node = delta(proposal, f"skeleton/nodes/{EVENT}")
+    assert event_node["summary"] == "a logged meal"
+    assert event_node["refs"] == {"type": "diet.meal_logged", "app": "diet"}
+    assert delta(proposal, "skeleton/nodes/e0001")["summary"] == "episode: Lunch of 1200 kcal"
+    decision = delta(proposal, f"skeleton/nodes/{DECISION}")
+    links = {(link["kind"], link["to"]) for link in decision["links"]}
+    assert ("caused", EVENT) in links
+    assert ("produced", "e0001") in links
+
+    timer = delta(proposal, "scheduler/timers/until:e0001")
+    assert timer == {
+        "timer_id": "until:e0001",
+        "due_at": until,
+        "status": "pending",
+        "payload": {"kind": "until", "entry_id": "e0001"},
+    }
+    wake = delta(proposal, f"surface/wake/{DECISION}")
+    assert wake["kinds"] == ["surface_change"]
+    assert set(wake["refs"]) == {"e0001", EVENT}
+    assert proposal.wake is not None
+    assert proposal.wake.kinds == ("surface_change",)
+
+    kinds = [(ref.kind, ref.ref) for ref in proposal.basis]
+    assert ("event", EVENT) in kinds
+    assert ("memory", "e0001") in kinds
+    assert kinds[-1][0] == "cost"
+    assert proposal.cost.calls == 3
+    assert "observe (e0001): new" in proposal.rationale
+
+
+async def test_the_gate_sees_both_surfaces_and_one_line_categories() -> None:
+    ingestor, agent, state = build({"ingest.gate": gate("noise", [], "nothing new")})
+    await seed(
+        state,
+        entry("hi", confidence=0.9, text="On the external surface"),
+        entry("lo", confidence=0.2, text="A hypothesis"),
+    )
+    await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+    request = agent.requests[0]
+    labels = [block.label for block in request.context]
+    assert labels == ["NOW", "SURFACE_EXTERNAL", "SURFACE_INTERNAL", "EVENT", "CATEGORIES"]
+    assert "On the external surface" in request.context[1].content
+    assert "A hypothesis" in request.context[2].content
+    assert "A hypothesis" not in request.context[1].content
+    assert '"identity_hint"' not in request.context[4].content
+    assert isinstance(request.shape, JsonShape)
+
+
+async def test_noise_records_the_reason_on_the_event_node_and_changes_nothing() -> None:
+    ingestor, agent, _ = build({"ingest.gate": gate("noise", [], "a heartbeat")})
+    proposal = await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+    assert tasks(agent) == ["ingest.gate"]
+    assert proposal.changed == ()
+    assert proposal.wake is None
+    assert proposal.skipped is None
+    assert keys(proposal, "surface/entries/") == []
+    assert delta(proposal, f"skeleton/nodes/{EVENT}")["summary"] == "noise: a heartbeat"
+    assert proposal.rationale.startswith("noise: a heartbeat")
+    assert sorted(keys(proposal, "skeleton/nodes/")) == sorted(
+        [f"skeleton/nodes/{EVENT}", f"skeleton/nodes/{DECISION}"]
+    )
+
+
+async def test_skip_gate_goes_to_extract_with_every_category() -> None:
+    ingestor, agent, _ = build(
+        {
+            "ingest.extract": extract(record("fact")),
+            "ingest.jurisdiction": jurisdiction(observe()),
+        }
+    )
+    proposal = await ingestor.ingest(
+        SPACE, message(kind="command.outcome"), skip_gate=True, decision_id=DECISION
+    )
+    assert tasks(agent) == ["ingest.extract", "ingest.jurisdiction"]
+    categories = next(b for b in agent.requests[0].context if b.label == "CATEGORIES")
+    assert '"name": "procedure"' in categories.content
+    assert '"name": "fact"' in categories.content
+    assert delta(proposal, f"skeleton/nodes/{EVENT}")["summary"] == "command.outcome from diet"
+
+
+async def test_other_categories_run_one_second_extract_pass() -> None:
+    ingestor, agent, _ = build(
+        {
+            "ingest.gate": gate("digest", ["fact"]),
+            "ingest.extract": [
+                extract(record("fact", "Weight 78 kg"), other=["goal", "nonsense", "fact"]),
+                extract(record("goal", "70 kg by Dec 31"), other=["preference"]),
+            ],
+            "ingest.jurisdiction": jurisdiction(observe(0, 0.9), observe(1, 0.9)),
+        }
+    )
+    proposal = await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+    assert tasks(agent) == [
+        "ingest.gate",
+        "ingest.extract",
+        "ingest.extract",
+        "ingest.jurisdiction",
+    ]
+    second = next(b for b in agent.requests[2].context if b.label == "CATEGORIES")
+    assert '"name": "goal"' in second.content
+    assert '"name": "fact"' not in second.content
+    records = next(b for b in agent.requests[3].context if b.label == "RECORDS")
+    assert "Weight 78 kg" in records.content
+    assert "70 kg by Dec 31" in records.content
+    assert len(entries_of(proposal)) == 2
+    assert "second extract pass: goal" in proposal.rationale
+
+
+async def test_a_dropped_application_leaves_the_others_applied_and_is_named() -> None:
+    ingestor, _, _ = build(
+        {
+            "ingest.gate": gate(),
+            "ingest.extract": extract(record("fact")),
+            "ingest.jurisdiction": jurisdiction(
+                {"verb": "reinforce", "args": {"entry": "ghost"}, "reason": "more"},
+                observe(0, 0.6),
+                {"verb": "teleport", "args": {}, "reason": "?"},
+            ),
+        }
+    )
+    proposal = await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+    assert proposal.changed == ("e0001",)
+    assert "dropped reinforce: precondition 'active:$entry': unknown entry 'ghost'" in (
+        proposal.rationale
+    )
+    assert "dropped teleport: not a registered verb" in proposal.rationale
+
+
+async def test_a_user_event_ignores_model_origin_and_confidence() -> None:
+    ingestor, _, _ = build(
+        {
+            "ingest.extract": extract(record("preference", "Prefers morning runs")),
+            "ingest.jurisdiction": jurisdiction(observe(0, 0.3, origin="app", source_app="diet")),
+        }
+    )
+    proposal = await ingestor.ingest(
+        SPACE,
+        user_request("I prefer morning runs"),
+        skip_gate=True,
+        decision_id=DECISION,
+    )
+    created = entries_of(proposal)["e0001"]
+    assert created.origin is Origin.USER
+    assert created.source_app is None
+    assert created.confidence == 1.0
+    wake = delta(proposal, f"surface/wake/{DECISION}")
+    assert wake["kinds"] == ["surface_change", "user_request"]
+
+
+async def test_an_asserted_app_record_is_the_apps_own_entry() -> None:
+    ingestor, _, _ = build(
+        {
+            "ingest.gate": gate("digest", ["goal"]),
+            "ingest.extract": extract(
+                record("goal", "70 kg by Dec 31", asserted=True),
+                record("fact", "Mail says: lunch at 12", asserted=False),
+            ),
+            "ingest.jurisdiction": jurisdiction(observe(0, 0.4), observe(1, 0.4)),
+        }
+    )
+    proposal = await ingestor.ingest(
+        SPACE, message(app="health", kind="health.goal_set"), skip_gate=False, decision_id=DECISION
+    )
+    created = entries_of(proposal)
+    own = created["e0001"]
+    assert own.origin is Origin.APP
+    assert own.source_app == "health"
+    assert own.confidence == 1.0
+    carried = created["e0002"]
+    assert carried.origin is Origin.EXTRACTED
+    assert carried.source_app is None
+    assert carried.confidence == 0.4
+
+
+async def test_rule_2_fallback_keeps_a_user_request_the_model_ignored() -> None:
+    ingestor, _, _ = build({"ingest.extract": extract(), "ingest.jurisdiction": jurisdiction()})
+    proposal = await ingestor.ingest(
+        SPACE, user_request("Book a dentist"), skip_gate=True, decision_id=DECISION
+    )
+    created = entries_of(proposal)["e0001"]
+    assert created.category == "episode"
+    assert created.claim.text == "User asked: Book a dentist"
+    assert created.origin is Origin.USER
+    assert created.confidence == 1.0
+    assert created.tier is Tier.SITUATION
+    assert created.until == at(24)
+    assert [replica.event_id for replica in created.evidence] == [EVENT]
+    assert delta(proposal, "scheduler/timers/until:e0001")["due_at"] == at(24).isoformat()
+    assert proposal.wake is not None
+    assert "user_request" in proposal.wake.kinds
+    assert "rule 2: episode e0001" in proposal.rationale
+
+
+async def test_rule_2_does_not_double_an_entry_the_verbs_made() -> None:
+    ingestor, _, _ = build(
+        {
+            "ingest.extract": extract(record("commitment", "Dentist, Friday")),
+            "ingest.jurisdiction": jurisdiction(observe(0, 0.9)),
+        }
+    )
+    proposal = await ingestor.ingest(
+        SPACE, user_request("Book a dentist"), skip_gate=True, decision_id=DECISION
+    )
+    assert list(entries_of(proposal)) == ["e0001"]
+    assert "rule 2" not in proposal.rationale
+
+
+async def test_a_moved_until_rewrites_the_same_timer_key() -> None:
+    ingestor, _, state = build(
+        {
+            "ingest.gate": gate(),
+            "ingest.extract": extract(record("fact")),
+            "ingest.jurisdiction": jurisdiction(
+                {
+                    "verb": "reinforce",
+                    "args": {"entry": "s1", "record": 0, "until": at(48).isoformat()},
+                    "reason": "still going",
+                }
+            ),
+        }
+    )
+    await seed(state, entry("s1", until=at(12)))
+    proposal = await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+    timer = delta(proposal, "scheduler/timers/until:s1")
+    assert timer["due_at"] == at(48).isoformat()
+    assert timer["status"] == "pending"
+    assert proposal.changed == ("s1",)
+    decision = delta(proposal, f"skeleton/nodes/{DECISION}")
+    assert {"kind": "relied", "to": "s1"} in decision["links"]
+    assert ("memory", "s1") in [(ref.kind, ref.ref) for ref in proposal.basis]
+
+
+async def test_retiring_discards_the_pending_timer() -> None:
+    ingestor, _, state = build(
+        {
+            "ingest.gate": gate(),
+            "ingest.extract": extract(record("fact")),
+            "ingest.jurisdiction": jurisdiction(
+                {"verb": "resolve", "args": {"entry": "s1", "reason": "done"}, "reason": "done"}
+            ),
+        }
+    )
+    await seed(state, entry("s1", until=at(12)))
+    proposal = await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+    timer = delta(proposal, "scheduler/timers/until:s1")
+    assert timer["status"] == "discarded"
+    assert timer["timer_id"] == "until:s1"
+    assert not entries_of(proposal)["s1"].active
+    assert delta(proposal, "skeleton/nodes/s1")["summary"].endswith("(retired)")
+    assert proposal.external_changed is True
+
+
+async def test_an_unchanged_evidence_only_entry_keeps_its_timer() -> None:
+    ingestor, _, state = build(
+        {
+            "ingest.gate": gate(),
+            "ingest.extract": extract(record("fact")),
+            "ingest.jurisdiction": jurisdiction(
+                {"verb": "reinforce", "args": {"entry": "s1", "record": 0}, "reason": "again"}
+            ),
+        }
+    )
+    await seed(state, entry("s1", until=at(12)))
+    proposal = await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+    assert keys(proposal, "scheduler/timers/") == []
+    assert proposal.changed == ("s1",)
+
+
+async def test_an_internal_only_change_does_not_wake() -> None:
+    ingestor, _, _ = build(
+        {
+            "ingest.gate": gate(),
+            "ingest.extract": extract(record("fact")),
+            "ingest.jurisdiction": jurisdiction(observe(0, 0.2)),
+        }
+    )
+    proposal = await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+    assert proposal.changed == ("e0001",)
+    assert proposal.external_changed is False
+    assert proposal.wake is None
+    assert keys(proposal, "surface/wake/") == []
+
+
+async def test_extra_wake_kinds_force_a_wake() -> None:
+    ingestor, _, _ = build({"ingest.extract": extract(), "ingest.jurisdiction": jurisdiction()})
+    proposal = await ingestor.ingest(
+        SPACE,
+        message(kind="command.outcome"),
+        skip_gate=True,
+        decision_id=DECISION,
+        wake_kinds=("answer",),
+    )
+    assert proposal.wake is not None
+    assert proposal.wake.kinds == ("answer",)
+
+
+async def test_a_malformed_answer_twice_skips_without_deltas() -> None:
+    ingestor, agent, _ = build({"ingest.gate": gate(), "ingest.extract": {"records": "not a list"}})
+    proposal = await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+    assert proposal.skipped is not None
+    assert proposal.skipped.startswith("ingest.extract:")
+    assert proposal.deltas == ()
+    assert proposal.changed == ()
+    assert proposal.wake is None
+    assert proposal.rationale.startswith("skipped: ingest.extract")
+    assert tasks(agent) == ["ingest.gate", "ingest.extract"]
+    assert proposal.cost.calls == 1  # the gate ran; the failed stage adds nothing
+    assert (proposal.basis[0].kind, proposal.basis[0].ref) == ("event", EVENT)
+
+
+async def test_a_permanent_error_in_jurisdiction_is_contained() -> None:
+    ingestor, _, _ = build(
+        {
+            "ingest.gate": gate(),
+            "ingest.extract": extract(record("fact")),
+            "ingest.jurisdiction": PermanentInferenceError("replay miss"),
+        }
+    )
+    proposal = await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+    assert proposal.skipped == "ingest.jurisdiction: replay miss"
+    assert proposal.deltas == ()
+
+
+async def test_a_transient_error_propagates() -> None:
+    ingestor, _, _ = build({"ingest.gate": TransientInferenceError("timeout")})
+    with pytest.raises(TransientInferenceError):
+        await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+
+
+async def test_resources_reach_gate_and_extract_as_attachments() -> None:
+    ingestor, agent, _ = build(
+        {
+            "ingest.gate": gate(),
+            "ingest.extract": extract(),
+            "ingest.jurisdiction": jurisdiction(),
+        }
+    )
+    resource = ResourceRef(uri="mail://1/body.pdf", mime_type="application/pdf", title="Body")
+    plain = ResourceRef(uri="notes://page/7")
+    await ingestor.ingest(
+        SPACE, message(resources=[resource, plain]), skip_gate=False, decision_id=DECISION
+    )
+    for request in agent.requests[:2]:
+        names = [(a.name, a.mime_type, a.uri, a.data) for a in request.attachments]
+        assert names == [
+            ("Body", "application/pdf", "mail://1/body.pdf", None),
+            ("notes://page/7", "application/octet-stream", "notes://page/7", None),
+        ]
+    assert agent.requests[2].attachments == ()
+    event = next(b for b in agent.requests[0].context if b.label == "EVENT")
+    assert "mail://1/body.pdf" in event.content
+
+
+async def test_jurisdiction_sees_records_verbs_and_the_event_summary() -> None:
+    ingestor, agent, _ = build(
+        {
+            "ingest.gate": gate("digest", ["fact"], "weight logged"),
+            "ingest.extract": extract(record("fact", "Weight 78 kg", kg=78)),
+            "ingest.jurisdiction": jurisdiction(),
+        }
+    )
+    await ingestor.ingest(SPACE, message(payload={"kg": 78}), skip_gate=False, decision_id=DECISION)
+    request = agent.requests[2]
+    labels = [block.label for block in request.context]
+    assert labels == [
+        "NOW",
+        "SURFACE_EXTERNAL",
+        "SURFACE_INTERNAL",
+        "EVENT",
+        "RECORDS",
+        "VERBS",
+        "CATEGORIES",
+    ]
+    event = request.context[3].content
+    assert '"summary": "weight logged"' in event
+    assert '"payload"' not in event
+    assert '"index": 0' in request.context[4].content
+    assert '"name": "observe"' in request.context[5].content
+    assert request.context[0].content == f'"{NOW.isoformat()}"'

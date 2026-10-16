@@ -22,6 +22,10 @@ class PermanentInferenceError(InferenceError):
     """A failure a retry cannot fix: validation, malformed output, a replay miss, bad config."""
 
 
+class AnswerShapeError(PermanentInferenceError):
+    """An ``ask`` answer still broke its shape after the one re-ask (spec §15); permanent."""
+
+
 def is_transient(exc: BaseException) -> bool:
     """Whether ``exc`` is a transient south-port failure worth retrying.
 

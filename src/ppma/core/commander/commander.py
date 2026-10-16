@@ -1,0 +1,118 @@
+"""``Commander``: one ask per wake, the exit check, and plan effects without a model call.
+
+A pure proposer (plan §8, §9.1): it reads the space through ``StateReader``, asks only through
+``core.asking.Asks`` and returns a ``CommandProposal`` (or an ``ExitVerdict``, or a
+``CommandDraft``) the facade calibrates and commits. A permanent failure of the ask is
+contained here: a proposal with ``skipped`` set and nothing issued; a
+``TransientInferenceError`` propagates so the lane retries the whole handle.
+"""
+
+import logging
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import datetime
+
+from ppma.core.asking import Asks, Cost
+from ppma.core.commander import assemble, call, exit_check, prompts
+from ppma.core.commander.answers import CommanderAnswer
+from ppma.core.commander.plans import Plan, Step
+from ppma.core.commander.proposal import CommandProposal
+from ppma.core.commander.wakes import WokeBy
+from ppma.core.decisions import BasisRef, CommandDraft
+from ppma.core.expiry import ExpiryPolicy
+from ppma.core.plugins.registry import PluginRegistry
+from ppma.hyper_agent.ports.ask import Agent
+from ppma.hyper_agent.ports.errors import TransientInferenceError
+from ppma.storage.ports.read import StateReader
+
+logger = logging.getLogger(__name__)
+
+PRE_APPROVED = 1.0
+"""The confidence a plan's effect step carries: approved when the plan was installed; the
+facade still calibrates it (``calibrated=False``, rule 8)."""
+
+
+class Commander:
+    """Decides what PPMA does next: ``wake`` (one ``command.decide`` ask), ``exit_check``
+    (one ``command.exit_check`` ask) and ``effect_step`` (no ask)."""
+
+    def __init__(
+        self,
+        state: StateReader,
+        agent: Agent,
+        registry: PluginRegistry,
+        *,
+        clock: Callable[[], datetime],
+        ids: Callable[[], str],
+        expiry: ExpiryPolicy,
+        mission_seconds: int = 600,
+    ) -> None:
+        self._state = state
+        self._asks = Asks(agent, clock=clock)
+        self._registry = registry
+        self._clock = clock
+        self._ids = ids
+        self._expiry = expiry
+        self._mission_seconds = mission_seconds
+
+    async def wake(self, space: str, woke_by: WokeBy) -> CommandProposal:
+        """One ``command.decide`` ask over the space; the proposal the facade commits."""
+        now = self._clock()
+        space_view = await call.view(self._state, self._registry, space)
+        blocks = call.decide_blocks(space_view, woke_by, now=now)
+        try:
+            answer, raw = await self._asks.json(
+                prompts.DECIDE_TASK,
+                prompts.DECIDE_FRAMING,
+                prompts.DECIDE_QUESTION,
+                CommanderAnswer,
+                context=blocks,
+            )
+        except TransientInferenceError:
+            raise
+        except Exception as exc:
+            reason = f"could not decide on {', '.join(woke_by.kinds) or 'the wake'}: {exc}"
+            logger.warning("Commander wake in %s skipped: %s", space, reason)
+            basis = (*(BasisRef("plugin", ref) for ref in space_view.plugin_refs), Cost().basis())
+            return CommandProposal(
+                review="",
+                basis=basis,
+                skipped=reason,
+                plugin_refs=space_view.plugin_refs,
+            )
+        settings = assemble.Settings(
+            now=now,
+            ids=self._ids,
+            default_deadline=self._expiry.default,
+            mission_seconds=self._mission_seconds,
+        )
+        return assemble.assemble(
+            space_view, woke_by, answer, cost=Cost().plus(raw), settings=settings
+        )
+
+    async def exit_check(self, space: str, entry_id: str) -> exit_check.ExitVerdict:
+        """One ``command.exit_check`` ask for the entry whose ``until`` passed."""
+        return await exit_check.check(
+            self._asks, self._state, self._registry, space, entry_id, now=self._clock()
+        )
+
+    def effect_step(self, plan: Plan, step: Step, at: datetime) -> CommandDraft:
+        """The pre-approved command of an effect step due at ``at``; no model call.
+
+        ``expires_at`` follows the expiry policy from ``at``; ``about`` is the plan's.
+        """
+        if step.command is None:
+            raise ValueError(f"step {step.step_id} of plan {plan.plan_id} has no command")
+        draft = CommandDraft(
+            target=step.command.target,
+            type=step.command.type,
+            args=dict(step.command.args),
+            confidence=PRE_APPROVED,
+            calibrated=False,
+            rationale=(
+                f"plan {plan.plan_id} v{plan.version} step {step.step_id}: pre-approved effect "
+                f"due {at.isoformat()}"
+            ),
+            about=plan.about,
+        )
+        return replace(draft, expires_at=self._expiry.deadline(draft, at))

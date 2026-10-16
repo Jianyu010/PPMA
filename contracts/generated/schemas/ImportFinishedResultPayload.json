@@ -1,0 +1,37 @@
+{
+  "description": "PPMA's final report on an import session (``ppma.import_finished``).",
+  "properties": {
+    "entries_created": {
+      "description": "Memory entries created from them.",
+      "minimum": 0,
+      "title": "Entries Created",
+      "type": "integer"
+    },
+    "events": {
+      "description": "Messages the session carried.",
+      "minimum": 0,
+      "title": "Events",
+      "type": "integer"
+    },
+    "failures": {
+      "description": "Chunks or items that failed.",
+      "items": {
+        "type": "string"
+      },
+      "title": "Failures",
+      "type": "array"
+    },
+    "import_id": {
+      "minLength": 1,
+      "title": "Import Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "import_id",
+    "events",
+    "entries_created"
+  ],
+  "title": "ImportFinishedResultPayload",
+  "type": "object"
+}

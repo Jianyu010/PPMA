@@ -25,6 +25,15 @@ def manifest_key(app: str) -> str:
     return f"apps/{app}/manifest"
 
 
+SPACES_PREFIX = "spaces/"
+"""Prefix, in ``SYSTEM_SPACE``, of the spaces a v0 Core has committed to (restart recovery)."""
+
+
+def space_key(space: str) -> str:
+    """``spaces/<space>`` in ``SYSTEM_SPACE``: written on a space's first v0 commit."""
+    return f"{SPACES_PREFIX}{space}"
+
+
 INBOUND_HOLD_PREFIX = "inbound/held/"
 """Prefix, in ``SYSTEM_SPACE``, of accepted inbound messages staged before they are recorded."""
 

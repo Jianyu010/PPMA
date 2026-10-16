@@ -1,0 +1,58 @@
+"""The answer shapes of the Ingestor's asks (prompts doc §1-§4, §7).
+
+Pydantic models because they are parsed from a model's answer: ``Asks.json`` validates the
+answer against each model's JSON Schema and raises ``AnswerShapeError`` when it does not fit.
+Unknown fields are ignored (tolerant reader); a model cannot smuggle an origin, a source app or
+an entry id through them, because the Core derives those itself (spec §14 rules 4-5).
+"""
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from ppma.core.surface.verb_types import ExtractRecord, VerbApplication
+
+
+class _Answer(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+
+class GateAnswer(_Answer):
+    """``ingest.gate``: noise or worth digesting, and the categories touched (§1)."""
+
+    verdict: Literal["digest", "noise"]
+    categories: list[str] = Field(default_factory=list)
+    reason: str = ""
+
+
+class ExtractAnswer(_Answer):
+    """``ingest.extract``: the records of the offered categories, plus other categories seen (§2).
+
+    ``asserted`` on a record is the model's say on whether it is the source app's own record;
+    the Core still grants ``origin: app`` only to a record of that app's own event (plan §12
+    deviation 1).
+    """
+
+    records: list[ExtractRecord] = Field(default_factory=list)
+    other_categories: list[str] = Field(default_factory=list)
+
+
+class JurisdictionAnswer(_Answer):
+    """``ingest.jurisdiction``, ``ingest.batch_jurisdiction``, ``ingest.trim``: verb applications
+    and the deviations noticed (§3, §4, §7)."""
+
+    apply: list[VerbApplication] = Field(default_factory=list)
+    deviations: list[str] = Field(default_factory=list)
+
+
+class BatchRecord(ExtractRecord):
+    """A record of batch extract: it names the event it came from (§4)."""
+
+    event_id: str  # required here, optional on ExtractRecord
+
+
+class BatchExtractAnswer(_Answer):
+    """``ingest.batch_extract``: the records of every event in the chunk, each with its
+    ``event_id`` (§4)."""
+
+    records: list[BatchRecord] = Field(default_factory=list)
