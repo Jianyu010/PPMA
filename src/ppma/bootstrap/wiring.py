@@ -26,7 +26,7 @@ from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD
 from ppma.core.views import Views
-from ppma.hyper_agent.adapters.agents._sandbox import SandboxUnavailable, sandboxed
+from ppma.hyper_agent.adapters.agents._sandbox import SANDBOX_ENV, SandboxUnavailable, sandboxed
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
@@ -65,7 +65,10 @@ def check_agent_sandbox() -> None:
 
     An installed sandbox can still be unusable (no unprivileged user namespaces, a bubblewrap
     older than ``--disable-userns``); running it is the only real check. Raises ``ValueError``.
+    Skipped when the owner turned the sandbox off (``PPMA_AGENT_SANDBOX=off``).
     """
+    if os.environ.get(SANDBOX_ENV) == "off":
+        return
     try:
         probe = sandboxed(("true",), AGENT_HIDDEN_PATHS, environ=os.environ)
     except SandboxUnavailable as exc:

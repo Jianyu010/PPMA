@@ -8,13 +8,14 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def _no_agent_sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Tests never start a real agent process, so they don't depend on the host's sandbox.
+def _no_agent_sandbox(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Offline tests start no real agent process, so they don't depend on the host's sandbox.
 
-    ``PPMA_AGENT_SANDBOX=off`` makes wiring's startup probe a plain ``true``; the sandbox's own
-    tests pass ``environ`` explicitly and are unaffected.
+    ``PPMA_AGENT_SANDBOX=off`` skips wiring's startup probe; the sandbox's own tests pass
+    ``environ`` explicitly. ``live`` tests start the real CLI and keep the sandbox.
     """
-    monkeypatch.setenv("PPMA_AGENT_SANDBOX", "off")
+    if request.node.get_closest_marker("live") is None:
+        monkeypatch.setenv("PPMA_AGENT_SANDBOX", "off")
 
 
 @pytest.fixture
