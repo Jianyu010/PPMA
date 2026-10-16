@@ -112,8 +112,40 @@ class Imports:
     async def restore(self, space: str) -> None:
         """Rebuild the flag from state after a restart."""
         for record in await self._commit.state.list(space, prefix=IMPORTS_PREFIX):
-            if record.value.get("status") == "open":
+            if record.value.get("status") == "open" and not record.value.get("chunks"):
                 self._open[space] = record.key.removeprefix(IMPORTS_PREFIX)
+
+    async def resume_interrupted(self, space: str) -> None:
+        """Make an import whose close a restart interrupted resume at once (no model call).
+
+        Its record is still ``open`` but already holds its chunks: the close had begun. Its idle
+        timer is set due now, so the scheduler fires it on start and ``idle`` resumes the close
+        from the last committed chunk. One commit for all such imports of ``space``.
+        """
+        now = self._commit.clock()
+        deltas: list[Delta] = []
+        resumed: list[str] = []
+        for record in await self._commit.state.list(space, prefix=IMPORTS_PREFIX):
+            if record.value.get("status") != "open" or not record.value.get("chunks"):
+                continue
+            import_id = record.key.removeprefix(IMPORTS_PREFIX)
+            resumed.append(import_id)
+            deltas.append(
+                timer_record(
+                    idle_timer_id(import_id),
+                    now,
+                    "pending",
+                    {"kind": IMPORT_IDLE, "import_id": import_id},
+                )
+            )
+        if deltas:
+            await self._small_commit(
+                space,
+                deltas,
+                rationale=f"resume interrupted import(s) {', '.join(resumed)} after a restart",
+                trigger="restart",
+                basis=tuple(BasisRef("import", import_id) for import_id in resumed),
+            )
 
     # ------------------------------------------------------------------ open
     async def started(self, space: str, message: Message, *, seq: int) -> Handled:
@@ -179,6 +211,20 @@ class Imports:
         record = await self._commit.state.get(space, import_key(import_id))
         key = trigger.payload.get("timer_key")
         fired = await self._commit.state.get(space, key) if isinstance(key, str) else None
+        if (
+            record is not None
+            and record.value.get("status") == "open"
+            and record.value.get("chunks")
+        ):
+            # The close had begun before a restart: resume it from the last committed chunk.
+            self._release(space, import_id)
+            return await self.close(
+                space,
+                import_id,
+                close_seq=await self._ledger.head(space) + 1,
+                trigger=f"timer:{trigger.timer_id}",
+                causation=None,
+            )
         if record is None or record.value.get("status") != "open":
             deltas = (
                 [
