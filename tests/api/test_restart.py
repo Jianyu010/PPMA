@@ -314,3 +314,40 @@ def test_a_missed_recurring_step_keeps_its_phase_after_now() -> None:
     assert _after(step, start, start + timedelta(hours=5, minutes=30)) == start + timedelta(hours=6)
     one_shot = Step.model_validate({"step_id": "o", "kind": "review", "at": start.isoformat()})
     assert _after(one_shot, start, start + timedelta(hours=1)) is None
+    fine = Step.model_validate({"step_id": "f", "kind": "review", "every": "PT1S", "question": "?"})
+    two_days = start + timedelta(days=2, milliseconds=500)
+    assert _after(fine, start, two_days) == start + timedelta(days=2, seconds=1), "no skip cap"
+
+
+@pytest.mark.anyio
+async def test_only_answered_expiries_overdue_leave_no_wake(tmp_path: Path) -> None:
+    """An overdue expiry whose outcome is already recorded is just discarded: no wake record."""
+    data = tmp_path / "data"
+    async with serving(data, FakeAgent(clock=v0.utcnow)) as app:
+        await v0.register(app, v0.manifest())
+    now = datetime.now(UTC)
+    state = SqliteStateStore(data / "ppma.sqlite")
+    expiry = timer_record(
+        "expiry:c9",
+        now - timedelta(hours=1),
+        "pending",
+        {"kind": COMMAND_EXPIRY, "command_id": "c9"},
+    )
+    label = StateChange(key="calibration/labels/c9", value={"status": "executed"})
+    await state.commit(
+        SPACE, [StateChange(key=expiry.key, value=expiry.value), label], _provenance(now)
+    )
+    await state.commit(
+        records.SYSTEM_SPACE,
+        [StateChange(key=records.space_key(SPACE), value={"space": SPACE})],
+        _provenance(now),
+    )
+    await state.close()
+    quiet = NoModel()
+    async with serving(data, quiet) as app:
+        assert await app.state.runtime.settle(5.0)
+        await asyncio.sleep(0.1)
+        assert quiet.requests == []
+        assert await v0.records(app, "surface/wake/") == {}
+        timer = (await v0.records(app, "scheduler/timers/"))["scheduler/timers/expiry:c9"]
+        assert timer["status"] == "discarded"
