@@ -1,8 +1,8 @@
 # ADR-0021: Layered CI — PR gate, `ready` label, scenario gate, nightly
 
-- Status: Proposed (#117)
+- Status: Accepted (2026-10-16, owner), as amended below (#117, #318)
 - Date: 2026-10-13
-- On acceptance, amends: ADR-0010 ("CI runs `make check` and nothing else")
+- Amends: ADR-0010 ("CI runs `make check` and nothing else")
 - Amended 2026-10-16 (#318, owner): tier 3 (the scenario gate) and the nightly's takes are
   removed with the fixture backend (#278). See "Amendment" at the end.
 

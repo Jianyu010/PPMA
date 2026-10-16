@@ -1,8 +1,8 @@
 # ADR-0026: The Ingestor and the Commander replace Deliberation; `ask` is the one south boundary
 
-- Status: Proposed (#305, with the strip of the legacy pipeline; drafted for the owner's review)
+- Status: Accepted (2026-10-16, owner, #305)
 - Date: 2026-10-16
-- On acceptance, supersedes: ADR-0017 (decomposition inside the one Deliberation), ADR-0019
+- Supersedes: ADR-0017 (decomposition inside the one Deliberation), ADR-0019
   (intake and action as phases of Deliberation), ADR-0022 (the demo's temporary inference
   ladder); amends ADR-0009 (the single entry point is `EpistemicCore.handle`, not
   `Deliberation.run`) and ADR-0008 (`ask` replaces the six capability ports, removed with

@@ -1,6 +1,6 @@
 # ADR-0009: One Deliberation core; queues are Runtime lanes
 
-- Status: Accepted
+- Status: Accepted; amended by ADR-0026 (the single entry point is `EpistemicCore.handle`) (2026-10-16)
 - Date: 2026-10-08
 
 ## Context

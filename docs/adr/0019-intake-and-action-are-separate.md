@@ -1,6 +1,6 @@
 # ADR-0019: Intake and action are separate
 
-- Status: Accepted (2026-10-11, #71)
+- Status: Superseded by ADR-0026 (2026-10-16); was Accepted (2026-10-11, #71)
 - Date: 2026-10-11
 - Refines: ADR-0017 §1 (pipeline), ADR-0018 §7 (decide)
 

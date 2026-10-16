@@ -1,6 +1,6 @@
 # ADR-0013: Apps are domain specialists; the cross-app playbook is memory
 
-- Status: Accepted
+- Status: Accepted; amended by ADR-0025 (categories and verbs are extension-only plug-ins) (2026-10-16)
 - Date: 2026-10-09
 - Refines: ADR-0004 (its domain-logic bullet)
 - Resolves: AGENTS.md §15 "where domain modules live"

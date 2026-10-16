@@ -1,6 +1,6 @@
 # ADR-0008: Engine independence via capability ports and adapters
 
-- Status: Accepted
+- Status: Accepted; amended by ADR-0026 (`ask` replaces the capability ports) (2026-10-16)
 - Date: 2026-10-08
 
 ## Context

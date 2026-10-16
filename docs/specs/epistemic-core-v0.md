@@ -1,10 +1,9 @@
 # Epistemic Core v0
 
-- Status: **Draft** (PPMA#256). The owner's decisions come from the discussion recorded on #256
-  (Alignments 1–3, 2026-10-15) and the review of this spec's first draft (2026-10-16). §19 lists
-  what is still open.
-- On acceptance, ADRs follow from this spec (§18). Until then the accepted ADRs stay in force for
-  the code on `main`.
+- Status: **Accepted** (2026-10-16, owner) through ADR-0025 (entries and surfaces) and ADR-0026
+  (the Ingestor, the Commander, `ask`). The owner's decisions come from the discussion recorded on
+  #256 (Alignments 1–3, 2026-10-15) and the review of this spec's first draft (2026-10-16). §19
+  lists what is still open; §12 of the implementation plan lists where the code deviates.
 
 ## 1. Why v0
 
