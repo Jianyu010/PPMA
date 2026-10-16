@@ -380,7 +380,8 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .formats li { display: grid; grid-template-columns: 110px 90px 1fr; gap: 8px; font-size: 13px; color: var(--muted); }
 .format-name { color: var(--ink); font-weight: 600; }
 .format-ext { font: 12px var(--mono); color: var(--faint); }
-.job { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.jobs { grid-template-columns: minmax(0, 1fr); }
+.job { min-width: 0; display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 .job-icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: var(--surface-2); color: var(--muted); flex: none; }
 .job-text { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .job-name { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
