@@ -346,8 +346,9 @@ app's execution policy and the user's own answer (#111), not a scope language th
 running mission come later (#170, #279).
 
 A mission does not start before the answers its decision asked for (#252). When one Commander
-answer issues a query (a tool declared `effect: none`) or a `ui.ask` and also a dispatch, the
-dispatch is not queued: it is recorded as unmet ("held until the answers … are in"), and the
+answer issues a query (a tool declared `effect: none`, or `resources.read`) or a `ui.ask` and
+also a dispatch, the dispatch is not queued (a query already past its deadline does not count:
+the Core withholds it, so no answer would come): it is recorded as unmet ("held until the answers … are in"), and the
 answers wake the Commander, which dispatches with them in `OPEN_WORK`.
 
 ## 9. `until` and the exit check

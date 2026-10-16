@@ -243,7 +243,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `Explanation.summary`/`steps`, `StatementOrigin.app`, and `import` as a reserved namespace.
   Suites pin the tag; the suite's move to it waits for the bridge (#137).
 - 2026-10-16 — **A mission waits for its decision's queries (#252)**: when one Commander answer
-  issues a query (a tool with `effect: none`) or a `ui.ask` together with a dispatch, the dispatch
+  issues a query (a tool with `effect: none`, or `resources.read`) or a `ui.ask` together with a dispatch, the dispatch
   is recorded as unmet ("held until the answers … are in"); the answers wake the Commander, which
   dispatches with them in `OPEN_WORK`. Spec §8.6, prompts doc §5.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos

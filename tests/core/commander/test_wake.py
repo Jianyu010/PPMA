@@ -13,7 +13,7 @@ from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.errors import AnswerShapeError, TransientInferenceError
 from ppma.storage.adapters.memory import InMemoryStateStore
 from ppma_contracts.manifest import AppManifest, ToolDecl, ToolEffect
-from ppma_contracts.standard import UI_ASK
+from ppma_contracts.standard import RESOURCES_READ, UI_ASK
 from tests.core.commander.helpers import (
     HEALTH,
     NOW,
@@ -197,6 +197,20 @@ def test_a_mission_waits_for_an_ask_of_its_decision() -> None:
     proposal = asyncio.run(_wake_with_query(decide(commands=[ask], dispatch=MISSION)))
     assert proposal.dispatch is None
     assert UI_ASK in (_unmet_refs(proposal)[0][1] or "")
+
+
+def test_a_mission_waits_for_a_resource_read() -> None:
+    read = command(target=HEALTH, type_=RESOURCES_READ, args={"uri": "health://weight/trend"})
+    proposal = asyncio.run(_wake_with_query(decide(commands=[read], dispatch=MISSION)))
+    assert proposal.dispatch is None
+    assert RESOURCES_READ in (_unmet_refs(proposal)[0][1] or "")
+
+
+def test_an_expired_query_does_not_hold_the_mission() -> None:
+    # The Core withholds a command past its deadline, so no answer would ever wake the Commander.
+    late = command(type_="health.project_weight", args={}, expires_at=at(-1).isoformat())
+    proposal = asyncio.run(_wake_with_query(decide(commands=[late], dispatch=MISSION)))
+    assert proposal.dispatch is not None
 
 
 def test_a_mission_with_effect_commands_still_dispatches() -> None:
