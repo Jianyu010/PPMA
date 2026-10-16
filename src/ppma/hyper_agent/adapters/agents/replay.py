@@ -145,11 +145,13 @@ class ReplayAgent:
         assert self._inner is not None
         answer = await self._inner.ask(request)
         payload = _payload(answer)
-        stored = await self._cassette.put(AskRecord(key=key, task=request.task, response=payload))
+        record = AskRecord(key=key, task=request.task, response=payload)
+        stored = await self._cassette.put(record)
         assert isinstance(stored, AskRecord)
-        if stored.response != payload:
-            # A concurrent identical request was recorded first: the cassette, and so a later
-            # replay, holds that answer, so this take uses it too and says it is a hit.
+        if stored is not record:
+            # A concurrent identical request was recorded first (``put`` returns that record):
+            # the cassette, and so a later replay, holds that answer, so this take uses it too and
+            # says it is a hit, whether or not the two answers happen to be equal.
             _logger.info(
                 "cassette hit: task=%s key=%s (recorded concurrently)", request.task, key[:12]
             )
