@@ -2,7 +2,8 @@
 //
 // - Attaches to a PPMA already listening on the configured port, or starts one as a sidecar.
 // - Closing the window hides it; PPMA keeps running. Quit is explicit (tray / menu bar / Cmd-Q).
-// - Hands the local setup token (~/.config/ppma/setup-token, PR #325) to the page over IPC, only
+// - Starts its sidecar with `--auth strict` (ADR-0030) unless told otherwise (PPMA_AUTH / "auth").
+// - Hands the owner token (PPMA_OWNER_TOKEN, else ~/.config/ppma/setup-token) to the page over IPC, only
 //   while the server on the port is the sidecar this shell started (a 200 on /app/ proves nothing
 //   about who is listening). An attached PPMA gets no token unless PPMA_TRUST_ATTACHED=1 (dev).
 //   No Node in the page: contextIsolation + sandbox.
@@ -11,6 +12,7 @@
 //   PPMA_BIN      path to the `ppma` command        (default: `ppma` on PATH, then ~/.local/bin)
 //   PPMA_PORT     port PPMA listens on (loopback)   (default 8765)
 //   PPMA_PROFILE  profile for a sidecar it starts   (default "fake" until #113's real profile)
+//   PPMA_AUTH     auth for a sidecar it starts      (default "strict"; "dev" for app development)
 //   PPMA_TRUST_ATTACHED=1  hand the setup token to a PPMA this shell didn't start (development)
 
 "use strict";
@@ -21,16 +23,19 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
+const { authMode, ownerToken, serveArgs } = require("./sidecar");
 
 const CONFIG_DIR = path.join(os.homedir(), ".config", "ppma");
 const config = readConfig();
 const PORT = Number(process.env.PPMA_PORT || config.port || 8765);
 const PROFILE = process.env.PPMA_PROFILE || config.profile || "fake";
+const AUTH = authMode(config, process.env);
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const HOME_URL = `${ORIGIN}/app/`;
 
 let win = null;
 let tray = null;
+let refreshTray = () => {}; // rebuilds the tray menu once it exists
 let sidecar = null; // the PPMA process we started, if any
 let quitting = false;
 
@@ -93,7 +98,7 @@ async function ensurePpma() {
   }
   const log = fs.openSync(logPath, "a");
   const command = ppmaCommand();
-  const args = ["serve", "--profile", PROFILE, "--host", "127.0.0.1", "--port", String(PORT)];
+  const args = serveArgs({ profile: PROFILE, port: PORT, auth: AUTH });
   try {
     fs.writeSync(log, `\n--- ${new Date().toISOString()} starting: ${command} ${args.join(" ")}\n`);
     sidecar = spawn(command, args, { stdio: ["ignore", log, log], env: process.env });
@@ -106,6 +111,7 @@ async function ensurePpma() {
   sidecar.on("exit", (code, signal) => {
     exited = `PPMA exited (${signal ?? code})`;
     sidecar = null;
+    refreshTray();
   });
   sidecar.on("error", (error) => {
     exited = `Couldn't start ${command}: ${error.message}`;
@@ -202,7 +208,7 @@ function createTray() {
       Menu.buildFromTemplate([
         { label: "Open PPMA", click: showWindow },
         { type: "separator" },
-        { label: `Running on 127.0.0.1:${PORT}${sidecar ? "" : " (attached)"}`, enabled: false },
+        { label: `Running on 127.0.0.1:${PORT}${sidecar ? ` (${AUTH} auth)` : " (attached)"}`, enabled: false },
         // Login items are a macOS/Windows API; Linux autostart (XDG) is not wired yet.
         process.platform !== "linux" && {
           label: "Open at login",
@@ -217,6 +223,7 @@ function createTray() {
         { label: "Quit PPMA", click: () => app.quit() },
       ].filter(Boolean)),
     );
+  refreshTray = refresh;
   refresh();
   if (process.platform !== "darwin") tray.on("click", showWindow);
 }
@@ -229,11 +236,7 @@ function trustedServer() {
 ipcMain.handle("ppma:setup-token", (event) => {
   if (!event.senderFrame || !event.senderFrame.url.startsWith(ORIGIN + "/")) return null;
   if (!trustedServer()) return null;
-  try {
-    return fs.readFileSync(path.join(CONFIG_DIR, "setup-token"), "utf8").trim() || null;
-  } catch {
-    return null;
-  }
+  return ownerToken(CONFIG_DIR, process.env);
 });
 
 if (!app.requestSingleInstanceLock()) {
@@ -259,6 +262,7 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     createTray();
     const started = await ensurePpma();
+    refreshTray(); // the sidecar (and its auth mode) is known only now
     if (!started.ok) {
       showStartError(started);
       return;

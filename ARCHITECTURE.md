@@ -160,6 +160,8 @@ non-loopback host.
 It also serves **PPMA's own GUI** (`api/gui.py`, static files in `api/gui_assets/`) at `/app/`: the
 feed, model setup, linked apps and import. The GUI is a client like any other (HTTP only, through
 `js/client.js`); the Electron shell in `desktop/` opens it (ADR-0027, `docs/specs/ppma-app.md`).
+The page is the owner: it sends the owner token as `X-PPMA-Setup-Token` and as the bearer, and the
+shell starts a new install's sidecar with `--auth strict` (`desktop/sidecar.js`).
 
 ### Runtime — `src/ppma/runtime/` (Built)
 
