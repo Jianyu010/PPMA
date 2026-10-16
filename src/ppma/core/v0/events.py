@@ -15,6 +15,7 @@ from ppma.core.asking import Asks, now_block, text_block
 from ppma.core.commander.wakes import APP_REF_PREFIX
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
+from ppma.core.dispatch_diagnostics import failure_fields
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.ingestor.proposal import SurfaceProposal
 from ppma.core.surface.render import render_surface, split
@@ -149,6 +150,11 @@ class Events:
         record = await self._commit.state.get(space, f"dispatches/{dispatch_id}")
         if record is not None:
             completed = result.outcome.value == "completed"
+            # A failed mission keeps its bounded report, evidence and log on the record (#253):
+            # the diagnosis stays visible to `/_demo/status` and the ledger, never as an effect.
+            diagnosis = (
+                {} if completed else failure_fields(result, (f"mission {result.outcome.value}",))
+            )
             extra.append(
                 Delta(
                     key=record.key,
@@ -159,6 +165,7 @@ class Events:
                         ).value,
                         "progress": 1.0 if completed else record.value.get("progress"),
                         "summary": (result.report or result.log).split("\n", 1)[0],
+                        **diagnosis,
                     },
                 )
             )

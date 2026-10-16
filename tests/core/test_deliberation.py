@@ -482,7 +482,7 @@ def test_rejected_dispatch_result_records_a_failure() -> None:
     failed = decision.deltas[0]
     assert failed.value is not None
     assert failed.value["status"] == "failed"
-    assert failed.value["summary"] == "dispatch outcome is budget_exceeded, expected completed"
+    assert "dispatch outcome is budget_exceeded, expected completed" in failed.value["summary"]
 
 
 def test_dispatch_result_with_mismatched_dispatch_id_is_a_noop() -> None:
