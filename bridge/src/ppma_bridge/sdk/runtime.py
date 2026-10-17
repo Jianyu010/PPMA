@@ -1,0 +1,1141 @@
+"""``AppRuntime``: turn a manifest plus tool handlers into a correct contract app.
+
+The runtime names no app. It is the shared engine every suite app (and the mega-entrance) builds
+on: it registers the manifest, streams commands, applies the app-side execution policy, shows
+pending confirmations to the app UI, executes each command at most once, and reports exactly one
+durable ``command.outcome`` per command. The behaviour follows AGENTS.md §6 and ARCHITECTURE.md §2
+("one command, end to end").
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+import sqlite3
+from collections.abc import Awaitable, Callable, Sequence
+from contextlib import AbstractContextManager, suppress
+from dataclasses import dataclass
+from datetime import datetime
+from enum import StrEnum
+from pathlib import Path
+from typing import Any, cast
+
+import httpx
+import jsonschema
+from pydantic import ValidationError
+
+from ppma_bridge.client import ContractClient
+from ppma_bridge.sdk.calls import Handler, LocalHandler, ToolCall
+from ppma_bridge.sdk.clock import Clock, SystemClock
+from ppma_bridge.sdk.decisions import Decision, DecisionAction
+from ppma_bridge.sdk.ids import IdSource
+from ppma_bridge.sdk.resources import match_uri_template
+from ppma_bridge.sdk.store import CommandRecord, CommandState, Store
+from ppma_contracts.envelope import Kind, Message, ResourceRef, Source
+from ppma_contracts.manifest import (
+    AppManifest,
+    PolicyEntry,
+    ToolDecl,
+    ToolEffect,
+    apply_learned_threshold,
+    should_auto_execute,
+)
+from ppma_contracts.standard import (
+    COMMAND_OUTCOME,
+    POLICY_SET_THRESHOLD,
+    RESOURCES_READ,
+    STANDARD_TYPES,
+    CommandOutcomePayload,
+    Direction,
+    OutcomePath,
+    OutcomeStatus,
+    PolicySetThresholdArgs,
+    ResourcesReadArgs,
+    ResourcesReadResult,
+    UiAskResult,
+)
+
+LOG = logging.getLogger("ppma_bridge.sdk")
+
+type ResourceReader = Callable[[str], Awaitable[Any]]
+"""A ``resources.read`` reader: takes the URI, returns inline content (see :meth:`resource`)."""
+
+type ReconcileHandler = Callable[[Message], Awaitable[CommandOutcomePayload]]
+"""Recovery hook for an interrupted external effect: reconciles with the outside world."""
+
+INITIAL_BACKOFF = 0.5
+MAX_BACKOFF = 30.0
+OUTBOX_POLL = 1.0
+EXPIRY_POLL = 1.0
+EXPIRED_ON_ARRIVAL = "expired before it could be shown or executed"
+INTERRUPTED_DETAIL = "interrupted; needs reconciliation"
+INTERRUPTED_LOCAL_DETAIL = "interrupted before commit; no effect applied"
+
+
+@dataclass(frozen=True)
+class Confirmation:
+    """An asked command awaiting the app UI's answer (``pending_confirmations``)."""
+
+    command_id: str
+    tool: str
+    args: dict[str, Any]
+    rationale: str | None
+    expires_at: datetime | None
+
+
+@dataclass(frozen=True)
+class Question:
+    """A ``ui.ask`` question waiting for the user (``pending_questions``).
+
+    Unlike a :class:`Confirmation`, a question is not an approval of an effect: the user's answer
+    *is* the result (AGENTS.md glossary). It also carries the issuing ``decision_id`` so a UI can
+    offer "Why?" (``explain``).
+    """
+
+    command_id: str
+    tool: str
+    args: dict[str, Any]
+    rationale: str | None
+    expires_at: datetime | None
+    decision_id: str | None
+
+
+class _Kind(StrEnum):
+    """What a command type resolves to."""
+
+    APP = "app"
+    STANDARD = "standard"
+    QUESTION = "question"
+    READ = "read"
+    POLICY = "policy"
+    UNSUPPORTED = "unsupported"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class _Handler:
+    """A registered handler and whether it is a local (transactional, sync) handler."""
+
+    fn: Handler | LocalHandler
+    local: bool
+
+
+class _CommandAlreadyResolved(Exception):
+    """Raised inside a local transaction to roll back when the command is no longer ``started``."""
+
+
+class AppRuntime:
+    """A generic contract-app engine bound to one space, one app id."""
+
+    def __init__(
+        self,
+        manifest: AppManifest,
+        client: ContractClient,
+        store_path: Path,
+        clock: Clock | None = None,
+    ) -> None:
+        self._manifest = manifest
+        self._client = client
+        self._clock: Clock = clock or SystemClock()
+        self._space = client.space
+        self._store = Store(store_path)
+        self._ids = IdSource(manifest.app, start=self._store.id_counter(manifest.app))
+        self._tools: dict[str, _Handler] = {}
+        self._standards: dict[str, _Handler] = {}
+        self._questions: set[str] = set()
+        self._resources: list[tuple[str, ResourceReader]] = []
+        self._reconciles: dict[str, ReconcileHandler] = {}
+        self._outbox_wake = asyncio.Event()
+        self._store.seed_policy(PolicyEntry.from_tool(tool) for tool in manifest.tools)
+
+    # ---------------------------------------------------------------- registration
+
+    def tool(self, name: str) -> Callable[[Handler], Handler]:
+        """Register an async handler for a manifest tool with effect ``none`` or ``external``.
+
+        Local effects (``create``/``update``/``delete``) must use :meth:`local_tool` so their effect
+        commits in the same transaction as its outcome.
+        """
+        tool = self._manifest.tool(name)
+        if tool is None:
+            raise ValueError(f"tool {name!r} is not declared in the {self._manifest.app} manifest")
+        if tool.effect not in (ToolEffect.NONE, ToolEffect.EXTERNAL):
+            raise ValueError(
+                f"tool {name!r} has effect {tool.effect.value!r}; use local_tool() for "
+                "create/update/delete effects"
+            )
+
+        def decorator(handler: Handler) -> Handler:
+            self._tools[name] = _Handler(handler, local=False)
+            return handler
+
+        return decorator
+
+    def local_tool(self, name: str) -> Callable[[LocalHandler], LocalHandler]:
+        """Register a sync handler for a local effect or an opt-in standard command.
+
+        Allowed for manifest tools whose effect is ``create``/``update``/``delete`` and for the
+        standard PPMA-to-app commands :meth:`standard` accepts (e.g. ``ui.notify``); the handler
+        runs synchronously inside one transaction with its terminal outcome, else ``ValueError``.
+        """
+        tool = self._manifest.tool(name)
+        if tool is not None:
+            if tool.effect not in (ToolEffect.CREATE, ToolEffect.UPDATE, ToolEffect.DELETE):
+                raise ValueError(
+                    f"tool {name!r} has effect {tool.effect.value!r}; use tool() for "
+                    "none/external effects"
+                )
+
+            def register_manifest(handler: LocalHandler) -> LocalHandler:
+                self._tools[name] = _Handler(handler, local=True)
+                return handler
+
+            return register_manifest
+
+        self._require_standard_command(name)
+
+        def register_standard(handler: LocalHandler) -> LocalHandler:
+            self._standards[name] = _Handler(handler, local=True)
+            return handler
+
+        return register_standard
+
+    def standard(self, name: str) -> Callable[[Handler], Handler]:
+        """Register an async handler for an opt-in standard command (e.g. ``ui.notify``)."""
+        self._require_standard_command(name)
+
+        def decorator(handler: Handler) -> Handler:
+            self._standards[name] = _Handler(handler, local=False)
+            return handler
+
+        return decorator
+
+    def _require_standard_command(self, name: str) -> None:
+        """Reject a name that is not a PPMA-to-app standard command the app may handle."""
+        entry = STANDARD_TYPES.get(name)
+        if entry is None or entry.kind is not Kind.COMMAND:
+            raise ValueError(f"{name!r} is not a standard command")
+        if entry.direction is not Direction.PPMA_TO_APP:
+            raise ValueError(f"{name!r} is not a PPMA-to-app command")
+        if name in (RESOURCES_READ, POLICY_SET_THRESHOLD):
+            raise ValueError(f"{name!r} is handled by the runtime and cannot be overridden")
+
+    def question(self, name: str) -> Callable[[Handler], Handler]:
+        """Register a standard question command (``ui.ask``) whose answer waits for the user.
+
+        A question never executes on arrival: it is claimed ``new → asking`` and listed by
+        :meth:`pending_questions` until the app UI answers it (:meth:`answer`) or dismisses it
+        (:meth:`dismiss_question`), or its deadline passes (:meth:`_sweep_expired`). It is not a
+        confirmation of an effect—the user's answer is the outcome ``result``. The returned
+        decorator accepts (and discards) a handler so the call reads like :meth:`standard`; a
+        question needs no execution handler.
+        """
+        self._require_standard_command(name)
+        self._questions.add(name)
+
+        def decorator(handler: Handler) -> Handler:
+            return handler
+
+        return decorator
+
+    def resource(self, uri_template: str) -> Callable[[ResourceReader], ResourceReader]:
+        """Register a ``resources.read`` reader for a ``{app}://`` URI template.
+
+        The reader returns inline content: a :class:`ResourcesReadResult`, a ``str``, ``bytes``
+        (base64-encoded), or a mapping that validates as a ``ResourcesReadResult``.
+        """
+
+        def decorator(reader: ResourceReader) -> ResourceReader:
+            self._resources.append((uri_template, reader))
+            return reader
+
+        return decorator
+
+    def reconcile(self, name: str) -> Callable[[ReconcileHandler], ReconcileHandler]:
+        """Register a recovery hook for an interrupted ``effect: external`` tool."""
+
+        def decorator(handler: ReconcileHandler) -> ReconcileHandler:
+            self._reconciles[name] = handler
+            return handler
+
+        return decorator
+
+    # ---------------------------------------------------------------- events
+
+    def queue_event(
+        self,
+        conn: sqlite3.Connection,
+        type_: str,
+        payload: dict[str, Any],
+        resources: Sequence[str | ResourceRef] | None = None,
+        *,
+        occurred_at: datetime | None = None,
+        correlation_id: str | None = None,
+    ) -> Message:
+        """Validate an event and enqueue it in the runtime outbox on ``conn``.
+
+        ``occurred_at`` preserves the observation time on historical imports; the ULID and
+        outbox enqueue time still use the current clock. ``correlation_id`` groups a chain
+        (an import session's id on its ``import.*`` messages).
+
+        Builds the envelope with one ULID and writes it through the caller's open transaction, so
+        a state change and its event commit together. The outbox loop delivers it with that same
+        id until a POST succeeds; a retry never mints a second id (events dedupe on ``id``).
+        Raises ``ValueError`` for an undeclared event type and ``jsonschema.ValidationError`` for
+        a payload that violates the declared ``payload_schema`` (AGENTS.md §6.5).
+        """
+        message = self._build_event(
+            type_, payload, resources, occurred_at=occurred_at, correlation_id=correlation_id
+        )
+        self._store.enqueue_message(conn, message.id, message.space, message.model_dump_json())
+        return message
+
+    async def emit(
+        self,
+        type_: str,
+        payload: dict[str, Any],
+        resources: Sequence[str | ResourceRef] | None = None,
+        *,
+        occurred_at: datetime | None = None,
+        correlation_id: str | None = None,
+    ) -> Message:
+        """Validate an event, queue it in its own transaction, wake the outbox and return it.
+
+        The outbox loop delivers the queued envelope (with its one stable ``id``); the caller does
+        not wait for the POST. Raises ``ValueError`` for an undeclared event type and
+        ``jsonschema.ValidationError`` for a payload that violates the declared ``payload_schema``.
+        """
+        with self._store.transaction() as conn:
+            message = self.queue_event(
+                conn,
+                type_,
+                payload,
+                resources,
+                occurred_at=occurred_at,
+                correlation_id=correlation_id,
+            )
+        self._wake_outbox()
+        return message
+
+    def _build_event(
+        self,
+        type_: str,
+        payload: dict[str, Any],
+        resources: Sequence[str | ResourceRef] | None = None,
+        *,
+        occurred_at: datetime | None = None,
+        correlation_id: str | None = None,
+    ) -> Message:
+        """Validate ``payload`` and build the event envelope with a ULID.
+
+        A type declared in the manifest validates against its ``payload_schema``. A reserved
+        app-to-PPMA standard type (e.g. ``user.correction``) validates against that type's payload
+        model instead: the manifest cannot declare it, because ``AppManifest`` confines an app's
+        events to its own namespace. A PPMA-to-app standard type is rejected: apps report facts,
+        they never post a message PPMA is supposed to send (invariant 4).
+        """
+        declared = next((event for event in self._manifest.emits if event.type == type_), None)
+        if declared is not None:
+            jsonschema.validate(instance=payload, schema=declared.payload_schema)
+        else:
+            self._validate_standard_event(type_, payload)
+        now = self._clock.now()
+        return Message(
+            id=self.new_id(now),
+            kind=Kind.EVENT,
+            type=type_,
+            space=self._space,
+            source=Source(app=self._manifest.app, app_version=self._manifest.version),
+            occurred_at=occurred_at if occurred_at is not None else now,
+            correlation_id=correlation_id,
+            payload=payload,
+            resources=[_as_resource_ref(item) for item in (resources or [])],
+        )
+
+    def _validate_standard_event(self, type_: str, payload: dict[str, Any]) -> None:
+        """Validate a reserved app-to-PPMA standard event; reject anything else.
+
+        Raises ``ValueError`` for a type the manifest does not declare and that is not a
+        registered app-to-PPMA standard event, and ``pydantic.ValidationError`` for a payload the
+        standard type's model rejects.
+        """
+        entry = STANDARD_TYPES.get(type_)
+        if entry is None or entry.kind is not Kind.EVENT:
+            raise ValueError(
+                f"event {type_!r} is not declared in the {self._manifest.app} manifest"
+            )
+        if entry.direction is not Direction.APP_TO_PPMA:
+            raise ValueError(
+                f"event {type_!r} is a {entry.direction.value} standard type; apps cannot emit it"
+            )
+        if type_ == COMMAND_OUTCOME:
+            # Outcomes go through the runtime's own reporter, which guarantees one per command.
+            raise ValueError("command.outcome is reported by the runtime, not queued by an app")
+        entry.payload_model.model_validate(payload)
+
+    # ---------------------------------------------------------------- ask path
+
+    def pending_confirmations(self) -> list[Confirmation]:
+        """Return the asked commands awaiting a decision from the app UI.
+
+        Questions (:meth:`pending_questions`) are not confirmations and are excluded: they do not
+        gate an effect, they wait for an answer.
+        """
+        confirmations: list[Confirmation] = []
+        for record in self._store.commands_in_state(CommandState.ASKING):
+            if record.type in self._questions:
+                continue
+            command = Message.model_validate_json(record.command_json)
+            confirmations.append(
+                Confirmation(
+                    command_id=command.id,
+                    tool=command.type,
+                    args=dict(command.payload),
+                    rationale=command.rationale,
+                    expires_at=command.expires_at,
+                )
+            )
+        return confirmations
+
+    def pending_questions(self) -> list[Question]:
+        """Return the ``ui.ask`` questions waiting for the user, oldest first."""
+        questions: list[Question] = []
+        for record in self._store.commands_in_state(CommandState.ASKING):
+            if record.type not in self._questions:
+                continue
+            command = Message.model_validate_json(record.command_json)
+            questions.append(
+                Question(
+                    command_id=command.id,
+                    tool=command.type,
+                    args=dict(command.payload),
+                    rationale=command.rationale,
+                    expires_at=command.expires_at,
+                    decision_id=command.decision_id,
+                )
+            )
+        return questions
+
+    async def answer(self, command_id: str, result: dict[str, Any] | UiAskResult) -> OutcomeStatus:
+        """Answer a pending question: claims ``asking → started`` and records the answer.
+
+        ``result`` is validated against ``UiAskResult`` before the command is claimed, so a
+        malformed answer leaves the question pending. The one terminal outcome is ``executed``
+        with ``path: asked`` and ``result`` = the answer; a question answered only after its
+        deadline is ``expired``/``asked`` (ignored), mirroring :meth:`confirm`. Returns the status
+        recorded, so a UI can show an answer that arrived too late as expired.
+        """
+        record = self._store.get_command(self._space, command_id)
+        if record is None or record.state is not CommandState.ASKING:
+            raise KeyError(f"no pending question {command_id!r}")
+        command = Message.model_validate_json(record.command_json)
+        validated = (
+            result if isinstance(result, UiAskResult) else UiAskResult.model_validate(result)
+        )
+        if not self._store.claim(
+            self._space, command_id, CommandState.ASKING, CommandState.STARTED
+        ):
+            raise KeyError(f"no pending question {command_id!r}")
+        if self._expired(command):
+            await self._finish(command, _payload(OutcomeStatus.EXPIRED, OutcomePath.ASKED))
+            return OutcomeStatus.EXPIRED
+        await self._finish(
+            command,
+            _payload(
+                OutcomeStatus.EXECUTED,
+                OutcomePath.ASKED,
+                result=validated.model_dump(mode="json"),
+            ),
+        )
+        return OutcomeStatus.EXECUTED
+
+    async def dismiss_question(self, command_id: str) -> OutcomeStatus:
+        """Dismiss a question: ``dismissed``/``asked`` (or ``expired`` past its deadline)."""
+        record = self._store.get_command(self._space, command_id)
+        if record is None or record.state is not CommandState.ASKING:
+            raise KeyError(f"no pending question {command_id!r}")
+        command = Message.model_validate_json(record.command_json)
+        if not self._store.claim(
+            self._space, command_id, CommandState.ASKING, CommandState.STARTED
+        ):
+            raise KeyError(f"no pending question {command_id!r}")
+        if self._expired(command):
+            await self._finish(command, _payload(OutcomeStatus.EXPIRED, OutcomePath.ASKED))
+            return OutcomeStatus.EXPIRED
+        await self._finish(command, _payload(OutcomeStatus.DISMISSED, OutcomePath.ASKED))
+        return OutcomeStatus.DISMISSED
+
+    async def confirm(self, command_id: str, decision: Decision) -> None:
+        """Answer an asked command; rechecks ``expires_at`` before executing (AGENTS.md §6.5).
+
+        A ``modify`` decision validates the edited args before claiming the command: invalid args
+        raise (and the command stays ``asking`` so the UI can show the error) rather than rejecting
+        it, because ``rejected`` means the user said no.
+        """
+        record = self._store.get_command(self._space, command_id)
+        if record is None or record.state is not CommandState.ASKING:
+            raise KeyError(f"no pending confirmation {command_id!r}")
+        command = Message.model_validate_json(record.command_json)
+        kind, handler, tool = self._resolve(command.type)
+        modified_args: dict[str, Any] = {}
+        if decision.action is DecisionAction.MODIFY:
+            modified_args = self._validate_edited_args(command, kind, tool, decision.args or {})
+        if not self._store.claim(
+            self._space, command_id, CommandState.ASKING, CommandState.STARTED
+        ):
+            raise KeyError(f"no pending confirmation {command_id!r}")
+        if self._expired(command):
+            await self._finish(command, _payload(OutcomeStatus.EXPIRED, OutcomePath.ASKED))
+            return
+        if decision.action is DecisionAction.REJECT:
+            await self._finish(command, _payload(OutcomeStatus.REJECTED, OutcomePath.ASKED))
+            return
+        if decision.action is DecisionAction.DISMISS:
+            await self._finish(command, _payload(OutcomeStatus.DISMISSED, OutcomePath.ASKED))
+            return
+        if kind not in (_Kind.APP, _Kind.STANDARD) or handler is None:
+            await self._finish(
+                command,
+                _payload(
+                    OutcomeStatus.REJECTED,
+                    OutcomePath.ASKED,
+                    detail=f"unsupported command type {command.type!r}",
+                ),
+            )
+            return
+        if decision.action is DecisionAction.MODIFY:
+            await self._execute(
+                command,
+                handler,
+                args=modified_args,
+                status=OutcomeStatus.MODIFIED,
+                path=OutcomePath.ASKED,
+                modified_args=modified_args,
+            )
+        else:
+            _, args = self._validate_args(command, kind, tool)
+            await self._execute(
+                command,
+                handler,
+                args=args,
+                status=OutcomeStatus.EXECUTED,
+                path=OutcomePath.ASKED,
+            )
+
+    # ---------------------------------------------------------------- engine steps
+
+    async def _register(self) -> None:
+        """Register the manifest, waiting for PPMA if it is not up yet.
+
+        An app may start before PPMA (``ppma-suite`` and PPMA are started separately), so a
+        connection error or a 5xx backs off and retries; a 4xx (a rejected manifest, a bad token)
+        is the app's own fault and is raised.
+        """
+        backoff = INITIAL_BACKOFF
+        while True:
+            try:
+                await self._client.register_manifest(self._manifest)
+                return
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code < 500:
+                    raise
+                LOG.warning("manifest not registered (%s); retrying in %.1fs", exc, backoff)
+            except httpx.TransportError as exc:
+                LOG.warning("PPMA not reachable (%s); retrying in %.1fs", exc, backoff)
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, MAX_BACKOFF)
+
+    async def _recover(self) -> None:
+        """Resolve commands left ``started`` by a crash: never re-run, report or reconcile."""
+        for record in self._store.commands_in_state(CommandState.STARTED):
+            command = Message.model_validate_json(record.command_json)
+            path = self._route(command, self._manifest.tool(command.type))
+            if self._is_local(command.type):
+                # The effect committed with its outcome or not at all: a rolled-back transaction
+                # guarantees no local effect was applied.
+                await self._finish(
+                    command,
+                    _payload(OutcomeStatus.FAILED, path, detail=INTERRUPTED_LOCAL_DETAIL),
+                )
+                continue
+            hook = self._reconciles.get(command.type)
+            if hook is None:
+                await self._finish(
+                    command, _payload(OutcomeStatus.FAILED, path, detail=INTERRUPTED_DETAIL)
+                )
+                continue
+            try:
+                payload = await hook(command)
+            except Exception as exc:
+                payload = _payload(
+                    OutcomeStatus.FAILED,
+                    path,
+                    detail=f"reconcile failed: {type(exc).__name__}: {exc}",
+                )
+            await self._finish(command, payload)
+
+    async def deliver_outbox(self) -> int:
+        """Deliver every pending outbox message once; failures stay queued for the next pass.
+
+        Events and outcomes share the outbox. Each envelope is posted with its stored ``id`` and
+        dropped only after a successful POST, so a lost response means the same message (same id)
+        is retried; PPMA dedupes it.
+        """
+        delivered = 0
+        for seq, message_id, space, payload_json in self._store.pending_messages():
+            if space != self._space:  # a previous space's row is not this runtime's to post
+                continue
+            try:
+                await self._client.post_events([Message.model_validate_json(payload_json)])
+            except Exception:
+                LOG.warning("message %s not delivered; will retry", message_id)
+                continue
+            self._store.delete_message(seq)
+            delivered += 1
+        return delivered
+
+    async def flush(self) -> dict[str, int]:
+        """Deliver the outbox now and report what the director needs to call this app settled.
+
+        ``pending`` is what is still undelivered after the pass (0 means PPMA acknowledged every
+        message this app held). ``received`` counts every command this app has taken in, and
+        ``unfinished`` those it has not answered yet and is not waiting on a person for: a
+        director compares ``received`` with what PPMA says it issued, so a command still on
+        the wire is not mistaken for silence. Asks whose deadline the app clock has passed are
+        expired first, so the outcome is posted by this call, not by the next wall-clock poll.
+        """
+        await self._sweep_expired()
+        delivered = await self.deliver_outbox()
+        # Only this runtime's space: PPMA counts what it issued into the same space.
+        states = {
+            state: [r for r in self._store.commands_in_state(state) if r.space == self._space]
+            for state in CommandState
+        }
+        return {
+            "delivered": delivered,
+            "pending": sum(1 for row in self._store.pending_messages() if row[2] == self._space),
+            "received": sum(len(records) for records in states.values()),
+            "unfinished": len(states[CommandState.NEW]) + len(states[CommandState.STARTED]),
+        }
+
+    async def _sweep_expired(self) -> None:
+        """Turn unanswered asks whose deadline passed into ``expired`` (``path: asked``)."""
+        now = self._clock.now()
+        for record in self._store.commands_in_state(CommandState.ASKING):
+            command = Message.model_validate_json(record.command_json)
+            if command.expires_at is not None and now >= command.expires_at:
+                await self._finish(
+                    command,
+                    _payload(OutcomeStatus.EXPIRED, OutcomePath.ASKED),
+                    expected=CommandState.ASKING,
+                )
+
+    async def _handle_command(self, command: Message) -> None:
+        """Process one inbound command: dedupe, validate, route, execute or ask, report once."""
+        if not command.is_command:
+            return
+        space = command.space
+        inserted = self._store.insert_command_if_absent(
+            space,
+            command.id,
+            command.type,
+            CommandState.NEW,
+            command.model_dump_json(),
+            command.expires_at.isoformat() if command.expires_at is not None else None,
+        )
+        record = self._store.get_command(space, command.id)
+        if record is None:  # pragma: no cover - defensive; we just inserted it
+            return
+        if not inserted and record.state is not CommandState.NEW:
+            await self._replay(record)
+            return
+        kind, handler, tool = self._resolve(command.type)
+        invalid, args = self._validate_args(command, kind, tool)
+        if kind is _Kind.QUESTION:
+            # A question always waits for the user; policy does not auto-answer it.
+            asks = invalid is None and not self._expired(command)
+        else:
+            asks = (
+                kind in (_Kind.APP, _Kind.STANDARD)
+                and invalid is None
+                and not self._expired(command)
+            )
+            asks = asks and self._route(command, tool) is OutcomePath.ASKED
+        target = CommandState.ASKING if asks else CommandState.STARTED
+        if not self._store.claim(space, command.id, CommandState.NEW, target):
+            return  # another path already took this command
+        if invalid is not None:
+            # Args are checked before the ask/auto decision: a malformed command is never shown.
+            await self._finish(
+                command,
+                _payload(
+                    OutcomeStatus.REJECTED,
+                    OutcomePath.AUTO,
+                    detail=f"invalid args: {invalid}",
+                ),
+            )
+            return
+        if asks:
+            return  # now a pending confirmation; the app UI answers it via confirm()
+        if kind in (_Kind.UNKNOWN, _Kind.UNSUPPORTED):
+            await self._finish(
+                command,
+                _payload(
+                    OutcomeStatus.REJECTED,
+                    OutcomePath.AUTO,
+                    detail=f"unsupported command type {command.type!r}",
+                ),
+            )
+            return
+        if self._expired(command):
+            # Never shown to the user, so never `asked`: `expired` + `asked` means "ignored".
+            await self._finish(
+                command,
+                _payload(OutcomeStatus.EXPIRED, OutcomePath.AUTO, detail=EXPIRED_ON_ARRIVAL),
+            )
+            return
+        if kind is _Kind.READ:
+            await self._execute_read(command)
+            return
+        if kind is _Kind.POLICY:
+            await self._execute_policy(command)
+            return
+        assert handler is not None  # app/standard kinds always carry a handler
+        await self._execute(
+            command,
+            handler,
+            args=args,
+            status=OutcomeStatus.EXECUTED,
+            path=OutcomePath.AUTO,
+        )
+
+    async def run(self) -> None:
+        """Register, recover, then run the stream, outbox and expiry loops until cancelled."""
+        await self._register()
+        await self._recover()
+        tasks = [
+            asyncio.create_task(self._stream_loop(), name="suite-runtime-stream"),
+            asyncio.create_task(self._outbox_loop(), name="suite-runtime-outbox"),
+            asyncio.create_task(self._expiry_loop(), name="suite-runtime-expiry"),
+        ]
+        try:
+            await asyncio.gather(*tasks)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    def replace_client(self, client: ContractClient) -> None:
+        """Replace transport after its run task stopped; preserve the same app and space."""
+        if client.app != self._manifest.app or client.space != self._space:
+            raise ValueError("a paired client must keep the app identity and space")
+        self._client = client
+
+    def close(self) -> None:
+        """Close the durable store. The injected client is the caller's to close."""
+        self._store.close()
+
+    def new_id(self, now: datetime | None = None) -> str:
+        """Mint a deterministic ULID from this app's id source (``ppma_bridge.sdk.ids``).
+
+        The runtime mints its own message and outcome ids from the same source; apps call this for
+        every domain id they mint (blocks, meals, sessions, vitals, weights, mails, goals, ...),
+        passing their app clock's ``now`` so ids sort by sim time. Two fresh runtimes fed the same
+        world actions at the same clock therefore mint identical ids (ARCHITECTURE.md §9).
+        """
+        if now is None:
+            now = self._clock.now()
+        identifier = self._ids.new_id(now)
+        self._store.set_id_counter(self._manifest.app, self._ids.counter)
+        return identifier
+
+    def transaction(self) -> AbstractContextManager[sqlite3.Connection]:
+        """Open the runtime's sqlite transaction, yielding the connection.
+
+        Lets an app create its own tables and write its own (non-command) state in the runtime's
+        file, and lets a local handler's effect commit with its outcome. App tables must not be
+        named ``commands``, ``policy``, ``outbox`` or ``kv``; prefix them with the app id. Inside
+        the block use ``execute``, never ``executescript`` or ``commit``, and never ``await``: the
+        runtime shares this connection, so any write it makes meanwhile would join (and commit)
+        the open transaction.
+        """
+        return self._store.transaction()
+
+    # ---------------------------------------------------------------- internals
+
+    async def _replay(self, record: CommandRecord) -> None:
+        if record.state is CommandState.TERMINAL:
+            assert record.outcome_id is not None
+            assert record.outcome_json is not None
+            self._store.requeue_message(record.outcome_id, record.space, record.outcome_json)
+            self._wake_outbox()
+        # asking / started: a pending command resumes its existing processing; never start twice.
+
+    def _resolve(self, type_: str) -> tuple[_Kind, _Handler | None, ToolDecl | None]:
+        if type_ in self._tools:
+            return _Kind.APP, self._tools[type_], self._manifest.tool(type_)
+        if type_ in self._standards:
+            return _Kind.STANDARD, self._standards[type_], None
+        if type_ in self._questions:
+            return _Kind.QUESTION, None, None
+        if type_ == RESOURCES_READ:
+            return _Kind.READ, None, None
+        if type_ == POLICY_SET_THRESHOLD:
+            return _Kind.POLICY, None, None
+        entry = STANDARD_TYPES.get(type_)
+        if (
+            entry is not None
+            and entry.kind is Kind.COMMAND
+            and entry.direction is Direction.PPMA_TO_APP
+        ):
+            return _Kind.UNSUPPORTED, None, None
+        return _Kind.UNKNOWN, None, None
+
+    def _is_local(self, type_: str) -> bool:
+        """Whether ``type_`` is handled by a local (transactional) handler."""
+        registered = self._tools.get(type_) or self._standards.get(type_)
+        if registered is not None:
+            return registered.local
+        tool = self._manifest.tool(type_)
+        return tool is not None and tool.effect in (
+            ToolEffect.CREATE,
+            ToolEffect.UPDATE,
+            ToolEffect.DELETE,
+        )
+
+    def _validate_args(
+        self, command: Message, kind: _Kind, tool: ToolDecl | None
+    ) -> tuple[str | None, dict[str, Any]]:
+        """Validate a command's args before routing; return ``(error, args_to_execute)``.
+
+        App-tool args are checked against the tool's ``input_schema`` and standard-command args
+        against their payload model. ``error`` is the first line of the failure, or ``None``.
+        """
+        if kind is _Kind.APP and tool is not None:
+            try:
+                jsonschema.validate(instance=command.payload, schema=tool.input_schema)
+            except jsonschema.ValidationError as exc:
+                return _first_line(exc), dict(command.payload)
+            return None, dict(command.payload)
+        if kind in (_Kind.STANDARD, _Kind.QUESTION):
+            try:
+                model = STANDARD_TYPES[command.type].payload_model.model_validate(command.payload)
+            except ValidationError as exc:
+                return _first_line(exc), dict(command.payload)
+            return None, model.model_dump(mode="json")
+        return None, dict(command.payload)
+
+    def _validate_edited_args(
+        self,
+        command: Message,
+        kind: _Kind,
+        tool: ToolDecl | None,
+        args: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Validate user-edited args before claiming a modify; raise on invalid, return the args.
+
+        App-tool edits raise ``jsonschema.ValidationError``; standard-command edits raise
+        ``ValueError`` (via the payload model).
+        """
+        if kind is _Kind.APP and tool is not None:
+            jsonschema.validate(instance=args, schema=tool.input_schema)
+            return dict(args)
+        if kind is _Kind.STANDARD:
+            model = STANDARD_TYPES[command.type].payload_model.model_validate(args)
+            return model.model_dump(mode="json")
+        return dict(args)
+
+    def _expired(self, command: Message) -> bool:
+        return command.expires_at is not None and self._clock.now() >= command.expires_at
+
+    def _route(self, command: Message, tool: ToolDecl | None) -> OutcomePath:
+        """The path this command is routed down: ``auto`` iff the policy auto-executes it."""
+        if tool is None:
+            return OutcomePath.AUTO
+        entry = self._store.get_policy(tool.name) or PolicyEntry.from_tool(tool)
+        confidence = command.confidence if command.confidence is not None else 0.0
+        auto = should_auto_execute(confidence, entry, tool)
+        return OutcomePath.AUTO if auto else OutcomePath.ASKED
+
+    async def _execute(
+        self,
+        command: Message,
+        handler: _Handler,
+        *,
+        args: dict[str, Any],
+        status: OutcomeStatus,
+        path: OutcomePath,
+        modified_args: dict[str, Any] | None = None,
+    ) -> None:
+        """Run a handler and record its outcome; local effects commit with the outcome."""
+        call = ToolCall(
+            command_id=command.id,
+            tool=command.type,
+            args=args,
+            decision_id=command.decision_id,
+        )
+        if handler.local:
+            await self._execute_local(
+                command,
+                cast(LocalHandler, handler.fn),
+                call=call,
+                status=status,
+                path=path,
+                modified_args=modified_args,
+            )
+            return
+        await self._execute_async(
+            command,
+            cast(Handler, handler.fn),
+            call=call,
+            status=status,
+            path=path,
+            modified_args=modified_args,
+        )
+
+    async def _execute_async(
+        self,
+        command: Message,
+        handler: Handler,
+        *,
+        call: ToolCall,
+        status: OutcomeStatus,
+        path: OutcomePath,
+        modified_args: dict[str, Any] | None = None,
+    ) -> None:
+        try:
+            result = await handler(call)
+        except Exception as exc:
+            await self._finish(
+                command,
+                _payload(OutcomeStatus.FAILED, path, detail=f"{type(exc).__name__}: {exc}"),
+            )
+            return
+        await self._finish(
+            command,
+            _payload(status, path, result=result, modified_args=modified_args),
+        )
+
+    async def _execute_local(
+        self,
+        command: Message,
+        handler: LocalHandler,
+        *,
+        call: ToolCall,
+        status: OutcomeStatus,
+        path: OutcomePath,
+        modified_args: dict[str, Any] | None = None,
+    ) -> None:
+        """Run a local effect and its terminal write in one transaction (ARCHITECTURE.md §2)."""
+        try:
+            with self._store.transaction() as conn:
+                result = handler(call, conn)
+                outcome = self._outcome(
+                    command, _payload(status, path, result=result, modified_args=modified_args)
+                )
+                written = self._store.write_terminal(
+                    conn,
+                    command.space,
+                    command.id,
+                    outcome.id,
+                    outcome.model_dump_json(),
+                    CommandState.STARTED,
+                )
+                if not written:
+                    # Some other path already made this command terminal; drop the effect.
+                    raise _CommandAlreadyResolved(command.id)
+        except _CommandAlreadyResolved:
+            return
+        except Exception as exc:
+            # The transaction rolled back; record the failure in a fresh transaction.
+            await self._finish(
+                command,
+                _payload(OutcomeStatus.FAILED, path, detail=f"{type(exc).__name__}: {exc}"),
+            )
+            return
+        self._wake_outbox()
+
+    async def _execute_read(self, command: Message) -> None:
+        try:
+            args = ResourcesReadArgs.model_validate(command.payload)
+        except ValidationError:
+            await self._finish(
+                command,
+                _payload(OutcomeStatus.REJECTED, OutcomePath.AUTO, detail="invalid args"),
+            )
+            return
+        for template, reader in self._resources:
+            if match_uri_template(template, args.uri) is None:
+                continue
+            try:
+                content = await reader(args.uri)
+                result = _read_result(content)
+            except Exception as exc:
+                await self._finish(
+                    command,
+                    _payload(
+                        OutcomeStatus.FAILED,
+                        OutcomePath.AUTO,
+                        detail=f"{type(exc).__name__}: {exc}",
+                    ),
+                )
+                return
+            await self._finish(
+                command,
+                _payload(
+                    OutcomeStatus.EXECUTED, OutcomePath.AUTO, result=result.model_dump(mode="json")
+                ),
+            )
+            return
+        await self._finish(
+            command,
+            _payload(
+                OutcomeStatus.REJECTED, OutcomePath.AUTO, detail=f"no reader for {args.uri!r}"
+            ),
+        )
+
+    async def _execute_policy(self, command: Message) -> None:
+        try:
+            args = PolicySetThresholdArgs.model_validate(command.payload)
+        except ValidationError:
+            await self._finish(
+                command,
+                _payload(OutcomeStatus.REJECTED, OutcomePath.AUTO, detail="invalid args"),
+            )
+            return
+        entry = self._store.get_policy(args.tool)
+        if entry is None:
+            await self._finish(
+                command,
+                _payload(
+                    OutcomeStatus.REJECTED, OutcomePath.AUTO, detail=f"unknown tool {args.tool!r}"
+                ),
+            )
+            return
+        if entry.pinned:
+            await self._finish(
+                command,
+                _payload(
+                    OutcomeStatus.REJECTED,
+                    OutcomePath.AUTO,
+                    detail="entry is pinned; PPMA may not change it",
+                ),
+            )
+            return
+        learned = apply_learned_threshold(entry, args.threshold, args.always_ask)
+        self._store.upsert_policy(learned)
+        await self._finish(
+            command,
+            _payload(
+                OutcomeStatus.EXECUTED,
+                OutcomePath.AUTO,
+                result={
+                    "tool": learned.tool,
+                    "threshold": learned.threshold,
+                    "always_ask": learned.always_ask,
+                    "origin": learned.origin.value,
+                },
+            ),
+        )
+
+    def _outcome(self, command: Message, payload: CommandOutcomePayload) -> Message:
+        """Build the ``command.outcome`` envelope for ``command`` carrying ``payload``."""
+        now = self._clock.now()
+        return Message(
+            id=self.new_id(now),
+            kind=Kind.EVENT,
+            type=COMMAND_OUTCOME,
+            space=command.space,
+            source=Source(app=self._manifest.app, app_version=self._manifest.version),
+            occurred_at=now,
+            causation_id=command.id,
+            payload=payload.model_dump(mode="json"),
+        )
+
+    async def _finish(
+        self,
+        command: Message,
+        payload: CommandOutcomePayload,
+        *,
+        expected: CommandState = CommandState.STARTED,
+    ) -> None:
+        """Record the one terminal outcome; a no-op if another path already finished it."""
+        outcome = self._outcome(command, payload)
+        if self._store.record_terminal(
+            command.space, command.id, outcome.id, outcome.model_dump_json(), expected
+        ):
+            self._wake_outbox()
+
+    def _wake_outbox(self) -> None:
+        self._outbox_wake.set()
+
+    async def _stream_loop(self) -> None:
+        backoff = INITIAL_BACKOFF
+        while True:
+            last = self._store.get_last_event_id(self._space)
+            try:
+                async for frame in self._client.stream_frames(last_event_id=last):
+                    backoff = INITIAL_BACKOFF
+                    await self._handle_command(frame.message)
+                    if frame.id is not None:
+                        self._store.set_last_event_id(self._space, frame.id)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                LOG.warning("stream error: %s; reconnecting in %.1fs", exc, backoff)
+            else:
+                LOG.info("stream closed; reconnecting in %.1fs", backoff)
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, MAX_BACKOFF)
+
+    async def _outbox_loop(self) -> None:
+        while True:
+            self._outbox_wake.clear()
+            await self.deliver_outbox()
+            with suppress(TimeoutError):
+                await asyncio.wait_for(self._outbox_wake.wait(), timeout=OUTBOX_POLL)
+
+    async def _expiry_loop(self) -> None:
+        while True:
+            await asyncio.sleep(EXPIRY_POLL)
+            await self._sweep_expired()
+
+
+def _payload(
+    status: OutcomeStatus,
+    path: OutcomePath,
+    *,
+    result: Any = None,
+    detail: str | None = None,
+    modified_args: dict[str, Any] | None = None,
+) -> CommandOutcomePayload:
+    return CommandOutcomePayload(
+        status=status,
+        path=path,
+        result=result,
+        detail=detail,
+        modified_args=modified_args,
+    )
+
+
+def _first_line(exc: BaseException) -> str:
+    """The first non-empty line of an exception's message (for a compact outcome detail)."""
+    text = str(exc).strip()
+    return text.splitlines()[0] if text else type(exc).__name__
+
+
+def _as_resource_ref(item: str | ResourceRef) -> ResourceRef:
+    return item if isinstance(item, ResourceRef) else ResourceRef(uri=item)
+
+
+def _read_result(content: Any) -> ResourcesReadResult:
+    if isinstance(content, ResourcesReadResult):
+        return content
+    if isinstance(content, bytes):
+        return ResourcesReadResult(text=base64.b64encode(content).decode("ascii"))
+    if isinstance(content, str):
+        return ResourcesReadResult(text=content)
+    if isinstance(content, dict):
+        return ResourcesReadResult.model_validate(content)
+    raise TypeError(f"resource reader returned unsupported {type(content).__name__}")
