@@ -213,6 +213,7 @@ function ease(p) {
 }
 
 function summary(links) {
+  if (links.length === 0) return "No apps linked."; // the last one is fading out
   const bad = links.filter((l) => l.status !== "connected");
   const ok = links.length - bad.length;
   const linked = `${links.length} ${links.length === 1 ? "app" : "apps"} linked`;
