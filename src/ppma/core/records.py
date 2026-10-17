@@ -8,9 +8,11 @@ timestamps come from ``StateRecord.updated_at``; the one stored exception is a d
 """
 
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 
-from ppma.core.decisions import BasisRef, DecisionKind, Delta
+from ppma.core.decisions import BasisRef, DecisionKind, Delta, DispatchRequest
+from ppma.hyper_agent.ports.harness import Budget, ContextItem
 from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.explain import BasisItem
 from ppma_contracts.memory import StatementOrigin
@@ -131,6 +133,54 @@ def dispatch_delta(
         "created_at": created_at,
     }
     return Delta(key=dispatch_key(dispatch_id), value=value)
+
+
+def dispatch_request_fields(request: DispatchRequest) -> dict[str, Any]:
+    """The envelope a dispatch record keeps, so a restart can run it again (ADR-0029 point 1)."""
+    return {
+        "goal": request.goal,
+        "completion_criteria": list(request.completion_criteria),
+        "context": [{"ref": item.ref, "content": item.content} for item in request.context],
+        "budget": {
+            "max_wall_seconds": request.budget.max_wall_seconds,
+            "max_cost_usd": request.budget.max_cost_usd,
+            "max_tokens": request.budget.max_tokens,
+        },
+        "tool_scope": list(request.tool_scope),
+        "stop_conditions": list(request.stop_conditions),
+        "deadline": request.deadline.isoformat() if request.deadline is not None else None,
+        "sources": list(request.sources),
+    }
+
+
+def dispatch_request(value: Mapping[str, Any]) -> DispatchRequest | None:
+    """The envelope a dispatch record keeps, or ``None`` for a record that predates it (#171)."""
+    goal = value.get("goal")
+    budget = value.get("budget")
+    if not isinstance(goal, str) or not isinstance(budget, Mapping):
+        return None
+    deadline = value.get("deadline")
+    try:
+        return DispatchRequest(
+            title=str(value.get("title", "")),
+            goal=goal,
+            completion_criteria=tuple(str(c) for c in value.get("completion_criteria", ())),
+            context=tuple(
+                ContextItem(ref=str(item["ref"]), content=str(item["content"]))
+                for item in value.get("context", ())
+            ),
+            budget=Budget(
+                max_wall_seconds=int(budget["max_wall_seconds"]),
+                max_cost_usd=budget.get("max_cost_usd"),
+                max_tokens=budget.get("max_tokens"),
+            ),
+            tool_scope=tuple(str(t) for t in value.get("tool_scope", ())),
+            stop_conditions=tuple(str(c) for c in value.get("stop_conditions", ())),
+            deadline=datetime.fromisoformat(deadline) if isinstance(deadline, str) else None,
+            sources=tuple(str(s) for s in value.get("sources", ())),
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def decision_delta(

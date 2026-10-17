@@ -38,6 +38,15 @@ class Sandbox:
         path.mkdir(mode=0o700)
         return path
 
+    def reopen(self, dispatch_id: str) -> Path:
+        """The dispatch's workspace for a resumed run: kept from the cut-off attempt, or made.
+
+        The sandbox outlives a restart for the mission's lifetime (ADR-0029 point 1, #171).
+        """
+        path = self.path(dispatch_id)
+        path.mkdir(mode=0o700, exist_ok=True)
+        return path
+
     def remove(self, dispatch_id: str) -> None:
         """Delete the dispatch's workspace tree; a missing workspace is a no-op."""
         shutil.rmtree(self.path(dispatch_id), ignore_errors=True)

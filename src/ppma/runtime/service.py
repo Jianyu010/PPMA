@@ -213,8 +213,9 @@ class Runtime:
         The Core goes first: it rebuilds the in-memory flags the router reads (an open import
         session) and seeds its configured plug-ins before any message can be routed. Then every
         space marked in the system space is recovered: its committed timers are re-armed, an
-        accepted event no decision names is routed again, and a wake record left behind by a
-        crash is re-queued. None of this asks a model.
+        accepted event no decision names is routed again, a wake record left behind by a
+        crash is re-queued, and a dispatch a restart cut off runs again (#171). None of this
+        asks a model before the resumed run.
         """
         await self._core.start()
         self.delivery.open()
@@ -261,6 +262,11 @@ class Runtime:
                             )
                         )
                     )
+        # A dispatch a restart cut off runs again from the envelope its record kept (#171).
+        for resumed in self._core.resumed_dispatches():
+            task = asyncio.create_task(self._dispatches.resume_dispatch(resumed))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
 
     def busy(self) -> bool:
         """Whether lane work, a running task or an owed answer is outstanding.

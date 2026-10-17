@@ -335,6 +335,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   basis has one `model` ref per agent that answered its asks (`record:claude_code/claude-sonnet-5-5`,
   `replay:…`, `fake`), so `explain` and the ledger show whether a decision came from a live model,
   a replayed take or the fake agent (invariant 9).
+- 2026-10-17 — **A dispatch survives a restart (part of #171, ADR-0029 point 1)**: a dispatch
+  record keeps its envelope (goal, criteria, context, tools, budget, deadline, stop conditions,
+  sources) and a run `attempt`. On start, one still queued/running/reviewing is re-queued as the
+  next attempt and the Runtime runs it again in the same sandbox (`Sandbox.reopen`); after three
+  cut-off attempts, for a record with no kept envelope, or for an envelope with a cost or token cap
+  (the cut-off attempt's spend is not on record), it is marked failed. An attempt counts
+  when its run starts; each has the whole wall-clock budget, but the deadline stays the Core's
+  instant. Long-lived missions' lifetime and routing across a restart wait for #170.
 - 2026-10-17 — **Import resume pays owed hooks (#373)**: each chunk commit records `hooks_owed`
   (its trigger and version) on the import session; a close resumed after a restart first sends that
   chunk's `ppma.memory_updated` (same id, so never twice) and runs the size check.
@@ -345,9 +353,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   issued it is still open (#252), so finished work no longer rides along in every call. An
   outcome's label, work record and timer discard, and the rule 2 app ref, are re-added after a
   re-applied commit (they were dropped).
-- Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
-  moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
-  convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
+- Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
+  were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
+  `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
+  before merge" is a convention: a private repo on a personal Free account has no rulesets (ADR-0021).
 
 ## 3. Read before working
 
@@ -584,7 +593,7 @@ failure locally with the same target.
 ## 13. Sibling repos and routes
 
 - Suite repos (ADR-0012), one per app suite, each app in `apps/<app>/`, no app aware of another:
-  - `ppma-health-suite` (`git@github.com:ThinkFlowLab/ppma-health-suite.git`) — first, for the
+  - `ppma-health-suite` (`git@github.com:Jianyu010/ppma-health-suite.git`) — first, for the
     Route A demo: calendar, diet, workout, health, mail, plus the mega-entrance (`shell/` + the `megaentrance` app; optional unified UI).
   - Future suites: `education` (Notes + Calendar; later Review Coach, ExplorePal, Opportunity
     Radar) and `research`.
