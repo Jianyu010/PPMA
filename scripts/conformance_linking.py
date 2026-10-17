@@ -21,6 +21,15 @@ def free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def reap(child: subprocess.Popen[bytes]) -> None:
+    """Wait out a stopped child; one that outlives the grace is killed outright."""
+    try:
+        child.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait(timeout=5)
+
+
 def stop(child: subprocess.Popen[bytes]) -> None:
     """Stop only a direct child created by this runner (Windows and POSIX)."""
     if child.poll() is None:
@@ -35,14 +44,11 @@ def stop(child: subprocess.Popen[bytes]) -> None:
                 stderr=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-            child.wait(timeout=10)
-            return
-        child.terminate()
-        try:
-            child.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait(timeout=5)
+        else:
+            child.terminate()
+        # Both branches reap here: a stop that raises would replace the runner's return code
+        # from ``run``'s finally and abandon the children it had left to stop.
+        reap(child)
 
 
 def ready(url: str, owner: str, child: subprocess.Popen[bytes]) -> bool:
