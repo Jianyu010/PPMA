@@ -19,14 +19,15 @@ const DONE_SHOWN = 10;
 export function renderKnows(root) {
   const state = { loaded: false, statements: [], dispatches: [], error: null };
 
+  // Each read keeps its own result: one failing never hides what the other found.
   const load = async () => {
-    try {
-      const [view, dispatches] = await Promise.all([memory.aboutMe(), memory.dispatches()]);
-      state.statements = view.statements ?? [];
-      state.dispatches = dispatches ?? [];
-    } catch (error) {
-      state.error = String(error?.message ?? error);
-    }
+    const [view, dispatches] = await Promise.allSettled([memory.aboutMe(), memory.dispatches()]);
+    const errors = [];
+    if (view.status === "fulfilled") state.statements = view.value.statements ?? [];
+    else errors.push(`Couldn't read what PPMA knows: ${view.reason?.message ?? view.reason}`);
+    if (dispatches.status === "fulfilled") state.dispatches = dispatches.value ?? [];
+    else errors.push(`Couldn't read PPMA's work: ${dispatches.reason?.message ?? dispatches.reason}`);
+    state.error = errors.length ? errors.join(" ") : null;
     state.loaded = true;
     draw();
   };

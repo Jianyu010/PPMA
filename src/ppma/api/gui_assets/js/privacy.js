@@ -178,15 +178,25 @@ export function renderPrivacy(root) {
         ),
       );
     }
-    const unsaid = new Set(
-      state.types.filter((row) => !state.policy.labels.some((l) => l.type === row.type) && !row.declared).map((row) => row.app_name),
-    );
-    if (unsaid.size > 0)
+    // An event type is unsaid when neither its app nor the owner labelled it. An app is named as
+    // a whole only when none of its types is labelled; otherwise "some events of" it.
+    const owned = new Set(state.policy.labels.map((l) => l.type));
+    const byApp = new Map();
+    for (const row of state.types) {
+      const tally = byApp.get(row.app_name) ?? { all: 0, unsaid: 0 };
+      tally.all += 1;
+      if (!row.declared && !owned.has(row.type)) tally.unsaid += 1;
+      byApp.set(row.app_name, tally);
+    }
+    const whole = [...byApp].filter(([, t]) => t.unsaid > 0 && t.unsaid === t.all).map(([name]) => name).sort();
+    const partly = [...byApp].filter(([, t]) => t.unsaid > 0 && t.unsaid < t.all).map(([name]) => `some events of ${name}`).sort();
+    const named = [...whole, ...partly];
+    if (named.length > 0)
       lines.push(
         h(
           "p",
           {},
-          `${list([...unsaid].sort(), "and")} ${unsaid.size === 1 ? "doesn't" : "don't"} say how sensitive ${unsaid.size === 1 ? "its" : "their"} events are, so PPMA treats them as health, financial and personal details at once.`,
+          capital(`${list(named, "and")} ${named.length === 1 && partly.length === 0 ? "doesn't" : "don't"} say how sensitive ${named.length === 1 && partly.length === 0 ? "its events are" : "they are"}, so PPMA treats those events as health, financial and personal details at once.`),
         ),
       );
     return lines.length === 0 ? null : h("div", { class: "note warning", "data-privacy": "warnings" }, lines);

@@ -105,3 +105,32 @@ def test_a_missing_dispatch_route_does_not_hide_live_statements() -> None:
     assert "Vegetarian." in told
     assert "sample content" not in page
     assert "Work isn't shown" in page
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_a_failing_dispatch_read_keeps_the_statements() -> None:
+    """Review F3: one read failing with a real error never discards the other's data."""
+    script = SCRIPT.replace(
+        'else if (path === "/v0/spaces/me/dispatches") body = { dispatches };',
+        'else if (path === "/v0/spaces/me/dispatches")\n'
+        '    return new Response(JSON.stringify({ detail: "store down" }), { status: 500 });',
+    )
+    script = script.replace(
+        "__CLIENT__", json.dumps((ASSETS / "js" / "client.js").as_uri())
+    ).replace("__KNOWS__", json.dumps((ASSETS / "js" / "knows.js").as_uri()))
+    script = script.replace(
+        "console.log(JSON.stringify(sections));",
+        "console.log(JSON.stringify([root.textContent, ...sections]));",
+    )
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    page, told, *_ = json.loads(result.stdout)
+    assert "Vegetarian." in told
+    assert "store down" in page
