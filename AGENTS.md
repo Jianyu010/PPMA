@@ -279,6 +279,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   previous night (`.ppma/soak/`). The semantic replay key and the replayed nightly (#329) are
   dropped. ADR-0021 Amendment 2 (CI on a dedicated machine, no Actions jobs) is accepted; moving the
   workflows off Actions is planned in #342.
+- 2026-10-17 — **#342 stage 1: retired Actions nightly**: the only scheduled
+  workflow, `.github/workflows/nightly.yml`, is removed. `make nightly` and `make soak`
+  remain local targets; the live-model soak stays manual until a dedicated CI machine
+  is provisioned. CI/hygiene/gate/release Actions stay until their replacements post
+  verified statuses or publish contracts. The owner's advisory `opencode-review.yml`
+  is unaffected.
 - 2026-10-17 — **Auth v0 (#332, ADR-0030)**: `ppma serve --auth strict` checks the owner token
   (`PPMA_OWNER_TOKEN` or `~/.config/ppma/setup-token`, read by `api.auth.owner_token()`, created
   0600) and app tokens minted by `POST /v0/apps/{app}/token` (owner only; rotation keeps the old
@@ -498,7 +504,7 @@ uv run ppma serve --profile fake     # local backend: v0 Core on the fake agent 
 open http://127.0.0.1:8765/app/      # PPMA's GUI, served by that backend (?sample=1 for samples)
 PPMA_SOURCE=. sh scripts/install.sh  # install this tree as the desktop app (macOS/Linux)
 make hygiene | secrets               # tier 1 PR rules (needs gh) / secrets scan (needs gitleaks)
-make nightly                         # tier 5 locally: tier 1 on main
+make nightly                         # manual tier-1 recheck; no GitHub nightly schedule (#342)
 make soak [SOAK_ARGS=...]            # live soak by hand (claude-code, spends tokens); report in .ppma/soak/
 uv run pytest -m live                # live-model system tests (needs an agent; never in PR CI)
 ```
@@ -523,7 +529,11 @@ failure locally with the same target.
 4. **Tier 4**: merge when `merge-gate` is green on the head commit and the branch is up to date
    with `main` (the ruleset will require both). Once `ready` is accepted, `merge-gate` goes green
    while tier 1 stays green.
-5. **Tier 5** nightly on `main` (`make nightly`): tier 1; failures open a `nightly-failure` issue.
+5. **Tier 5** is the live-model soak (`make soak`, tests/soak/), currently run by
+   hand; it checks errors, liveness and progress, and reports model-use metrics
+   without judging content (ADR-0021 Amendment 2). Nothing schedules it until the
+   dedicated CI machine is deployed (#342). `make nightly` remains a manual tier-1
+   recheck; the dedicated machine will own `nightly-failure` issue reporting.
 
 | Step | Fails when | Fix |
 |---|---|---|

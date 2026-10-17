@@ -83,3 +83,14 @@ def test_summaries_are_collected_and_trimmed(tmp_path: Path) -> None:
     (tmp_path / "scenarios-pinned" / "summary.md").write_text("x" * 10000)
     assert collect_summaries(tmp_path).endswith("(trimmed)")
     assert collect_summaries(None) == ""
+
+
+def test_retired_nightly_is_not_scheduled_in_github_actions() -> None:
+    """Stage one of #342 removes the sole cron job, not local targets or advisory review."""
+    root = Path(__file__).resolve().parents[2]
+    workflows = root / ".github" / "workflows"
+    assert not (workflows / "nightly.yml").exists()
+    assert (workflows / "opencode-review.yml").is_file()
+    makefile = (root / "Makefile").read_text(encoding="utf-8")
+    assert "\nnightly: check" in makefile
+    assert "\nsoak:" in makefile

@@ -116,8 +116,11 @@ so it would be ignored).
   scripted yet, so the paths after a user's answer are not exercised (follow-up).
 - New secret: `SUITE_DEPLOY_KEY` in PPMA (a read-only deploy key on the suite). The suite reuses
   `PPMA_DEPLOY_KEY`. Actions must be allowed for both repos in the organisation.
-- Enforced by: `.github/workflows/{ci,hygiene,gate,nightly}.yml`, `scripts/ci_*.py`, the suite's
-  `scripts/scenario_*.py` and plan-sync check, and (from 2026-10-16) the `main` ruleset.
+- Enforced by (original decision): `.github/workflows/{ci,hygiene,gate,nightly}.yml`,
+  `scripts/ci_*.py`, the suite's `scripts/scenario_*.py` and plan-sync check, and the
+  `main` ruleset where the account plan supports it. As of #342 stage 1, the
+  scheduled `nightly.yml` has been retired; the other workflows remain until the
+  dedicated machine demonstrably replaces their checks.
 
 ## Amendment (2026-10-16, #318)
 
@@ -137,8 +140,9 @@ takes in decision 1's tiers 3 and 5 are withdrawn:
 
 ## Amendment 2 (Accepted 2026-10-16, owner, #330)
 
-Status: **Accepted** by the owner on 2026-10-16. Moving off the workflows is planned in its own
-issue; until that lands, they run as they are.
+Status: **Accepted** by the owner on 2026-10-16. Moving off GitHub Actions is
+staged in #342: the legacy scheduled `nightly.yml` is retired first, while all
+other blocking workflows stay in place until their external replacements work.
 
 **Why.** A replayed recording (proposed in #324) breaks on every prompt, rendering or schema
 change and never tests real model behaviour, and with a model backend an exact trace is never
@@ -171,9 +175,11 @@ and its model use drifting.
    Nothing schedules it, and the MacBook's `claude` is not wired into any CI.
 
 **Consequences.**
-- `.github/workflows/{ci,hygiene,gate,nightly}.yml` are GitHub Actions jobs. They are retired as
-  planned in #342; this amendment changes none of them. `opencode-review.yml` is not part of the
-  CI chain: it is the owner's own advisory review (decision 9 unchanged) and stays.
+- `.github/workflows/{ci,hygiene,gate,nightly}.yml` were GitHub Actions jobs.
+  #342 retires them in separate phases; phase 1 removes only the stale scheduled
+  `nightly.yml`. The `ci`, `hygiene` and `gate` jobs remain until the dedicated
+  machine successfully posts their exact commit statuses. `opencode-review.yml`
+  is the owner's separate advisory review (decision 9 unchanged) and stays.
 - The chain is meant to run end to end without a person, releases included (version bump,
   CHANGELOG, `contracts-v*` tag); how is settled in #342, since AGENTS.md §6 still has a
   human push the release tag.

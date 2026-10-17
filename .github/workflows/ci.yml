@@ -1,6 +1,7 @@
 # Tier 1 of the layered CI (ADR-0021, amending ADR-0010): `make check`, on PRs that are ready for
-# review and every push to them (drafts are skipped), and on pushes to main. The nightly reuses it
-# (workflow_call). One step per target so the failing check is obvious; every step runs even if an
+# review and every push to them (drafts are skipped), and on pushes to main. The reusable
+# workflow_call remains until the CI itself migrates off Actions (#342). One step per target
+# shows each failing check; steps still run when earlier checks fail. Every step runs even if an
 # earlier one failed, so you see all problems at once. PR hygiene is .github/workflows/hygiene.yml;
 # the `ready` label and `merge-gate` are .github/workflows/gate.yml.
 name: CI

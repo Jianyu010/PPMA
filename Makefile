@@ -27,7 +27,8 @@ test: ## Unit + integration tests, fake adapters only
 	$(RUN) pytest
 
 # ---- Layered CI beyond `make check` (ADR-0021, amended 2026-10-16). Tier 1 also runs `hygiene`
-# and `secrets`; tier 5 (`nightly`) runs on main. The fixture scenario gate (tier 3) is gone (#278).
+# and `secrets`; `nightly` is manual until the dedicated CI machine (#342).
+# Tier 5 is the live-model soak; the fixture scenario gate (tier 3) is gone (#278).
 
 hygiene: ## Tier 1: PR rules for the current branch's PR (needs gh): linked issue, title, paths
 	python3 scripts/ci_hygiene.py --from-gh
@@ -35,7 +36,7 @@ hygiene: ## Tier 1: PR rules for the current branch's PR (needs gh): linked issu
 secrets: ## Tier 1: scan this branch's commits for secrets (needs gitleaks)
 	gitleaks git --no-banner --redact --exit-code 1 --log-opts="--no-merges origin/main..HEAD"
 
-nightly: check ## Tier 5 locally: tier 1 on main (live-model tests join later, `pytest -m live`)
+nightly: check ## Manual tier-1 recheck on main; scheduled Actions nightly retired (#342)
 
 # The live-model soak (#330): run by hand on a developer machine. Nothing schedules it and no CI
 # runs it. It calls the model (claude-code by default), so it spends tokens. SOAK_ARGS passes
