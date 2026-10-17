@@ -1,7 +1,8 @@
 """The v0 handlers for recorded events: intake, outcomes, mission reports, converse (plan §9.1).
 
 Each handler runs under the space's ``ingest_lock``, asks the Ingestor for a proposal and commits
-it once (rule 1). An outcome also settles its open-work record and label; a mission report
+it once (rule 1). An outcome also answers its open-work record and sets its label, and reaches
+the model only when it can change a belief (``stays_on_work``, #297); a mission report
 closes its dispatch and its work record; a plain event is followed by the size check (rule 6).
 The facade's own deltas and the answered work's id on the wake record (#377) are added again
 after every re-apply, so a commit retried on newer state never drops them, and an answer whose
@@ -9,20 +10,23 @@ intake fails for good still commits them beside the failure (#385).
 """
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
 from ppma.core.asking import Asks, now_block, text_block
+from ppma.core.commander.tools import awaits_answer, load_manifests
 from ppma.core.commander.wakes import APP_REF_PREFIX
+from ppma.core.commander.work import WorkRecord
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.dispatch_diagnostics import failure_fields
 from ppma.core.facade.commits import Commit, decision, label_delta
-from ppma.core.ingestor.ingestor import Ingestor
+from ppma.core.ingestor.ingestor import Ingestor, event_summary
 from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote
 from ppma.core.ingestor.surfaces import wake_key
+from ppma.core.surface.entry import JsonValue
 from ppma.core.surface.render import render_surface, split
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.harness import DispatchResult
@@ -30,7 +34,14 @@ from ppma.hyper_agent.ports.tasks import Task
 from ppma_contracts.converse import ConverseRequest
 from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Message
-from ppma_contracts.standard import COMMAND_OUTCOME, USER_REQUEST, CommandOutcomePayload
+from ppma_contracts.manifest import AppManifest
+from ppma_contracts.standard import (
+    COMMAND_OUTCOME,
+    UI_ASK,
+    USER_REQUEST,
+    CommandOutcomePayload,
+    OutcomeStatus,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +112,31 @@ class Answering:
         return (*self.extra, Delta(key=wake_key(decision_id), value=note.model_dump(mode="json")))
 
 
+NO_BELIEF_STATUSES = (OutcomeStatus.EXPIRED, OutcomeStatus.FAILED)
+"""Outcome statuses that say how delivery went, never something about the user (#297)."""
+
+
+def stays_on_work(
+    payload: CommandOutcomePayload,
+    work: WorkRecord | None,
+    manifests: Mapping[str, AppManifest],
+) -> str | None:
+    """Why an outcome stays on its command's work record without intake, or ``None`` to ingest.
+
+    The answer to one of PPMA's own queries (a tool declared ``effect: none``, or
+    ``resources.read``) is input to the decision that asked, already on the work record; an
+    ``expired`` or ``failed`` outcome tells how delivery went. Neither changes a belief about the
+    user or their world. A ``ui.ask`` answer is the user's own words and is always ingested.
+    """
+    if payload.status in NO_BELIEF_STATUSES:
+        return f"outcome {payload.status.value}: kept on its work record"
+    if work is None or work.kind != "command" or work.target is None or work.type is None:
+        return None
+    if work.type != UI_ASK and awaits_answer(work.target, work.type, manifests):
+        return f"answer to PPMA's query {work.type}: kept on its work record"
+    return None
+
+
 class Events:
     """The event-side handlers of the facade."""
 
@@ -130,13 +166,32 @@ class Events:
         return await self.after_entries(space, handled, trigger=message.id)
 
     async def outcome(self, space: str, message: Message) -> Handled:
-        """A ``command.outcome``: label, settle the work record, discard the expiry, ingest."""
+        """A ``command.outcome``: label, answer the work record, discard the expiry, and ingest
+        it only when it can change a belief (#297): see :func:`stays_on_work`."""
         command_id = message.causation_id or ""
         payload = CommandOutcomePayload.model_validate(message.payload)
         decision_id = self._ids()
-        proposal = await self._ingestor.ingest(
-            space, message, skip_gate=True, decision_id=decision_id, wake_kinds=("answer",)
-        )
+        work = (await self._commit.work(space)).get(command_id)
+        command = await self._command(space, work)
+        manifests = await load_manifests(self._commit.state)
+        reason = stays_on_work(payload, work, manifests)
+        if reason is not None:
+            proposal = await self._ingestor.record(
+                space,
+                message,
+                decision_id=decision_id,
+                summary=f"{event_summary(message)}: {reason}",
+                wake_kinds=("answer",),
+            )
+        else:
+            proposal = await self._ingestor.ingest(
+                space,
+                message,
+                skip_gate=True,
+                decision_id=decision_id,
+                wake_kinds=("answer",),
+                command=command,
+            )
         extra: list[Delta] = [
             label_delta(
                 command_id,
@@ -145,7 +200,6 @@ class Events:
                 outcome_id=message.id,
             )
         ]
-        work = (await self._commit.work(space)).get(command_id)
         if work is not None:
             answered = work.model_copy(
                 update={
@@ -173,6 +227,14 @@ class Events:
             answering=Answering(command_id, "answer", tuple(extra)),
         )
         return await self.after_entries(space, handled, trigger=message.id)
+
+    async def _command(self, space: str, work: WorkRecord | None) -> dict[str, JsonValue] | None:
+        """The command an outcome answers, as ``COMMAND`` shows it; ``None`` for no record."""
+        if work is None or work.kind != "command":
+            return None
+        issued = await self._commit.state.get(space, f"commands/{work.id}")
+        args = issued.value.get("args", {}) if issued is not None else {}
+        return {"id": work.id, "target": work.target, "type": work.type, "args": args}
 
     async def mission_report(
         self, space: str, dispatch_id: str, result: DispatchResult, *, message: Message

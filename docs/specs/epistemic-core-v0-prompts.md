@@ -20,6 +20,7 @@ then the answer shape. Context blocks are JSON unless noted.
 | `SURFACE_INTERNAL` | rendered entries below the threshold |
 | `EVENT` | one event envelope: type, source app, time, payload, resources; attachments travel with the request (§13.3) |
 | `CHUNK` | a batch intake chunk: events in time order |
+| `COMMAND` | for an outcome: the command it answers (id, target, type, args) |
 | `CATEGORIES` | the descriptions of the categories offered (built-in and plug-in) |
 | `RECORDS` | extract's output |
 | `VERBS` | the descriptions and arguments of the registered verbs |
@@ -63,8 +64,8 @@ reports to the gate (spec §14 rule 1); they go straight to extract with all cat
 
 ## 2. Extract (`ingest.extract`)
 
-Context: `NOW`, `EVENT` (with attachments), `CATEGORIES` (full descriptions of the categories the
-gate picked). No surface.
+Context: `NOW`, `EVENT` (with attachments), for an outcome `COMMAND`, `CATEGORIES` (full
+descriptions of the categories the gate picked). No surface.
 
 > Extract what this event says, as records of the given categories. Use only what the event and
 > its attachments contain. Do not guess what it refers to elsewhere: write names and references as
@@ -88,6 +89,22 @@ gate picked). No surface.
 
 `asserted` only ever grants `origin: app` to a record of that app's own event, and never
 overrides a `user.*` event (plan §12 deviation 1).
+
+For a `command.outcome` that reaches extract (spec §6.1, #297), the framing adds:
+
+> This event is the outcome of a command PPMA itself issued (`COMMAND`). That the command ran, and
+> what it returned, are already on PPMA's open work: do not extract them as records. Extract only
+> what the outcome tells about the user or their world beyond that: something now in place for the
+> user (a booked time is a commitment), or a choice the user made (a rejected or changed suggestion
+> may show a preference). If there is nothing beyond the command having run, return no records.
+
+No records from an outcome means no jurisdiction ask.
+
+A `ui.ask` answer is the user's own words, so it gets this addition instead, and jurisdiction
+always runs:
+
+> This event is the user's answer to a question PPMA asked (`COMMAND` holds the question). The
+> answer is the user's own words: extract what it says about the user or their world.
 
 ## 3. Jurisdiction (`ingest.jurisdiction`)
 

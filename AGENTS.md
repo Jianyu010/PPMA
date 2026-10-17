@@ -377,6 +377,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   Two timing-dependent test assertions are fixed: the until-timer test waits for the wake commit,
   and the soak's `empty_decisions` leaves out the wake-scheduling noops (`SCHEDULING_NOOPS`: joined a
   running wake, no wake left due, or an open its finish already did).
+- 2026-10-17 — **Outcomes become entries only when they change a belief (#297)**: an outcome lives
+  on its command's work record, which the Commander sees. The answer to one of PPMA's own queries
+  (`effect: none`, `resources.read`) and an `expired` or `failed` outcome reach no model (no
+  extract, no jurisdiction, no entry; a skeleton node and the wake stay). Any other outcome,
+  including a `ui.ask` answer, goes to extract with a `COMMAND` block and a framing that asks only
+  for what it says beyond the command having run; no records means no jurisdiction ask.
 - 2026-10-17 — **One retry level per engine call (#331, part of #157, ADR-0028 §6)**: every live
   agent sits behind `CallPolicyAgent` (`hyper_agent/adapters/agents/call_policy.py`): a transient
   failure is retried up to five attempts (2, 4, 8, 16 s; never past the request's deadline), a
