@@ -558,7 +558,7 @@ class EngineManager:
         if change.kind is None or change.clear_api_key:
             raise ValueError("Select a model to test; clearing a credential cannot be previewed")
         config = _normalize(slot, change)
-        secret = change.api_key if config["kind"] == "openai" else None
+        secret = (change.api_key or None) if config["kind"] == "openai" else None
         if config["kind"] == "openai" and secret is None:
             # Serialize the vault read with writers: a concurrent URL change
             # must not make us send another provider's key to the draft URL.
