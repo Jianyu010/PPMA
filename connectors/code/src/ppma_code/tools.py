@@ -6,7 +6,7 @@ has their own pending review on that PR, it refuses rather than touch the user's
 reads. The runtime has applied the execution policy before any of these runs.
 """
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field, ValidationError
 
@@ -28,6 +28,8 @@ class DraftComment(OnPr):
     body: NonEmptyStr
     path: str | None = None
     line: int | None = Field(default=None, ge=1)
+    side: Literal["LEFT", "RIGHT"] = "RIGHT"
+    """The diff side a line comment is on: ``LEFT`` for a removed line, else ``RIGHT``."""
 
 
 class Refused(Exception):
@@ -35,11 +37,22 @@ class Refused(Exception):
 
 
 class Tools:
-    """Run tools against GitHub; remembers which pending reviews are its own."""
+    """Run tools against GitHub; remembers which pending reviews are its own.
+
+    That memory is state the runtime saves (``dump``/``load``): GitHub shows a pending review
+    created with the user's token as the user's own, so after a restart only this record tells
+    PPMA's draft from the user's.
+    """
 
     def __init__(self, github: GitHub) -> None:
         self.github = github
         self.own_reviews: dict[str, int] = {}
+
+    def load(self, raw: dict[str, Any]) -> None:
+        self.own_reviews = {str(k): int(v) for k, v in raw.get("own_reviews", {}).items()}
+
+    def dump(self) -> dict[str, Any]:
+        return {"own_reviews": dict(self.own_reviews)}
 
     async def run(self, name: str, args: dict[str, Any]) -> tuple[str, Any]:
         """``("executed", result)`` or ``("rejected", reason)``; GitHub failures raise."""
@@ -59,7 +72,11 @@ class Tools:
     async def draft(self, args: DraftComment) -> dict[str, Any]:
         if (args.path is None) != (args.line is None):
             raise Refused("A line comment needs both path and line.")
-        comment = {"path": args.path, "line": args.line, "body": args.body} if args.path else None
+        comment = (
+            {"path": args.path, "line": args.line, "side": args.side, "body": args.body}
+            if args.path
+            else None
+        )
         pending = await self.github.pending_review(args.repo, args.number)
         own = self.own_reviews.get(args.key)
         if pending is not None and pending["id"] != own:
@@ -80,10 +97,11 @@ class Tools:
         if own is None:
             raise Refused("PPMA has no draft review on this pull request.")
         pending = await self.github.pending_review(args.repo, args.number)
-        self.own_reviews.pop(args.key)
         if pending is None or pending["id"] != own:
+            self.own_reviews.pop(args.key)
             raise Refused("The draft is gone: it was submitted or deleted already.")
-        await self.github.delete_review(args.repo, args.number, own)
+        await self.github.delete_review(args.repo, args.number, own)  # kept if this fails
+        self.own_reviews.pop(args.key)
         return {"review_id": own, "discarded": True}
 
     async def status(self, args: OnPr) -> dict[str, Any]:

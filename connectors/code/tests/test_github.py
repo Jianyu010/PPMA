@@ -1,13 +1,13 @@
 """GitHub: polled items become events once; the tools write only to PPMA's own pending review."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from ppma_code.changes import compare
-from ppma_code.github import Item
+from ppma_code.github import GitHubError, Item
 from ppma_code.sensor import Sensor
 from ppma_code.tools import Tools
 
@@ -52,6 +52,16 @@ def test_transitions() -> None:
     assert kinds(pr(), pr(reviews=((1, "alice", "APPROVED"),))) == ["review_submitted"]
     assert kinds(pr(), pr(reviews=((1, ME, "COMMENTED"),))) == []  # the user's own review
     assert kinds(pr(), pr(updated_at="2")) == []
+    approved = pr(reviews=((1, "alice", "APPROVED"),))
+    assert kinds(approved, pr(reviews=((1, "alice", "DISMISSED"),))) == ["review_submitted"]
+
+
+def test_a_change_is_dated_by_github_unless_only_checks_moved() -> None:
+    stamp = "2026-10-18T07:30:00Z"
+    (change,) = compare(pr(), pr(title="New", updated_at=stamp), ME, NOW)
+    assert change.occurred_at == datetime(2026, 10, 18, 7, 30, tzinfo=UTC)
+    (change,) = compare(pr(updated_at=stamp), pr(updated_at=stamp, checks="passing"), ME, NOW)
+    assert change.occurred_at == NOW
 
 
 def test_a_failing_payload_names_the_checks() -> None:
@@ -83,7 +93,7 @@ async def test_poll_reports_history_then_updates_and_check_results(
     assert [(c.type, c.payload["failing"]) for c in changes] == [("code.checks_failed", ["lint"])]
 
     github.hit(
-        8, pr=False, title="Bug", author="alice", state="closed", updated="2026-10-19T08:30:00Z"
+        8, pr=False, title="Bug", author="alice", state="closed", updated="2026-10-19T09:00:00Z"
     )
     changes, _ = await watch.observe(first=False)
     assert [c.type for c in changes] == ["code.issue_closed"]
@@ -101,6 +111,7 @@ async def test_drafts_go_into_ppmas_own_pending_review_only(github: Any) -> None
     )
     assert status == "executed"
     assert [w[0] for w in github.writes] == ["start", "thread"]
+    assert github.writes[1][2]["side"] == "RIGHT"
     assert github.reviews[7][0]["state"] == "PENDING"  # never submitted
 
     status, _ = await tools.run("discard_draft_review", {"repo": "o/r", "number": 7})
@@ -140,3 +151,55 @@ async def test_history_skips_long_closed_items(github: Any) -> None:
     watch = Sensor([], github.client(), lambda: NOW)
     changes, _ = await watch.observe(first=True)
     assert [c.payload["number"] for c in changes] == [2]
+
+
+@pytest.mark.anyio
+async def test_own_review_survives_a_restart_and_a_failed_delete(github: Any) -> None:
+    github.hit(7)
+    first = Tools(github.client())
+    await first.run("draft_review_comment", {"repo": "o/r", "number": 7, "body": "x"})
+    again = Tools(github.client())  # a restart: the runtime loads what it saved
+    again.load(first.dump())
+    status, _ = await again.run("draft_review_comment", {"repo": "o/r", "number": 7, "body": "y"})
+    assert status == "executed"
+    github.fail_delete = True
+    with pytest.raises(GitHubError):
+        await again.run("discard_draft_review", {"repo": "o/r", "number": 7})
+    github.fail_delete = False
+    status, _ = await again.run("discard_draft_review", {"repo": "o/r", "number": 7})
+    assert status == "executed"
+    assert github.reviews[7] == []
+
+
+@pytest.mark.anyio
+async def test_a_pending_review_past_the_first_page_is_found(github: Any) -> None:
+    github.hit(7)
+    github.reviews[7] += [
+        {"id": i, "state": "COMMENTED", "user": {"login": "alice"}} for i in range(1, 151)
+    ]
+    github.reviews[7].append({"id": 999, "state": "PENDING", "user": {"login": ME}})
+    status, reason = await Tools(github.client()).run(
+        "draft_review_comment", {"repo": "o/r", "number": 7, "body": "x"}
+    )
+    assert (status, "your own pending review" in reason) == ("rejected", True)
+
+
+@pytest.mark.anyio
+async def test_stale_checks_are_not_a_pass(github: Any) -> None:
+    github.checks["sha"] = [{"name": "t", "status": "completed", "conclusion": "stale"}]
+    assert await github.client().checks("o/r", "sha") == ("pending", ())
+
+
+@pytest.mark.anyio
+async def test_history_includes_old_open_items_and_forgets_old_closed_ones(github: Any) -> None:
+    github.hit(3, updated="2026-08-01T00:00:00Z")  # open, untouched for 79 days
+    github.hit(4, state="closed", updated="2026-10-18T00:00:00Z")
+    watch = Sensor([], github.client(), lambda: NOW)
+    changes, adopt = await watch.observe(first=True)
+    adopt()
+    assert sorted(c.payload["number"] for c in changes) == [3, 4]
+    later = NOW + timedelta(days=8)
+    watch.clock = lambda: later
+    _, adopt = await watch.observe(first=False)
+    adopt()
+    assert sorted(watch.items) == ["o/r#3"]

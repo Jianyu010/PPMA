@@ -135,8 +135,9 @@ MANIFEST = AppManifest(
         _tool(
             "draft_review_comment",
             "Add a comment to the user's pending review on a pull request (only they see it "
-            "until they submit). With path and line it is a line comment.",
-            {**_PR, "body": _S, "path": _S, "line": _N},
+            "until they submit). With path and line it is a line comment, on the diff's RIGHT "
+            "(new) side unless side is LEFT (a removed line).",
+            {**_PR, "body": _S, "path": _S, "line": _N, "side": {"enum": ["LEFT", "RIGHT"]}},
             ["repo", "number", "body"],
             ToolEffect.CREATE,
             threshold=0.5,

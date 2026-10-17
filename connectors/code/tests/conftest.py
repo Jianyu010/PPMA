@@ -67,6 +67,7 @@ class FakeGitHub:
         self.checks: dict[str, list[dict[str, Any]]] = {}
         self.writes: list[tuple[str, str, Any]] = []
         self.next_id = 100
+        self.fail_delete = False
 
     def hit(
         self,
@@ -115,7 +116,14 @@ class FakeGitHub:
         if path == "/user":
             return httpx.Response(200, json={"login": ME})
         if path == "/search/issues":
-            return httpx.Response(200, json={"items": list(self.hits)})
+            query = request.url.params["q"].split()
+            since = next((t.removeprefix("updated:>=") for t in query if "updated:" in t), "")
+            hits = [
+                h
+                for h in self.hits
+                if h["updated_at"] >= since and ("is:open" not in query or h["state"] == "open")
+            ]
+            return httpx.Response(200, json={"items": hits})
         if method == "GET" and len(parts) == 5 and parts[3] == "issues":
             hit = next(h for h in self.hits if h["number"] == int(parts[4]))
             return httpx.Response(200, json=hit)
@@ -125,7 +133,8 @@ class FakeGitHub:
                 return httpx.Response(200, json=self.pulls[number])
             reviews = self.reviews[number]
             if method == "GET":
-                return httpx.Response(200, json=reviews)
+                page = int(request.url.params.get("page", "1"))
+                return httpx.Response(200, json=reviews[(page - 1) * 100 : page * 100])
             if method == "POST":
                 body = json.loads(request.content)
                 review = {
@@ -147,6 +156,8 @@ class FakeGitHub:
                 self.writes.append(("update", path, body))
                 return httpx.Response(200, json={})
             if method == "DELETE":
+                if self.fail_delete:
+                    return httpx.Response(502)
                 self.reviews[number] = [r for r in reviews if r["id"] != review_id]
                 self.writes.append(("delete", path, None))
                 return httpx.Response(200, json={})

@@ -24,7 +24,8 @@ logger = logging.getLogger(__name__)
 
 HISTORY = timedelta(days=30)
 CLOSED_HISTORY = timedelta(days=7)
-"""History keeps every open item, but closed ones only if closed this recently."""
+"""History keeps every open item, but closed ones only if closed this recently; a closed item
+not updated for this long is also dropped from the saved state."""
 MARGIN = timedelta(minutes=2)
 """Search overlap between polls, so an update landing during a poll is not missed."""
 
@@ -83,22 +84,16 @@ class Sensor:
         for root in self.repos:
             for log in reflog.logs(root):
                 key = str(log.path)
-                if first:
-                    changes += [
-                        Change(e.type, e.payload, e.occurred_at)
-                        for e in reflog.history(log, now - HISTORY)
-                    ]
-                    stat = log.path.stat()
-                    cursors[key] = {"inode": stat.st_ino, "offset": stat.st_size}
+                if key in cursors:  # two configured roots of one repo
                     continue
-                known = self.cursors.get(key)
-                start = known or {"inode": log.path.stat().st_ino, "offset": 0}
-                lines, cursors[key] = reflog.read_new(log, start)
-                current = reflog.branch(log.head)
-                for line in lines:
-                    entry = reflog.parse(log, line, current)
-                    if entry is not None:
-                        changes.append(Change(entry.type, entry.payload, entry.occurred_at))
+                if first:
+                    found, cursors[key] = reflog.history(log, now - HISTORY)
+                else:
+                    current = reflog.branch(log.head)
+                    known = self.cursors.get(key) or {"inode": log.path.stat().st_ino, "offset": 0}
+                    lines, cursors[key] = reflog.read_new(log, known)
+                    found = reflog.entries(log, lines, current)
+                changes += [Change(e.type, e.payload, e.occurred_at) for e in found]
         return changes, cursors
 
     async def _github(self, first: bool, now: datetime) -> tuple[list[Change], dict[str, Item]]:
@@ -115,11 +110,13 @@ class Sensor:
                 hits = [
                     h for h in hits if h["state"] == "open" or (h.get("closed_at") or "") >= recent
                 ]
+                # open items untouched for longer than the window are still current
+                hits += await self.github.involved(None, open_only=True)
             fresh = {}
             for hit in hits:
                 key = f"{'/'.join(hit['repository_url'].split('/')[-2:])}#{hit['number']}"
                 known = items.get(key)
-                if known is not None and known.updated_at == hit["updated_at"]:
+                if key in fresh or (known is not None and known.updated_at == hit["updated_at"]):
                     continue
                 fresh[key] = await self.github.item(hit)
             for key, known in items.items():
@@ -141,6 +138,9 @@ class Sensor:
                 None if first else items.get(key), item, login, now, new_since=new_since
             )
             items[key] = item
+        # a closed item is kept a while (to see a reopen as one) and then forgotten
+        gone = _iso(now - CLOSED_HISTORY)
+        items = {k: v for k, v in items.items() if v.state == "open" or v.updated_at >= gone}
         return changes, items
 
 

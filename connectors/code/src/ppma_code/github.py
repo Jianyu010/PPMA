@@ -15,6 +15,8 @@ import httpx
 API = "https://api.github.com"
 MAX_PAGES = 5
 """Search pages per poll (100 items each)."""
+MAX_REVIEW_PAGES = 10
+"""Review pages read per pull request (100 each); GitHub lists reviews oldest first."""
 
 
 class GitHubError(Exception):
@@ -85,11 +87,17 @@ class GitHub:
             self.login = str((await self._call("GET", "/user"))["login"])
         return self.login
 
-    async def involved(self, since: datetime) -> list[dict[str, Any]]:
-        """Search hits for issues and PRs involving the user, updated since ``since``, newest
-        first (so the page cap drops the oldest)."""
+    async def involved(
+        self, since: datetime | None, *, open_only: bool = False
+    ) -> list[dict[str, Any]]:
+        """Search hits for issues and PRs involving the user, updated since ``since`` (any time
+        when ``None``), newest first (so the page cap drops the oldest)."""
         login = await self.me()
-        query = f"involves:{login} updated:>={since.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+        query = f"involves:{login}"
+        if since is not None:
+            query += f" updated:>={since.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+        if open_only:
+            query += " is:open"
         hits: list[dict[str, Any]] = []
         for page in range(1, MAX_PAGES + 1):
             body = await self._call(
@@ -133,9 +141,7 @@ class GitHub:
             merged = hit["pull_request"].get("merged_at") is not None
             return Item(kind="pr", state="merged" if merged else "closed", **base)
         pr = await self._call("GET", f"/repos/{repo}/pulls/{base['number']}")
-        reviews = await self._call(
-            "GET", f"/repos/{repo}/pulls/{base['number']}/reviews", params={"per_page": 100}
-        )
+        reviews = await self._reviews(repo, base["number"])
         head = str(pr["head"]["sha"])
         checks, failing = await self.checks(repo, head)
         return Item(
@@ -171,20 +177,32 @@ class GitHub:
         )
         if failing:
             return "failing", failing
-        if any(r.get("status") != "completed" for r in runs):
-            return "pending", ()
+        if any(r.get("status") != "completed" or r.get("conclusion") == "stale" for r in runs):
+            return "pending", ()  # a stale run is waiting to be run again, not a pass
         return "passing", ()
 
     async def pending_review(self, repo: str, number: int) -> dict[str, Any] | None:
         """The user's pending review on a PR (GitHub returns it only to its author)."""
         login = await self.me()
-        reviews = await self._call(
-            "GET", f"/repos/{repo}/pulls/{number}/reviews", params={"per_page": 100}
-        )
+        reviews = await self._reviews(repo, number)
         return next(
             (r for r in reviews if r.get("state") == "PENDING" and r["user"]["login"] == login),
             None,
         )
+
+    async def _reviews(self, repo: str, number: int) -> list[dict[str, Any]]:
+        """Every review of a pull request (up to ``MAX_REVIEW_PAGES`` pages)."""
+        reviews: list[dict[str, Any]] = []
+        for page in range(1, MAX_REVIEW_PAGES + 1):
+            batch = await self._call(
+                "GET",
+                f"/repos/{repo}/pulls/{number}/reviews",
+                params={"per_page": 100, "page": page},
+            )
+            reviews.extend(batch)
+            if len(batch) < 100:
+                break
+        return reviews
 
     async def start_review(
         self, repo: str, number: int, body: str, comment: dict[str, Any] | None
@@ -211,9 +229,9 @@ class GitHub:
             )
             return
         mutation = (
-            "mutation($review: ID!, $path: String!, $line: Int!, $body: String!) {"
-            " addPullRequestReviewThread(input: {pullRequestReviewId: $review, path: $path,"
-            " line: $line, body: $body}) { thread { id } } }"
+            "mutation($review: ID!, $path: String!, $line: Int!, $side: DiffSide!,"
+            " $body: String!) { addPullRequestReviewThread(input: {pullRequestReviewId: $review,"
+            " path: $path, line: $line, side: $side, body: $body}) { thread { id } } }"
         )
         answer = await self._call(
             "POST",

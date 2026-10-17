@@ -48,9 +48,13 @@ def compare(
     """
     kind = after.kind
     out: list[Change] = []
+    # GitHub's own time when the item moved; a checks refresh (``updated_at`` unchanged) is now.
+    moved = before is None or before.updated_at != after.updated_at
+    at = _parse(after.updated_at) if moved else None
+    at = now if at is None else at
 
     def add(verb: str, **extra: Any) -> None:
-        out.append(Change(f"{APP}.{verb}", payload(after, login, **extra), now))
+        out.append(Change(f"{APP}.{verb}", payload(after, login, **extra), at))
 
     if before is None:
         new = after.state == "open" and (new_since is None or after.created_at >= new_since)
@@ -65,9 +69,9 @@ def compare(
         add(f"{kind}_updated")
     if after.requested and not before.requested:
         add("review_requested")
-    seen = {review[0] for review in before.reviews}
-    for review_id, reviewer, state in after.reviews:
-        if review_id not in seen and reviewer != login:
+    seen = {review_id: state for review_id, _, state in before.reviews}
+    for review_id, reviewer, state in after.reviews:  # new, or changed (e.g. DISMISSED)
+        if seen.get(review_id) != state and reviewer != login:
             add("review_submitted", reviewer=reviewer, review=state)
     if after.checks != before.checks or (after.head != before.head and after.checks):
         if after.checks == "failing":
@@ -77,3 +81,12 @@ def compare(
     if after.comments > before.comments:
         add("commented", new_comments=after.comments - before.comments)
     return out
+
+
+def _parse(stamp: str) -> datetime | None:
+    """A GitHub timestamp (``2026-10-19T08:00:00Z``), or ``None`` if it is not one."""
+    try:
+        moment = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return moment if moment.tzinfo is not None else None

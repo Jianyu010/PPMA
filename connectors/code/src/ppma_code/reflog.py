@@ -7,8 +7,8 @@ rewritten or shortened (``git reflog expire``) restarts at its end without re-re
 Only the sha, the branch and the message's subject travel; no diffs, no file names, no authors.
 """
 
+import os
 import re
-from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,6 +23,7 @@ _LINE = re.compile(
     r"^(?P<old>[0-9a-f]+) (?P<new>[0-9a-f]+) .*? (?P<ts>\d+) [+-]\d{4}\t(?P<msg>.*)$"
 )
 _CHECKOUT = re.compile(r"^checkout: moving from (?P<from>\S+) to (?P<to>\S+)$")
+_SHA = re.compile(r"^[0-9a-f]{7,64}$")
 
 
 @dataclass(frozen=True)
@@ -103,7 +104,7 @@ def parse(log: Log, line: str, current_branch: str | None) -> Entry | None:
         return Entry(f"{APP}.branch_switched", payload, at)
     if kind in {"commit (merge)"} or kind.startswith("merge "):
         return Entry(f"{APP}.merged", payload, at)
-    if kind.startswith("commit") or kind == "cherry-pick":
+    if kind.startswith("commit") or kind in {"cherry-pick", "revert"}:
         return Entry(f"{APP}.commit_made", payload, at)
     if kind.startswith("rebase") and "(finish)" in kind:
         return Entry(f"{APP}.rebased", payload, at)
@@ -112,28 +113,53 @@ def parse(log: Log, line: str, current_branch: str | None) -> Entry | None:
     return None
 
 
+def entries(log: Log, lines: list[str], current_branch: str | None) -> list[Entry]:
+    """The events of consecutive reflog lines, each with the branch it happened on.
+
+    ``current_branch`` is the branch after the last line; walking back, a ``checkout: moving
+    from a to b`` line means the lines before it were on ``a`` (``None`` when ``a`` is a sha).
+    """
+    out: list[Entry] = []
+    on = current_branch
+    for line in reversed(lines):
+        entry = parse(log, line, on)
+        if entry is None:
+            continue
+        out.append(entry)
+        if entry.type == f"{APP}.branch_switched":
+            source = str(entry.payload["from"])
+            on = None if _SHA.match(source) else source
+    out.reverse()
+    return out
+
+
+def _complete(data: bytes) -> tuple[list[str], int]:
+    """The whole lines of ``data`` and their byte length (a line still being written waits)."""
+    end = data.rfind(b"\n") + 1
+    return data[:end].decode("utf-8", "replace").splitlines(), end
+
+
 def read_new(log: Log, cursor: dict[str, Any] | None) -> tuple[list[str], dict[str, Any]]:
     """Lines appended since ``cursor``; the new cursor. A replaced or shorter log restarts."""
-    stat = log.path.stat()
-    if (
-        cursor is None
-        or cursor.get("inode") != stat.st_ino
-        or cursor.get("offset", 0) > stat.st_size
-    ):
-        return [], {"inode": stat.st_ino, "offset": stat.st_size}
     with log.path.open("rb") as stream:
+        stat = os.fstat(stream.fileno())
+        if (
+            cursor is None
+            or cursor.get("inode") != stat.st_ino
+            or cursor.get("offset", 0) > stat.st_size
+        ):
+            return [], {"inode": stat.st_ino, "offset": stat.st_size}
         stream.seek(cursor["offset"])
-        data = stream.read()
-    end = data.rfind(b"\n") + 1  # a line still being written waits for the next read
-    lines = data[:end].decode("utf-8", "replace").splitlines()
+        lines, end = _complete(stream.read())
     return lines, {"inode": stat.st_ino, "offset": cursor["offset"] + end}
 
 
-def history(log: Log, since: datetime) -> Iterator[Entry]:
-    """The log's entries since ``since`` (at most ``MAX_HISTORY``, newest kept)."""
-    lines = log.path.read_text("utf-8", "replace").splitlines()[-MAX_HISTORY:]
+def history(log: Log, since: datetime) -> tuple[list[Entry], dict[str, Any]]:
+    """The log's entries since ``since`` (at most ``MAX_HISTORY`` lines, newest kept), and the
+    cursor just past the lines read, so a line appended meanwhile is read by the next poll."""
     current = branch(log.head)
-    for line in lines:
-        entry = parse(log, line, current)
-        if entry is not None and entry.occurred_at >= since:
-            yield entry
+    with log.path.open("rb") as stream:
+        inode = os.fstat(stream.fileno()).st_ino
+        lines, end = _complete(stream.read())
+    found = entries(log, lines[-MAX_HISTORY:], current)
+    return [e for e in found if e.occurred_at >= since], {"inode": inode, "offset": end}

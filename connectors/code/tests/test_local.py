@@ -75,6 +75,7 @@ def test_message_kinds() -> None:
         "merge origin/main: Merge made by the 'ort' strategy.": "code.merged",
         "rebase (finish): returning to refs/heads/x": "code.rebased",
         "pull -q --ff-only: Fast-forward": "code.pulled",
+        'revert: Revert "x"': "code.commit_made",
         "reset: moving to HEAD~1": None,
     }
     for message, kind in kinds.items():
@@ -87,4 +88,34 @@ def test_history_keeps_only_the_window(repo: Any) -> None:
     repo.commit("old")
     (log,) = reflog.logs(repo.root)
     future = datetime.now(UTC) + timedelta(days=1)
-    assert list(reflog.history(log, future)) == []
+    found, cursor = reflog.history(log, future)
+    assert found == []
+    assert cursor["offset"] == log.path.stat().st_size  # read, so not reported again
+
+
+@pytest.mark.anyio
+async def test_each_line_carries_the_branch_it_happened_on(repo: Any) -> None:
+    repo.commit("base")
+    watch = sensor(repo.root)
+    _, adopt = await watch.observe(first=True)
+    adopt()
+    repo.commit("on main")
+    repo.git("checkout", "-q", "-b", "feature")
+    repo.commit("on feature")
+    changes, _ = await watch.observe(first=False)
+    assert [(c.payload["subject"], c.payload["branch"]) for c in changes] == [
+        ("on main", "main"),
+        ("moving from main to feature", "feature"),
+        ("on feature", "feature"),
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_repo_configured_twice_reports_once(repo: Any, tmp_path: Path) -> None:
+    repo.commit("base")
+    tree = tmp_path / "tree"
+    repo.git("worktree", "add", "-q", "-b", "side", str(tree))
+    watch = Sensor([repo.root, tree], None, lambda: datetime.now(UTC))
+    changes, _ = await watch.observe(first=True)
+    subjects = [c.payload["subject"] for c in changes if c.type == "code.commit_made"]
+    assert subjects == ["base"]
