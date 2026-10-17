@@ -221,3 +221,44 @@ host behavior.
 The PowerShell launcher is a temporary interoperability route, **not a
 Windows sandbox implementation**. Its limitations are deliberately visible
 rather than bypassed silently.
+
+### Repairing broken Windows CLI installations (#466)
+
+If `claude auth status` resolves to a WinGet Node.js `claude.ps1` that
+tries to start a missing `node_modules/@anthropic-ai/claude-code/bin/claude.exe`,
+the CLI installation is incomplete or its shim is stale. This is **not a
+PPMA authentication error**. Check `Get-Command claude -All` and use
+Anthropic's supported native Windows installer:
+
+```powershell
+# When an old npm Claude Code install is present, remove that npm package.
+npm uninstall -g @anthropic-ai/claude-code
+irm https://claude.ai/install.ps1 | iex
+# Open a new PowerShell window; check which executable wins on PATH.
+Get-Command claude -All
+claude --version
+claude auth status
+```
+
+If a stale `claude.ps1` still shadows the native executable, prepend the
+official native installation directory for the current terminal only:
+
+```powershell
+$env:PATH = "$HOME\.local\bin;$env:PATH"
+```
+
+The Codex CLI can be installed without npm/Node via OpenAI's Windows native
+installer:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://chatgpt.com/codex/install.ps1 | iex"
+# Open a new PowerShell window.
+codex --version
+codex login
+codex login status
+```
+
+Installers are external vendor software: review them and use only their
+official HTTPS URLs. These steps prepare the CLI **before** running PPMA.
+No WSL is required, and the local Windows sandbox limitation and explicit
+opt-in from the section above remain unchanged.
