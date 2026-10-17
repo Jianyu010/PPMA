@@ -387,9 +387,10 @@ class Committer:
                         key=key,
                         value={
                             **change.value,
-                            # The whole envelope and the run attempt: a restart resumes it (#171).
+                            # The whole envelope, so a restart resumes it (#171). No run has
+                            # started yet: the runner writes attempt 1 with ``running``.
                             **records.dispatch_request_fields(decision.dispatch),
-                            "attempt": 1,
+                            "attempt": 0,
                         },
                     )
         provenance = CommitProvenance(

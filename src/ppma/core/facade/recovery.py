@@ -83,7 +83,7 @@ class Recovery:
                 continue
             dispatch_id = record.key.removeprefix("dispatches/")
             request = records.dispatch_request(record.value)
-            attempt = int(record.value.get("attempt", 1)) + 1
+            attempt = int(record.value.get("attempt", 0)) + 1
             try:
                 if request is None:
                     await self._fail(space, dispatch_id, "its record keeps no envelope to rerun")

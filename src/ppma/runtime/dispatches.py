@@ -8,8 +8,9 @@ The worker
 enforces the budget and stages a proposal; nothing here commits state (invariant 4).
 
 ``resume_dispatch`` runs a dispatch a restart cut off from the envelope its record kept, in the
-same sandbox (ADR-0029 point 1, #171). Each run attempt has the envelope's whole budget: the time
-PPMA was down was not spent by the run.
+same sandbox (ADR-0029 point 1, #171). Each run attempt has the envelope's whole wall-clock budget
+(the time PPMA was down was not spent by the run), but the deadline stays the instant the Core
+set: an attempt resumed after it returns ``timed_out`` for the Core to review (ADR-0029 point 5).
 """
 
 from collections.abc import Callable
@@ -61,6 +62,7 @@ class DispatchRunner:
             decision.decision_id,
             decision.dispatch,
             workspace=self._sandbox.create(dispatch_id),
+            attempt=1,
         )
 
     async def resume_dispatch(self, resumed: ResumedDispatch) -> None:
