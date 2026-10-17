@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 
 from ppma_conformance.fake_calendar import FakeCalendar
+from ppma_conformance.fake_gmail import FakeGmail
 from scripts.conformance_linking import free_port, ready, stop
 
 
@@ -21,6 +22,8 @@ def run(directory: Path) -> int:
     bridge_url, backend_url = f"http://127.0.0.1:{bridge_port}", f"http://127.0.0.1:{backend_port}"
     upstream = FakeCalendar()
     upstream_url = upstream.start()
+    gmail = FakeGmail()
+    gmail_url = gmail.start()
     upstream_control = upstream_url.removesuffix("/calendar/v3")
     env = {**os.environ, "PYTHONUTF8": "1", "PPMA_NATIVE_DIR": str(directory / "native")}
     env.pop("PPMA_BRIDGE_URL", None)
@@ -49,6 +52,8 @@ def run(directory: Path) -> int:
                     str(bridge_port),
                     "--upstream",
                     upstream_url,
+                    "--gmail-upstream",
+                    gmail_url,
                 ],
                 cwd=repo,
                 env={**env, "PPMA_BRIDGE_TOKEN": bridge_key},
@@ -108,6 +113,8 @@ def run(directory: Path) -> int:
                 "PPMA_TEST_BRIDGE_URL": bridge_url,
                 "PPMA_TEST_BRIDGE_KEY": bridge_key,
                 "PPMA_TEST_UPSTREAM_URL": upstream_control,
+                "PPMA_CONFORMANCE_GMAIL": "1",
+                "PPMA_TEST_GMAIL_UPSTREAM_URL": gmail_url.removesuffix("/gmail/v1"),
             }
             return subprocess.call(
                 [
@@ -116,6 +123,7 @@ def run(directory: Path) -> int:
                     "pytest",
                     "--pyargs",
                     "ppma_conformance.suite.test_calendar_connector",
+                    "ppma_conformance.suite.test_gmail_connector",
                     "-q",
                     "--tb=short",
                 ],
@@ -131,6 +139,7 @@ def run(directory: Path) -> int:
             if bridge is not None:
                 stop(bridge)
             upstream.close()
+            gmail.close()
 
 
 def main() -> int:

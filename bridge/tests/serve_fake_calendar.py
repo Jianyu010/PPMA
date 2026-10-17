@@ -11,13 +11,14 @@ from urllib.parse import urlsplit
 import uvicorn
 from ppma_bridge.catalog import Catalog, configure
 from ppma_bridge.connector_specs import ConnectorDefinition, ConnectorSpec, oauth_account
-from ppma_bridge.google.auth import CALENDAR_SCOPE
+from ppma_bridge.google.auth import CALENDAR_SCOPE, GMAIL_SCOPE
 from ppma_bridge.host import create_host
 from ppma_bridge.local import discovery_root
 from ppma_bridge.service import BridgeService
 from ppma_bridge.vault import Vault
 
 from ppma_conformance.fake_calendar import FAKE_TOKEN, FAKE_WEBHOOK
+from ppma_conformance.fake_gmail import TOKEN as GMAIL_TOKEN
 
 
 class FakeTokens:
@@ -31,7 +32,7 @@ class FakeTokens:
         return str(self.vault.get(self.name)["access_token"])
 
 
-async def serve(directory: Path, port: int, upstream: str) -> None:
+async def serve(directory: Path, port: int, upstream: str, gmail_upstream: str | None) -> None:
     parts = urlsplit(upstream)
     if parts.scheme != "http" or parts.hostname != "127.0.0.1":
         raise ValueError("this fixture only accepts a loopback fake upstream")
@@ -57,6 +58,32 @@ async def serve(directory: Path, port: int, upstream: str) -> None:
             account="calendar-test", test_account=True, api_url=upstream, poll_interval=1
         ),
     )
+    if gmail_upstream is not None:
+        parts = urlsplit(gmail_upstream)
+        if parts.scheme != "http" or parts.hostname != "127.0.0.1":
+            raise ValueError("this fixture only accepts loopback fake upstreams")
+        vault.put(
+            oauth_account("gmail-test", "gmail"),
+            {
+                "access_token": GMAIL_TOKEN,
+                "refresh_token": "fake-gmail-refresh",
+                "client_id": "test-client",
+                "client_secret": "fake-client-secret",
+                "expires_at": time.time() + 3600,
+                "scopes": [GMAIL_SCOPE],
+                "test_account": True,
+            },
+        )
+        configure(
+            directory,
+            "gmail",
+            ConnectorSpec(
+                account="gmail-test",
+                test_account=True,
+                api_url=gmail_upstream,
+                poll_interval=1,
+            ),
+        )
 
     def tokens(definition: ConnectorDefinition, spec: ConnectorSpec, store: Vault) -> FakeTokens:
         return FakeTokens(store, oauth_account(spec.account, definition.manifest().app))
@@ -66,13 +93,17 @@ async def serve(directory: Path, port: int, upstream: str) -> None:
         BridgeService(directory / "links.json", discovery_root()), os.environ["PPMA_BRIDGE_TOKEN"]
     )
 
-    @app.get("/_test/gcal")
-    async def state() -> dict[str, object]:
-        hosted = catalog.hosts.get("gcal")
+    @app.get("/_test/{app_id}")
+    async def state(app_id: str) -> dict[str, object]:
+        hosted = catalog.hosts.get(app_id)
         if hosted is None:
             return {"ready": False}
         with hosted.runtime.transaction() as conn:
-            echoes = [dict(row) for row in conn.execute("SELECT * FROM gcal_echoes").fetchall()]
+            echoes = (
+                [dict(row) for row in conn.execute("SELECT * FROM gcal_echoes").fetchall()]
+                if app_id == "gcal"
+                else []
+            )
             row = conn.execute("SELECT COUNT(*) FROM outbox").fetchone()
         return {
             "ready": True,
@@ -100,5 +131,6 @@ if __name__ == "__main__":
     parser.add_argument("--data-dir", type=Path, required=True)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--upstream", required=True)
+    parser.add_argument("--gmail-upstream")
     args = parser.parse_args()
-    asyncio.run(serve(args.data_dir, args.port, args.upstream))
+    asyncio.run(serve(args.data_dir, args.port, args.upstream, args.gmail_upstream))

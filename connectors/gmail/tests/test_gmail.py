@@ -1,0 +1,191 @@
+"""Read-only Gmail sync is tested with fake upstream/north HTTP, including recovery."""
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from ppma_bridge.client import ContractClient
+from ppma_bridge.google.http import GoogleHTTP, ProviderError
+from ppma_bridge.sdk import AppRuntime
+from ppma_bridge.sync import read_value
+from ppma_gmail.api import GmailAPI
+from ppma_gmail.connector import GmailConnector
+from ppma_gmail.models import Mail, manifest
+
+from ppma_conformance.fake_gmail import TOKEN, FakeGmail
+
+
+class Tokens:
+    async def token(self, *, force: bool = False) -> str:
+        return TOKEN
+
+
+def build(
+    path: Path, upstream: FakeGmail, messages: dict[str, Any]
+) -> tuple[AppRuntime, ContractClient, GmailConnector]:
+    def north(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/messages"):
+            values = json.loads(request.content)["messages"]
+            messages.update((message["id"], message) for message in values)
+            return httpx.Response(202, json={"accepted": [], "duplicates": []})
+        return httpx.Response(404)
+
+    client = ContractClient(
+        "http://127.0.0.1:8765",
+        "test-app-token",
+        space="me",
+        app="gmail",
+        transport=httpx.MockTransport(north),
+    )
+    runtime = AppRuntime(manifest(), client, path)
+    http = GoogleHTTP(
+        "https://gmail.googleapis.com/gmail/v1",
+        Tokens(),
+        api_path="/gmail/v1",
+        transport=httpx.MockTransport(upstream.respond),
+    )
+    return runtime, client, GmailConnector(runtime, GmailAPI(http))
+
+
+@pytest.mark.anyio
+async def test_full_history_pagination_restart_expiry_and_read_only(tmp_path: Path) -> None:
+    upstream = FakeGmail(page_size=1)
+    messages: dict[str, Any] = {}
+    upstream.receive("a", "Test a")
+    upstream.receive("b", "Test b")
+    upstream.receive("sent", "Not incoming", labels=["SENT"])
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        assert await connector.sync()
+        # Events and the saved cursor survive before the north outbox is delivered.
+        with runtime.transaction() as conn:
+            assert read_value(conn, "gmail/cursor") == str(upstream.sequence)
+    finally:
+        runtime.close()
+        await client.aclose()
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        await runtime.deliver_outbox()
+        original_ids = set(messages)
+        assert len(original_ids) == 2
+        assert not any(path.endswith("/messages/sent") for _, path in upstream.requests)
+        assert all(value["occurred_at"] == "2026-10-17T00:00:00Z" for value in messages.values())
+        upstream.receive("c", "Test c")
+        upstream.receive("d", "Test d")
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert len(messages) == 4
+        upstream.minimum = upstream.sequence
+        upstream.receive("e", "Test e")
+        upstream.minimum = upstream.sequence  # Expire the last saved cursor.
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert len(messages) == 5
+        assert original_ids <= messages.keys()
+        result = await connector.resource("gmail://message/a")
+        assert json.loads(result["text"])["text"] == "Test mail body."
+        assert upstream.records["a"]["labelIds"] == ["INBOX", "UNREAD"]
+        assert all(method == "GET" for method, _ in upstream.requests)
+        assert not manifest().tools
+        assert TOKEN not in json.dumps(messages)
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_failed_page_keeps_cursor_and_mail_arriving_during_snapshot_is_not_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    upstream = FakeGmail(page_size=1)
+    messages: dict[str, Any] = {}
+    upstream.receive("a", "Test a")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    original = connector.api.messages
+
+    async def listing(page: str | None) -> dict[str, Any]:
+        result = await original(page)
+        if page is None:
+            upstream.receive("arrived", "Arrived during snapshot")
+        return result
+
+    monkeypatch.setattr(connector.api, "messages", listing)
+    try:
+        assert await connector.sync()
+        monkeypatch.setattr(connector.api, "messages", original)
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert {message["payload"]["upstream_id"] for message in messages.values()} == {
+            "a",
+            "arrived",
+        }
+        with runtime.transaction() as conn:
+            checkpoint = read_value(conn, "gmail/cursor")
+        upstream.unavailable = 429
+        with pytest.raises(ProviderError, match="HTTP 429"):
+            await connector.sync()
+        with runtime.transaction() as conn:
+            assert read_value(conn, "gmail/cursor") == checkpoint
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+def test_mail_resource_ignores_html_attachments_and_unselected_headers() -> None:
+    mail = Mail(
+        id="a",
+        threadId="t",
+        internalDate=str(int(datetime.now(UTC).timestamp() * 1000)),
+        payload={
+            "headers": [{"name": "Authorization", "value": "not-a-user-fact"}],
+            "mimeType": "text/html",
+            "body": {"data": "aHRtbA=="},
+        },
+    )
+    assert mail.fact()["headers"] == {}
+    assert mail.text() == ""
+
+
+@pytest.mark.anyio
+async def test_unreadable_mail_does_not_block_later_mail_and_retries_after_restart(
+    tmp_path: Path,
+) -> None:
+    upstream = FakeGmail(page_size=1)
+    messages: dict[str, Any] = {}
+    upstream.receive("bad", "Temporarily unreadable")
+    upstream.message_failures["bad"] = 503
+    upstream.receive("good", "Healthy mail")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        with pytest.raises(ProviderError, match="queued for retry"):
+            await connector.sync()
+        await runtime.deliver_outbox()
+        assert [message["payload"]["upstream_id"] for message in messages.values()] == ["good"]
+        with runtime.transaction() as conn:
+            assert read_value(conn, "gmail/cursor") == str(upstream.sequence)
+    finally:
+        runtime.close()
+        await client.aclose()
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        upstream.receive("new", "New mail after the failure")
+        with pytest.raises(ProviderError, match="queued for retry"):
+            await connector.sync()
+        await runtime.deliver_outbox()
+        assert len(messages) == 2
+        upstream.message_failures.clear()
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert {message["payload"]["upstream_id"] for message in messages.values()} == {
+            "bad",
+            "good",
+            "new",
+        }
+        with runtime.transaction() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM gmail_pending").fetchone()[0] == 0
+    finally:
+        runtime.close()
+        await client.aclose()
