@@ -42,6 +42,7 @@ from ppma_bridge.service import BridgeService
 from ppma.api.app import create_app
 from ppma.api.auth import Authenticator, DevTokenAuth, StrictAuth, owner_token
 from ppma.api.local import LocalState
+from ppma.bootstrap.backups import backup_root, refuse_interrupted_restore
 from ppma.bootstrap.cassettes import check_record_path, default_cassette
 from ppma.bootstrap.data_dir import DataDir, default_data_dir
 from ppma.bootstrap.engine_runtime import EngineManager, SecretStore
@@ -65,7 +66,7 @@ from ppma.core.views import Views
 from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
-from ppma.hyper_agent.adapters.agents.tally import TallyAgent
+from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent, TallyAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import Agent
@@ -78,6 +79,7 @@ from ppma.runtime.observe.owed import OwedAnswers
 from ppma.runtime.observe.tap import CursorPool, LedgerTap
 from ppma.runtime.service import Runtime
 from ppma.runtime.timers.activation import ParkingSleep, Sleeper, default_sleep
+from ppma.runtime.timers.backup import DEFAULT_INTERVAL, BackupTimer
 from ppma.storage.adapters.files import DiskFileStore
 from ppma.storage.adapters.memory import (
     InMemoryEventLedger,
@@ -192,6 +194,7 @@ def _wire(
     plugins: Sequence[PluginSeed] = (),
     live: bool = False,
     harness: Harness | None = None,
+    backups: BackupTimer | None = None,
 ) -> Wired:
     """Wire one server: the Core, its views and harness, a Runtime over the stores, observers.
 
@@ -202,6 +205,7 @@ def _wire(
     agent. The plug-in seeds are the Core's: it registers them on every start (``Core.start``).
     The tap, the activity board and the owed answers observe every commit and serve the
     loopback ``/_local`` routes. ``harness`` runs missions (default: ``AskHarness`` over the agent).
+    ``backups`` is the automatic backup the Runtime runs (default path only; #461).
     """
     ledger: InMemoryEventLedger | SqliteEventLedger
     state: InMemoryStateStore | SqliteStateStore
@@ -261,6 +265,7 @@ def _wire(
         activity=activity,
         owed=owed,
         retry=LLM_LANE_RETRY if live else DEFAULT_RETRY,
+        backups=backups,
     )
     exporter = Exporter(state, ledger, file_store, wired.views, clock=clock)
     return Wired(runtime, wired.core, wired.views, tap, activity, exporter)
@@ -279,6 +284,12 @@ def _app(
         if data_dir is not None:
             try:
                 data_dir.acquire()
+                try:
+                    # Again under the lock: a restore may have started after build() checked.
+                    refuse_interrupted_restore(data_dir)
+                except BaseException:
+                    data_dir.release()
+                    raise
             except BaseException:
                 await wired.runtime.close_storage()  # refused: release what build() opened
                 raise
@@ -303,7 +314,11 @@ def _app(
         auth=auth,
         lifespan=lifespan,
         local=LocalState(
-            tap=wired.tap, activity=wired.activity, inference=inference, exporter=wired.exporter
+            tap=wired.tap,
+            activity=wired.activity,
+            inference=inference,
+            exporter=wired.exporter,
+            backup=wired.runtime.backups.snapshot if wired.runtime.backups else None,
         ),
         engine_settings=engine_settings,
         setup_token=engine_settings.setup_token if engine_settings is not None else None,
@@ -368,6 +383,9 @@ def build(
     agent_clear: Sequence[str] | None = None,
     engine_settings_path: Path | None = None,
     engine_secrets: SecretStore | None = None,
+    backup_dir: Path | None = None,
+    backup_interval: float = DEFAULT_INTERVAL,
+    max_calls: int | None = None,
     synthetic: bool = False,
 ) -> FastAPI:
     """Wire the requested profile into a ready-to-serve FastAPI app (ADR-0031).
@@ -392,7 +410,11 @@ def build(
     sleeper (tests). ``agent_trust`` and ``agent_clear`` are the engine's trust level and the
     sensitive labels it may see (ADR-0033; defaults per agent kind, ``bootstrap.trust``); a
     handed-in agent is ``local`` unless told otherwise. With ``agent="configured"`` they are the
-    default of each engine slot the owner has not pinned in the app (#433).
+    default of each engine slot the owner has not pinned in the app (#433). ``max_calls`` caps the
+    engine calls of this process, every attempt counted (the nightly soak, #442; ``CallCap``).
+    ``backup_dir`` turns on the automatic backup of the default path every ``backup_interval``
+    seconds (``None``: off; the command line defaults it to ``<data dir>-backup``,
+    ``bootstrap.backups``).
     """
     if auth not in AUTH_MODES:
         raise ValueError(f"unknown auth {auth!r}; known: {', '.join(AUTH_MODES)}")
@@ -422,6 +444,8 @@ def build(
                 "the fake profile keeps nothing; record inference there requires a cassette path"
             )
         cassette = default_cassette((data_dir or default_data_dir()).expanduser())
+    if profile == "fake" and backup_dir is not None:
+        raise ValueError("the fake profile keeps nothing to back up")
     if agent == "configured" and (profile != "default" or agent_instance is not None):
         raise ValueError("Configured engines require the default profile and no agent_instance")
     live = agent == "configured" or is_live(agent, inference)
@@ -456,8 +480,16 @@ def build(
         files = InMemoryFileStore()
     else:
         directory = DataDir((data_dir or default_data_dir()).expanduser())
+        refuse_interrupted_restore(directory)
         directory.prepare()
         files = DiskFileStore(directory.files)
+    backups = (
+        BackupTimer(
+            backup_root(backup_dir, directory), interval=backup_interval, location=backup_dir
+        )
+        if backup_dir is not None and directory is not None
+        else None
+    )
     manager = (
         EngineManager(
             path=engine_settings_path,
@@ -475,7 +507,12 @@ def build(
     if manager is not None:
         agent_instance = manager.agent
     # No agent process reads PPMA's config dir (the owner token) or its data dir (the database).
-    hidden = AGENT_HIDDEN_PATHS + ((directory.path,) if directory is not None else ())
+    # The backup holds the same data, so it is hidden too.
+    hidden = (
+        AGENT_HIDDEN_PATHS
+        + ((directory.path,) if directory is not None else ())
+        + ((backup_dir.expanduser(),) if backup_dir is not None else ())
+    )
     inner = (
         _with_cassette(
             # The configured engines are checked per slot inside the manager (#433).
@@ -513,11 +550,15 @@ def build(
     sandbox_root = (
         directory.sandbox if directory is not None else Path(tempfile.mkdtemp(prefix="ppma-"))
     )
+    cap = CallCap(max_calls) if max_calls is not None else None
+    if cap is not None:
+        # Under the call policy, so every attempt counts, a failed one or a retry included.
+        inner = CappedAgent(inner, cap)
     if live:
         # One retry level per engine call (ADR-0028 §6): the call policy, never the adapter.
         # Outermost but the tally, so every live agent goes through it, however it was built.
         inner = CallPolicyAgent(inner, clock=_utcnow)
-    built_agent = TallyAgent(inner, mode=inference, cassette=store)
+    built_agent = TallyAgent(inner, mode=inference, cassette=store, cap=cap)
     missions: Harness | None = None
     if agent == "claude-code" and inference == "live" and agent_instance is None:
         missions = mission_harness(
@@ -541,6 +582,7 @@ def build(
         plugins=plugin_files,
         live=live,
         harness=missions,
+        backups=backups,
     )
     return _app(
         wired,

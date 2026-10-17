@@ -47,11 +47,12 @@ secrets: ## Tier 1: scan this branch's commits for secrets (needs gitleaks)
 
 nightly: check ## Tier 5 locally: tier 1 on main (live-model tests join later, `pytest -m live`)
 
-# The live-model soak (#330): run by hand on a developer machine. Nothing schedules it and no CI
-# runs it. It calls the model (claude-code by default), so it spends tokens. SOAK_ARGS passes
+# The live-model soak (#330): by hand, or nightly on hp-laptop once the owner turns it on
+# (nightly.yml `soak`, #442; never in PR CI). It calls the model (claude-code by default), so it
+# spends tokens; `--max-calls N` caps a night. SOAK_ARGS passes
 # options, e.g. `make soak SOAK_ARGS="--agent-model claude-haiku-5-5"`; a failed night replays
 # locally with `SOAK_ARGS="--inference replay --cassette .ppma/soak/<night>.cassette.json"`.
-soak: ## Live soak by hand: history + parallel operations, recorded; report in .ppma/soak/
+soak: ## Live soak: history + parallel operations, recorded; report in .ppma/soak/
 	$(RUN) python -m tests.soak --synthetic $(SOAK_ARGS)
 
 contracts: ## Re-export contracts/generated/ from the Pydantic models
