@@ -175,16 +175,17 @@ class Imports:
         has a record (its finish ran first and opened it, #384) is left as it is."""
         payload = ImportStartedPayload.model_validate(message.payload)
         key = (space, payload.import_id)
-        self._starts.pop(key, None)
         existing = await self._commit.state.get(space, import_key(payload.import_id))
         if existing is not None:
-            return await self._small_commit(
+            late = await self._small_commit(
                 space,
                 [],
                 rationale=LATE_OPEN,
                 trigger=message.id,
                 basis=(BasisRef("event", message.id), BasisRef("import", payload.import_id)),
             )
+            self._starts.pop(key, None)
+            return late
         now = self._commit.clock()
         if key not in self._finishes:  # its finish is recorded: app events are not members
             self._open[space] = payload.import_id
@@ -223,13 +224,15 @@ class Imports:
                 expected_version=version,
             )
 
-        return await self._commit.apply(
+        opened = await self._commit.apply(
             space,
             build,
             trigger=message.id,
             causation_id=message.id,
             correlation_id=message.correlation_id,
         )
+        self._starts.pop(key, None)  # only once the open is committed: a retry still finds it
+        return opened
 
     # ------------------------------------------------------------------ close
     async def finished(self, space: str, message: Message, *, seq: int) -> Handled:
@@ -242,12 +245,12 @@ class Imports:
             # Its ``import.started`` is recorded but not handled yet (the lock serialises the
             # two, it does not order them): open the session first (#384).
             await self.started(space, opening[0], seq=opening[1])
-        try:
-            return await self.close(
-                space, import_id, close_seq=seq, trigger=message.id, causation=message
-            )
-        finally:
-            self._finishes.discard(key)
+        closed = await self.close(
+            space, import_id, close_seq=seq, trigger=message.id, causation=message
+        )
+        # Forgotten only on success: a retried finish (or a late start) still sees it.
+        self._finishes.discard(key)
+        return closed
 
     async def idle(self, trigger: TimerTrigger) -> Handled:
         """The idle timer: re-arm while members keep arriving, else close at the ledger head."""

@@ -21,6 +21,8 @@ from ppma.core.facade import SCHEDULING_NOOPS, EpistemicCore
 from ppma.core.facade.imports import LATE_OPEN, Imports
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
+from ppma.hyper_agent.ports.errors import TransientInferenceError
+from ppma.storage.ports.read import LedgerEntry
 from ppma_contracts.standard import IMPORT_FINISHED, IMPORT_ITEM, IMPORT_STARTED
 from tests.api import helpers
 from tests.api import system_helpers as v0
@@ -357,6 +359,59 @@ async def test_a_finish_with_no_start_reads_no_ledger(
         )
         assert await app.state.runtime.settle(10.0)
         assert reads == []
+
+
+def _marker(type_: str, import_id: str) -> Any:
+    payload: dict[str, Any] = {"import_id": import_id}
+    if type_ == IMPORT_STARTED:
+        payload["source"] = "history"
+    return v0.event(type_, payload=payload, correlation_id=import_id)
+
+
+@pytest.mark.anyio
+async def test_replayed_markers_are_noted_like_recorded_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review on #387: after a restart the markers recovery replays are noted as when they
+    were recorded, so a replayed finish handled before its start can still open the session."""
+    async with serving(tmp_path / "data", FakeAgent(clock=v0.utcnow)) as app:
+        core = app.state.core
+        start, finish = _marker(IMPORT_STARTED, "imp-r"), _marker(IMPORT_FINISHED, "imp-r")
+        owed = [
+            LedgerEntry(v0.SPACE, 5, start, v0.utcnow()),
+            LedgerEntry(v0.SPACE, 7, finish, v0.utcnow()),
+        ]
+
+        async def replayed(space: str) -> list[LedgerEntry]:
+            return owed
+
+        monkeypatch.setattr(core._recovery, "unhandled", replayed)
+        assert await core.unhandled(v0.SPACE) == owed
+        assert core._imports._starts[(v0.SPACE, "imp-r")] == (start, 5)
+        assert (v0.SPACE, "imp-r") in core._imports._finishes
+        assert not core.import_open(v0.SPACE)
+
+
+@pytest.mark.anyio
+async def test_a_failed_open_keeps_its_note_for_the_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review on #387: the start's note is dropped only once the open has committed, so a
+    finish that is retried after the open failed still opens the session."""
+    async with serving(tmp_path / "data", FakeAgent(clock=v0.utcnow)) as app:
+        imports = app.state.core._imports
+        start = _marker(IMPORT_STARTED, "imp-f")
+        imports.note_recorded(start, seq=3)
+        get = imports._commit.state.get
+
+        async def broken(*args: Any, **kwargs: Any) -> Any:
+            raise TransientInferenceError("storage hiccup")
+
+        monkeypatch.setattr(imports._commit.state, "get", broken)
+        with pytest.raises(TransientInferenceError):
+            await imports.started(v0.SPACE, start, seq=3)
+        monkeypatch.setattr(imports._commit.state, "get", get)
+        assert imports._starts[(v0.SPACE, "imp-f")] == (start, 3)
 
 
 @pytest.mark.anyio

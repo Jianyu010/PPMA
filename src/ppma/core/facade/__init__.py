@@ -262,8 +262,13 @@ class EpistemicCore:
         )
 
     async def unhandled(self, space: str) -> list[LedgerEntry]:
-        """Accepted events a restart must still handle (``recovery``); no model call."""
-        return await self._recovery.unhandled(space)
+        """Accepted events a restart must still handle (``recovery``); no model call. Their
+        import markers are noted as when they were recorded, so a replayed finish handled before
+        its start can still open its session (#384)."""
+        owed = await self._recovery.unhandled(space)
+        for entry in owed:
+            self._imports.note_recorded(entry.message, seq=entry.seq)
+        return owed
 
     def resumed_dispatches(self) -> list[ResumedDispatch]:
         """The dispatches ``start`` re-queued after a restart; handed over once (#171)."""
