@@ -1,0 +1,45 @@
+# Calendar & Reminders (Mac) — the EventKit connector
+
+Makes macOS Calendar and Reminders look like one PPMA app, `eventkit` (PPMA#402). It imports only
+`ppma_contracts`; PPMA never imports it.
+
+## Use it
+
+```bash
+uv run ppma-eventkit            # on this Mac; macOS asks once for Calendar and Reminders access
+```
+
+Then open PPMA → *Link your apps* → **Calendar & Reminders (Mac)** → Link. Linking imports the last
+30 days and the next 60 (events, open reminders, reminders completed in the last 30 days) as one
+import session. After that it reports changes every 30 s (`--poll`).
+
+`--fake` runs on an in-memory store (no calendar access), `--data-dir` moves its state
+(default `~/.local/share/ppma-eventkit`), `--port` its pairing address (default 8790).
+
+## What PPMA can and cannot do here
+
+- **Sees** every calendar and list: title, times, all-day, location, calendar or list name.
+  Not notes, not attendees.
+- **Changes only its own space**: a calendar and a Reminders list named **PPMA**, created on first
+  run. Put things there to let PPMA manage them. It can add, move and remove its blocks, add,
+  tick off and remove its reminders (a due time makes the reminder alert, also on your phone and
+  watch), and look up free time. It never sends invitations or touches your own items.
+- **Thresholds** (ADR-0006): adding and moving run at confidence 0.5 or more, the value an
+  uncalibrated PPMA gives every command; removing needs 0.7. Below the threshold a command is
+  rejected with the reason, because the connector cannot ask you yet.
+- PPMA's own blocks never come back as news. If you edit one, PPMA hears it with the command that
+  created it as the cause.
+
+## How it is built
+
+| Module | Job |
+|---|---|
+| `store.py` | the items and the store interface; `FakeStore` for tests |
+| `macos.py` | the real store over EventKit (PyObjC, macOS only) |
+| `sync.py` | snapshot diff → `eventkit.*` events; history |
+| `tools.py` | command → store, the execution policy, outcomes |
+| `connector.py` | poll, stream, at-most-once commands, state |
+| `pairing.py`, `client.py` | linking and the north contract, until #391's App SDK replaces them |
+
+Tests run offline on `FakeStore` (`connectors/eventkit/tests`, and `tests/api/test_eventkit_link.py`
+against a real PPMA). The real store is checked by hand on a Mac.
