@@ -1,5 +1,6 @@
 """Read-only Gmail sync is tested with fake upstream/north HTTP, including recovery."""
 
+import asyncio
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -186,6 +187,80 @@ async def test_unreadable_mail_does_not_block_later_mail_and_retries_after_resta
         }
         with runtime.transaction() as conn:
             assert conn.execute("SELECT COUNT(*) FROM gmail_pending").fetchone()[0] == 0
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_page_reads_are_bounded_concurrent_and_committed_in_provider_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    upstream = FakeGmail(page_size=100)
+    messages: dict[str, Any] = {}
+    for number in range(20):
+        upstream.receive(f"mail{number}", "Synthetic concurrency test")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    original = connector.api.get
+    active = peak = 0
+    order: list[str] = []
+
+    async def delayed(identifier: str) -> dict[str, Any]:
+        nonlocal active, peak
+        order.append(identifier)
+        active += 1
+        peak = max(peak, active)
+        try:
+            await asyncio.sleep(0.01)
+            return await original(identifier)
+        finally:
+            active -= 1
+
+    monkeypatch.setattr(connector.api, "get", delayed)
+    try:
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert 1 < peak <= 8
+        assert active == 0
+        assert [message["payload"]["upstream_id"] for message in messages.values()] == order
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_throttled_page_stops_queued_reads_without_committing_partial_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    upstream = FakeGmail(page_size=100)
+    messages: dict[str, Any] = {}
+    for number in range(20):
+        upstream.receive(f"mail{number}", "Synthetic throttling test")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    active = calls = 0
+
+    async def throttled(identifier: str) -> dict[str, Any]:
+        nonlocal active, calls
+        calls += 1
+        active += 1
+        try:
+            await asyncio.sleep(0.01)
+            raise ProviderError(429, "Synthetic rate limit")
+        finally:
+            active -= 1
+
+    monkeypatch.setattr(connector.api, "get", throttled)
+    try:
+        with pytest.raises(ProviderError) as exc:
+            await connector.sync()
+        assert exc.value.status == 429
+        assert active == 0
+        assert calls <= 8
+        with runtime.transaction() as conn:
+            assert read_value(conn, "gmail/cursor") is None
+            assert conn.execute("SELECT count(*) FROM gmail_seen").fetchone()[0] == 0
+        await runtime.deliver_outbox()
+        assert messages == {}
     finally:
         runtime.close()
         await client.aclose()
