@@ -1,5 +1,9 @@
 # OpenCode PR review on hp-laptop
 
+Source of truth: `tools/opencode-review/` in Jianyu010/PPMA (since #394). The runner executes
+the deployed copy in `~/opencode-review` on hp-laptop, never code from a PR; deploy with step 2
+of "Setup from scratch" after a change merges.
+
 GitHub PR events dispatch a job to a self-hosted Actions runner on **hp-laptop**
 (company network). The runner asks a tool-less OpenCode agent, backed by the company
 LLM gateway, to review the PR, then posts the result as a native PR review with
@@ -18,7 +22,7 @@ PR opened / pushed ──► GitHub Actions ──(runner long-poll, outbound HT
 
 | Path (repo) | Deployed to (hp-laptop) | What |
 |---|---|---|
-| `workflow/opencode-review.yml` | `.github/workflows/` of each target repo | the workflow |
+| `.github/workflows/opencode-review.yml` (PPMA) | `.github/workflows/` of each target repo | the workflow |
 | `bin/review-pr` | `~/opencode-review/bin/` | fetch diff, run OpenCode, validate, publish |
 | `config/opencode.json` | `~/opencode-review/config/` | reviewer agent: relay provider, all tools denied |
 | `prompts/reviewer.md` | `~/opencode-review/prompts/` | the review prompt and JSON output contract |
@@ -49,7 +53,7 @@ PR opened / pushed ──► GitHub Actions ──(runner long-poll, outbound HT
    (no GitHub token), and the bundle on **stdin**. It makes up to 2 attempts. Do not use `--file`: opencode cuts
    large attachments (a ~100k-token bundle arrived as 17k tokens).
 6. The reply must be one JSON object. Findings are checked: severity
-   critical/high/medium only, at most 15, deduplicated, `@mentions` and HTML comments
+   critical/high/medium only, a disposition (`must-fix` or `suggestion`), at most 50, deduplicated, `@mentions` and HTML comments
    neutralized. Each `path:line` is matched against the lines that are actually commentable
    in the diff. Findings that match are posted inline; the rest go in the review body.
 7. Before posting it checks again that the PR head is unchanged and that no review exists
@@ -57,6 +61,46 @@ PR opened / pushed ──► GitHub Actions ──(runner long-poll, outbound HT
    If GitHub rejects an inline position (422), it posts everything in the body instead.
 8. `concurrency: opencode-review-<repo>-<pr>` with cancel-in-progress: a new push cancels
    the review of the old commit.
+
+## Follow-up reviews converge (#394)
+
+Before #394 every push got a fresh full review, and the model reported only its top one to
+three findings (its reasoning showed it dropping candidates it judged "speculative"). Each round
+then surfaced a different few: PPMA #381 went through 12 rounds and never got a clean review.
+Now:
+
+- **One pass reports everything.** The prompt asks for every real defect (up to 50), most severe
+  first, and says why: a finding held back comes back as next round's "new" finding.
+- **Must-fix or suggestion.** Every finding has a disposition. critical/high are always
+  `must-fix`; a medium is a `suggestion` unless the model names the realistic case where it
+  breaks the change. The review starts with a **verdict**: `✅ no blocking findings` or
+  `⛔ N blocking finding(s): F3, F7`.
+- **A ledger per PR.** Each review stores its findings (ids `F1`, `F2`, …, status, disposition)
+  in a hidden `<!-- opencode-review:state=… -->` comment in its body. The next review reads it
+  from the latest review posted by the workflow (a bot) or by the repo owner (a hand run), plus
+  the replies on each finding's inline thread and the PR comments posted since. Reviews from
+  before #394 have no state: their inline comments and body are parsed instead.
+- **The delta.** The diff lines changed since the last reviewed commit (compare API, intersected
+  with the PR's own diff, so a merge of the base branch adds nothing) are marked with `*` in the
+  bundle. A new finding blocks only if it is critical/high, or a must-fix on a changed line.
+  Mediums on unchanged lines go to a collapsed "Suggestions on lines this round did not change"
+  section, not inline.
+- **Earlier findings.** The model says for each open one whether it is `fixed`, still `open`, or
+  `answered` (the author's reply holds). A still-open must-fix keeps blocking; one the model does
+  not mention stays in the ledger but does not block. A finding restated in new words is merged
+  into the earlier entry; a re-raised answered or dismissed medium is dropped.
+- **You have the last word.** Resolving a finding's inline thread on GitHub dismisses it: it is
+  never raised again and never blocks.
+- **Nothing to review.** If no line of the PR's diff changed since the reviewed commit (only a
+  base-branch merge), no model is called: a short review restates the verdict for the new head.
+- **Rebase or force-push.** The old commit is no longer an ancestor, so the delta is unknown:
+  the whole diff is reviewed against the ledger, and only new critical/high findings block.
+- **Measured.** Each round appends `{round, sha, blocking, delta_lines, new, in_scope,
+  elsewhere, repeats, dropped, fixed, answered, …}` to the state's `history` (and to the job log
+  as `round: {...}`), and the body has a one-line summary of it.
+
+Diagnostics: `REVIEW_DRY_RUN=<file>` writes the review payload to a file instead of posting
+(and allows closed PRs); with `REVIEW_IGNORE_HISTORY=1` it reviews as if for the first time.
 
 ## Security model
 
@@ -107,7 +151,7 @@ gh api -X POST repos/Jianyu010/gpu_daemon/actions/runners/registration-token --j
 ssh jump@hp-laptop '(crontab -l 2>/dev/null | grep -v runner-ctl; \
   echo "@reboot /home/jump/opencode-review/runner/runner-ctl boot"; \
   echo "* * * * * /home/jump/opencode-review/runner/runner-ctl ensure") | crontab -'
-# 7. add workflow/opencode-review.yml to the repo's default branch
+# 7. add .github/workflows/opencode-review.yml (copy PPMA's) to the repo's default branch
 #    (pull_request_target only fires once it is there)
 ```
 
@@ -237,6 +281,7 @@ and runners read that file only at start.
 | `OPENCODE_REVIEW_TIMEOUT` | 1800 | per attempt; also capped by the deadline. A retry starts only if ≥60 s remain |
 | workflow `timeout-minutes` | 35 | deadline plus setup |
 | `OPENCODE_REVIEW_MODEL` | `csi/DeepSeek-V4.1-Flash` | must also be declared in `config/opencode.json` |
+| `REVIEW_MAX_FINDINGS` | 50 | findings kept per review; 15 cut one-pass reviews short (#394) |
 
 Provider timeouts in `config/opencode.json` are raised to 1 h (`timeout`, `headerTimeout`,
 `chunkTimeout`). csi-relay sends nothing until the gateway finishes, and opencode's default

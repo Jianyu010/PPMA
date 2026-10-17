@@ -56,7 +56,7 @@ class Validate(unittest.TestCase):
         self.assertEqual(dropped, 3)
 
     def test_dedupes_and_caps(self):
-        many = [finding(title=f"t{i}") for i in range(40)] + [finding(title="t0")]
+        many = [finding(title=f"t{i}") for i in range(rp.MAX_FINDINGS + 20)] + [finding(title="t0")]
         anchored, unanchored, _ = rp.validate({"findings": many}, self.lines)
         self.assertEqual(len(anchored) + len(unanchored), rp.MAX_FINDINGS)
 

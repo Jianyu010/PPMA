@@ -15,7 +15,11 @@ Environment (set by the workflow):
   FORCE         "1" to review even if this head commit was already reviewed (PR mode)
   SHA, BEFORE, BRANCH   pushed head, previous head (all zeros for a new branch), branch (push mode)
 
-PR mode posts a COMMENT review with inline comments. Push mode reviews the commits a push
+PR mode posts a COMMENT review with inline comments. A follow-up review (the PR was reviewed
+before) carries the earlier findings forward in a ledger stored in the review body, asks the
+model which of them are fixed or answered, marks the lines changed since the last reviewed
+commit, and blocks only on findings in those lines or on new critical/high ones (#394), so the
+fix/re-review loop converges. Push mode reviews the commits a push
 adds when no open or merged PR covers them, and reports findings as annotations on the
 commit's check plus the job summary (no extra token permissions needed).
 Environment (set by the runner's .env):
@@ -27,6 +31,8 @@ Exit codes: 0 reviewed or skipped on purpose, 1 failure (logged with ::error::).
 """
 from __future__ import annotations
 
+import base64
+import difflib
 import json
 import os
 import re
@@ -35,6 +41,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 import urllib.error
 import urllib.parse
@@ -45,7 +52,8 @@ from pathlib import Path
 # effect on the next review without restarting the runners (they read their own .env only at
 # start). Values there override the process environment. Only the keys below are accepted.
 TUNABLE = {"OPENCODE_REVIEW_MODEL", "OPENCODE_REVIEW_TIMEOUT", "REVIEW_DEADLINE", "REVIEW_OUTPUT_TOKENS",
-           "REVIEW_CONTEXT_TOKENS", "REVIEW_BATCH_TOKENS", "REVIEW_MAX_BATCHES", "REVIEW_PARALLEL"}
+           "REVIEW_CONTEXT_TOKENS", "REVIEW_BATCH_TOKENS", "REVIEW_MAX_BATCHES", "REVIEW_PARALLEL",
+           "REVIEW_MAX_FINDINGS"}
 
 
 def load_settings(path: Path) -> dict[str, str]:
@@ -67,10 +75,20 @@ os.environ.update(load_settings(
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
 MARKER = "<!-- opencode-review:sha={sha} -->"
 MARKER_RE = re.compile(r"<!--\s*opencode-review:sha=([0-9a-f]{40})\s*-->")
+STATE_MARKER = "<!-- opencode-review:state={blob} -->"
+STATE_RE = re.compile(r"<!--\s*opencode-review:state=([A-Za-z0-9+/=_-]+)\s*-->")
+FINDING_MARKER = "<!-- opencode-review:finding={id} -->"
+FINDING_RE = re.compile(r"<!--\s*opencode-review:finding=(F\d+)\s*-->")
 SEVERITIES = ("critical", "high", "medium")
+DISPOSITIONS = ("must-fix", "suggestion")
 CATEGORIES = ("bug", "concurrency", "resource-leak", "security", "api-compat",
               "error-handling", "performance")
-MAX_FINDINGS = 15
+# The model is asked to report everything it finds in one pass (#394): a finding held back
+# now comes back as the next round's "new" finding. 15 cut real reviews short.
+MAX_FINDINGS = int(os.environ.get("REVIEW_MAX_FINDINGS", "50"))
+MAX_BODY = 60_000  # GitHub rejects review bodies over 65,536 characters
+MAX_LEDGER = 200  # findings remembered per PR (closed ones are dropped first)
+MAX_FEEDBACK = 12_000  # characters of author replies and PR comments sent to the model
 MAX_FIELD = 1500
 MAX_PR_BODY = 20_000
 MAX_CONTEXT_FETCHES = 300  # full-file context API calls per review
@@ -222,6 +240,22 @@ def parse_patch(patch: str) -> tuple[set[int], list[str]]:
     return valid, rendered
 
 
+def added_lines(patch: str) -> set[int]:
+    """New-file line numbers of the lines a patch adds (not its context lines)."""
+    added: set[int] = set()
+    new_line = 0
+    for raw in patch.splitlines():
+        match = HUNK_RE.match(raw)
+        if match:
+            new_line = int(match.group(1))
+        elif raw.startswith("+"):
+            added.add(new_line)
+            new_line += 1
+        elif raw.startswith(" ") or not raw:
+            new_line += 1
+    return added
+
+
 def est_tokens(text: str) -> int:
     """Conservative token estimate: ~2.5 ASCII chars per token, 1 token per other char.
 
@@ -231,8 +265,21 @@ def est_tokens(text: str) -> int:
     return int(ascii_chars / 2.5) + (len(text) - ascii_chars)
 
 
+LINE_NO_RE = re.compile(r"^\s*(\d+) ")
+
+
+def mark_delta(rendered: list[str], changed: set[int]) -> list[str]:
+    """Put a `*` in the first column of rendered diff lines changed since the last review."""
+    out = []
+    for line in rendered:
+        match = LINE_NO_RE.match(line)
+        out.append("*" + line[1:] if match and int(match.group(1)) in changed else line)
+    return out
+
+
 def build_bundle(pr: dict, files: list[dict], contexts: dict[str, str],
-                 skipped: list[str], batch: tuple[int, int, list[str]] | None = None) -> str:
+                 skipped: list[str], batch: tuple[int, int, list[str]] | None = None,
+                 followup: dict | None = None) -> str:
     nonce = secrets.token_hex(8)
     begin, end = f"<<<UNTRUSTED-{nonce}", f"END-UNTRUSTED-{nonce}>>>"
     out = [
@@ -256,10 +303,18 @@ def build_bundle(pr: dict, files: list[dict], contexts: dict[str, str],
                 f"This PR is too large for one request, so it is reviewed in {total} batches. Review only "
                 "the files in this batch; the other changed files are reviewed separately. "
                 "All files changed in the PR:", begin, *all_files, end]
+    delta = None
+    if followup:
+        out += followup_section(followup, begin, end)
+        delta = followup.get("delta")
     out += ["", "## Diff (each line prefixed with its NEW-file line number; '-' lines have none)"]
+    if delta is not None:
+        out.append("Lines starting with `*` changed since the last reviewed commit.")
     for f in files:
-        out += ["", f"### File: {f['filename']}  (status: {f['status']})", begin,
-                *f["_rendered"], end]
+        rendered = f["_rendered"]
+        if delta is not None:
+            rendered = mark_delta(rendered, delta.get(f["filename"], set()))
+        out += ["", f"### File: {f['filename']}  (status: {f['status']})", begin, *rendered, end]
     if contexts:
         out += ["", "## Full new contents of changed files (for context only)"]
         for path, text in contexts.items():
@@ -268,6 +323,44 @@ def build_bundle(pr: dict, files: list[dict], contexts: dict[str, str],
     if skipped:
         out += ["", "## Not included (binary, too large, or over budget)", *[f"- {s}" for s in skipped]]
     return "\n".join(out) + "\n"
+
+
+def followup_section(followup: dict, begin: str, end: str) -> list[str]:
+    """The bundle's "Follow-up review" section: earlier findings and the author's replies."""
+    delta = followup.get("delta")
+    if delta is None:
+        scope = ("The branch was rebased or force-pushed, so the lines changed since the last "
+                 "review are unknown and no line is marked. Review the whole diff, but do not "
+                 "raise an earlier finding again as new.")
+    else:
+        changed = sorted(p for p, lines in delta.items() if lines)
+        scope = (f"{sum(len(v) for v in delta.values())} line(s) in {len(changed)} file(s) changed "
+                 "since then; they start with `*` in the diff below.")
+    out = ["", "## Follow-up review",
+           f"This is review round {followup['round']}. The previous review was of commit "
+           f"{followup['prev_sha'][:12]}. {scope}"]
+
+    def listed(f: dict) -> str:
+        where = f"{f['path']}:{f['line']}" if f.get("line") else f["path"]
+        return f"- {f['id']} [{f['severity']}, {f.get('disposition', 'must-fix')}] {where}: {f['title']}"
+
+    mine = followup["open"]
+    if mine:
+        out += ["", "### Open findings from earlier rounds (say in `previous` what happened to each)",
+                begin, *[listed(f) for f in mine], end]
+    closed = followup["closed"]
+    if closed:
+        out += ["", "### Dismissed or answered earlier (never raise these again)", begin,
+                *[listed(f) for f in closed[-60:]], end]
+    replies = {k: v for k, v in followup.get("replies", {}).items() if any(f["id"] == k for f in mine)}
+    if replies:
+        out += ["", "### The author's replies on those findings", begin]
+        for fid, texts in replies.items():
+            out += [f"On {fid}:", *[f"> {t}" for t in texts]]
+        out.append(end)
+    if followup.get("comments"):
+        out += ["", "### PR comments since the previous review", begin, *followup["comments"], end]
+    return out
 
 
 # ---------------------------------------------------------------- OpenCode
@@ -351,9 +444,15 @@ def validate(data: dict, valid_lines: dict[str, set[int]]) -> tuple[list[dict], 
             dropped += 1
             continue
         category = str(item.get("category", "bug")).lower()
+        disposition = str(item.get("disposition", "")).lower()
+        if severity != "medium":
+            disposition = "must-fix"  # critical and high always block
+        elif disposition not in DISPOSITIONS:
+            disposition = "suggestion"
         finding = {
             "path": str(item.get("path", "")).strip().lstrip("/"),
             "severity": severity,
+            "disposition": disposition,
             "category": category if category in CATEGORIES else "bug",
             "title": title,
             **{k: clean(item.get(k)) for k in ("problem", "conditions", "impact", "fix")},
@@ -370,58 +469,403 @@ def validate(data: dict, valid_lines: dict[str, set[int]]) -> tuple[list[dict], 
             anchored.append(finding)
         else:
             unanchored.append(finding)
-    order = {s: i for i, s in enumerate(SEVERITIES)}
-    anchored.sort(key=lambda f: order[f["severity"]])
-    unanchored.sort(key=lambda f: order[f["severity"]])
+    anchored.sort(key=rank)
+    unanchored.sort(key=rank)
     keep = MAX_FINDINGS
     return anchored[:keep], unanchored[:max(0, keep - len(anchored))], dropped
 
 
+def rank(f: dict) -> tuple[int, int]:
+    """Sort key: most severe first, must-fix before suggestion."""
+    return SEVERITIES.index(f["severity"]), DISPOSITIONS.index(f.get("disposition", "must-fix"))
+
+
 ICON = {"critical": "🔴", "high": "🟠", "medium": "🟡"}
+HEADLINE_RE = re.compile(r"\*\*(CRITICAL|HIGH|MEDIUM) · ([\w-]+)(?: · ([\w-]+))?: (.+?)\*\*")
 
 
-def finding_body(f: dict) -> str:
-    parts = [f"{ICON[f['severity']]} **{f['severity'].upper()} · {f['category']}: {f['title']}**", "",
-             f["problem"]]
+def finding_body(f: dict, short: bool = False) -> str:
+    """One finding as Markdown. The headline format is parsed back by HEADLINE_RE."""
+    tag = f" `{f['id']}`" if f.get("id") else ""
+    head = (f"{ICON[f['severity']]} **{f['severity'].upper()} · {f['category']} · "
+            f"{f.get('disposition', 'must-fix')}: {f['title']}**{tag}")
+    if short:
+        return head
+    parts = [head, "", f["problem"]]
     for label, key in (("When", "conditions"), ("Impact", "impact"), ("Suggested fix", "fix")):
-        if f[key]:
+        if f.get(key):
             parts += ["", f"**{label}:** {f[key]}"]
+    if f.get("id"):
+        parts.append(FINDING_MARKER.format(id=f["id"]))
     return "\n".join(parts)
 
 
+def verdict_line(blocking: list[dict]) -> str:
+    if not blocking:
+        return "**Verdict: ✅ no blocking findings.** Anything below is a suggestion; fix it only if you agree."
+    ids = ", ".join(f.get("id") or clean(f["title"], 60) for f in blocking[:15])
+    more = f" and {len(blocking) - 15} more" if len(blocking) > 15 else ""
+    return f"**Verdict: ⛔ {len(blocking)} blocking finding(s):** {ids}{more}."
+
+
 def review_body(sha: str, summary: str, anchored: list, unanchored: list, model: str,
-                skipped: list[str], note: str = "") -> str:
-    lines = ["### OpenCode review", "", clean(summary, 3500) or "(no summary)", ""]
-    total = len(anchored) + len(unanchored)
-    if total == 0:
-        lines.append("No substantive issues found.")
-    else:
-        counts = {s: sum(f["severity"] == s for f in anchored + unanchored) for s in SEVERITIES}
-        lines.append("Findings: " + ", ".join(f"{n} {s}" for s, n in counts.items() if n)
-                     + (f" ({len(anchored)} inline)" if anchored else ""))
-    if unanchored:
-        lines += ["", "<details><summary>Findings that could not be attached to a changed line</summary>", ""]
-        for f in unanchored:
-            where = f"`{f['path']}`" + (f" line {f['line']}" if f["line"] else "")
-            lines += [f"- {where}: {finding_body(f)}", ""]
-        lines.append("</details>")
-    if skipped:
-        lines += ["", f"_Not reviewed: {len(skipped)} file(s) (binary, too large, or over the size budget)._"]
-    if note:
-        lines += ["", f"_{note}_"]
-    lines += ["", f"<sub>Automated review by OpenCode ({model}) on the self-hosted runner, "
-              f"commit `{sha[:12]}`. Advisory only.</sub>", MARKER.format(sha=sha)]
-    return "\n".join(lines)
+                skipped: list[str], note: str = "", outcome: dict | None = None) -> str:
+    """The review's Markdown body; it carries the dedupe marker and, on PRs, the ledger state."""
+    def render(short: bool) -> str:
+        lines = ["### OpenCode review", ""]
+        if outcome is not None:
+            lines += [verdict_line(outcome["blocking"]), ""]
+        lines += [clean(summary, 3500) or "(no summary)", ""]
+        if outcome and outcome.get("round_line"):
+            lines += [outcome["round_line"], ""]
+        listed = anchored + unanchored + (outcome or {}).get("elsewhere", [])
+        if not listed and not (outcome or {}).get("still_open"):
+            lines.append("No substantive issues found.")
+        elif listed:
+            counts = {s: sum(f["severity"] == s for f in listed) for s in SEVERITIES}
+            fixes = sum(f.get("disposition") == "must-fix" for f in listed)
+            lines.append("New findings: " + ", ".join(f"{n} {s}" for s, n in counts.items() if n)
+                         + f" ({fixes} must-fix, {len(listed) - fixes} suggestion)"
+                         + (f", {len(anchored)} inline" if anchored else ""))
+        sections = [
+            ("Still open from earlier rounds", (outcome or {}).get("still_open", []), True),
+            ("Findings that could not be attached to a changed line", unanchored, short),
+            ("Suggestions on lines this round did not change (not blocking)",
+             (outcome or {}).get("elsewhere", []), short),
+        ]
+        for title, items, compact in sections:
+            if not items:
+                continue
+            lines += ["", f"<details><summary>{title} ({len(items)})</summary>", ""]
+            for f in items:
+                where = f"`{f['path']}`" + (f" line {f['line']}" if f.get("line") else "")
+                why = f" ({clean(f['reason'], 400)})" if compact and f.get("reason") else ""
+                lines += [f"- {where}: {finding_body(f, short=compact)}{why}", ""]
+            lines.append("</details>")
+        if skipped:
+            lines += ["", f"_Not reviewed: {len(skipped)} file(s) (binary, too large, or over the size budget)._"]
+        if note:
+            lines += ["", f"_{note}_"]
+        lines += ["", f"<sub>Automated review by OpenCode ({model}) on the self-hosted runner, "
+                  f"commit `{sha[:12]}`. Advisory only.</sub>", MARKER.format(sha=sha)]
+        if outcome and outcome.get("state"):
+            lines.append(STATE_MARKER.format(blob=encode_state(outcome["state"])))
+        return "\n".join(lines)
+
+    body = render(short=False)
+    return body if len(body) <= MAX_BODY else render(short=True)
+
+
+# ---------------------------------------------------------------- follow-up state (#394)
+#
+# Every PR review stores a ledger of its findings in a hidden comment of its body. The next
+# review reads it back from the latest review by the reviewer (a bot, or the repo owner's
+# hand-run), asks the model what happened to each open finding, marks the diff lines changed
+# since that commit, and blocks only on findings in those lines or on new critical/high ones.
+
+def encode_state(state: dict) -> str:
+    raw = json.dumps(state, separators=(",", ":"), sort_keys=True).encode()
+    return base64.b64encode(zlib.compress(raw, 9)).decode()
+
+
+def decode_state(body: str) -> dict | None:
+    blobs = STATE_RE.findall(body or "")
+    if not blobs:
+        return None
+    try:
+        state = json.loads(zlib.decompress(base64.b64decode(blobs[-1])))
+    except (ValueError, zlib.error):
+        return None
+    if not isinstance(state, dict) or not isinstance(state.get("findings"), list):
+        return None
+    state["findings"] = [f for f in state["findings"] if isinstance(f, dict) and {"id", "path", "title"} <= f.keys()]
+    return state
+
+
+def trusted_review(review: dict, owner: str) -> bool:
+    """Reviews this tool posted: as a bot (the workflow) or as the repo owner (a hand run)."""
+    user = review.get("user") or {}
+    return (user.get("type") == "Bot" or (user.get("login") or "").lower() == owner.lower()) \
+        and bool(MARKER_RE.search(review.get("body") or ""))
+
+
+def marker_reviews(gh: GitHub, pr: int) -> list[dict]:
+    owner = gh.repo.split("/")[0]
+    reviews = [r for r in gh.paginate(f"/repos/{gh.repo}/pulls/{pr}/reviews") if trusted_review(r, owner)]
+    return sorted(reviews, key=lambda r: (r.get("submitted_at") or "", r.get("id") or 0))
+
+
+def legacy_ledger(gh: GitHub, pr: int, review: dict) -> list[dict]:
+    """Findings of a review posted before the ledger existed, parsed from its comments and body."""
+    found: list[dict] = []
+
+    def add(path: str, line: object, match: re.Match, cid: int | None = None) -> None:
+        severity = match.group(1).lower()
+        found.append({"path": path, "line": line if isinstance(line, int) else None, "severity": severity,
+                      "category": match.group(2), "title": match.group(4)[:160], "cid": cid,
+                      # unknown before #394: old mediums count as suggestions, so the move converges
+                      "disposition": match.group(3) or ("suggestion" if severity == "medium" else "must-fix")})
+
+    try:
+        comments = gh.paginate(f"/repos/{gh.repo}/pulls/{pr}/reviews/{review['id']}/comments")
+    except ReviewError as exc:
+        log(f"  earlier inline findings not read: {exc}")
+        comments = []
+    for c in comments:
+        match = HEADLINE_RE.search(c.get("body") or "")
+        if match:
+            add(c.get("path") or "", c.get("line") or c.get("original_line"), match, c.get("id"))
+    for raw in (review.get("body") or "").splitlines():
+        where = re.match(r"^- `([^`]+)`(?: line (\d+))?: ", raw)
+        match = HEADLINE_RE.search(raw)
+        if where and match:
+            add(where.group(1), int(where.group(2)) if where.group(2) else None, match)
+    return found
+
+
+def load_ledger(gh: GitHub, pr: int, reviews: list[dict]) -> dict | None:
+    """The ledger of the latest earlier review, or None on a PR's first review."""
+    if not reviews:
+        return None
+    last = reviews[-1]
+    state = decode_state(last.get("body") or "")
+    if state is None:
+        findings = legacy_ledger(gh, pr, last)
+        for i, f in enumerate(findings, 1):
+            f.update(id=f"F{i}", status="open", round=len(reviews), blocking=f["disposition"] == "must-fix")
+        state = {"v": 1, "round": len(reviews), "next_id": len(findings) + 1, "findings": findings,
+                 "history": []}
+    state["sha"] = MARKER_RE.findall(last["body"])[-1]
+    state["reviewed_at"] = last.get("submitted_at") or ""
+    return state
+
+
+THREADS_QUERY = """query($owner: String!, $name: String!, $num: Int!, $after: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $num) {
+    reviewThreads(first: 100, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes { isResolved comments(first: 30) { nodes { databaseId body author { login } } } } } } } }"""
+
+
+def thread_feedback(gh: GitHub, pr: int, findings: list[dict]) -> tuple[dict[str, list[str]], set[str]]:
+    """The replies on each finding's inline thread, and the findings whose thread was resolved."""
+    owner, name = gh.repo.split("/")
+    by_cid = {f["cid"]: f["id"] for f in findings if f.get("cid")}
+    known = {f["id"] for f in findings}
+    replies: dict[str, list[str]] = {}
+    resolved: set[str] = set()
+    after, used = None, 0
+    for _ in range(5):
+        try:
+            data = gh.request("POST", "/graphql", {"query": THREADS_QUERY, "variables": {
+                "owner": owner, "name": name, "num": pr, "after": after}})[0] or {}
+            threads = data["data"]["repository"]["pullRequest"]["reviewThreads"]
+        except (ReviewError, KeyError, TypeError) as exc:
+            log(f"  review threads not read: {exc}")
+            break
+        for thread in threads.get("nodes") or []:
+            comments = (thread.get("comments") or {}).get("nodes") or []
+            if not comments:
+                continue
+            root = comments[0]
+            author = ((root.get("author") or {}).get("login") or "").lower()
+            if author not in ("github-actions", owner.lower()) and not author.endswith("[bot]"):
+                continue
+            match = FINDING_RE.search(root.get("body") or "")
+            fid = match.group(1) if match else by_cid.get(root.get("databaseId"))
+            if fid not in known:
+                continue
+            if thread.get("isResolved"):
+                resolved.add(fid)
+            for c in comments[1:]:
+                text = clean(c.get("body"), 1500)
+                if text and used + len(text) < MAX_FEEDBACK:
+                    replies.setdefault(fid, []).append(f"{(c.get('author') or {}).get('login', '?')}: {text}")
+                    used += len(text)
+        page = threads.get("pageInfo") or {}
+        if not page.get("hasNextPage"):
+            break
+        after = page.get("endCursor")
+    return replies, resolved
+
+
+def pr_comments_since(gh: GitHub, pr: int, since: str) -> list[str]:
+    """People's PR conversation comments posted after the previous review (answers to it)."""
+    if not since:
+        return []
+    out, used = [], 0
+    try:
+        comments = gh.paginate(f"/repos/{gh.repo}/issues/{pr}/comments?since={urllib.parse.quote(since)}", limit=300)
+    except ReviewError as exc:
+        log(f"  PR comments not read: {exc}")
+        return []
+    for c in comments:
+        user = c.get("user") or {}
+        body = c.get("body") or ""
+        if user.get("type") == "Bot" or (c.get("created_at") or "") < since or "### OpenCode review" in body:
+            continue
+        text = clean(body, 3000)
+        if used + len(text) > MAX_FEEDBACK // 2:
+            break
+        out.append(f"{user.get('login', '?')}: {text}")
+        used += len(text)
+    return out
+
+
+def delta_since(gh: GitHub, prev_sha: str, sha: str, valid_lines: dict[str, set[int]]) -> dict[str, set[int]] | None:
+    """The PR diff lines added between the last reviewed commit and the head.
+
+    Lines that changed only because the base branch was merged in are not in the PR's diff,
+    so they drop out. None means unknown: the branch was rebased or force-pushed (the old
+    commit is no longer an ancestor) or the comparison is too large to list."""
+    try:
+        cmp = gh.get(f"/repos/{gh.repo}/compare/{prev_sha}...{sha}")
+    except ReviewError as exc:
+        log(f"  delta since {prev_sha[:12]} unknown: {exc}")
+        return None
+    if cmp.get("status") not in ("ahead", "identical"):
+        return None
+    files = cmp.get("files") or []
+    if len(files) >= 300:  # the compare API lists at most 300 files
+        return None
+    delta: dict[str, set[int]] = {}
+    for f in files:
+        name = f.get("filename")
+        if name not in valid_lines:
+            continue
+        lines = added_lines(f["patch"]) & valid_lines[name] if f.get("patch") else set(valid_lines[name])
+        if lines:
+            delta[name] = lines
+    return delta
+
+
+def similar(a: dict, b: dict) -> bool:
+    return a.get("path") == b.get("path") and difflib.SequenceMatcher(
+        None, a["title"].lower(), b["title"].lower()).ratio() >= 0.7
+
+
+def reconcile(state: dict | None, sha: str, anchored: list[dict], unanchored: list[dict],
+              previous: object, followup: dict | None, pr_files: set[str]) -> dict:
+    """Merge this round's findings into the ledger and decide what blocks.
+
+    A new finding blocks if it is critical/high, or a must-fix on a line changed since the
+    last review (every line on the first round). An earlier must-fix blocks while the model
+    says it is still open. Re-raised dismissed/answered findings are dropped; restated open
+    ones are merged into the earlier entry instead of counted again."""
+    state = json.loads(json.dumps(state)) if state else {"v": 1, "round": 0, "next_id": 1, "findings": [],
+                                                           "history": []}
+    first = followup is None
+    delta = None if first else followup.get("delta")
+    ledger = state["findings"]
+    by_id = {f["id"]: f for f in ledger}
+    stats = dict.fromkeys(("fixed", "answered", "dismissed", "gone", "still_open", "unchecked",
+                           "repeats", "dropped", "new", "in_scope", "elsewhere"), 0)
+
+    if followup:
+        for fid in followup.get("resolved", ()):
+            if by_id.get(fid, {}).get("status") == "open":
+                by_id[fid]["status"] = "dismissed"
+                stats["dismissed"] += 1
+        statuses = {}
+        for item in previous if isinstance(previous, list) else []:
+            fid = str(item.get("id", "")).strip().upper() if isinstance(item, dict) else ""
+            if fid in by_id:
+                statuses[fid] = (str(item.get("status", "")).strip().lower(), clean(item.get("reason"), 400))
+        for f in ledger:
+            if f.get("status") != "open":
+                continue
+            f.pop("checked", None)
+            status, reason = statuses.get(f["id"], ("", ""))
+            if f["path"] and f["path"] not in pr_files:
+                f["status"] = "gone"  # the file is no longer part of the PR's diff
+            elif status in ("fixed", "answered"):
+                f["reason"] = reason
+                f["status"] = status
+            elif status == "open":
+                f["checked"], f["reason"] = True, reason
+                stats["still_open"] += 1
+                continue
+            else:
+                stats["unchecked"] += 1
+                continue
+            stats[f["status"]] += 1
+
+    inline, elsewhere, kept_unanchored, new_blocking = [], [], [], []
+    earlier = list(ledger)  # match restatements against earlier rounds, not against each other
+    for f in anchored + unanchored:
+        match = next((old for old in reversed(earlier) if similar(f, old)), None)
+        if match and match.get("status") in ("dismissed", "answered") and f["severity"] == "medium":
+            stats["dropped"] += 1
+            continue
+        if match and match.get("status") == "open" and not first:
+            if not match.get("checked"):
+                stats["unchecked"] -= 1
+                stats["still_open"] += 1
+            match.update(checked=True, line=f.get("line") or match.get("line"))
+            stats["repeats"] += 1
+            continue
+        in_scope = first or (delta is not None and f.get("line") in delta.get(f["path"], ()))
+        f["id"] = f"F{state['next_id']}"
+        state["next_id"] += 1
+        f["blocking"] = f["severity"] != "medium" or (f["disposition"] == "must-fix" and in_scope)
+        stats["new"] += 1
+        stats["in_scope" if in_scope else "elsewhere"] += 1
+        ledger.append({k: f.get(k) for k in ("id", "path", "line", "severity", "category", "disposition",
+                                             "blocking")} | {"title": f["title"][:160], "status": "open",
+                                                             "round": state["round"] + 1})
+        if f["blocking"]:
+            new_blocking.append(f)
+        if f not in anchored:
+            kept_unanchored.append(f)
+        elif f["blocking"] or in_scope:
+            inline.append(f)
+        else:
+            elsewhere.append(f)
+
+    # Earlier findings the model says are still there (asked, or restated as new) stay open;
+    # a must-fix among them keeps blocking. One it did not mention is kept, but does not block.
+    still_open = []
+    for f in ledger:
+        if f.get("status") == "open" and f.get("round", 0) <= state["round"]:
+            f["blocking"] = bool(f.get("checked")) and f.get("disposition") == "must-fix"
+            if f.get("checked"):
+                still_open.append(dict(f))
+    blocking = new_blocking + [f for f in still_open if f["blocking"]]
+
+    state["round"] += 1
+    closed = [f for f in ledger if f.get("status") != "open"]
+    while len(ledger) > MAX_LEDGER and closed:
+        ledger.remove(closed.pop(0))
+    state["findings"] = [{k: v for k, v in f.items() if k != "checked"} for f in ledger]
+    entry = {"round": state["round"], "sha": sha[:12], "blocking": len(blocking),
+             "delta_lines": None if delta is None else sum(len(v) for v in delta.values()),
+             **{k: v for k, v in stats.items() if v}}
+    state["history"] = (state.get("history") or [])[-30:] + [entry]
+    state.pop("sha", None)
+    state.pop("reviewed_at", None)
+    log("round: " + json.dumps(entry, sort_keys=True))
+
+    round_line = None
+    if followup:
+        scope = ("changed lines unknown after a rebase, force-push or forced re-review" if delta is None
+                 else f"{entry['delta_lines']} PR line(s) changed")
+        round_line = (f"Round {state['round']}, since `{followup['prev_sha'][:12]}` ({scope}). "
+                      f"Earlier findings: {stats['fixed']} fixed, {stats['answered']} answered, "
+                      f"{stats['dismissed']} resolved by you, {stats['gone']} gone, "
+                      f"{stats['still_open']} still open, {stats['unchecked']} not re-checked. "
+                      f"New: {stats['new']} ({stats['in_scope']} on changed lines, {stats['elsewhere']} elsewhere)"
+                      + (f"; {stats['dropped']} re-raised dismissed finding(s) dropped" if stats["dropped"] else "")
+                      + ".")
+    return {"inline": inline, "unanchored": kept_unanchored, "elsewhere": elsewhere,
+            "still_open": still_open,
+            "blocking": blocking, "state": state, "round_line": round_line}
 
 
 # ---------------------------------------------------------------- main flow
 
-def already_reviewed(gh: GitHub, pr: int, sha: str) -> bool:
-    for review in gh.paginate(f"/repos/{gh.repo}/pulls/{pr}/reviews"):
-        user = review.get("user") or {}
-        if user.get("type") == "Bot" and sha in MARKER_RE.findall(review.get("body") or ""):
-            return True
-    return False
+def already_reviewed(gh: GitHub, pr: int, sha: str, reviews: list[dict] | None = None) -> bool:
+    reviews = marker_reviews(gh, pr) if reviews is None else reviews
+    return any(sha in MARKER_RE.findall(r.get("body") or "") for r in reviews)
 
 
 def preflight_llm(base_url: str) -> None:
@@ -519,18 +963,31 @@ def generate(bundle: str, home: Path, model: str, label: str = "") -> dict:
     raise ReviewError(f"{label}review generation failed after {ATTEMPTS} attempts: {last_exc}")
 
 
-def review_batches(meta: dict, batches: list, skipped: list[str], home: Path, model: str) -> dict:
+def review_batches(meta: dict, batches: list, skipped: list[str], home: Path, model: str,
+                   followup: dict | None = None) -> dict:
     """Review every batch (in parallel) and merge the replies into one result.
 
     If any batch fails, the whole review fails: publishing a partial review would leave
-    the dedupe marker on the commit, so a re-run would never fill in the missing part."""
+    the dedupe marker on the commit, so a re-run would never fill in the missing part.
+    On a follow-up, each batch is asked only about the earlier findings in its own files
+    (findings in files no batch has go to the first)."""
     total = len(batches)
     all_files = [f["filename"] for group, _ in batches for f in group]
+
+    def for_batch(index: int, names: set[str]) -> dict | None:
+        if not followup:
+            return None
+        if total == 1:
+            return followup
+        mine = (lambda f: f["path"] in names or (index == 0 and f["path"] not in all_files))
+        return {**followup, "open": [f for f in followup["open"] if mine(f)],
+                "closed": [f for f in followup["closed"] if mine(f)]}
 
     def one(item):
         index, (group, contexts) = item
         bundle = build_bundle(meta, group, contexts, skipped,
-                              batch=(index + 1, total, all_files) if total > 1 else None)
+                              batch=(index + 1, total, all_files) if total > 1 else None,
+                              followup=for_batch(index, {f["filename"] for f in group}))
         label = f"batch {index + 1}/{total}: " if total > 1 else ""
         log(f"{label}{len(group)} file(s), {len(contexts)} context file(s), ~{est_tokens(bundle)} tokens")
         return generate(bundle, home, model, label)
@@ -538,12 +995,13 @@ def review_batches(meta: dict, batches: list, skipped: list[str], home: Path, mo
     with ThreadPoolExecutor(max_workers=max(1, min(PARALLEL, total))) as pool:
         results = list(pool.map(one, enumerate(batches)))
     findings = [f for r in results for f in r.get("findings", []) if isinstance(f, dict)]
+    previous = [p for r in results if isinstance(r.get("previous"), list) for p in r["previous"]]
     if total == 1:
         summary = str(results[0].get("summary", ""))
     else:
         summary = f"Reviewed in {total} batches. " + " ".join(
             f"({i + 1}) {clean(r.get('summary'), 400)}" for i, r in enumerate(results))
-    return {"summary": summary, "findings": findings}
+    return {"summary": summary, "findings": findings, "previous": previous}
 
 
 def report_timeout_pr(gh: GitHub, pr_num: int, sha: str, reason: str) -> int:
@@ -554,9 +1012,47 @@ def report_timeout_pr(gh: GitHub, pr_num: int, sha: str, reason: str) -> int:
         body = (f"### OpenCode review timed out\n\nNo review for commit `{sha[:12]}`: {clean(reason, 300)}. "
                 "This is usually a very large PR or a slow LLM gateway. To retry, add the "
                 "`opencode-review` label (remove it first if it is already set).")
-        gh.request("POST", f"/repos/{gh.repo}/pulls/{pr_num}/reviews",
-                   {"commit_id": sha, "event": "COMMENT", "body": body})
+        post_review(gh, pr_num, {"commit_id": sha, "event": "COMMENT", "body": body})
     step_summary(f"OpenCode review of `{sha[:12]}` timed out: {reason}")
+    return 0
+
+
+def post_review(gh: GitHub, pr_num: int, payload: dict) -> dict:
+    """POST the review, or with REVIEW_DRY_RUN=<file> write the payload there instead."""
+    target = os.environ.get("REVIEW_DRY_RUN")
+    if target:
+        Path(target).write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        log(f"dry run: review payload written to {target}")
+        return {"html_url": f"(dry run: {target})"}
+    return gh.request("POST", f"/repos/{gh.repo}/pulls/{pr_num}/reviews", payload)[0]
+
+
+def start_followup(gh: GitHub, pr_num: int, state: dict) -> dict:
+    """What the model needs to know about the earlier rounds (delta is filled in later)."""
+    replies, resolved = thread_feedback(gh, pr_num, state["findings"])
+    prior = [f for f in state["findings"] if f.get("status") == "open"]
+    return {"round": state["round"] + 1, "prev_sha": state["sha"], "resolved": resolved,
+            "open": [f for f in prior if f["id"] not in resolved],
+            "closed": [f for f in state["findings"]
+                       if f.get("status") in ("dismissed", "answered") or f["id"] in resolved],
+            "replies": replies, "comments": pr_comments_since(gh, pr_num, state.get("reviewed_at", "")),
+            "delta": None}
+
+
+def carry_forward(gh: GitHub, pr_num: int, sha: str, state: dict, model: str) -> int:
+    """Nothing in the PR's own diff changed since the reviewed commit: restate its verdict."""
+    state = json.loads(json.dumps(state))
+    prev = state.pop("sha")
+    state.pop("reviewed_at", None)
+    blocking = [f for f in state["findings"] if f.get("status") == "open" and f.get("blocking")]
+    state["history"] = (state.get("history") or [])[-30:] + [
+        {"round": state["round"], "sha": sha[:12], "carried_from": prev[:12], "blocking": len(blocking)}]
+    summary = (f"No line of this PR's diff changed since the reviewed commit `{prev[:12]}` (the new "
+               "commits only merge the base branch or touch lines outside the PR), so that review stands.")
+    outcome = {"blocking": blocking, "still_open": blocking, "state": state, "round_line": None}
+    body = review_body(sha, summary, [], [], model, [], outcome=outcome)
+    review = post_review(gh, pr_num, {"commit_id": sha, "event": "COMMENT", "body": body})
+    log(f"published carry-forward review {review.get('html_url')}")
     return 0
 
 
@@ -565,35 +1061,53 @@ def review_pr(gh: GitHub, pr_num: int, force: bool, home: Path, model: str, base
     pr = gh.get(f"/repos/{repo}/pulls/{pr_num}")
     sha = pr["head"]["sha"]
     log(f"PR {repo}#{pr_num} head={sha} state={pr['state']} draft={pr.get('draft')} force={force}")
-    if pr["state"] != "open":
+    if pr["state"] != "open" and not os.environ.get("REVIEW_DRY_RUN"):
         notice(f"PR #{pr_num} is {pr['state']}; nothing to review")
         return 0
-    if not force and already_reviewed(gh, pr_num, sha):
+    # REVIEW_IGNORE_HISTORY=1 (diagnostics, with REVIEW_DRY_RUN) reviews as if for the first time.
+    reviews = [] if os.environ.get("REVIEW_IGNORE_HISTORY") else marker_reviews(gh, pr_num)
+    if not force and already_reviewed(gh, pr_num, sha, reviews):
         notice(f"Commit {sha[:12]} already has an OpenCode review; skipping (use FORCE to re-review)")
         step_summary(f"Skipped: `{sha[:12]}` was already reviewed.")
         return 0
 
     preflight_llm(base_url)
+    state = load_ledger(gh, pr_num, reviews)
+    followup = start_followup(gh, pr_num, state) if state else None
     meta_tokens = est_tokens(f"{pr.get('title') or ''}\n{(pr.get('body') or '')[:MAX_PR_BODY]}")
-    batches, valid_lines, skipped = plan_batches(
-        gh, gh.paginate(f"/repos/{repo}/pulls/{pr_num}/files"), sha, meta_tokens)
+    if followup:
+        meta_tokens += est_tokens("\n".join(followup_section(followup, "", "")))
+    files = gh.paginate(f"/repos/{repo}/pulls/{pr_num}/files")
+    batches, valid_lines, skipped = plan_batches(gh, files, sha, meta_tokens)
+    if followup and state:
+        # A forced re-review of the reviewed commit looks at the whole diff again.
+        if state["sha"] != sha:
+            followup["delta"] = delta_since(gh, state["sha"], sha, valid_lines)
+        log(f"follow-up round {followup['round']} since {state['sha'][:12]}: {len(followup['open'])} open, "
+            f"{len(followup['closed'])} closed earlier finding(s), delta="
+            + ("unknown" if followup["delta"] is None else
+               f"{sum(len(v) for v in followup['delta'].values())} line(s)"))
+        if followup["delta"] == {} and not force:
+            return carry_forward(gh, pr_num, sha, state, model)
     if not batches:
         body = review_body(sha, "This PR has no textual changes that can be reviewed.", [], [],
                            model, skipped)
-        gh.request("POST", f"/repos/{repo}/pulls/{pr_num}/reviews",
-                   {"commit_id": sha, "event": "COMMENT", "body": body})
+        post_review(gh, pr_num, {"commit_id": sha, "event": "COMMENT", "body": body})
         return 0
     try:
-        data = review_batches(pr, batches, skipped, home, model)
+        data = review_batches(pr, batches, skipped, home, model, followup)
     except ReviewTimeout as exc:
         return report_timeout_pr(gh, pr_num, sha, str(exc))
 
     anchored, unanchored, dropped = validate(data, valid_lines)
     log(f"findings: {len(anchored)} inline, {len(unanchored)} unanchored, {dropped} malformed dropped")
+    outcome = reconcile(state, sha, anchored, unanchored, data.get("previous"), followup,
+                        {f["filename"] for f in files})
+    inline, unanchored = outcome["inline"], outcome["unanchored"]
 
     # Do not publish for a commit that is no longer the PR head, or twice for one commit.
     current = gh.get(f"/repos/{repo}/pulls/{pr_num}")
-    if current["head"]["sha"] != sha:
+    if current["head"]["sha"] != sha and not os.environ.get("REVIEW_DRY_RUN"):
         notice(f"PR head moved to {current['head']['sha'][:12]} during review; not publishing a stale review")
         return 0
     if not force and already_reviewed(gh, pr_num, sha):
@@ -603,24 +1117,25 @@ def review_pr(gh: GitHub, pr_num: int, force: bool, home: Path, model: str, base
     payload = {
         "commit_id": sha,
         "event": "COMMENT",  # never APPROVE or REQUEST_CHANGES
-        "body": review_body(sha, data.get("summary", ""), anchored, unanchored, model, skipped),
+        "body": review_body(sha, data.get("summary", ""), inline, unanchored, model, skipped, outcome=outcome),
         "comments": [{"path": f["path"], "line": f["line"], "side": "RIGHT", "body": finding_body(f)}
-                     for f in anchored],
+                     for f in inline],
     }
     try:
-        review, _ = gh.request("POST", f"/repos/{repo}/pulls/{pr_num}/reviews", payload)
+        review = post_review(gh, pr_num, payload)
     except ReviewError as exc:
-        if "HTTP 422" not in str(exc) or not anchored:
+        if "HTTP 422" not in str(exc) or not inline:
             raise
         # GitHub rejected an inline location: fall back to one review with everything in the body.
         log(f"inline review rejected ({exc}); posting findings in the review body instead")
         payload["comments"] = []
-        payload["body"] = review_body(sha, data.get("summary", ""), [], anchored + unanchored, model,
-                                      skipped, note="Inline placement was rejected by GitHub.")
-        review, _ = gh.request("POST", f"/repos/{repo}/pulls/{pr_num}/reviews", payload)
+        payload["body"] = review_body(sha, data.get("summary", ""), [], inline + unanchored, model,
+                                      skipped, note="Inline placement was rejected by GitHub.", outcome=outcome)
+        review = post_review(gh, pr_num, payload)
     log(f"published review {review.get('html_url')}")
     step_summary(f"Published [OpenCode review]({review.get('html_url')}) for `{sha[:12]}`: "
-                 f"{len(anchored)} inline, {len(unanchored)} in body.")
+                 f"{len(inline)} inline, {len(unanchored) + len(outcome['elsewhere'])} in body, "
+                 f"{len(outcome['blocking'])} blocking.")
     return 0
 
 

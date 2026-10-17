@@ -397,6 +397,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   ports; the Claude Code CLI's `error_max_budget_usd` raises it. Kit rules R6 (spent) and R7 (no
   own retry). No rate limits on engine calls (ADR-0028 Amendment 1); money budgets per space are
   still open on #157.
+- 2026-10-17 — **OpenCode reviews converge (#394)**: the reviewer's source now lives in
+  `tools/opencode-review/` (deployed by hand to `~/opencode-review` on hp-laptop; `make check`
+  runs its unit tests). One pass reports every finding (up to 50) with a disposition, `must-fix`
+  or `suggestion`, and the review opens with a verdict. Follow-up reviews carry a per-PR ledger of
+  findings in the review body, ask which are fixed or answered, mark the lines changed since the
+  last reviewed commit, and block only on critical/high or must-fix findings in those lines.
+  Resolving a finding's thread dismisses it; a base-branch merge restates the verdict without a
+  model call. Details: `tools/opencode-review/README.md`.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
@@ -495,6 +503,7 @@ src/ppma/            one directory per component (ADR-0023); ARCHITECTURE.md §3
   bootstrap/         composition root: config → adapters (data_dir.py, suite_guide.py)
   cli.py             `ppma` command
 desktop/             Electron shell for PPMA's GUI (ADR-0027); installed by scripts/install.sh
+tools/opencode-review/  the OpenCode PR reviewer run by the hp-laptop runner (stdlib; README)
 tests/               tests for src/ppma (fake adapters only); test_layout.py guards the component list
 .github/             workflows/ci.yml, pull_request_template.md
 ```
