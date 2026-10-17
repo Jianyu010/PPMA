@@ -162,7 +162,9 @@ class FakeGitHub:
                 self.writes.append(("delete", path, None))
                 return httpx.Response(200, json={})
         if parts[-1] == "check-runs":
-            return httpx.Response(200, json={"check_runs": self.checks.get(parts[4], [])})
+            page = int(request.url.params.get("page", "1"))
+            runs = self.checks.get(parts[4], [])[(page - 1) * 100 : page * 100]
+            return httpx.Response(200, json={"check_runs": runs})
         if path == "/graphql":
             self.writes.append(("thread", path, json.loads(request.content)["variables"]))
             return httpx.Response(200, json={"data": {}})

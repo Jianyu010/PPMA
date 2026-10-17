@@ -52,7 +52,9 @@ def test_transitions() -> None:
     assert kinds(pr(), pr(reviews=((1, "alice", "APPROVED"),))) == ["review_submitted"]
     assert kinds(pr(), pr(reviews=((1, ME, "COMMENTED"),))) == []  # the user's own review
     assert kinds(pr(), pr(updated_at="2")) == []
-    approved = pr(reviews=((1, "alice", "APPROVED"),))
+    reviewed = pr(reviews=((1, "alice", "APPROVED"),))
+    assert kinds(pr(state="closed", reviews=()), reviewed) == ["pr_reopened"]  # not new reviews
+    approved = reviewed
     assert kinds(approved, pr(reviews=((1, "alice", "DISMISSED"),))) == ["review_submitted"]
 
 
@@ -188,6 +190,23 @@ async def test_a_pending_review_past_the_first_page_is_found(github: Any) -> Non
 async def test_stale_checks_are_not_a_pass(github: Any) -> None:
     github.checks["sha"] = [{"name": "t", "status": "completed", "conclusion": "stale"}]
     assert await github.client().checks("o/r", "sha") == ("pending", ())
+
+
+@pytest.mark.anyio
+async def test_a_failing_check_past_the_first_page_is_seen(github: Any) -> None:
+    ok = {"status": "completed", "conclusion": "success"}
+    github.checks["sha"] = [{"name": f"j{i}", **ok} for i in range(150)]
+    github.checks["sha"].append({"name": "late", "status": "completed", "conclusion": "failure"})
+    assert await github.client().checks("o/r", "sha") == ("failing", ("late",))
+
+
+@pytest.mark.anyio
+async def test_an_empty_path_is_refused(github: Any) -> None:
+    github.hit(7)
+    args = {"repo": "o/r", "number": 7, "body": "x", "path": "", "line": 3}
+    status, _ = await Tools(github.client()).run("draft_review_comment", args)
+    assert status == "rejected"
+    assert github.writes == []
 
 
 @pytest.mark.anyio

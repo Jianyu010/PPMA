@@ -79,20 +79,31 @@ class Sensor:
         return changes, adopt
 
     def _local(self, first: bool, now: datetime) -> tuple[list[Change], dict[str, dict[str, Any]]]:
+        """New reflog events and the cursors after them. A log missing this poll keeps its
+        cursor, so it is not read again from its start when it comes back."""
         changes: list[Change] = []
-        cursors: dict[str, dict[str, Any]] = {}
+        cursors = {} if first else dict(self.cursors)
+        read: set[str] = set()
         for root in self.repos:
             for log in reflog.logs(root):
                 key = str(log.path)
-                if key in cursors:  # two configured roots of one repo
+                if key in read:  # two configured roots of one repo
                     continue
-                if first:
-                    found, cursors[key] = reflog.history(log, now - HISTORY)
-                else:
-                    current = reflog.branch(log.head)
-                    known = self.cursors.get(key) or {"inode": log.path.stat().st_ino, "offset": 0}
-                    lines, cursors[key] = reflog.read_new(log, known)
-                    found = reflog.entries(log, lines, current)
+                read.add(key)
+                try:
+                    if first:
+                        found, cursors[key] = reflog.history(log, now - HISTORY)
+                    else:
+                        current = reflog.branch(log.head)
+                        known = self.cursors.get(key) or {
+                            "inode": log.path.stat().st_ino,
+                            "offset": 0,
+                        }
+                        lines, cursors[key] = reflog.read_new(log, known)
+                        found = reflog.entries(log, lines, current)
+                except OSError as exc:  # removed between listing and reading
+                    logger.info("Skipped reflog %s this poll (%s).", key, type(exc).__name__)
+                    continue
                 changes += [Change(e.type, e.payload, e.occurred_at) for e in found]
         return changes, cursors
 

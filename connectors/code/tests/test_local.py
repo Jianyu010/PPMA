@@ -119,3 +119,19 @@ async def test_a_repo_configured_twice_reports_once(repo: Any, tmp_path: Path) -
     changes, _ = await watch.observe(first=True)
     subjects = [c.payload["subject"] for c in changes if c.type == "code.commit_made"]
     assert subjects == ["base"]
+
+
+@pytest.mark.anyio
+async def test_a_log_missing_for_a_poll_keeps_its_cursor(repo: Any, tmp_path: Path) -> None:
+    repo.commit("base")
+    watch = sensor(repo.root)
+    _, adopt = await watch.observe(first=True)
+    adopt()
+    away = tmp_path / "away"
+    repo.root.rename(away)  # the volume is gone for one poll
+    _, adopt = await watch.observe(first=False)
+    adopt()
+    away.rename(repo.root)
+    sha = repo.commit("after")
+    changes, _ = await watch.observe(first=False)
+    assert [c.payload["sha"] for c in changes] == [sha]

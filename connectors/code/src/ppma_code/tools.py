@@ -26,7 +26,7 @@ class OnPr(ContractModel):
 
 class DraftComment(OnPr):
     body: NonEmptyStr
-    path: str | None = None
+    path: NonEmptyStr | None = None
     line: int | None = Field(default=None, ge=1)
     side: Literal["LEFT", "RIGHT"] = "RIGHT"
     """The diff side a line comment is on: ``LEFT`` for a removed line, else ``RIGHT``."""
@@ -74,7 +74,7 @@ class Tools:
             raise Refused("A line comment needs both path and line.")
         comment = (
             {"path": args.path, "line": args.line, "side": args.side, "body": args.body}
-            if args.path
+            if args.path is not None
             else None
         )
         pending = await self.github.pending_review(args.repo, args.number)

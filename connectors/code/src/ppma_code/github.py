@@ -162,10 +162,19 @@ class GitHub:
 
     async def checks(self, repo: str, sha: str) -> tuple[str | None, tuple[str, ...]]:
         """``passing``, ``failing``, ``pending`` or ``None`` (no checks), and the failing names."""
-        body = await self._call(
-            "GET", f"/repos/{repo}/commits/{sha}/check-runs", params={"per_page": 100}
-        )
-        runs = body.get("check_runs", [])
+        runs: list[dict[str, Any]] = []
+        for page in range(1, MAX_PAGES + 1):
+            body = await self._call(
+                "GET",
+                f"/repos/{repo}/commits/{sha}/check-runs",
+                params={"per_page": 100, "page": page},
+            )
+            batch = body.get("check_runs", [])
+            runs.extend(batch)
+            if len(batch) < 100:
+                break
+        else:
+            return "pending", ()  # more runs than read: no verdict from part of them
         if not runs:
             return None, ()
         failing = tuple(

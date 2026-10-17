@@ -69,10 +69,13 @@ def compare(
         add(f"{kind}_updated")
     if after.requested and not before.requested:
         add("review_requested")
-    seen = {review_id: state for review_id, _, state in before.reviews}
-    for review_id, reviewer, state in after.reviews:  # new, or changed (e.g. DISMISSED)
-        if seen.get(review_id) != state and reviewer != login:
-            add("review_submitted", reviewer=reviewer, review=state)
+    # A closed PR was read from its search hit, without reviews: on a reopen, its reviews are
+    # first seen, not new.
+    if before.state == "open":
+        seen = {review_id: state for review_id, _, state in before.reviews}
+        for review_id, reviewer, state in after.reviews:  # new, or changed (e.g. DISMISSED)
+            if seen.get(review_id) != state and reviewer != login:
+                add("review_submitted", reviewer=reviewer, review=state)
     if after.checks != before.checks or (after.head != before.head and after.checks):
         if after.checks == "failing":
             add("checks_failed", failing=list(after.failing))
