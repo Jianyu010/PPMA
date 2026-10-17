@@ -302,6 +302,14 @@ def test_a_move_is_refused_into_the_data_dir_or_under_an_env_override(tmp_path: 
     )
     assert blocked["ok"] is False
     assert "is not a folder" in blocked["reason"]
+    # A file where one of the target's folders should be is refused too.
+    under = _desktop(
+        "return b.checkMove(path.join(tmp, 'file', 'ppma-backup'),"
+        f" {json.dumps(str(data))}, {{}});",
+        tmp=tmp_path,
+    )
+    assert under["ok"] is False
+    assert "is not a folder" in under["reason"]
 
 
 @needs_node
@@ -378,11 +386,15 @@ _MOVE = """
 const writes = [];
 const removed = [];
 const restarts = __RESTARTS__;
+const failWrite = __FAIL_WRITE__;
 let call = 0;
 const result = await b.applyMove({
   dir: "/new/ppma-backup",
   previous: "/old/ppma-backup",
-  write: (value) => writes.push(value),
+  write: (value) => {
+    if (failWrite && writes.length === 1) throw new Error("desktop.json unreadable");
+    writes.push(value);
+  },
   restart: async () => {
     const step = restarts[call++];
     if (step === "throw") throw new Error("spawn EACCES");
@@ -394,8 +406,9 @@ return { result, writes, removed };
 """
 
 
-def _move(restarts: str, tmp_path: Path) -> Any:
-    return _desktop(_MOVE.replace("__RESTARTS__", restarts), tmp=tmp_path)
+def _move(restarts: str, tmp_path: Path, *, fail_write: bool = False) -> Any:
+    script = _MOVE.replace("__RESTARTS__", restarts)
+    return _desktop(script.replace("__FAIL_WRITE__", json.dumps(fail_write)), tmp=tmp_path)
 
 
 @needs_node
@@ -418,6 +431,12 @@ def test_a_failed_or_throwing_restart_puts_the_old_folder_back(tmp_path: Path) -
     assert thrown["writes"] == ["/new/ppma-backup", "/old/ppma-backup"]
     assert thrown["result"]["ok"] is False
     assert "spawn EACCES" in thrown["result"]["reason"]
+
+    # The old folder could not be written back: PPMA comes back on the new one, which is kept.
+    stuck = _move('[{ ok: false, reason: "no answer" }, { ok: true }]', tmp_path, fail_write=True)
+    assert stuck["writes"] == ["/new/ppma-backup"]
+    assert stuck["removed"] == []
+    assert "putting the old one back failed too" in stuck["result"]["reason"]
 
     both = _move('["throw", "throw"]', tmp_path)
     assert both["writes"] == ["/new/ppma-backup", "/old/ppma-backup"]

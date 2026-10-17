@@ -74,8 +74,9 @@ function checkMove(dir, dataDir, env) {
   // Probe without creating anything: PPMA makes the folder when it starts with it.
   const existing = nearestExisting(target);
   try {
-    if (existing === target && !fs.statSync(target).isDirectory()) {
-      return { ok: false, reason: `${target} exists and is not a folder.` };
+    // The target, or a file standing where one of its folders should be.
+    if (!fs.statSync(existing).isDirectory()) {
+      return { ok: false, reason: `${existing} exists and is not a folder.` };
     }
     fs.accessSync(existing, fs.constants.W_OK);
   } catch (error) {
@@ -124,7 +125,8 @@ async function attempt(restart) {
  * Move the backup to `dir`: `write(dir)` (desktop.json and the shell's own state), then
  * `restart()`. If PPMA does not come back (a failed start or a throw), `write(previous)` and
  * `restart()` again, and remove `dir` if it is left empty (PPMA may have created it), so a failed
- * move leaves nothing behind. Resolves `{ ok: true }` or `{ ok: false, reason }`; never rejects
+ * move leaves nothing behind; when the old folder could not be written back, PPMA restarts on
+ * `dir`, so `dir` is kept. Resolves `{ ok: true }` or `{ ok: false, reason }`; never rejects
  * after the first write.
  */
 async function applyMove({ dir, previous, write, restart, removeEmpty = (folder) => fs.rmdirSync(folder) }) {
@@ -132,16 +134,20 @@ async function applyMove({ dir, previous, write, restart, removeEmpty = (folder)
   const started = await attempt(restart);
   if (started.ok) return { ok: true };
   let reverted = "it is back on the old one";
+  let putBack = true;
   try {
     write(previous);
   } catch (error) {
+    putBack = false;
     reverted = `and putting the old one back failed too (${error.message ?? error})`;
   }
   const back = await attempt(restart);
-  try {
-    removeEmpty(dir);
-  } catch {
-    /* not empty, or never created: leave it */
+  if (putBack) {
+    try {
+      removeEmpty(dir);
+    } catch {
+      /* not empty, or never created: leave it */
+    }
   }
   return {
     ok: false,
