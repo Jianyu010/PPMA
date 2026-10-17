@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import BinaryIO
 
@@ -19,6 +20,18 @@ def free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
+
+
+def reap(child: subprocess.Popen[bytes]) -> None:
+    """Wait out a stopped child; one that outlives the grace is killed outright."""
+    try:
+        child.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        with suppress(subprocess.TimeoutExpired):
+            # The wait after the kill is guarded too: a process stuck in uninterruptible I/O can
+            # outlive SIGKILL, and ``stop`` must never raise out of the runner's ``finally``.
+            child.wait(timeout=5)
 
 
 def stop(child: subprocess.Popen[bytes]) -> None:
@@ -35,14 +48,11 @@ def stop(child: subprocess.Popen[bytes]) -> None:
                 stderr=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-            child.wait(timeout=10)
-            return
-        child.terminate()
-        try:
-            child.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait(timeout=5)
+        else:
+            child.terminate()
+        # Both branches reap here: a stop that raises would replace the runner's return code
+        # from ``run``'s finally and abandon the children it had left to stop.
+        reap(child)
 
 
 def ready(url: str, owner: str, child: subprocess.Popen[bytes]) -> bool:

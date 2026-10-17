@@ -843,8 +843,6 @@ dependencies = [
     { name = "httpx" },
     { name = "ppma-bridge", extra = ["host"] },
     { name = "ppma-contracts" },
-    { name = "ppma-gcal" },
-    { name = "ppma-gmail" },
     { name = "uvicorn" },
 ]
 
@@ -853,6 +851,8 @@ dev = [
     { name = "import-linter" },
     { name = "mypy" },
     { name = "ppma-conformance" },
+    { name = "ppma-gcal" },
+    { name = "ppma-gmail" },
     { name = "pre-commit" },
     { name = "pytest" },
     { name = "ruff" },
@@ -865,8 +865,6 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "ppma-bridge", extras = ["host"], editable = "bridge" },
     { name = "ppma-contracts", editable = "contracts" },
-    { name = "ppma-gcal", editable = "connectors/gcal" },
-    { name = "ppma-gmail", editable = "connectors/gmail" },
     { name = "uvicorn", specifier = ">=0.30" },
 ]
 
@@ -875,6 +873,8 @@ dev = [
     { name = "import-linter", specifier = ">=2.1" },
     { name = "mypy", specifier = ">=1.13" },
     { name = "ppma-conformance", editable = "conformance" },
+    { name = "ppma-gcal", editable = "connectors/gcal" },
+    { name = "ppma-gmail", editable = "connectors/gmail" },
     { name = "pre-commit", specifier = ">=4" },
     { name = "pytest", specifier = ">=8" },
     { name = "ruff", specifier = ">=0.8" },

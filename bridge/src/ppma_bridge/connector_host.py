@@ -102,7 +102,12 @@ class HostedConnector:
                     raise RuntimeError("connector endpoint did not start")
                 await asyncio.sleep(0.01)
         self.tasks.append(asyncio.create_task(self.pairing.run()))
-        await self.pairing.ready.wait()
+        try:
+            async with asyncio.timeout(10):
+                await self.pairing.ready.wait()
+        except BaseException:
+            await self.stop()
+            raise
         self.tasks.append(asyncio.create_task(self._poll()))
 
     def _status(self, state: str, reason: str) -> None:
@@ -156,7 +161,9 @@ class HostedConnector:
         self.server.should_exit = True
         if self.tasks:
             try:
-                await asyncio.wait_for(self.tasks[0], timeout=5)
+                await asyncio.wait_for(
+                    asyncio.gather(self.tasks[0], return_exceptions=True), timeout=5
+                )
             except TimeoutError:
                 self.tasks[0].cancel()
                 await asyncio.gather(self.tasks[0], return_exceptions=True)

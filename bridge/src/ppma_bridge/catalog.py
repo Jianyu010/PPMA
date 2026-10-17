@@ -110,7 +110,9 @@ class Catalog:
                 await self.refresh()
                 await asyncio.sleep(2)
         finally:
-            await asyncio.gather(*(host.stop() for host in self.hosts.values()))
+            await asyncio.gather(
+                *(host.stop() for host in self.hosts.values()), return_exceptions=True
+            )
             self.hosts.clear()
 
 

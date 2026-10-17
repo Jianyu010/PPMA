@@ -10,8 +10,6 @@ dependencies = [
     "httpx>=0.27",
     "ppma-contracts",
     "ppma-bridge[host]",
-    "ppma-gcal",
-    "ppma-gmail",
     "uvicorn>=0.30",
 ]
 
@@ -46,6 +44,8 @@ ppma-gmail = { workspace = true }
 [dependency-groups]
 dev = [
     "ppma-conformance",
+    "ppma-gcal",
+    "ppma-gmail",
     "import-linter>=2.1",
     "mypy>=1.13",
     "pre-commit>=4",

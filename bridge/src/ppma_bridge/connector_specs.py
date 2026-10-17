@@ -1,5 +1,6 @@
 """Host configuration and connector definitions; no account credentials in configuration."""
 
+import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
@@ -41,4 +42,5 @@ class ConnectorDefinition:
 
 def oauth_account(name: str, app: str) -> str:
     """Keep provider credentials in a different vault namespace from north App tokens."""
-    return f"oauth-{app}-{name}"
+    digest = hashlib.sha256(f"{app}:{name}".encode()).hexdigest()[:56]
+    return f"oauth-{digest}"
