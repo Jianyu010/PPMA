@@ -6,8 +6,8 @@ rules that only apply to one repo switch on paths that exist only there. Standar
 Errors (fail the check):
 - the PR body links no issue (``Closes #n`` / ``Fixes owner/repo#n``): issue first, PR next;
 - the title is not a Conventional Commit (``type(scope): summary``, AGENTS.md §12);
-- PPMA: ``contracts/generated/`` changed while ``contracts/src/`` did not (generated files are
-  never hand-edited);
+- PPMA: ``contracts/generated/`` changed without a contract model or package-version input
+  (generated files are never hand-edited);
 - suite: a file under ``data/photos/`` or an image outside ``data/test-photos/`` is committed
   (personal data stays out of git, suite invariant 11).
 
@@ -86,10 +86,12 @@ def check(title: str, body: str, changed: list[str], root: Path = ROOT) -> Repor
     if (root / "contracts" / "generated").is_dir():
         generated = any(p.startswith("contracts/generated/") for p in changed)
         source = any(p.startswith("contracts/src/") for p in changed)
-        if generated and not source:
+        version_input = "contracts/pyproject.toml" in changed
+        if generated and not (source or version_input):
             report.errors.append(
-                "contracts/generated/ changed without a contracts/src/ change: generated files "
-                "are never hand-edited; change the models and run `make contracts`."
+                "contracts/generated/ changed without a contracts/src/ or contracts/pyproject.toml "
+                "change: generated files are never hand-edited; change the inputs and run "
+                "`make contracts`."
             )
         if source and "docs/contract.md" not in changed:
             report.warnings.append("contracts/src/ changed without docs/contract.md (§6 step 3).")

@@ -1,7 +1,8 @@
 # PPMA app: the GUI shell and the seams it expects
 
-Status: shell built (feed, model setup, linked apps, privacy, import); import (#354) and privacy
-(#433) are live, the other backends are pending. Tracker #283.
+Status: shell built (feed, model setup, linked apps, privacy, import, backup and export); import
+(#354), privacy (#433) and backup and export (#464) are live, the other backends are pending.
+Tracker #283.
 Screens: #286 feed, #287 model setup, #288 apps, #345 import. Backends: #289 HyperAgent v0 (PR #325),
 #290 bridge v0, #137 bridge inbox. Shell decision: ADR-0027. Install: #284 (`scripts/install.sh`).
 
@@ -17,9 +18,10 @@ these routes answer with these shapes, and the GUI works with no GUI change.**
 | **Link your apps** | gear → second item | Gray dashed `+` tile. `+` lists compatible apps (this computer, network, bridge connectors) or *Add by address*. Each linked app is a tile with a light: 🟢 connected, 🟠 disconnected, 🔴 not supported. Tile → details, Unlink. |
 | **Privacy** | gear → third item | *Questions for you*: each pending flow as an ask-once question ("Allow health details in Calendar?" *Allow fully* / *Never*). *What each app may receive*: the pinned clearances (Allowed / Never / Ask me) and *Add*. *How sensitive each event is*: every registered event type with its label (the app's, or the owner's choice). *What your AI engines may see*: per configured engine, its trust level and cleared labels. |
 | **Import** | gear → fourth item | A dashed drop zone (or *choose a file*) and the formats PPMA reads (calendar, spreadsheet, notes, PPMA backup), then past imports with status (queued / importing / done / failed) and how many facts came in. |
+| **Backup and export** | gear → fifth item | *Export*: *Export as zip* downloads the space, with a plain warning that the zip is not encrypted. *Automatic backup*: the last run (when, worked or failed and why, which copy stands), the location, and whether it is on the same disk as PPMA's data; in the desktop app, *Move to another disk…*. How to restore (`ppma restore`). |
 
 The title bar shows **Connected / Partly connected / Preview**: how many of the three areas below
-a live backend answered (hover for which): engines, apps, feed, imports and flow.
+a live backend answered (hover for which): engines, apps, feed, imports, flow and backup.
 
 ## 2. How it is built
 
@@ -50,7 +52,7 @@ a live backend answered (hover for which): engines, apps, feed, imports and flow
 
 PPMA itself already serves four local observation reads under the same prefix (`/_local/ledger`,
 `/_local/status`, `POST /_local/settle`, `/_local/export`; docs/contract.md §11, ADR-0031,
-ADR-0035); the GUI doesn't use them yet (an export button follows, ADR-0035).
+ADR-0035); the GUI reads `/_local/status` and `/_local/export` on its Backup and export page (§3.6).
 
 All routes are PPMA's **local** API (`/_local/*`), not the north contract: loopback only, same
 origin, `X-PPMA-Setup-Token` required (PR #325's rules apply to all three areas). Responses are
@@ -205,6 +207,49 @@ EngineView  += { trust, cleared, trust_source: owner | default }
   PPMA never infers `local` from an address (ADR-0033 decision 6). A pin is dropped when the
   slot's kind, base URL or model changes (a gateway URL can front any vendor).
 - Like engine settings, a privacy choice is never "saved" to a preview: writes need the live Core.
+
+### 3.6 Backup and export — the Runtime's local reads (#464, ADR-0035)
+
+**Live.** The page is the owner; both routes are loopback, owner-only, with the owner token as the
+bearer and as `X-PPMA-Setup-Token`. The space is `me`.
+
+| Method | Path | Returns |
+|---|---|---|
+| GET | `/_local/status?space=me` | its `backup` field: `BackupStatus`, `null` when backups are off (the area's probe) |
+| GET | `/_local/export?space=me` | the space as a zip (`docs/specs/export-format.md`), `Content-Disposition` names it |
+
+```text
+BackupStatus { location, interval_s, last: {at, outcome: ok | failed, copy, ppma_version, error} | null,
+               last_ok_at }
+```
+
+- **Export** fetches the zip with the owner headers and hands it to the browser as a download (a
+  `blob:` link; the desktop shell shows its save dialog). The page says it is not encrypted before
+  and after. In preview there is nothing to export: the button is off and nothing is fetched.
+- **Backup** shows the last run (`ok`, or `failed` with its `error` and the `last_ok_at` copy that
+  stands), how often PPMA checks, and the location. `null` says the backup is off
+  (`--backup-dir none`, or the in-memory `fake` profile). No stand-in data in preview.
+- **Same disk.** A copy on the disk that holds the data directory does not survive that disk
+  (ADR-0035 §2 point 6). In the desktop app the page asks the shell
+  (`window.ppmaShell.backupDisk(location)`: `{same_disk, movable, reason}`; same disk = the
+  directories share a device number with `~/.local/share/ppma`, a folder not made yet counting
+  as its parent's) and warns when it is. `same_disk` is `null` (unknown) when the location's
+  folder and its parent are both missing (an ejected volume) or when the shell did not start the
+  PPMA it talks to (that one may run with another `--data-dir`); the page then shows the general
+  hint, as in a browser, where it says what a same-disk copy means and names `--backup-dir`.
+  When the backup can't be moved, the page shows the shell's `reason`.
+- **Move** (desktop only, `window.ppmaShell.moveBackup()`): a folder picker; the backup goes into
+  a `ppma-backup` folder inside the chosen one (PPMA makes its backup root owner-only, which must
+  not happen to a disk's root). The shell refuses a folder inside the data directory, one it
+  can't write (checked without creating anything), and any move while `PPMA_BACKUP_DIR` is set (it outranks `desktop.json`) or while
+  the PPMA it talks to is not its own sidecar; otherwise it writes `backup_dir` into
+  `desktop.json` (other keys kept; the sidecar's `auth` written if missing) and restarts the
+  sidecar with `--backup-dir`. If PPMA does not come back (a failed start, or the restart
+  throwing), the old folder is put back, PPMA restarted with it, and the new folder removed if
+  it is empty (`desktop/backup.js` `applyMove`). The old copy stays where it was; the first run at the new place makes a
+  fresh copy.
+- Restore is not a button: `ppma restore` needs the server stopped and an empty data directory
+  (ADR-0035 §2 point 7), so the page names the command.
 
 - Open (#345): import exports of other apps as their own events (the bridge, #137), progress
   within a big file, undo per import, a stable id per file so a re-import dedupes.

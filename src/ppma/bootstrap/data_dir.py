@@ -16,6 +16,7 @@ It holds a person's memory, so it is private: the directories are ``0700`` and t
 The automatic backup lives outside it, in ``<data dir>-backup`` (``bootstrap.backups``, #461).
 """
 
+import contextlib
 import errno
 import os
 import sys
@@ -91,10 +92,13 @@ class DataDir:
             else:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
+            holder = _holder(handle)
             handle.close()
             if exc.errno in (errno.EAGAIN, errno.EACCES):
+                # The desktop shell reads "(pid N)" to name a server that stopped answering.
+                who = f" (pid {holder})" if holder else ""
                 raise DataDirInUse(
-                    f"another PPMA server is using {self.path}; stop it first"
+                    f"another PPMA server{who} is using {self.path}; stop it first"
                 ) from exc
             raise
         handle.seek(0)
@@ -104,8 +108,12 @@ class DataDir:
         self._lock = handle
 
     def release(self) -> None:
-        """Drop the lock (the server stopped)."""
+        """Drop the lock (the server stopped); the pid goes first, so no one reads a stale one."""
         if self._lock is not None:
+            with contextlib.suppress(OSError):  # best effort: the unlock below must still run
+                self._lock.seek(0)
+                self._lock.truncate()
+                self._lock.flush()
             if sys.platform == "win32":
                 self._lock.seek(0)
                 msvcrt.locking(self._lock.fileno(), msvcrt.LK_UNLCK, 1)
@@ -113,3 +121,13 @@ class DataDir:
                 fcntl.flock(self._lock.fileno(), fcntl.LOCK_UN)
             self._lock.close()
             self._lock = None
+
+
+def _holder(handle: IO[str]) -> int | None:
+    """The pid the lock's holder wrote into the lock file, if it reads as one."""
+    try:
+        handle.seek(0)
+        text = handle.read(32).strip()
+    except OSError:
+        return None
+    return int(text) if text.isdigit() else None

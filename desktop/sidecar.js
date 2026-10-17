@@ -134,4 +134,48 @@ function verifyAttachedOwner(origin, token) {
   });
 }
 
-module.exports = { AUTH_MODES, authMode, desktopAgent, serveArgs, sidecarPath, ownerToken, verifyAttachedOwner };
+/**
+ * Stop the sidecar: SIGTERM, then SIGKILL if it is still alive after `graceMs`. The server ends
+ * open app streams and gives up on stuck requests after 5 s (`ppma.cli.GRACEFUL_SHUTDOWN`), so
+ * the kill is a backstop: quitting must never leave an orphan holding the data directory's lock.
+ * Resolves once the process has exited (at once when it already has).
+ */
+function stopSidecar(child, { graceMs = 8000 } = {}) {
+  // No pid: it never started (spawn failed), so there is nothing to wait for.
+  if (!child || child.pid === undefined || child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => child.kill("SIGKILL"), graceMs);
+    child.once("exit", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    child.kill("SIGTERM");
+  });
+}
+
+/**
+ * When a sidecar refused to start because an earlier PPMA still holds the data directory (an
+ * orphan that no longer listens: the port was free), a reason that says so; else null.
+ */
+function staleLockReason(output, port) {
+  const match = /another PPMA server(?: \(pid (\d+)\))? is using (.+?); stop it first/.exec(output || "");
+  if (!match) return null;
+  const [, pid, dir] = match;
+  const who = pid ? `An earlier PPMA (process ${pid})` : "An earlier PPMA";
+  const how = pid ? `Quit it (\`kill ${pid}\`, or Activity Monitor)` : "Quit it";
+  return `${who} is still running and holds PPMA's data in ${dir}, but it no longer answers on port ${port}. ${how}, then reopen PPMA.`;
+}
+
+module.exports = {
+  AUTH_MODES,
+  authMode,
+  desktopAgent,
+  serveArgs,
+  sidecarPath,
+  ownerToken,
+  staleLockReason,
+  stopSidecar,
+  verifyAttachedOwner,
+};
