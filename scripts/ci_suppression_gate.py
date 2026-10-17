@@ -41,7 +41,7 @@ def scan(root: Path, roots: tuple[str, ...] = PRODUCTION_ROOTS) -> list[str]:
                         if token.type != tokenize.COMMENT:
                             continue
                         for marker in _NOSEC.finditer(token.string):
-                            if not _QUALIFIED.match(token.string[marker.end():]):
+                            if not _QUALIFIED.match(token.string[marker.end() :]):
                                 label = path.relative_to(root).as_posix()
                                 problems.append(
                                     f"{label}:{token.start[0]}: nosec needs explicit B-rule"
