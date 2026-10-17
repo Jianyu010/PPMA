@@ -586,11 +586,6 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   persistent failure. The Apps router's observer is optional. Projection cursors remain
   process-local: each restart rebuilds from the ledger history.
 
-- 2026-10-17 — **Availability review fixes (#404)**: transition writes release the projection
-  lock; polls stay serialized. Local settle retries observation errors and times out on
-  persistent failure. The Apps router's observer is optional. Projection cursors remain
-  process-local: each restart rebuilds from the ledger history.
-
 ## 3. Read before working
 
 | Task | Read |
