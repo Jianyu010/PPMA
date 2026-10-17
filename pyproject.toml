@@ -83,7 +83,7 @@ known-first-party = ["ppma", "ppma_contracts", "ppma_conformance", "ppma_eventki
 strict = true
 python_version = "3.12"
 plugins = ["pydantic.mypy"]
-mypy_path = ["src", "contracts/src", "conformance/src", "bridge/src", "connectors/gcal/src", "connectors/gmail/src", "connectors/eventkit/src", "connectors/code/src"]
+mypy_path = ["src", "contracts/src", "conformance/src", "bridge/src", "connectors/gcal/src", "connectors/gmail/src", "connectors/eventkit/src", "connectors/code/src", "connectors/notify/src"]
 files = [
     "src",
     "bridge/src",
@@ -96,6 +96,8 @@ files = [
     "connectors/eventkit/tests",
     "connectors/code/src",
     "connectors/code/tests",
+    "connectors/notify/src",
+    "connectors/notify/tests",
     "contracts/src",
     "conformance/src",
     "contracts/scripts",
@@ -123,7 +125,7 @@ markers = ["live: calls a real model provider; needs secrets; excluded by defaul
 # One package per component (ADR-0023): api, runtime, core (the Epistemic Core, with its memory
 # surface core.surface), missions, storage (ports + adapters), hyper_agent (ports + adapters), common.
 [tool.importlinter]
-root_packages = ["ppma_bridge", "ppma_gcal", "ppma_gmail", "ppma_eventkit", "ppma_code", "ppma", "ppma_contracts", "ppma_conformance"]
+root_packages = ["ppma_bridge", "ppma_gcal", "ppma_gmail", "ppma_eventkit", "ppma_code", "ppma_notify", "ppma", "ppma_contracts", "ppma_conformance"]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
@@ -236,33 +238,28 @@ forbidden_modules = ["ppma"]
 name = "PPMA never imports the separate Bridge process"
 type = "forbidden"
 source_modules = ["ppma"]
-forbidden_modules = ["ppma_bridge", "ppma_gcal", "ppma_gmail"]
+forbidden_modules = ["ppma_bridge", "ppma_gcal", "ppma_gmail", "ppma_eventkit", "ppma_code", "ppma_notify"]
 
 [[tool.importlinter.contracts]]
 name = "Connectors use the contract and SDK, never PPMA"
 type = "forbidden"
-source_modules = ["ppma_gcal", "ppma_gmail", "ppma_eventkit"]
+source_modules = ["ppma_gcal", "ppma_gmail", "ppma_eventkit", "ppma_code", "ppma_notify"]
 forbidden_modules = ["ppma"]
 
 [[tool.importlinter.contracts]]
 name = "Bridge has no per-App implementation imports"
 type = "forbidden"
 source_modules = ["ppma_bridge"]
-forbidden_modules = ["ppma_gcal", "ppma_gmail", "ppma_eventkit"]
+forbidden_modules = ["ppma_gcal", "ppma_gmail", "ppma_eventkit", "ppma_code", "ppma_notify"]
 
 [[tool.importlinter.contracts]]
 name = "Connectors never read each other"
 type = "independence"
-modules = ["ppma_gcal", "ppma_gmail", "ppma_eventkit", "ppma_code"]
+modules = ["ppma_gcal", "ppma_gmail", "ppma_eventkit", "ppma_code", "ppma_notify"]
+
 
 [[tool.importlinter.contracts]]
-name = "Connectors use only the north contract; PPMA and the bridge never import a connector"
+name = "Standalone connectors use only the App SDK and client, not the host (#549, #430, #548)"
 type = "forbidden"
-source_modules = ["ppma_eventkit", "ppma_code"]
-forbidden_modules = ["ppma", "ppma_bridge"]
-
-[[tool.importlinter.contracts]]
-name = "Nothing in PPMA or the bridge imports a connector (#391 layout)"
-type = "forbidden"
-source_modules = ["ppma", "ppma_bridge"]
-forbidden_modules = ["ppma_eventkit", "ppma_code"]
+source_modules = ["ppma_eventkit", "ppma_code", "ppma_notify"]
+forbidden_modules = ["ppma_bridge.catalog", "ppma_bridge.cli", "ppma_bridge.connector_host", "ppma_bridge.connector_registry", "ppma_bridge.host", "ppma_bridge.service", "ppma_bridge.vault", "ppma_bridge.google"]
