@@ -161,15 +161,16 @@ def test_model_clear_is_an_explicit_select_and_save_not_disconnect() -> None:
     assert "if (kind === null) return { kind: null };" in model
     assert '"Disconnect"' not in model
     assert "isDirty(slot)" in model
-    assert "Save changes before testing" in model
+    assert "You can test these settings before saving them." in model
 
 
-def test_dirty_field_immediately_disables_test_without_redrawing_gui() -> None:
+def test_dirty_field_allows_unsaved_probe_without_redrawing_gui() -> None:
     model = (ASSETS / "js" / "model.js").read_text(encoding="utf-8")
     assert '"data-engine-test": slot' in model
     assert "refreshTestAvailability(slot);" in model
-    assert "button.disabled = " in model
-    assert "if (isDirty(slot)) {" in model  # click handler also fails closed
+    assert "button.disabled = state.busy !== null || !isTestable(slot);" in model
+    assert "if (isDirty(slot)) {" in model
+    assert "engines.probe(slot, change)" in model
 
 
 def test_engine_preview_cannot_claim_successful_save_or_test() -> None:
@@ -180,6 +181,7 @@ def test_engine_preview_cannot_claim_successful_save_or_test() -> None:
     assert 'if (sources.engines.mode !== "live") {' in client
     assert 'return call("PUT", `/_local/engines/${slot}`, change);' in client
     assert 'return call("POST", `/_local/engines/${slot}/test`);' in client
+    assert 'return call("POST", `/_local/engines/${slot}/probe`, change);' in client
     assert "preview.engines.update(slot, change)" not in client
     assert "preview.engines.test(slot)" not in client
     assert "PPMA is not ready to save model settings" in model
