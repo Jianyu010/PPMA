@@ -9,7 +9,7 @@ PPMA_UV_LOCK ?= --locked
 RUN := uv run $(PPMA_UV_LOCK)
 
 .DEFAULT_GOAL := check
-.PHONY: check lint fmt types arch test hygiene secrets nightly soak conformance-fake conformance-default contracts contracts-check contracts-breaking conformance contracts-ts review-tool-test
+.PHONY: check lint fmt types arch test hygiene secrets nightly soak conformance-fake conformance-default conformance-linking contracts contracts-check contracts-breaking conformance contracts-ts review-tool-test
 
 check: lint types arch test review-tool-test conformance-fake conformance-default conformance-linking contracts-check contracts-breaking ## Full gate = CI
 

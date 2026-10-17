@@ -65,9 +65,18 @@ class FakeLinkApp:
                     }
                 elif self.path == "/_ppma/connection" and method == "PUT":
                     data = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-                    app.disconnect()
-                    app.connection = json.loads(data)
-                    app.connect()
+                    try:
+                        app.disconnect()
+                        app.connection = json.loads(data)
+                        app.connect()
+                    except RuntimeError as exc:
+                        # A stream that never starts or never stops answers a status instead of
+                        # escaping this handler: the bridge must read a defined failure to roll
+                        # back on, and the fixture must not keep a link it never streamed for a
+                        # later close() to trip over.
+                        app.connection = None
+                        status = 502
+                        body = {"detail": str(exc)}
                 elif self.path == "/_ppma/connection" and method == "DELETE":
                     app.disconnect()
                     app.connection = None
@@ -149,8 +158,11 @@ class FakeLinkApp:
             done, _ = await asyncio.wait((reader, stopped), return_when=asyncio.FIRST_COMPLETED)
             if reader in done:
                 reader.result()
-        except httpx.HTTPError:
-            self.errors.append("fake connector stream failed")
+        except (httpx.HTTPError, httpx.StreamError) as exc:
+            # StreamError (a RuntimeError, not an HTTPError) is what httpx raises when the stream
+            # object is closed under the reader, so catching HTTPError alone would leave the
+            # reader dying with a traceback while ``errors`` stayed empty.
+            self.errors.append(f"fake connector stream failed: {exc!r}")
         finally:
             reader.cancel()
             stopped.cancel()
