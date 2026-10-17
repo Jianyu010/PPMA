@@ -489,6 +489,7 @@ def auto(gh: GitHub, number: int, required: list[str], run_url: str, wait: bool 
 
 
 CHANGED = "the PR changed while it was judged; the next event or sweep judges it again"
+UNCHECKED = "the sweep ran out of time before re-checking; the next sweep judges it again"
 
 
 def _changed(now: dict[str, Any], judged: dict[str, Any]) -> bool:
@@ -515,7 +516,12 @@ def _post(
     """Post the automatic route's gate, then re-read the PR and repair what changed meanwhile."""
     number, sha = int(pull["number"]), pull["head"]["sha"]
     gh.status(sha, state, description, run_url)
-    after = gh.pull(number, wait=False)
+    try:
+        after = gh.pull(number, wait=False)
+    except BudgetSpent:
+        if state == "success":  # unchecked success does not stand; this write is fail-closed
+            gh.status(sha, "pending", f"{AUTO_PENDING}{UNCHECKED}", run_url)
+        raise
     if after["head"]["sha"] != sha:
         return  # a new head has its own gate; this commit's status no longer matters
     if LABEL in {label["name"] for label in after.get("labels", [])}:

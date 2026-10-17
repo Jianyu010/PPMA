@@ -19,6 +19,7 @@ from scripts.ci_gate import (
     REVIEW_AUTHOR,
     REVIEW_CLEAN,
     SWEEP_SLOT_S,
+    UNCHECKED,
     BudgetSpent,
     GitHub,
     auto,
@@ -396,6 +397,23 @@ def test_a_change_that_lands_after_the_success_write_is_repaired() -> None:
         auto(gh, 7, REQUIRED, "run")
         assert [state for _, state, _ in gh.posted] == ["success", "pending"], later
         assert CHANGED in gh.posted[-1][2]
+
+
+class _OutOfTimeAfterWrite(FakeGitHub):
+    """The sweep's time runs out right after the success write."""
+
+    def pull(self, number: int, wait: bool = True) -> dict[str, Any]:
+        if self.posted:
+            raise BudgetSpent("GET /pulls/7")
+        return super().pull(number, wait)
+
+
+def test_a_success_that_cannot_be_re_checked_does_not_stand() -> None:
+    gh = _OutOfTimeAfterWrite()
+    gh.gates[SHA] = "automatic route: 1 unresolved Codex P0/P1 thread(s)"
+    sweep(gh, REQUIRED, "run")
+    assert [state for _, state, _ in gh.posted] == ["success", "pending"]
+    assert UNCHECKED in gh.posted[-1][2]
 
 
 def test_a_conflict_seen_before_the_write_posts_no_success() -> None:
