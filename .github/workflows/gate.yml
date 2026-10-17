@@ -27,7 +27,7 @@ permissions: {}
 jobs:
   guard:
     if: ${{ github.event_name == 'pull_request_target' }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, ppma-ci] # hp-laptop bridge while hosted runners are blocked (#342)
     timeout-minutes: 5
     permissions:
       contents: read
@@ -55,7 +55,7 @@ jobs:
   finish:
     needs: guard
     if: ${{ always() && needs.guard.outputs.proceed == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, ppma-ci] # hp-laptop bridge while hosted runners are blocked (#342)
     timeout-minutes: 5
     permissions:
       contents: read
@@ -82,7 +82,7 @@ jobs:
     if: >-
       ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'
       && github.event.workflow_run.conclusion != 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, ppma-ci] # hp-laptop bridge while hosted runners are blocked (#342)
     timeout-minutes: 5
     permissions:
       contents: read
