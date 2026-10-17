@@ -1,6 +1,7 @@
 """Availability transitions use the real Core/ledger and retain separate upstream evidence."""
 
 import asyncio
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -9,6 +10,7 @@ import pytest
 from ppma.core.liveness import STREAM_STATUS
 from ppma.runtime.ingress.doorbell import IngestRejected
 from ppma.runtime.observe.liveness import Liveness
+from ppma.storage.ports.read import LedgerEntry
 from ppma_contracts.envelope import Message
 from ppma_contracts.ingest import MessageBatch
 from tests.runtime.helpers import build_runtime, event
@@ -220,5 +222,39 @@ async def test_record_failure_does_not_duplicate_the_transition(
     # What ``_run`` does next: the ledger already holds the transition, so a second poll must
     # not append the same one again under a fresh id.
     await observer.poll()
+    transitions = [e for e in await built.ledger.read("me") if e.message.type == STREAM_STATUS]
+    assert len(transitions) == 1
+
+
+@pytest.mark.anyio
+async def test_failed_reconcile_read_does_not_duplicate_the_transition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built = build_runtime(tmp_path)
+    observer = built.runtime.liveness
+    record = built.runtime.doorbell.record
+    read = built.ledger.read
+    failing = False
+
+    async def record_then_break_the_read(space: str, message: Message) -> bool:
+        nonlocal failing
+        recorded = await record(space, message)
+        failing = True  # The reconcile read after this append is the one that fails.
+        return recorded
+
+    async def read_once_then_recover(
+        space: str, *, after: int = 0, limit: int = 100
+    ) -> Sequence[LedgerEntry]:
+        nonlocal failing
+        if failing:
+            failing = False
+            raise OSError("ledger read failed after the append")
+        return await read(space, after=after, limit=limit)
+
+    monkeypatch.setattr(built.runtime.doorbell, "record", record_then_break_the_read)
+    monkeypatch.setattr(built.ledger, "read", read_once_then_recover)
+    built.runtime.delivery._streams[("me", "notes")] = 1
+    await observer.poll()  # The transition is recorded; only the reconcile read fails.
+    await observer.poll()  # Reads the space back before composing anything.
     transitions = [e for e in await built.ledger.read("me") if e.message.type == STREAM_STATUS]
     assert len(transitions) == 1

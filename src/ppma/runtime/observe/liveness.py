@@ -49,6 +49,7 @@ class Liveness:
         self._upstream: dict[tuple[str, str], AppStatusPayload] = {}
         self._lost: dict[tuple[str, str], datetime] = {}
         self._seen: dict[tuple[str, str], datetime] = {}
+        self._behind: set[str] = set()
         self._lock = asyncio.Lock()
         self._poll_lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
@@ -69,6 +70,23 @@ class Liveness:
                     # Before 0.5, app.* was unreserved. Historical data cannot prevent boot.
                     logger.warning("Ignoring malformed availability record %s", message.id)
             self._after[space] = page[-1].seq
+
+    async def _read_behind(self) -> set[str]:
+        """Re-read spaces whose reconcile read failed, returning those still unread.
+
+        A space is behind when a transition was recorded but the read that should have moved the
+        projection failed, so the projection may not carry a transition the ledger already does.
+        """
+        behind: set[str] = set()
+        for space in tuple(self._behind):
+            try:
+                async with self._lock:
+                    await self._read(space)
+            except Exception:
+                logger.warning("Could not read space %s back from the ledger", space, exc_info=True)
+                behind.add(space)
+        self._behind = behind
+        return behind
 
     async def start(self, spaces: list[str]) -> None:
         async with self._lock:
@@ -93,8 +111,13 @@ class Liveness:
     async def poll(self) -> None:
         """Record transitions only, including loss of streams remembered across a restart."""
         async with self._poll_lock:
+            behind = await self._read_behind()
             keys = set(self._stream) | set(self.delivery.listening)
             for space, app in keys:
+                if space in behind:
+                    # Composing from a projection that may lag the ledger would append a
+                    # transition the ledger already holds.
+                    continue
                 async with self._lock:
                     listening = self.delivery.listening
                     now = self.clock()
@@ -137,8 +160,16 @@ class Liveness:
                 finally:
                     # Reconcile even when recording fails: the projection must advance with the
                     # ledger, or the next poll appends the same transition again under a new id.
-                    async with self._lock:
-                        await self._read(space)
+                    try:
+                        async with self._lock:
+                            await self._read(space)
+                    except Exception:
+                        # The append may have committed, so this space is not trusted to compose
+                        # the next transition until it has been read back.
+                        self._behind.add(space)
+                        logger.warning(
+                            "Could not reconcile space %s with the ledger", space, exc_info=True
+                        )
 
     async def snapshot(self, space: str, app: str) -> dict[str, Any]:
         """Return the latest committed observations; an upstream failure survives reconnect."""
