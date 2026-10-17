@@ -112,3 +112,15 @@ def test_inline_attachment_bytes_count_toward_the_chunk_target() -> None:
 
     chunks = chunk([with_photo(1), with_photo(2)], target_chars=60_000)
     assert [len(c) for c in chunks] == [1, 1]
+
+
+def test_inline_resources_in_the_payload_count_toward_the_chunk_target_too() -> None:
+    """#372 review: a ``user.request`` carries its resources in the payload; the bytes travel
+    with the ask, so they weigh the same as envelope resources."""
+    photo = "data:image/jpeg;base64," + "A" * 40_000
+
+    def with_photo(n: int) -> Message:
+        return msg(n, hours=n).model_copy(update={"payload": {"resources": [{"uri": photo}]}})
+
+    chunks = chunk([with_photo(1), with_photo(2)], target_chars=60_000)
+    assert [len(c) for c in chunks] == [1, 1]

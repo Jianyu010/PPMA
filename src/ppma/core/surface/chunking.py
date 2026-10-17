@@ -101,7 +101,11 @@ def render_event(message: Message) -> str:
 def _weight(message: Message) -> int:
     """An event's share of a chunk: its rendered line (+1 for the newline) plus its inline
     resources, whose bytes travel with the chunk's ask as attachments (#370)."""
-    inline = sum(len(r.uri) for r in message.resources if is_data_uri(r.uri))
+    uris = [resource.uri for resource in message.resources]
+    items = message.payload.get("resources")
+    if isinstance(items, list):  # a user.request's own resources (``_payload_value``)
+        uris += [item["uri"] for item in items if isinstance(item, dict) and "uri" in item]
+    inline = sum(len(uri) for uri in uris if isinstance(uri, str) and is_data_uri(uri))
     return len(render_event(message)) + 1 + inline
 
 
