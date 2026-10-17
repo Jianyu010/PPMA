@@ -403,18 +403,18 @@ def build(
     live = agent == "configured" or is_live(agent, inference)
 
     plugin_files = list(load_plugin_dir(plugins)) if plugins is not None else []
-    if suite_guide is not None:
-        # The suite guide is plug-in text (spec §12): the same flag seeds it.
-        loaded_guide = load_guide(suite_guide)
-        if loaded_guide is not None:
-            plugin_files.append(
-                PluginSeed(
-                    kind="guide",
-                    name="guide",
-                    body={"text": loaded_guide.content},
-                    registered_by="config",
-                )
+    # Load the explicitly supplied suite guide or PPMA_SUITE_GUIDE. Previously
+    # an environment-only guide was silently ignored by the Core bootstrap.
+    loaded_guide = load_guide(suite_guide)
+    if loaded_guide is not None:
+        plugin_files.append(
+            PluginSeed(
+                kind="guide",
+                name="guide",
+                body={"text": loaded_guide.content},
+                registered_by="config",
             )
+        )
     store = _open_cassette(inference, cassette, reuse=cassette_reuse)
     logger.info(
         "inference: mode=%s agent=%s cassette=%s records=%s",
