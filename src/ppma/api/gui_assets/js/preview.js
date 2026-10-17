@@ -183,6 +183,7 @@ function connectorAdded(candidate) {
 
 export const connectors = {
   list: async () => clone(OFFERS),
+  downloads: async () => ({ state: "rolling", release: null }),
   add: async (app) => {
     const offer = OFFERS.find((o) => o.app === app);
     offer.installed = true;

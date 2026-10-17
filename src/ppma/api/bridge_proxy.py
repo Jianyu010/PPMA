@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import TypeAdapter
 
-from ppma.api.app_links import AppCandidate, AppLink, ConnectorOffer, LinkRequest
+from ppma.api.app_links import AppCandidate, AppLink, ConnectorOffer, DownloadState, LinkRequest
 
 
 def local_url(value: str) -> str:
@@ -59,6 +59,7 @@ class BridgeProxy:
         *,
         ppma_url: str = "",
         owner: str = "",
+        timeout: float = 10,
     ) -> Any:
         url, key = await self.endpoint()
         headers = {"Authorization": f"Bearer {key}"}
@@ -69,7 +70,7 @@ class BridgeProxy:
             async with httpx.AsyncClient(
                 trust_env=False,
                 follow_redirects=False,
-                timeout=10,
+                timeout=timeout,
                 transport=self.transport,
             ) as client:
                 response = await client.request(
@@ -117,16 +118,24 @@ class BridgeProxy:
     async def connectors(self) -> list[ConnectorOffer]:
         try:
             return TypeAdapter(list[ConnectorOffer]).validate_python(
-                await self._request("GET", "/connectors")
+                await self._request("GET", "/connectors", timeout=DOWNLOAD_TIMEOUT_S)
             )
         except ValueError as exc:
             raise BridgeError("Bridge returned an invalid connector list.") from exc
+
+    async def connector_downloads(self) -> DownloadState:
+        try:
+            return DownloadState.model_validate(
+                await self._request("GET", "/connectors/downloads", timeout=DOWNLOAD_TIMEOUT_S)
+            )
+        except ValueError as exc:
+            raise BridgeError("Bridge returned an invalid download state.") from exc
 
     async def add_connector(self, app_id: str) -> ConnectorOffer:
         # App ids are validated by the GUI route before they enter a URL path.
         try:
             return ConnectorOffer.model_validate(
-                await self._request("POST", f"/connectors/{app_id}")
+                await self._request("POST", f"/connectors/{app_id}", timeout=DOWNLOAD_TIMEOUT_S)
             )
         except BridgeError as exc:
             raise _said(exc, ADD_REFUSED) from exc
@@ -140,10 +149,15 @@ class BridgeProxy:
             raise _said(exc, REMOVE_REFUSED) from exc
 
 
+# Listing and adding may read this install's release from GitHub (#543): a signed index, a wheel.
+DOWNLOAD_TIMEOUT_S = 120.0
+
 # The daemon's own text never reaches the browser, so each refusal the GUI can meet has its own.
 ADD_REFUSED = {
     404: "This install does not ship that connector.",
     409: "This connector can't be added to this PPMA; its listing says why.",
+    502: "The downloaded connector did not verify against this release, so it was not added.",
+    503: "PPMA could not download this connector now; try again later.",
 }
 REMOVE_REFUSED = {
     404: "That connector was not added here.",

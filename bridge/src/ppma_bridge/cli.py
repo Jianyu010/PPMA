@@ -56,6 +56,7 @@ async def serve(
     from filelock import FileLock
 
     from ppma_bridge.catalog import Catalog
+    from ppma_bridge.connector_download import Downloads
     from ppma_bridge.connector_install import Installer
 
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -64,7 +65,7 @@ async def serve(
         service = BridgeService(path, discovery_root())
         # Before the catalog discovers anything: an upgrade brings added connectors to the wheels
         # the new version ships (#543).
-        installer = Installer(directory)
+        installer = Installer(directory, downloads=Downloads.for_install(directory))
         installer.reconcile()
         if not path.exists() and legacy is not None and legacy.is_file():
             # Native metadata contains no bearer tokens. Copy only validated records and

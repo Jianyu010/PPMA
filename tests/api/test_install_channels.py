@@ -191,3 +191,28 @@ def test_the_tray_shows_version_channel_and_commit() -> None:
         "PPMA 0.1.0 · main @ 0123456"
     )
     assert _update("u.versionLabel(u.installInfo({}))") == "PPMA · main"
+
+
+def test_the_installer_records_what_it_installed_for_the_bridge(tmp_path: Path) -> None:
+    """The bridge downloads connectors only for an install of exactly a release tag (#543)."""
+    text = INSTALL.read_text(encoding="utf-8")
+    program = re.search(r"<<'RECORD'\n(.*?)\nRECORD\n", text, re.DOTALL)
+    assert program is not None
+    record = tmp_path / "install.json"
+    for args, expected in (
+        (("stable", "ppma-v1.2.0", "1.2.0", "a" * 40), "ppma-v1.2.0"),
+        (("source", "", "1.2.0", ""), None),
+    ):
+        subprocess.run(
+            [sys.executable, "-", str(record), *args],
+            input=program.group(1),
+            text=True,
+            check=True,
+            timeout=30,
+        )
+        loaded = json.loads(record.read_text(encoding="utf-8"))
+        assert (loaded["channel"], loaded["ref"], loaded["version"]) == (
+            args[0],
+            expected,
+            "1.2.0",
+        )

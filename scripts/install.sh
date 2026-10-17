@@ -216,6 +216,18 @@ for pyproject in "$SRC"/connectors/*/pyproject.toml; do
   grep -q '^\[project.entry-points."ppma.connectors"\]' "$pyproject" || continue
   uv build --quiet --wheel --python 3.12 --out-dir "$OFFER" "$(dirname "$pyproject")"
 done
+# What was installed, for the bridge (#543): it downloads connectors from a release only when this
+# install is exactly that release's tag; a rolling or source install offers its shipped wheels only.
+"$(uv tool dir)/ppma/bin/python" - "$OFFER/../install.json" "$CHANNEL" "$REF" "$VERSION" "$COMMIT" <<'RECORD'
+import json
+import sys
+
+path, channel, ref, version, commit = sys.argv[1:]
+record = {"channel": channel, "ref": ref or None, "version": version or None, "commit": commit or None}
+with open(path, "w", encoding="utf-8") as out:
+    json.dump(record, out, indent=2)
+    out.write("\n")
+RECORD
 
 # ------------------------------------------------------------------ 3. desktop app
 

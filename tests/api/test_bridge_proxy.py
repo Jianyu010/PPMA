@@ -95,3 +95,27 @@ async def test_connector_operations_reach_the_bridge_and_name_known_refusals() -
         ("POST", "/connectors/gcal"),
         ("DELETE", "/connectors/gcal"),
     ]
+
+
+@pytest.mark.anyio
+async def test_connector_downloads_report_their_state_and_name_download_refusals() -> None:
+    """Download refusals reach the GUI in PPMA's words, not the daemon's (#543)."""
+
+    async def endpoint() -> tuple[str, str]:
+        return "http://127.0.0.1:8787", "host-key"
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/connectors/downloads":
+            return httpx.Response(200, json={"state": "no_access", "release": "ppma-v1.2.0"})
+        status = 502 if request.url.path.endswith("/bad") else 503
+        return httpx.Response(status, json={"detail": "daemon text with a token"})
+
+    proxy = BridgeProxy(endpoint, transport=httpx.MockTransport(respond))
+    state = await proxy.connector_downloads()
+    assert (state.state, state.release) == ("no_access", "ppma-v1.2.0")
+    for app, status, words in (("bad", 502, "did not verify"), ("gone", 503, "could not download")):
+        with pytest.raises(BridgeError) as refused:
+            await proxy.add_connector(app)
+        assert refused.value.status == status
+        assert words in str(refused.value)
+        assert "token" not in str(refused.value)

@@ -5,6 +5,9 @@
 #
 # - publish (every trigger): when main's pyproject.toml names an untagged, newer version with a
 #   dated CHANGELOG.md section, tag the merged release PR's head and publish the GitHub Release.
+# - connectors (every trigger): the newest release without connectors.json gets each connector's
+#   wheel, connectors.json and connectors.json.sig (scripts/ci_connectors.py, #543), signed with
+#   PPMA_CONNECTOR_SIGNING_KEY; the Bridge downloads only from its own version's release.
 # - prepare (schedule and dispatch): while a release is owed, open the release PR on the newest
 #   main commit whose Nightly ran the soak and the live tests and passed, or move the open one
 #   to a newer candidate (never one with `ready`). The candidate first passes the upgrade test from
@@ -58,7 +61,7 @@ jobs:
           REF: ${{ github.event.repository.default_branch }}
         run: |
           mkdir -p "$RUNNER_TEMP/release/scripts"
-          for f in ci_gate.py ci_release.py ci_upgrade.py; do
+          for f in ci_gate.py ci_release.py ci_upgrade.py ci_connectors.py; do
             curl -fsSL --connect-timeout 10 --max-time 30 --retry 5 --retry-delay 2 --retry-all-errors \
               -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
               -o "$RUNNER_TEMP/release/scripts/$f" \
@@ -70,6 +73,15 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -m scripts.ci_release publish
+
+      # Signed connector downloads (#543): the newest release's connector wheels, connectors.json
+      # and its Ed25519 signature. Only this pool holds the key; without it nothing is attached.
+      - name: Attach signed connectors to the newest release
+        working-directory: ${{ runner.temp }}/release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PPMA_CONNECTOR_SIGNING_KEY: ${{ secrets.PPMA_CONNECTOR_SIGNING_KEY }}
+        run: uv run --no-project --python 3.12 --with 'cryptography>=44' python -m scripts.ci_connectors
 
       - name: Prepare the release PR
         if: ${{ github.event_name != 'push' }}
