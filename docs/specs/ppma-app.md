@@ -47,8 +47,9 @@ a live backend answered (hover for which): engines, apps, feed and imports.
 
 ## 3. The seams
 
-PPMA itself already serves three local observation reads under the same prefix (`/_local/ledger`,
-`/_local/status`, `POST /_local/settle`; docs/contract.md §11, ADR-0031); the GUI doesn't use them.
+PPMA itself already serves four local observation reads under the same prefix (`/_local/ledger`,
+`/_local/status`, `POST /_local/settle`, `/_local/export`; docs/contract.md §11, ADR-0031,
+ADR-0035); the GUI doesn't use them yet (an export button follows, ADR-0035).
 
 All routes are PPMA's **local** API (`/_local/*`), not the north contract: loopback only, same
 origin, `X-PPMA-Setup-Token` required (PR #325's rules apply to all three areas). Responses are

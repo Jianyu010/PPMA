@@ -12,27 +12,35 @@ changes state.
 - ``POST /_local/settle`` — wait until the work accepted so far has settled (lanes empty, no
   running task, no command a listening app still owes an answer to); ``504`` if it has not within
   ``timeout`` seconds. No clock moves: a timer due later is not waited for.
+- ``GET /_local/export`` — the owner's readable copy of a space: a versioned zip of JSON and
+  files (``docs/specs/export-format.md``; ADR-0035, #462), plaintext.
 
 These replace the demo profile's ``/_demo/ledger``, ``/_demo/status`` and ``/_demo/drain``
 (ADR-0031).
 """
 
+import asyncio
 import ipaddress
-from collections.abc import Callable, Sequence
+import tempfile
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.params import Depends
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from ppma.runtime.observe.activity import ActivityBoard
+from ppma.runtime.observe.export import EXPORT_VERSION, Exporter
 from ppma.runtime.observe.tap import LedgerTap
 from ppma.runtime.service import Runtime
 
 LOCAL_SPACE = "me"
 """The space the PPMA app (the GUI) and its importer use: v0 keeps one living memory per user."""
+
+_CHUNK = 1024 * 1024
 
 DEFAULT_SETTLE_TIMEOUT = 600.0
 """Wall seconds ``POST /_local/settle`` waits unless the body says otherwise."""
@@ -62,11 +70,13 @@ def loopback_only(request: Request) -> None:
 
 @dataclass(frozen=True, slots=True)
 class LocalState:
-    """What the local routes read: the tap, the activity board, the agent's tally (optional)."""
+    """What the local routes read: the tap, the activity board, the agent's tally (optional), the
+    exporter (optional: no ``/_local/export`` without one)."""
 
     tap: LedgerTap
     activity: ActivityBoard
     inference: Callable[[], Any] | None = None
+    exporter: Exporter | None = None
 
 
 def _local(request: Request) -> LocalState:
@@ -138,5 +148,42 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
         tap = _local(request).tap
         head, _ = tap.snapshot(space, after=10**12, limit=1)
         return {"space": space, "head": head, "issued": tap.issued(space), "now": _now()}
+
+    @router.get("/_local/export")
+    async def export(request: Request, space: str = LOCAL_SPACE) -> StreamingResponse:
+        """``space`` as a zip of JSON and files (plaintext; ``docs/specs/export-format.md``).
+
+        The zip is written to an anonymous temporary file first (a consistent snapshot, and a
+        failure is a 500 rather than a cut-off download), then streamed.
+        """
+        exporter = _local(request).exporter
+        if exporter is None:
+            raise HTTPException(status_code=404, detail="this server has no export")
+        spool = await asyncio.to_thread(tempfile.TemporaryFile)
+        try:
+            manifest = await exporter.write(space, spool)
+            await asyncio.to_thread(spool.seek, 0)
+        except BaseException:
+            spool.close()
+            raise
+
+        async def chunks() -> AsyncIterator[bytes]:
+            try:
+                while chunk := await asyncio.to_thread(spool.read, _CHUNK):
+                    yield chunk
+            finally:
+                spool.close()
+
+        stamp = str(manifest["exported_at"])[:19].replace(":", "").replace("-", "")
+        name = f"ppma-export-{stamp}.zip"
+        return StreamingResponse(
+            chunks(),
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="{name}"',
+                "Cache-Control": "no-store",
+                "X-PPMA-Export-Version": str(EXPORT_VERSION),
+            },
+        )
 
     return router

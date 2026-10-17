@@ -486,6 +486,15 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 - 2026-10-17 — **GUI engine wiring (#289)**: `ppma serve` selects saved main/S1 engines through a stable `Agent.ask` proxy on the durable default path. Local owner-only settings/test routes, native keychain credentials (including an explicit WSL-to-Windows vault transport), live hot switching and offline Core/import regression tests are wired. The fake profile remains offline. Details: `docs/specs/hyperagent-runtime-settings.md`.
 
+- 2026-10-17 — **Export (#462, ADR-0035 point 1)**: `ppma export <path> [--space me]` and the
+  loopback, owner-only `GET /_local/export` write a space as a plaintext zip of JSON and files:
+  both surfaces (`about_me` as the app shows it, and the internal one), every entry with its
+  evidence (retired too), the skeleton, decisions, commands with their outcomes, the rest of the
+  state, the ledger and the imported files; `manifest.json` carries `export_version` (1). The
+  `Exporter` (`runtime/observe/export.py`) reads one state snapshot, then the ledger up to the head
+  after it; the command opens the data directory without its lock, so it runs next to a server.
+  Token hashes are left out. Format: `docs/specs/export-format.md`. No contract change.
+
 ## 3. Read before working
 
 | Task | Read |
@@ -564,7 +573,7 @@ src/ppma/            one directory per component (ADR-0023); ARCHITECTURE.md §3
   api/               API: FastAPI binding of the contract (thin, no domain logic); serves the GUI
                      at /app/ (gui.py, gui_assets/)
   runtime/           Runtime: service, lanes, delivery, dispatches; ingress/ (doorbell, router),
-                     timers/ (activation, scheduler), observe/ (tap, activity, owed: /_local reads)
+                     timers/ (activation, scheduler), observe/ (tap, activity, owed, export: /_local reads)
   core/              Epistemic Core: core.py (the Core seam), commit, calibration, expiry, asking, views;
     facade/            EpistemicCore, the facade the Runtime holds: one commit per handle
     ingestor/          gate → extract → jurisdiction, batch intake, trimming
@@ -662,6 +671,7 @@ open http://127.0.0.1:8765/app/      # PPMA's GUI, served by that backend (?samp
 PPMA_SOURCE=. sh scripts/install.sh  # install this tree as the desktop app (macOS/Linux)
 make hygiene | secrets               # tier 1 PR rules (needs gh) / secrets scan (needs gitleaks)
 make nightly                         # tier 5 locally: tier 1 on main
+uv run ppma export me.zip            # the owner's readable copy of space `me` (plaintext zip)
 make soak [SOAK_ARGS=...]            # live soak by hand (claude-code, spends tokens); report in .ppma/soak/
 uv run pytest -m live                # live-model system tests (needs an agent; never in PR CI)
 ```
