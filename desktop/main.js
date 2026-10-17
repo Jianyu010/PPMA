@@ -148,7 +148,17 @@ async function ensurePpma() {
     exited = `Couldn't start ${command}: ${error.message}`;
   });
   for (let i = 0; i < 60 && exited === null; i += 1) {
-    if (await ppmaIsUp()) return { ok: true };
+    if (await ppmaIsUp()) {
+      const token = ownerToken(CONFIG_DIR, process.env);
+      if (process.env.PPMA_TRUST_ATTACHED === "1" || await verifyAttachedOwner(ORIGIN, token)) {
+        return { ok: true };
+      }
+      return {
+        ok: false,
+        logPath,
+        reason: "PPMA needs an update before model settings can be used. Quit PPMA, update the installed PPMA service, and reopen the desktop app.",
+      };
+    }
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   return { ok: false, logPath, reason: exited ?? "PPMA didn't answer within 30 seconds" };
