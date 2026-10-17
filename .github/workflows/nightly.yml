@@ -18,6 +18,10 @@
 #   days; each night is compared with the previous one of the same agent and model), SOAK_RUNNER
 #   (a JSON list of runner labels) [["self-hosted","ppma-gate"]]. A failed night's summary goes
 #   into the issue below.
+# - live: the live system tests (`make live`, tests/live) after the soak, on the same runner, agent
+#   and model, under the same switch (ADR-0021 Amendment 4 point 3, #527). They run whether or not
+#   the soak passed. LIVE_MAX_CALLS [60] caps each test's engine calls. A failure's summary goes
+#   into the issue below. A green nightly (every job) makes `main`'s commit a release candidate.
 # - report: one `nightly-failure` issue, opened or updated on failure, closed on green
 #   (scripts/ci_nightly.py).
 # The fixture scenario takes were removed with the fixture backend (#278).
@@ -29,7 +33,7 @@ on:
   workflow_dispatch:
     inputs:
       soak:
-        description: Also run the live-model soak (spends model calls, up to SOAK_MAX_CALLS)
+        description: Also run the live-model soak and the live tests (spends model calls)
         type: boolean
         default: false
 
@@ -121,8 +125,72 @@ jobs:
           find "$out" -maxdepth 1 -type f -name 'soak-*' -mtime +30 -delete || true
           exit "$status"
 
+  live:
+    needs: [soak]
+    if: ${{ always() && github.ref == 'refs/heads/main' }}
+    runs-on: ${{ fromJSON(vars.SOAK_RUNNER || '["self-hosted","ppma-gate"]') }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      summary: ${{ steps.live.outputs.summary }}
+    env:
+      LIVE_ON: >-
+        ${{ (github.event_name == 'schedule' && vars.SOAK_NIGHTLY == 'true')
+        || (github.event_name == 'workflow_dispatch' && inputs.soak) }}
+    steps:
+      - name: The live tests are off
+        if: ${{ env.LIVE_ON != 'true' }}
+        run: echo "The live tests run with the soak; the owner sets SOAK_NIGHTLY=true to run them (#527)."
+
+      - uses: actions/checkout@v7
+        if: ${{ env.LIVE_ON == 'true' }}
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v7
+        if: ${{ env.LIVE_ON == 'true' && runner.environment == 'github-hosted' }}
+
+      - name: Install (packages from uv.lock)
+        if: ${{ env.LIVE_ON == 'true' }}
+        run: uv sync ${PPMA_UV_LOCK:---locked}
+
+      - name: Live tests (make live)
+        id: live
+        if: ${{ env.LIVE_ON == 'true' }}
+        shell: bash
+        env:
+          PPMA_LIVE_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
+          SOAK_MODEL: ${{ vars.SOAK_MODEL }}
+          PPMA_LIVE_MAX_CALLS: ${{ vars.LIVE_MAX_CALLS || '60' }}
+          PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
+        run: |
+          # The soak's model: SOAK_MODEL, else PPMA's default (a gateway model, openai only).
+          if [ -z "$SOAK_MODEL" ]; then
+            if [ "$PPMA_LIVE_AGENT" != "openai" ]; then
+              echo "::error::SOAK_AGENT=$PPMA_LIVE_AGENT needs SOAK_MODEL set to one of its models"
+              exit 2
+            fi
+            SOAK_MODEL=$(uv run ${PPMA_UV_LOCK:---locked} python -c \
+              'from ppma.bootstrap import DEFAULT_LLM_MODEL; print(DEFAULT_LLM_MODEL)')
+          fi
+          export PPMA_LLM_MODEL="$SOAK_MODEL" PPMA_AGENT_MODEL="$SOAK_MODEL"
+          set +e
+          make live 2>&1 | tee "$RUNNER_TEMP/live.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          {
+            echo "summary<<LIVE_SUMMARY_END"
+            echo "agent \`$PPMA_LIVE_AGENT\`, model \`$SOAK_MODEL\`, cap $PPMA_LIVE_MAX_CALLS calls per test; exit $status"
+            echo '```'
+            grep -E '^\[live\]|PASSED|FAILED|ERROR|passed|failed' "$RUNNER_TEMP/live.log" | tail -n 40
+            echo '```'
+            echo "LIVE_SUMMARY_END"
+          } >> "$GITHUB_OUTPUT"
+          exit "$status"
+
   report:
-    needs: [check, soak]
+    needs: [check, soak, live]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
     timeout-minutes: 5
@@ -144,10 +212,14 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           NEEDS: ${{ toJSON(needs) }}
           SOAK_SUMMARY: ${{ needs.soak.outputs.summary }}
+          LIVE_SUMMARY: ${{ needs.live.outputs.summary }}
         run: |
           summaries="$RUNNER_TEMP/summaries"
-          rm -rf "$summaries" && mkdir -p "$summaries/soak"
+          rm -rf "$summaries" && mkdir -p "$summaries/soak" "$summaries/live"
           if [ -n "$SOAK_SUMMARY" ]; then
             printf '%s\n' "$SOAK_SUMMARY" > "$summaries/soak/summary.md"
+          fi
+          if [ -n "$LIVE_SUMMARY" ]; then
+            printf '%s\n' "$LIVE_SUMMARY" > "$summaries/live/summary.md"
           fi
           python3 .ci-sparse/scripts/ci_nightly.py --needs "$NEEDS" --summaries "$summaries"

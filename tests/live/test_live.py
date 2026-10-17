@@ -1,10 +1,15 @@
 """Live system tests for ``--core v0`` on headless Claude Code (spec §17, gate 2).
 
-Run by hand or nightly, never in PR CI: ``uv run pytest -m live tests/live -s``. The agent is
-the development machine's ``claude`` CLI (``PPMA_AGENT_MODEL`` picks the model, default
-``claude-sonnet-5-5``). The tests check function, not a script: entries land, a decision with
-its cost is recorded, the Commander woke, and failures never stop PPMA. Each test prints its
-calls, tokens and wall time.
+Run nightly on hp-laptop after the soak (``nightly.yml`` ``live``, ADR-0021 Amendment 4, #527)
+or by hand, never in PR CI: ``make live`` (``uv run pytest -m live tests/live -s``).
+``PPMA_LIVE_AGENT`` picks the agent: ``claude-code`` (default; the development machine's
+``claude`` CLI, ``PPMA_AGENT_MODEL`` picks the model, default ``claude-sonnet-5-5``) or
+``openai`` (an OpenAI-compatible gateway: ``PPMA_LLM_BASE_URL``, ``PPMA_LLM_MODEL``,
+``PPMA_LLM_API_KEY``, as for ``ppma serve --agent openai``). The agent sits behind the same call
+policy as a served one, and ``PPMA_LIVE_MAX_CALLS`` caps each test's engine calls (every attempt
+counted). The tests check function, not a script: entries land, a decision with its cost is
+recorded, the Commander woke, and failures never stop PPMA. Each test prints its calls, tokens
+and wall time.
 """
 
 import asyncio
@@ -19,9 +24,10 @@ from typing import Any
 
 import pytest
 
-from ppma.bootstrap import build
+from ppma.bootstrap import build, build_llm_client
 from ppma.bootstrap.wiring import AGENT_HIDDEN_PATHS
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
+from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest
 from ppma_contracts.envelope import Message
 from ppma_contracts.explain import Explanation
@@ -36,7 +42,9 @@ pytestmark = pytest.mark.live
 AUTH = helpers.AUTH
 JSON = helpers.JSON_HEADERS
 SPACE = "live"
+LIVE_AGENT = os.environ.get("PPMA_LIVE_AGENT", "claude-code")
 MODEL = os.environ.get("PPMA_AGENT_MODEL", "claude-sonnet-5-5")
+MAX_CALLS = int(os.environ["PPMA_LIVE_MAX_CALLS"]) if os.environ.get("PPMA_LIVE_MAX_CALLS") else None
 
 
 def _utcnow() -> datetime:
@@ -44,20 +52,35 @@ def _utcnow() -> datetime:
 
 
 class Counting:
-    """An ``Agent`` wrapper that keeps every request and answer for the report."""
+    """An ``Agent`` wrapper that keeps every answered request and its answer for the report.
+
+    It sits under the call policy, so a failed attempt that is retried is counted in ``failed``
+    and leaves no request behind: ``requests`` holds one entry per answered ask, in order.
+    """
 
     def __init__(self, inner: Agent) -> None:
         self._inner = inner
         self.requests: list[AskRequest] = []
         self.answers: list[AskAnswer] = []
+        self.started = 0
+        self.in_flight = 0
+        self.failed = 0
 
     @property
     def name(self) -> str:
         return self._inner.name
 
     async def ask(self, request: AskRequest) -> AskAnswer:
+        self.started += 1
+        self.in_flight += 1
+        try:
+            answer = await self._inner.ask(request)
+        except BaseException:
+            self.failed += 1
+            raise
+        finally:
+            self.in_flight -= 1
         self.requests.append(request)
-        answer = await self._inner.ask(request)
         self.answers.append(answer)
         return answer
 
@@ -67,17 +90,31 @@ class Counting:
         tokens_out = sum(answer.usage.output_tokens for answer in self.answers)
         tasks = ", ".join(request.task for request in self.requests)
         return (
-            f"\n[live] {label}: calls={calls} tokens_in={tokens_in} tokens_out={tokens_out} "
-            f"wall={wall:.1f}s tasks=[{tasks}]"
+            f"\n[live] {label}: agent={LIVE_AGENT} calls={calls} failed={self.failed} "
+            f"tokens_in={tokens_in} tokens_out={tokens_out} wall={wall:.1f}s tasks=[{tasks}]"
         )
+
+
+def _agent() -> Agent:
+    if LIVE_AGENT == "claude-code":
+        return ClaudeCodeAgent(model=MODEL, clock=_utcnow, timeout=240.0, hidden=AGENT_HIDDEN_PATHS)
+    if LIVE_AGENT == "openai":
+        return OpenAIAgent(build_llm_client(), clock=_utcnow)
+    raise ValueError(f"PPMA_LIVE_AGENT must be claude-code or openai, got {LIVE_AGENT!r}")
 
 
 @asynccontextmanager
 async def live_backend(tmp_path: Path) -> AsyncIterator[tuple[Any, Counting]]:
-    agent = Counting(
-        ClaudeCodeAgent(model=MODEL, clock=_utcnow, timeout=240.0, hidden=AGENT_HIDDEN_PATHS)
+    agent = Counting(_agent())
+    # Naming the agent next to the handed-in instance makes the path live: the call policy, the
+    # lane's live retry and the cap wrap it as they wrap a served agent (bootstrap.build).
+    app = build(
+        "default",
+        data_dir=tmp_path / "data",
+        agent=LIVE_AGENT,
+        agent_instance=agent,
+        max_calls=MAX_CALLS,
     )
-    app = build("default", data_dir=tmp_path / "data", agent_instance=agent)
     async with app.router.lifespan_context(app):
         yield app, agent
 
@@ -121,15 +158,11 @@ async def _wait_idle(app: Any, agent: Counting, *, timeout: float) -> None:
     stable_since = time.monotonic()
     while time.monotonic() < deadline:
         wakes = await state.list(SPACE, prefix="surface/wake/")
-        count = len(agent.requests)
+        count = agent.started
         if count != last:
             last = count
             stable_since = time.monotonic()
-        if (
-            not wakes
-            and len(agent.answers) == len(agent.requests)
-            and (time.monotonic() - stable_since > 2.0)
-        ):
+        if not wakes and agent.in_flight == 0 and (time.monotonic() - stable_since > 2.0):
             return
         await asyncio.sleep(0.5)
     raise TimeoutError("PPMA did not go idle in time")
