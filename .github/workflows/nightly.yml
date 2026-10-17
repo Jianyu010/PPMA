@@ -5,9 +5,11 @@
 # - soak: the live-model soak (`make soak`, #330) on main (ADR-0021 Amendment 3 point 3, #442).
 #   OFF until the owner turns it on: the repository variable SOAK_NIGHTLY=true runs it every night;
 #   a dispatch with `soak: true` runs it once. Off, the job only says so and succeeds. The agent is
-#   `openai` through the box's model gateway (the csi-relay on 127.0.0.1:18081 that also serves
-#   the OpenCode reviewer; it adds the API key), so the job needs no key and no `claude` login
-#   (ADR-0021 Amendment 3 point 3). Settings (repository variables, defaults in brackets):
+#   `openai` through the box's model gateway, with no `claude` login (ADR-0021 Amendment 3 point
+#   3). By default it goes through the csi-relay on 127.0.0.1:18081 (the one the OpenCode reviewer
+#   uses), which adds the API key. Or the owner points SOAK_LLM_BASE_URL at the gateway itself and
+#   puts PPMA_LLM_API_KEY in the ppma-gate runner's environment: this workflow never sets
+#   PPMA_LLM_API_KEY, the job inherits it. Settings (repository variables, defaults in brackets):
 #   SOAK_AGENT [openai], SOAK_LLM_BASE_URL [http://127.0.0.1:18081/v1], SOAK_MODEL [PPMA's
 #   DEFAULT_LLM_MODEL; pick one that can see pictures, the night posts a meal photo],
 #   SOAK_MAX_CALLS [300] (the night's cap on model calls: past it asks are refused and the night

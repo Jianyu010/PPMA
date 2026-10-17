@@ -40,9 +40,11 @@ def test_blanket_suppressions_fail(source: Path, tmp_path: Path, comment: str) -
     assert "nosec needs explicit B-rule" in scan(tmp_path, ("src",))[0]
 
 
-def test_prose_mentions_and_strings_are_not_bandit_directives(source: Path, tmp_path: Path) -> None:
+def test_prose_mentions_and_strings_are_not_bandit_directives(
+    source: Path, tmp_path: Path
+) -> None:
     source.write_text(
-        "# Please do not use the word nosec to silence security reports.\n"
+        '# Please do not use the word nosec to silence security reports.\n'
         'message = "# nosec"\n'
         "answer = 42  # nosec B310; nosec\n",
         encoding="utf-8",
@@ -64,14 +66,12 @@ def test_workspace_member_added_without_editing_allowlist_is_scanned(
         location.parent.mkdir(parents=True)
         location.write_text("answer = 42\n", encoding="utf-8")
     (tmp_path / "pyproject.toml").write_text(
-        '[tool.uv.workspace]\nmembers = ["bridge", "connectors/*"]\n',
+        '[tool.uv.workspace]\n'
+        'members = ["bridge", "connectors/*"]\n',
         encoding="utf-8",
     )
     assert production_roots(tmp_path) == (
-        "bridge/src",
-        "connectors/eventkit/src",
-        "connectors/new-app/src",
-        "src",
+        "bridge/src", "connectors/eventkit/src", "connectors/new-app/src", "src"
     )
     target = tmp_path / "connectors/new-app/src/example.py"
     target.write_text("answer = 42  # nosec\n", encoding="utf-8")

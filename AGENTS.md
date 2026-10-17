@@ -488,7 +488,8 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   point 3)**: `nightly.yml` has a `soak` job on `main` (default pool `ppma-gate`, `SOAK_RUNNER`
   overrides) that runs `make soak` when the repository variable `SOAK_NIGHTLY` is `true` (or a
   dispatch says `soak: true`); off, it only says so. Defaults: `openai` through the box's
-  model gateway (`http://127.0.0.1:18081/v1`, the csi-relay adds the key; no `claude` login),
+  model gateway (`http://127.0.0.1:18081/v1`, the csi-relay adds the key; or the gateway itself
+  with `PPMA_LLM_API_KEY` in the runner's environment, never set by the workflow; no `claude` login),
   PPMA's `DEFAULT_LLM_MODEL`, 300 model calls a night (`SOAK_AGENT`, `SOAK_LLM_BASE_URL`,
   `SOAK_MODEL`, `SOAK_MAX_CALLS`).
   The cap is a `CallCap` (`build(max_calls=…)`, `--max-calls`) under the call policy, so every
