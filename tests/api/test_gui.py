@@ -186,33 +186,31 @@ def test_engine_preview_cannot_claim_successful_save_or_test() -> None:
     assert 'error.message.includes("Unable to save engine settings or OS keychain")' in model
 
 
-def test_browser_can_supply_local_owner_token_without_persisting_it() -> None:
+def test_model_setup_never_asks_for_ppma_owner_credentials() -> None:
+    """Owner authentication belongs to the desktop shell, not the model form."""
     model = (ASSETS / "js" / "model.js").read_text(encoding="utf-8")
-    client = (ASSETS / "js" / "client.js").read_text(encoding="utf-8")
-    assert "Connect to local PPMA" in model
-    assert 'type: "password"' in model
-    assert 'autocomplete: "off"' in model
-    assert "setSetupToken(tokenDraft.trim())" in model
-    assert "if (!(await load()))" in model
-    assert "setSetupToken(null);" in model
+    for forbidden in (
+        "Local PPMA setup token",
+        "Connect using a local setup token",
+        "Connect to local PPMA",
+        "Paste the local setup token",
+        "hasSetupToken",
+        "setSetupToken",
+        "tokenDraft",
+        "Valid local setup token required",
+    ):
+        assert forbidden not in model
+    assert "Base URL" in model
+    assert "API key" in model
+    assert "Model" in model
+    assert "Test connection" in model
+    assert "PPMA is not ready to save model settings" in model
     assert "if (pollTimer !== null) window.clearInterval(pollTimer);" in model
-    assert "export function hasSetupToken()" in client
-    assert "setupToken = token || null" in client
-    assert "localStorage" not in model
-    assert "sessionStorage" not in model
-
-
-def test_manual_owner_token_is_advanced_fallback() -> None:
-    model = (ASSETS / "js" / "model.js").read_text(encoding="utf-8")
-    assert "let showTokenEntry = false;" in model
-    assert "Connect using a local setup token (advanced)" in model
-    assert "!hasSetupToken() && showTokenEntry" in model
-    assert "showTokenEntry = true; draw();" in model
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
-def test_model_setup_recovers_from_bad_owner_token_and_saves_real_engine() -> None:
-    """Exercise Preview -> bad token -> valid token -> real Save -> Test in the GUI."""
+def test_model_setup_recovers_automatically_and_saves_real_engine() -> None:
+    """Browser never shows owner auth; desktop supplies it invisibly over IPC."""
     model = (ASSETS / "js" / "model.js").as_uri()
     client = (ASSETS / "js" / "client.js").as_uri()
     script = """
@@ -226,8 +224,14 @@ def test_model_setup_recovers_from_bad_owner_token_and_saves_real_engine() -> No
         append(child) { this.children.push(child); }
         replaceChildren() { this.children = []; }
         closest() { return null; }
-        querySelector(q) { return this.flatten().find(n => n.attrs["data-engine-status"] &&
-          q.includes(n.attrs["data-engine-status"])) ?? null; }
+        querySelector(q) {
+          if (q.startsWith('[data-engine-test=')) {
+            const slot = q.match(/main|system1/)?.[0];
+            return this.flatten().find(n => n.attrs["data-engine-test"] === slot) ?? null;
+          }
+          const slot = q.match(/main|system1/)?.[0];
+          return this.flatten().find(n => n.attrs["data-engine-status"] === slot) ?? null;
+        }
         flatten() { return [this, ...this.children.flatMap(n =>
           typeof n.flatten === "function" ? n.flatten() : [])]; }
         set textContent(value) { this.text = value; this.children = []; }
@@ -253,7 +257,7 @@ def test_model_setup_recovers_from_bad_owner_token_and_saves_real_engine() -> No
       globalThis.fetch = async (url, options) => {
         const token = options.headers["X-PPMA-Setup-Token"];
         requests.push({url, method:options.method, token});
-        if (token !== "correct-owner-token") {
+        if (token !== "desktop-internal-secret") {
           return new Response(JSON.stringify({detail:"Valid local setup token required"}),
             {status:401});
         }
@@ -269,6 +273,7 @@ def test_model_setup_recovers_from_bad_owner_token_and_saves_real_engine() -> No
           return new Response(JSON.stringify({...saved,status:"works"}), {status:200});
         throw new Error("Unexpected path " + url);
       };
+      const {setSetupToken} = await import(__CLIENT__);
       const {renderModel} = await import(__MODEL__);
       const root = new TestNode("root");
       const stop = renderModel(root);
@@ -277,30 +282,31 @@ def test_model_setup_recovers_from_bad_owner_token_and_saves_real_engine() -> No
       const button = text => buttons().find(n => n.textContent.includes(text));
       const field = name => root.flatten().find(n =>
         n.tag === "input" && n.attrs.name === name);
+      const noOwnerControls = !root.flatten().some(n =>
+        n.textContent?.includes("setup token") || n.textContent?.includes("owner credential"));
       root.flatten().find(n => n.tag === "select").events.change({
         target:{value:"openai"}});
       field("base_url").events.input({target:{value:unsaved.base_url}});
       field("model").events.input({target:{value:unsaved.model}});
       field("api_key").events.input({target:{value:"provider-test-key"}});
-      button("Connect using a local setup token").events.click();
-      const ownerField = () => root.flatten().find(n =>
-        n.attrs["aria-label"] === "Local PPMA setup token");
-      ownerField().events.input({target:{value:"wrong-owner-token"}});
-      await button("Connect to local PPMA").events.click();
-      const canRetry = Boolean(ownerField());
-      ownerField().events.input({target:{value:"correct-owner-token"}});
-      await button("Connect to local PPMA").events.click();
-      const preserved = field("model")?.attrs.value === unsaved.model
-        && field("base_url")?.attrs.value === unsaved.base_url
-        && field("api_key")?.attrs.value === "provider-test-key";
       await button("Save").events.click();
+      const noFakeSave = !root.flatten().some(n =>
+        n.textContent === "Saved. Test the connection to be sure it works.");
+      const errorsNotLeaked = !root.flatten().some(n =>
+        n.textContent?.includes("setup token"));
+      // Simulate the desktop shell automatically supplying its credential.
+      setSetupToken("desktop-internal-secret");
+      await button("Save").events.click();
+      const preserved = field("model")?.attrs.value === unsaved.model
+        && field("base_url")?.attrs.value === unsaved.base_url;
       const testEnabled = !("disabled" in button("Test connection").attrs);
       await button("Test connection").events.click();
       const success = root.flatten().some(n =>
         n.textContent === "Connected. PPMA can think with this model.");
       stop();
       console.log(JSON.stringify({
-        canRetry, preserved, testEnabled, success, intervals, clears,
+        noOwnerControls, noFakeSave, errorsNotLeaked, preserved, testEnabled,
+        success, intervals, clears,
         methods: requests.map(r => r.method).filter(m => m !== "GET")
       }));
     """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
@@ -310,6 +316,7 @@ def test_model_setup_recovers_from_bad_owner_token_and_saves_real_engine() -> No
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {
-        "canRetry": True, "preserved": True, "testEnabled": True, "success": True,
-        "intervals": 3, "clears": 3, "methods": ["PUT", "POST"],
+        "noOwnerControls": True, "noFakeSave": True, "errorsNotLeaked": True,
+        "preserved": True, "testEnabled": True, "success": True,
+        "intervals": 1, "clears": 1, "methods": ["PUT", "POST"],
     }
