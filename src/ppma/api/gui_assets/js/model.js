@@ -30,6 +30,12 @@ export const MAIN_KINDS = [
     hint: "Any OpenAI-compatible endpoint. The key goes to your system keychain, never to a file.",
     cli: null,
   },
+  {
+    kind: null,
+    label: "Not configured (remove saved model)",
+    hint: "Press Save to remove this model and its saved API key from PPMA.",
+    cli: null,
+  },
 ];
 
 const STATUS_TEXT = {
@@ -147,12 +153,14 @@ export function renderModel(root) {
               class: "input",
               id: `${slot}-kind`,
               onchange: (event) => {
-                values.kind = event.target.value;
+                values.kind = event.target.value || null;
                 state.message = null;
                 draw();
               },
             },
-            MAIN_KINDS.map((k) => h("option", { value: k.kind, selected: k.kind === kind }, k.label)),
+            MAIN_KINDS.map((k) => h("option", {
+              value: k.kind ?? "", selected: k.kind === kind,
+            }, k.label)),
           )
         : null;
 
@@ -195,8 +203,15 @@ export function renderModel(root) {
         "div",
         { class: "row" },
         h("button", { class: "btn btn-primary", type: "button", disabled: state.busy !== null, onclick: () => save(slot) }, state.busy === `save-${slot}` ? "Saving…" : "Save"),
-        h("button", { class: "btn", type: "button", disabled: state.busy !== null || !view.kind, onclick: () => test(slot) }, state.busy === `test-${slot}` ? "Testing…" : "Test connection"),
+        h("button", {
+          class: "btn", type: "button",
+          disabled: state.busy !== null || !view.kind || isDirty(slot),
+          onclick: () => test(slot),
+        }, state.busy === `test-${slot}` ? "Testing…" : "Test connection"),
       ),
+      isDirty(slot) && view.kind
+        ? h("p", { class: "hint" }, "Save changes before testing the selected model.")
+        : null,
     );
   };
 
@@ -261,6 +276,7 @@ export function renderModel(root) {
   const changeFor = (slot) => {
     const values = form[slot];
     const kind = values.kind;
+    if (kind === null) return { kind: null };
     if (kind !== "openai") return { kind, model: null };
     const change = {
       kind,
@@ -271,6 +287,17 @@ export function renderModel(root) {
     const key = (values.api_key ?? "").trim();
     if (key) change.api_key = key;
     return change;
+  };
+
+  const isDirty = (slot) => {
+    const shown = changeFor(slot);
+    const saved = state[slot] ?? { kind: null };
+    if (shown.kind !== saved.kind) return true;
+    if (shown.kind !== "openai") return false;
+    return shown.base_url !== (saved.base_url ?? null)
+      || shown.model !== (saved.model ?? null)
+      || shown.allow_insecure_http !== Boolean(saved.allow_insecure_http)
+      || Boolean(shown.api_key);
   };
 
   const run = async (slot, busy, action, success) => {
@@ -299,14 +326,22 @@ export function renderModel(root) {
     return run(slot, "save", () => engines.update(slot, change), () => ({ slot, tone: "ok", text: "Saved. Test the connection to be sure it works." }));
   };
 
-  const test = (slot) =>
-    run(slot, "test", () => engines.test(slot), (view) =>
+  const test = (slot) => {
+    if (isDirty(slot)) {
+      state.message = {
+        slot, tone: "error", text: "Save changes before testing the selected model.",
+      };
+      draw();
+      return;
+    }
+    return run(slot, "test", () => engines.test(slot), (view) =>
       view.status === "works"
         ? { slot, tone: "ok", text: "Connected. PPMA can think with this model." }
         : view.status === "failing"
           ? { slot, tone: "error", text: view.detail ?? "The test failed." }
           : null,
     );
+  };
 
   const disconnect = async (slot) => {
     // System-1 checkbox off: clear only the optional slot; there is no Disconnect button.

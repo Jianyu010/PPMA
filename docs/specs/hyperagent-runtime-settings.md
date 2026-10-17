@@ -132,3 +132,15 @@ will read Disconnected until support for an alternate safe check is added;
 manual **Test connection** still performs an actual inference. Successful
 discovery/login is not a guarantee that a later full inference will succeed.
 No automatic 1-Hz paid inference is performed.
+
+
+### Review follow-up: removing Main without a Disconnect button
+
+The Main provider selector includes **Not configured (remove saved model)**.
+Selecting it and pressing the existing Save button sends `{kind: null}`
+and deletes the OS-vault credential, while retaining the original GUI layout
+and **not** reintroducing a Disconnect button. A modified but unsaved
+provider/URL/model/key makes Test connection unavailable with a Save-first hint;
+it must never test the previous saved adapter while appearing to test the new
+visible form. The saved engine's 1 Hz status remains a status of that saved
+configuration until Save is completed.

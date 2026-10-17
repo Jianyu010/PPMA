@@ -143,3 +143,13 @@ def test_model_gui_live_status_refresh_does_not_redraw_inputs() -> None:
     observed = json.loads(result.stdout)
     assert observed == {"initial":"Connected", "current":"Disconnected",
                         "sameInput":True, "noDisconnect":True, "reads":2}
+
+
+def test_model_clear_is_an_explicit_select_and_save_not_disconnect() -> None:
+    model = (ASSETS / "js" / "model.js").read_text(encoding="utf-8")
+    assert "Not configured (remove saved model)" in model
+    assert "remove this model and its saved API key" in model
+    assert 'if (kind === null) return { kind: null };' in model
+    assert '"Disconnect"' not in model
+    assert "isDirty(slot)" in model
+    assert "Save changes before testing" in model
