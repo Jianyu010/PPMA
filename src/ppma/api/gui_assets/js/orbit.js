@@ -185,6 +185,7 @@ export function renderOrbit(root, { onCount, openApps }) {
     let next;
     try {
       next = await apps.list();
+      if (!Array.isArray(next)) throw new TypeError("the app list is not a list");
     } catch {
       // The first read failed: say "no apps" so the home shows its empty state, not a blank.
       if (shown === null) {

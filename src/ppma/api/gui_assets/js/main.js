@@ -12,6 +12,8 @@ import { renderModel } from "./model.js";
 import { renderOrbit } from "./orbit.js";
 import { renderPrivacy } from "./privacy.js";
 
+const FIRST_LIST_WAIT_MS = 3000;
+
 const PAGES = {
   knows: { title: "What PPMA knows", eyebrow: "About you", render: renderKnows },
   model: { title: "Configure your model", render: renderModel },
@@ -161,6 +163,13 @@ async function boot() {
   // With an app linked, the home screen splits: the orbit of linked apps left, the feed right.
   let linked = null; // unknown until the orbit's first app list
   const feedView = renderFeed(feedRoot, { openApps: () => openSheet("apps"), linked: () => linked });
+  // If the first app list never answers, stop waiting after a moment: show the usual empty state.
+  setTimeout(() => {
+    if (linked === null) {
+      linked = 0;
+      feedView.redraw();
+    }
+  }, FIRST_LIST_WAIT_MS);
   renderOrbit(orbitRoot, {
     openApps: () => openSheet("apps"),
     onCount: (count) => {
