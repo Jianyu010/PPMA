@@ -48,6 +48,7 @@ from ppma_contracts.errors import (
 from ppma_contracts.explain import Explanation
 from ppma_contracts.flow import (
     Clearance,
+    ClearanceLevel,
     ClearanceRequest,
     FlowPolicy,
     LabelRequest,
@@ -355,9 +356,14 @@ async def set_clearance(
     target: str,
     body: ClearanceRequest,
     core: Annotated[Core, Depends(_get_core)],
+    runtime: Annotated[Runtime, Depends(_get_runtime)],
 ) -> Clearance:
     _check_app_id(target)
-    return await core.set_clearance(space, label, target, body.level)
+    clearance = await core.set_clearance(space, label, target, body.level)
+    if body.level is ClearanceLevel.FULL:
+        # A clearance to ``full`` on a held pair commits a wake record outside ``handle`` (#437).
+        await runtime.wake_due(space)
+    return clearance
 
 
 async def set_flow_label(

@@ -152,9 +152,87 @@ async def test_a_health_fact_is_held_from_the_calendar_until_the_owner_clears_it
             ("health", "calendar", "full")
         ]
 
-        await _meal(app)
+        # The clearance wakes the Commander (#437): the held booking issues with no new event.
         commands = await _wait_commands(app, 3)
-        assert (commands[-2].target, commands[-2].type) == ("calendar", BOOK)
+        assert ("calendar", BOOK) in [(m.target, m.type) for m in commands]
+
+
+def _decides(agent: FakeAgent) -> list[AskRequest]:
+    return v0.requests_for(agent, "command.decide")
+
+
+async def _settle(app: Any) -> None:
+    assert await app.state.runtime.settle(10.0)
+
+
+@pytest.mark.anyio
+async def test_clearing_a_held_pair_wakes_the_commander_with_the_pair(tmp_path: Path) -> None:
+    agent = _agent()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _setup(app)
+        await _meal(app)
+        await v0.stream_until(app, lambda m: m.type == UI_NOTIFY, app_id="diet")
+        await _settle(app)
+        before = len(_decides(agent))
+
+        await _owner(app, "PUT", "/clearances/health/calendar", {"level": "full"})
+        book = await v0.stream_until(app, lambda m: m.type == BOOK, app_id="calendar")
+        assert book[-1].target == "calendar"
+
+        woke = v0.block(_decides(agent)[before], "WOKE_BY")
+        assert woke["kinds"] == ["flow_cleared"]
+        assert woke["refs"] == ["flow:health/calendar"]
+        assert woke["text"].startswith("the owner cleared health for calendar (was undecided)")
+        assert f"1 command(s) were held for it, e.g. {BOOK}" in woke["text"]
+        await _settle(app)
+        assert await v0.records(app, "surface/wake/") == {}
+
+
+@pytest.mark.anyio
+async def test_clearing_a_denied_pair_wakes_the_commander(tmp_path: Path) -> None:
+    agent = _agent()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _setup(app)
+        await _owner(app, "PUT", "/clearances/health/calendar", {"level": "deny"})
+        await _meal(app)
+        await v0.stream_until(app, lambda m: m.type == UI_NOTIFY, app_id="diet")
+        await _settle(app)
+
+        await _owner(app, "PUT", "/clearances/health/calendar", {"level": "full"})
+        await v0.stream_until(app, lambda m: m.type == BOOK, app_id="calendar")
+        woke = v0.block(_decides(agent)[-1], "WOKE_BY")
+        assert "(was denied)" in woke["text"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("level", ["deny", "ask"])
+async def test_deny_or_ask_on_a_held_pair_does_not_wake(tmp_path: Path, level: str) -> None:
+    agent = _agent()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _setup(app)
+        await _meal(app)
+        await v0.stream_until(app, lambda m: m.type == UI_NOTIFY, app_id="diet")
+        await _settle(app)
+        before = len(_decides(agent))
+
+        await _owner(app, "PUT", "/clearances/health/calendar", {"level": level})
+        await _settle(app)
+        assert len(_decides(agent)) == before
+        assert await v0.records(app, "surface/wake/") == {}
+
+
+@pytest.mark.anyio
+async def test_clearing_a_pair_nothing_was_held_for_does_not_wake(tmp_path: Path) -> None:
+    agent = _agent()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _setup(app)
+        await _owner(app, "PUT", "/clearances/health/calendar", {"level": "full"})
+        await _settle(app)
+        assert _decides(agent) == []
+        # Already full: clearing again wakes nothing either.
+        await _owner(app, "PUT", "/clearances/health/calendar", {"level": "full"})
+        await _settle(app)
+        assert _decides(agent) == []
 
 
 @pytest.mark.anyio
