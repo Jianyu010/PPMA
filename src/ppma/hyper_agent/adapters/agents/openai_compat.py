@@ -6,9 +6,10 @@ One chat completion per ask: the instructions as the system message and the rend
 text appended to the conversation (spec §15). ``LLMTransientError`` passes through (it is a
 ``TransientInferenceError``); every other ``LLMError`` is permanent. Attachments are resolved
 first (``_media.resolve_attachments``: a ``data:`` URI becomes inline bytes, so a text one is
-shown inline). An inline picture of a type endpoints accept (``IMAGE_TYPES``) is sent as an
-``image_url`` part (a base64 ``data:`` URL) after the text, which then carries the generic picture
-instruction (#370); any other binary attachment is described, never sent.
+shown inline). An inline picture of a type endpoints accept (``IMAGE_TYPES``), within
+``IMAGE_BUDGET`` bytes per ask, is sent as an ``image_url`` part (a base64 ``data:`` URL) after
+the text, which then carries the generic picture instruction (#370); any other binary attachment
+is described, never sent.
 ``ModelProvenance.opened`` stays ``None``: a chat model sees what it is sent, and nothing reports
 what it looked at. Stdlib only (invariant 5).
 """
@@ -70,6 +71,10 @@ IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 (HEIC from a phone) is described, not sent, so the ask is not rejected."""
 
 
+IMAGE_BUDGET = 8 * 1024 * 1024
+"""Bytes of pictures one ask sends as image parts, in total; a picture past it is described."""
+
+
 def _accepted_image(attachment: Attachment) -> bool:
     return is_picture(attachment) and _mime(attachment) in IMAGE_TYPES
 
@@ -80,11 +85,13 @@ def _mime(attachment: Attachment) -> str:
 
 def _user_content(request: AskRequest) -> str | list[dict[str, Any]]:
     """The user message: the rendered body, plus one ``image_url`` part per inline picture."""
-    pictures = {
-        index: attachment
-        for index, attachment in enumerate(request.attachments)
-        if attachment.data is not None and _accepted_image(attachment)
-    }
+    pictures: dict[int, Attachment] = {}
+    left = IMAGE_BUDGET
+    for index, attachment in enumerate(request.attachments):
+        size = len(attachment.data or b"")
+        if attachment.data is not None and _accepted_image(attachment) and size <= left:
+            left -= size
+            pictures[index] = attachment
     body = render_body(request, shown=frozenset(pictures))
     if not pictures:
         return body

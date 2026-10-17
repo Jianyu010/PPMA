@@ -13,7 +13,7 @@ import pytest
 
 from ppma.hyper_agent.adapters.agents._render import PICTURE_INSTRUCTION
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient, LLMTransientError
-from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
+from ppma.hyper_agent.adapters.agents.openai_compat import IMAGE_BUDGET, OpenAIAgent
 from ppma.hyper_agent.ports import (
     AnswerShapeError,
     AskBudget,
@@ -258,3 +258,22 @@ def test_only_formats_a_chat_endpoint_accepts_are_sent_as_image_parts() -> None:
     assert isinstance(content, str)
     assert "- img.heic (image/heic), 6 bytes: binary, not readable by this agent" in content
     assert PICTURE_INSTRUCTION not in content
+
+
+def test_pictures_past_the_image_budget_are_described_not_sent() -> None:
+    """#372 review: like text, images have one per-ask byte budget; a picture past it is
+    described, so an oversized body does not fail the whole ask."""
+    transport = FakeTransport([_response("ok")])
+    big = b"\xff\xd8" + b"x" * IMAGE_BUDGET
+    request = _request(
+        TextShape(),
+        attachments=(
+            Attachment("small.jpg", "image/jpeg", data=b"\xff\xd8"),
+            Attachment("big.jpg", "image/jpeg", data=big),
+        ),
+    )
+    asyncio.run(_agent(transport).ask(request))
+    text_part, *images = transport.calls[0][2]["messages"][1]["content"]
+    assert len(images) == 1
+    assert "- small.jpg (image/jpeg), 2 bytes: shown with this message" in text_part["text"]
+    assert f"- big.jpg (image/jpeg), {len(big)} bytes: binary, not readable" in text_part["text"]
