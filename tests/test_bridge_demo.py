@@ -144,3 +144,39 @@ def test_missing_suite_guide_fails_before_starting_services(startup: dict[str, A
     with pytest.raises(RuntimeError, match="Update the suite"):
         demo.start(startup["path"], open_pages=False)
     assert startup["children"] == []
+
+
+def test_setup_preserves_custom_suite_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"suite": "/custom/suite", "model": "existing", "base_url": "http://model.test"}))
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr("scripts.bridge_demo.getpass.getpass", lambda _: "")
+    demo.setup(path)
+    assert json.loads(path.read_text())["suite"] == "/custom/suite"
+
+
+def test_save_does_not_follow_predictable_symlink(tmp_path: Path) -> None:
+    target = tmp_path / "target"
+    target.write_text("untouched")
+    path = tmp_path / "settings.json"
+    legacy_temp = path.with_suffix(".tmp")
+    try:
+        legacy_temp.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("Symlinks unavailable")
+    save(path, {"api_key": "secret"})
+    assert target.read_text() == "untouched"
+    assert json.loads(path.read_text())["api_key"] == "secret"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process reaping")
+def test_exited_child_is_not_alive(tmp_path: Path) -> None:
+    (tmp_path / "logs").mkdir()
+    record = spawn("short", [sys.executable, "-c", "pass"], tmp_path, dict(os.environ), tmp_path)
+    import time
+    for _ in range(100):
+        if not alive(record):
+            break
+        time.sleep(0.01)
+    assert not alive(record)
+    stop([record])
