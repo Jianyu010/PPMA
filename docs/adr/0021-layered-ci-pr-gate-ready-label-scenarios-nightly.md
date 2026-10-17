@@ -404,3 +404,42 @@ the end, to review the evidence and merge one PR. A release nobody merges blocks
   attempt counted). The `live` job in `nightly.yml` runs after `soak`, whatever the soak's result,
   on the same runner, agent and model and under the same switch. Its cap is `LIVE_MAX_CALLS` (60
   per test), and its summary joins the night's issue.
+
+## Amendment 5 (Proposed 2026-10-18, #523)
+
+Status: **Proposed** (chosen by the owner on 2026-10-17; accepted when the owner says so). Amends
+decision 4 (a green gate on a head behind `main` is stale) and Amendment 3 point 2 (the merger
+updates the oldest behind PR).
+
+**Why.** The merger merged only a head that contained the current `main`. After each merge every
+other green PR was behind, so it was updated and judged again, one at a time: N green PRs cost
+about N²/2 tier-1 runs on the hp-laptop runners, every PR branch was rewritten up to N times, and
+updating needed the owner's `PPMA_MERGE_TOKEN`. The rule guards against one thing only: two PRs
+that each pass, and that Git merges without a textual conflict, breaking `main` together (one
+renames a function, the other adds a call to the old name). A textual conflict needs no rule:
+GitHub refuses that merge.
+
+1. **`merge-gate` judges the PR's own change.** `main` moving does not make it stale. The merger
+   merges every eligible PR whose head has a green `merge-gate`, oldest first, each pinned to its
+   head, whether or not it is up to date with `main`; it never updates a branch. Merges stay
+   sequential (one merger run at a time). A PR that an earlier merge put in conflict is refused by
+   GitHub, skipped, and told on the next run.
+2. **A semantic break is a price the owner accepts for fast, parallel merging.** It is caught
+   after the merge, not before: the nightly runs tier 1 on `main` and opens a `nightly-failure`
+   issue, the contracts release runs `make check` on `main` before it tags, and a stable
+   `ppma-v*` release takes only a commit whose nightly passed (Amendment 4), so a broken `main`
+   is not released. A merge with the merge token also runs `check` on the push to `main`.
+3. Considered and rejected: a batched merge queue (test `main` + several PRs on a staging branch,
+   fast-forward on green, bisect on red; a first draft of #524). It keeps `main` always green, but
+   adds a staging branch, batch bookkeeping and bisection to the merger for a failure the owner
+   expects to be rare.
+
+**Consequences.**
+- One tier-1 run per PR head, never more; a PR's branch is never rewritten by CI, so its review
+  and `ready` stay on the head that was judged.
+- `main` can be red between a semantic break and its fix (at most until the next nightly reports
+  it). Whoever fixes it does so in an ordinary PR.
+- `PPMA_MERGE_TOKEN` is only needed for PRs that change `.github/workflows/` (the workflow token
+  may not merge those) and to start push workflows on `main`.
+- Decision 4's ruleset, when the repository goes public, requires `merge-gate` but not an
+  up-to-date branch.

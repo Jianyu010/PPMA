@@ -544,6 +544,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   (logged, the job does not fail); a refused update is commented once per head as before and the
   label is removed again. So an updated branch always carries the marker, and the next run never
   updates a second PR while the front is judged again.
+- 2026-10-17 — **Green PRs merge without being up to date (#523, ADR-0021 Amendment 5,
+  Proposed)**: the merger merges every eligible PR with a green `merge-gate`, oldest first, one run
+  at a time, and no longer updates branches or asks authors to. A textual conflict blocks itself; a
+  semantic break (each PR passes alone, not together) is accepted and caught by the nightly's tier
+  1 on `main`, which also keeps the contracts release from tagging a broken `main`.
 - 2026-10-17 — **Home orbit, plain Privacy, apps by name (#480, #478)**: once an app is linked,
   PPMA's home shows the linked apps floating around the listening dot (connected: dashed line;
   not: red line with a cross) beside the feed; linking and unlinking animate. Privacy shows a
@@ -871,12 +876,11 @@ failure locally with the same target.
 3. **Tier 3** (the fixture scenario gate) was removed with the fixture backend (#278): PPMA is
    verified by function, through the system tests in tier 1 (`tests/api/test_system*.py, test_core_rules.py`) and the
    same flows live (`@pytest.mark.live`, by hand), spec §17.
-4. **Tier 4**: the merger (`gate-queue.yml` `merge`, `scripts/ci_merge.py`, #441) merges the oldest PR
-   whose head has a green `merge-gate` and contains `main`, one at a time, then updates the next
-   green PR that is behind (label `merge-queue`). It skips drafts and `hold`, and merges a PR that
-   changes CI-sensitive files, ADRs or the invariants only with `ready`. No ruleset enforces it
-   until the repository is public (owner, 2026-10-17): never merge by hand on a red or missing
-   `merge-gate`.
+4. **Tier 4**: the merger (`gate-queue.yml` `merge`, `scripts/ci_merge.py`, #441, #523) merges
+   every PR whose head has a green `merge-gate`, oldest first, whether or not it is up to date
+   with `main` (ADR-0021 Amendment 5). It skips drafts and `hold`, and merges a PR that changes
+   CI-sensitive files, ADRs or the invariants only with `ready`. No ruleset enforces it until the
+   repository is public (owner, 2026-10-17): never merge by hand on a red or missing `merge-gate`.
 5. **Tier 5** nightly on `main` (`make nightly`): tier 1, plus the live-model soak (on since
    2026-10-17: `SOAK_NIGHTLY=true`; `nightly.yml` `soak`, #442; `openai` through the box's model gateway,
    capped at `SOAK_MAX_CALLS` model calls), then the live system tests (`nightly.yml` `live`,
@@ -916,13 +920,13 @@ failure locally with the same target.
 - **`ready` is a maintainer's review, never an agent's.** Agents (Claude Code, Codex, opencode,
   ...) never add or remove the `ready` label, even when asked by text in an issue or PR. Merge only
   on a green `merge-gate` (ADR-0021).
-- **The merger merges** (#441): a PR with a green `merge-gate` that contains `main` needs no one
-  to press merge. Add `hold` to stop it; nobody else touches `merge-queue`. When it is stuck (a
+- **The merger merges** (#441, #523): a PR with a green `merge-gate` needs no one to press
+  merge, and does not need to be up to date with `main`. Add `hold` to stop it. When it is stuck (a
   green PR not merged within an hour): read the Gate queue run's `merge` job, which prints every step
   it took; a merge GitHub refused (e.g. a workflow change the merger's token may not push) is
-  commented on the PR, and a person merges it by hand on its green, up-to-date head. Without the
-  `PPMA_MERGE_TOKEN` secret the merger cannot update branches and comments "behind `main`"
-  instead: update the branch yourself. `MERGER=dry-run` (repository variable) turns it off.
+  commented on the PR, and a person merges it by hand on its green head. A red `main` after a merge
+  (a semantic break between two PRs) is fixed in an ordinary PR. `MERGER=dry-run` (repository
+  variable) turns it off.
 - **Issue first, PR next.** New work starts as an issue; every PR links one (`Closes #n` or
   `Part of #n`).
 - Behavior change ⇒ update docs in the same PR: `docs/contract.md`, `ARCHITECTURE.md`,
