@@ -55,10 +55,17 @@ def setup(path: Path) -> None:
     print(f"Saved local configuration in {path}. Do not share this file.")
 
 
-def ready(client: httpx.Client, url: str, records: list[dict[str, Any]]) -> None:
-    """Require a real successful API read and fail early when a launched process exits."""
+def ready(
+    client: httpx.Client,
+    url: str,
+    records: list[dict[str, Any]],
+    cancel: Path | None = None,
+) -> None:
+    """Require a real successful API read and fail early on process exit or cancellation."""
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
+        if cancel is not None and cancel.exists():
+            raise RuntimeError("Demo startup cancelled by stop request.")
         if any(not alive(record) for record in records):
             raise RuntimeError("A service exited during startup; see the demo logs.")
         try:
@@ -75,17 +82,36 @@ def start(path: Path, *, open_pages: bool) -> None:
     if not path.exists():
         raise RuntimeError("Run python -m scripts.bridge_demo setup once first.")
     root = path.parent
-    with launcher_lock(root / "launcher.lock"):
-        _start_locked(path, root, open_pages=open_pages)
+    # Serialize starts only. stop() uses a cancellation marker plus a short state lock,
+    # so a stuck readiness probe can still be cancelled by the documented stop command.
+    with launcher_lock(root / "startup.lock"):
+        base, feed_port, app_ports, owner = _start_serialized(path, root)
+
+    print("Demo is ready. Link apps in PPMA; existing links resume automatically.")
+    print(f"PPMA: {base}/app/ | Feed: http://127.0.0.1:{feed_port}/")
+    print(f"Logs: {root / 'logs'}")
+    if open_pages:
+        try:
+            webbrowser.open(base + "/app/#token=" + owner)
+            for app_port in (app_ports["diet"], app_ports["calendar"], feed_port):
+                webbrowser.open(f"http://127.0.0.1:{app_port}/")
+        except (OSError, webbrowser.Error) as exc:
+            print(f"Demo browser warning: {exc}", file=sys.stderr)
 
 
-def _start_locked(path: Path, root: Path, *, open_pages: bool) -> None:
-    """Run the read-check-spawn-save startup sequence while the lifecycle lock is held."""
+def _start_serialized(
+    path: Path, root: Path
+) -> tuple[str, int, dict[str, int], str]:
+    """Start one stack while a separate startup-only lock prevents overlapping starts."""
     config = json.loads(path.read_text(encoding="utf-8"))
     state = root / "processes.json"
-    previous = json.loads(state.read_text(encoding="utf-8")) if state.exists() else []
-    if any(alive(record) for record in previous):
-        raise RuntimeError("This demo is already running. Use status or stop first.")
+    state_lock = root / "launcher.lock"
+    cancel = root / "stop-requested.json"
+    with launcher_lock(state_lock, blocking=True):
+        cancel.unlink(missing_ok=True)
+        previous = json.loads(state.read_text(encoding="utf-8")) if state.exists() else []
+        if any(alive(record) for record in previous):
+            raise RuntimeError("This demo is already running. Use status or stop first.")
     if not isinstance(config, dict):
         raise RuntimeError("Demo settings must be a JSON object.")
     suite_value = config.get("suite")
@@ -113,6 +139,8 @@ def _start_locked(path: Path, root: Path, *, open_pages: bool) -> None:
         name: valid_port(configured_apps.get(name, default), name) for name, default in APPS.items()
     }
     feed_port = valid_port(config.get("feed_port", 8099), "feed")
+    # Validate duplicates and obvious conflicts before doing any work. Each service is
+    # probed again immediately before spawn to close the long PPMA-readiness race window.
     check_ports([port, *app_ports.values(), feed_port])
     for name in (*APPS, "megaentrance"):
         if not (suite / "apps" / name / "ui" / "dist" / "index.html").is_file():
@@ -149,9 +177,25 @@ def _start_locked(path: Path, root: Path, *, open_pages: bool) -> None:
     )
     records: list[dict[str, Any]] = []
 
-    def launch(name: str, args: list[str], cwd: Path, environment: dict[str, str]) -> None:
-        records.append(spawn(name, args, cwd, environment, root))
-        save(state, records)
+    def ensure_not_cancelled() -> None:
+        if cancel.exists():
+            raise RuntimeError("Demo startup cancelled by stop request.")
+
+    def launch(
+        name: str,
+        args: list[str],
+        cwd: Path,
+        environment: dict[str, str],
+        service_port: int,
+    ) -> None:
+        # The short state lock coordinates with stop(): after stop writes the cancel
+        # marker, no later launch can pass this check and append a new untracked process.
+        with launcher_lock(state_lock, blocking=True):
+            ensure_not_cancelled()
+            check_ports([service_port])
+            record = spawn(name, args, cwd, environment, root)
+            records.append(record)
+            save(state, records)
 
     try:
         launch(
@@ -176,24 +220,28 @@ def _start_locked(path: Path, root: Path, *, open_pages: bool) -> None:
             ],
             ROOT,
             ppma_env,
+            port,
         )
         with httpx.Client(
             trust_env=False, timeout=4, headers={"Authorization": f"Bearer {owner}"}
         ) as client:
             # Probe PPMA itself, not the Bridge app listing, which may contact stale linked apps.
-            ready(client, base + "/app/", records)
+            ready(client, base + "/app/", records, cancel)
             for name, app_port in app_ports.items():
                 launch(
                     name,
                     [suite_python, "-m", f"{name}_app.main"],
                     suite,
                     {**app_env, f"{name.upper()}_PORT": str(app_port)},
+                    app_port,
                 )
+            ensure_not_cancelled()
             receipt = client.put(
                 base + "/v0/apps/megaentrance/manifest",
                 json={"app": "megaentrance", "version": "0.1.0", "display_name": "Mega-entrance"},
             )
             receipt.raise_for_status()
+            ensure_not_cancelled()
             credential = client.post(
                 base + "/v0/apps/megaentrance/token", json={"revoke_previous": True}
             )
@@ -214,31 +262,45 @@ def _start_locked(path: Path, root: Path, *, open_pages: bool) -> None:
                     "PPMA_TOKEN": token_data["token"],
                     "MEGAENTRANCE_PORT": str(feed_port),
                 },
+                feed_port,
             )
             # Readiness probes must not forward the owner's bearer to an App.
             with httpx.Client(trust_env=False, timeout=4) as app_client:
-                ready(app_client, f"http://127.0.0.1:{feed_port}/api/feed", records)
+                ready(app_client, f"http://127.0.0.1:{feed_port}/api/feed", records, cancel)
                 for app_port in app_ports.values():
-                    ready(app_client, f"http://127.0.0.1:{app_port}/docs", records)
+                    ready(app_client, f"http://127.0.0.1:{app_port}/docs", records, cancel)
+            ensure_not_cancelled()
     except BaseException:
         try:
             stop(records)
         except Exception as exc:
             print(f"Demo cleanup warning: {exc}", file=sys.stderr)
         finally:
-            save(state, [record for record in records if alive(record)])
+            with launcher_lock(state_lock, blocking=True):
+                save(state, [record for record in records if alive(record)])
         raise
 
-    print("Demo is ready. Link apps in PPMA; existing links resume automatically.")
-    print(f"PPMA: {base}/app/ | Feed: http://127.0.0.1:{feed_port}/")
-    print(f"Logs: {root / 'logs'}")
-    if open_pages:
-        try:
-            webbrowser.open(base + "/app/#token=" + owner)
-            for app_port in (app_ports["diet"], app_ports["calendar"], feed_port):
-                webbrowser.open(f"http://127.0.0.1:{app_port}/")
-        except (OSError, webbrowser.Error) as exc:
-            print(f"Demo browser warning: {exc}", file=sys.stderr)
+    return base, feed_port, app_ports, owner
+
+
+def stop_demo(path: Path) -> None:
+    """Request startup cancellation, stop the current owned snapshot, and reconcile state."""
+    root = path.parent
+    state = root / "processes.json"
+    state_lock = root / "launcher.lock"
+    cancel = root / "stop-requested.json"
+    # Write cancellation before waiting for the state lock. A launch already inside its
+    # short critical section will save its record before we read the snapshot; later
+    # launches observe the marker and abort.
+    save(cancel, {"requested": True})
+    with launcher_lock(state_lock, blocking=True):
+        records = json.loads(state.read_text(encoding="utf-8")) if state.exists() else []
+    try:
+        stop(records)
+    finally:
+        with launcher_lock(state_lock, blocking=True):
+            current = json.loads(state.read_text(encoding="utf-8")) if state.exists() else []
+            save(state, [record for record in current if alive(record)])
 
 
 def main() -> int:
@@ -259,10 +321,7 @@ def main() -> int:
         else:
             state = path.parent / "processes.json"
             if args.action == "stop":
-                with launcher_lock(path.parent / "launcher.lock"):
-                    records = json.loads(state.read_text(encoding="utf-8")) if state.exists() else []
-                    stop(records)
-                    save(state, [])
+                stop_demo(path)
                 print("Stopped services owned by this launcher. Data/configuration kept.")
             else:
                 records = json.loads(state.read_text(encoding="utf-8")) if state.exists() else []
