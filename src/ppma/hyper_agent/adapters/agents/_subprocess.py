@@ -152,6 +152,7 @@ async def run_subprocess(call: Invocation) -> CompletedRun:
         raise
     return CompletedRun(process.returncode or 0, stdout, stderr)
 
+
 def scrub_env(environ: Mapping[str, str]) -> dict[str, str]:
     """A copy of ``environ`` without ``SCRUBBED_ENV`` (session markers and the owner token)."""
     blocked = {key.casefold() for key in SCRUBBED_ENV}

@@ -1,6 +1,8 @@
 """Offline Windows process-lifecycle regressions (no CLI login or model requests)."""
 
 import asyncio
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -47,7 +49,7 @@ async def test_windows_cli_creation_and_descendant_cleanup(
 ) -> None:
     """Windows cannot pass start_new_session or call os.killpg."""
     monkeypatch.setattr(process, "_windows", lambda: True)
-    monkeypatch.setattr(process.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, raising=False)
+    monkeypatch.setattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, raising=False)
     child = _Child(timeout=times_out)
     launches: list[tuple[tuple[object, ...], dict[str, object]]] = []
 
@@ -98,7 +100,7 @@ def test_windows_launcher_never_implicitly_disables_sandbox() -> None:
     assert "if (-not $AllowUnsandboxedCli)" in content
     assert '$env:PPMA_AGENT_SANDBOX = "off"' in content
     assert "finally {" in content
-    assert 'Run \'$binary login\'' in content
+    assert "Run '$binary login'" in content
 
 
 @pytest.mark.parametrize(
@@ -122,7 +124,7 @@ def test_windows_npm_cli_uses_node_not_cmd_shell(
     def which(command: str) -> str | None:
         return {name: str(shim), "node": node}.get(command)
 
-    monkeypatch.setattr(process.shutil, "which", which)
+    monkeypatch.setattr(shutil, "which", which)
     # The schema contains CMD metacharacters, but is never parsed by cmd.exe.
     argv = (name, "exec", "--json-schema", '{"a":"x&y|z"}')
     assert process.windows_cli_argv(argv) == (node, str(script), *argv[1:])
@@ -134,7 +136,7 @@ def test_unknown_windows_cli_batch_shim_fails_closed(
     monkeypatch.setattr(process, "_windows", lambda: True)
     shim = tmp_path / "claude.cmd"
     shim.write_text("@echo off")
-    monkeypatch.setattr(process.shutil, "which", lambda cmd: str(shim))
+    monkeypatch.setattr(shutil, "which", lambda cmd: str(shim))
     with pytest.raises(OSError, match="cannot be invoked safely"):
         process.windows_cli_argv(("claude", "-p"))
 
@@ -144,7 +146,7 @@ def test_windows_native_executable_is_not_rewritten(
 ) -> None:
     monkeypatch.setattr(process, "_windows", lambda: True)
     executable = str(tmp_path / "codex.exe")
-    monkeypatch.setattr(process.shutil, "which", lambda _: executable)
+    monkeypatch.setattr(shutil, "which", lambda _: executable)
     assert process.windows_cli_argv(("codex", "exec", "-")) == (executable, "exec", "-")
 
 
@@ -153,7 +155,7 @@ async def test_windows_cancellation_reaps_cli_descendants(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(process, "_windows", lambda: True)
-    monkeypatch.setattr(process.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, raising=False)
+    monkeypatch.setattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, raising=False)
 
     class _PendingChild(_Child):
         async def communicate(self, data: bytes) -> tuple[bytes, bytes]:
