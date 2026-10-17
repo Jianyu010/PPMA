@@ -19,9 +19,9 @@ from scripts.ci_upgrade import (
     missing,
     run,
     seeded_enough,
+    set_version as give_candidate_version,
     snapshot,
     ulid,
-    set_version as give_candidate_version,
 )
 
 
