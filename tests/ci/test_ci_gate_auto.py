@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from scripts.ci_gate import (
+    BASE_CHANGED,
     HOLD,
     LABEL,
     REVIEW_AUTHOR,
@@ -70,6 +71,7 @@ class FakeGitHub(GitHub):
         self.posted: list[tuple[str, str, str]] = []
         self.base_changed = ""
         self.gates: dict[str, str] = {}
+        self.waited: bool | None = None
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
         if path.startswith("/statuses/"):
@@ -78,7 +80,8 @@ class FakeGitHub(GitHub):
             )
         return None
 
-    def pull(self, number: int) -> dict[str, Any]:
+    def pull(self, number: int, wait: bool = True) -> dict[str, Any]:
+        self.waited = wait
         return self.pr
 
     def files(self, number: int) -> list[str]:
@@ -307,6 +310,41 @@ def test_the_sweep_re_checks_only_what_the_automatic_route_posted() -> None:
     gh.gates[SHA] = "automatic route: 1 unresolved Codex P0/P1 thread(s)"
     sweep(gh, REQUIRED, "run")  # the thread was resolved since
     assert gh.posted[-1][1] == "success"
+
+
+def test_the_sweep_leaves_an_uncomputed_mergeable_for_the_next_sweep() -> None:
+    gh = FakeGitHub()
+    gh.gates[SHA] = "tier 1 passed and the AI review is clean (automatic)"
+    gh.pr["mergeable"] = None
+    sweep(gh, REQUIRED, "run")
+    assert gh.waited is False
+    assert gh.posted == []  # no 30 s wait, and the gate is not flipped on a guess
+    auto(gh, 7, REQUIRED, "run")  # an event-driven run still waits and then says why
+    assert gh.waited is True
+    assert gh.posted[-1][1] == "pending"
+
+
+def test_the_sweep_stops_when_its_budget_is_spent() -> None:
+    gh = FakeGitHub()
+    gh.gates[SHA] = "automatic route: 1 unresolved Codex P0/P1 thread(s)"
+    sweep(gh, REQUIRED, "run", budget_s=0)
+    assert gh.posted == []
+
+
+def test_a_base_change_without_ready_sets_the_gate_pending() -> None:
+    gh = FakeGitHub()
+    event = {
+        "action": "edited",
+        "changes": {"base": {"ref": {"from": "main"}}},
+        "sender": {"login": "someone"},
+        "pull_request": {"number": 7, "head": {"sha": SHA}, "labels": []},
+    }
+    assert guard(gh, event, REQUIRED, "run") is False
+    assert gh.posted == [(SHA, "pending", "automatic route: " + BASE_CHANGED)]
+    gh = FakeGitHub()
+    event["changes"] = {"title": {"from": "old"}}
+    assert guard(gh, event, REQUIRED, "run") is False
+    assert gh.posted == []  # a title or body edit leaves the automatic route's evidence valid
 
 
 def test_review_threads_are_read_page_by_page() -> None:
