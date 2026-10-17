@@ -28,6 +28,11 @@ export function setSetupToken(token) {
   setupToken = token || null;
 }
 
+/** Owner credentials are held in memory only, never URL or persistent storage. */
+export function hasSetupToken() {
+  return Boolean(setupToken);
+}
+
 /** Which backend answered each area last: { mode: "live" | "preview", reason: string | null }. */
 export const sources = {
   engines: { mode: "preview", reason: "not checked yet" },
