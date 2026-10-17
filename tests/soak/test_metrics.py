@@ -28,9 +28,18 @@ def _observation() -> Observation:
                 "live": {"asks": 6, "calls": 8, "input_tokens": 100, "output_tokens": 10},
                 "hits": {"asks": 0, "calls": 0, "input_tokens": 0, "output_tokens": 0},
                 "misses": 0,
-                "failures": {"transient": 2, "permanent": 1},
+                "failures": {"transient": 2, "permanent": 2, "not_cleared": 1},
                 "tasks": {"ingest.gate": {"live": 2, "hits": 0, "calls": 2}},
-            }
+            },
+            "flow": {
+                "holds": {
+                    "total": 3,
+                    "ask": 2,
+                    "deny": 1,
+                    "pairs": [{"label": "health", "target": "calendar", "ask": 2, "deny": 1}],
+                },
+                "refused": {"total": 1, "tasks": {"ingest.extract": 1}},
+            },
         },
         phases={"history": 1.0, "operations": 2.5},
     )
@@ -39,13 +48,20 @@ def _observation() -> Observation:
 def test_measure_counts_calls_reasks_retries_and_decisions() -> None:
     metrics = measure(_observation())
     assert {name: metrics[name] for name in THRESHOLDS} == {
-        "model_calls": 11,
+        "model_calls": 11,  # 8 live + 3 failed asks, less the refusal that reached no engine
         "correction_rate": 0.3333,
         "retries": 2,
-        "failed_asks": 1,
+        "failed_asks": 2,
         "failed_decisions": 1,
         "empty_decisions": 1,
         "asks_per_event": 2.0,
+        "flow_holds": 3,
+        "engine_refusals": 1,
+    }
+    assert (metrics["flow_holds_ask"], metrics["flow_holds_deny"]) == (2, 1)
+    assert metrics["flow"] == {
+        "holds": [{"label": "health", "target": "calendar", "ask": 2, "deny": 1}],
+        "refused": {"ingest.extract": 1},
     }
     assert metrics["reasks"] == 2, "of the answered asks"
     assert metrics["events"] == 3, "two app events and one outcome"
@@ -85,6 +101,15 @@ def test_compare_lists_only_the_metrics_past_their_threshold() -> None:
 
 def test_compare_from_zero_breaches_on_any_relative_rise() -> None:
     assert compare(_metrics(model_calls=0), _metrics(model_calls=1))["breaches"] == ["model_calls"]
+
+
+def test_a_metric_the_previous_night_lacked_has_no_baseline() -> None:
+    """A metric added later (#437) is not compared against an invented zero."""
+    previous = _metrics()
+    del previous["flow_holds"], previous["engine_refusals"]
+    result = compare(previous, _metrics(flow_holds=4, engine_refusals=1))
+    assert "flow_holds" not in result["metrics"]
+    assert result["breaches"] == []
 
 
 def test_compare_with_no_previous_night_has_no_breaches() -> None:
