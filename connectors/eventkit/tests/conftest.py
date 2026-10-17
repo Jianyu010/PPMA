@@ -1,4 +1,4 @@
-"""A fake PPMA (HTTP transport) and a fixed clock, so connector tests run offline."""
+"""A fake PPMA (HTTP transport), a fake asker and a fixed clock, so tests run offline."""
 
 import json
 from collections.abc import Callable
@@ -7,12 +7,39 @@ from typing import Any
 
 import httpx
 import pytest
+from ppma_bridge.client import ContractClient
 
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
-from ppma_eventkit.client import ContractClient
+from ppma_eventkit.connector import EventKitClient
 
 NOW = datetime(2026, 10, 19, 9, 0, tzinfo=UTC)
+
+
+class FakeAsker:
+    """An asker that returns scripted answers and records what it was shown."""
+
+    def __init__(self, answers: list[str | None] | None = None) -> None:
+        self.answers = list(answers or [])
+        self.asked: list[tuple[str, str, list[str], float]] = []
+        self.notifications: list[tuple[str, str, str | None]] = []
+
+    async def notify(self, title: str, body: str, subtitle: str | None = None) -> None:
+        self.notifications.append((title, body, subtitle))
+
+    async def choose(
+        self, title: str, prompt: str, buttons: list[str], timeout_s: float
+    ) -> str | None:
+        self.asked.append((title, prompt, buttons, timeout_s))
+        return self.answers.pop(0) if self.answers else None
+
+    async def text(self, title: str, prompt: str, timeout_s: float) -> str | None:
+        return self.answers.pop(0) if self.answers else None
+
+    async def pick(
+        self, title: str, prompt: str, options: list[str], timeout_s: float
+    ) -> str | None:
+        return self.answers.pop(0) if self.answers else None
 
 
 class FakePpma:
@@ -24,7 +51,7 @@ class FakePpma:
         self.attempted: list[str] = []
         self.fail_posts = 0
         self.manifests: list[dict[str, Any]] = []
-        self.frames: list[str] = []
+        self.stream_body = b""
         self.stream_headers: list[dict[str, str]] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
@@ -48,18 +75,17 @@ class FakePpma:
                 return httpx.Response(503)
             self.batch_sizes.append(len(messages))
             self.posted.extend(messages)
-            return httpx.Response(200, json={"accepted": [m["id"] for m in messages]})
+            return httpx.Response(202, json={"accepted": [m["id"] for m in messages]})
         if request.method == "GET" and path.endswith("/stream"):
             self.stream_headers.append(dict(request.headers))
-            body = "".join(self.frames)
-            self.frames = []
+            body, self.stream_body = self.stream_body, b""
             return httpx.Response(
-                200, text=": hb\n\n" + body, headers={"content-type": "text/event-stream"}
+                200, content=b": hb\n\n" + body, headers={"content-type": "text/event-stream"}
             )
         return httpx.Response(404)
 
     def client(self) -> ContractClient:
-        return ContractClient(
+        return EventKitClient(
             "http://127.0.0.1:8765",
             "app-token",
             space="me",
