@@ -576,6 +576,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   sidecar (the old folder comes back if PPMA does not start). Preview shows no backup and exports
   nothing. Restore stays `ppma restore` (server stopped). No contract change.
 
+- 2026-10-17 — **Availability review fixes (#404)**: transition writes release the projection
+  lock; polls stay serialized. Local settle retries observation errors and times out on
+  persistent failure. The Apps router's observer is optional. Projection cursors remain
+  process-local: each restart rebuilds from the ledger history.
+
 ## 3. Read before working
 
 | Task | Read |
@@ -700,8 +705,8 @@ The contract is what app repos depend on. Treat every change as a public API cha
 
 Rules: new fields are optional with defaults; never rename or retype a field in place (add new,
 deprecate old); new message types use a namespace (`<app>.*`, or reserved `ppma.*`, `command.*`,
-`user.*`, `policy.*`, `import.*`, `ui.*`, `resources.*`, `converse.*`); one tool per effect
-(`add_block` / `delete_block`).
+`user.*`, `policy.*`, `import.*`, `ui.*`, `resources.*`, `converse.*`, `app.*`); one tool per
+effect (`add_block` / `delete_block`).
 
 ## 7. Working on core
 

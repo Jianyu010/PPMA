@@ -16,6 +16,12 @@ Every addition is additive for a tolerant reader.
   `LabelSetting`). New models: `Sensitivity`, `ClearanceLevel`, `ClearanceRequest`, `Clearance`,
   `LabelRequest`, `LabelSetting`, `PendingFlow`, `FlowPolicy`. An app token gets 403.
 
+### 0.5.0
+- `app.status {state: ok | degraded | disconnected, reason, since}` reports upstream
+  availability through ordinary app-authenticated ingress (#391, #290).
+- Reserve `app` as a standard namespace; an app id of `app` is no longer accepted
+  (0.x minor bump). Transport observations remain PPMA-internal events.
+
 ## 0.4.0 — 2026-10-17
 Minor bump (0.x): auth v0 (ADR-0030, PPMA#332). Every addition is additive for a tolerant reader;
 the minor bump marks the new routes and that a strict backend now refuses what dev auth allowed.

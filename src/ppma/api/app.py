@@ -491,7 +491,7 @@ def create_app(
         app.include_router(imports_router(guards))
         app.include_router(feed_router(views, guards))
         if apps is not None:
-            app.include_router(apps_router(apps, guards))
+            app.include_router(apps_router(apps, guards, liveness=runtime.liveness))
     mount_gui(app)
     if engine_settings is not None:
         if setup_token is None:

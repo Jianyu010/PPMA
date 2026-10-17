@@ -27,6 +27,7 @@ from ppma.core.flow.labels import SENSITIVE
 from ppma.core.ingestor.ingestor import Ingestor, event_summary
 from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote, event_app_refs
 from ppma.core.ingestor.surfaces import wake_key
+from ppma.core.liveness import STREAM_STATUS, StreamStatus
 from ppma.core.records import flow_sources
 from ppma.core.surface.entry import UNKNOWN_SOURCE, JsonValue
 from ppma.core.surface.render import render_surface, split
@@ -165,9 +166,25 @@ class Events:
     # ------------------------------------------------------------------ intake
     async def ingest(self, space: str, message: Message) -> Handled:
         """A plain app or user event: gate (unless rule 1), extract, jurisdiction, one commit."""
-        proposal = await self._ingestor.ingest(
-            space, message, skip_gate=skip_gate(message), decision_id=self._ids()
-        )
+        if (
+            message.source.app == "ppma"
+            and message.type == STREAM_STATUS
+            and (status := StreamStatus.model_validate(message.payload)).initial
+            and status.state == "ok"
+        ):
+            # Establishing transport alone says nothing new about the user's world.
+            # Keep its skeleton/provenance, using the existing model-free record seam.
+            # A confirmed outage and recovery do go through ordinary memory intake.
+            proposal = await self._ingestor.record(
+                space,
+                message,
+                decision_id=self._ids(),
+                summary=f"First command stream observed for {status.app}.",
+            )
+        else:
+            proposal = await self._ingestor.ingest(
+                space, message, skip_gate=skip_gate(message), decision_id=self._ids()
+            )
         handled = await self._commit_proposal(space, message, proposal, decision_id=None)
         return await self.after_entries(space, handled, trigger=message.id)
 
