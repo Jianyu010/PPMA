@@ -277,3 +277,13 @@ def test_pictures_past_the_image_budget_are_described_not_sent() -> None:
     assert len(images) == 1
     assert "- small.jpg (image/jpeg), 2 bytes: shown with this message" in text_part["text"]
     assert f"- big.jpg (image/jpeg), {len(big)} bytes: binary, not readable" in text_part["text"]
+
+
+def test_an_empty_picture_is_described_not_sent() -> None:
+    """#372 review: an image part with no bytes is invalid and would fail the whole ask."""
+    transport = FakeTransport([_response("ok")])
+    request = _request(TextShape(), attachments=(Attachment("e.jpg", "image/jpeg", data=b""),))
+    asyncio.run(_agent(transport).ask(request))
+    content = transport.calls[0][2]["messages"][1]["content"]
+    assert isinstance(content, str)
+    assert "- e.jpg (image/jpeg), 0 bytes: binary, not readable by this agent" in content

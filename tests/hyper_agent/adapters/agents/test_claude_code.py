@@ -610,3 +610,19 @@ def test_a_long_non_ascii_name_still_makes_a_valid_file_name() -> None:
     (name,) = seen["files"]
     assert len(name.encode("utf-8")) <= 120
     assert name.endswith(".jpg")
+
+
+def test_the_transcript_keeps_no_tool_result_content() -> None:
+    """#372 review: a Read result echoes the file; parsing keeps ids, names and errors only."""
+    from ppma.hyper_agent.adapters.agents import claude_code
+
+    big = {"type": "tool_result", "tool_use_id": "t1", "content": "A" * 100_000}
+    stdout = b"not json\n" + _stream(  # a stray line is skipped
+        _read("t1", "/w/0-x.jpg"),
+        {"type": "user", "message": {"content": [big]}},
+        result=_result(text="ok"),
+    )
+    result, opened = claude_code._transcript(stdout)
+    assert result is not None
+    assert result["result"] == "ok"
+    assert opened == frozenset({"/w/0-x.jpg"})

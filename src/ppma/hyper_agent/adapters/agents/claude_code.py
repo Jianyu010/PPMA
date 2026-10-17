@@ -221,7 +221,7 @@ class ClaudeCodeAgent:
 
     def _parse(self, run: CompletedRun) -> tuple[RawAnswer, frozenset[str]]:
         """The answer, and the paths the model read with a ``Read`` call that succeeded."""
-        result, read = _transcript(run.stdout.decode("utf-8", errors="replace"))
+        result, read = _transcript(run.stdout)
         if result is None:
             tail = run.stderr.decode("utf-8", errors="replace").strip()[-_STDERR_TAIL:]
             raise PermanentInferenceError(
@@ -249,22 +249,23 @@ class ClaudeCodeAgent:
         return raw, read
 
 
-def _transcript(stdout: str) -> tuple[Mapping[str, Any] | None, frozenset[str]]:
+def _transcript(stdout: bytes) -> tuple[Mapping[str, Any] | None, frozenset[str]]:
     """Read a ``stream-json`` transcript: the last ``result`` event, and the paths of the
-    ``Read`` calls whose result was not an error. A single JSON object is taken as the result."""
-    events: list[Any] = []
-    for line in stdout.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            events.append(json.loads(line))
-        except ValueError:
-            continue
+    ``Read`` calls whose result was not an error. A single JSON object is taken as the result.
+
+    Lines are parsed one at a time and only tool ids, paths and error flags are kept: a ``Read``
+    result echoes the file it read, so no parsed event outlives its line.
+    """
     result: Mapping[str, Any] | None = None
     reads: dict[str, str] = {}
     failed: set[str] = set()
-    for event in events:
+    for line in stdout.splitlines():
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
         if not isinstance(event, Mapping):
             continue
         kind = event.get("type")

@@ -89,7 +89,7 @@ def _user_content(request: AskRequest) -> str | list[dict[str, Any]]:
     left = IMAGE_BUDGET
     for index, attachment in enumerate(request.attachments):
         size = len(attachment.data or b"")
-        if attachment.data is not None and _accepted_image(attachment) and size <= left:
+        if attachment.data is not None and _accepted_image(attachment) and 0 < size <= left:
             left -= size
             pictures[index] = attachment
     body = render_body(request, shown=frozenset(pictures))
