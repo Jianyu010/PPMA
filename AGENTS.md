@@ -595,6 +595,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   starts wakes nothing any more (`revoke` only fails the gate after an unsuccessful run, and the
   merger counts a green gate only while `check` and `hygiene` still pass on the head), and every
   Gate checkout gives up after 2 minutes instead of the job's 5.
+- 2026-10-17 — **Tier 1 fetches no git (#518, part of #342)**: hp-laptop often reaches
+  api.github.com and codeload while github.com times out, so `actions/checkout` stalled or failed
+  tier 1. `check` and `hygiene` take the API tarball at `github.sha`; `scripts/ci_api.py` gets
+  the rest by API: the `contracts-v*` tags merged into HEAD and the base `openapi.json`
+  (`make contracts-breaking BREAKING_ARGS=--tags-dir DIR`), hygiene's changed paths
+  (`pulls/N/files`; `ci_hygiene.py` stays byte-identical with the suite's), and each non-merge PR
+  commit's added lines from the PR patch, scanned by `gitleaks dir`. Locally nothing changes.
 
 ## 3. Read before working
 
