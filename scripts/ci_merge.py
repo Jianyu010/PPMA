@@ -142,12 +142,40 @@ def person_reason(gh: GitHub, pull: dict[str, Any]) -> str | None:
 
 
 def gate_state(gh: GitHub, sha: str) -> str:
-    """``merge-gate``'s state on ``sha`` (``missing`` when it has none)."""
-    data = gh.call("GET", f"/commits/{sha}/status") or {}
-    for status in data.get("statuses") or []:
-        if status.get("context") == CONTEXT:
-            return str(status.get("state") or "missing")
-    return "missing"
+    """``merge-gate``'s newest state on ``sha`` (``missing`` when it has none).
+
+    The combined status lists one status per context, but the newest is picked by time anyway, so
+    a stale ``success`` can never outrank a later ``pending`` or ``failure``.
+    """
+    data = gh.call("GET", f"/commits/{sha}/status?per_page=100") or {}
+    found = [s for s in data.get("statuses") or [] if s.get("context") == CONTEXT]
+    if not found:
+        return "missing"
+    newest = max(found, key=lambda s: str(s.get("updated_at") or s.get("created_at") or ""))
+    return str(newest.get("state") or "missing")
+
+
+def still_mergeable(gh: GitHub, number: int, sha: str) -> str | None:
+    """Why a PR planned for merging may no longer merge (``None`` when it still may).
+
+    One run merges several PRs, so the snapshot ``facts`` read can be old by the time a later PR's
+    turn comes: a ``hold`` or a draft conversion since, a new push, or a gate that is no longer
+    green (a ``ready`` removed, a failed re-run) stops that merge.
+    """
+    pull = gh.call("GET", f"/pulls/{number}") or {}
+    labels = {label.get("name") for label in pull.get("labels") or []}
+    if pull.get("state", "open") != "open":
+        return "no longer open"
+    if pull.get("draft"):
+        return "a draft now"
+    if HOLD in labels:
+        return f"`{HOLD}` added"
+    if (pull.get("head") or {}).get("sha", sha) != sha:
+        return "pushed since"
+    gate = gate_state(gh, sha)
+    if gate != "success":
+        return f"`{CONTEXT}` is {gate} now"
+    return None
 
 
 def facts(gh: GitHub, required: list[str], checks: GitHub | None = None) -> list[Pull]:
@@ -206,10 +234,14 @@ def apply(gh: GitHub, steps: list[Step], run_url: str, *, dispatch_release: bool
     A merge that an earlier merge of the run put in conflict (GitHub: not mergeable) or whose head
     moved (409) is skipped quietly: the next run sees the conflict, or the new head is judged again.
 
-    ``dispatch_release``: dispatch the contracts release after a merge that touched
-    ``contracts/``. Only a merge made with the workflow's token needs it; a merge with the merge
-    token pushes to ``main`` and so starts the release's own push trigger (#443).
+    Each merge first re-reads its PR (``still_mergeable``), so a ``hold`` added while the run merges
+    earlier PRs still stops it.
+
+    ``dispatch_release``: dispatch the contracts release once, after the run's merges, when one of
+    them touched ``contracts/``. Only a merge made with the workflow's token needs it; a merge with
+    the merge token pushes to ``main`` and so starts the release's own push trigger (#443).
     """
+    release = False
     for step in steps:
         n = step.number
         if step.action == "unqueue":
@@ -219,6 +251,10 @@ def apply(gh: GitHub, steps: list[Step], run_url: str, *, dispatch_release: bool
                 if exc.code != 404:
                     raise
         elif step.action == "merge":
+            why = still_mergeable(gh, n, step.sha)
+            if why:
+                print(f"merge: #{n} skipped ({why})")
+                continue
             try:
                 gh.call("PUT", f"/pulls/{n}/merge", {"merge_method": "merge", "sha": step.sha})
             except urllib.error.HTTPError as exc:
@@ -234,15 +270,8 @@ def apply(gh: GitHub, steps: list[Step], run_url: str, *, dispatch_release: bool
                     f"A person merges it by hand while `{CONTEXT}` is green. [Run]({run_url})",
                 )
                 continue
-            if dispatch_release and any(path.startswith(RELEASE_PATHS) for path in gh.files(n)):
-                try:
-                    gh.call(
-                        "POST",
-                        f"/actions/workflows/{RELEASE_WORKFLOW}/dispatches",
-                        {"ref": BASE},
-                    )
-                except urllib.error.HTTPError as exc:  # the daily schedule releases it anyway
-                    print(f"merge: could not dispatch {RELEASE_WORKFLOW} ({exc.code})")
+            if dispatch_release and not release:
+                release = any(path.startswith(RELEASE_PATHS) for path in gh.files(n))
         elif step.action == "conflict":
             _comment_once(
                 gh,
@@ -252,6 +281,11 @@ def apply(gh: GitHub, steps: list[Step], run_url: str, *, dispatch_release: bool
                 f"checks (tier 1) and nothing can pass it. Merge `{BASE}` into the branch and "
                 f"resolve the conflict. [Run]({run_url})",
             )
+    if release:
+        try:
+            gh.call("POST", f"/actions/workflows/{RELEASE_WORKFLOW}/dispatches", {"ref": BASE})
+        except urllib.error.HTTPError as exc:  # the daily schedule releases it anyway
+            print(f"merge: could not dispatch {RELEASE_WORKFLOW} ({exc.code})")
 
 
 def _reason(exc: urllib.error.HTTPError) -> str:

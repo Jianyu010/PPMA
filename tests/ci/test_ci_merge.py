@@ -36,6 +36,10 @@ def _pull(
     )
 
 
+def _sha(number: int) -> str:
+    return f"{number:040x}"
+
+
 def _actions(steps: list[Step]) -> list[tuple[str, int]]:
     return [(step.action, step.number) for step in steps]
 
@@ -116,10 +120,12 @@ class FakeGitHub(GitHub):
                     for name, state in checks.items()
                 ]
             }
-        if path.startswith("/commits/") and path.endswith("/status"):
+        if path.startswith("/commits/") and "/status?" in path:
             sha = path.split("/")[2]
             pull = next(p for p in self.pulls.values() if p["head"]["sha"] == sha)
-            return {"statuses": [{"context": "merge-gate", "state": pull["gate"]}]}
+            default = [{"context": "merge-gate", "state": pull["gate"]}]
+            statuses = pull.get("statuses", default)
+            return {"statuses": statuses}
         if path.startswith("/pulls/") and path.endswith(("/files?per_page=100&page=1",)):
             number = int(path.split("/")[2])
             return [{"filename": f} for f in self.pulls[number].get("files", ["src/x.py"])]
@@ -160,7 +166,7 @@ def test_facts_read_the_gate_and_the_person_rule() -> None:
     assert got[6].person is not None
     assert got[7].gate == "pending"
     assert got[8].draft
-    assert not [w for w in gh.writes]
+    assert gh.writes == []
 
 
 def test_a_green_gate_counts_only_while_tier1_still_passes() -> None:
@@ -182,23 +188,23 @@ def test_a_green_gate_counts_only_while_tier1_still_passes() -> None:
 
 def test_apply_merges_pinned_to_the_head_and_dispatches_the_release() -> None:
     gh = FakeGitHub([_api_pull(5, files=["contracts/pyproject.toml"])])
-    apply(gh, [Step("merge", 5, "a" * 40, "green")], "run")
+    apply(gh, [Step("merge", 5, _sha(5), "green")], "run")
     assert gh.writes == [
-        ("PUT", "/pulls/5/merge", {"merge_method": "merge", "sha": "a" * 40}),
+        ("PUT", "/pulls/5/merge", {"merge_method": "merge", "sha": _sha(5)}),
         ("POST", "/actions/workflows/release-contracts.yml/dispatches", {"ref": "main"}),
     ]
 
 
 def test_with_the_merge_token_the_push_starts_the_release_itself() -> None:
     gh = FakeGitHub([_api_pull(5, files=["contracts/pyproject.toml"])])
-    apply(gh, [Step("merge", 5, "a" * 40, "green")], "run", dispatch_release=False)
-    assert gh.writes == [("PUT", "/pulls/5/merge", {"merge_method": "merge", "sha": "a" * 40})]
+    apply(gh, [Step("merge", 5, _sha(5), "green")], "run", dispatch_release=False)
+    assert gh.writes == [("PUT", "/pulls/5/merge", {"merge_method": "merge", "sha": _sha(5)})]
 
 
 def test_a_refused_merge_is_commented_once_per_head_not_raised() -> None:
     gh = FakeGitHub([_api_pull(5)], refuse_merge=b"workflows")
-    apply(gh, [Step("merge", 5, "a" * 40, "green")], "run")
-    apply(gh, [Step("merge", 5, "a" * 40, "green")], "run")
+    apply(gh, [Step("merge", 5, _sha(5), "green")], "run")
+    apply(gh, [Step("merge", 5, _sha(5), "green")], "run")
     assert len(gh.comments[5]) == 1
     assert "could not merge" in gh.comments[5][0]
     assert "workflows" in gh.comments[5][0]
@@ -207,7 +213,7 @@ def test_a_refused_merge_is_commented_once_per_head_not_raised() -> None:
 def test_a_pr_an_earlier_merge_put_in_conflict_is_skipped_quietly() -> None:
     """The next run reads the conflict and says so; one run never stops at a refused merge."""
     gh = FakeGitHub([_api_pull(5), _api_pull(6)], refuse_merge=b"Pull Request is not mergeable")
-    apply(gh, [Step("merge", 5, "a" * 40, "green"), Step("merge", 6, "b" * 40, "green")], "run")
+    apply(gh, [Step("merge", 5, _sha(5), "green"), Step("merge", 6, _sha(6), "green")], "run")
     assert [w[1] for w in gh.writes] == ["/pulls/5/merge", "/pulls/6/merge"]
     assert gh.comments == {}
 
@@ -235,3 +241,48 @@ def test_dry_run_prints_the_steps_and_writes_nothing(
     assert "would merge #5" in out
     assert "would merge #6" in out
     assert gh.writes == []
+
+
+def test_the_newest_gate_status_wins() -> None:
+    """F1 of #524's review: a stale success never outranks a later pending."""
+    statuses = [
+        {"context": "merge-gate", "state": "success", "updated_at": "2026-10-17T10:00:00Z"},
+        {"context": "merge-gate", "state": "pending", "updated_at": "2026-10-17T11:00:00Z"},
+    ]
+    gh = FakeGitHub([_api_pull(5, statuses=statuses)])
+    assert ci_merge.gate_state(gh, _sha(5)) == "pending"
+    assert ci_merge.gate_state(FakeGitHub([_api_pull(6, statuses=[])]), _sha(6)) == "missing"
+
+
+@pytest.mark.parametrize(
+    ("pull", "why"),
+    [
+        (_api_pull(5, labels=(HOLD,)), "`hold` added"),
+        (_api_pull(5, draft=True), "a draft now"),
+        (_api_pull(5, gate="pending"), "`merge-gate` is pending now"),
+        (_api_pull(5, state="closed"), "no longer open"),
+    ],
+)
+def test_each_merge_rereads_its_pr_first(pull: dict[str, Any], why: str) -> None:
+    """F4: one run merges several PRs, so a hold added meanwhile still stops a later one."""
+    gh = FakeGitHub([pull])
+    assert ci_merge.still_mergeable(gh, 5, _sha(5)) == why
+    apply(gh, [Step("merge", 5, _sha(5), "green")], "run")
+    assert gh.writes == []
+
+
+def test_a_pr_pushed_since_the_plan_is_not_merged() -> None:
+    gh = FakeGitHub([_api_pull(5)])
+    assert ci_merge.still_mergeable(gh, 5, "e" * 40) == "pushed since"
+
+
+def test_the_release_is_dispatched_once_per_run() -> None:
+    """F5: two contracts PRs merged in one run start one release."""
+    files = ["contracts/pyproject.toml"]
+    gh = FakeGitHub([_api_pull(5, files=files), _api_pull(6, files=files)])
+    apply(gh, [Step("merge", 5, _sha(5), "g"), Step("merge", 6, _sha(6), "g")], "run")
+    assert [w[1] for w in gh.writes] == [
+        "/pulls/5/merge",
+        "/pulls/6/merge",
+        "/actions/workflows/release-contracts.yml/dispatches",
+    ]
