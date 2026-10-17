@@ -743,8 +743,10 @@ async def test_an_extracted_record_of_an_inferred_relation_reinforces_it() -> No
     assert len(entries["r1"].evidence) == 1
 
 
-async def test_an_unplaced_response_is_not_redirected_onto_a_held_entry() -> None:
-    """Rule 12 keeps an unplaced response off existing entries: its observe stays a new entry."""
+async def test_an_unplaced_response_is_redirected_onto_a_held_entry_too() -> None:
+    """An unplaced response still teaches existing entries (ADR-0032 Amendment 1 point 2 deferred):
+    its duplicate observe reinforces the held entry, which stays placed; the Core's episode carries
+    the mark, since the response created no entry of its own."""
     ingestor, _, state = build(
         {
             "ingest.gate": gate("digest", ["relation"]),
@@ -779,8 +781,10 @@ async def test_an_unplaced_response_is_not_redirected_onto_a_held_entry() -> Non
         SPACE, message(app="mail", kind="mail.received"), skip_gate=False, decision_id=DECISION
     )
     entries = entries_of(proposal)
-    assert entries["e0001"].unplaced is not None
-    assert "r1" not in entries
+    assert "r1" in entries, "the reinforce changed the held entry"
+    assert entries["r1"].unplaced is None
+    (marked,) = [e for e in entries.values() if e.unplaced is not None]
+    assert marked.category == "episode"
 
 
 async def test_an_observe_raises_an_inferred_entry_confidence() -> None:

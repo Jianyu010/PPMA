@@ -182,8 +182,7 @@ is sequential, so each decision sees the surface the previous one committed.
   `user.*` event, an outcome or a mission report), the Core marks every entry the event created
   `unplaced` (`{presupposes, app}`), or creates an `episode` situation that carries the mark when
   it created none (its claim is what the event says: its records, else its summary), and the
-  commit wakes the Commander (wake kind `unplaced`). Such an event changes no existing entry: a
-  verb application that takes one (an `entry_id` argument) is dropped with the reason. The mark is
+  commit wakes the Commander (wake kind `unplaced`). The mark is
   committed state, rendered on the entry; it is never cleared in place: an entry that supersedes
   it (the user or a record accounted for it) starts placed. Batch intake does not ask it.
 
