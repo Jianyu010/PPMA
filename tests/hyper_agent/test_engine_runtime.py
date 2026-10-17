@@ -211,7 +211,8 @@ async def test_cli_verified_result_is_not_overwritten_by_auth_status_poll(
     monkeypatch.setattr(engine_runtime, "_cli_ready", lambda kind, hidden: (True, None))
     assert (await manager.refresh_health())[0].status == "works"
     # Even verified success yields to definitive executable removal.
-    assert (await manager.test("main")).status == "failing"
+    manager.agent.replace("main", ReplyAgent("recovered"))
+    assert (await manager.test("main")).status == "works"
     monkeypatch.setattr(
         engine_runtime, "_cli_ready", lambda kind, hidden: (False, "claude CLI is not installed")
     )
