@@ -67,4 +67,4 @@ async def run_subprocess(call: Invocation) -> CompletedRun:
 
 def scrub_env(environ: Mapping[str, str]) -> dict[str, str]:
     """A copy of ``environ`` without ``SCRUBBED_ENV`` (session markers and the owner token)."""
-    return {key: value for key, value in environ.items() if key not in SCRUBBED_ENV}
+    return {key: value for key, value in environ.items() if key.upper() not in SCRUBBED_ENV}

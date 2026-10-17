@@ -5,11 +5,12 @@ from typing import Protocol
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.params import Depends
-from ppma_bridge.local import BridgeError, local_url
-from ppma_bridge.models import AppCandidate, AppLink, LinkRequest
 
+from ppma.api.app_links import AppCandidate, AppLink, LinkRequest
+from ppma.api.bridge_proxy import BridgeError, local_url
 from ppma.api.local import LOCAL_SPACE
 from ppma.runtime.observe.liveness import Liveness
+from ppma_contracts.base import AppId
 
 
 class Apps(Protocol):
@@ -41,7 +42,10 @@ def apps_router(service: Apps, dependencies: Sequence[Depends], liveness: Livene
 
     @router.get("/_local/apps")
     async def listed() -> list[AppLink]:
-        links = await service.list_links()
+        try:
+            links = await service.list_links()
+        except BridgeError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
         for index, link in enumerate(links):
             if link.status != "not_supported":
                 update = await liveness.snapshot(LOCAL_SPACE, link.app_id)
@@ -50,7 +54,10 @@ def apps_router(service: Apps, dependencies: Sequence[Depends], liveness: Livene
 
     @router.get("/_local/apps/available")
     async def available() -> list[AppCandidate]:
-        return await service.available()
+        try:
+            return await service.available()
+        except BridgeError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
 
     @router.post("/_local/apps", status_code=201)
     async def link(body: LinkRequest, request: Request) -> AppLink:
@@ -60,7 +67,7 @@ def apps_router(service: Apps, dependencies: Sequence[Depends], liveness: Livene
             raise HTTPException(exc.status, str(exc)) from exc
 
     @router.delete("/_local/apps/{app_id}", status_code=204)
-    async def unlink(app_id: str, request: Request) -> Response:
+    async def unlink(app_id: AppId, request: Request) -> Response:
         try:
             await service.unlink(app_id, str(request.base_url), _token(request))
         except BridgeError as exc:

@@ -172,6 +172,8 @@ def test_env_is_scrubbed_and_cwd_is_a_private_temp_dir() -> None:
 def test_the_owner_token_never_reaches_an_agent_process() -> None:
     # ADR-0030: the owner token reads every space and mints app tokens; no agent may hold it.
     assert scrub_env({"PPMA_OWNER_TOKEN": "secret", "X": "y"}) == {"X": "y"}
+    assert scrub_env({"PPMA_BRIDGE_TOKEN": "secret", "X": "y"}) == {"X": "y"}
+    assert scrub_env({"ppma_bridge_token": "secret", "X": "y"}) == {"X": "y"}
 
 
 def test_explicit_cwd_is_kept(tmp_path: Path) -> None:

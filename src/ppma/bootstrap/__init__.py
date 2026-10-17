@@ -31,12 +31,12 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
-from ppma_bridge.local import discovery_root
-from ppma_bridge.service import BridgeService
 
 from ppma.api.app import create_app
 from ppma.api.auth import Authenticator, DevTokenAuth, StrictAuth, owner_token
+from ppma.api.bridge_proxy import BridgeProxy
 from ppma.api.local import LocalState
+from ppma.bootstrap.bridge import BridgeProcess
 from ppma.bootstrap.data_dir import DataDir, default_data_dir
 from ppma.bootstrap.suite_guide import load_guide
 from ppma.bootstrap.wiring import (
@@ -260,6 +260,8 @@ def _app(
     data_dir: DataDir | None = None,
     inference: Callable[[], Any] | None = None,
 ) -> FastAPI:
+    bridge = BridgeProcess(data_dir.path if data_dir else None)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if data_dir is not None:
@@ -277,6 +279,7 @@ def _app(
             try:
                 yield
             finally:
+                await bridge.close()
                 await wired.runtime.stop()
         finally:
             if data_dir is not None:
@@ -289,9 +292,7 @@ def _app(
         auth=auth,
         lifespan=lifespan,
         local=LocalState(tap=wired.tap, activity=wired.activity, inference=inference),
-        apps=BridgeService(
-            data_dir.path / "bridge" / "links.json" if data_dir else None, discovery_root()
-        ),
+        apps=BridgeProxy(bridge.endpoint),
     )
 
 

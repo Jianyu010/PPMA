@@ -24,6 +24,19 @@ def free_port() -> int:
 def stop(child: subprocess.Popen[bytes]) -> None:
     """Stop only a direct child created by this runner (Windows and POSIX)."""
     if child.poll() is None:
+        if os.name == "nt":
+            # Windows' venv Python redirector has a child interpreter. Terminating only
+            # the redirector leaves that server holding SQLite; this is our live child
+            # handle, so /T is limited to the process tree this runner created.
+            subprocess.run(
+                ["taskkill", "/PID", str(child.pid), "/T", "/F"],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            child.wait(timeout=10)
+            return
         child.terminate()
         try:
             child.wait(timeout=10)
@@ -69,6 +82,8 @@ def run(root: Path, suite: Path | None, log: BinaryIO) -> int:
     }
     # Do not let a previous invocation select an unrelated App or credential.
     env.pop("PPMA_CONFORMANCE_SUITE_HEALTH_URL", None)
+    env.pop("PPMA_BRIDGE_URL", None)
+    env.pop("PPMA_BRIDGE_TOKEN", None)
     children: list[subprocess.Popen[bytes]] = []
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
