@@ -9,6 +9,7 @@ runtime, which owns policy, expiry, the outbox and the single ``command.outcome`
 import asyncio
 import json
 import logging
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -22,7 +23,8 @@ from ppma_bridge.sdk import (
     reject,
 )
 
-from ppma_code.dialogs import Asker
+from ppma_code.changes import Change
+from ppma_code.dialogs import Asker, NoAnswer
 from ppma_code.manifest import APP, MANIFEST
 from ppma_code.sensor import Sensor
 from ppma_code.tools import Tools
@@ -167,6 +169,21 @@ class CodeApp:
         first = self.first
         now = self.clock.now()
         changes, adopt = await self.sensor.observe(first)
+        before = self.sensor.dump()
+        try:
+            self._commit(first, now, changes, adopt)
+        except BaseException:
+            # The transaction rolled back, so nothing was queued: put the sensor back where the
+            # saved state is, or the next poll would start after changes PPMA never received.
+            self.sensor.load(before)
+            raise
+        self.first = False
+        return len(changes)
+
+    def _commit(
+        self, first: bool, now: datetime, changes: list[Change], adopt: Callable[[], None]
+    ) -> None:
+        """Queue the changes (one import session when ``first``) and save the sensor state."""
         with self.runtime.transaction() as conn:
             session = self.runtime.new_id(now) if first else None
             if session is not None:
@@ -200,8 +217,6 @@ class CodeApp:
             adopt()
             _write(conn, SENSOR_KEY, json.dumps(self.sensor.dump()))
             _write(conn, FIRST_KEY, "false")
-        self.first = False
-        return len(changes)
 
     async def poll_loop(self, pairing: Any) -> None:
         """Poll on the world clock until cancelled; a failure never loses the saved state."""
@@ -239,12 +254,18 @@ class CodeApp:
         lines = [f"{key}: {value}" for key, value in pending.args.items()]
         if pending.rationale:
             lines.append(f"Reason: {pending.rationale}")
-        answer = await self.asker.choose(
-            title,
-            "\n".join(lines),
-            ["Allow", "Don't allow"],
-            self._seconds_left(pending.expires_at),
-        )
+        try:
+            answer = await self.asker.choose(
+                title,
+                "\n".join(lines),
+                ["Allow", "Don't allow"],
+                self._seconds_left(pending.expires_at),
+            )
+        except NoAnswer:
+            # Timed out (a dialog waits at most an hour) or no dialogs here: nobody answered.
+            # Show it again on a later pass; the SDK expires it at its deadline.
+            self._shown.discard(pending.command_id)
+            return
         if answer == "Allow":
             await self.runtime.confirm(pending.command_id, accept)
         elif answer == "Don't allow":

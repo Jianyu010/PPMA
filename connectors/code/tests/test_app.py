@@ -13,8 +13,10 @@ from ppma_bridge.client import ContractClient
 from ppma_bridge.sdk import AppRuntime, ManualClock
 from ppma_bridge.sdk.pairing import Connection
 
+from ppma_code import app as app_module
 from ppma_code import credentials
-from ppma_code.app import CodeApp
+from ppma_code.app import SENSOR_KEY, CodeApp
+from ppma_code.dialogs import NoAnswer
 from ppma_code.github import GitHub, GitHubError
 from ppma_code.manifest import APP, MANIFEST
 from ppma_code.pairing import Pairing, SkippingClient
@@ -53,7 +55,7 @@ class North:
 class FakeAsker:
     """A stand-in user: returns a canned button and records what it was shown."""
 
-    def __init__(self, answer: str | None = None) -> None:
+    def __init__(self, answer: str | NoAnswer | None = None) -> None:
         self.answer = answer
         self.notified: list[tuple[str, str, str | None]] = []
         self.shown: list[tuple[str, str, list[str], float]] = []
@@ -65,6 +67,8 @@ class FakeAsker:
         self, title: str, prompt: str, buttons: list[str], timeout_s: float
     ) -> str | None:
         self.shown.append((title, prompt, buttons, timeout_s))
+        if isinstance(self.answer, NoAnswer):
+            raise self.answer
         return self.answer
 
     async def text(self, title: str, prompt: str, timeout_s: float) -> str | None:
@@ -199,6 +203,59 @@ async def test_a_failed_post_is_retried_with_the_same_ids(tmp_path: Path, github
         assert again.types().count("import.started") == 1
     finally:
         await close(runtime2, client2)
+
+
+@pytest.mark.anyio
+async def test_a_failed_commit_puts_the_sensor_back(
+    tmp_path: Path, github: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    github.hit(7, title="Add thing")
+    north, client, runtime, app = build(tmp_path, github=github.client())
+    write = app_module._write
+
+    def failing(conn: Any, key: str, value: str) -> None:
+        if key == SENSOR_KEY:
+            raise OSError("disk full")
+        write(conn, key, value)
+
+    try:
+        before = app.sensor.dump()
+        monkeypatch.setattr(app_module, "_write", failing)
+        with pytest.raises(OSError, match="disk full"):
+            await app.poll_once()
+        assert app.sensor.dump() == before  # not ahead of what was saved
+        assert app.first is True
+        await runtime.deliver_outbox()
+        assert north.messages == {}
+
+        monkeypatch.setattr(app_module, "_write", write)
+        assert await app.poll_once() >= 1  # the same changes are reported now
+        await runtime.deliver_outbox()
+        assert north.types()[0] == "import.started"
+        assert north.types()[-1] == "import.finished"
+        assert len(north.types()) >= 3
+    finally:
+        await close(runtime, client)
+
+
+@pytest.mark.anyio
+async def test_a_confirmation_nobody_answered_is_shown_again(tmp_path: Path, github: Any) -> None:
+    github.hit(7)
+    asker = FakeAsker(answer=NoAnswer("timed out"))
+    _, client, runtime, app = build(tmp_path, github=github.client(), asker=asker)
+    try:
+        low = command(
+            "code.draft_review_comment", {"repo": "o/r", "number": 7, "body": "x"}, confidence=0.4
+        )
+        await runtime._handle_command(low)
+        assert await app.confirm_pending() == 1
+        assert runtime.recorded_outcome(low.id) is None  # still asked
+        asker.answer = "Allow"
+        assert await app.confirm_pending() == 1  # shown again
+        await runtime.deliver_outbox()
+        assert status(runtime, low.id) == "executed"
+    finally:
+        await close(runtime, client)
 
 
 @pytest.mark.anyio
