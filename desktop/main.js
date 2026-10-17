@@ -32,7 +32,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { backupFolder, checkMove, sameDisk, writeBackupDir } = require("./backup");
+const { applyMove, backupFolder, checkMove, sameDisk, writeBackupDir } = require("./backup");
 const { rotatingLog } = require("./logfile");
 const { authMode, desktopAgent, ownerToken, serveArgs, sidecarPath, verifyAttachedOwner } = require("./sidecar");
 
@@ -320,13 +320,15 @@ async function restartSidecar() {
 }
 
 /**
- * Is the backup at `location` (what /_local/status says) on the disk PPMA's data is on? `movable`:
- * the page may offer to move it (nothing outranks desktop.json, and the shell started this PPMA).
+ * Is the backup at `location` (what /_local/status says) on the disk PPMA's data is on? Known only
+ * for the sidecar this shell started (DATA_DIR is its data directory; an attached PPMA may run
+ * with another `--data-dir`), else null. `movable`: the page may offer to move it (nothing
+ * outranks desktop.json, and the shell started this PPMA).
  */
 ipcMain.handle("ppma:backup-disk", (event, location) => {
   if (!fromPage(event)) return null;
   return {
-    same_disk: typeof location === "string" && location ? sameDisk(location, DATA_DIR) : null,
+    same_disk: sidecar !== null && typeof location === "string" && location ? sameDisk(location, DATA_DIR) : null,
     movable: !process.env.PPMA_BACKUP_DIR && sidecar !== null,
     reason: process.env.PPMA_BACKUP_DIR
       ? "PPMA_BACKUP_DIR is set, and it decides where the backup goes."
@@ -360,20 +362,17 @@ ipcMain.handle("ppma:move-backup", async (event) => {
     const dir = backupFolder(picked.filePaths[0]);
     const allowed = checkMove(dir, DATA_DIR, process.env);
     if (!allowed.ok) return { ok: false, reason: allowed.reason };
-    const previous = config.backup_dir ?? null;
-    writeBackupDir(CONFIG_DIR, dir, { auth: AUTH });
-    config.backup_dir = dir;
-    backupDir = dir;
-    const started = await restartSidecar();
-    if (started.ok) return { ok: true, backup_dir: dir, same_disk: sameDisk(dir, DATA_DIR) };
-    writeBackupDir(CONFIG_DIR, previous, { auth: AUTH });
-    config.backup_dir = previous ?? undefined;
-    backupDir = previous;
-    const back = await restartSidecar();
-    return {
-      ok: false,
-      reason: `PPMA didn't start with the new folder (${started.reason}); it is back on the old one.${back.ok ? "" : ` It didn't restart either: ${back.reason}`}`,
-    };
+    const moved = await applyMove({
+      dir,
+      previous: config.backup_dir ?? null,
+      write: (value) => {
+        writeBackupDir(CONFIG_DIR, value, { auth: AUTH });
+        config.backup_dir = value ?? undefined;
+        backupDir = value;
+      },
+      restart: restartSidecar,
+    });
+    return moved.ok ? { ok: true, backup_dir: dir, same_disk: sameDisk(dir, DATA_DIR) } : moved;
   } catch (error) {
     return { ok: false, reason: String(error.message ?? error) };
   } finally {

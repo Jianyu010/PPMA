@@ -7,7 +7,9 @@
 // - The choice is written to desktop.json's "backup_dir" (create-then-rename, the other keys
 //   kept), and the shell restarts its sidecar with `--backup-dir`.
 // - Same disk: a backup on the disk that holds PPMA's data does not survive that disk. Two paths
-//   are on the same disk when their nearest existing directories share a device number.
+//   are on the same disk when their nearest existing directories share a device number; when a
+//   path's own directory and its parent are both missing (an ejected volume's mount point), the
+//   answer is unknown, never a guess from a grandparent on another disk.
 
 "use strict";
 
@@ -32,10 +34,19 @@ function nearestExisting(target, exists = fs.existsSync) {
   return current;
 }
 
+/** The directory whose disk `target` is on: itself or its parent, else null (unknown). */
+function diskOf(target, exists) {
+  const resolved = path.resolve(target);
+  const near = nearestExisting(resolved, exists);
+  return near === resolved || near === path.dirname(resolved) ? near : null;
+}
+
 /** True/false when both paths' disks are known; null when either can't be read. */
-function sameDisk(a, b, stat = fs.statSync) {
+function sameDisk(a, b, stat = fs.statSync, exists = fs.existsSync) {
+  const [left, right] = [diskOf(a, exists), diskOf(b, exists)];
+  if (left === null || right === null) return null;
   try {
-    return stat(nearestExisting(a)).dev === stat(nearestExisting(b)).dev;
+    return stat(left).dev === stat(right).dev;
   } catch {
     return null;
   }
@@ -60,11 +71,15 @@ function checkMove(dir, dataDir, env) {
   if (within(target, data) || within(data, target)) {
     return { ok: false, reason: "That folder is inside PPMA's data (or holds it). Choose a folder on another disk." };
   }
+  // Probe without creating anything: PPMA makes the folder when it starts with it.
+  const existing = nearestExisting(target);
   try {
-    fs.mkdirSync(target, { recursive: true, mode: 0o700 });
-    fs.accessSync(target, fs.constants.W_OK);
+    if (existing === target && !fs.statSync(target).isDirectory()) {
+      return { ok: false, reason: `${target} exists and is not a folder.` };
+    }
+    fs.accessSync(existing, fs.constants.W_OK);
   } catch (error) {
-    return { ok: false, reason: `PPMA can't write to ${target}: ${error.code ?? error.message}.` };
+    return { ok: false, reason: `PPMA can't write to ${existing}: ${error.code ?? error.message}.` };
   }
   return { ok: true };
 }
@@ -83,6 +98,9 @@ function writeBackupDir(configDir, dir, { auth } = {}) {
   } catch (error) {
     if (error.code !== "ENOENT") throw new Error(`${file} could not be read (${error.message}); it was left as it is.`);
   }
+  if (config === null || typeof config !== "object" || Array.isArray(config)) {
+    throw new Error(`${file} is not a JSON object; it was left as it is.`);
+  }
   if (dir === null) delete config.backup_dir;
   else config.backup_dir = dir;
   if (auth && config.auth === undefined) config.auth = auth;
@@ -93,4 +111,42 @@ function writeBackupDir(configDir, dir, { auth } = {}) {
   return config;
 }
 
-module.exports = { BACKUP_FOLDER, backupFolder, checkMove, nearestExisting, sameDisk, writeBackupDir };
+/** A restart's result, with a throw counted as a failed start. */
+async function attempt(restart) {
+  try {
+    return await restart();
+  } catch (error) {
+    return { ok: false, reason: String(error?.message ?? error) };
+  }
+}
+
+/**
+ * Move the backup to `dir`: `write(dir)` (desktop.json and the shell's own state), then
+ * `restart()`. If PPMA does not come back (a failed start or a throw), `write(previous)` and
+ * `restart()` again, and remove `dir` if it is left empty (PPMA may have created it), so a failed
+ * move leaves nothing behind. Resolves `{ ok: true }` or `{ ok: false, reason }`; never rejects
+ * after the first write.
+ */
+async function applyMove({ dir, previous, write, restart, removeEmpty = (folder) => fs.rmdirSync(folder) }) {
+  write(dir);
+  const started = await attempt(restart);
+  if (started.ok) return { ok: true };
+  let reverted = "it is back on the old one";
+  try {
+    write(previous);
+  } catch (error) {
+    reverted = `and putting the old one back failed too (${error.message ?? error})`;
+  }
+  const back = await attempt(restart);
+  try {
+    removeEmpty(dir);
+  } catch {
+    /* not empty, or never created: leave it */
+  }
+  return {
+    ok: false,
+    reason: `PPMA didn't start with the new folder (${started.reason}); ${reverted}.${back.ok ? "" : ` It didn't restart either: ${back.reason}`}`,
+  };
+}
+
+module.exports = { BACKUP_FOLDER, applyMove, backupFolder, checkMove, nearestExisting, sameDisk, writeBackupDir };

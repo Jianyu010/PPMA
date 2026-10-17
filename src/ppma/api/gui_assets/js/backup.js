@@ -131,18 +131,18 @@ export function renderBackup(root) {
 
   const diskNote = () => {
     const disk = state.disk;
-    const move =
-      disk?.movable &&
-      h(
-        "div",
-        { class: "row" },
-        h("button", { class: "btn", type: "button", disabled: state.busy !== null, onclick: runMove }, state.busy === "move" ? "Moving… PPMA restarts" : "Move to another disk…"),
-      );
+    // In the desktop app: the move button, or why there is none.
+    const move = disk?.movable
+      ? h(
+          "div",
+          { class: "row" },
+          h("button", { class: "btn", type: "button", disabled: state.busy !== null, onclick: runMove }, state.busy === "move" ? "Moving… PPMA restarts" : "Move to another disk…"),
+        )
+      : disk?.reason && h("p", { class: "hint", "data-unmovable": "" }, disk.reason);
     if (disk?.same_disk === true) {
       return [
         h("div", { class: "note", "data-same-disk": "" }, h("strong", {}, "Same disk. "), "This backup is on the disk that holds PPMA's data. If that disk fails or is lost, the backup goes with it. Move it to another disk, such as an external drive."),
         move,
-        disk.movable ? null : disk.reason && h("p", { class: "hint" }, disk.reason),
       ];
     }
     if (disk?.same_disk === false) {
