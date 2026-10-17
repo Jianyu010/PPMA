@@ -355,6 +355,7 @@ def build(
     agent_clear: Sequence[str] | None = None,
     engine_settings_path: Path | None = None,
     engine_secrets: SecretStore | None = None,
+    max_calls: int | None = None,
 ) -> FastAPI:
     """Wire the requested profile into a ready-to-serve FastAPI app (ADR-0031).
 
@@ -375,7 +376,8 @@ def build(
     ``ppma.api.auth.owner_token`` and minted app tokens). ``sleep`` replaces the wall-clock
     sleeper (tests). ``agent_trust`` and ``agent_clear`` are the engine's trust level and the
     sensitive labels it may see (ADR-0033; defaults per agent kind, ``bootstrap.trust``); a
-    handed-in agent is ``local`` unless told otherwise.
+    handed-in agent is ``local`` unless told otherwise. ``max_calls`` caps the live model calls
+    of this process (the nightly soak, #442): past it every ask is refused (``TallyAgent``).
     """
     if auth not in AUTH_MODES:
         raise ValueError(f"unknown auth {auth!r}; known: {', '.join(AUTH_MODES)}")
@@ -489,7 +491,7 @@ def build(
         # One retry level per engine call (ADR-0028 §6): the call policy, never the adapter.
         # Outermost but the tally, so every live agent goes through it, however it was built.
         inner = CallPolicyAgent(inner, clock=_utcnow)
-    built_agent = TallyAgent(inner, mode=inference, cassette=store)
+    built_agent = TallyAgent(inner, mode=inference, cassette=store, max_calls=max_calls)
     missions: Harness | None = None
     if agent == "claude-code" and inference == "live" and agent_instance is None:
         missions = mission_harness(

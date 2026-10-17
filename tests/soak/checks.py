@@ -7,7 +7,8 @@ it decided. Each check is a pure function of an ``Observation``.
 (a) **errors**: ``error_logs`` (an ERROR log line), ``failed_triggers`` (a ``ppma.trigger_failed``
     event, or a decision recording a failure: v0 commits a stage or a Commander wake that failed
     for good as a decision whose rationale starts ``could not``, with only a WARNING log),
-    ``failed_asks`` (a model question that failed for good), ``failed_dispatches``, ``unsettled``
+    ``failed_asks`` (a model question that failed for good), ``call_cap`` (the night's cap on
+    live model calls was hit, ``--max-calls``), ``failed_dispatches``, ``unsettled``
     (settle barriers that gave up) and ``driver_problems`` (a rejected post, a drain that
     timed out, a phase that never settled).
 (b) **no response**: ``requests_answered`` (every ``user.request`` got a command to the asking
@@ -127,6 +128,22 @@ def failed_asks(seen: Observation) -> Check:
             if counts.get("permanent")
         ],
     )
+
+
+def call_cap(seen: Observation) -> Check:
+    """(a) The night stayed under its cap on live model calls (``inference.cap``, #442)."""
+    inference = seen.status.get("inference") or {}
+    cap = inference.get("cap") or {}
+    refused = int(cap.get("refused") or 0)
+    failures = (
+        [
+            f"the cap of {cap.get('max_calls')} model calls was hit: {refused} asks refused, "
+            f"{(inference.get('live') or {}).get('calls')} calls made"
+        ]
+        if refused
+        else []
+    )
+    return _check("call_cap", "errors", failures)
 
 
 def failed_dispatches(seen: Observation) -> Check:
@@ -271,6 +288,7 @@ CHECKS: tuple[Callable[[Observation], Check], ...] = (
     error_logs,
     failed_triggers,
     failed_asks,
+    call_cap,
     failed_dispatches,
     unsettled,
     driver_problems,

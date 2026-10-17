@@ -5,17 +5,18 @@ fresh data directory, through the routes users run (no demo routes, no clock mov
 
 1. start the stand-in apps (one ``/stream`` reader each) and register their manifests;
 2. import the prepared history as files through ``POST /_local/imports``, and settle;
-3. post the three operations **in parallel**, and settle;
+3. post the three operations **in parallel**, and settle (skipped, with a ``problems`` line, when
+   the history already hit the night's call cap, ``--max-calls``);
 4. read ``/_local/ledger`` and ``/_local/status``.
 
-The driver never branches on what PPMA answers. *Settling* is the settle barrier
-(``POST /_local/settle``) after every stand-in has delivered its outcomes, repeated until PPMA
-is idle and the ledger stops growing. While it waits, the driver watches for a **stall**: the
-take not idle and neither the status nor the ledger moving for ``stall_seconds``; a phase whose
-stall lasts twice that is given up. Any failure of the driver itself (a stream that never opens,
-a diagnostic route that errors) becomes a ``problems`` line and the night is still reported.
-Everything it saw is returned as an ``Observation``; ``checks`` and ``metrics`` judge it, the
-driver does not.
+The driver never branches on what PPMA answers (the call cap is the harness's own limit). *Settling*
+is the settle barrier (``POST /_local/settle``) after every stand-in has delivered its outcomes,
+repeated until PPMA is idle and the ledger stops growing. While it waits, the driver watches for a
+**stall**: the take not idle and neither the status nor the ledger moving for ``stall_seconds``; a
+phase whose stall lasts twice that is given up. Any failure of the driver itself (a stream that
+never opens, a diagnostic route that errors) becomes a ``problems`` line and the night is still
+reported. Everything it saw is returned as an ``Observation``; ``checks`` and ``metrics`` judge it,
+the driver does not.
 """
 
 import asyncio
@@ -274,6 +275,11 @@ class Night:
                 self.seen.problems.append(f"could not read the {name}: {exc!r}")
         return self.seen
 
+    async def _capped(self) -> bool:
+        """Whether the night's cap on live model calls refused an ask (``--max-calls``)."""
+        cap = ((await status(self._app)).get("inference") or {}).get("cap") or {}
+        return bool(cap.get("refused"))
+
     async def _clear_all(self) -> None:
         """The night's data is synthetic: the owner clears every label for every stand-in, so
         flow policy (ADR-0033) holds nothing and the night measures the rest."""
@@ -310,6 +316,9 @@ class Night:
                 self.seen.problems.append(f"manifest {manifest.app}: {response.status}")
         await self._clear_all()
         await self._phase("history", self._import_history("history"))
+        if await self._capped():
+            self.seen.problems.append("operations skipped: the night's call cap was hit")
+            return
         operations = scenario.operations(datetime.now(UTC))
         await self._phase(
             "operations",

@@ -14,6 +14,7 @@ from ppma.hyper_agent.ports import (
     AnswerShapeError,
     AskAnswer,
     AskRequest,
+    BudgetExhaustedError,
     ContextBlock,
     JsonShape,
     TransientInferenceError,
@@ -141,3 +142,45 @@ def test_an_agent_counted_over_the_tally_adds_to_it() -> None:
     asyncio.run(tally.ask(_request()))
     assert tally.snapshot()["live"]["asks"] == 2
     assert mission.name == "fake"
+
+
+def test_the_cap_refuses_asks_past_max_calls() -> None:
+    tally = TallyAgent(_Costly(), max_calls=2)
+    asyncio.run(tally.ask(_request("a")))
+    asyncio.run(tally.ask(_request("b")))
+    with pytest.raises(BudgetExhaustedError, match="cap of 2 model calls"):
+        asyncio.run(tally.ask(_request("c")))
+    snapshot = tally.snapshot()
+    assert snapshot["cap"] == {"max_calls": 2, "refused": 1}
+    assert snapshot["live"]["calls"] == 2
+    assert snapshot["failures"] == {"transient": 0, "permanent": 0}
+
+
+def test_the_cap_counts_asks_still_running() -> None:
+    class _Slow(_Costly):
+        def __init__(self) -> None:
+            super().__init__()
+            self.release = asyncio.Event()
+
+        async def ask(self, request: AskRequest) -> AskAnswer:
+            await self.release.wait()
+            return await super().ask(request)
+
+    async def scenario() -> TallyAgent:
+        slow = _Slow()
+        tally = TallyAgent(slow, max_calls=1)
+        running = asyncio.create_task(tally.ask(_request("a")))
+        await asyncio.sleep(0)
+        with pytest.raises(BudgetExhaustedError):
+            await tally.ask(_request("b"))
+        slow.release.set()
+        await running
+        return tally
+
+    assert asyncio.run(scenario()).snapshot()["cap"] == {"max_calls": 1, "refused": 1}
+
+
+def test_no_cap_by_default() -> None:
+    assert TallyAgent(_Costly()).snapshot()["cap"] is None
+    with pytest.raises(ValueError, match="max_calls"):
+        TallyAgent(_Costly(), max_calls=-1)
