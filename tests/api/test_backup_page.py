@@ -229,6 +229,22 @@ def test_the_page_says_why_the_desktop_app_cannot_move_the_backup() -> None:
     assert "Same disk." in seen["first"]
     assert reason in seen["first"]
     assert "Move to another disk" not in seen["first"]
+    # On another disk the reason is shown too (F3).
+    other = _page(
+        _fetch(STATUS_OK),
+        shell=_shell({"same_disk": False, "movable": False, "reason": reason}, None),
+    )
+    assert "On another disk than PPMA's data" in other["first"]
+    assert reason in other["first"]
+    # Unknown disk (an attached PPMA): the hint does not offer a move the app can't make.
+    attached = "This PPMA wasn't started by the desktop app."
+    unknown = _page(
+        _fetch(STATUS_OK),
+        shell=_shell({"same_disk": None, "movable": False, "reason": attached}, None),
+    )
+    assert attached in unknown["first"]
+    assert "the desktop app can move it" not in unknown["first"]
+    assert "--backup-dir" in unknown["first"]
 
 
 # ------------------------------------------------------------------ the desktop shell
@@ -241,8 +257,7 @@ const b = require({module});
 const fs = require("node:fs");
 const path = require("node:path");
 const tmp = {json.dumps(str(tmp))};
-const out = (() => {{ {call} }})();
-console.log(JSON.stringify(out));
+(async () => {{ {call} }})().then((out) => console.log(JSON.stringify(out ?? null)));
 """
     result = subprocess.run(
         ["node", "--input-type=commonjs"],
@@ -287,7 +302,23 @@ def test_a_move_is_refused_into_the_data_dir_or_under_an_env_override(tmp_path: 
         tmp=tmp_path,
     )
     assert fine == {"ok": True}
-    assert target.is_dir()
+    # Checking creates nothing: a move that fails later leaves no folder behind (F6).
+    assert not target.exists()
+    (tmp_path / "file").write_text("x")
+    blocked = _desktop(
+        f"return b.checkMove(path.join(tmp, 'file'), {json.dumps(str(data))}, {{}});",
+        tmp=tmp_path,
+    )
+    assert blocked["ok"] is False
+    assert "is not a folder" in blocked["reason"]
+    # A file where one of the target's folders should be is refused too.
+    under = _desktop(
+        "return b.checkMove(path.join(tmp, 'file', 'ppma-backup'),"
+        f" {json.dumps(str(data))}, {{}});",
+        tmp=tmp_path,
+    )
+    assert under["ok"] is False
+    assert "is not a folder" in under["reason"]
 
 
 @needs_node
@@ -331,20 +362,94 @@ def test_desktop_json_keeps_its_keys_and_its_auth(tmp_path: Path) -> None:
     assert "left as it is" in error
     assert (broken / "desktop.json").read_text() == "{not json"
 
+    # Valid JSON that is not an object is refused the same way, not with a raw TypeError (F4).
+    (broken / "desktop.json").write_text("null")
+    error = _desktop(
+        f"try {{ b.writeBackupDir({json.dumps(str(broken))}, '/B'); return null; }}"
+        " catch (e) { return e.message; }",
+        tmp=tmp_path,
+    )
+    assert "is not a JSON object; it was left as it is" in error
+    assert (broken / "desktop.json").read_text() == "null"
+
 
 @needs_node
 def test_same_disk_compares_the_nearest_existing_directories(tmp_path: Path) -> None:
-    same = _desktop(
-        "return b.sameDisk(path.join(tmp, 'not', 'yet'), tmp);",
-        tmp=tmp_path,
-    )
+    # A backup folder PPMA has not made yet is on its parent's disk.
+    same = _desktop("return b.sameDisk(path.join(tmp, 'yet'), tmp);", tmp=tmp_path)
     assert same is True
+    # Parent missing too (an ejected volume's mount point): unknown, not a guess (F2).
+    unknown = _desktop(
+        "return b.sameDisk(path.join(tmp, 'gone', 'ppma-backup'), tmp);", tmp=tmp_path
+    )
+    assert unknown is None
     stub = (
         "const stat = (p) => ({ dev: p === tmp ? 2 : 1 });"
         " return [b.sameDisk(tmp, '/', stat), b.sameDisk('/a', '/b', stat),"
         " b.sameDisk('/a', '/b', () => { throw new Error('EACCES'); })];"
     )
     assert _desktop(stub, tmp=tmp_path) == [False, True, None]
+
+
+_MOVE = """
+const writes = [];
+const removed = [];
+const restarts = __RESTARTS__;
+const failWrite = __FAIL_WRITE__;
+let call = 0;
+const result = await b.applyMove({
+  dir: "/new/ppma-backup",
+  previous: "/old/ppma-backup",
+  write: (value) => {
+    if (failWrite && writes.length === 1) throw new Error("desktop.json unreadable");
+    writes.push(value);
+  },
+  restart: async () => {
+    const step = restarts[call++];
+    if (step === "throw") throw new Error("spawn EACCES");
+    return step;
+  },
+  removeEmpty: (folder) => removed.push(folder),
+});
+return { result, writes, removed };
+"""
+
+
+def _move(restarts: str, tmp_path: Path, *, fail_write: bool = False) -> Any:
+    script = _MOVE.replace("__RESTARTS__", restarts)
+    return _desktop(script.replace("__FAIL_WRITE__", json.dumps(fail_write)), tmp=tmp_path)
+
+
+@needs_node
+def test_a_move_that_starts_keeps_the_new_folder(tmp_path: Path) -> None:
+    seen = _move("[{ ok: true }]", tmp_path)
+    assert seen == {"result": {"ok": True}, "writes": ["/new/ppma-backup"], "removed": []}
+
+
+@needs_node
+def test_a_failed_or_throwing_restart_puts_the_old_folder_back(tmp_path: Path) -> None:
+    failed = _move('[{ ok: false, reason: "no answer" }, { ok: true }]', tmp_path)
+    assert failed["writes"] == ["/new/ppma-backup", "/old/ppma-backup"]
+    assert failed["removed"] == ["/new/ppma-backup"]
+    assert failed["result"]["ok"] is False
+    assert "no answer" in failed["result"]["reason"]
+    assert "back on the old one" in failed["result"]["reason"]
+
+    # A restart that throws is a failed start, so the move is still reverted (F5).
+    thrown = _move('["throw", { ok: true }]', tmp_path)
+    assert thrown["writes"] == ["/new/ppma-backup", "/old/ppma-backup"]
+    assert thrown["result"]["ok"] is False
+    assert "spawn EACCES" in thrown["result"]["reason"]
+
+    # The old folder could not be written back: PPMA comes back on the new one, which is kept.
+    stuck = _move('[{ ok: false, reason: "no answer" }, { ok: true }]', tmp_path, fail_write=True)
+    assert stuck["writes"] == ["/new/ppma-backup"]
+    assert stuck["removed"] == []
+    assert "putting the old one back failed too" in stuck["result"]["reason"]
+
+    both = _move('["throw", "throw"]', tmp_path)
+    assert both["writes"] == ["/new/ppma-backup", "/old/ppma-backup"]
+    assert "It didn't restart either" in both["result"]["reason"]
 
 
 # ------------------------------------------------------------------ the routes it reads

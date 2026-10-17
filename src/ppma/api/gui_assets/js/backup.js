@@ -131,25 +131,28 @@ export function renderBackup(root) {
 
   const diskNote = () => {
     const disk = state.disk;
-    const move =
-      disk?.movable &&
-      h(
-        "div",
-        { class: "row" },
-        h("button", { class: "btn", type: "button", disabled: state.busy !== null, onclick: runMove }, state.busy === "move" ? "Moving… PPMA restarts" : "Move to another disk…"),
-      );
+    // In the desktop app: the move button, or why there is none.
+    const move = disk?.movable
+      ? h(
+          "div",
+          { class: "row" },
+          h("button", { class: "btn", type: "button", disabled: state.busy !== null, onclick: runMove }, state.busy === "move" ? "Moving… PPMA restarts" : "Move to another disk…"),
+        )
+      : disk?.reason && h("p", { class: "hint", "data-unmovable": "" }, disk.reason);
     if (disk?.same_disk === true) {
       return [
         h("div", { class: "note", "data-same-disk": "" }, h("strong", {}, "Same disk. "), "This backup is on the disk that holds PPMA's data. If that disk fails or is lost, the backup goes with it. Move it to another disk, such as an external drive."),
         move,
-        disk.movable ? null : disk.reason && h("p", { class: "hint" }, disk.reason),
       ];
     }
     if (disk?.same_disk === false) {
       return [h("p", { class: "hint", "data-same-disk": "no" }, "On another disk than PPMA's data, so it survives that disk."), move];
     }
+    // Unknown disk. Name the desktop app's move only where it is offered (a browser, or a shell
+    // that can move this backup); otherwise the shell's reason says why it can't.
+    const offer = disk === null || disk?.movable ? "the desktop app can move it, or " : "";
     return [
-      h("p", { class: "hint" }, "A backup on the same disk as PPMA's data does not survive that disk. Keep it on another one: the desktop app can move it, or start PPMA with ", h("span", { class: "mono" }, "--backup-dir"), "."),
+      h("p", { class: "hint" }, `A backup on the same disk as PPMA's data does not survive that disk. Keep it on another one: ${offer}start PPMA with `, h("span", { class: "mono" }, "--backup-dir"), "."),
       move,
     ];
   };
