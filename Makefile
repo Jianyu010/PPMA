@@ -13,8 +13,8 @@ RUN := uv run $(PPMA_UV_LOCK)
 
 check: lint types arch test review-tool-test conformance-fake conformance-default contracts-check contracts-breaking security-suppressions ## Full gate = CI
 
-security-suppressions: ## Reject blanket nosec escapes using the Python standard library
-	python3 scripts/ci_suppression_gate.py
+security-suppressions: ## Reject blanket nosec escapes in locked workspace source packages
+	$(RUN) python scripts/ci_suppression_gate.py
 
 lint: security-suppressions ## Lint + audited suppression check + formatting (ruff)
 	$(RUN) ruff check .
