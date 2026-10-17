@@ -140,10 +140,17 @@ def test_a_held_front_leaves_the_queue() -> None:
 class FakeGitHub(GitHub):
     """Canned open PRs; records every write."""
 
-    def __init__(self, pulls: list[dict[str, Any]], *, refuse_merge: bool = False) -> None:
+    def __init__(
+        self,
+        pulls: list[dict[str, Any]],
+        *,
+        refuse_merge: bool = False,
+        refuse: tuple[tuple[str, str], ...] = (),
+    ) -> None:
         super().__init__("o/r", "t")
         self.pulls = {int(p["number"]): p for p in pulls}
         self.refuse_merge = refuse_merge
+        self.refuse = refuse  # (method, path suffix) pairs answered with a 502
         self.comments: dict[int, list[str]] = {}
         self.writes: list[tuple[str, str, Any]] = []
 
@@ -152,6 +159,8 @@ class FakeGitHub(GitHub):
             self.writes.append((method, path, body))
             if path.endswith("/merge") and self.refuse_merge:
                 raise urllib.error.HTTPError(path, 405, "no", Message(), io.BytesIO(b"workflows"))
+            if any(method == m and path.endswith(suffix) for m, suffix in self.refuse):
+                raise urllib.error.HTTPError(path, 502, "bad gateway", Message(), io.BytesIO(b""))
             if path.endswith("/comments"):
                 number = int(path.split("/")[2])
                 self.comments.setdefault(number, []).append(body["body"])
@@ -253,13 +262,37 @@ def test_with_the_merge_token_the_push_starts_the_release_itself() -> None:
     assert gh.writes == [("PUT", "/pulls/5/merge", {"merge_method": "merge", "sha": "a" * 40})]
 
 
-def test_apply_updates_and_queues() -> None:
+def test_apply_queues_then_updates() -> None:
     gh = FakeGitHub([_api_pull(5)])
     apply(gh, [Step("update", 5, "a" * 40, "behind")], "run")
     assert gh.writes == [
-        ("PUT", "/pulls/5/update-branch", {"expected_head_sha": "a" * 40}),
         ("POST", "/issues/5/labels", {"labels": [QUEUE]}),
+        ("PUT", "/pulls/5/update-branch", {"expected_head_sha": "a" * 40}),
     ]
+
+
+def test_a_refused_label_moves_nothing_and_does_not_raise() -> None:
+    """#521: a branch the merger updated always carries the queue marker."""
+    gh = FakeGitHub([_api_pull(5)], refuse=(("POST", "/issues/5/labels"),))
+    apply(gh, [Step("update", 5, "a" * 40, "behind")], "run")
+    assert gh.writes == [("POST", "/issues/5/labels", {"labels": [QUEUE]})]
+
+
+def test_a_refused_update_is_commented_and_unqueued() -> None:
+    gh = FakeGitHub([_api_pull(5)], refuse=(("PUT", "/pulls/5/update-branch"),))
+    apply(gh, [Step("update", 5, "a" * 40, "behind")], "run")
+    assert ("DELETE", f"/issues/5/labels/{QUEUE}", None) in gh.writes
+    assert len(gh.comments[5]) == 1
+    assert "could not update" in gh.comments[5][0]
+
+
+def test_a_refused_unqueue_after_a_refused_update_does_not_raise() -> None:
+    gh = FakeGitHub(
+        [_api_pull(5)],
+        refuse=(("PUT", "/pulls/5/update-branch"), ("DELETE", f"/labels/{QUEUE}")),
+    )
+    apply(gh, [Step("update", 5, "a" * 40, "behind")], "run")
+    assert len(gh.comments[5]) == 1
 
 
 def test_a_refused_merge_is_commented_once_per_head_not_raised() -> None:
