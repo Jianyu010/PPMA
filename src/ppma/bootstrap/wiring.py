@@ -14,7 +14,6 @@ import logging
 import os
 import shutil
 import subprocess
-import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -136,6 +135,10 @@ def check_agent_sandbox() -> None:
     _run_probe(probe)
 
 
+PROBE_SHELL = "/bin/sh"
+"""What the startup probe runs inside a mission's sandbox: outside the home on every host."""
+
+
 def check_mission_sandbox(workspace_root: Path, hidden: Sequence[Path]) -> None:
     """``check_agent_sandbox`` for a mission's sandbox, at startup: the same ``confined``
     arguments a mission gets (``mission_sandbox``), and the probe writes inside the workspace
@@ -144,12 +147,11 @@ def check_mission_sandbox(workspace_root: Path, hidden: Sequence[Path]) -> None:
         return
     workspace_root.mkdir(parents=True, exist_ok=True)
     probe_file = workspace_root / ".ppma-sandbox-probe"
-    # The write is Python's, with the path as an argument: no shell sees the data dir's name.
-    write = ("import sys; open(sys.argv[1], 'w').write('ok')", str(probe_file))
+    # A system shell, with the path as its argument, not in the script: no shell parses the data
+    # dir's name. Not PPMA's own Python: it lives under the home, which a mission may not read.
+    write = (PROBE_SHELL, "-c", 'echo ok > "$1"', "probe", str(probe_file))
     try:
-        probe = mission_sandbox(workspace_root, engine_reads())(
-            (sys.executable, "-I", "-c", *write), hidden, environ=os.environ
-        )
+        probe = mission_sandbox(workspace_root, engine_reads())(write, hidden, environ=os.environ)
     except SandboxUnavailable as exc:
         raise ValueError(f"--agent claude-code: {exc}") from exc
     try:

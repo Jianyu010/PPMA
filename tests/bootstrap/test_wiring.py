@@ -258,3 +258,34 @@ def test_claude_engine_state_keeps_original_posix_temp_path(
         Path.home() / ".claude",
         Path("/tmp") / "claude-1234",
     )
+
+
+def test_the_mission_probe_runs_in_the_real_sandbox_with_the_home_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The probe must run inside the mission's own sandbox, where the home is closed: PPMA's own
+    interpreter (under the home) cannot be the probe (found by a live run, 2026-10-17)."""
+    from ppma.bootstrap.wiring import check_mission_sandbox
+    from ppma.hyper_agent.adapters.agents._sandbox import SANDBOX_ENV, SandboxUnavailable, sandboxed
+
+    monkeypatch.delenv(SANDBOX_ENV, raising=False)  # the conftest turns it off for offline tests
+    monkeypatch.delenv("PPMA_OWNER_TOKEN", raising=False)
+    try:
+        sandboxed(("true",), (tmp_path / "hidden",), environ={})
+    except SandboxUnavailable as exc:
+        pytest.skip(str(exc))
+    data = Path.home() / f".ppma-test-{os.getpid()}"
+    try:
+        try:
+            check_mission_sandbox(data / "sandbox", (data,))
+        except ValueError as exc:
+            if "does not run on this host" in str(exc) and "Operation not permitted" not in str(
+                exc
+            ):
+                pytest.skip(str(exc))
+            raise
+        assert not (data / "sandbox" / ".ppma-sandbox-probe").exists()
+    finally:
+        import shutil
+
+        shutil.rmtree(data, ignore_errors=True)
