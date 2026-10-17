@@ -17,9 +17,10 @@ from ppma.bootstrap.backups import (
     backup_once,
     check_backup_dir,
     default_backup_dir,
+    refuse_interrupted_restore,
     restore_into,
 )
-from ppma.bootstrap.data_dir import DataDirInUse, default_data_dir
+from ppma.bootstrap.data_dir import DataDir, DataDirInUse, default_data_dir
 from ppma.bootstrap.trust import TRUST_LEVELS, parse_cleared
 from ppma.bootstrap.wiring import AGENTS
 from ppma.runtime.timers.backup import DEFAULT_INTERVAL
@@ -198,11 +199,14 @@ def main(argv: list[str] | None = None) -> int:
             if args.profile == "default"
             else None
         )
-        if backup_dir is not None:
-            try:
-                check_backup_dir(backup_dir, args.data_dir or default_data_dir())
-            except ValueError as exc:
-                parser.error(str(exc))
+        data_dir = (args.data_dir or default_data_dir()).expanduser()
+        try:
+            if backup_dir is not None:
+                check_backup_dir(backup_dir, data_dir)
+            if args.profile == "default":
+                refuse_interrupted_restore(DataDir(data_dir))
+        except (ValueError, BackupError) as exc:
+            parser.error(str(exc))
         _log_to_stderr()
         app = build(
             args.profile,

@@ -55,6 +55,12 @@ class DataDir:
         return self.path / "files"
 
     @property
+    def restoring(self) -> Path:
+        """Present while ``ppma restore`` writes here (#461): what the directory holds is a
+        restore's, so no server may start on it and the next restore clears it."""
+        return self.path / "ppma.restoring"
+
+    @property
     def sandbox(self) -> Path:
         """Dispatch workspaces."""
         return self.path / "sandbox"

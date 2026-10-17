@@ -22,6 +22,7 @@ __all__ = [
     "check_backup_dir",
     "default_backup_dir",
     "ppma_version",
+    "refuse_interrupted_restore",
     "restore_into",
 ]
 
@@ -89,17 +90,25 @@ _EMPTY_OK = {
     "sandbox",
     "ppma.restoring",
 }
-_RESTORING = "ppma.restoring"
-"""Present while a restore writes; a later restore finds it and starts from a clean directory."""
 
 
 def _clear_partial_restore(directory: DataDir) -> None:
     """Remove what a cut-off restore left (its marker says the data is the restore's, not
     the owner's), so the retry starts from an empty directory."""
     shutil.rmtree(directory.files, ignore_errors=True)
-    for name in ("ppma.sqlite", "ppma.sqlite-wal", "ppma.sqlite-shm"):
+    for name in ("ppma.sqlite", "ppma.sqlite-wal", "ppma.sqlite-shm", ".ppma.sqlite.restoring"):
         (directory.path / name).unlink(missing_ok=True)
     directory.prepare()
+
+
+def refuse_interrupted_restore(directory: DataDir) -> None:
+    """``BackupError`` if an interrupted restore left ``directory`` half-written: a server
+    must not run on it (and commit data the next restore would clear)."""
+    if directory.restoring.exists():
+        raise BackupError(
+            f"an interrupted restore left {directory.path} half-written; run `ppma restore` "
+            "again to finish it, or delete the directory"
+        )
 
 
 def _is_empty(directory: DataDir) -> bool:
@@ -124,7 +133,7 @@ def restore_into(source: Path, data_dir: Path) -> BackupReport:
     directory = DataDir(data_dir.expanduser())
     directory.acquire()
     try:
-        marker = directory.path / _RESTORING
+        marker = directory.restoring
         if marker.exists():
             _clear_partial_restore(directory)
         if not _is_empty(directory):

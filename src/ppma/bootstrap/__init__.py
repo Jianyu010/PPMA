@@ -42,7 +42,7 @@ from ppma_bridge.service import BridgeService
 from ppma.api.app import create_app
 from ppma.api.auth import Authenticator, DevTokenAuth, StrictAuth, owner_token
 from ppma.api.local import LocalState
-from ppma.bootstrap.backups import backup_root
+from ppma.bootstrap.backups import backup_root, refuse_interrupted_restore
 from ppma.bootstrap.data_dir import DataDir, default_data_dir
 from ppma.bootstrap.engine_runtime import EngineManager, SecretStore
 from ppma.bootstrap.suite_guide import load_guide
@@ -447,6 +447,7 @@ def build(
         files = InMemoryFileStore()
     else:
         directory = DataDir((data_dir or default_data_dir()).expanduser())
+        refuse_interrupted_restore(directory)
         directory.prepare()
         files = DiskFileStore(directory.files)
     backups = (

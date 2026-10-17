@@ -177,3 +177,39 @@ def test_a_nested_backup_dir_is_an_error_not_a_traceback(
     with pytest.raises(SystemExit):
         main(["serve", "--data-dir", str(data), "--backup-dir", str(data / "inside")])
     assert "outside the data directory" in capsys.readouterr().err
+
+
+def test_serve_refuses_a_directory_an_interrupted_restore_left(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    DataDir(data).prepare()
+    (data / "ppma.restoring").touch()
+    with pytest.raises(BackupError, match="interrupted restore"):
+        build("default", data_dir=data)
+
+
+@pytest.mark.anyio
+async def test_a_restore_cut_off_in_the_database_copy_can_be_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data, backups = tmp_path / "data", tmp_path / "backup"
+    app = build("default", data_dir=data)
+    async with app.router.lifespan_context(app):
+        await _post(app)
+        assert main(["backup", str(backups), "--data-dir", str(data)]) == 0
+    target = tmp_path / "target"
+    import shutil
+
+    real_copy = shutil.copyfile
+
+    def cut(source: Path, destination: Path) -> None:
+        if Path(destination).name.endswith(".restoring"):
+            Path(destination).write_bytes(b"half a database")
+            raise KeyboardInterrupt  # killed: no cleanup code runs for a BaseException
+        real_copy(source, destination)
+
+    monkeypatch.setattr(shutil, "copyfile", cut)
+    with pytest.raises(KeyboardInterrupt):
+        restore_into(backups, target)
+    monkeypatch.setattr(shutil, "copyfile", real_copy)
+    assert restore_into(backups, target).outcome == "ok"
+    assert not (target / ".ppma.sqlite.restoring").exists()
