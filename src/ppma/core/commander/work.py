@@ -17,9 +17,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from ppma.core.surface.entry import AwareUtc, JsonValue
+from ppma.core.surface.entry import AwareUtc, EventSource, JsonValue
 from ppma.core.surface.render import OpenWorkItem
 from ppma.storage.ports.read import StateReader, StateRecord
+from ppma_contracts.standard import COMMAND_OUTCOME
 
 logger = logging.getLogger(__name__)
 
@@ -154,3 +155,15 @@ def closed(
 def render_work(work: Mapping[str, WorkRecord]) -> list[dict[str, Any]]:
     """The open work records as the ``OPEN_WORK`` block lists them, by id."""
     return [work[work_id].rendered() for work_id in sorted(work)]
+
+
+def answer_sources(work: Iterable[WorkRecord]) -> tuple[EventSource, ...]:
+    """The apps whose answers the Commander sees (``WOKE_BY``, ``OPEN_WORK``): an answered
+    command's target replied with its own information (unlabelled, so sensitive). Rule 13 counts
+    them in every flow of the wake."""
+    found = [
+        EventSource(app=record.target, type=COMMAND_OUTCOME)
+        for record in work
+        if record.answer is not None and record.kind == "command" and record.target
+    ]
+    return tuple(dict.fromkeys(found))

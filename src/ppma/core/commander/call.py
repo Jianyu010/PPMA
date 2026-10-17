@@ -19,7 +19,7 @@ from ppma.core.commander.plan_ops import load_plans
 from ppma.core.commander.plans import Plan
 from ppma.core.commander.tools import load_manifests, render_tools
 from ppma.core.commander.wakes import WokeBy
-from ppma.core.commander.work import WorkRecord, load_work, open_work_items
+from ppma.core.commander.work import WorkRecord, answer_sources, load_work, open_work_items
 from ppma.core.flow import state as flow_state
 from ppma.core.flow.labels import Labeller, entry_sources
 from ppma.core.plugins.registry import PluginRegistry
@@ -146,9 +146,14 @@ def decide_blocks(
 
 def decide_labels(space_view: SpaceView, woke_by: WokeBy) -> frozenset[str]:
     """What a ``command.decide`` ask carries (ADR-0033): the external surface, the entries the
-    wake names and the entries the open work hangs on."""
+    wake names, the entries the open work hangs on, and the answers on that work (an answered
+    command's app replied with its own information)."""
     refs = [entry.entry_id for entry in space_view.external]
     refs.extend((*woke_by.plain_refs, *woke_by.newly_unplaced))
     refs.extend(entry_id for record in space_view.work.values() for entry_id in record.about)
     shown = [ref for ref in dict.fromkeys(refs) if ref in space_view.entries]
-    return space_view.labeller.sensitivity(entry_sources(space_view.entries, shown))
+    sources = (
+        *entry_sources(space_view.entries, shown),
+        *answer_sources(space_view.work.values()),
+    )
+    return space_view.labeller.sensitivity(sources)
