@@ -445,9 +445,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   the bridge's outbound re-check (#137), ask-once in the inbox (#286), `limited` clearances.
 - 2026-10-17 — **CI runs on hp-laptop for now (part of #342)**: GitHub-hosted runners are
   billing-blocked, so `ci.yml`, `hygiene.yml`, `gate.yml`, `nightly.yml` and
-  `release-contracts.yml` run on three sandboxed self-hosted runners labelled `ppma-ci` on
-  hp-laptop (installed by `~/ppma-ci/install-ci-runner` there; the opencode-review runners are
-  separate). They have uv, CPython 3.12, gitleaks and oasdiff pre-installed and install packages
+  `release-contracts.yml` run on sandboxed self-hosted runners on hp-laptop (installed by
+  `~/ppma-ci/install-ci-runner` there; the opencode-review runners are separate). Two pools:
+  `ppma-ci` runs PR code (`check`, `hygiene`); `ppma-gate` runs only `main`'s code (the gate,
+  the nightly report, the release), so PR code never shares a runner with a write token. They have uv, CPython 3.12, gitleaks and oasdiff pre-installed and install packages
   from a mirror, so they set `PPMA_UV_LOCK=--frozen` (same pins; uv.lock freshness is not
   checked there). A temporary bridge: the dedicated machine of ADR-0021 Amendment 2 replaces it.
 - 2026-10-17 — **First real-app connector (#402)**: `connectors/eventkit` makes macOS Calendar

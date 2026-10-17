@@ -27,7 +27,7 @@ permissions: {}
 jobs:
   guard:
     if: ${{ github.event_name == 'pull_request_target' }}
-    runs-on: [self-hosted, ppma-ci] # hp-laptop bridge while hosted runners are blocked (#342)
+    runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
     timeout-minutes: 5
     permissions:
       contents: read
@@ -44,18 +44,21 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts/ci_gate.py
+          # Its own directory: a sparse checkout left in the shared workspace breaks the next
+          # full checkout on a self-hosted runner.
+          path: .ci-sparse
           sparse-checkout-cone-mode: false
 
       - id: guard
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REQUIRED_CHECKS: check,hygiene
-        run: python3 scripts/ci_gate.py guard
+        run: python3 .ci-sparse/scripts/ci_gate.py guard
 
   finish:
     needs: guard
     if: ${{ always() && needs.guard.outputs.proceed == 'true' }}
-    runs-on: [self-hosted, ppma-ci] # hp-laptop bridge while hosted runners are blocked (#342)
+    runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
     timeout-minutes: 5
     permissions:
       contents: read
@@ -67,13 +70,16 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts/ci_gate.py
+          # Its own directory: a sparse checkout left in the shared workspace breaks the next
+          # full checkout on a self-hosted runner.
+          path: .ci-sparse
           sparse-checkout-cone-mode: false
 
       - env:
           GITHUB_TOKEN: ${{ github.token }}
           REQUIRED_CHECKS: check,hygiene
         run: >-
-          python3 scripts/ci_gate.py finish
+          python3 .ci-sparse/scripts/ci_gate.py finish
           --pr ${{ github.event.pull_request.number }}
           --sha ${{ needs.guard.outputs.sha }}
           --result success
@@ -82,7 +88,7 @@ jobs:
     if: >-
       ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'
       && github.event.workflow_run.conclusion != 'success' }}
-    runs-on: [self-hosted, ppma-ci] # hp-laptop bridge while hosted runners are blocked (#342)
+    runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
     timeout-minutes: 5
     permissions:
       contents: read
@@ -92,6 +98,9 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts/ci_gate.py
+          # Its own directory: a sparse checkout left in the shared workspace breaks the next
+          # full checkout on a self-hosted runner.
+          path: .ci-sparse
           sparse-checkout-cone-mode: false
 
       - env:
@@ -99,4 +108,4 @@ jobs:
           SHA: ${{ github.event.workflow_run.head_sha }}
           WORKFLOW: ${{ github.event.workflow_run.name }}
           CONCLUSION: ${{ github.event.workflow_run.conclusion || github.event.action }}
-        run: python3 scripts/ci_gate.py revoke --sha "$SHA" --workflow "$WORKFLOW" --conclusion "$CONCLUSION"
+        run: python3 .ci-sparse/scripts/ci_gate.py revoke --sha "$SHA" --workflow "$WORKFLOW" --conclusion "$CONCLUSION"
