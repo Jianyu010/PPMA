@@ -20,6 +20,9 @@ START_ATTEMPTS = 3
 START_TIMEOUT = 10
 """Wall seconds one attempt may spend waiting for the child's port and health endpoint."""
 
+STOP_TIMEOUT = 5
+"""Wall seconds ``close`` gives the child to end — before the kill, and after it."""
+
 ANNOUNCE_ENV = "PPMA_BRIDGE_ANNOUNCE"
 """Carries this parent's per-start token; the child echoes it with the port it bound."""
 
@@ -247,11 +250,16 @@ class BridgeProcess:
                 with suppress(BrokenPipeError, ConnectionResetError):
                     await child.stdin.wait_closed()
             try:
-                await asyncio.wait_for(child.wait(), timeout=5)
+                await asyncio.wait_for(child.wait(), timeout=STOP_TIMEOUT)
             except TimeoutError:
                 if child.returncode is None:
                     child.kill()
-                await child.wait()
+                # Bounded as well, and forgiven: a process stuck in uninterruptible I/O can
+                # outlive SIGKILL — this repository's own conformance runner bounds its post-kill
+                # wait for that reason — and a close() that never returns strands the Runtime
+                # behind it exactly as one that raises does.
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(child.wait(), timeout=STOP_TIMEOUT)
         if self._temporary is not None:
             self._temporary.cleanup()
             self._temporary = None

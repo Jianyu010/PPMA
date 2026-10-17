@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from ppma.api.bridge_proxy import BridgeError, BridgeProxy
+from ppma.bootstrap import bridge
 from ppma.bootstrap.bridge import BridgeProcess
 
 
@@ -267,6 +268,39 @@ async def test_bridge_process_never_adopts_a_process_that_is_not_its_child(
         for server in squatting:
             server.close()
             await server.wait_closed()
+
+
+class _ChildThatOutlivesTheKill:
+    """A child that is still there after kill(), as one wedged in uninterruptible I/O is."""
+
+    returncode: int | None = None
+    stdin = None
+    stdout = None
+
+    def __init__(self) -> None:
+        self.killed = False
+
+    def kill(self) -> None:
+        self.killed = True  # Sent, and still not reaped.
+
+    async def wait(self, timeout: float | None = None) -> int:
+        await asyncio.Event().wait()  # Whoever waits on it waits forever.
+        raise AssertionError("unreachable")
+
+
+@pytest.mark.anyio
+async def test_a_child_that_outlives_the_kill_does_not_hang_the_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A close() that cannot reap its child returns anyway, rather than stranding its caller."""
+    monkeypatch.setattr(bridge, "STOP_TIMEOUT", 0.05)
+    host = BridgeProcess(None)
+    child = _ChildThatOutlivesTheKill()
+    monkeypatch.setattr(host, "_process", child)
+    async with asyncio.timeout(5):
+        await host.close()
+    assert child.killed is True
+    assert host._process is None
 
 
 @pytest.mark.anyio
