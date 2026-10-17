@@ -5,7 +5,9 @@ import { ago, fill, h, icon } from "./dom.js";
 
 const KIND_ICON = { notification: "bell", question: "ask", brief: "brief" };
 
-export function renderFeed(root, { openApps }) {
+export function renderFeed(root, { openApps, linked = () => 0, notice = null }) {
+  // linked() is null until the app list first answers: the feed then shows no empty state yet,
+  // so a returning user never sees "Link your apps" flash before their apps are known.
   let items = [];
   const openWhy = new Set();
   const reasons = new Map(); // id -> Promise<Explanation>, so redraws don't refetch
@@ -16,7 +18,7 @@ export function renderFeed(root, { openApps }) {
   const draw = () => {
     // Keep the caret in a free-text answer across a redraw.
     const focused = document.activeElement?.dataset?.draft ?? null;
-    fill(root, header(), body());
+    fill(root, header(), notice, body()); // notice: what PPMA set aside (#530), kept across redraws
     if (focused) {
       const input = root.querySelector(`input[data-draft="${CSS.escape(focused)}"]`);
       input?.focus();
@@ -63,7 +65,17 @@ export function renderFeed(root, { openApps }) {
     h("section", { class: "feed-section" }, h("h2", { class: "section-title" }, title), list.map(card));
 
   const emptyState = () =>
-    h(
+    linked() === null
+      ? h("div", { class: "empty quiet", "aria-busy": "true" })
+      : linked() > 0
+      ? h(
+          "div",
+          { class: "empty quiet" },
+          h("p", { class: "empty-title" }, "PPMA is listening."),
+          h("p", { class: "empty-text" }, "When it notices something in your apps, suggests a change or needs an answer, it shows up here."),
+          sources.feed.mode === "preview" && h("p", { class: "fineprint" }, "Feed not connected yet: ", sources.feed.reason, "."),
+        )
+      : h(
       "div",
       { class: "empty" },
       h(
@@ -216,7 +228,8 @@ export function renderFeed(root, { openApps }) {
   };
 
   draw();
-  return feed.subscribe((next) => update(next, false));
+  const unsubscribe = feed.subscribe((next) => update(next, false));
+  return { redraw: draw, dispose: unsubscribe };
 }
 
 function labelFor(item) {

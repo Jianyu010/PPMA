@@ -29,7 +29,7 @@ packages = ["src/ppma"]
 
 # ---------------------------------------------------------------- workspace
 [tool.uv.workspace]
-members = ["contracts", "conformance", "connectors/eventkit"]
+members = ["contracts", "conformance", "connectors/eventkit", "connectors/code"]
 # The SDK is independently installable: consumers choose their north-contract release.
 # Inheriting this workspace's contract source would force every App onto our HEAD.
 exclude = ["bridge"]
@@ -39,11 +39,13 @@ ppma-contracts = { workspace = true }
 ppma-conformance = { workspace = true }
 ppma-bridge = { path = "bridge", editable = true }
 ppma-connector-eventkit = { workspace = true }
+ppma-connector-code = { workspace = true }
 
 [dependency-groups]
 dev = [
     "ppma-conformance",
     "ppma-connector-eventkit",
+    "ppma-connector-code",
     "import-linter>=2.1",
     "mypy>=1.13",
     "pre-commit>=4",
@@ -70,20 +72,22 @@ select = [
 "**/tests/**" = ["D100", "D104"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["ppma", "ppma_contracts", "ppma_conformance", "ppma_eventkit"]
+known-first-party = ["ppma", "ppma_contracts", "ppma_conformance", "ppma_eventkit", "ppma_code"]
 
 # ---------------------------------------------------------------- mypy
 [tool.mypy]
 strict = true
 python_version = "3.12"
 plugins = ["pydantic.mypy"]
-mypy_path = ["src", "contracts/src", "conformance/src", "bridge/src", "connectors/eventkit/src"]
+mypy_path = ["src", "contracts/src", "conformance/src", "bridge/src", "connectors/eventkit/src", "connectors/code/src"]
 files = [
     "src",
     "bridge/src",
     "bridge/tests",
     "connectors/eventkit/src",
     "connectors/eventkit/tests",
+    "connectors/code/src",
+    "connectors/code/tests",
     "contracts/src",
     "conformance/src",
     "contracts/scripts",
@@ -102,7 +106,7 @@ explicit_package_bases = true
 # The repository root goes on sys.path so test modules can import the ``tests`` package by name
 # (e.g. ``from tests.storage import kit``) under ``--import-mode=importlib``.
 pythonpath = ["."]
-testpaths = ["tests", "contracts/tests", "conformance/tests", "bridge/tests", "connectors/eventkit/tests"]
+testpaths = ["tests", "contracts/tests", "conformance/tests", "bridge/tests", "connectors/eventkit/tests", "connectors/code/tests"]
 addopts = ["--import-mode=importlib", "-m", "not live", "--strict-markers"]
 markers = ["live: calls a real model provider; needs secrets; excluded by default"]
 
@@ -111,7 +115,7 @@ markers = ["live: calls a real model provider; needs secrets; excluded by defaul
 # One package per component (ADR-0023): api, runtime, core (the Epistemic Core, with its memory
 # surface core.surface), missions, storage (ports + adapters), hyper_agent (ports + adapters), common.
 [tool.importlinter]
-root_packages = ["ppma_bridge", "ppma_eventkit", "ppma", "ppma_contracts", "ppma_conformance"]
+root_packages = ["ppma_bridge", "ppma_eventkit", "ppma_code", "ppma", "ppma_contracts", "ppma_conformance"]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
@@ -229,11 +233,11 @@ forbidden_modules = ["ppma_bridge"]
 [[tool.importlinter.contracts]]
 name = "Connectors use only the north contract; PPMA and the bridge never import a connector"
 type = "forbidden"
-source_modules = ["ppma_eventkit"]
+source_modules = ["ppma_eventkit", "ppma_code"]
 forbidden_modules = ["ppma", "ppma_bridge"]
 
 [[tool.importlinter.contracts]]
 name = "Nothing in PPMA or the bridge imports a connector (#391 layout)"
 type = "forbidden"
 source_modules = ["ppma", "ppma_bridge"]
-forbidden_modules = ["ppma_eventkit"]
+forbidden_modules = ["ppma_eventkit", "ppma_code"]

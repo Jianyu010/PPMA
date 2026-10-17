@@ -14,6 +14,7 @@ concurrency:
 
 permissions:
   contents: read
+  pull-requests: read # the PR's files and commits through the API (scripts/ci_api.py)
 
 jobs:
   hygiene:
@@ -22,13 +23,32 @@ jobs:
     runs-on: [self-hosted, ppma-ci] # hp-laptop bridge while hosted runners are blocked (#342)
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
+      # No git from github.com (#518): hp-laptop often reaches api.github.com and codeload while
+      # github.com times out (#342, #499). The tree is the API tarball at github.sha (for a PR
+      # its merge commit, as actions/checkout took). The job's read-only token is passed only to
+      # the steps that call the API, and nothing keeps it (as `persist-credentials: false`).
+      - name: Fetch the tree (API tarball, no git)
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          curl -sSfL --connect-timeout 10 --max-time 120 --retry 5 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            -o "$RUNNER_TEMP/tree.tar.gz" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA"
+          tar -xzf "$RUNNER_TEMP/tree.tar.gz" -C "$GITHUB_WORKSPACE" --strip-components=1 \
+            --no-same-owner
+          rm -f "$RUNNER_TEMP/tree.tar.gz"
 
+      # ci_hygiene.py on the PR's changed paths from the API instead of `git diff`.
       - name: PR rules (scripts/ci_hygiene.py)
         id: rules
-        run: python3 scripts/ci_hygiene.py
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_api.py hygiene --pr "${{ github.event.pull_request.number }}"
 
       - name: Install gitleaks
         if: ${{ !cancelled() && runner.environment == 'github-hosted' }}
@@ -42,8 +62,19 @@ jobs:
           mkdir -p /tmp/gitleaks && tar -xzf /tmp/gitleaks.tar.gz -C /tmp/gitleaks gitleaks
           echo "/tmp/gitleaks" >> "$GITHUB_PATH"
 
-      - name: Secrets in the PR's commits (gitleaks)
+      # What `gitleaks git --log-opts="--no-merges origin/<base>..HEAD"` scanned: the lines
+      # each non-merge PR commit adds, with their paths. Written out as <sha>/<path> from the
+      # PR's patch (API) and scanned with `gitleaks dir`.
+      - name: The PR's added lines (API, no git)
+        id: added
         if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: >-
-          gitleaks git --no-banner --redact --exit-code 1
-          --log-opts="--no-merges origin/${{ github.event.pull_request.base.ref }}..HEAD"
+          python3 scripts/ci_api.py pr-added
+          --pr "${{ github.event.pull_request.number }}" --out "$RUNNER_TEMP/added"
+
+      - name: Secrets in the PR's commits (gitleaks)
+        if: ${{ !cancelled() && steps.added.outcome == 'success' }}
+        run: gitleaks dir --no-banner --redact --exit-code 1 "$RUNNER_TEMP/added"

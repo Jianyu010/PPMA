@@ -38,6 +38,10 @@ def test_an_uncleared_label_is_refused_before_the_engine_sees_it() -> None:
         "task=ingest.extract: fake (cloud) is not cleared for health; nothing was sent"
     )
     assert SECRET not in str(raised.value)
+    # #530: the home screen names what was refused, so the error says it as data too.
+    assert raised.value.engine == "fake"
+    assert raised.value.level == "cloud"
+    assert raised.value.missing == frozenset({"health"})
     assert engine.requests == []
 
 
