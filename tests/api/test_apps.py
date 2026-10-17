@@ -103,3 +103,36 @@ async def test_apps_routes_are_live_owner_only_and_local(
             app, "GET", "/_local/apps", headers=headers, client=("192.168.1.5", 123)
         )
         assert result.status == 403
+
+
+@pytest.mark.anyio
+async def test_a_link_selection_that_is_not_exactly_one_is_rejected_as_input(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The model's own rule answers a bad selection with 422, not a 500 (review #415 F1).
+
+    ``LinkRequest.model_post_init`` raises ``ValueError``; Pydantic wraps it in
+    ``ValidationError``, which is both a ``ValueError`` and the type the app already maps to a
+    validation error, so FastAPI reports it as unusable input before any service call.
+    """
+    owner = "test-owner-credential-" * 2
+    monkeypatch.setenv("PPMA_OWNER_TOKEN", owner)
+    monkeypatch.setenv("PPMA_NATIVE_DIR", str(tmp_path / "native"))
+    app = build("fake", auth="strict")
+    headers = {"authorization": f"Bearer {owner}", "host": "127.0.0.1:8765"}
+    bodies = [
+        b"{}",
+        helpers.json_body({"candidate_id": "demo", "address": "http://127.0.0.1:9/"}),
+    ]
+    async with app.router.lifespan_context(app):
+        for body in bodies:
+            result = await helpers.request(
+                app,
+                "POST",
+                "/_local/apps",
+                headers={**headers, **helpers.JSON_HEADERS},
+                body=body,
+            )
+            assert result.status == 422
+            assert "choose an app or enter its address" in result.json()["detail"]
