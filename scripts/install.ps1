@@ -171,13 +171,13 @@ try {
     # A Windows .ico can contain one PNG-backed 256x256 entry.
     Add-Type -AssemblyName System.Drawing
     $image = [System.Drawing.Image]::FromFile((Join-Path $source "desktop\icon.png"))
-    $bitmap = New-Object System.Drawing.Bitmap 256, 256
+    $bitmap = [System.Drawing.Bitmap]::new(256, 256)
     $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
     $buffer = New-Object System.IO.MemoryStream
     try {
         $graphics.DrawImage($image, 0, 0, 256, 256)
         $bitmap.Save($buffer, [System.Drawing.Imaging.ImageFormat]::Png)
-        $writer = New-Object System.IO.BinaryWriter ([IO.File]::Create((Join-Path $installDir "PPMA.ico")))
+        $writer = [IO.BinaryWriter]::new([IO.File]::Create((Join-Path $installDir "PPMA.ico")))
         try {
             $writer.Write([uint16]0); $writer.Write([uint16]1); $writer.Write([uint16]1)
             $writer.Write([byte]0); $writer.Write([byte]0)
@@ -218,7 +218,7 @@ try {
         $settings["port"] = $port
     }
     $settings["ppma"] = $ppmaExe
-    $settings.Remove("profile")
+    $null = $settings.Remove("profile")
     $json = $settings | ConvertTo-Json -Depth 8
     # Windows PowerShell's Set-Content UTF8 emits a BOM: avoid it for Node JSON.parse.
     [IO.File]::WriteAllText($configFile, $json + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
