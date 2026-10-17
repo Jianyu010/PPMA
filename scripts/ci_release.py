@@ -16,14 +16,14 @@ fetched scripts' root, through the REST API only (git to github.com stalls on hp
   succeeded with the soak and the live tests actually run. The job then opens a PR from
   ``release-pr/ppma-vX.Y.Z``: that candidate plus one commit, which sets the version and adds the
   dated section listing the PRs merged since the last tag. If a release PR is already open, it is
-  moved to a newer candidate unless it carries ``ready``. Before it opens or moves the PR, the
-  candidate must pass the upgrade test from the newest ``ppma-v*`` tag (``scripts.ci_upgrade``,
-  Amendment 4 point 3; skipped when there is no tag yet), whose result goes into the PR's
-  evidence. With no candidate, or one that fails the upgrade test, it opens or updates an issue
-  (an open release PR stays as it is), and the next daily run tries again. The PR changes
-  ``pyproject.toml``, so only a person's ``ready`` passes it (``ci_gate.AUTO_CLOSED``). The
-  merger merges it behind ``main`` or not (ADR-0021 Amendment 5) and dispatches this workflow
-  (``ci_merge.RELEASES``).
+  moved to a newer candidate unless it carries ``ready`` (a person may pin it so). Before it
+  opens or moves the PR, the candidate must pass the upgrade test from the newest ``ppma-v*`` tag
+  (``scripts.ci_upgrade``, Amendment 4 point 3; skipped when there is no tag yet), whose result
+  goes into the PR's evidence. With no candidate, or one that fails the upgrade test, it opens or
+  updates an issue (an open release PR stays as it is), and the next daily run tries again. The
+  PR takes the automatic route to ``merge-gate`` like any other (tier 1 and a clean review of its
+  head; ADR-0021 Amendment 6), so no person has to pass it. The merger merges it behind ``main``
+  or not (Amendment 5) and dispatches this workflow (``ci_merge.RELEASES``).
 
 Standard library only. The decisions are pure functions, tested without GitHub.
 """
@@ -312,8 +312,9 @@ def pr_body(candidate: Candidate, version: str, body: str, upgraded: ci_upgrade.
         f"Part of {ISSUE}\n\n"
         f"Releases `{TAG_PREFIX}{version}` (ADR-0021 Amendment 4). The head is the candidate "
         f"`{candidate.sha[:12]}` plus one commit that sets the version and dates the CHANGELOG.\n"
-        f"Adding `{LABEL}` is the release: the merger merges it, and the release job tags this "
-        f"head.\n\n### Evidence\n\nNightly run {candidate.run_url} ({candidate.run_at}), with "
+        f"It merges once `merge-gate` is green (tier 1 and a clean review; ADR-0021 Amendment 6), "
+        f"and the release job then tags this head. `{LABEL}` keeps it on this candidate; `hold` "
+        f"stops it.\n\n### Evidence\n\nNightly run {candidate.run_url} ({candidate.run_at}), with "
         f"the soak and the live tests run:\n\n{jobs}\n\n{upgraded.evidence()}\n\n"
         f"### Changes\n\n{body}"
     )

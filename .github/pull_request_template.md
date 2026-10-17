@@ -13,6 +13,6 @@ Closes #<!-- issue number: issue first, PR next (AGENTS.md §12) -->
 - [ ] No real model calls outside `@pytest.mark.live` tests
 - [ ] Open as a draft until ready; mark ready for review to start CI (ADR-0021)
 
-**Reviewer (maintainer), before adding `ready`:** invariants no check covers — provenance recorded
+**Reviewer (maintainer, optional; no PR needs `ready`, ADR-0021 Amendment 6):** invariants no check covers — provenance recorded
 (§4 inv. 9), emitted confidence calibrated (10), pinned settings untouched (11); CI-sensitive files
 flagged by `hygiene` read line by line; docs and ADR in this PR where needed.

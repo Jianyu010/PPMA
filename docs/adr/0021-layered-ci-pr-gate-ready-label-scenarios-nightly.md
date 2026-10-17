@@ -1,6 +1,6 @@
 # ADR-0021: Layered CI — PR gate, `ready` label, scenario gate, nightly
 
-- Status: Accepted (2026-10-16, owner), as amended below (#117, #318, #330, #440–#443, #527)
+- Status: Accepted (2026-10-16, owner), as amended below (#117, #318, #330, #440–#443, #527, #545)
 - Date: 2026-10-13
 - Amends: ADR-0010 ("CI runs `make check` and nothing else")
 - Amended 2026-10-16 (#318, owner): tier 3 (the scenario gate) and the nightly's takes are
@@ -14,6 +14,9 @@
 - Amended 2026-10-18 (#527, owner): a stable version next to the rolling `main`: `ppma-v*` tags
   every other Friday, proved by the nightly, the live tests and an upgrade test, released by
   merging a bot-opened release PR. See "Amendment 4" at the end.
+- Amended 2026-10-18 (#545, owner): no gate needs a person's `ready`. CI-sensitive paths, ADRs,
+  AGENTS.md §4 and the stable release PR take the automatic route like any PR. See "Amendment 6"
+  at the end.
 
 ## Context
 
@@ -481,3 +484,43 @@ GitHub refuses that merge.
   may not merge those) and to start push workflows on `main`.
 - Decision 4's ruleset, when the repository goes public, requires `merge-gate` but not an
   up-to-date branch.
+
+## Amendment 6 (Accepted 2026-10-18, owner, #545)
+
+Amends Amendment 3 point 1 (the automatic route is closed to CI-sensitive paths, `docs/adr/` and
+AGENTS.md §4), the merger's rule that such PRs merge only with `ready` (Amendment 3 as built,
+Amendment 5), and Amendment 4 point 4 (a person's `ready` on the release PR is the release).
+
+**Why.** The owner wants every gate to progress without a person. The closed paths left a person
+in the loop for exactly the PRs agents now write most (CI, ADRs, the release), so the chain
+stopped whenever one of them was green.
+
+1. **No path closes the automatic route.** A PR that changes workflows, the Makefile, CI scripts,
+   lockfiles, `pyproject.toml`, the OpenCode reviewer, `docs/adr/` or AGENTS.md §4 reaches a green
+   `merge-gate` the same way as any other: tier 1 passed on the head, main's OpenCode review of
+   that head has no blocking findings, and no unresolved Codex P0/P1 thread. Drafts, `hold`, a
+   conflict and a head shared with another open PR still keep it pending. `ci_gate.AUTO_CLOSED`,
+   the invariants check and the merger's `person_reason` are removed.
+2. **The merger merges what is green.** It no longer asks for `ready` on any PR.
+3. **The stable release PR takes the automatic route.** The proof stays (green nightly with the
+   soak and the live tests, the upgrade test, the review); merging it is the release, and
+   `release-ppma.yml` then tags its head. A person can still stop it with `hold`, or pin it to its
+   candidate with `ready` (the release job does not move a release PR carrying `ready`).
+4. **`ready` stays an optional route.** A maintainer's `ready` on a green, non-draft head still
+   makes `merge-gate` green (decision 2), for a PR the automatic route keeps pending (a review
+   that will not come clean, for instance). Agents still never add or remove it.
+
+**What stays guarded.** The gate and the review always run `main`'s code (`pull_request_target`,
+fetched scripts), so a PR never judges itself: a change to `ci_gate.py` or the reviewer is judged
+by the old rules and applies only to the PRs after it. `hygiene` still flags CI-sensitive files.
+
+**Consequences.**
+- Accepted risk: a PR that weakens the gate, the reviewer or an invariant can merge on a model
+  review alone, and every later PR is then judged by the weaker rules. Nobody reads it before it
+  lands; the owner reads `main`'s history instead.
+- A PR changing `.github/workflows/` still needs `PPMA_MERGE_TOKEN` to merge (the workflow token
+  may not push workflow changes, Amendment 5); without it the merger comments the refusal and a
+  person merges it.
+- A stable `ppma-v*` release goes out with no person on the day: the evidence on the release PR
+  is the record.
+- This amendment's own PR is judged by the rules it replaces, so it needs a person's `ready`.

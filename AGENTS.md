@@ -700,6 +700,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   settings (`backup_dir`, trust) survive an upgrade. The installer ships itself into the app; the
   tray shows the version and channel and *Update* re-runs it, detached, for that channel
   (`desktop/update.js`). An install from before channels updates from `main`.
+- 2026-10-18 — **No gate needs `ready` (#545, ADR-0021 Amendment 6, owner)**: the automatic route
+  to `merge-gate` and the merger no longer close CI-sensitive paths, `docs/adr/` or AGENTS.md §4
+  (`ci_gate.AUTO_CLOSED`, the invariants check and `ci_merge.person_reason` are gone), and the
+  stable release PR merges on a green automatic gate, which is the release. `ready` stays an
+  optional human route; `hold` still stops anything. `ci_gate.py` is shared with the suite.
 
 ## 3. Read before working
 
@@ -900,21 +905,22 @@ failure locally with the same target.
    (`make check`, table below) and `hygiene` (PR rules, secrets).
 2. **Tier 2**, two routes to a green `merge-gate` (ADR-0021 Amendment 3):
    - **automatic** (no label, #440): tier 1 passed on the head, main's OpenCode review of that
-     head says "no blocking findings", and no unresolved Codex P0/P1 thread. Closed to drafts,
-     the `hold` label, and PRs touching CI-sensitive files, `docs/adr/` or AGENTS.md §4.
+     head says "no blocking findings", and no unresolved Codex P0/P1 thread. Closed only to
+     drafts and the `hold` label: CI files, ADRs, AGENTS.md §4 and the release PR take it too
+     (Amendment 6, #545).
      Re-evaluated when tier 1 or the review finishes, on `hold` and draft changes, and every 15
      minutes for the PRs it posted (late Codex threads); re-run by hand with the Gate queue
      workflow's dispatch from `main` (`gh workflow run gate-queue.yml -f pr=<n>`). A base change needs a new push.
-   - **human**: a maintainer adds `ready`. Only admins/maintainers; only on a green, non-draft,
-     conflict-free head; new commits and title/body/base edits remove it.
+   - **human** (optional, never required): a maintainer adds `ready`. Only admins/maintainers;
+     only on a green, non-draft, conflict-free head; new commits and title/body/base edits remove it.
 3. **Tier 3** (the fixture scenario gate) was removed with the fixture backend (#278): PPMA is
    verified by function, through the system tests in tier 1 (`tests/api/test_system*.py, test_core_rules.py`) and the
    same flows live (`@pytest.mark.live`, by hand), spec §17.
 4. **Tier 4**: the merger (`gate-queue.yml` `merge`, `scripts/ci_merge.py`, #441, #523) merges
    every PR whose head has a green `merge-gate`, oldest first, whether or not it is up to date
-   with `main` (ADR-0021 Amendment 5). It skips drafts and `hold`, and merges a PR that changes
-   CI-sensitive files, ADRs or the invariants only with `ready`. A stable release PR merges with
-   `ready`, and `release-ppma.yml` then tags its head (Amendment 4, #527). No ruleset enforces it until the
+   with `main` (ADR-0021 Amendment 5). It skips drafts and `hold`; what a PR changes does not
+   matter (Amendment 6). A stable release PR merges the same way, and `release-ppma.yml` then
+   tags its head (Amendment 4, #527). No ruleset enforces it until the
    repository is public (owner, 2026-10-17): never merge by hand on a red or missing `merge-gate`.
 5. **Tier 5** nightly on `main` (`make nightly`): tier 1, plus the live-model soak (on since
    2026-10-17: `SOAK_NIGHTLY=true`; `nightly.yml` `soak`, #442; `openai` through the box's model gateway,
@@ -929,7 +935,7 @@ failure locally with the same target.
 | hygiene: generated | `contracts/generated/` changed without `contracts/src/` | change the models, `make contracts` |
 | hygiene: secrets | gitleaks finds a secret in the PR's commits | remove it from history, rotate the secret |
 | `ready` removed | not a maintainer / draft / conflicts (or not computed yet) / tier 1 not green / new commits / title, body or base edited | fix that; a maintainer re-adds `ready` |
-| `merge-gate` pending: "automatic route: …" | the reason named: no review of this head yet, blocking review findings, an open Codex P0/P1, `hold`, or a sensitive path | fix it and push (a new head is reviewed again), resolve the Codex thread, or ask a maintainer for `ready` |
+| `merge-gate` pending: "automatic route: …" | the reason named: no review of this head yet, blocking review findings, an open Codex P0/P1, or `hold` | fix it and push (a new head is reviewed again), resolve the Codex thread, or ask a maintainer for `ready` |
 
 | Step | Fails when | Fix |
 |---|---|---|
