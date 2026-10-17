@@ -684,6 +684,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   newer candidate; no candidate opens a "release owed" issue. `ready` on it is the release: the
   merger merges it and dispatches the job, and `publish` tags the PR's head `ppma-vX.Y.Z` and
   publishes the GitHub Release.
+- 2026-10-18 — **Upgrade test in the release proof (#527, ADR-0021 Amendment 4 point 3)**:
+  `ci_release.py prepare` runs `scripts/ci_upgrade.py` before it opens or moves a release PR: the
+  newest `ppma-v*` tag and the candidate (with the release's version) come as API tarballs and are
+  installed in their own venvs; the old version seeds a data directory on the default path with
+  the fake agent (events in two spaces, an import, a backup), then the candidate takes it over.
+  It must keep every event, entry and file, back up beside the old copy, and restore the old
+  copy. The result is the PR's evidence; a failure opens the "release owed" issue and no PR. The
+  first release (no tag) skips it. `release-ppma.yml` fetches the script and allows 40 minutes.
 
 ## 3. Read before working
 
