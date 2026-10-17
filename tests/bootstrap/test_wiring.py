@@ -232,3 +232,29 @@ def test_the_opt_out_skips_the_startup_probe(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setenv("PPMA_AGENT_SANDBOX", "off")
     monkeypatch.setattr(subprocess, "run", no_process)
     wiring.check_agent_sandbox()
+
+
+def test_claude_engine_state_windows_import_requires_no_unix_uid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Windows host can import the configured OpenAI API server without os.getuid."""
+    import ppma.bootstrap.wiring as wiring
+
+    def forbid_uid() -> int:
+        raise AssertionError("os.getuid must not be called for Windows")
+
+    monkeypatch.setattr(wiring.os, "getuid", forbid_uid, raising=False)
+    assert wiring._claude_engine_state("nt") == (Path.home() / ".claude",)
+
+
+def test_claude_engine_state_keeps_original_posix_temp_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ppma.bootstrap.wiring as wiring
+
+    monkeypatch.setattr(wiring.os, "getuid", lambda: 1234, raising=False)
+    assert wiring._claude_engine_state("posix") == (
+        Path.home() / ".claude",
+        Path("/tmp") / "claude-1234",
+    )
+
