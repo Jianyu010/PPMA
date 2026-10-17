@@ -160,10 +160,10 @@ def render_work(work: Mapping[str, WorkRecord]) -> list[dict[str, Any]]:
 def answer_sources(work: Iterable[WorkRecord]) -> tuple[EventSource, ...]:
     """The apps whose answers the Commander sees (``WOKE_BY``, ``OPEN_WORK``): an answered
     command's target replied with its own information (unlabelled, so sensitive). Rule 13 counts
-    them in every flow of the wake."""
+    them in every flow of the wake. A settled record is no longer shown, so it no longer counts."""
     found = [
         EventSource(app=record.target, type=COMMAND_OUTCOME)
         for record in work
-        if record.answer is not None and record.kind == "command" and record.target
+        if record.open and record.answer is not None and record.kind == "command" and record.target
     ]
     return tuple(dict.fromkeys(found))

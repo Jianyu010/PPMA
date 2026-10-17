@@ -393,6 +393,25 @@ def test_nodes_for_the_facade() -> None:
     assert [link.to for link in mission.links] == ["s2"]
 
 
+def test_a_settled_answer_no_longer_flows() -> None:
+    """Review of #396: a settled record is not shown any more, so its answer holds nothing."""
+
+    async def run() -> CommandProposal:
+        state = InMemoryStateStore(clock=clock)
+        await seed_system(state, (health_manifest(), shell_manifest()))
+        general = entry("g1", "A calendar block").model_copy(
+            update={"shaped_by": (EventSource(app=SHELL, type="megaentrance.block_added"),)}
+        )
+        settled = work_delta("w1", about=(), status="settled", answer={"bp": 150})
+        await seed(state, SPACE, [entry_delta(general), settled])
+        tell = command(SHELL, "ui.notify", {"title": "Block", "body": "added"}, about=("g1",))
+        agent = FakeAgent({"command.decide": decide(commands=[tell])}, clock=clock)
+        return await commander(state, agent).wake(SPACE, woke(("surface_change",), ("g1",)))
+
+    proposal = asyncio.run(run())
+    assert [(d.target, d.type) for d in proposal.commands] == [(SHELL, "ui.notify")]
+
+
 def test_an_answer_the_commander_saw_flows_with_its_command() -> None:
     """Review of #396: a query answered by the health app is shown in ``WOKE_BY``; a command to
     the shell that binds nothing of it still carries the health app's information."""

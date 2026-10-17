@@ -200,8 +200,8 @@ class _Assembly:
     ) -> bool:
         """Validate one command; ``True`` when it became a draft.
 
-        ``fixed_text`` marks a Core command whose text the Core already cleared (the rule 2
-        acknowledgement): rule 13 is not applied again.
+        ``fixed_text`` marks a Core command whose text the Core composed and cleared itself (the
+        rule 2 acknowledgement, the rule 12 notice): rule 13 is not applied again.
         """
         reason = check_command(answered.target, answered.type, answered.args, self._view.manifests)
         ref = f"{answered.target}.{answered.type}"
@@ -379,6 +379,9 @@ class _Assembly:
                     confidence=1.0,
                 ),
                 rationale=RULE_12_RATIONALE,
+                # The Core's own words about the app's own entries, back to that app: rule 12 is
+                # a fixed guarantee, and following those entries' links would only over-block it.
+                fixed_text=True,
             )
 
     def relied_on(self, review: str) -> tuple[str, ...]:
@@ -398,7 +401,7 @@ def answered_missions(work: Iterable[WorkRecord]) -> tuple[str, ...]:
     return tuple(
         entry_id
         for record in work
-        if record.answer is not None and record.kind == "dispatch"
+        if record.open and record.answer is not None and record.kind == "dispatch"
         for entry_id in record.about
     )
 
