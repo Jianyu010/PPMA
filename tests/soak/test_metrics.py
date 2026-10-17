@@ -103,6 +103,15 @@ def test_compare_from_zero_breaches_on_any_relative_rise() -> None:
     assert compare(_metrics(model_calls=0), _metrics(model_calls=1))["breaches"] == ["model_calls"]
 
 
+def test_a_metric_the_previous_night_lacked_has_no_baseline() -> None:
+    """A metric added later (#437) is not compared against an invented zero."""
+    previous = _metrics()
+    del previous["flow_holds"], previous["engine_refusals"]
+    result = compare(previous, _metrics(flow_holds=4, engine_refusals=1))
+    assert "flow_holds" not in result["metrics"]
+    assert result["breaches"] == []
+
+
 def test_compare_with_no_previous_night_has_no_breaches() -> None:
     assert compare(None, _metrics()) == {"metrics": {}, "breaches": []}
 

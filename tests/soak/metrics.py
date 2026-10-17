@@ -136,6 +136,8 @@ def compare(previous: dict[str, Any] | None, current: dict[str, Any]) -> dict[st
     rows: dict[str, Any] = {}
     breaches: list[str] = []
     for name, threshold in THRESHOLDS.items():
+        if name not in previous:
+            continue  # a metric the previous report did not have yet has no baseline
         before = float(previous.get(name) or 0)
         now = float(current.get(name) or 0)
         breached = _breached(threshold, before, now)

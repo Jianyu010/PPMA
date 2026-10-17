@@ -29,6 +29,7 @@ from ppma.api.gui import mount_gui
 from ppma.api.imports import imports_router
 from ppma.api.local import LocalState, local_router, loopback_only
 from ppma.api.sse import frame, with_heartbeats
+from ppma.core.commander.wakes import FLOW_CLEARED
 from ppma.core.core import Core
 from ppma.core.views import Views
 from ppma.hyper_agent.ports.settings import EngineSettings
@@ -362,7 +363,7 @@ async def set_clearance(
     clearance = await core.set_clearance(space, label, target, body.level)
     if body.level is ClearanceLevel.FULL:
         # A clearance to ``full`` on a held pair commits a wake record outside ``handle`` (#437).
-        await runtime.wake_due(space)
+        await runtime.wake_due(space, kind=FLOW_CLEARED)
     return clearance
 
 

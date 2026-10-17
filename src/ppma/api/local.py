@@ -87,7 +87,7 @@ def _flow(local: LocalState, space: str, inference: Any) -> dict[str, Any]:
         total = (inference.get("failures") or {}).get("not_cleared", 0)
         refused = {"total": total, "tasks": by_task}
     return {
-        "holds": local.flow.snapshot(space) if local.flow is not None else None,
+        "holds": (local.flow or FlowHolds()).snapshot(space),
         "refused": refused,
     }
 

@@ -258,15 +258,19 @@ class Runtime:
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
 
-    async def wake_due(self, space: str) -> bool:
+    async def wake_due(self, space: str, *, kind: str | None = None) -> bool:
         """Queue a Commander wake for ``space``'s wake records, if it has any; ``True`` if queued.
 
         For records committed outside ``handle``: one a crash left behind (``start``) or one an
-        owner route committed (a clearance to ``full`` on a held pair, #437).
+        owner route committed (a clearance to ``full`` on a held pair, #437). With ``kind``, only
+        when a record of that kind is among them (the route's own wake, not an unrelated one a
+        running wake will take).
         """
         if self._state is None:
             return False
         pending = await self._state.list(space, prefix=WAKE_PREFIX)
+        if kind is not None and not any(kind in (r.value.get("kinds") or ()) for r in pending):
+            return False
         if not pending:
             return False
         self._lanes[BACKGROUND.name].submit_detached(

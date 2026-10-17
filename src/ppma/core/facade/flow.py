@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 from typing import Any
 
-from ppma.core.commander.wakes import wake_key
+from ppma.core.commander.wakes import FLOW_CLEARED, wake_key
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.facade.commits import Commit, decision
 from ppma.core.flow import state as flow_state
@@ -31,9 +31,6 @@ from ppma_contracts.flow import (
 
 OWNER_TRIGGER = "flow:owner"
 """The trigger of a decision that records the owner's flow setting."""
-
-FLOW_CLEARED = "flow_cleared"
-"""The wake kind of a clearance to ``full`` on a pair PPMA held commands for."""
 
 FLOW_REF_PREFIX = "flow:"
 """Prefix of the wake ref naming the cleared pair (``flow:<label>/<target>``)."""

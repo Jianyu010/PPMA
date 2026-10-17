@@ -32,6 +32,9 @@ UNPLACED_REF_PREFIX = "unplaced:"
 the Core's notice goes out on that wake only, never again on a later one (#262)."""
 """Prefix of a ref naming the app a ``user_request`` came from."""
 
+FLOW_CLEARED = "flow_cleared"
+"""The wake kind of a clearance to ``full`` on a pair PPMA held commands for (#437)."""
+
 KINDS = frozenset(
     {
         "surface_change",
@@ -44,7 +47,7 @@ KINDS = frozenset(
         "batch_finished",
         "missed",
         "unplaced",
-        "flow_cleared",
+        FLOW_CLEARED,
     }
 )
 """The wake kinds (plan §8); an unknown kind in a record is kept as text."""

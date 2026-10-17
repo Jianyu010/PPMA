@@ -552,6 +552,8 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     soak). When the owner pins a pair to `full` that PPMA held commands for (pending, or `deny`
     before), the same decision commits a wake record of kind `flow_cleared` whose text names the
     pair, so the Commander decides again on what it held (#437); `deny` and `ask` never wake.
+    `ask` starts a pair over: a hold under `deny` leaves no pending record, so after `deny` →
+    `ask` → `full` the held work is decided again on the next wake, as before #437.
 
 ## 15. Concurrency, ordering, failures
 

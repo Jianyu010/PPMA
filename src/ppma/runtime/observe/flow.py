@@ -17,7 +17,18 @@ _DECISIONS = "decisions/"
 _LEVELS = ("ask", "deny")
 
 SEEN_LIMIT = 10_000
-"""Decision ids remembered so a rewritten decision record is not counted twice."""
+"""Hold-bearing decision ids remembered so a rewritten decision record is not counted twice."""
+
+
+def _hold(item: Any) -> tuple[str, str, str] | None:
+    """``(label, target, level)`` of a well-formed ``flow_hold`` basis item, else ``None``."""
+    if not isinstance(item, dict) or item.get("kind") != HOLD_KIND:
+        return None
+    label, slash, target = str(item.get("ref", "")).partition("/")
+    level = item.get("note")
+    if not (slash and label and target) or level not in _LEVELS:
+        return None
+    return label, target, str(level)
 
 
 class FlowHolds:
@@ -35,25 +46,23 @@ class FlowHolds:
             if not change.key.startswith(_DECISIONS) or change.value is None:
                 continue
             seen = f"{observation.space}/{change.key}"
-            if seen in self._seen:
+            basis = change.value.get("basis")
+            found = [
+                hold
+                for item in (basis if isinstance(basis, list) else ())
+                if (hold := _hold(item)) is not None
+            ]
+            if not found or seen in self._seen:
                 continue
+            # Only decisions that held something are remembered, so the window is not filled
+            # by the many that held nothing.
             self._seen[seen] = None
             while len(self._seen) > SEEN_LIMIT:
                 del self._seen[next(iter(self._seen))]
-            basis = change.value.get("basis")
-            for item in basis if isinstance(basis, list) else ():
-                self._count(observation.space, item)
-
-    def _count(self, space: str, item: Any) -> None:
-        if not isinstance(item, dict) or item.get("kind") != HOLD_KIND:
-            return
-        label, slash, target = str(item.get("ref", "")).partition("/")
-        level = item.get("note")
-        if not (slash and label and target) or level not in _LEVELS:
-            return
-        pairs = self._counts.setdefault(space, {})
-        counts = pairs.setdefault((label, target), dict.fromkeys(_LEVELS, 0))
-        counts[str(level)] += 1
+            pairs = self._counts.setdefault(observation.space, {})
+            for label, target, level in found:
+                counts = pairs.setdefault((label, target), dict.fromkeys(_LEVELS, 0))
+                counts[level] += 1
 
     def snapshot(self, space: str) -> dict[str, Any]:
         """``total``, ``ask``, ``deny`` and ``pairs`` (one row per held pair, sorted)."""
