@@ -20,7 +20,7 @@ from ppma.hyper_agent.ports.ask import (
     TextShape,
 )
 from ppma.hyper_agent.ports.errors import PermanentInferenceError
-from ppma.hyper_agent.ports.settings import EngineUpdate
+from ppma.hyper_agent.ports.settings import EngineUpdate, Kind
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
 
@@ -244,9 +244,9 @@ async def test_live_health_poll_detects_failure_and_recovery_without_erasing_key
         if value["kind"] else None,
     )
     results = iter([(True, None), (False, "unreachable"), (True, None)])
-    calls = []
+    calls: list[tuple[str, str, str | None]] = []
 
-    def fake_models(url: str, model: str, key: str | None):
+    def fake_models(url: str, model: str, key: str | None) -> tuple[bool, str | None]:
         calls.append((url, model, key))
         return next(results)
 
@@ -296,7 +296,8 @@ def test_cli_kinds_are_accepted_by_config_and_excluded_from_system1(
         manager, "_build", lambda value, secret: ReplyAgent(value["kind"])
         if value["kind"] else None,
     )
-    for kind in ("codex", "opencode"):
+    cli_kinds: tuple[Kind, ...] = ("codex", "opencode")
+    for kind in cli_kinds:
         saved = manager.update("main", EngineUpdate(kind=kind))
         assert saved.kind == kind
         assert not saved.has_api_key
@@ -321,7 +322,7 @@ async def test_old_health_result_cannot_overwrite_a_new_model(
     entered = threading.Event()
     release = threading.Event()
 
-    def stale_probe(url: str, model: str, key: str | None):
+    def stale_probe(url: str, model: str, key: str | None) -> tuple[bool, str | None]:
         entered.set()
         assert release.wait(3)
         return (False, "old gateway disconnected")

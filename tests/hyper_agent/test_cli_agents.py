@@ -7,7 +7,7 @@ from typing import Literal
 
 import pytest
 
-from ppma.hyper_agent.adapters.agents._subprocess import CompletedRun
+from ppma.hyper_agent.adapters.agents._subprocess import CompletedRun, Invocation
 from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent, parse_events
 from ppma.hyper_agent.ports import AskBudget, AskRequest, PermanentInferenceError, TextShape
 
@@ -33,9 +33,9 @@ async def test_cli_agent_uses_stdin_not_argv_and_scrubs_owner_token(
         if kind == "codex"
         else [{"type": "text", "part": {"type": "text", "text": "OK"}}]
     )
-    invocations = []
+    invocations: list[Invocation] = []
 
-    async def fake_runner(call):
+    async def fake_runner(call: Invocation) -> CompletedRun:
         invocations.append(call)
         return CompletedRun(0, ("\n".join(json.dumps(e) for e in events)).encode(), b"")
 
