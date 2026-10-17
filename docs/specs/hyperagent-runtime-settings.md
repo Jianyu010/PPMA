@@ -55,9 +55,11 @@ not cleared for is refused before anything is sent. `PUT /_local/engines/{slot}/
 in `engines.json` next to the slot (`trust`, `cleared`) and applies to the next ask without
 rebuilding the engine. `trust: null` drops it. A slot with no pin takes the install default: cloud
 (general only), or `--agent-trust`/`--agent-clear` when the server was started with them. Local
-is never inferred from an address, and a pin is dropped when the slot's kind or base URL changes,
+is never inferred from an address, and a pin is dropped when the slot's kind, base URL or model changes,
 like its API key. `EngineView` reports `trust`, `cleared` and `trust_source` (`owner` or
-`default`). The connection test carries nothing of the user's, so it passes any trust.
+`default`). The connection test carries nothing of the user's, so it passes any trust. A System-1
+engine the request may not reach hands it to main, which applies its own check; a refusal sends
+nothing, so it never marks an engine as failing.
 
 ## Local API
 

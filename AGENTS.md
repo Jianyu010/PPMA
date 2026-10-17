@@ -477,7 +477,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   per-space labels of the manifests' event types (`GET /_local/flow/event-types`) on the owner
   routes, and pins each configured engine's trust (`PUT /_local/engines/{slot}/trust`). Each
   engine slot sits behind its own `ClearedAgent`; an unpinned slot takes `--agent-trust`/
-  `--agent-clear`, else cloud; a pin is dropped when the slot's kind or base URL changes.
+  `--agent-clear`, else cloud; a pin is dropped when the slot's kind, base URL or model changes.
 
 ## 3. Read before working
 

@@ -5,6 +5,7 @@ Offline: the manager builds ``ReplyAgent`` stand-ins, never a provider.
 
 import asyncio
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,7 @@ from fastapi.testclient import TestClient
 from ppma.api.engine_settings import router_for
 from ppma.bootstrap.engine_runtime import EngineManager
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
-from ppma.hyper_agent.ports.ask import AskBudget, AskRequest, TextShape
+from ppma.hyper_agent.ports.ask import AskBudget, AskRequest, OptionsShape, TextShape
 from ppma.hyper_agent.ports.errors import NotClearedError
 from ppma.hyper_agent.ports.settings import EngineUpdate, TrustUpdate
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
@@ -98,10 +99,13 @@ def test_a_pin_never_follows_the_slot_to_another_endpoint(
     manager = _manager(tmp_path / "engines.json", monkeypatch)
     manager.update("main", LOCAL_URL)
     manager.set_trust("main", TrustUpdate(trust="local"))
-    same = manager.update(
-        "main", EngineUpdate(kind="openai", base_url=LOCAL_URL.base_url, model="other")
+    same = manager.update("main", LOCAL_URL.model_copy(update={"allow_insecure_http": True}))
+    assert same.trust == "local", "the same engine keeps the owner's pin"
+    other = manager.update(
+        "main", EngineUpdate(kind="openai", base_url=LOCAL_URL.base_url, model="gpt-x")
     )
-    assert same.trust == "local", "a new model on the same endpoint keeps the owner's pin"
+    assert other.trust_source == "default", "a gateway URL may front another vendor's model"
+    manager.set_trust("main", TrustUpdate(trust="local"))
     moved = manager.update(
         "main", EngineUpdate(kind="openai", base_url="https://vendor.example/v1", model="m")
     )
@@ -170,3 +174,21 @@ def test_the_trust_route_is_local_and_validated(
         assert (pinned.json()["trust"], pinned.json()["cleared"]) == ("approved-cloud", ["health"])
         listed = client.get("/_local/engines").json()[0]
         assert listed["trust_source"] == "owner"
+
+
+def test_a_system1_trust_refusal_goes_to_main_and_is_not_a_broken_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = _manager(tmp_path / "engines.json", monkeypatch)
+    manager.update("main", EngineUpdate(kind="claude-code"))
+    manager.update(
+        "system1", EngineUpdate(kind="openai", base_url="https://s1.example/v1", model="s1")
+    )
+    manager.set_trust("main", TrustUpdate(trust="local"))
+    request = replace(_health(), shape=OptionsShape(("yes", "no")))
+    answer = asyncio.run(manager.agent.ask(request))
+    assert answer.provenance.adapter == "claude-code"
+    assert manager.views()[1].status == "untested", "a refusal sent nothing: S1 is not failing"
+    manager.set_trust("main", TrustUpdate(trust=None))
+    with pytest.raises(NotClearedError):
+        asyncio.run(manager.agent.ask(request))

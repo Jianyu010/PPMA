@@ -6,9 +6,9 @@ this module never changes Core state or the North Contract.
 
 Each slot's engine sits behind its own ``ClearedAgent`` (ADR-0033 decision 6, #433): the owner
 pins a trust level and cleared labels per slot in the app; a slot with no pin takes the install's
-default (cloud unless ``--agent-trust`` says otherwise). A pin is dropped when the slot's kind or
-base URL changes, like its API key: a trust given to one endpoint never follows the slot to
-another. Local is never inferred from an address.
+default (cloud unless ``--agent-trust`` says otherwise). A pin is dropped when the slot's kind,
+base URL or model changes (a gateway URL can front any vendor): a trust given to one engine
+never follows the slot to another. Local is never inferred from an address.
 """
 
 from __future__ import annotations
@@ -222,11 +222,12 @@ def _pinned(value: TrustUpdate) -> dict[str, Any]:
 
 
 def _same_endpoint(old: dict[str, Any], new: dict[str, Any]) -> bool:
-    """Whether a pin may stay: the slot still names the same kind and base URL."""
-    return old["kind"] is not None and (old["kind"], old.get("base_url")) == (
-        new["kind"],
-        new.get("base_url"),
-    )
+    """Whether a pin may stay: the slot still names the same kind, base URL and model.
+
+    A gateway URL can front any vendor, so a new model is a new engine for trust.
+    """
+    fields = ("kind", "base_url", "model")
+    return old["kind"] is not None and all(old.get(f) == new.get(f) for f in fields)
 
 
 def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
