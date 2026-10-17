@@ -75,6 +75,7 @@ async def test_stop_lets_a_running_backup_finish() -> None:
     job.gate.set()
     await stopping
     assert job.finished == 1
+    assert timer.snapshot()["last"]["copy"] == "copy-1"  # the finished run is recorded
 
 
 def test_the_interval_must_be_positive() -> None:

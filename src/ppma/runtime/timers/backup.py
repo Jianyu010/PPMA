@@ -9,6 +9,7 @@ seconds), so a server shutting down never leaves a half-written copy behind it.
 import asyncio
 import contextlib
 import logging
+from collections.abc import Awaitable
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -61,15 +62,19 @@ class BackupTimer:
         """One run now, after any run in progress; its report (``None``: nothing new to copy).
         Never raises."""
         async with self._one_at_a_time:
-            self._running = asyncio.ensure_future(self._job.run_if_due())
-            try:
-                report = await asyncio.shield(self._running)
-            except Exception as exc:
-                logger.warning("backup failed; the previous copy stands", exc_info=True)
-                error = f"{type(exc).__name__}: {exc}"
-                report = BackupReport(at=_now(), outcome="failed", error=error)
-            self._record(report)
-            return report
+            running = asyncio.ensure_future(self._settled(self._job.run_if_due()))
+            self._running = running
+            # Shielded: a run ``stop`` cancels the loop under still finishes and is recorded.
+            return await asyncio.shield(running)
+
+    async def _settled(self, run: Awaitable[BackupReport | None]) -> BackupReport | None:
+        try:
+            report = await run
+        except Exception as exc:
+            logger.warning("backup failed; the previous copy stands", exc_info=True)
+            report = BackupReport(at=_now(), outcome="failed", error=f"{type(exc).__name__}: {exc}")
+        self._record(report)
+        return report
 
     def snapshot(self) -> dict[str, Any]:
         """The last run and the last good copy, for ``/_local/status``."""
