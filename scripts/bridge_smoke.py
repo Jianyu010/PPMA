@@ -1,0 +1,191 @@
+"""Offline native pairing smoke against real PPMA and suite HTTP servers (PPMA#290).
+
+Run from this checkout: python scripts/bridge_smoke.py --suite ../ppma-health-suite
+Uses temporary app/PPMA data, random loopback ports, strict auth and a scripted fake agent.
+"""
+
+import argparse
+import asyncio
+import json
+import os
+import secrets
+import socket
+import subprocess
+import tempfile
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import httpx
+import uvicorn
+
+from ppma.bootstrap import build
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+
+
+def free_port() -> int:
+    """Choose a free loopback port for the smoke's own services."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+async def wait_for(http: httpx.AsyncClient, path: str, check: Any) -> Any:
+    """Wait for an observable state, with a short bounded timeout."""
+    async with asyncio.timeout(25):
+        while True:
+            try:
+                response = await http.get(path)
+                if response.is_success and check(response.json()):
+                    return response.json()
+            except httpx.HTTPError:
+                pass
+            await asyncio.sleep(0.1)
+
+
+async def smoke(suite: Path, root: Path) -> None:
+    """Exercise discover, link, app event, PPMA query, outcome, restart and revoke."""
+    owner = secrets.token_urlsafe(32)
+    os.environ["PPMA_OWNER_TOKEN"] = owner
+    os.environ["PPMA_NATIVE_DIR"] = str(root / "native")
+    answer = {
+        "review": "Offline bridge smoke: query the health app.",
+        "commands": [
+            {
+                "target": "health",
+                "type": "health.project_weight",
+                "args": {"goal_kg": 75, "by": "2027-01-01"},
+                "about": [],
+                "confidence": 0.9,
+                "reason": "Verify native command delivery.",
+            }
+        ],
+        "dispatch": None,
+        "plans": [],
+        "unmet": [],
+        "silence": None,
+    }
+    quiet = {**answer, "commands": [], "silence": "smoke complete"}
+    agent = FakeAgent({"command.decide": [answer, quiet]})
+    app = build(data_dir=root / "ppma", auth="strict", agent_instance=agent)
+    port = free_port()
+    base = f"http://127.0.0.1:{port}"
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+    task = asyncio.create_task(server.serve())
+    python = suite / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if not python.is_file():
+        raise RuntimeError(f"Install the suite's environment first: {python}")
+    children: dict[str, subprocess.Popen[bytes]] = {}
+    ports = {name: free_port() for name in ("health", "diet", "mail")}
+    env = {
+        **os.environ,
+        "PPMA_LINK_MODE": "bridge",
+        "PPMA_SUITE_DATA": str(root / "apps"),
+        "PYTHONUTF8": "1",
+    }
+    # App processes never inherit the owner credential.
+    env.pop("PPMA_OWNER_TOKEN", None)
+
+    def start(name: str) -> None:
+        child_env = {**env, f"{name.upper()}_PORT": str(ports[name])}
+        with (root / f"{name}.log").open("ab") as log:
+            children[name] = subprocess.Popen(
+                [str(python), "-m", f"{name}_app.main"],
+                cwd=suite,
+                env=child_env,
+                stdout=log,
+                stderr=log,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+
+    def stop(name: str) -> None:
+        process = children.pop(name)
+        process.terminate()
+        process.wait(timeout=10)
+
+    try:
+        async with httpx.AsyncClient(
+            base_url=base, headers={"Authorization": f"Bearer {owner}"}, trust_env=False, timeout=10
+        ) as http:
+            await wait_for(http, "/_local/apps", lambda value: value == [])
+            for name in ports:
+                start(name)
+            await wait_for(http, "/_local/apps/available", lambda value: len(value) == 3)
+            for name in ports:
+                selection = (
+                    {"address": f"http://127.0.0.1:{ports[name]}"}
+                    if name == "mail"
+                    else {"candidate_id": name}
+                )
+                linked = await http.post("/_local/apps", json=selection)
+                assert linked.status_code == 201, linked.text
+            await wait_for(
+                http,
+                "/_local/apps",
+                lambda value: (
+                    len(value) == 3 and all(item["status"] == "connected" for item in value)
+                ),
+            )
+            print("PASS: discover and link health, diet, mail (including Add by address).")
+            async with httpx.AsyncClient(trust_env=False) as health:
+                response = await health.post(
+                    f"http://127.0.0.1:{ports['health']}/health/weight",
+                    json={"kg": 78, "measured_at": datetime.now(UTC).isoformat()},
+                )
+                assert response.status_code == 201, response.text
+            await wait_for(
+                http,
+                "/_local/ledger?space=me",
+                lambda value: any(
+                    entry.get("kind") == "outcome"
+                    and entry.get("command_type") == "health.project_weight"
+                    and entry.get("status") == "executed"
+                    for entry in value["entries"]
+                ),
+            )
+            print("PASS: app fact -> PPMA -> query command -> native execution -> outcome.")
+            stop("health")
+            await wait_for(
+                http,
+                "/_local/apps",
+                lambda value: any(
+                    item["app_id"] == "health" and item["status"] == "disconnected"
+                    for item in value
+                ),
+            )
+            start("health")
+            await wait_for(
+                http,
+                "/_local/apps",
+                lambda value: all(item["status"] == "connected" for item in value),
+            )
+            print("PASS: stopped app is disconnected; restart restores the saved pairing.")
+            credential_file = root / "apps" / "health" / "ppma-connection.json"
+            token = json.loads(credential_file.read_text(encoding="utf-8"))["token"]
+            unlinked = await http.delete("/_local/apps/health")
+            assert unlinked.status_code == 204, unlinked.text
+            rejected = await http.get(
+                "/v0/spaces/me/stream?app=health", headers={"Authorization": f"Bearer {token}"}
+            )
+            assert rejected.status_code == 401
+            assert not credential_file.exists()
+            assert len((await http.get("/_local/apps")).json()) == 2
+            print("PASS: Unlink clears the app credential and PPMA rejects the revoked token.")
+    finally:
+        for name in list(children):
+            stop(name)
+        server.should_exit = True
+        await asyncio.wait_for(task, 15)
+
+
+def main() -> None:
+    """Run in isolated temporary state; print no credentials."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--suite", type=Path, required=True)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="ppma-bridge-smoke-") as directory:
+        asyncio.run(smoke(args.suite.resolve(), Path(directory)))
+
+
+if __name__ == "__main__":
+    main()

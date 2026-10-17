@@ -26,6 +26,7 @@ TOP_LEVEL_FILES = ["__init__.py", "cli.py", "py.typed"]
 COMPONENTS = [
     "ppma.api",
     "ppma.api.app",
+    "ppma.api.apps",
     "ppma.api.auth",
     "ppma.api.local",
     "ppma.api.imports",

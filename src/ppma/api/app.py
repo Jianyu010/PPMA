@@ -22,6 +22,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from ppma.api.apps import Apps, apps_router
 from ppma.api.auth import Authenticator, Principal, Role
 from ppma.api.gui import mount_gui
 from ppma.api.imports import imports_router
@@ -389,6 +390,7 @@ def create_app(
     heartbeat_interval: float = 15.0,
     lifespan: Callable[[FastAPI], AbstractAsyncContextManager[None]] | None = None,
     local: LocalState | None = None,
+    apps: Apps | None = None,
 ) -> FastAPI:
     """Build the contract API, mounting handlers onto ``ppma_contracts.http.ROUTES``.
 
@@ -433,5 +435,7 @@ def create_app(
         guards = [Depends(loopback_only), Depends(_authenticate), Depends(_owner_only)]
         app.include_router(local_router(guards))
         app.include_router(imports_router(guards))
+        if apps is not None:
+            app.include_router(apps_router(apps, guards))
     mount_gui(app)
     return app
