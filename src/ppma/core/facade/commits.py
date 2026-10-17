@@ -7,6 +7,7 @@ assembly, the optimistic commit loop, the work records, the surface size after a
 ``ppma.memory_updated`` announcement. It never writes state itself.
 """
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
@@ -123,6 +124,7 @@ class Commit:
         self.clock = clock
         self.horizon = horizon
         self.threshold = threshold
+        self._locks: dict[str, asyncio.Lock] = {}
 
     # ------------------------------------------------------------------ commands
     def issue(self, drafts: Sequence[CommandDraft]) -> Issued:
@@ -187,27 +189,35 @@ class Commit:
         space is marked first (rule 8).
         """
         await self.committer.mark_space(space)
-        for attempt in range(attempts):
-            version = await self.state.version(space)
-            built = await build(version)
-            try:
-                applied = await self.committer.apply(
-                    space,
-                    built,
-                    trigger=trigger,
-                    confidences=confidences,
-                    dispatch_id=dispatch_id,
-                    requested_by=requested_by,
-                    causation_id=causation_id,
-                    correlation_id=correlation_id,
-                )
-            except StaleDecision:
-                if attempt == attempts - 1:
-                    raise
-                logger.info("v0 commit of %s found a newer version; rebuilding", trigger)
-                continue
-            return Handled(decision=built, applied=applied, dispatch_id=dispatch_id)
-        raise AssertionError("unreachable")
+        version = await self.state.version(space)
+        built = await build(version)
+        # Keep the initial build optimistic. On contention, serialize the fresh
+        # rebuild and commit so other facade writers cannot exhaust its retries.
+        # Model proposal calls happen in the handlers, outside this section.
+        async with self._locks.setdefault(space, asyncio.Lock()):
+            for attempt in range(attempts):
+                fresh = await self.state.version(space)
+                if fresh != version or attempt:
+                    version = fresh
+                    built = await build(version)
+                try:
+                    applied = await self.committer.apply(
+                        space,
+                        built,
+                        trigger=trigger,
+                        confidences=confidences,
+                        dispatch_id=dispatch_id,
+                        requested_by=requested_by,
+                        causation_id=causation_id,
+                        correlation_id=correlation_id,
+                    )
+                except StaleDecision:
+                    if attempt == attempts - 1:
+                        raise
+                    logger.info("v0 commit of %s found a newer version; rebuilding", trigger)
+                    continue
+                return Handled(decision=built, applied=applied, dispatch_id=dispatch_id)
+            raise AssertionError("unreachable")
 
     async def announce(self, space: str, version: int, *, trigger: str) -> None:
         """Tell the apps ``about_me`` changed (rule 7); idempotent per trigger and version."""
