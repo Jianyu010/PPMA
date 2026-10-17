@@ -1,0 +1,231 @@
+"""Issue #289: offline coverage for engine settings, hot swapping and the local API."""
+
+import asyncio
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from ppma.api.engine_settings import router_for
+from ppma.bootstrap.engine_runtime import EngineManager
+from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
+from ppma.hyper_agent.ports.ask import (
+    AskAnswer,
+    AskBudget,
+    AskRequest,
+    OptionsShape,
+    TextShape,
+)
+from ppma.hyper_agent.ports.errors import PermanentInferenceError
+from ppma.hyper_agent.ports.settings import EngineUpdate
+from ppma.hyper_agent.ports.types import ModelProvenance, Usage
+
+
+class MemorySecrets:
+    """Offline, non-production stand-in for the OS keychain."""
+
+    def __init__(self) -> None:
+        self.data: dict[str, str] = {}
+
+    def get(self, slot: str) -> str | None:
+        return self.data.get(slot)
+
+    def set(self, slot: str, secret: str) -> None:
+        self.data[slot] = secret
+
+    def delete(self, slot: str) -> None:
+        self.data.pop(slot, None)
+
+
+class ReplyAgent:
+    """Predictable local agent; never makes a network or CLI call."""
+
+    def __init__(self, label: str, *, fail: bool = False) -> None:
+        self.label = label
+        self.fail = fail
+
+    @property
+    def name(self) -> str:
+        return self.label
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        if self.fail:
+            raise RuntimeError("simulated failure")
+        return AskAnswer(
+            text="OK" if isinstance(request.shape, TextShape) else None,
+            json=None,
+            options=({"yes": 1.0, "no": 0.0} if isinstance(request.shape, OptionsShape) else None),
+            calibrated=False,
+            provenance=ModelProvenance(adapter=self.label, model=self.label, at=datetime.now(UTC)),
+            usage=Usage(input_tokens=2, output_tokens=1),
+        )
+
+
+def _ask(*, s1: bool = False) -> AskRequest:
+    return AskRequest(
+        task="test",
+        instructions="test",
+        question="test",
+        shape=OptionsShape(("yes", "no")) if s1 else TextShape(),
+        budget=AskBudget(max_seconds=1),
+    )
+
+
+def test_missing_main_is_not_silently_replaced_with_fake() -> None:
+    switch = RuntimeAgent()
+    with pytest.raises(PermanentInferenceError, match="No AI engine"):
+        asyncio.run(switch.ask(_ask()))
+
+
+def test_runtime_switch_and_system1_fallback() -> None:
+    switch = RuntimeAgent()
+    first = ReplyAgent("main-v1")
+    second = ReplyAgent("main-v2")
+    system1 = ReplyAgent("system1")
+    switch.replace("main", first)
+    assert asyncio.run(switch.ask(_ask(s1=True))).provenance.adapter == "main-v1"
+    switch.replace("system1", system1)
+    assert asyncio.run(switch.ask(_ask(s1=True))).provenance.adapter == "system1"
+    switch.replace("main", second)
+    assert asyncio.run(switch.ask(_ask())).provenance.adapter == "main-v2"
+    switch.replace("system1", None)
+    assert asyncio.run(switch.ask(_ask(s1=True))).provenance.adapter == "main-v2"
+
+
+def test_secrets_never_enter_settings_file_and_survive_restart(tmp_path: Path) -> None:
+    path = tmp_path / "engines.json"
+    keychain = MemorySecrets()
+    manager = EngineManager(path=path, secrets=keychain)
+    manager.update(
+        "main",
+        EngineUpdate(
+            kind="openai",
+            base_url="https://models.example.test/v1",
+            model="test-model",
+            api_key="a-test-secret",
+        ),
+    )
+    assert keychain.data["main"] == "a-test-secret"
+    raw = path.read_text(encoding="utf-8")
+    assert "a-test-secret" not in raw
+    assert json.loads(raw)["slots"]["main"]["model"] == "test-model"
+    reopened = EngineManager(path=path, secrets=keychain)
+    assert reopened.views()[0].has_api_key
+    assert reopened.views()[0].status == "untested"
+    reopened.update("main", EngineUpdate(kind=None))
+    assert "main" not in keychain.data
+
+
+def test_endpoint_switch_clears_prior_provider_key(tmp_path: Path) -> None:
+    keychain = MemorySecrets()
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=keychain)
+    manager.update(
+        "main",
+        EngineUpdate(
+            kind="openai", base_url="https://old.example/v1", model="m", api_key="private"
+        ),
+    )
+    changed = manager.update(
+        "main", EngineUpdate(kind="openai", base_url="https://new.example/v1", model="m")
+    )
+    assert not changed.has_api_key
+    assert "main" not in keychain.data
+
+
+def test_test_connection_updates_health_without_dialling_real_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(
+        manager, "_build", lambda value, secret: ReplyAgent("stub") if value["kind"] else None
+    )
+    manager.update("main", EngineUpdate(kind="claude-code"))
+    assert manager.views()[0].status == "untested"
+    assert asyncio.run(manager.test("main")).status == "works"
+    manager.agent.replace("main", ReplyAgent("failing", fail=True))
+    assert asyncio.run(manager.test("main")).status == "failing"
+
+
+def test_local_settings_api_and_browser_origin_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(
+        manager, "_build", lambda value, secret: ReplyAgent("stub") if value["kind"] else None
+    )
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 12345)) as client:
+        assert client.get("/_local/engines").status_code == 401
+        client.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        initial = client.get("/_local/engines")
+        assert initial.status_code == 200
+        assert initial.json()[0]["status"] == "not_configured"
+        denied = client.put(
+            "/_local/engines/main",
+            json={"kind": "claude-code"},
+            headers={"origin": "https://evil.example"},
+        )
+        assert denied.status_code == 403
+        updated = client.put("/_local/engines/main", json={"kind": "claude-code"})
+        assert updated.status_code == 200
+        assert updated.json()["status"] == "untested"
+        checked = client.post("/_local/engines/main/test")
+        assert checked.status_code == 200
+        assert checked.json()["status"] == "works"
+        saved = client.put(
+            "/_local/engines/main",
+            json={
+                "kind": "openai",
+                "base_url": "https://models.example.test/v1",
+                "model": "m",
+                "api_key": "private-password",
+            },
+        )
+        assert saved.status_code == 200
+        assert saved.json()["has_api_key"] is True
+        assert "private-password" not in saved.text
+        assert "private-password" not in client.get("/_local/engines").text
+
+
+def test_setup_token_is_owner_only_and_stable(tmp_path: Path) -> None:
+    from os import name, stat
+
+    one = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    two = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    assert one.setup_token == two.setup_token
+    assert len(one.setup_token) >= 32
+    if name == "posix":
+        assert stat(tmp_path / "setup-token").st_mode & 0o077 == 0
+
+
+def test_local_profile_starts_without_configured_engine(tmp_path: Path) -> None:
+    from ppma.bootstrap import build
+
+    settings_file = tmp_path / "engine-settings.json"
+    app = build(
+        "default",
+        agent="configured",
+        data_dir=tmp_path / "data",
+        engine_secrets=MemorySecrets(),
+        engine_settings_path=settings_file,
+    )
+    token = (tmp_path / "setup-token").read_text(encoding="ascii").strip()
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 12345)) as client:
+        response = client.get("/_local/engines", headers={"X-PPMA-Setup-Token": token})
+        assert response.status_code == 200
+        assert response.json()[0]["status"] == "not_configured"
+
+
+def test_insecure_remote_http_requires_explicit_consent(tmp_path: Path) -> None:
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    with pytest.raises(ValueError, match="HTTPS"):
+        manager.update(
+            "main",
+            EngineUpdate(kind="openai", base_url="http://models.example", model="m"),
+        )
+    with pytest.raises(ValueError, match="System-1"):
+        manager.update("system1", EngineUpdate(kind="claude-code"))

@@ -1,0 +1,69 @@
+"""Hot-swappable Agent port for locally configured AI engines (Issue #289).
+
+The Core and Missions keep one stable Agent reference while a setup API swaps
+providers. Each in-flight ask finishes on the provider selected at its start.
+An absent main engine is explicit, not a silent fake-model fallback.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, OptionsShape
+from ppma.hyper_agent.ports.errors import PermanentInferenceError
+
+
+class RuntimeAgent:
+    """One stable Agent implementation with independently configured main and S1 slots."""
+
+    def __init__(self) -> None:
+        self._main: Agent | None = None
+        self._system1: Agent | None = None
+        self._on_result: Callable[[str, bool], None] | None = None
+
+    @property
+    def name(self) -> str:
+        return "runtime"
+
+    def bind_status(self, callback: Callable[[str, bool], None]) -> None:
+        """Record success/failure without allowing the observer to affect an answer."""
+        self._on_result = callback
+
+    def replace(self, slot: str, agent: Agent | None) -> None:
+        """Atomically switch future requests; never cancel an in-flight model call."""
+        if slot == "main":
+            self._main = agent
+        elif slot == "system1":
+            self._system1 = agent
+        else:
+            raise ValueError("unknown engine slot")
+
+    def selected(self, slot: str) -> Agent | None:
+        """Return the configured adapter, without applying S1 fallback."""
+        if slot == "main":
+            return self._main
+        if slot == "system1":
+            return self._system1
+        raise ValueError("unknown engine slot")
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        """Route closed-option System-1 questions to S1, otherwise to main."""
+        use_s1 = isinstance(request.shape, OptionsShape) and self._system1 is not None
+        slot = "system1" if use_s1 else "main"
+        agent = self._system1 if use_s1 else self._main
+        if agent is None:
+            raise PermanentInferenceError(
+                "No AI engine is configured. Connect a main agent in PPMA Settings."
+            )
+        try:
+            answer = await agent.ask(request)
+        except Exception:
+            self._observe(slot, agent, False)
+            raise
+        self._observe(slot, agent, True)
+        return answer
+
+    def _observe(self, slot: str, used: Agent, ok: bool) -> None:
+        # A superseded in-flight call must not change the NEW engine's health.
+        if self.selected(slot) is used and self._on_result is not None:
+            self._on_result(slot, ok)
