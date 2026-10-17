@@ -1,4 +1,4 @@
-# ADR-0035: Personal data at rest: copies, retention and export now; encryption and forgetting later
+# ADR-0035: Personal data at rest: backup and export first; the rest when PPMA grows
 
 - Status: Proposed
 - Date: 2026-10-17
@@ -42,135 +42,82 @@ to but deletes nothing.
 
 ### Who PPMA is for, for now
 
-PPMA is a personal install: one owner, on their own machine, holding their own data. Everything
-it holds came from sources that are already on that machine in clear: the calendar and mail
-stores, health exports, the files the owner imports. Whoever can read PPMA's data directory as
-the owner can read those as well. That sets how much at-rest protection PPMA itself must add
-today.
+The first stage is a personal install: one owner, on their own machine, holding their own data,
+with no user-facing data controls yet. Everything PPMA holds came from sources already on that
+machine in clear (the calendar and mail stores, health exports, the files the owner imports);
+whoever can read PPMA's data directory as the owner can read those too. OS disk encryption, if
+the owner turned it on, covers a stolen disk for all of it alike.
+
+At this stage two things matter to the owner: not losing what PPMA has built up (backup), and
+being able to take it out (export). Encryption inside PPMA, forgetting, retention and the copy
+rules matter once PPMA grows past one person on one machine; until then they cost more than they
+protect.
 
 ### Alternatives considered
 
-**Encryption at rest.**
-
-1. *Rely on OS disk encryption* (FileVault, BitLocker, LUKS), and check that it is on. Free and
-   transparent; protects a stolen, logged-out disk, which is the threat a personal install
-   actually faces. Like every other option, it protects nothing from a process running as the
-   logged-in owner.
-2. *SQLCipher for the whole database.* Costs a native dependency on three platforms, in the
-   installer and in CI; does not cover the file store, cassettes or workspaces; one key.
-3. *Application-level envelope encryption* (a master key in the OS keychain wrapping per-space
-   and per-source keys, as the bridge vault does in PR #423). Protects backups and copies of the
-   data directory and allows crypto-shredding of an app or an import, in old backups too. Costs a
-   keychain dependency (awkward on headless Linux), a recovery code the owner must keep or lose
-   the data, a migration of existing clear data directories, and a database `sqlite3` can no
-   longer read.
-
-Options 2 and 3 add little while the originals sit in clear next to PPMA's copy.
-
-**Forgetting.** Tombstones that keep the skeleton's structure and drop content would work with
-invariant 9 (who, when and which links stay; content goes). But forgetting a single fact assumes
-an owner who reviews entries and removes them by hand, and nobody does that with a second brain.
-The scopes an owner would realistically ask for are "remove everything" and, later, "remove what
-this app sent" or "undo that import".
+- *Do everything now* (envelope encryption with keys in the OS keychain, tombstone forgetting,
+  raw payload expiry, copy rules): protects against threats a personal first stage does not
+  face, at the cost of a keychain dependency, a recovery code the owner can lose, a migration and
+  Core changes (a `Forget` trigger, a `redact` write port).
+- *Do nothing:* the owner can neither move PPMA to a new machine safely (copying a live SQLite
+  file with its `-wal` can lose recent commits) nor read what PPMA holds outside the app.
+- *Backup and export only, the rest deferred with named triggers* (chosen).
 
 ## Decision
 
-### 1. Encryption at rest: OS disk encryption, checked; PPMA encryption deferred
+### 1. Export: the owner's readable copy
 
-1. PPMA relies on OS disk encryption. `ppma serve` on the default path and the desktop app check
-   on start whether the data directory's volume is encrypted, log it, and the app tells the owner
-   when it is not. PPMA does not refuse to run.
-2. The data directory stays `0700`, the database files `0600` (ADR-0031).
-3. **SQLite hygiene:** `PRAGMA secure_delete = ON`, so rows PPMA deletes or overwrites do not
-   linger in free pages.
-4. **A seam for later:** payload columns (`events.message_json`, `state.value_json`) and file
-   blobs pass through one encode/decode step in the storage adapters, an identity for now. Adding
-   encryption later is a change to that step plus key handling, not a redesign.
-5. **Encryption inside PPMA becomes worth its cost** when any of these arrives: a machine shared by
-   several people, backups or sync that leave the machine, a hosted deployment, or a requirement
-   to forget data in old backups. Then option 3 is the starting point (keys in the OS keychain,
-   as the bridge vault and #325 already do).
+`ppma export <path>` (and later a PPMA app button) writes a zip of JSON and files:
 
-### 2. Forgetting: only "delete everything" now
+- both surfaces as the owner sees them (`about_me`), and every entry with its evidence;
+- the skeleton with its summaries, and the decisions with their rationale and basis;
+- the ledger (every recorded event) and the imported files.
 
-1. **Delete everything:** `ppma reset` (and a button under the PPMA app's settings) stops the
-   server, removes the data directory (its database, files, cassettes and workspaces), after a typed
-   confirmation. It is the uninstall path and the "start over" path. It needs no change to the
-   Core.
-2. **Deferred:** forgetting a single fact, an import or an app. When it is needed, it is a Core
-   commit (invariant 3) through a `Forget` trigger and a `redact` operation on the write port,
-   with tombstones that keep the skeleton's structure. Nothing in this ADR may make that harder:
-   events keep their `message_id` and `source`, entries keep `shaped_by` (ADR-0033) and their
-   evidence links, so a later forget can find everything an app or an import shaped.
-3. **Automatic, not manual:** what shrinks PPMA's holdings without the owner's effort is the
-   expiry of raw payloads (point 4), not a review of entries.
+It is owner-only and local (`/_local/export`, loopback, ADR-0030); no contract change (#114 q4).
+It is plaintext, because it is the owner's to read and to take elsewhere; the command says so.
+The format is versioned (`export_version`) and documented, so a later import or another tool can
+read it.
 
-### 3. Copies: cassettes, soak reports, workspaces, logs
+### 2. Backup: restore PPMA as it was
 
-1. **A cassette recorded against a real space is a copy of that space.** On the default path,
-   `--inference record` writes only into `<data dir>/cassettes/`, so it lives and dies with the
-   data directory. `--cassette` outside the data directory is accepted only with
-   `--profile fake`, in the soak, or with `--synthetic` (the owner says the data is made up); the
-   cassette then carries `"synthetic": true`.
-2. **Soak output stays synthetic.** The soak builds its own temporary data directory and
-   history (#330); it refuses a `--data-dir` that holds a real install, and stamps its report and
-   cassette `synthetic`.
-3. **Never in a repo.** `make hygiene` fails on a committed `*.cassette.json` without
-   `"synthetic": true`. Gitleaks does not catch personal data, so this is its own check.
-4. **Mission workspaces** are removed when the dispatch reaches a final state (accepted,
-   rejected or failed); a re-queued dispatch keeps its workspace until its last attempt (#171).
-5. **Logs carry no payloads.** The server logs ids, types, sizes and errors, never message text,
-   claims, prompts or answers; a test checks it over the system tests' output. The desktop log
-   rotates (5 files of 5 MB).
-6. **Engines leave no transcripts.** Claude Code runs `--no-session-persistence` and Codex
-   `--ephemeral`; the opencode adapter must do the same or clean up its session store.
+1. `ppma backup <path>` makes a consistent copy while the server runs: the SQLite online backup
+   of `ppma.sqlite` (no torn `-wal`) plus the file store, in one archive with a manifest
+   (PPMA version, schema, space list, time).
+2. `ppma restore <path>` puts a backup into an empty data directory (refused while a server holds
+   the lock, ADR-0031) and checks it before the server starts; `Core.start`'s catch-up handles
+   the time that passed (ADR-0031 point 4).
+3. Copying the data directory with the server stopped stays a valid backup, and so does the
+   owner's OS backup of it; the docs say the server must be stopped for a plain copy.
+4. A backup holds the data as PPMA does: in clear. Where the owner keeps it is their choice.
 
-### 4. Retention: switch on spec §11's expiry
+### 3. Deferred, until PPMA grows
 
-A raw event that no entry on either surface points to has its payload removed after a **30-day
-grace** (configurable); its envelope (id, type, source, times) and its skeleton node stay, so
-provenance keeps working (spec §11: provenance is always recorded, raw payloads may expire).
-Entries, the skeleton and decisions are kept. Per-category retention (#114 q1) waits for real use.
+| Deferred | Comes back when | The shape it starts from |
+|---|---|---|
+| Encryption inside PPMA | several people on one machine, backups or sync leaving the machine, a hosted deployment, or forgetting in old backups | envelope encryption: a master key in the OS keychain (as #325 and the bridge vault in PR #423) wrapping a key per space and per source; crypto-shredding an app or an import |
+| Forgetting (a fact, an import, an app, everything) | user-facing data controls, more than one user, or a legal ask | a Core commit through a `Forget` trigger and a `redact` write port; tombstones keep ids, actors, times and links and drop content; invariant 9 keeps who, when and links, not content |
+| Raw payload expiry | the database grows enough to matter, or forgetting arrives | spec §11: a raw event no entry points to loses its payload after a grace period; envelope and skeleton stay |
+| Copy rules (cassettes only in the data dir or marked synthetic, a hygiene check, no payloads in logs, log rotation, engines without transcripts) | anyone other than the owner records with `--inference record` on real data, or logs leave the machine | cassettes recorded against a real space live in `<data dir>/cassettes/`; `--synthetic` elsewhere |
+| A disk-encryption check on start, `secure_delete` | with encryption or forgetting | |
 
-### 5. Export and backup
-
-1. **Export:** `ppma export` (and a PPMA app button) writes a readable zip of JSON and files:
-   both surfaces, the entries with their evidence, the skeleton with summaries, the ledger and the
-   imported files. Owner-only and loopback (`/_local/export`); no contract change (#114 q4). It
-   is the owner's copy, so it is plaintext; the app says so.
-2. **Backup:** the data directory is what the owner's OS backup already copies. `ppma backup
-   <path>` makes a consistent copy (SQLite online backup plus the files) for a running server.
-   An unencrypted backup disk holds the data in clear; that is the owner's choice of backup, and
-   one of the triggers in point 1.5.
+Backup and export must not make any of these harder: the export format and the backup manifest
+carry `export_version`/schema so an encrypted or redacted store can still produce them later.
 
 ## Consequences
 
-- No new dependency, no keychain requirement, no recovery code, no migration: a personal
-  install stays as simple to run and to debug as it is today.
-- PPMA's own copies stop spreading: cassettes stay in the data directory unless marked
-  synthetic, workspaces and logs stop growing with personal content, and deleted rows leave the
-  database file.
-- What PPMA holds shrinks on its own (raw payload expiry), and the owner can take everything out
-  (export) or remove everything (reset).
-- Not covered, and said so in the docs: a stolen disk without OS encryption, an unencrypted
-  backup, and forgetting part of the data. Point 1.5 names when encryption returns; point 2.2
-  keeps partial forgetting possible.
-- Enforced by: a storage test that `secure_delete` is on; the hygiene check on cassettes; a log
-  test; a system test that a finished dispatch has no workspace.
+- The owner can move PPMA to a new machine, recover from a lost disk, and read everything PPMA
+  holds about them outside the app. No new dependency, no Core change, no contract change.
+- At rest, PPMA's data stays as protected as the machine: `0700`/`0600` and whatever disk
+  encryption the owner uses. A stolen unencrypted disk or an unencrypted backup exposes it. The
+  docs say so.
+- The owner cannot forget part of the data; they can delete the data directory.
+- The ADR's inventory found two defects that are not features and are filed on their own,
+  outside this decision: mission workspaces are never removed (`Sandbox.remove` has no caller),
+  and the desktop log grows without bound.
+- The deferred table is where a later ADR starts; it does not decide those designs.
 
 ### Follow-up implementation issues (filed on acceptance)
 
-1. SQLite `secure_delete`; rotate the desktop log; the encode/decode seam in the storage adapters
-   (small, can go first).
-2. Remove mission workspaces on a dispatch's final state.
-3. Logs carry no payloads: audit and a test.
-4. Cassettes in the data directory on the default path, `--synthetic`; the soak refuses a real
-   install; hygiene check on committed cassettes.
-5. Raw payload expiry (spec §11) with a 30-day grace.
-6. `ppma export`, `ppma backup`, `/_local/export` and the app button.
-7. `ppma reset` and the app's "delete everything" button.
-8. Disk-encryption check on start (desktop and `ppma serve`).
-9. The opencode adapter leaves no session store behind.
-
-Deferred, each with its own issue when a trigger in point 1.5 arrives: encryption inside PPMA
-(option 3), and forgetting a fact, an import or an app (point 2.2).
+1. `ppma export` and `/_local/export`, with a documented, versioned format.
+2. `ppma backup` and `ppma restore` (online SQLite backup, file store, manifest).
+3. The PPMA app's export and backup buttons (after 1 and 2).

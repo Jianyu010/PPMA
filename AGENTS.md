@@ -466,12 +466,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   last reviewed commit, and block only on critical/high or must-fix findings in those lines.
   Resolving a finding's thread dismisses it; a base-branch merge that touches no PR file restates the
   verdict without a model call. Details: `tools/opencode-review/README.md`.
-- 2026-10-17 — **Personal data at rest (ADR-0035 Proposed, #435, answers #114)**: a personal
-  install relies on OS disk encryption (checked on start); encryption inside PPMA and forgetting part
-  of the data are deferred with named triggers. Now: `secure_delete`, cassettes of a real space only
-  in the data dir (else `--synthetic`), workspaces removed when a dispatch ends, no payloads in logs,
-  raw payloads expire after 30 days unpointed, `ppma export`/`backup`/`reset`. Nothing implemented
-  until the owner accepts.
+- 2026-10-17 — **Personal data at rest (ADR-0035 Proposed, #435, answers #114)**: the first stage
+  is a personal install, so only backup and export are decided (`ppma export`, a readable versioned
+  zip; `ppma backup`/`restore`, an online SQLite copy plus files). Encryption inside PPMA,
+  forgetting, raw payload expiry and copy rules are deferred with named triggers and a starting
+  shape. Nothing implemented until the owner accepts.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
