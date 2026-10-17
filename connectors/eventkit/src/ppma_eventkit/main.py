@@ -120,7 +120,7 @@ def main() -> None:
     parser.add_argument(
         "--no-dialogs",
         action="store_true",
-        help="never ask the user; log notifications and decline every confirmation",
+        help="never show a dialog; asked commands stay pending until they expire",
     )
     parser.add_argument(
         "--check",

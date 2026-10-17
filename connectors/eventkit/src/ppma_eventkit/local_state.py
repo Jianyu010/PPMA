@@ -45,6 +45,9 @@ class State:
     created_by: dict[str, str] = field(default_factory=dict)
     imported: bool = False
     linked_to: str | None = None
+    writes: int = 0
+    """How many command effects were adopted in this process (not saved): a poll that read the
+    store before one landed must not overwrite it with its older snapshot."""
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -251,14 +254,15 @@ def _migrate_connection(data_dir: Path) -> None:
         old.rename(target)
 
 
-def migrate(data_dir: Path, conn: sqlite3.Connection) -> bool:
+def migrate(data_dir: Path, conn: sqlite3.Connection) -> list[dict[str, Any]] | None:
     """Create the tables and move an earlier install's ``state.json`` into them once.
 
-    The old outbox, outcomes and stream cursor are dropped on purpose: PPMA dedupes messages, and
-    the SDK opens a fresh stream. Returns whether a ``state.json`` was migrated.
+    Returns the old outbox (messages not yet acknowledged by PPMA) for the caller to queue again
+    with their ids, or ``None`` when there was no ``state.json``. Outcomes and the stream cursor
+    are dropped on purpose: PPMA dedupes messages, and the SDK opens a fresh stream.
     """
     prepare(conn)
-    migrated = False
+    outbox: list[dict[str, Any]] | None = None
     state_file = data_dir / "state.json"
     if state_file.exists():
         raw: dict[str, Any] = json.loads(state_file.read_text(encoding="utf-8"))
@@ -273,7 +277,7 @@ def migrate(data_dir: Path, conn: sqlite3.Connection) -> bool:
                 linked_to=raw.get("linked_to"),
             ),
         )
+        outbox = [item for item in raw.get("outbox", []) if isinstance(item, dict)]
         state_file.rename(state_file.with_name("state.json.migrated"))
-        migrated = True
     _migrate_connection(data_dir)
-    return migrated
+    return outbox

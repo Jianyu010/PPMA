@@ -74,6 +74,7 @@ def adopt(
     removed: str | None = None,
 ) -> None:
     """Put a command's own change into the saved snapshot, so it is never reported as news."""
+    state.writes += 1
     if item is not None:
         if isinstance(item, Event):
             local_state.put_event(conn, item)

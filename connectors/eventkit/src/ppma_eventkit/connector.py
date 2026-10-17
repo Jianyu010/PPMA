@@ -32,7 +32,7 @@ from ppma_contracts.standard import (
     ImportStartedPayload,
 )
 from ppma_eventkit import tools
-from ppma_eventkit.dialogs import Asker, NullAsker
+from ppma_eventkit.dialogs import Asker, NoAnswer, NullAsker
 from ppma_eventkit.local_state import State, load_state, migrate, save_state
 from ppma_eventkit.manifest import APP, MANIFEST, VERSION
 from ppma_eventkit.store import Store
@@ -137,16 +137,39 @@ class Connector:
             MANIFEST, self.placeholder, data_dir / "app.db", clock=_Clock(clock)
         )
         with self.runtime.transaction() as conn:
-            migrated = migrate(data_dir, conn)
+            outbox = migrate(data_dir, conn)
+            if outbox is not None:
+                self._requeue(conn, outbox)
             self.state: State = load_state(conn)
-        if migrated:
-            logger.info("Moved an earlier install's state into the SDK store.")
+        if outbox is not None:
+            logger.info(
+                "Moved an earlier install's state into the SDK store (%d unsent messages kept).",
+                len(outbox),
+            )
         self.pairing = EventKitPairing(
             self.runtime, MANIFEST, data_dir / "app.db", address, kind="connector"
         )
         tools.register(self.runtime, store, self.state, self.asker)
         self.lock = asyncio.Lock()
         self.seen: set[str] = set()
+
+    def _requeue(self, conn: sqlite3.Connection, outbox: list[dict[str, object]]) -> None:
+        """Queue an earlier install's unsent messages again, with their own ids (PPMA dedupes)."""
+        for raw in outbox:
+            try:
+                message = Message.model_validate(raw)
+                self.runtime.queue_event(
+                    conn,
+                    message.type,
+                    dict(message.payload),
+                    message.resources,
+                    occurred_at=message.occurred_at,
+                    correlation_id=message.correlation_id,
+                    message_id=message.id,
+                    causation_id=message.causation_id,
+                )
+            except Exception as exc:  # unreadable, or no longer valid against the manifest
+                logger.warning("Dropped an unreadable unsent message from state.json (%s).", exc)
 
     def close(self) -> None:
         """Close the runtime's durable store."""
@@ -229,18 +252,28 @@ class Connector:
                 self._reimport(ppma_url)
             first = not self.state.imported
             now = self.clock()
+            writes = self.state.writes
+            previous = Snapshot(
+                dict(self.state.snapshot.events), dict(self.state.snapshot.reminders)
+            )
+            created_by = dict(self.state.created_by)
             current = await self._read()
             if first:
                 changes = history(current, now)
             else:
                 changes = await asyncio.to_thread(
                     diff,
-                    self.state.snapshot,
+                    previous,
                     current,
                     still_exists=self._exists,
-                    created_by=self.state.created_by,
+                    created_by=created_by,
                     now=now,
                 )
+            if self.state.writes != writes:
+                # A command changed the store while this pass read it: its snapshot may predate
+                # that change, and saving it would report PPMA's own item as news next time.
+                logger.info("A command ran during this poll; sensing again next time.")
+                return 0
             session = self.runtime.new_id(now) if first else None
             with self.runtime.transaction() as conn:
                 self._queue(conn, changes, now, session)
@@ -281,9 +314,15 @@ class Connector:
             if confirmation.rationale:
                 prompt = f"{prompt}\n\nBecause: {confirmation.rationale}"
             timeout = tools.seconds_left(confirmation.expires_at, self.clock(), MAX_DIALOG)
-            answer = await self.asker.choose(
-                f"PPMA wants to: {description}", prompt, ["Allow", "Don't allow"], timeout
-            )
+            try:
+                answer = await self.asker.choose(
+                    f"PPMA wants to: {description}", prompt, ["Allow", "Don't allow"], timeout
+                )
+            except NoAnswer:
+                # Timed out (dialogs wait at most an hour) or no dialogs here: nobody answered.
+                # Show it again on a later pass; the SDK expires it at its deadline.
+                self.seen.discard(confirmation.command_id)
+                continue
             if answer == "Allow":
                 await self.runtime.confirm(confirmation.command_id, accept)
             elif answer == "Don't allow":

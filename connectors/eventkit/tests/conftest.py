@@ -12,6 +12,7 @@ from ppma_bridge.client import ContractClient
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
 from ppma_eventkit.connector import EventKitClient
+from ppma_eventkit.dialogs import NoAnswer
 
 NOW = datetime(2026, 10, 19, 9, 0, tzinfo=UTC)
 
@@ -19,7 +20,7 @@ NOW = datetime(2026, 10, 19, 9, 0, tzinfo=UTC)
 class FakeAsker:
     """An asker that returns scripted answers and records what it was shown."""
 
-    def __init__(self, answers: list[str | None] | None = None) -> None:
+    def __init__(self, answers: list[str | NoAnswer | None] | None = None) -> None:
         self.answers = list(answers or [])
         self.asked: list[tuple[str, str, list[str], float]] = []
         self.notifications: list[tuple[str, str, str | None]] = []
@@ -31,15 +32,22 @@ class FakeAsker:
         self, title: str, prompt: str, buttons: list[str], timeout_s: float
     ) -> str | None:
         self.asked.append((title, prompt, buttons, timeout_s))
-        return self.answers.pop(0) if self.answers else None
+        return self._next()
 
     async def text(self, title: str, prompt: str, timeout_s: float) -> str | None:
-        return self.answers.pop(0) if self.answers else None
+        return self._next()
 
     async def pick(
         self, title: str, prompt: str, options: list[str], timeout_s: float
     ) -> str | None:
-        return self.answers.pop(0) if self.answers else None
+        return self._next()
+
+    def _next(self) -> str | None:
+        """The next scripted answer; nothing scripted is a dialog nobody answered."""
+        answer = self.answers.pop(0) if self.answers else NoAnswer("nothing scripted")
+        if isinstance(answer, NoAnswer):
+            raise answer
+        return answer
 
 
 class FakePpma:

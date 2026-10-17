@@ -17,6 +17,7 @@ import pytest
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
 from ppma_eventkit.connector import Connector
+from ppma_eventkit.dialogs import NoAnswer
 from ppma_eventkit.store import Event, FakeStore, Reminder
 
 from .conftest import FakeAsker, FakePpma
@@ -334,6 +335,55 @@ async def test_a_below_threshold_delete_with_no_answer_stays_asked(
 
 
 @pytest.mark.anyio
+async def test_a_confirmation_nobody_answered_is_shown_again(
+    ppma: FakePpma, tmp_path: Path, command: Callable[..., Message]
+) -> None:
+    # A dialog waits at most an hour; a command due later must be shown again, not forgotten.
+    asker = FakeAsker([NoAnswer("timed out"), "Allow"])
+    link, store, item_id = await _link_with_block(ppma, tmp_path, command, asker=asker)
+    remove = command("remove_block", {"id": item_id}, confidence=0.5, expires_in=24 * H)
+    await link.runtime._handle_command(remove)
+
+    await link.confirm_pending()
+    assert [c.command_id for c in link.runtime.pending_confirmations()] == [remove.id]
+    await link.confirm_pending()
+    await link.runtime.deliver_outbox()
+    assert len(asker.asked) == 2
+    assert item_id not in store.event_items
+    assert ppma.posted[-1]["payload"]["status"] == "executed"
+
+
+@pytest.mark.anyio
+async def test_a_command_during_a_poll_is_not_reported_back_as_news(
+    ppma: FakePpma, tmp_path: Path, command: Callable[..., Message]
+) -> None:
+    store = FakeStore()
+    link = _link(store, tmp_path, ppma)
+    await link.sync()
+    ppma.posted.clear()
+    add = command(
+        "add_block",
+        {"title": "Run", "start": (NOW + H).isoformat(), "end": (NOW + 2 * H).isoformat()},
+    )
+    read = link._read
+
+    async def read_then_command() -> Any:
+        snapshot = await read()  # the poll read the store before the command's block existed
+        await link.runtime._handle_command(add)
+        return snapshot
+
+    link._read = read_then_command  # type: ignore[method-assign]
+    assert await link.sync() == 0
+    link._read = read  # type: ignore[method-assign]
+    await link.runtime.deliver_outbox()
+    assert [m["type"] for m in ppma.posted] == ["command.outcome"]
+    ppma.posted.clear()
+
+    assert await link.sync() == 0  # PPMA's own block is still not news
+    assert ppma.posted == []
+
+
+@pytest.mark.anyio
 async def test_ui_notify_reaches_the_asker(ppma: FakePpma, tmp_path: Path) -> None:
     asker = FakeAsker()
     link = _link(FakeStore(), tmp_path, ppma, asker=asker)
@@ -388,7 +438,25 @@ def _legacy_state() -> dict[str, Any]:
         "imported": True,
         "linked_to": "http://127.0.0.1:8765",
         "cursor": "9",
-        "outbox": [{"id": "x"}],
+        "outbox": [
+            {
+                "id": "01JAAAAAAAAAAAAAAAAAAAAAAA",
+                "kind": "event",
+                "type": "eventkit.reminder_added",
+                "space": "me",
+                "source": {"app": "eventkit", "app_version": "0.1.0"},
+                "occurred_at": NOW.isoformat(),
+                "payload": {
+                    "id": "r1",
+                    "title": "Call mum",
+                    "list": "Home",
+                    "due": None,
+                    "completed": False,
+                    "ppma": False,
+                },
+            },
+            {"id": "x"},
+        ],
         "outcomes": {"CMD": {"id": "y"}},
     }
 
@@ -404,6 +472,9 @@ def test_a_previous_install_state_json_is_migrated(tmp_path: Path) -> None:
         assert link.state.created_by == {"p1": "CMD"}
         assert set(link.state.snapshot.events) == {"p1"}
         assert set(link.state.snapshot.reminders) == {"r1"}
+        # The unsent message keeps its id (PPMA dedupes); the unreadable one is dropped.
+        pending = link.runtime._store.pending_messages()
+        assert [row[1] for row in pending] == ["01JAAAAAAAAAAAAAAAAAAAAAAA"]
     finally:
         link.close()
 
