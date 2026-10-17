@@ -1,20 +1,27 @@
 """The Bridge's authenticated loopback management API; PPMA is an ordinary HTTP peer."""
 
+import asyncio
 import hmac
 from collections.abc import Sequence
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.params import Depends
 from fastapi.responses import JSONResponse
 
 from ppma_bridge.local import BridgeError, local_url
-from ppma_bridge.models import AppCandidate, AppLink, LinkRequest
+from ppma_bridge.models import AppCandidate, AppLink, ConnectorOffer, LinkRequest
 from ppma_bridge.service import BridgeService
 from ppma_contracts.base import AppId
 
+if TYPE_CHECKING:
+    # The installer needs the host extra (filelock, packaging); only a served host passes one.
+    from ppma_bridge.connector_install import Installer
 
-def create_host(service: BridgeService, key: str) -> FastAPI:
+
+def create_host(
+    service: BridgeService, key: str, *, installer: "Installer | None" = None
+) -> FastAPI:
     """No CORS and no public bind; the browser reaches this only through PPMA's owner proxy."""
     if len(key) < 32:
         raise ValueError("Bridge management credential must have at least 32 characters")
@@ -74,5 +81,31 @@ def create_host(service: BridgeService, key: str) -> FastAPI:
     ) -> Response:
         await service.unlink(app_id, local_url(ppma_url), owner)
         return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+    if installer is not None:
+        # The owner adds connectors this install ships (#543); a name, never a path or a URL.
+        connectors = installer
+        lock = asyncio.Lock()
+
+        @app.get("/connectors")
+        async def offered(response: Response) -> list[ConnectorOffer]:
+            response.headers["Cache-Control"] = "no-store"
+            return await asyncio.to_thread(connectors.listing)
+
+        @app.post("/connectors/{app_id}", status_code=201)
+        async def add(app_id: AppId, response: Response) -> ConnectorOffer:
+            response.headers["Cache-Control"] = "no-store"
+            async with lock:
+                return await asyncio.to_thread(connectors.install, app_id)
+
+        @app.delete("/connectors/{app_id}", status_code=204)
+        async def remove(app_id: AppId) -> Response:
+            async with lock:
+                if app_id in service.store.links:
+                    # Its credentials and sync state stay in the vault until the owner forgets
+                    # them; only the code goes, and only once nothing is linked to it.
+                    raise BridgeError("Unlink this connector before removing it.", 409)
+                await asyncio.to_thread(connectors.remove, app_id)
+            return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
     return app

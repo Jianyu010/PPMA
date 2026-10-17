@@ -904,6 +904,7 @@ host = [
     { name = "cryptography" },
     { name = "filelock" },
     { name = "keyring" },
+    { name = "packaging" },
     { name = "ppma-contracts" },
     { name = "uvicorn" },
 ]
@@ -916,6 +917,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "jsonschema", specifier = ">=4.23" },
     { name = "keyring", marker = "extra == 'host'", specifier = ">=25" },
+    { name = "packaging", marker = "extra == 'host'", specifier = ">=24" },
     { name = "ppma-contracts", specifier = ">=0.3.0" },
     { name = "ppma-contracts", marker = "extra == 'host'", specifier = ">=0.6.0" },
     { name = "pydantic", specifier = ">=2.9" },

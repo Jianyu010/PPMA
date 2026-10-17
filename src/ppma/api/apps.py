@@ -2,12 +2,12 @@
 
 import logging
 from collections.abc import Sequence
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.params import Depends
 
-from ppma.api.app_links import AppCandidate, AppLink, LinkRequest
+from ppma.api.app_links import AppCandidate, AppLink, ConnectorOffer, LinkRequest
 from ppma.api.bridge_proxy import BridgeError, local_url
 from ppma.api.local import LOCAL_SPACE
 from ppma.runtime.observe.liveness import Liveness
@@ -23,6 +23,15 @@ class Apps(Protocol):
     async def list_links(self) -> list[AppLink]: ...
     async def link(self, selection: LinkRequest, ppma_url: str, owner: str) -> AppLink: ...
     async def unlink(self, app_id: str, ppma_url: str, owner: str) -> None: ...
+
+
+@runtime_checkable
+class Connectors(Protocol):
+    """The connectors this install ships, added and removed by the owner (#543)."""
+
+    async def connectors(self) -> list[ConnectorOffer]: ...
+    async def add_connector(self, app_id: str) -> ConnectorOffer: ...
+    async def remove_connector(self, app_id: str) -> None: ...
 
 
 def apps_router(
@@ -92,6 +101,31 @@ def apps_router(
         except BridgeError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
         return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+    if isinstance(service, Connectors):
+        connectors = service
+
+        @router.get("/_local/connectors")
+        async def offered() -> list[ConnectorOffer]:
+            try:
+                return await connectors.connectors()
+            except BridgeError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+
+        @router.post("/_local/connectors/{app_id}", status_code=201)
+        async def add(app_id: AppId) -> ConnectorOffer:
+            try:
+                return await connectors.add_connector(app_id)
+            except BridgeError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+
+        @router.delete("/_local/connectors/{app_id}", status_code=204)
+        async def remove(app_id: AppId) -> Response:
+            try:
+                await connectors.remove_connector(app_id)
+            except BridgeError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+            return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
     return router
 

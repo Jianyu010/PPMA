@@ -705,6 +705,18 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   (`ci_gate.AUTO_CLOSED`, the invariants check and `ci_merge.person_reason` are gone), and the
   stable release PR merges on a green automatic gate, which is the release. `ready` stays an
   optional human route; `hold` still stops anything. `ci_gate.py` is shared with the suite.
+- 2026-10-18 — **Connectors are added from the GUI (#543, part 1)**: core `ppma` depends on no
+  connector, and `scripts/install.sh` installs none. It builds the wheel of every connector that
+  declares a `ppma.connectors` entry point (`gcal`, `gmail`) into the tool environment's
+  `share/ppma/connectors/`. In *Link your apps*, *Add a connector* lists what is shipped there.
+  *Add* asks the bridge (`POST /_local/connectors/{app}` → bridge `POST /connectors/{app}`;
+  `ppma_bridge.connector_install`) to unpack that pure-Python wheel into
+  `<bridge data>/site/<app>/` and put it on `sys.path`. Its requirements must already be met by
+  the environment: nothing is resolved or downloaded. The site directory lives outside the tool
+  environment, so an upgrade keeps it, and on start the bridge reinstalls each added connector
+  from the new version's wheel. *Remove* is refused while the connector is linked; its
+  configuration and vault entries stay. Still to come on #543: signed downloads from release
+  assets, and signing a connector's account in from the GUI (until then, `ppma-bridge connect`).
 
 ## 3. Read before working
 

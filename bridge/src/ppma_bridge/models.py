@@ -90,3 +90,16 @@ class NativeStatus(BridgeModel):
     ppma_url: str | None = None
     space: str | None = None
     last_seen_at: datetime | None = None
+
+
+class ConnectorOffer(BridgeModel):
+    """A connector this install ships, and whether the owner added it (#543)."""
+
+    app: AppId
+    distribution: str
+    version: str
+    description: str = ""
+    installed: bool
+    installed_version: str | None = None
+    compatible: bool
+    reason: str | None = None

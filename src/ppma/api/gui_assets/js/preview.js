@@ -48,7 +48,7 @@ export const engines = {
 
 const CANDIDATES = [
   {
-    candidate_id: "bridge:google-calendar",
+    candidate_id: "bridge:gcal",
     name: "Google Calendar",
     kind: "connector",
     source: "bridge",
@@ -100,7 +100,7 @@ const CANDIDATES = [
 ];
 
 const SHARES = {
-  "bridge:google-calendar": ["events", "free time"],
+  "bridge:gcal": ["events", "free time"],
   "bridge:gmail": ["mail that needs you"],
   "local:diet": ["meals", "targets"],
   "local:workout": ["sessions", "plan"],
@@ -133,7 +133,11 @@ if (sample) {
 export const apps = {
   list: async () => clone(links),
   available: async () =>
-    clone(CANDIDATES.filter((c) => !links.some((l) => l.app_id === c.candidate_id.split(":")[1]))),
+    clone(
+      CANDIDATES.filter(
+        (c) => !links.some((l) => l.app_id === c.candidate_id.split(":")[1]) && connectorAdded(c),
+      ),
+    ),
   link: async (request) => {
     let candidate = CANDIDATES.find((c) => c.candidate_id === request.candidate_id);
     if (!candidate) {
@@ -159,6 +163,36 @@ export const apps = {
   unlink: async (appId) => {
     const index = links.findIndex((l) => l.app_id === appId);
     if (index >= 0) links.splice(index, 1);
+    return null;
+  },
+};
+
+// ------------------------------------------------------------------ connectors (#543)
+
+// A bridge candidate appears once its connector is added (the sample has both added and linked).
+const OFFERS = [
+  { app: "gcal", distribution: "ppma-gcal", version: "0.1.0", description: "Independent Google Calendar connector for PPMA.", installed: sample, installed_version: sample ? "0.1.0" : null, compatible: true, reason: null },
+  { app: "gmail", distribution: "ppma-gmail", version: "0.1.0", description: "Independent read-only Gmail connector for PPMA.", installed: sample, installed_version: sample ? "0.1.0" : null, compatible: true, reason: null },
+];
+const CONNECTOR_OF = { "bridge:gcal": "gcal", "bridge:gmail": "gmail" };
+
+function connectorAdded(candidate) {
+  const app = CONNECTOR_OF[candidate.candidate_id];
+  return app === undefined || OFFERS.some((o) => o.app === app && o.installed);
+}
+
+export const connectors = {
+  list: async () => clone(OFFERS),
+  add: async (app) => {
+    const offer = OFFERS.find((o) => o.app === app);
+    offer.installed = true;
+    offer.installed_version = offer.version;
+    return clone(offer);
+  },
+  remove: async (app) => {
+    const offer = OFFERS.find((o) => o.app === app);
+    offer.installed = false;
+    offer.installed_version = null;
     return null;
   },
 };
