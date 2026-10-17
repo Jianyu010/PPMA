@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from ppma.core.asking import json_block
 from ppma.core.surface.categories import Category, render_categories
-from ppma.core.surface.chunking import event_body, render_event
+from ppma.core.surface.chunking import data_summary, event_body, is_data_uri, render_event
 from ppma.core.surface.entry import Entry, JsonValue
 from ppma.core.surface.render import OpenWorkItem, render_surface
 from ppma.core.surface.verb_types import ExtractRecord, Verb
@@ -181,14 +181,16 @@ DEFAULT_MIME_TYPE = "application/octet-stream"
 
 
 def attachments_of(resources: Iterable[ResourceRef]) -> tuple[Attachment, ...]:
-    """Every ``ResourceRef`` as an ``Attachment(name=title or uri, mime_type, uri=uri)``.
+    """Every ``ResourceRef`` as an ``Attachment(name=title or uri, mime_type, uri=uri)``; an
+    untitled ``data:`` resource is named by its type and size, never its bytes (#370).
 
     The adapter layer resolves ``data:`` URIs to bytes and leaves other schemes as named
     references (plan §3, §7).
     """
     return tuple(
         Attachment(
-            name=resource.title or resource.uri,
+            name=resource.title
+            or (data_summary(resource.uri) if is_data_uri(resource.uri) else resource.uri),
             mime_type=resource.mime_type or DEFAULT_MIME_TYPE,
             uri=resource.uri,
         )

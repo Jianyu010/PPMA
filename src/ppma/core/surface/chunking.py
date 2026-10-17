@@ -27,11 +27,12 @@ DEFAULT_TARGET_CHARS = 60_000
 _DATA_SCHEME = "data:"
 
 
-def _is_data(uri: str) -> bool:
+def is_data_uri(uri: str) -> bool:
+    """Whether ``uri`` is an inline ``data:`` URI."""
     return uri[: len(_DATA_SCHEME)].lower() == _DATA_SCHEME
 
 
-def _data_summary(uri: str) -> str:
+def data_summary(uri: str) -> str:
     """``data:<media type> (<n> bytes, attached)`` for an inline ``data:`` URI (RFC 2397)."""
     header, _, payload = uri[len(_DATA_SCHEME) :].partition(",")
     tokens = [token.strip() for token in header.split(";")] if header else []
@@ -48,8 +49,8 @@ def _data_summary(uri: str) -> str:
 def resource_value(resource: ResourceRef) -> dict[str, JsonValue]:
     """One resource as a prompt shows it: an inline ``data:`` URI by type and size only."""
     value: dict[str, JsonValue] = resource.model_dump(mode="json")
-    if _is_data(resource.uri):
-        value["uri"] = _data_summary(resource.uri)
+    if is_data_uri(resource.uri):
+        value["uri"] = data_summary(resource.uri)
     return value
 
 
@@ -61,8 +62,8 @@ def _payload_value(payload: dict[str, Any]) -> dict[str, Any]:
     shown: list[Any] = []
     for item in items:
         uri = item.get("uri") if isinstance(item, dict) else None
-        if isinstance(item, dict) and isinstance(uri, str) and _is_data(uri):
-            shown.append({**item, "uri": _data_summary(uri)})
+        if isinstance(item, dict) and isinstance(uri, str) and is_data_uri(uri):
+            shown.append({**item, "uri": data_summary(uri)})
         else:
             shown.append(item)
     return {**payload, "resources": shown}

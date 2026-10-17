@@ -477,3 +477,14 @@ def test_extract_asks_what_an_attached_picture_shows_and_estimates_nothing() -> 
     assert "picture" in framing
     assert "what is in" in framing
     assert "estimate" in framing
+
+
+def test_an_untitled_inline_resource_is_named_without_its_bytes() -> None:
+    """#370 review: ``attachments_of`` named an untitled resource by its URI, so a ``data:``
+    attachment's name (rendered in the prompt, and a file name) was the whole base64."""
+    photo = "data:image/png;base64," + base64.b64encode(b"\x89PNG" + b"x" * 3000).decode()
+    (attachment,) = prompts.attachments_of([ResourceRef(uri=photo, mime_type="image/png")])
+    assert attachment.name == "data:image/png (3004 bytes, attached)"
+    assert attachment.uri == photo
+    (plain,) = prompts.attachments_of([ResourceRef(uri="notes://page/7")])
+    assert plain.name == "notes://page/7"

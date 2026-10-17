@@ -573,3 +573,22 @@ def test_a_stream_with_no_result_line_is_permanent() -> None:
     runner = StubRunner([CompletedRun(0, _stream({"type": "system"}, result=b""), b"oops")])
     with pytest.raises(PermanentInferenceError, match="no JSON result"):
         asyncio.run(_agent(runner).ask(_request(TextShape())))
+
+
+def test_a_long_attachment_name_still_makes_a_valid_file_name() -> None:
+    """#370 review: a very long name must not become a file name the OS refuses."""
+    seen: dict[str, Any] = {}
+
+    class _Peeking(StubRunner):
+        async def __call__(self, invocation: Invocation) -> CompletedRun:
+            seen["files"] = [p.name for p in invocation.cwd.iterdir()]
+            return await super().__call__(invocation)
+
+    request = _request(
+        TextShape(), attachments=(Attachment("x" * 5000 + ".png", "image/png", data=b"\x89PNG"),)
+    )
+    asyncio.run(_agent(_Peeking([_ok(_result(text="seen"))])).ask(request))
+    (name,) = seen["files"]
+    assert len(name) <= 120
+    assert name.startswith("0-x")
+    assert name.endswith(".png")

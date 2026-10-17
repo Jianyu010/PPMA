@@ -88,6 +88,8 @@ __all__ = [
 
 _LOG = logging.getLogger(__name__)
 _STDERR_TAIL = 400
+_MAX_NAME = 100
+"""Characters of an attachment's name kept in the file written for it."""
 
 INLINE_TEXT = 256 * 1024
 """Bytes of attachment text one prompt carries inline, in total; past it a text file is Read."""
@@ -338,6 +340,10 @@ def _write_binary_attachments(request: AskRequest, workdir: Path) -> dict[int, s
             inline_left -= size
             continue
         safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in attachment.name) or "file"
+        if len(safe) > _MAX_NAME:  # keep the extension; a file name has a length limit
+            stem, dot, ext = safe.rpartition(".")
+            ext = ext[:16] if dot and stem else ""
+            safe = safe[: _MAX_NAME - len(ext) - 1].rstrip(".") + (f".{ext}" if ext else "")
         path = workdir / f"{index}-{safe}"
         path.write_bytes(attachment.data)
         files[index] = str(path)
