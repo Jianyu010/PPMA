@@ -175,7 +175,7 @@ type = "forbidden"
 source_modules = ["ppma.core.surface"]
 forbidden_modules = [
     "ppma.core.core", "ppma.core.triggers", "ppma.core.decisions", "ppma.core.records",
-    "ppma.core.observations", "ppma.core.calibration",
+    "ppma.core.observations", "ppma.core.calibration", "ppma.core.history",
     "ppma.core.expiry", "ppma.core.commit", "ppma.core.views", 
     "ppma.core.plugins", "ppma.core.skeleton", "ppma.core.ingestor",
     "ppma.core.commander", "ppma.core.asking", "ppma.core.facade",

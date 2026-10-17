@@ -744,7 +744,11 @@ def test_mark_space_writes_the_marker_once_and_never_for_the_system_space() -> N
 
     marked, after_first, after_all = asyncio.run(scenario())
     assert [record.key for record in marked] == [records.space_key(_SPACE)]
-    assert marked[0].value == {"space": _SPACE, "first_commit_at": _NOW.isoformat()}
+    assert marked[0].value == {
+        "space": _SPACE,
+        "first_commit_at": _NOW.isoformat(),
+        "history_version": 1,
+    }
     assert marked[0].provenance.trigger == f"space:{_SPACE}"
     assert after_first == 1
     assert after_all == 1
