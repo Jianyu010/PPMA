@@ -7,7 +7,7 @@ version. ``explain`` reads the skeleton for the readable summary and steps. Disp
 manifests read their state records.
 """
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -74,7 +74,16 @@ class Views:
         entries = await self.external_surface(space)
         if not entries and not await self._state.list(space, prefix=ENTRIES_PREFIX):
             return None
-        statements = [
+        return self.about_me(entries, await self._state.version(space))
+
+    async def thresholds(self) -> dict[str, float]:
+        """Per-category surface thresholds (plug-in overrides; the rest use the default)."""
+        return await self._registry.thresholds()
+
+    @staticmethod
+    def statements(entries: Iterable[Entry]) -> list[Statement]:
+        """Entries as the owner reads them, oldest change first (``about_me``'s statements)."""
+        return [
             Statement(
                 id=entry.entry_id,
                 text=entry.claim.text,
@@ -85,12 +94,15 @@ class Views:
             )
             for entry in sorted(entries, key=lambda entry: entry.times.last_changed)
         ]
-        updated_at = max((entry.times.last_changed for entry in entries), default=None)
+
+    @classmethod
+    def about_me(cls, external: Sequence[Entry], version: int) -> MemoryView:
+        """``about_me`` for the external surface ``external`` at space ``version``."""
         return MemoryView(
             view=ABOUT_ME,
-            version=await self._state.version(space),
-            statements=tuple(statements),
-            updated_at=updated_at,
+            version=version,
+            statements=tuple(cls.statements(external)),
+            updated_at=max((entry.times.last_changed for entry in external), default=None),
         )
 
     async def dispatches(self, space: str) -> DispatchList:

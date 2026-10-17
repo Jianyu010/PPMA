@@ -28,7 +28,7 @@ def _observation() -> Observation:
                 "live": {"asks": 6, "calls": 8, "input_tokens": 100, "output_tokens": 10},
                 "hits": {"asks": 0, "calls": 0, "input_tokens": 0, "output_tokens": 0},
                 "misses": 0,
-                "failures": {"transient": 2, "permanent": 1},
+                "failures": {"transient": 2, "permanent": 2, "not_cleared": 1},
                 "tasks": {"ingest.gate": {"live": 2, "hits": 0, "calls": 2}},
             },
             "flow": {
@@ -48,10 +48,10 @@ def _observation() -> Observation:
 def test_measure_counts_calls_reasks_retries_and_decisions() -> None:
     metrics = measure(_observation())
     assert {name: metrics[name] for name in THRESHOLDS} == {
-        "model_calls": 11,
+        "model_calls": 11,  # 8 live + 3 failed asks, less the refusal that reached no engine
         "correction_rate": 0.3333,
         "retries": 2,
-        "failed_asks": 1,
+        "failed_asks": 2,
         "failed_decisions": 1,
         "empty_decisions": 1,
         "asks_per_event": 2.0,

@@ -69,8 +69,10 @@ def measure(seen: Observation) -> dict[str, Any]:
     hits = tally.get("hits") or {}
     failures = tally.get("failures") or {}
     calls = int(live.get("calls") or 0)
-    # A failed ask raised instead of answering, so its own call count is unknown: count one.
+    # A failed ask raised instead of answering, so its own call count is unknown: count one. An
+    # engine refusal (``not_cleared``, also counted as permanent) never reached the engine.
     failed = int(failures.get("transient") or 0) + int(failures.get("permanent") or 0)
+    failed = max(0, failed - int(failures.get("not_cleared") or 0))
     asks = int(live.get("asks") or 0)
     kinds = [entry.get("kind") for entry in seen.ledger]
     events = sum(

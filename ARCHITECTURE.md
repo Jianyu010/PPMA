@@ -246,7 +246,10 @@ renders committed records (it observes the commit stream; bounded per space), th
 commands and dispatches from state, `OwedAnswers` tracks commands a listening app has not
 answered, and `FlowHolds` counts the `flow_hold` refs of committed decisions (rule 13's holds,
 served with the tally's engine refusals as `/_local/status.flow`, #437). `Runtime.settle` waits until lanes, running tasks and owed answers are quiet; a task
-asleep on the `ParkingSleep` until a later deadline counts as parked. None of them writes state.
+asleep on the `ParkingSleep` until a later deadline counts as parked. The `Exporter` (#462,
+ADR-0035) writes the owner's readable copy of a space (`GET /_local/export`, `ppma export`): a
+versioned zip of JSON and files read from one state snapshot, the ledger up to the head after it
+and the files its events name (`docs/specs/export-format.md`). None of them writes state.
 
 ### Epistemic Core — `src/ppma/core/` (built; `{surface,plugins,skeleton,ingestor,commander,v0}/`)
 
