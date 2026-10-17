@@ -75,6 +75,7 @@ from ppma.missions.sandbox import Sandbox
 from ppma.runtime.lanes import DEFAULT_RETRY, RetryPolicy
 from ppma.runtime.observe.activity import ActivityBoard
 from ppma.runtime.observe.export import Exporter
+from ppma.runtime.observe.flow import FlowHolds
 from ppma.runtime.observe.owed import OwedAnswers
 from ppma.runtime.observe.tap import CursorPool, LedgerTap
 from ppma.runtime.service import Runtime
@@ -179,6 +180,7 @@ class Wired:
     views: Views
     tap: LedgerTap
     activity: ActivityBoard
+    holds: FlowHolds
     exporter: Exporter
 
 
@@ -219,6 +221,7 @@ def _wire(
         ledger = InMemoryEventLedger(clock=clock)
         state = InMemoryStateStore(clock=clock)
     tap = LedgerTap(CursorPool())
+    holds = FlowHolds()
     runtime: Runtime | None = None
 
     def listening() -> frozenset[tuple[str, str]]:
@@ -227,7 +230,7 @@ def _wire(
     owed = OwedAnswers(clock, listening)
 
     def observe(observation: Observation) -> None:
-        for observer in (tap.observe, owed.observe):
+        for observer in (tap.observe, owed.observe, holds.observe):
             try:
                 observer(observation)
             except Exception:
@@ -268,7 +271,7 @@ def _wire(
         backups=backups,
     )
     exporter = Exporter(state, ledger, file_store, wired.views, clock=clock)
-    return Wired(runtime, wired.core, wired.views, tap, activity, exporter)
+    return Wired(runtime, wired.core, wired.views, tap, activity, holds, exporter)
 
 
 def _app(
@@ -317,6 +320,7 @@ def _app(
             tap=wired.tap,
             activity=wired.activity,
             inference=inference,
+            flow=wired.holds,
             exporter=wired.exporter,
             backup=wired.runtime.backups.snapshot if wired.runtime.backups else None,
         ),

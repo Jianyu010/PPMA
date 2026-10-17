@@ -244,8 +244,9 @@ Core calibrates every command's confidence (`--calibration` loads the suite's pr
 **Observation (`runtime/observe/`).** Read-only diagnostics behind `/_local/*`: the `LedgerTap`
 renders committed records (it observes the commit stream; bounded per space), the
 `ActivityBoard` (PPMA#116) records each trigger a lane hands to the Core and reads outstanding
-commands and dispatches from state, and `OwedAnswers` tracks commands a listening app has not
-answered. `Runtime.settle` waits until lanes, running tasks and owed answers are quiet; a task
+commands and dispatches from state, `OwedAnswers` tracks commands a listening app has not
+answered, and `FlowHolds` counts the `flow_hold` refs of committed decisions (rule 13's holds,
+served with the tally's engine refusals as `/_local/status.flow`, #437). `Runtime.settle` waits until lanes, running tasks and owed answers are quiet; a task
 asleep on the `ParkingSleep` until a later deadline counts as parked. The `Exporter` (#462,
 ADR-0035) writes the owner's readable copy of a space (`GET /_local/export`, `ppma export`): a
 versioned zip of JSON and files read from one state snapshot, the ledger up to the head after it
@@ -293,7 +294,9 @@ modules and their record shapes; its §12 lists where the code deviates from the
   entries, the wake's entries, or the whole surface when it binds nothing) carries a label its
   target is not cleared for, and records an undecided pair as a pending flow (rule 13); a `ui.*`
   command to the app the waking event came in is not checked (ADR-0033 Amendment 1). The
-  owner reads and pins clearances on `/v0/spaces/{space}/flow` (`core/facade/flow.py`).
+  owner reads and pins clearances on `/v0/spaces/{space}/flow` (`core/facade/flow.py`); pinning
+  a held pair to `full` commits a `flow_cleared` wake, which the Runtime queues
+  (`Runtime.wake_due`), so held work is decided again (#437).
 - **Facade** (`core/facade/`) ─ `EpistemicCore` behind the `Core` Protocol the Runtime holds: one
   commit per handle with an optimistic version, wakes as `surface/wake/*` records consumed by the
   Commander's commit (coalescing and restart recovery follow from state), fired timers completed

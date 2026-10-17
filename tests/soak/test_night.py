@@ -56,6 +56,9 @@ async def test_a_night_with_a_command_passes_and_is_measured(tmp_path: Path) -> 
     imported = 2 + len(scenario.HISTORY_FILES)  # import.started, an import.item each, finished
     assert metrics["events"] == len(outcomes) + imported + 3
     assert set(seen.phases) == {"history", "operations"}
+    # The night reports how often the flow policy blocked (#437); the fake agent is local.
+    assert seen.status["flow"]["holds"] is not None
+    assert metrics["engine_refusals"] == 0
 
 
 @pytest.mark.anyio

@@ -9,6 +9,7 @@ import pytest
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent, TallyAgent
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore, ReplayMiss
 from ppma.hyper_agent.ports import (
     AnswerShapeError,
@@ -16,8 +17,11 @@ from ppma.hyper_agent.ports import (
     AskRequest,
     BudgetExhaustedError,
     ContextBlock,
+    EngineTrust,
     JsonShape,
+    NotClearedError,
     TransientInferenceError,
+    TrustLevel,
     Usage,
 )
 
@@ -71,9 +75,16 @@ def test_live_mode_counts_every_answer_as_live() -> None:
     }
     assert snapshot["hits"]["asks"] == 0
     assert snapshot["misses"] == 0
-    assert snapshot["failures"] == {"transient": 0, "permanent": 0}
+    assert snapshot["failures"] == {"transient": 0, "permanent": 0, "not_cleared": 0}
     assert snapshot["tasks"] == {
-        "ingest.gate": {"live": 2, "hits": 0, "calls": 2, "transient": 0, "permanent": 0}
+        "ingest.gate": {
+            "live": 2,
+            "hits": 0,
+            "calls": 2,
+            "transient": 0,
+            "permanent": 0,
+            "not_cleared": 0,
+        }
     }
     assert tally.name == "costly"
 
@@ -123,7 +134,7 @@ def test_failed_asks_are_counted_by_kind_and_re_raised() -> None:
         asyncio.run(tally.ask(_request()))
     asyncio.run(tally.ask(_request()))
     snapshot = tally.snapshot()
-    assert snapshot["failures"] == {"transient": 1, "permanent": 1}
+    assert snapshot["failures"] == {"transient": 1, "permanent": 1, "not_cleared": 0}
     assert snapshot["live"]["asks"] == 1
     assert snapshot["tasks"]["ingest.gate"] == {
         "live": 1,
@@ -131,7 +142,20 @@ def test_failed_asks_are_counted_by_kind_and_re_raised() -> None:
         "calls": 1,
         "transient": 1,
         "permanent": 1,
+        "not_cleared": 0,
     }
+
+
+def test_an_engine_refusal_counts_as_permanent_and_not_cleared() -> None:
+    """Over-blocking is measurable (ADR-0033, #437): a ``NotClearedError`` is counted apart."""
+    engine = FakeAgent({"ingest.gate": {"verdict": "noise"}}, clock=lambda: FIXED_TIME)
+    tally = TallyAgent(ClearedAgent(engine, EngineTrust.of(TrustLevel.CLOUD)))
+    with pytest.raises(NotClearedError):
+        asyncio.run(tally.ask(_request()))
+    snapshot = tally.snapshot()
+    assert snapshot["failures"] == {"transient": 0, "permanent": 1, "not_cleared": 1}
+    assert snapshot["tasks"]["ingest.gate"]["not_cleared"] == 1
+    assert engine.requests == []
 
 
 def test_an_agent_counted_over_the_tally_adds_to_it() -> None:

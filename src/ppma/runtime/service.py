@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from ppma.core import records
+from ppma.core.commander.wakes import WAKE_PREFIX
 from ppma.core.commit import CONVERSE_TURN
 from ppma.core.core import Core, Handled
 from ppma.core.triggers import (
@@ -259,18 +260,7 @@ class Runtime:
                         {r.key.removeprefix("calibration/labels/") for r in labels},
                     )
                 # v0 wakes are state: a wake record left behind by a crash is re-queued here.
-                pending = await self._state.list(space, prefix="surface/wake/")
-                if pending:
-                    self._lanes[BACKGROUND.name].submit_detached(
-                        LaneItem(
-                            trigger=SurfaceChangedTrigger(
-                                space,
-                                tuple(record.key for record in pending),
-                                self._clock(),
-                                await self._state.version(space),
-                            )
-                        )
-                    )
+                await self.wake_due(space)
         # A dispatch a restart cut off runs again from the envelope its record kept (#171).
         for resumed in resumed_dispatches:
             task = asyncio.create_task(self._dispatches.resume_dispatch(resumed))
@@ -278,6 +268,33 @@ class Runtime:
             task.add_done_callback(self._tasks.discard)
         if self.backups is not None:
             self.backups.start()
+
+    async def wake_due(self, space: str, *, kind: str | None = None) -> bool:
+        """Queue a Commander wake for ``space``'s wake records, if it has any; ``True`` if queued.
+
+        For records committed outside ``handle``: one a crash left behind (``start``) or one an
+        owner route committed (a clearance to ``full`` on a held pair, #437). With ``kind``, only
+        when a record of that kind is among them (the route's own wake, not an unrelated one a
+        running wake will take).
+        """
+        if self._state is None:
+            return False
+        pending = await self._state.list(space, prefix=WAKE_PREFIX)
+        if kind is not None and not any(kind in (r.value.get("kinds") or ()) for r in pending):
+            return False
+        if not pending:
+            return False
+        self._lanes[BACKGROUND.name].submit_detached(
+            LaneItem(
+                trigger=SurfaceChangedTrigger(
+                    space,
+                    tuple(record.key for record in pending),
+                    self._clock(),
+                    await self._state.version(space),
+                )
+            )
+        )
+        return True
 
     def busy(self) -> bool:
         """Whether lane work, a running task or an owed answer is outstanding.

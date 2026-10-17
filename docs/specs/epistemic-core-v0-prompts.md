@@ -24,7 +24,7 @@ then the answer shape. Context blocks are JSON unless noted.
 | `CATEGORIES` | the descriptions of the categories offered (built-in and plug-in) |
 | `RECORDS` | extract's output |
 | `VERBS` | the descriptions and arguments of the registered verbs |
-| `WOKE_BY` | what woke the Commander: `came_in`, the apps the waking events came in; the changed entries (an unplaced one with its `unplaced` phrase and its own `came_in`), the outcome or answer, the due plan step, the entry whose `until` passed; after a restart, kind `missed` names the plans and entries whose timers fell due while PPMA was down (ADR-0031) |
+| `WOKE_BY` | what woke the Commander: `came_in`, the apps the waking events came in; the changed entries (an unplaced one with its `unplaced` phrase and its own `came_in`), the outcome or answer, the due plan step, the entry whose `until` passed; after a restart, kind `missed` names the plans and entries whose timers fell due while PPMA was down (ADR-0031); kind `flow_cleared` with a `text` naming the pair (and what was held) when the owner cleared a flow PPMA had withheld commands for (rule 13, #437) |
 | `TOOLS` | per app: its tools with their argument schemas and the app's usage instructions; plus the standard `ui.*` commands |
 | `GUIDE` | the suite guide (plain text) |
 | `OPEN_WORK` | commands and dispatches not yet settled (`open`, `answered` or `silent`, with answers so far) and active plans |

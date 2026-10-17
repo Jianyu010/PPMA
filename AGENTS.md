@@ -509,6 +509,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   versioned zip. `--cassette` defaults to `<data dir>/cassettes/`, and recording into a git work
   tree needs `--synthetic`. Encryption inside PPMA, forgetting, raw payload expiry and the other
   copy rules are deferred with named triggers. Implementation: #461, #462, #463, #464.
+- 2026-10-17 — **Flow policy follow-ups (#437, ADR-0033)**: pinning a pair to `full` that PPMA
+  held commands for (pending, or `deny` before) commits a `flow_cleared` wake record in the same
+  decision (text names the pair and what was held); the owner route asks the Runtime to queue it
+  (`Runtime.wake_due`, also used on restart), so the Commander decides again on held work. `deny`
+  and `ask` never wake. Over-blocking is measured: every rule-13 hold is a `flow_hold` basis ref
+  (`<label>/<target>`, `ask|deny`), `/_local/status.flow` counts holds per pair and the engine's
+  `NotClearedError` refusals per task (`TallyAgent` `not_cleared`), and the soak report carries
+  `flow_holds` and `engine_refusals`. North contract unchanged.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
