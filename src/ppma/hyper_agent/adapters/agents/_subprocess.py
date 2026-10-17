@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -53,6 +54,41 @@ Runner = Callable[[Invocation], Awaitable[CompletedRun]]
 def _windows() -> bool:
     """The branch is injectable in offline tests on non-Windows hosts."""
     return sys.platform == "win32"
+
+
+_WINDOWS_NODE_ENTRYPOINTS = {
+    "claude": ("@anthropic-ai", "claude-code", "cli.js"),
+    "codex": ("@openai", "codex", "bin", "codex.js"),
+}
+
+
+def windows_cli_argv(argv: tuple[str, ...]) -> tuple[str, ...]:
+    """Avoid executing npm .cmd/.bat shims through cmd.exe on native Windows.
+
+    Windows may dispatch even shell=False batch wrappers through cmd.exe without
+    escaping individual arguments (JSON schema/model strings can include shell
+    metacharacters). Resolve the two official npm CLI entrypoints via node
+    directly. Native .exe installs are unchanged. Unknown batch wrappers fail
+    closed rather than silently interpreting model arguments as shell code.
+    """
+    if not _windows() or not argv:
+        return argv
+    resolved = shutil.which(argv[0])
+    if resolved is None:
+        return argv  # the subprocess reports a missing CLI normally
+    if Path(resolved).suffix.lower() not in {".bat", ".cmd"}:
+        return (resolved, *argv[1:])
+    name = Path(resolved).stem.lower()
+    entry = _WINDOWS_NODE_ENTRYPOINTS.get(name)
+    if entry is not None:
+        script = Path(resolved).parent.joinpath("node_modules", *entry)
+        node = shutil.which("node")
+        if script.is_file() and node is not None:
+            return (node, str(script), *argv[1:])
+    raise OSError(
+        "Windows CLI batch launcher cannot be invoked safely: "
+        "install the official npm CLI with its Node entrypoint or a native executable"
+    )
 
 
 async def _stop_tree(process: asyncio.subprocess.Process) -> None:
@@ -101,7 +137,7 @@ async def run_subprocess(call: Invocation) -> CompletedRun:
         else {"start_new_session": True}
     )
     process = await asyncio.create_subprocess_exec(
-        *call.argv,
+        *windows_cli_argv(call.argv),
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
