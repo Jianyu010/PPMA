@@ -203,16 +203,14 @@ def test_modern_claude_npm_shim_prefers_bundled_native_executable(
     monkeypatch.setattr(process, "_windows", lambda: True)
     shim = tmp_path / "claude.cmd"
     shim.write_text("@echo off")
-    native = (
-        tmp_path / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
-    )
+    native = tmp_path / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
     native.parent.mkdir(parents=True)
     native.write_bytes(b"stub binary")
 
     def which(command: str) -> str | None:
         return {"claude": str(shim), "node": str(tmp_path / "node.exe")}.get(command)
 
-    monkeypatch.setattr(process.shutil, "which", which)
+    monkeypatch.setattr(shutil, "which", which)
     argv = ("claude", "-p", "--json-schema", '{"x":"a&b|c"}')
     assert process.windows_cli_argv(argv) == (str(native), *argv[1:])
 
@@ -223,6 +221,6 @@ def test_missing_modern_claude_binary_and_legacy_entry_fails_closed(
     monkeypatch.setattr(process, "_windows", lambda: True)
     shim = tmp_path / "claude.cmd"
     shim.write_text("@echo off")
-    monkeypatch.setattr(process.shutil, "which", lambda command: str(shim))
+    monkeypatch.setattr(shutil, "which", lambda command: str(shim))
     with pytest.raises(OSError, match="cannot be invoked safely"):
         process.windows_cli_argv(("claude", "-p"))
