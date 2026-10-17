@@ -11,7 +11,8 @@
 #   puts PPMA_LLM_API_KEY in the ppma-gate runner's environment: this workflow never sets
 #   PPMA_LLM_API_KEY, the job inherits it. Settings (repository variables, defaults in brackets):
 #   SOAK_AGENT [openai], SOAK_LLM_BASE_URL [http://127.0.0.1:18081/v1], SOAK_MODEL [PPMA's
-#   DEFAULT_LLM_MODEL; pick one that can see pictures, the night posts a meal photo],
+#   DEFAULT_LLM_MODEL, openai only; unset, the meal photo checks no picture path (a warning says
+#   so): set one that can see pictures; another SOAK_AGENT needs SOAK_MODEL set],
 #   SOAK_MAX_CALLS [300] (the night's cap on model calls: past it asks are refused and the night
 #   fails on `call_cap`), SOAK_DIR [$HOME/ppma-soak] (reports and cassettes stay on the box, 30
 #   days; each night is compared with the previous one of the same agent and model), SOAK_RUNNER
@@ -86,10 +87,17 @@ jobs:
         run: |
           out="${SOAK_DIR_VAR:-$HOME/ppma-soak}"
           mkdir -p "$out"
-          # No SOAK_MODEL: PPMA's own default, named so the report compares like with like.
+          # No SOAK_MODEL: PPMA's own default, named so the report compares like with like. That
+          # default is a gateway model, so it only pairs with the openai agent, and nothing says it
+          # can see pictures: the night's meal photo is then not a check of the picture path.
           if [ -z "$SOAK_MODEL" ]; then
+            if [ "$SOAK_AGENT" != "openai" ]; then
+              echo "::error::SOAK_AGENT=$SOAK_AGENT needs SOAK_MODEL set to one of its models"
+              exit 2
+            fi
             SOAK_MODEL=$(uv run ${PPMA_UV_LOCK:---locked} python -c \
               'from ppma.bootstrap import DEFAULT_LLM_MODEL; print(DEFAULT_LLM_MODEL)')
+            echo "::warning::SOAK_MODEL unset: PPMA's default $SOAK_MODEL; set SOAK_MODEL to a model that can see pictures to check the meal photo"
           fi
           export PPMA_LLM_MODEL="$SOAK_MODEL"
           set +e

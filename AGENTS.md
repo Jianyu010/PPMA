@@ -490,7 +490,8 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   dispatch says `soak: true`); off, it only says so. Defaults: `openai` through the box's
   model gateway (`http://127.0.0.1:18081/v1`, the csi-relay adds the key; or the gateway itself
   with `PPMA_LLM_API_KEY` in the runner's environment, never set by the workflow; no `claude` login),
-  PPMA's `DEFAULT_LLM_MODEL`, 300 model calls a night (`SOAK_AGENT`, `SOAK_LLM_BASE_URL`,
+  PPMA's `DEFAULT_LLM_MODEL` (with a warning: set `SOAK_MODEL` to one that can see pictures, or the
+  meal photo checks nothing; another `SOAK_AGENT` needs `SOAK_MODEL`), 300 model calls a night (`SOAK_AGENT`, `SOAK_LLM_BASE_URL`,
   `SOAK_MODEL`, `SOAK_MAX_CALLS`).
   The cap is a `CallCap` (`build(max_calls=…)`, `--max-calls`) under the call policy, so every
   attempt counts, failed ones and retries included: past it attempts are refused with
