@@ -320,7 +320,34 @@ class Committer:
             causation_id=causation_id,
             correlation_id=correlation_id,
         )
-        return Applied(version=result.version, commands=(), events=(event.entry,))
+        # ``extra`` may close a dispatch (a mission report whose intake failed, #385): say so as
+        # ``apply`` does. It never touches a memory view, so no ``ppma.memory_updated`` is owed.
+        updates = await self._dispatch_updates(space, source, result.records)
+        return Applied(version=result.version, commands=(), events=(event.entry, *updates))
+
+    async def _dispatch_updates(
+        self, space: str, source: Source, written: Sequence[StateRecord]
+    ) -> list[LedgerEntry]:
+        """One ``ppma.dispatch_updated`` per ``dispatches/*`` record a commit wrote."""
+        events: list[LedgerEntry] = []
+        for record in written:
+            if not record.key.startswith(_DISPATCHES_PREFIX) or record.value is None:
+                continue
+            events.append(
+                (
+                    await self._append_event(
+                        space,
+                        source,
+                        PPMA_DISPATCH_UPDATED,
+                        {
+                            "dispatch_id": record.key.removeprefix(_DISPATCHES_PREFIX),
+                            "status": record.value["status"],
+                            "progress": record.value.get("progress"),
+                        },
+                    )
+                ).entry
+            )
+        return events
 
     async def apply(
         self,
@@ -473,23 +500,7 @@ class Committer:
                     )
                 ).entry
             )
-        for record in result.records:
-            if not record.key.startswith(_DISPATCHES_PREFIX):
-                continue
-            events.append(
-                (
-                    await self._append_event(
-                        space,
-                        source,
-                        PPMA_DISPATCH_UPDATED,
-                        {
-                            "dispatch_id": record.key.removeprefix(_DISPATCHES_PREFIX),
-                            "status": record.value["status"],
-                            "progress": record.value.get("progress"),
-                        },
-                    )
-                ).entry
-            )
+        events.extend(await self._dispatch_updates(space, source, result.records))
         if decision.reply is not None:
             events.append(
                 (
