@@ -112,6 +112,14 @@ export function renderModel(root) {
           field(slot, "base_url", "Base URL", "url", "https://api.example.com/v1", view.base_url),
           field(slot, "api_key", "API key", "password", view.has_api_key ? "Saved in keychain (leave blank to keep)" : "sk-…", ""),
           field(slot, "model", "Model", "text", "model name", view.model),
+          h("label", { class: "check" },
+            h("input", {
+              type: "checkbox",
+              checked: values.allow_insecure_http ?? view.allow_insecure_http ?? false,
+              onchange: (event) => { values.allow_insecure_http = event.target.checked; },
+            }),
+            h("span", {}, "Allow a remote HTTP endpoint (API key is sent without encryption)"),
+          ),
         ]
       : [];
 
@@ -211,6 +219,7 @@ export function renderModel(root) {
       kind,
       base_url: (values.base_url ?? state[slot]?.base_url ?? "").trim() || null,
       model: (values.model ?? state[slot]?.model ?? "").trim() || null,
+      allow_insecure_http: values.allow_insecure_http ?? state[slot]?.allow_insecure_http ?? false,
     };
     const key = (values.api_key ?? "").trim();
     if (key) change.api_key = key;

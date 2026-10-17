@@ -339,6 +339,8 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
 
+- 2026-10-17 — **GUI engine wiring (#289)**: `ppma serve` selects saved main/S1 engines through a stable `Agent.ask` proxy on the durable default path. Local owner-only settings/test routes, native keychain credentials (including an explicit WSL-to-Windows vault transport), live hot switching and offline Core/import regression tests are wired. The fake profile remains offline. Details: `docs/specs/hyperagent-runtime-settings.md`.
+
 ## 3. Read before working
 
 | Task | Read |

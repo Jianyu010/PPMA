@@ -635,3 +635,12 @@ filtered by principal and flow policy (#137).
 
 Decided on 2026-10-13, ADRs still to write: the bridge and connectors (#137), flow policy (#137),
 HyperAgent's scope (#153), Missions (#169), component boundaries and `common` (#152).
+
+### Local engine configuration (#289)
+
+The default CLI uses configured engines behind a stable `Agent.ask` proxy, wired by
+`bootstrap`; Core/Missions do not import concrete adapters. The GUI local settings
+API updates that proxy for subsequent calls without restarting PPMA. Credentials
+live in the native OS vault, configuration JSON contains no provider keys, and the
+settings API uses the same owner token as strict auth. `--profile fake` remains
+offline. See `docs/specs/hyperagent-runtime-settings.md`.
