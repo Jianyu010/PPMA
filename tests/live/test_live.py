@@ -44,7 +44,8 @@ JSON = helpers.JSON_HEADERS
 SPACE = "live"
 LIVE_AGENT = os.environ.get("PPMA_LIVE_AGENT", "claude-code")
 MODEL = os.environ.get("PPMA_AGENT_MODEL", "claude-sonnet-5-5")
-MAX_CALLS = int(os.environ["PPMA_LIVE_MAX_CALLS"]) if os.environ.get("PPMA_LIVE_MAX_CALLS") else None
+_CAP = os.environ.get("PPMA_LIVE_MAX_CALLS")
+MAX_CALLS = int(_CAP) if _CAP else None
 
 
 def _utcnow() -> datetime:

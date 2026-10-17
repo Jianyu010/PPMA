@@ -394,3 +394,13 @@ the end, to review the evidence and merge one PR. A release nobody merges blocks
   first tag, `stable` falls back to `main` with a warning.
 - Not decided here: automatic rollback (still its own ADR), a beta channel, publishing to a
   package index, and signing the desktop app.
+
+### Amendment 4 as built
+
+- **Point 3, live tests (#527).** `tests/live` picks its agent from `PPMA_LIVE_AGENT`
+  (`claude-code`, the default by hand, or `openai` through the model gateway). The test names the
+  agent to `build()` next to the instance it hands in, so the instance gets what a served agent
+  gets: the call policy, the lane's live retry and a cap (`PPMA_LIVE_MAX_CALLS`, per test, every
+  attempt counted). The `live` job in `nightly.yml` runs after `soak`, whatever the soak's result,
+  on the same runner, agent and model and under the same switch. Its cap is `LIVE_MAX_CALLS` (60
+  per test), and its summary joins the night's issue.
