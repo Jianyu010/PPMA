@@ -181,6 +181,8 @@ button, input, select { font: inherit; color: inherit; }
 .link-btn { display: inline-flex; align-items: center; gap: 4px; padding: 2px 0; border: 0; background: none; color: var(--muted); font-size: 13px; cursor: pointer; }
 .link-btn:hover { color: var(--ink); }
 .link-btn.danger { color: var(--red); margin-left: auto; }
+.link-btn.model-disconnect { margin-left: auto; color: var(--muted); }
+.link-btn.model-disconnect:hover { color: var(--ink); }
 .icon-btn { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; border: 0; background: transparent; color: var(--muted); cursor: pointer; }
 .icon-btn:hover { background: var(--surface-2); color: var(--ink); }
 .input {
@@ -292,6 +294,9 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
 .row.tight { margin: 0; }
 .row.tight .input { flex: 1; }
+.disconnect-confirm { margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
+.disconnect-confirm p { margin: 0 0 10px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.disconnect-confirm .row { justify-content: flex-end; }
 .check { display: flex; gap: 12px; align-items: flex-start; cursor: pointer; }
 .check input { width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--accent); flex: none; }
 

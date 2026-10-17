@@ -40,7 +40,7 @@ const STATUS_TEXT = {
 };
 
 export function renderModel(root) {
-  const state = { loaded: false, main: null, system1: null, s1Enabled: false, busy: null, message: null };
+  const state = { loaded: false, main: null, system1: null, s1Enabled: false, busy: null, message: null, confirmDisconnect: null };
 
   const load = async () => {
     try {
@@ -100,6 +100,7 @@ export function renderModel(root) {
               onchange: (event) => {
                 values.kind = event.target.value;
                 state.message = null;
+                state.confirmDisconnect = null;
                 draw();
               },
             },
@@ -148,8 +149,38 @@ export function renderModel(root) {
         h("button", { class: "btn btn-primary", type: "button", disabled: state.busy !== null, onclick: () => save(slot) }, state.busy === `save-${slot}` ? "Saving…" : "Save"),
         h("button", { class: "btn", type: "button", disabled: state.busy !== null || !view.kind, onclick: () => test(slot) }, state.busy === `test-${slot}` ? "Testing…" : "Test connection"),
         view.kind &&
-          h("button", { class: "link-btn danger", type: "button", disabled: state.busy !== null, onclick: () => disconnect(slot) }, "Disconnect"),
+          h("button", {
+            class: "link-btn model-disconnect",
+            type: "button",
+            disabled: state.busy !== null,
+            onclick: () => {
+              state.confirmDisconnect = slot;
+              draw();
+            },
+          }, "Disconnect"),
       ),
+      state.confirmDisconnect === slot && view.kind &&
+        h(
+          "div",
+          { class: "disconnect-confirm", role: "group", "aria-label": "Confirm model disconnect" },
+          h("p", {}, slot === "main"
+            ? "Remove this model and its saved API key? PPMA will stop using it until another model is connected."
+            : "Remove the System-1 model and its saved API key? Quick questions will use the main model."),
+          h("div", { class: "row tight" },
+            h("button", {
+              class: "btn",
+              type: "button",
+              disabled: state.busy !== null,
+              onclick: () => { state.confirmDisconnect = null; draw(); },
+            }, "Cancel"),
+            h("button", {
+              class: "btn danger",
+              type: "button",
+              disabled: state.busy !== null,
+              onclick: () => disconnect(slot),
+            }, "Confirm disconnect"),
+          ),
+        ),
     );
   };
 
@@ -262,6 +293,7 @@ export function renderModel(root) {
     );
 
   const disconnect = async (slot) => {
+    state.confirmDisconnect = null;
     await run(slot, "save", () => engines.update(slot, { kind: null }), () => ({ slot, tone: "ok", text: "Disconnected." }));
     // If the disconnect failed, System-1 is still in use: keep its section (and the error) visible.
     if (slot === "system1") {
