@@ -193,9 +193,8 @@ class Timers:
         if work is not None:
             deltas.append(
                 self._commit.work_delta(
-                    work.model_copy(
-                        update={"status": "silent", "answered_at": self._commit.clock()}
-                    )
+                    # Nothing answered: ``answered_at`` stays empty (``settled_at`` comes later).
+                    work.model_copy(update={"status": "silent"})
                 )
             )
         return deltas

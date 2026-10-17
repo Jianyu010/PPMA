@@ -129,6 +129,8 @@ class Wake:
         extra: WakeInput,
     ) -> Handled:
         consumed = tuple(Delta(key=record.key, value=None) for record in wakes)
+        # A failed ask decided nothing, so the finished work it read stays open: the next decision
+        # that sees it settles it (#377), instead of the silence or answer vanishing unseen.
         if proposal.skipped is not None:
             return await self._record_failure(
                 space, proposal, consumed, trigger=trigger, extra=extra
