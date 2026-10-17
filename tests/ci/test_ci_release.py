@@ -18,7 +18,6 @@ from scripts.ci_release import (
     last_release_date,
     lock_version,
     next_version,
-    set_lock_version,
     notes,
     owed,
     prepare,
@@ -27,6 +26,7 @@ from scripts.ci_release import (
     publish,
     pull_titles,
     release_day,
+    set_lock_version,
     set_version,
 )
 from scripts.ci_upgrade import Result
