@@ -8,6 +8,7 @@ from typing import Any, Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
+from ppma_bridge.google.transport import google_transport
 from ppma_bridge.vault import Vault, VaultError
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -95,7 +96,9 @@ class GoogleAuth:
                     trust_env=False,
                     timeout=15,
                     follow_redirects=False,
-                    transport=self.transport,
+                    transport=self.transport
+                    if self.transport is not None
+                    else google_transport(TOKEN_URL),
                 ) as client:
                     response = await client.post(
                         TOKEN_URL,

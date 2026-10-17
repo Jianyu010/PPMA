@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import httpx
 
 from ppma_bridge.google.auth import TOKEN_URL, AuthorizationError, GoogleCredentials
+from ppma_bridge.google.transport import google_transport
 from ppma_bridge.vault import Vault
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -115,7 +116,7 @@ async def authorize(
                 trust_env=False,
                 follow_redirects=False,
                 timeout=20,
-                transport=transport,
+                transport=transport if transport is not None else google_transport(TOKEN_URL),
             ) as http:
                 response = await http.post(
                     TOKEN_URL,

@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from ppma_bridge.google.auth import AuthorizationError
+from ppma_bridge.google.transport import google_transport
 
 
 class Tokens(Protocol):
@@ -71,7 +72,9 @@ class GoogleHTTP:
                 trust_env=False,
                 follow_redirects=False,
                 timeout=20,
-                transport=self.transport,
+                transport=self.transport
+                if self.transport is not None
+                else google_transport(self.base_url),
             ) as client:
                 for force in (False, True):
                     token = await self.tokens.token(force=force)
