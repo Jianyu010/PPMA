@@ -484,7 +484,9 @@ enter prompts as untrusted text; the primitives bound what they can cause.
   threshold (64k by default) it emits `ppma.surface_oversize` and runs one trimming pass, a
   jurisdiction ask with the same verbs, recorded with the size before and after.
 - **Silence** (ADR-0011): a command whose deadline passes with no outcome gets `no_outcome` from
-  its committed expiry timer, and its open work is settled; that wakes the Commander like an outcome.
+  its committed expiry timer, and its open work becomes `silent`; that wakes the Commander like an
+  outcome, with the silent record in `WOKE_BY`. The decision that sees a finished record
+  (`answered` or `silent`) settles it (#377).
 
 ## 6. The Ingestor and the Commander
 

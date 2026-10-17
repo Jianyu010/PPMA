@@ -67,15 +67,18 @@ async def test_an_event_becomes_an_entry_and_a_command(tmp_path: Path) -> None:
         assert explanation.summary, explanation
         assert "no_such_tool" not in (explanation.summary or "")
 
-        # the answer settles the open work and wakes the Commander again (one more decide ask)
+        # the answer reaches the open work and wakes the Commander again (one more decide ask)
         decides_before = len(v0.requests_for(agent, "command.decide"))
         await v0.post(app, v0.outcome(command))
         await v0.stream_until(app, lambda m: m.type == UI_NOTIFY and m.id != command.id)
         assert len(v0.requests_for(agent, "command.decide")) > decides_before
         tasks = [r.task for r in agent.requests]
         assert tasks[:3] == ["ingest.gate", "ingest.extract", "ingest.jurisdiction"]
-        work = await v0.records(app, "surface/work/")
-        assert work[f"surface/work/{command.id}"]["status"] == "answered"
+        woke_by = v0.block(v0.requests_for(agent, "command.decide")[-1], "WOKE_BY")
+        assert [item["status"] for item in woke_by["work"]] == ["answered"]
+        # the decision that saw the answer closed the record; the answer stays on it
+        record = await v0.work_settled(app, command.id)
+        assert record["answer"]["status"] == "executed"
 
 
 @pytest.mark.anyio

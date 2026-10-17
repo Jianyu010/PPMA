@@ -338,6 +338,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - 2026-10-17 — **Import resume pays owed hooks (#373)**: each chunk commit records `hooks_owed`
   (its trigger and version) on the import session; a close resumed after a restart first sends that
   chunk's `ppma.memory_updated` (same id, so never twice) and runs the size check.
+- 2026-10-17 — **Silence is visible to the Commander (#377)**: a command whose deadline passes
+  with no outcome is `silent` (was `settled`, which hid it), so the wake its silence causes shows
+  the record in `WOKE_BY`; an outcome's or report's wake names the answered work too. The decision
+  that saw a finished record (`answered` or `silent`) settles it, unless work of the decision that
+  issued it is still open (#252), so finished work no longer rides along in every call. An
+  outcome's label, work record and timer discard, and the rule 2 app ref, are re-added after a
+  re-applied commit (they were dropped).
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).

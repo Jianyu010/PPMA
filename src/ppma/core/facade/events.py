@@ -3,6 +3,8 @@
 Each handler runs under the space's ``ingest_lock``, asks the Ingestor for a proposal and commits
 it once (rule 1). An outcome also settles its open-work record and label; a mission report
 closes its dispatch and its work record; a plain event is followed by the size check (rule 6).
+The facade's own deltas and the answered work's id on the wake record (#377) are added again
+after every re-apply, so a commit retried on newer state never drops them.
 """
 
 import logging
@@ -59,7 +61,11 @@ def with_requesting_app(proposal: SurfaceProposal, message: Message) -> SurfaceP
     """Name the requesting app on a ``user.request``'s wake record (the rule 2 target)."""
     if message.type != USER_REQUEST:
         return proposal
-    ref = f"{APP_REF_PREFIX}{message.source.app}"
+    return with_wake_ref(proposal, f"{APP_REF_PREFIX}{message.source.app}")
+
+
+def with_wake_ref(proposal: SurfaceProposal, ref: str) -> SurfaceProposal:
+    """``ref`` added to the proposal's wake record, if it has one."""
     deltas = []
     for delta in proposal.deltas:
         if delta.key.startswith("surface/wake/") and delta.value is not None:
@@ -135,8 +141,9 @@ class Events:
                     ),
                 )
             )
-        proposal = replace(proposal, deltas=(*proposal.deltas, *extra))
-        handled = await self._commit_proposal(space, message, proposal, decision_id=decision_id)
+        handled = await self._commit_proposal(
+            space, message, proposal, decision_id=decision_id, finish=_answering(command_id, extra)
+        )
         return await self.after_entries(space, handled, trigger=message.id)
 
     async def mission_report(
@@ -183,8 +190,9 @@ class Events:
                     )
                 )
             )
-        proposal = replace(proposal, deltas=(*proposal.deltas, *extra))
-        return await self._commit_proposal(space, message, proposal, decision_id=decision_id)
+        return await self._commit_proposal(
+            space, message, proposal, decision_id=decision_id, finish=_answering(dispatch_id, extra)
+        )
 
     async def converse(
         self,
@@ -317,8 +325,12 @@ class Events:
         *,
         decision_id: str | None,
         trigger: str | None = None,
+        finish: Callable[[SurfaceProposal], SurfaceProposal] | None = None,
     ) -> Handled:
-        """Commit a proposal once; a skipped proposal is recorded as a failure (rule 9)."""
+        """Commit a proposal once; a skipped proposal is recorded as a failure (rule 9).
+
+        ``finish`` adds the facade's own deltas; it runs on the proposal and on every re-apply.
+        """
         trigger_ref = trigger or message.id
         if proposal.skipped is not None:
             failed_id = decision_id or self._ids()
@@ -336,15 +348,19 @@ class Events:
                 basis=proposal.basis,
             )
             return Handled(decision=noop, applied=applied)
-        proposal = with_requesting_app(proposal, message)
+
+        def prepared(proposal: SurfaceProposal) -> SurfaceProposal:
+            proposal = with_requesting_app(proposal, message)
+            return finish(proposal) if finish is not None else proposal
+
         chosen = decision_id or _decision_id_of(proposal) or self._ids()
-        current = proposal
+        current = prepared(proposal)
 
         async def build(version: int) -> ActivationDecision:
             nonlocal current
             if current.replay is not None and version != await self._commit.state.version(space):
-                current = await self._ingestor.reapply(
-                    current, fresh=await self._commit.entries(space)
+                current = prepared(
+                    await self._ingestor.reapply(current, fresh=await self._commit.entries(space))
                 )
             return decision(
                 chosen,
@@ -396,3 +412,14 @@ def mission_message(
         correlation_id=dispatch_id,
         payload=payload,
     )
+
+
+def _answering(work_id: str, extra: list[Delta]) -> Callable[[SurfaceProposal], SurfaceProposal]:
+    """The ``finish`` of an answer: the answered work's id on the wake record, so ``WOKE_BY``
+    shows its record (#377), and the facade's deltas (label, work record, timer)."""
+
+    def finish(proposal: SurfaceProposal) -> SurfaceProposal:
+        proposal = with_wake_ref(proposal, work_id)
+        return replace(proposal, deltas=(*proposal.deltas, *extra))
+
+    return finish

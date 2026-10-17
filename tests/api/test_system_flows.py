@@ -134,7 +134,7 @@ async def test_a_plan_installs_fires_its_effect_and_is_amended_then_stopped(
         work = await v0.records(app, "surface/work/")
         assert work[f"surface/work/{command.id}"]["status"] == "open"
 
-        # the outcome settles the work record and wakes the Commander, which amends the plan
+        # the outcome answers the work record and wakes the Commander, which amends the plan
         await v0.post(app, v0.outcome(command))
         await v0.wait_for(lambda: len(v0.requests_for(agent, "command.decide")) >= 2)
 
@@ -143,8 +143,7 @@ async def test_a_plan_installs_fires_its_effect_and_is_amended_then_stopped(
             return int(plans["surface/plans/p1"]["version"]) == expected
 
         await v0.wait_for(lambda: version_is(2))
-        work = await v0.records(app, "surface/work/")
-        assert work[f"surface/work/{command.id}"]["status"] == "answered"
+        await v0.work_settled(app, command.id)
         timers = await v0.records(app, "scheduler/timers/")
         by_step = _plan_timers(timers)
         assert by_step["s2"]["status"] == "discarded"
@@ -236,19 +235,20 @@ async def test_a_dispatch_runs_through_the_ask_harness_and_its_report_wakes_the_
         assert [tool.name for tool in runs[0].tools] == [ADD_BLOCK]
         assert v0.block(runs[0], "GOAL") == "Check the plan for gaps"
 
-        # the report is a ledger event, the work record is answered, and the Commander woke on it
+        # the report is a ledger event, the Commander woke on the answered record and closed it
         reports = await v0.ledger_of_type(app, "ppma.mission_reported")
         assert len(reports) == 1
         assert reports[0].payload["report"] == report
         assert reports[0].payload["proposed"]["commands"][0]["type"] == ADD_BLOCK
-        work = await v0.records(app, "surface/work/")
-        record = work[f"surface/work/{dispatch_id}"]
+        record = await v0.work_settled(app, dispatch_id)
         assert record["kind"] == "dispatch"
-        assert record["status"] == "answered"
         assert record["answer"]["report"] == report
         second = v0.requests_for(agent, "command.decide")[1]
         woke_by = v0.block(second, "WOKE_BY")
         assert "mission_report" in woke_by["kinds"]
+        assert [(item["id"], item["status"]) for item in woke_by["work"]] == [
+            (dispatch_id, "answered")
+        ]
         assert report in second.context[2].content or report in second.context[3].content
 
 

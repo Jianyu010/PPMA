@@ -149,7 +149,7 @@ class Timers:
 
     # ------------------------------------------------------------------ command expiry
     async def command_expiry(self, trigger: TimerTrigger) -> Handled:
-        """App silence: label ``no_outcome``, settle the work record, wake on the outcome."""
+        """App silence: label ``no_outcome``, the work record ``silent``, wake on the outcome."""
         space = trigger.space
         timer = await self._fired(trigger)
         basis = (BasisRef("timer", trigger.timer_id),)
@@ -181,7 +181,8 @@ class Timers:
         self, space: str, key: str | None, value: dict[str, object] | None, command_id_: str
     ) -> list[Delta] | None:
         """The deltas that record a command's silence (label ``no_outcome``, timer completed, work
-        settled), or ``None`` when its outcome is already recorded."""
+        ``silent``: shown to the wake it causes, #377), or ``None`` when its outcome is already
+        recorded."""
         if await self._commit.state.get(space, f"calibration/labels/{command_id_}") is not None:
             return None
         deltas = [
@@ -193,7 +194,7 @@ class Timers:
             deltas.append(
                 self._commit.work_delta(
                     work.model_copy(
-                        update={"status": "settled", "answered_at": self._commit.clock()}
+                        update={"status": "silent", "answered_at": self._commit.clock()}
                     )
                 )
             )

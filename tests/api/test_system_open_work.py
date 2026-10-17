@@ -1,0 +1,132 @@
+"""Open work as the Commander sees it (#377): silence stays visible, finished work closes.
+
+A command that gets no outcome by its deadline is ``silent``: the wake its silence causes shows
+the command's record in ``WOKE_BY`` and ``OPEN_WORK``, not a bare id. A finished record
+(``answered`` or ``silent``) is closed (``settled``) by the Commander decision that saw it, so it
+does not ride along in every later call.
+"""
+
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ppma.core.triggers import BACKGROUND, COMMAND_EXPIRY, SurfaceChangedTrigger, TimerTrigger
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.ports.ask import AskRequest
+from ppma_contracts.envelope import Message
+from ppma_contracts.standard import UI_NOTIFY
+from tests.api import system_helpers as v0
+from tests.api.system_helpers import SPACE
+
+DECIDE = "command.decide"
+
+
+def _nudge_once() -> Any:
+    """The first decision notifies about the page in view; every later one does nothing."""
+    calls = 0
+
+    def answer(request: AskRequest) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return v0.decide([v0.notify_in_view(request)], review="A page worth a nudge.")
+        return v0.SILENT_DECIDE
+
+    return answer
+
+
+def _work_ids(request: AskRequest) -> dict[str, str]:
+    """The ``OPEN_WORK`` commands and dispatches of one request: id → status."""
+    return {
+        item["id"]: item["status"]
+        for item in v0.block(request, "OPEN_WORK")
+        if item.get("kind") in ("command", "dispatch")
+    }
+
+
+async def _status(app: Any, command_id: str) -> str:
+    work = await v0.records(app, "surface/work/")
+    return str(work[f"surface/work/{command_id}"]["status"])
+
+
+async def _expire(app: Any, command: Message) -> None:
+    """Fire the command's committed expiry timer, then run the wake it records, as the
+    scheduler and the Runtime would."""
+    key = f"scheduler/timers/expiry:{command.id}"
+    record = await v0.state_of(app).get(SPACE, key)
+    assert record is not None
+    trigger = TimerTrigger(
+        space=SPACE,
+        timer_id=f"expiry:{command.id}",
+        fired_at=datetime.now(UTC),
+        payload={
+            "kind": COMMAND_EXPIRY,
+            "command_id": command.id,
+            "timer_key": key,
+            "timer_version": record.version,
+        },
+    )
+    handled = await app.state.core.handle(trigger, BACKGROUND)
+    wake = SurfaceChangedTrigger(
+        space=SPACE,
+        diff=(),
+        at=datetime.now(UTC),
+        version=handled.decision.expected_version or 0,
+        causes=(f"timer:expiry:{command.id}",),
+    )
+    await app.state.core.handle(wake, BACKGROUND)
+
+
+@pytest.mark.anyio
+async def test_a_silent_command_is_shown_to_the_wake_it_causes_then_closed(
+    tmp_path: Path,
+) -> None:
+    agent = FakeAgent({"ingest.extract": v0.extract_title, DECIDE: _nudge_once()}, clock=v0.utcnow)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
+        command = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
+
+        await _expire(app, command)
+        await v0.wait_for(lambda: len(v0.requests_for(agent, DECIDE)) >= 2)
+        woken = v0.requests_for(agent, DECIDE)[1]
+        woke_by = v0.block(woken, "WOKE_BY")
+        assert "outcome" in woke_by["kinds"]
+        assert [(item["id"], item["status"]) for item in woke_by["work"]] == [
+            (command.id, "silent")
+        ]
+        assert command.id not in woke_by["refs"]
+        assert _work_ids(woken)[command.id] == "silent"
+        labels = await v0.records(app, "calibration/labels/")
+        assert labels[f"calibration/labels/{command.id}"]["status"] == "no_outcome"
+
+        # the decision that saw the silence closes the record: later calls no longer carry it
+        await v0.wait_for(lambda: _status_is(app, command.id, "settled"))
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Later"}))
+        await v0.wait_for(lambda: len(v0.requests_for(agent, DECIDE)) >= 3)
+        assert command.id not in _work_ids(v0.requests_for(agent, DECIDE)[2])
+
+
+@pytest.mark.anyio
+async def test_an_answered_command_is_closed_by_the_decision_that_saw_the_answer(
+    tmp_path: Path,
+) -> None:
+    agent = FakeAgent({"ingest.extract": v0.extract_title, DECIDE: _nudge_once()}, clock=v0.utcnow)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
+        command = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
+
+        await v0.post(app, v0.outcome(command))
+        await v0.wait_for(lambda: len(v0.requests_for(agent, DECIDE)) >= 2)
+        woken = v0.requests_for(agent, DECIDE)[1]
+        assert [(item["id"], item["status"]) for item in v0.block(woken, "WOKE_BY")["work"]] == [
+            (command.id, "answered")
+        ]
+        await v0.wait_for(lambda: _status_is(app, command.id, "settled"))
+
+
+async def _status_is(app: Any, command_id: str, status: str) -> bool:
+    return await _status(app, command_id) == status
