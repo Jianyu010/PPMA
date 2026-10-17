@@ -15,6 +15,9 @@ from ppma_contracts import __version__
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
 
+STREAM_START_TIMEOUT = 10
+"""Seconds to wait for the stream's response headers; also the client's connect budget."""
+
 
 class FakeLinkApp:
     """Pairing endpoint plus a real north stream consumer and app.status reporter."""
@@ -103,7 +106,13 @@ class FakeLinkApp:
         self._started.clear()
         self._reader = threading.Thread(target=self._run, daemon=True)
         self._reader.start()
-        if not self._started.wait(10):
+        if not self._started.wait(STREAM_START_TIMEOUT):
+            # Stop the reader before reporting. Left running, it would surface as a teardown
+            # error from close() and hide why the stream never started.
+            try:
+                self.disconnect()
+            except RuntimeError as exc:
+                raise RuntimeError(f"fake connector stream did not start ({exc})") from exc
             raise RuntimeError("fake connector stream did not start")
 
     def _run(self) -> None:
@@ -117,7 +126,11 @@ class FakeLinkApp:
 
         async def read() -> None:
             async with (
-                httpx.AsyncClient(trust_env=False, timeout=None) as client,
+                # A stream has no read timeout, but a connect that never answers must not wedge
+                # the reader thread.
+                httpx.AsyncClient(
+                    trust_env=False, timeout=httpx.Timeout(None, connect=STREAM_START_TIMEOUT)
+                ) as client,
                 client.stream(
                     "GET",
                     f"{connection['ppma_url']}/v0/spaces/{connection['space']}/stream",
