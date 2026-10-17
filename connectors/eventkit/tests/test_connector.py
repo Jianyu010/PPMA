@@ -52,6 +52,16 @@ async def test_first_link_imports_history_as_one_session(ppma: Any, tmp_path: Pa
 
 
 @pytest.mark.anyio
+async def test_a_long_history_is_posted_in_contract_sized_batches(
+    ppma: Any, tmp_path: Path
+) -> None:
+    store = FakeStore(events=[dentist(id=f"u{n}") for n in range(250)])
+    assert await connector(store, tmp_path).sync(ppma.client()) == 250
+    assert len(ppma.posted) == 252
+    assert max(ppma.batch_sizes) == 100
+
+
+@pytest.mark.anyio
 async def test_after_history_only_changes_are_posted(ppma: Any, tmp_path: Path) -> None:
     store = FakeStore(events=[dentist()])
     link = connector(store, tmp_path)

@@ -20,6 +20,7 @@ class FakePpma:
 
     def __init__(self) -> None:
         self.posted: list[dict[str, Any]] = []
+        self.batch_sizes: list[int] = []
         self.manifests: list[dict[str, Any]] = []
         self.frames: list[str] = []
         self.stream_headers: list[dict[str, str]] = []
@@ -39,6 +40,7 @@ class FakePpma:
             )
         if request.method == "POST" and path.endswith("/messages"):
             messages = json.loads(request.content)["messages"]
+            self.batch_sizes.append(len(messages))
             self.posted.extend(messages)
             return httpx.Response(200, json={"accepted": [m["id"] for m in messages]})
         if request.method == "GET" and path.endswith("/stream"):

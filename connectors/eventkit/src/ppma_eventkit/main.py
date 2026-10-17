@@ -6,6 +6,8 @@ and tests without calendar access).
 
 import argparse
 import logging
+import subprocess
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -20,6 +22,7 @@ from ppma_eventkit.store import FakeStore, Store
 
 DEFAULT_PORT = 8790
 DEFAULT_DATA = Path("~/.local/share/ppma-eventkit")
+DEFAULT_APP = Path("~/Applications/PPMA Calendar Connector.app")
 
 
 def build(store: Store, data_dir: Path, address: str, poll_seconds: float = 30.0) -> FastAPI:
@@ -47,7 +50,28 @@ def main() -> None:
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA)
     parser.add_argument("--poll", type=float, default=30.0, help="seconds between change checks")
     parser.add_argument("--fake", action="store_true", help="in-memory store, no calendar access")
+    parser.add_argument(
+        "--install-app",
+        action="store_true",
+        help=f"write {DEFAULT_APP} (needed for macOS's access prompt) and open it",
+    )
     args = parser.parse_args()
+    if args.install_app:
+        from ppma_eventkit.bundle import make_bundle
+
+        forwarded = [
+            "--port",
+            str(args.port),
+            "--data-dir",
+            str(args.data_dir.expanduser()),
+            "--poll",
+            str(args.poll),
+        ]
+        log = Path("~/Library/Logs/ppma-eventkit.log").expanduser()
+        bundle = make_bundle(DEFAULT_APP.expanduser(), Path(sys.executable), forwarded, log)
+        subprocess.run(["open", str(bundle)], check=True)
+        print(f"Opened {bundle}; allow Calendar and Reminders when macOS asks. Log: {log}")
+        return
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     store: Store
     if args.fake:

@@ -6,8 +6,14 @@ Makes macOS Calendar and Reminders look like one PPMA app, `eventkit` (PPMA#402)
 ## Use it
 
 ```bash
-uv run ppma-eventkit            # on this Mac; macOS asks once for Calendar and Reminders access
+uv run ppma-eventkit --install-app   # writes and opens ~/Applications/PPMA Calendar Connector.app
 ```
+
+macOS then asks once for Calendar and Reminders access. Allow both. The app wrapper is needed
+because macOS 14+ shows the prompt only to an app that declares why it wants access; a plain
+`uv run ppma-eventkit` from Terminal, an IDE or Claude is refused without a prompt (that process
+inherits its host's declarations, which have none). Open the app again after a restart; it logs to
+`~/Library/Logs/ppma-eventkit.log`.
 
 Then open PPMA → *Link your apps* → **Calendar & Reminders (Mac)** → Link. Linking imports the last
 30 days and the next 60 (events, open reminders, reminders completed in the last 30 days) as one

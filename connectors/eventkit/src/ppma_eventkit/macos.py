@@ -26,6 +26,8 @@ THIS_EVENT = 0
 """``EKSpanThisEvent``."""
 WAIT = 30.0
 """Seconds to wait for EventKit's asynchronous answers."""
+ACCESS_WAIT = 600.0
+"""Seconds to wait for the user to answer macOS's access prompt."""
 
 
 class AccessDenied(Exception):
@@ -42,7 +44,7 @@ def _time(value: Any) -> datetime | None:
     return datetime.fromtimestamp(value.timeIntervalSince1970(), UTC)
 
 
-def _wait(start: Any) -> Any:
+def _wait(start: Any, timeout: float = WAIT) -> Any:
     """Call an EventKit method that answers through a completion block, and wait for it."""
     done = threading.Event()
     answer: list[Any] = []
@@ -52,7 +54,7 @@ def _wait(start: Any) -> Any:
         done.set()
 
     start(complete)
-    if not done.wait(WAIT):
+    if not done.wait(timeout):
         raise TimeoutError("EventKit did not answer in time")
     return answer
 
@@ -78,9 +80,9 @@ class EventKitStore:
         if EventKit.EKEventStore.authorizationStatusForEntityType_(kind) == FULL_ACCESS:
             return
         if kind == EVENTS and hasattr(self.ek, "requestFullAccessToEventsWithCompletion_"):
-            granted = _wait(self.ek.requestFullAccessToEventsWithCompletion_)[0]
+            granted = _wait(self.ek.requestFullAccessToEventsWithCompletion_, ACCESS_WAIT)[0]
         elif kind == REMINDERS and hasattr(self.ek, "requestFullAccessToRemindersWithCompletion_"):
-            granted = _wait(self.ek.requestFullAccessToRemindersWithCompletion_)[0]
+            granted = _wait(self.ek.requestFullAccessToRemindersWithCompletion_, ACCESS_WAIT)[0]
         else:
             granted = _wait(lambda done: self.ek.requestAccessToEntityType_completion_(kind, done))[
                 0

@@ -35,8 +35,8 @@ PAST = timedelta(days=30)
 """Sensing window into the past (and for completed reminders)."""
 FUTURE = timedelta(days=60)
 """Sensing window into the future."""
-CHUNK = 200
-"""Messages per POST."""
+CHUNK = 100
+"""Messages per POST: the contract's ``MessageBatch`` limit."""
 
 
 class Connector:
