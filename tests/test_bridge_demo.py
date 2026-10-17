@@ -2,6 +2,7 @@
 
 import json
 import os
+import signal
 import socket
 import sys
 from pathlib import Path
@@ -12,7 +13,7 @@ import pytest
 
 from scripts import bridge_demo as demo
 from scripts import bridge_demo_process as process_demo
-from scripts.bridge_demo_process import alive, check_ports, save, spawn, stop
+from scripts.bridge_demo_process import alive, check_ports, launcher_lock, save, spawn, stop
 
 
 def test_ports_in_use_are_reported_before_another_app_is_started() -> None:
@@ -49,6 +50,16 @@ def test_posix_port_probe_enables_reuseaddr(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(process_demo.socket, "socket", lambda: Probe())
     check_ports([8765])
     assert (socket.SOL_SOCKET, socket.SO_REUSEADDR, 1) in calls
+
+
+def test_launcher_lock_rejects_overlapping_lifecycle_commands(tmp_path: Path) -> None:
+    lock = tmp_path / "launcher.lock"
+    with launcher_lock(lock):
+        with pytest.raises(RuntimeError, match="already running"):
+            with launcher_lock(lock):
+                pass
+    with launcher_lock(lock):
+        pass
 
 
 def test_stop_refuses_reused_pid_and_stops_its_own_child(tmp_path: Path) -> None:
@@ -131,6 +142,25 @@ def test_graceful_windows_stop_is_safe_without_ctrl_break(
 ) -> None:
     monkeypatch.delattr(process_demo.signal, "CTRL_BREAK_EVENT", raising=False)
     assert not process_demo._graceful_windows_stop(123)
+
+
+def test_posix_stop_escalates_from_sigterm_to_sigkill(monkeypatch: pytest.MonkeyPatch) -> None:
+    if sys.platform == "win32":
+        pytest.skip("POSIX-specific signal escalation")
+    running = True
+    signals: list[signal.Signals] = []
+
+    def killpg(_: int, sent: signal.Signals) -> None:
+        nonlocal running
+        signals.append(sent)
+        if sent == signal.SIGKILL:
+            running = False
+
+    monkeypatch.setattr(process_demo, "alive", lambda _: running)
+    monkeypatch.setattr(process_demo.os, "killpg", killpg)
+    monkeypatch.setattr(process_demo.time, "sleep", lambda _: None)
+    stop([{"pid": 123, "identity": "test", "name": "test"}])
+    assert signals == [signal.SIGTERM, signal.SIGKILL]
 
 
 def test_saved_setup_uses_environment_once_and_does_not_echo_key(
