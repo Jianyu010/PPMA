@@ -151,3 +151,14 @@ def test_the_manifest_has_no_outward_tool() -> None:
 
 def test_every_event_is_labelled_personal_for_the_flow_policy() -> None:
     assert {event.sensitivity for event in MANIFEST.emits} == {"personal"}
+
+
+def test_a_command_without_confidence_is_rejected_not_crashed(
+    command: Callable[..., Message],
+) -> None:
+    unlabelled = command("add_reminder", {"title": "x"}).model_construct(
+        **{**command("add_reminder", {"title": "x"}).__dict__, "confidence": None}
+    )
+    done = executor(FakeStore()).run(unlabelled)
+    assert done.outcome.status is OutcomeStatus.REJECTED
+    assert "0.00" in (done.outcome.detail or "")

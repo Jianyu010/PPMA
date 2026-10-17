@@ -4,6 +4,7 @@ Register the manifest, post events, read the command stream (SSE) with its resum
 A temporary home: #391's App SDK replaces it.
 """
 
+import logging
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -14,6 +15,8 @@ from ppma_contracts.envelope import Message
 from ppma_contracts.ingest import IngestResult, MessageBatch
 from ppma_contracts.manifest import AppManifest
 
+logger = logging.getLogger(__name__)
+
 STREAM_READ_TIMEOUT = 60.0
 """PPMA sends a heartbeat every 15 s; this much silence means the stream is dead."""
 
@@ -23,7 +26,8 @@ class Frame:
     """One message off the stream and its SSE ``id`` (the resume cursor)."""
 
     cursor: str | None
-    message: Message
+    message: Message | None
+    """``None`` when the frame could not be read; its cursor still moves the stream on."""
 
 
 async def parse_sse(lines: AsyncIterator[str]) -> AsyncIterator[tuple[str | None, str]]:
@@ -105,7 +109,13 @@ class ContractClient:
                 response.raise_for_status()
                 self.connected = True
                 async for event_id, data in parse_sse(self._seen(response)):
-                    yield Frame(event_id, Message.model_validate_json(data))
+                    try:
+                        message: Message | None = Message.model_validate_json(data)
+                    except ValueError as exc:
+                        # Skipping it beats replaying it forever; PPMA records the silence.
+                        logger.error("Skipping an unreadable stream frame %s (%s).", event_id, exc)
+                        message = None
+                    yield Frame(event_id, message)
         finally:
             self.connected = False
 

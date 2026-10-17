@@ -2,7 +2,10 @@
 
 First link: one import session with everything in the window, each item at its creation time.
 After that: a short poll compares snapshots and posts what changed. The snapshot read before the
-history is the cursor, so nothing falls between history and live changes. Commands run in the
+history is the cursor, so nothing falls between history and live changes. What is about to be
+posted is saved first (the outbox), together with the new snapshot; if the POST fails, the next
+poll re-posts the same messages with the same ids, which PPMA dedupes, so every change is
+reported once even across failures and restarts. Commands run in the
 order they arrive; each outcome is saved before it is posted, so a redelivered command gets the
 same outcome again (same message id, which PPMA dedupes) instead of a second execution.
 """
@@ -96,13 +99,22 @@ class Connector:
         found = self.store.event(item_id) if kind == "event" else self.store.reminder(item_id)
         return found is not None
 
+    async def _flush(self, client: ContractClient) -> None:
+        """Post the outbox, then empty it; a failure leaves it for the next poll."""
+        if self.state.outbox:
+            await self._post(client, [Message.model_validate(m) for m in self.state.outbox])
+            self.state.outbox = []
+            self.state_file.save(self.state)
+
     async def sync(self, client: ContractClient) -> int:
         """Post history (first time) or what changed since the last snapshot; return the count."""
         async with self.lock:
+            await self._flush(client)
             current = await self.snapshot()
             now = self.clock()
             if not self.state.imported:
-                count = await self._import(client, history(current, now), now)
+                changes = history(current, now)
+                messages = self._import(client, changes, now)
             else:
                 changes = await asyncio.to_thread(
                     diff,
@@ -112,19 +124,22 @@ class Connector:
                     created_by=self.state.created_by,
                     now=now,
                 )
-                await self._post(client, [self._change(client, c) for c in changes])
-                count = len(changes)
+                messages = [self._change(client, c) for c in changes]
             self.state.snapshot = current
             self.state.imported = True
+            self.state.outbox = [m.model_dump(mode="json") for m in messages]
             self.state_file.save(self.state)
-            return count
+            await self._flush(client)
+            return len(changes)
 
     def _change(self, client: ContractClient, change: Change) -> Message:
         return self._message(
             client, change.type, change.payload, change.occurred_at, causation_id=change.caused_by
         )
 
-    async def _import(self, client: ContractClient, changes: list[Change], now: datetime) -> int:
+    def _import(
+        self, client: ContractClient, changes: list[Change], now: datetime
+    ) -> list[Message]:
         session = new_ulid()
         started = ImportStartedPayload(
             import_id=session, source="calendar and reminders history", expected=len(changes)
@@ -146,13 +161,12 @@ class Connector:
                 correlation_id=session,
             ),
         ]
-        await self._post(client, messages)
-        return len(changes)
+        return messages
 
     async def handle(self, client: ContractClient, frame: Frame) -> None:
         """Run a command addressed to this app and report its one outcome."""
         command = frame.message
-        if command.kind is Kind.COMMAND and command.target == APP:
+        if command is not None and command.kind is Kind.COMMAND and command.target == APP:
             async with self.lock:
                 saved = self.state.outcomes.get(command.id)
                 if saved is None:

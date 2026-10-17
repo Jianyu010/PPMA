@@ -89,16 +89,24 @@ class Executor:
         self.clock = clock
 
     def run(self, command: Message) -> Done:
+        """Always an outcome, never an exception: an unanswered command would stall the stream."""
+        try:
+            return self._run(command)
+        except Exception as exc:
+            return _outcome(OutcomeStatus.FAILED, detail=f"{type(exc).__name__}: {exc}")
+
+    def _run(self, command: Message) -> Done:
         tool = self.manifest.tool(command.type)
         if tool is None:
             return _outcome(OutcomeStatus.REJECTED, detail=f"{APP} has no tool {command.type}.")
         if command.expires_at is not None and self.clock() >= command.expires_at:
             return _outcome(OutcomeStatus.EXPIRED, detail="The command arrived after its deadline.")
-        if (command.confidence or 0.0) < tool.default_threshold:
+        confidence = command.confidence or 0.0
+        if confidence < tool.default_threshold:
             return _outcome(
                 OutcomeStatus.REJECTED,
                 detail=(
-                    f"Confidence {command.confidence:.2f} is below this tool's threshold "
+                    f"Confidence {confidence:.2f} is below this tool's threshold "
                     f"{tool.default_threshold:.2f}, and the connector cannot ask the user yet."
                 ),
             )

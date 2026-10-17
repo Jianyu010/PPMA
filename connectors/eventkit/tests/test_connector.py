@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from ppma_contracts.envelope import Message
@@ -153,3 +154,40 @@ async def test_messages_for_other_apps_or_events_are_ignored(
     other = command("add_reminder", {"title": "x"}).model_copy(update={"target": "mail"})
     await link.handle(ppma.client(), Frame(None, other))
     assert ppma.posted == []
+
+
+@pytest.mark.anyio
+async def test_a_failed_post_is_retried_with_the_same_ids(ppma: Any, tmp_path: Path) -> None:
+    store = FakeStore(events=[dentist()])
+    link = connector(store, tmp_path)
+    ppma.fail_posts = 1
+    with pytest.raises(httpx.HTTPStatusError):
+        await link.sync(ppma.client())
+    tried = list(ppma.attempted)
+    link = connector(store, tmp_path)  # a restart: only the saved state carries over
+    await link.sync(ppma.client())
+    assert [m["id"] for m in ppma.posted] == tried  # same import, same ids: PPMA dedupes
+    assert ppma.types().count("import.started") == 1
+
+    ppma.posted.clear()
+    store.event_items["u1"] = dentist(title="Dentist (moved)")
+    ppma.fail_posts = 1
+    with pytest.raises(httpx.HTTPStatusError):
+        await link.sync(ppma.client())
+    await link.sync(ppma.client())
+    assert ppma.types() == ["eventkit.event_changed"]  # reported once, not twice
+
+
+@pytest.mark.anyio
+async def test_an_unreadable_frame_is_skipped_and_the_stream_moves_on(
+    ppma: Any, tmp_path: Path, command: Callable[..., Message]
+) -> None:
+    store = FakeStore()
+    link = connector(store, tmp_path)
+    client = ppma.client()
+    add = command("add_reminder", {"title": "Stretch"})
+    ppma.frames = ["id: 1\ndata: {not json\n\n", f"id: 2\ndata: {add.model_dump_json()}\n\n"]
+    async for frame in client.frames(link.state.cursor):
+        await link.handle(client, frame)
+    assert link.state.cursor == "2"
+    assert len(store.reminder_items) == 1

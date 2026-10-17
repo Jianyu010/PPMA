@@ -2,7 +2,8 @@
 
 Without it a restart would report every item as new. It holds the last snapshot PPMA heard, which
 items PPMA created (and with which command), whether history was imported, the command-stream
-cursor, and each handled command's outcome, so a redelivered command is never executed twice.
+cursor, the messages not yet accepted by PPMA (the outbox), and each handled command's outcome,
+so a redelivered command is never executed twice.
 """
 
 import json
@@ -42,6 +43,7 @@ class State:
     imported: bool = False
     linked_to: str | None = None
     cursor: str | None = None
+    outbox: list[dict[str, Any]] = field(default_factory=list)
     outcomes: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def remember_outcome(self, command_id: str, message: dict[str, Any]) -> None:
@@ -58,6 +60,7 @@ class State:
             "imported": self.imported,
             "linked_to": self.linked_to,
             "cursor": self.cursor,
+            "outbox": self.outbox,
             "outcomes": self.outcomes,
         }
 
@@ -71,6 +74,7 @@ class State:
             imported=bool(raw.get("imported", False)),
             linked_to=raw.get("linked_to"),
             cursor=raw.get("cursor"),
+            outbox=list(raw.get("outbox", [])),
             outcomes=dict(raw.get("outcomes", {})),
         )
 
