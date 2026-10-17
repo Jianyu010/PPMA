@@ -19,5 +19,5 @@ def test_bundle_declares_access_reasons_and_runs_the_connector(tmp_path: Path) -
     assert info["NSCalendarsFullAccessUsageDescription"]
     assert info["NSRemindersFullAccessUsageDescription"]
     run = (app / "Contents" / "MacOS" / "run").read_text()
-    assert "'/opt/py dir/python' -m ppma_eventkit.main --port 8790" in run
+    assert "'/opt/py dir/python' -m ppma_eventkit.main --port 8790 \"$@\"" in run
     assert (app / "Contents" / "MacOS" / "run").stat().st_mode & 0o111

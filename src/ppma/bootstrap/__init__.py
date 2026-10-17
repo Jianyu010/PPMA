@@ -64,7 +64,7 @@ from ppma.core.views import Views
 from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
-from ppma.hyper_agent.adapters.agents.tally import TallyAgent
+from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent, TallyAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import Agent
@@ -356,6 +356,7 @@ def build(
     agent_clear: Sequence[str] | None = None,
     engine_settings_path: Path | None = None,
     engine_secrets: SecretStore | None = None,
+    max_calls: int | None = None,
 ) -> FastAPI:
     """Wire the requested profile into a ready-to-serve FastAPI app (ADR-0031).
 
@@ -377,7 +378,8 @@ def build(
     sleeper (tests). ``agent_trust`` and ``agent_clear`` are the engine's trust level and the
     sensitive labels it may see (ADR-0033; defaults per agent kind, ``bootstrap.trust``); a
     handed-in agent is ``local`` unless told otherwise. With ``agent="configured"`` they are the
-    default of each engine slot the owner has not pinned in the app (#433).
+    default of each engine slot the owner has not pinned in the app (#433). ``max_calls`` caps the
+    engine calls of this process, every attempt counted (the nightly soak, #442; ``CallCap``).
     """
     if auth not in AUTH_MODES:
         raise ValueError(f"unknown auth {auth!r}; known: {', '.join(AUTH_MODES)}")
@@ -489,11 +491,15 @@ def build(
     sandbox_root = (
         directory.sandbox if directory is not None else Path(tempfile.mkdtemp(prefix="ppma-"))
     )
+    cap = CallCap(max_calls) if max_calls is not None else None
+    if cap is not None:
+        # Under the call policy, so every attempt counts, a failed one or a retry included.
+        inner = CappedAgent(inner, cap)
     if live:
         # One retry level per engine call (ADR-0028 §6): the call policy, never the adapter.
         # Outermost but the tally, so every live agent goes through it, however it was built.
         inner = CallPolicyAgent(inner, clock=_utcnow)
-    built_agent = TallyAgent(inner, mode=inference, cassette=store)
+    built_agent = TallyAgent(inner, mode=inference, cassette=store, cap=cap)
     missions: Harness | None = None
     if agent == "claude-code" and inference == "live" and agent_instance is None:
         missions = mission_harness(

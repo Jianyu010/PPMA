@@ -484,6 +484,16 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `<data dir>/sandbox/<dispatch>/`; a dispatch re-queued after a restart keeps it until its last
   attempt ends. On start, before any lane runs, workspaces of final or unknown (ULID-named)
   dispatches are removed, so older installs are cleaned too.
+- 2026-10-17 — **Nightly soak, off until the owner turns it on (#442, ADR-0021 Amendment 3
+  point 3)**: `nightly.yml` has a `soak` job on `main` (default pool `ppma-gate`, `SOAK_RUNNER`
+  overrides) that runs `make soak` when the repository variable `SOAK_NIGHTLY` is `true` (or a
+  dispatch says `soak: true`); off, it only says so. Defaults: `claude-code`,
+  `claude-sonnet-5-5`, 300 model calls a night (`SOAK_AGENT`, `SOAK_MODEL`, `SOAK_MAX_CALLS`).
+  The cap is a `CallCap` (`build(max_calls=…)`, `--max-calls`) under the call policy, so every
+  attempt counts, failed ones and retries included: past it attempts are refused with
+  `BudgetExhaustedError`, the driver skips the operations and `call_cap` fails the night. Reports stay on the box (`SOAK_DIR`, 30 days) and a night is compared only with the
+  previous night of the same agent and model; a failed night's summary goes into the
+  `nightly-failure` issue.
 - 2026-10-17 — **Contracts release from `main` (#443, ADR-0021 Amendment 3 point 4)**: no tag push.
   `release-contracts.yml` runs on `main` (push touching the version or CHANGELOG, a dispatch, a
   daily schedule) and releases when `contracts/pyproject.toml` names an untagged version newer than
@@ -693,7 +703,7 @@ PPMA_SOURCE=. sh scripts/install.sh  # install this tree as the desktop app (mac
 make hygiene | secrets               # tier 1 PR rules (needs gh) / secrets scan (needs gitleaks)
 make nightly                         # tier 5 locally: tier 1 on main
 uv run ppma export me.zip            # the owner's readable copy of space `me` (plaintext zip)
-make soak [SOAK_ARGS=...]            # live soak by hand (claude-code, spends tokens); report in .ppma/soak/
+make soak [SOAK_ARGS=...]            # live soak (claude-code, spends tokens; --max-calls N caps it); report in .ppma/soak/
 uv run pytest -m live                # live-model system tests (needs an agent; never in PR CI)
 ```
 
@@ -717,7 +727,9 @@ failure locally with the same target.
 4. **Tier 4**: merge when `merge-gate` is green on the head commit and the branch is up to date
    with `main` (the ruleset will require both). Once `ready` is accepted, `merge-gate` goes green
    while tier 1 stays green.
-5. **Tier 5** nightly on `main` (`make nightly`): tier 1; failures open a `nightly-failure` issue.
+5. **Tier 5** nightly on `main` (`make nightly`): tier 1, plus the live-model soak once the owner
+   sets `SOAK_NIGHTLY=true` (`nightly.yml` `soak`, #442; capped at `SOAK_MAX_CALLS` model calls);
+   failures open a `nightly-failure` issue with the soak's summary.
 
 | Step | Fails when | Fix |
 |---|---|---|
