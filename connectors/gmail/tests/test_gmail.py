@@ -146,3 +146,45 @@ def test_mail_resource_ignores_html_attachments_and_unselected_headers() -> None
     )
     assert mail.fact()["headers"] == {}
     assert mail.text() == ""
+
+
+@pytest.mark.anyio
+async def test_unreadable_mail_does_not_block_later_mail_and_retries_after_restart(
+    tmp_path: Path,
+) -> None:
+    upstream = FakeGmail(page_size=1)
+    messages: dict[str, Any] = {}
+    upstream.receive("bad", "Temporarily unreadable")
+    upstream.message_failures["bad"] = 503
+    upstream.receive("good", "Healthy mail")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        with pytest.raises(ProviderError, match="queued for retry"):
+            await connector.sync()
+        await runtime.deliver_outbox()
+        assert [message["payload"]["upstream_id"] for message in messages.values()] == ["good"]
+        with runtime.transaction() as conn:
+            assert read_value(conn, "gmail/cursor") == str(upstream.sequence)
+    finally:
+        runtime.close()
+        await client.aclose()
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        upstream.receive("new", "New mail after the failure")
+        with pytest.raises(ProviderError, match="queued for retry"):
+            await connector.sync()
+        await runtime.deliver_outbox()
+        assert len(messages) == 2
+        upstream.message_failures.clear()
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert {message["payload"]["upstream_id"] for message in messages.values()} == {
+            "bad",
+            "good",
+            "new",
+        }
+        with runtime.transaction() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM gmail_pending").fetchone()[0] == 0
+    finally:
+        runtime.close()
+        await client.aclose()

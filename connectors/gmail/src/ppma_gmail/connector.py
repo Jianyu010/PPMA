@@ -29,6 +29,9 @@ class GmailConnector:
             self.instance = read_value(conn, "gmail/instance") or uuid.uuid4().hex
             write_value(conn, "gmail/instance", self.instance)
             conn.execute("CREATE TABLE IF NOT EXISTS gmail_seen (id TEXT PRIMARY KEY)")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS gmail_pending (id TEXT PRIMARY KEY, code INTEGER)"
+            )
         runtime.resource("gmail://message/{id}")(self.resource)
 
     async def resource(self, uri: str) -> Any:
@@ -48,27 +51,55 @@ class GmailConnector:
         except (ValueError, OverflowError, OSError) as exc:
             raise ProviderError(502, "Gmail returned an invalid message.") from exc
 
-    async def _records(self, records: Any) -> list[Mail]:
+    async def _records(self, records: Any) -> tuple[list[Mail], dict[str, int], list[str]]:
         if not isinstance(records, list):
             raise ProviderError(502, "Gmail returned an invalid message list.")
-        result = []
+        identifiers: list[str] = []
         for record in records:
             if not isinstance(record, dict) or not isinstance(record.get("id"), str):
                 raise ProviderError(502, "Gmail returned an invalid message reference.")
-            identifier = record["id"]
-            with self.runtime.transaction() as conn:
-                seen = conn.execute("SELECT 1 FROM gmail_seen WHERE id=?", (identifier,)).fetchone()
-            if seen:
+            identifiers.append(record["id"])
+        if not identifiers:
+            return [], {}, []
+        with self.runtime.transaction() as conn:
+            seen: set[str] = set()
+            for offset in range(0, len(identifiers), 500):
+                batch = identifiers[offset : offset + 500]
+                placeholders = ",".join("?" for _ in batch)
+                seen.update(
+                    row[0]
+                    for row in conn.execute(
+                        f"SELECT id FROM gmail_seen WHERE id IN ({placeholders})", batch
+                    ).fetchall()
+                )
+        result, failed, finished = [], {}, list(seen)
+        for identifier in dict.fromkeys(identifiers):
+            if identifier in seen:
                 continue
             try:
                 result.append(await self._mail(identifier))
+                finished.append(identifier)
             except ProviderError as exc:
-                if exc.status != 404:  # Mail may have been deleted between list and get.
+                if exc.status == 429:  # Back off the whole mailbox on rate limiting.
                     raise
-        return result
+                if exc.status == 404:  # Deleted between list and get, including pending retries.
+                    finished.append(identifier)
+                else:
+                    failed[identifier] = exc.status
+        return result, failed, finished
 
-    def _commit(self, records: list[Mail], cursor: str | None) -> None:
+    def _commit(
+        self,
+        records: list[Mail],
+        cursor: str | None,
+        failed: dict[str, int],
+        finished: list[str],
+    ) -> None:
         with self.runtime.transaction() as conn:
+            conn.executemany("DELETE FROM gmail_pending WHERE id=?", ((id_,) for id_ in finished))
+            # REPLACE moves failed retries to the end of rowid order, so 25 persistent
+            # failures cannot starve later pending messages on subsequent polls.
+            conn.executemany("INSERT OR REPLACE INTO gmail_pending VALUES (?,?)", failed.items())
             for mail in records:
                 if not conn.execute(
                     "INSERT OR IGNORE INTO gmail_seen VALUES (?)", (mail.id,)
@@ -90,18 +121,34 @@ class GmailConnector:
     async def sync(self) -> bool:
         async with self._lock:
             with self.runtime.transaction() as conn:
+                pending = [
+                    {"id": row[0]}
+                    for row in conn.execute(
+                        "SELECT id FROM gmail_pending ORDER BY rowid LIMIT 25"
+                    ).fetchall()
+                ]
+            if pending:
+                records, failed, finished = await self._records(pending)
+                self._commit(records, None, failed, finished)
+            with self.runtime.transaction() as conn:
                 cursor = read_value(conn, "gmail/cursor") or None
             if cursor is not None:
                 try:
                     await self._pages(cursor)
-                    return True
                 except ProviderError as exc:
                     if exc.status != 404:
                         raise
                     # History expiry is not an empty mailbox. Retain seen IDs during resync.
                     with self.runtime.transaction() as conn:
                         write_value(conn, "gmail/cursor", "")
-            await self._pages(None)
+                    cursor = None
+            if cursor is None:
+                await self._pages(None)
+            with self.runtime.transaction() as conn:
+                unresolved = conn.execute("SELECT 1 FROM gmail_pending LIMIT 1").fetchone()
+            if unresolved:
+                # Availability remains degraded even though healthy mail can continue.
+                raise ProviderError(502, "Gmail has unreadable messages queued for retry.")
             return True
 
     async def _pages(self, cursor: str | None) -> None:
@@ -132,7 +179,7 @@ class GmailConnector:
                         if not isinstance(added, dict):
                             raise ProviderError(502, "Gmail returned an invalid added message.")
                         references.append(added.get("message"))
-            records = await self._records(references)
+            records, failed, finished = await self._records(references)
             following = answer.get("nextPageToken")
             if following is not None:
                 if not isinstance(following, str) or not following or following in pages:
@@ -141,7 +188,7 @@ class GmailConnector:
             final = None
             if following is None:
                 final = snapshot if cursor is None else _cursor(answer.get("historyId"))
-            self._commit(records, final)
+            self._commit(records, final, failed, finished)
             if following is None:
                 return
             page = following

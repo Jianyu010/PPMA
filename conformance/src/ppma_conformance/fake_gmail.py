@@ -23,6 +23,7 @@ class FakeGmail:
         self.sequence, self.minimum, self.page_size = 1, 1, page_size
         self.requests: list[tuple[str, str]] = []
         self.unavailable: int | None = None
+        self.message_failures: dict[str, int] = {}
         self.server: ThreadingHTTPServer | None = None
         self.worker: threading.Thread | None = None
         self.lock = threading.RLock()
@@ -89,6 +90,8 @@ class FakeGmail:
                 )
             if request.url.path.startswith(root + "/messages/"):
                 identifier = request.url.path.removeprefix(root + "/messages/")
+                if identifier in self.message_failures:
+                    return httpx.Response(self.message_failures[identifier])
                 if identifier in self.records:
                     return httpx.Response(200, json=copy.deepcopy(self.records[identifier]))
             return httpx.Response(404)
