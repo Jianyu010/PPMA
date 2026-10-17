@@ -4,13 +4,17 @@
 # - check: tier 1 (`make check`) on main, reusing ci.yml.
 # - soak: the live-model soak (`make soak`, #330) on main (ADR-0021 Amendment 3 point 3, #442).
 #   OFF until the owner turns it on: the repository variable SOAK_NIGHTLY=true runs it every night;
-#   a dispatch with `soak: true` runs it once. Off, the job only says so and succeeds. Settings
-#   (repository variables, defaults in brackets): SOAK_AGENT [claude-code], SOAK_MODEL
-#   [claude-sonnet-5-5], SOAK_MAX_CALLS [300] (the night's cap on model calls: past it asks are
-#   refused and the night fails on `call_cap`), SOAK_DIR [$HOME/ppma-soak] (reports and cassettes
-#   stay on the box, 30 days; each night is compared with the previous one of the same agent and
-#   model), SOAK_RUNNER (a JSON list of runner labels) [["self-hosted","ppma-gate"]], and for
-#   SOAK_AGENT=openai, SOAK_LLM_BASE_URL. A failed night's summary goes into the issue below.
+#   a dispatch with `soak: true` runs it once. Off, the job only says so and succeeds. The agent is
+#   `openai` through the box's model gateway (the csi-relay on 127.0.0.1:18081 that also serves
+#   the OpenCode reviewer; it adds the API key), so the job needs no key and no `claude` login
+#   (ADR-0021 Amendment 3 point 3). Settings (repository variables, defaults in brackets):
+#   SOAK_AGENT [openai], SOAK_LLM_BASE_URL [http://127.0.0.1:18081/v1], SOAK_MODEL [PPMA's
+#   DEFAULT_LLM_MODEL; pick one that can see pictures, the night posts a meal photo],
+#   SOAK_MAX_CALLS [300] (the night's cap on model calls: past it asks are refused and the night
+#   fails on `call_cap`), SOAK_DIR [$HOME/ppma-soak] (reports and cassettes stay on the box, 30
+#   days; each night is compared with the previous one of the same agent and model), SOAK_RUNNER
+#   (a JSON list of runner labels) [["self-hosted","ppma-gate"]]. A failed night's summary goes
+#   into the issue below.
 # - report: one `nightly-failure` issue, opened or updated on failure, closed on green
 #   (scripts/ci_nightly.py).
 # The fixture scenario takes were removed with the fixture backend (#278).
@@ -72,14 +76,19 @@ jobs:
         if: ${{ env.SOAK_ON == 'true' }}
         shell: bash
         env:
-          SOAK_AGENT: ${{ vars.SOAK_AGENT || 'claude-code' }}
-          SOAK_MODEL: ${{ vars.SOAK_MODEL || 'claude-sonnet-5-5' }}
+          SOAK_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
+          SOAK_MODEL: ${{ vars.SOAK_MODEL }}
           SOAK_MAX_CALLS: ${{ vars.SOAK_MAX_CALLS || '300' }}
           SOAK_DIR_VAR: ${{ vars.SOAK_DIR }}
-          PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL }}
+          PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
         run: |
           out="${SOAK_DIR_VAR:-$HOME/ppma-soak}"
           mkdir -p "$out"
+          # No SOAK_MODEL: PPMA's own default, named so the report compares like with like.
+          if [ -z "$SOAK_MODEL" ]; then
+            SOAK_MODEL=$(uv run ${PPMA_UV_LOCK:---locked} python -c \
+              'from ppma.bootstrap import DEFAULT_LLM_MODEL; print(DEFAULT_LLM_MODEL)')
+          fi
           export PPMA_LLM_MODEL="$SOAK_MODEL"
           set +e
           make soak SOAK_ARGS="--agent $SOAK_AGENT --agent-model $SOAK_MODEL --max-calls $SOAK_MAX_CALLS --out $out" \
