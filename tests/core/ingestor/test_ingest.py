@@ -1,7 +1,11 @@
 """``Ingestor.ingest``: one event through gate, extract and jurisdiction, as a proposal."""
 
+import base64
+import json
+
 import pytest
 
+from ppma.core.ingestor import prompts
 from ppma.core.surface.entry import Origin, Tier
 from ppma.hyper_agent.ports.ask import JsonShape
 from ppma.hyper_agent.ports.errors import PermanentInferenceError, TransientInferenceError
@@ -435,3 +439,41 @@ async def test_jurisdiction_sees_records_verbs_and_the_event_summary() -> None:
     assert '"index": 0' in request.context[4].content
     assert '"name": "observe"' in request.context[5].content
     assert request.context[0].content == f'"{NOW.isoformat()}"'
+
+
+async def test_an_inline_picture_is_attached_once_never_pasted_into_the_prompt() -> None:
+    """#370: the EVENT block names a ``data:`` resource and its size; its bytes reach the model
+    only as the attachment (a 144 KB photo made every Ingestor prompt ~196 KB of base64)."""
+    ingestor, agent, _ = build(
+        {
+            "ingest.gate": gate(),
+            "ingest.extract": extract(),
+            "ingest.jurisdiction": jurisdiction(),
+        }
+    )
+    photo = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8" + b"x" * 3000).decode()
+    resource = ResourceRef(uri=photo, mime_type="image/jpeg", title="lunch.jpg")
+    await ingestor.ingest(
+        SPACE, message(resources=[resource]), skip_gate=False, decision_id=DECISION
+    )
+    for request in agent.requests:
+        for block in request.context:
+            assert "base64," not in block.content, (request.task, block.label)
+    assert agent.requests[0].attachments[0].uri == photo
+    event = json.loads(next(b for b in agent.requests[1].context if b.label == "EVENT").content)
+    assert event["resources"] == [
+        {
+            "uri": "data:image/jpeg (3002 bytes, attached)",
+            "mime_type": "image/jpeg",
+            "title": "lunch.jpg",
+        }
+    ]
+
+
+def test_extract_asks_what_an_attached_picture_shows_and_estimates_nothing() -> None:
+    """#370 boundary: identifications from a picture are recorded; numbers the event does not
+    give (the app's job) are not estimated."""
+    framing = prompts.EXTRACT_FRAMING
+    assert "picture" in framing
+    assert "what is in" in framing
+    assert "estimate" in framing

@@ -101,6 +101,7 @@ class ProvenancePayload(_Payload):
     model: str | None = None
     at: datetime
     request_id: str | None = None
+    opened: tuple[str, ...] | None = None
 
     @field_validator("at")
     @classmethod
@@ -130,6 +131,7 @@ def provenance_payload(provenance: ModelProvenance) -> ProvenancePayload:
         model=provenance.model,
         at=provenance.at,
         request_id=provenance.request_id,
+        opened=provenance.opened,
     )
 
 
@@ -140,6 +142,7 @@ def provenance_from_payload(payload: ProvenancePayload) -> ModelProvenance:
         model=payload.model,
         at=payload.at,
         request_id=payload.request_id,
+        opened=payload.opened,
     )
 
 

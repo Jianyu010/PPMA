@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from ppma.core.asking import json_block
 from ppma.core.surface.categories import Category, render_categories
-from ppma.core.surface.chunking import render_event
+from ppma.core.surface.chunking import event_body, render_event
 from ppma.core.surface.entry import Entry, JsonValue
 from ppma.core.surface.render import OpenWorkItem, render_surface
 from ppma.core.surface.verb_types import ExtractRecord, Verb
@@ -53,7 +53,11 @@ structured `data` that matters (including the category's identity hint fields wh
 gives them). Set `asserted` to true when the record is the source app's own record: something
 it logged, measured, set or holds (a meal it logged, a goal it stores). Set it to false for
 content the app merely carries, such as the body of a mail or a document. If the event clearly
-contains things of other categories than those offered, name them in `other_categories`."""
+contains things of other categories than those offered, name them in `other_categories`.
+
+If a picture is attached, say what is in it: name what you identify in the picture in the
+record's `text`, and list it in `data` under `seen`. Do not estimate numbers the event does not
+give (an amount, a size, a total): measuring is the source app's job, and its record says it."""
 
 EXTRACT_QUESTION = "What records of the offered categories does this event contain?"
 
@@ -109,15 +113,9 @@ TRIM_QUESTION = "Which verb applications bring the surface under its size limit?
 
 # ------------------------------------------------------------------ block builders
 def event_value(message: Message) -> dict[str, JsonValue]:
-    """The EVENT block's value: id, type, source app, time, payload, resources."""
-    return {
-        "id": message.id,
-        "type": message.type,
-        "source": message.source.app,
-        "occurred_at": message.occurred_at.isoformat(),
-        "payload": message.payload,
-        "resources": [resource.model_dump(mode="json") for resource in message.resources],
-    }
+    """The EVENT block's value: id, type, source app, time, payload, resources; an inline
+    ``data:`` resource is named by type and size, its bytes are the attachment (#370)."""
+    return event_body(message)
 
 
 def event_block(message: Message) -> ContextBlock:

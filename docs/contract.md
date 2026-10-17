@@ -54,7 +54,7 @@ receiver's obligations differ (ADR-0004).
 | `causation_id` | string? | The message that directly caused this one (outcome → its command). |
 | `correlation_id` | string? | Groups a chain (one converse turn, one dispatch). |
 | `payload` | object | Validated against the schema declared for `type` (manifest or standard type). |
-| `resources` | `[ResourceRef]` | References to app-owned content (`notes://page/123`) instead of bytes. |
+| `resources` | `[ResourceRef]` | References to app-owned content (`notes://page/123`) instead of bytes. A small file may travel inline as a `data:` URI (e.g. the photo of a logged meal). PPMA looks at an attached picture to say what is in it; the app's own record still carries what the app measured (kcal, items). |
 | `confidence` | float [0,1] | *Command only, required.* Calibrated P(command is correct as issued). §6 |
 | `rationale` | string | *Command only, required.* One human-readable line: why. |
 | `decision_id` | string (ULID) | *Command only, required.* Handle for `explain`. |

@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from ppma.hyper_agent.adapters.agents._render import PICTURE_INSTRUCTION
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient, LLMTransientError
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.ports import (
@@ -107,11 +108,37 @@ def test_data_uri_attachments_are_resolved_before_the_body_is_rendered() -> None
     )
     assert asyncio.run(agent.ask(request)).text == "ok"
     (_url, _headers, body, _timeout) = transport.calls[0]
-    content = body["messages"][1]["content"]
+    text_part, image_part = body["messages"][1]["content"]
+    content = text_part["text"]
     assert "- note.txt (text/plain):\n```\nhi there\n```" in content
-    assert "- scan.png (image/png), 8 bytes: binary, not readable by this agent" in content
+    assert "- scan.png (image/png), 8 bytes: shown with this message" in content
     assert "- doc.pdf (application/pdf): file:///tmp/doc.pdf" in content
     assert "data:" not in content
+    assert image_part == {
+        "type": "image_url",
+        "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="},
+    }
+
+
+def test_pictures_are_sent_as_image_parts_with_the_picture_instruction() -> None:
+    """#370: a chat model sees an attached picture, and is asked what is in it."""
+    transport = FakeTransport([_response("ok")])
+    request = _request(
+        TextShape(), attachments=(Attachment("lunch.jpg", "image/jpeg", data=b"\xff\xd8"),)
+    )
+    asyncio.run(_agent(transport).ask(request))
+    (_url, _headers, body, _timeout) = transport.calls[0]
+    text_part, image_part = body["messages"][1]["content"]
+    assert text_part["type"] == "text"
+    assert PICTURE_INSTRUCTION in text_part["text"]
+    assert image_part["image_url"]["url"] == "data:image/jpeg;base64,/9g="
+
+
+def test_a_message_with_no_picture_stays_plain_text() -> None:
+    transport = FakeTransport([_response("ok")])
+    request = _request(TextShape(), attachments=(Attachment("n.txt", "text/plain", data=b"hi"),))
+    asyncio.run(_agent(transport).ask(request))
+    assert isinstance(transport.calls[0][2]["messages"][1]["content"], str)
 
 
 def test_malformed_data_uri_is_permanent_and_makes_no_call() -> None:

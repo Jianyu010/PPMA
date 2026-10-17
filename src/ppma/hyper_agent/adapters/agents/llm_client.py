@@ -96,7 +96,7 @@ class LLMClient:
     async def complete(
         self,
         task: str,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         *,
         json_mode: bool,
         max_tokens: int | None = None,

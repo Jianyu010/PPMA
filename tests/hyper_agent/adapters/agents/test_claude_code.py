@@ -141,7 +141,7 @@ def test_json_shape_runs_the_cli_with_the_prompt_on_stdin() -> None:
         "--disable-slash-commands",
     ):
         assert flag in argv
-    assert argv[argv.index("--output-format") + 1] == "json"
+    assert argv[argv.index("--output-format") + 1] == "stream-json"
     assert argv[argv.index("--tools") + 1] == ""
     assert argv[argv.index("--setting-sources") + 1] == ""
     assert json.loads(argv[argv.index("--json-schema") + 1]) == SCHEMA
@@ -463,3 +463,113 @@ def test_inline_text_shares_one_budget_and_the_rest_is_read_from_files() -> None
     )
     asyncio.run(_agent(runner).ask(request))
     assert list(seen) == ["1-two.json"], "the second would exceed the budget: a file to read"
+
+
+# ---------------------------------------------------------------- what the agent opened (#370)
+
+
+def _stream(*events: dict[str, Any], result: bytes) -> bytes:
+    """A ``stream-json`` transcript: one JSON event per line, the result object last."""
+    lines = [json.dumps(event).encode("utf-8") for event in events]
+    return b"\n".join([*lines, result]) + b"\n"
+
+
+def _read(tool_id: str, path: str) -> dict[str, Any]:
+    return {
+        "type": "assistant",
+        "message": {
+            "content": [
+                {"type": "tool_use", "id": tool_id, "name": "Read", "input": {"file_path": path}}
+            ]
+        },
+    }
+
+
+def _tool_result(tool_id: str, *, is_error: bool = False) -> dict[str, Any]:
+    block: dict[str, Any] = {"type": "tool_result", "tool_use_id": tool_id, "content": "ok"}
+    if is_error:
+        block["is_error"] = True
+    return {"type": "user", "message": {"content": [block]}}
+
+
+def _photo_request() -> AskRequest:
+    return _request(
+        TextShape(),
+        attachments=(
+            Attachment("lunch.jpg", "image/jpeg", data=b"\xff\xd8photo"),
+            Attachment("menu.pdf", "application/pdf", data=b"%PDF"),
+        ),
+    )
+
+
+def test_the_cli_streams_its_transcript_so_tool_use_is_visible() -> None:
+    runner = StubRunner([_ok(_result(text="seen"))])
+    asyncio.run(_agent(runner).ask(_request(TextShape())))
+    argv = list(runner.invocations[0].argv)
+    assert argv[argv.index("--output-format") + 1] == "stream-json"
+    assert "--verbose" in argv
+
+
+def test_the_provenance_names_the_attachments_the_agent_opened() -> None:
+    """#370: "never opened" and "opened but not recognised" must never look the same again."""
+
+    class _Reading(StubRunner):
+        async def __call__(self, invocation: Invocation) -> CompletedRun:
+            photo = str(invocation.cwd / "0-lunch.jpg")
+            menu = str(invocation.cwd / "1-menu.pdf")
+            self.outcomes = [
+                _ok(
+                    _stream(
+                        {"type": "system", "subtype": "init"},
+                        _read("t1", photo),
+                        _tool_result("t1"),
+                        _read("t2", menu),
+                        _tool_result("t2", is_error=True),
+                        result=_result(text="a plate of salmon"),
+                    )
+                )
+            ]
+            return await super().__call__(invocation)
+
+    runner = _Reading([])
+    answer = asyncio.run(_agent(runner).ask(_photo_request()))
+    assert answer.text == "a plate of salmon"
+    assert answer.provenance.opened == ("lunch.jpg",)
+    assert answer.usage == Usage(input_tokens=1110, output_tokens=7, cost_usd=0.005)
+
+
+def test_an_unopened_picture_is_logged_and_recorded(caplog: pytest.LogCaptureFixture) -> None:
+    runner = StubRunner([_ok(_stream({"type": "system"}, result=_result(text="no idea")))])
+    with caplog.at_level("WARNING", logger="ppma.hyper_agent.adapters.agents.claude_code"):
+        answer = asyncio.run(_agent(runner).ask(_photo_request()))
+    assert answer.provenance.opened == ()
+    assert "did not open the attached picture lunch.jpg" in caplog.text
+
+
+def test_a_picture_opened_on_the_first_call_counts_after_a_reask() -> None:
+    class _Reading(StubRunner):
+        async def __call__(self, invocation: Invocation) -> CompletedRun:
+            if not self.invocations:
+                photo = str(invocation.cwd / "0-lunch.jpg")
+                self.outcomes = [
+                    _ok(_stream(_read("t1", photo), _tool_result("t1"), result=_result(text="x"))),
+                    _ok(_result(structured={"verdict": "digest"})),
+                ]
+            return await super().__call__(invocation)
+
+    request = _request(attachments=(Attachment("lunch.jpg", "image/jpeg", data=b"\xff\xd8"),))
+    answer = asyncio.run(_agent(_Reading([])).ask(request))
+    assert answer.calls == 2
+    assert answer.provenance.opened == ("lunch.jpg",)
+
+
+def test_no_attachments_means_nothing_to_open() -> None:
+    runner = StubRunner([_ok(_result(text="seen"))])
+    answer = asyncio.run(_agent(runner).ask(_request(TextShape())))
+    assert answer.provenance.opened == ()
+
+
+def test_a_stream_with_no_result_line_is_permanent() -> None:
+    runner = StubRunner([CompletedRun(0, _stream({"type": "system"}, result=b""), b"oops")])
+    with pytest.raises(PermanentInferenceError, match="no JSON result"):
+        asyncio.run(_agent(runner).ask(_request(TextShape())))

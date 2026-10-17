@@ -328,6 +328,17 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   times and settles with `POST /_local/settle`; no clock moves, no `/_demo` routes. The call tally
   (`TallyAgent`, PPMA#324) wraps every agent and is reported by `/_local/status`. A recorded night
   can no longer be replayed byte for byte (ids and times are fresh per run).
+- 2026-10-17 — **Attached pictures are seen and described (#370)**: the first soak night's meal
+  photo produced no identification. Two causes: nothing asked the model to look, and the soak's
+  photo was three drawn circles. Every Ingestor prompt also carried the photo as base64 text: a
+  144 KB JPEG made each prompt ~196 KB, about 0.75 USD an ask. Now the `EVENT`/`CHUNK` blocks name
+  an inline `data:` resource by type and size, and the bytes travel once, as the attachment. An agent
+  that can see a picture gets a generic "say what is in it" instruction (`PICTURE_INSTRUCTION`,
+  ADR-0028). Extract records the identifications under `data.seen` and estimates no numbers: the app
+  digests the photo into its record. Claude Code runs with `stream-json`, so
+  `ModelProvenance.opened` names the attachments it opened (kept in the cassette), and an unopened
+  picture is logged as a warning. The OpenAI-compatible adapter sends pictures as `image_url`
+  parts. The soak's diet app logs `diet.meal_logged` (kcal, items) with a real CC0 photo attached.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).

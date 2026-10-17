@@ -6,23 +6,27 @@ One chat completion per ask: the instructions as the system message and the rend
 text appended to the conversation (spec §15). ``LLMTransientError`` passes through (it is a
 ``TransientInferenceError``); every other ``LLMError`` is permanent. Attachments are resolved
 first (``_media.resolve_attachments``: a ``data:`` URI becomes inline bytes, so a text one is
-shown inline). The client is unchanged: no multimodal input, so a binary attachment is described,
-never sent. Stdlib only (invariant 5).
+shown inline). An inline picture is sent as an ``image_url`` part (a base64 ``data:`` URL) after
+the text, which then carries the generic picture instruction (#370); any other binary attachment
+is described, never sent. ``ModelProvenance.opened`` stays ``None``: a chat model sees what it is
+sent, and nothing reports what it looked at. Stdlib only (invariant 5).
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ppma.hyper_agent.adapters.agents._media import FileResolver, resolve_attachments
 from ppma.hyper_agent.adapters.agents._render import (
     RawAnswer,
     ReAsk,
     answer_with_reask,
+    is_picture,
     is_text_attachment,
     render_body,
 )
@@ -60,6 +64,24 @@ def _within_text_budget(request: AskRequest) -> AskRequest:
     return replace(request, attachments=tuple(kept))
 
 
+def _user_content(request: AskRequest) -> str | list[dict[str, Any]]:
+    """The user message: the rendered body, plus one ``image_url`` part per inline picture."""
+    pictures = {
+        index: attachment
+        for index, attachment in enumerate(request.attachments)
+        if attachment.data is not None and is_picture(attachment)
+    }
+    body = render_body(request, shown=frozenset(pictures))
+    if not pictures:
+        return body
+    parts: list[dict[str, Any]] = [{"type": "text", "text": body}]
+    for attachment in pictures.values():
+        mime = attachment.mime_type.split(";", 1)[0].strip().lower()
+        encoded = base64.b64encode(attachment.data or b"").decode("ascii")
+        parts.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}})
+    return parts
+
+
 class OpenAIAgent:
     """An OpenAI-compatible chat model as an ``Agent``; see the module docstring."""
 
@@ -84,9 +106,9 @@ class OpenAIAgent:
         request = _within_text_budget(
             await asyncio.to_thread(resolve_attachments, request, self._files)
         )
-        base: list[dict[str, str]] = [
+        base: list[dict[str, Any]] = [
             {"role": "system", "content": request.instructions},
-            {"role": "user", "content": render_body(request)},
+            {"role": "user", "content": _user_content(request)},
         ]
         json_mode = isinstance(request.shape, JsonShape)
 

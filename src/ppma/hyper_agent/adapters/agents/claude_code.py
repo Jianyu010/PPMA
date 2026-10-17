@@ -1,12 +1,16 @@
 """``ClaudeCodeAgent``: the ``ask`` port over the headless Claude Code CLI (``claude -p``).
 
 One call per ask (plus the one re-ask of spec §15). The prompt goes in on **stdin** (prompts
-can be 100k+ characters), the result is one JSON object on stdout (``--output-format json``):
-``structured_output`` when a ``--json-schema`` was given, ``result`` (text), ``is_error``,
-``session_id``, ``total_cost_usd``, ``usage`` and ``modelUsage``. The child runs with no tools,
-no session persistence, no settings, no MCP servers and no skills, in a private temporary
-directory, with the ``CLAUDECODE``/``CLAUDE_CODE_ENTRYPOINT`` variables scrubbed so it also works
-from inside a Claude Code session. ``--bare`` is deliberately not passed: it drops the login.
+can be 100k+ characters); stdout is the session's transcript, one JSON event per line
+(``--output-format stream-json --verbose``), ending with the result object: ``structured_output``
+when a ``--json-schema`` was given, ``result`` (text), ``is_error``, ``session_id``,
+``total_cost_usd``, ``usage`` and ``modelUsage``. The transcript is read for the ``Read`` calls
+that succeeded, so the answer's provenance names the attachments the model actually opened
+(``ModelProvenance.opened``) and an unopened picture is logged as a warning (#370). The child
+runs with no tools (``Read`` only when files are attached), no session persistence, no
+settings, no MCP servers and no skills, in a private temporary directory, with the
+``CLAUDECODE``/``CLAUDE_CODE_ENTRYPOINT`` variables scrubbed so it also works from inside a
+Claude Code session. ``--bare`` is deliberately not passed: it drops the login.
 The child runs inside an OS sandbox (``_sandbox.sandboxed``) that hides ``hidden`` (bootstrap passes
 PPMA's config dir, which holds the owner token); with no sandbox available the ask fails
 permanently rather than run unsandboxed.
@@ -18,7 +22,8 @@ question with ~1k characters of context costs ~0.001 USD and ~5 s wall on ``haik
 the default model.
 
 Attachments are resolved first (``_media.resolve_attachments``: a ``data:`` URI becomes inline
-bytes); a binary one is then written to the temp dir and named in the prompt.
+bytes); a binary one is then written to the temp dir and named in the prompt, and a picture
+comes with the generic request to say what is in it (``_render.PICTURE_INSTRUCTION``).
 
 The subprocess runner is injectable (``run``) so tests use a stub; no test calls the CLI
 (invariant 12). ``is_error``, a non-zero exit or unparseable stdout is a
@@ -30,10 +35,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import shutil
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -43,6 +50,7 @@ from ppma.hyper_agent.adapters.agents._render import (
     RawAnswer,
     ReAsk,
     answer_with_reask,
+    is_picture,
     is_text_attachment,
     render_prompt,
 )
@@ -78,6 +86,7 @@ __all__ = [
     "scrub_env",
 ]
 
+_LOG = logging.getLogger(__name__)
 _STDERR_TAIL = 400
 
 INLINE_TEXT = 256 * 1024
@@ -141,6 +150,7 @@ class ClaudeCodeAgent:
             except SandboxUnavailable as exc:
                 raise PermanentInferenceError(f"claude code task={request.task}: {exc}") from exc
             env = scrub_env(environ)
+            opened: set[int] = set()  # over both calls: a re-ask need not open the file again
 
             async def call(reask: ReAsk | None) -> RawAnswer:
                 text = prompt
@@ -149,9 +159,12 @@ class ClaudeCodeAgent:
                 invocation = Invocation(
                     argv=argv, stdin=text.encode("utf-8"), timeout=limit, env=env, cwd=workdir
                 )
-                return self._parse(await self._invoke(invocation, request.task))
+                raw, read = self._parse(await self._invoke(invocation, request.task))
+                opened.update(index for index, path in files.items() if path in read)
+                return raw
 
-            return await answer_with_reask(request, call)
+            answer = await answer_with_reask(request, call)
+            return _with_opened(request, answer, files, opened)
         finally:
             if self._cwd is None:
                 await asyncio.to_thread(shutil.rmtree, workdir, ignore_errors=True)
@@ -172,7 +185,8 @@ class ClaudeCodeAgent:
             self._command,
             "-p",
             "--output-format",
-            "json",
+            "stream-json",
+            "--verbose",
             "--no-session-persistence",
             "--tools",
             "Read" if with_files else "",
@@ -203,13 +217,10 @@ class ClaudeCodeAgent:
                 f"claude code task={task} could not start {self._command!r}: {type(exc).__name__}"
             ) from exc
 
-    def _parse(self, run: CompletedRun) -> RawAnswer:
-        stdout = run.stdout.decode("utf-8", errors="replace")
-        try:
-            result = json.loads(stdout)
-        except ValueError:
-            result = None
-        if not isinstance(result, Mapping):
+    def _parse(self, run: CompletedRun) -> tuple[RawAnswer, frozenset[str]]:
+        """The answer, and the paths the model read with a ``Read`` call that succeeded."""
+        result, read = _transcript(run.stdout.decode("utf-8", errors="replace"))
+        if result is None:
             tail = run.stderr.decode("utf-8", errors="replace").strip()[-_STDERR_TAIL:]
             raise PermanentInferenceError(
                 f"claude code exited {run.returncode} with no JSON result"
@@ -222,7 +233,7 @@ class ClaudeCodeAgent:
             )
         text = result.get("result")
         session = result.get("session_id")
-        return RawAnswer(
+        raw = RawAnswer(
             text=text if isinstance(text, str) else "",
             usage=_usage(result),
             provenance=ModelProvenance(
@@ -233,6 +244,72 @@ class ClaudeCodeAgent:
             ),
             structured=result.get("structured_output"),
         )
+        return raw, read
+
+
+def _transcript(stdout: str) -> tuple[Mapping[str, Any] | None, frozenset[str]]:
+    """Read a ``stream-json`` transcript: the last ``result`` event, and the paths of the
+    ``Read`` calls whose result was not an error. A single JSON object is taken as the result."""
+    events: list[Any] = []
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            events.append(json.loads(line))
+        except ValueError:
+            continue
+    result: Mapping[str, Any] | None = None
+    reads: dict[str, str] = {}
+    failed: set[str] = set()
+    for event in events:
+        if not isinstance(event, Mapping):
+            continue
+        kind = event.get("type")
+        if kind == "result" or (kind is None and "result" in event):
+            result = event
+            continue
+        for block in _content_blocks(event):
+            if block.get("type") == "tool_use" and block.get("name") == "Read":
+                tool_input = block.get("input")
+                path = tool_input.get("file_path") if isinstance(tool_input, Mapping) else None
+                if isinstance(block.get("id"), str) and isinstance(path, str):
+                    reads[block["id"]] = path
+            elif block.get("type") == "tool_result" and block.get("is_error"):
+                failed.add(str(block.get("tool_use_id")))
+    opened = frozenset(path for tool_id, path in reads.items() if tool_id not in failed)
+    return result, opened
+
+
+def _content_blocks(event: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    message = event.get("message")
+    content = message.get("content") if isinstance(message, Mapping) else None
+    if not isinstance(content, list):
+        return []
+    return [block for block in content if isinstance(block, Mapping)]
+
+
+def _with_opened(
+    request: AskRequest, answer: AskAnswer, files: Mapping[int, str], opened: set[int]
+) -> AskAnswer:
+    """Record the opened attachments in the provenance; warn about each unopened picture."""
+    names = tuple(request.attachments[index].name for index in sorted(opened))
+    for index in sorted(files):
+        attachment = request.attachments[index]
+        if index not in opened and is_picture(attachment):
+            _LOG.warning(
+                "claude code task=%s did not open the attached picture %s",
+                request.task,
+                attachment.name,
+            )
+    if files:
+        _LOG.info(
+            "claude code task=%s opened %d of %d attached files",
+            request.task,
+            len(names),
+            len(files),
+        )
+    return replace(answer, provenance=replace(answer.provenance, opened=names))
 
 
 def _error_detail(result: Mapping[str, Any]) -> str:

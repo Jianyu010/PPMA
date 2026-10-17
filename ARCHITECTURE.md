@@ -163,7 +163,9 @@ uploaded files content-addressed in the data directory (`storage/adapters/files.
 `Core.store_file`, the Committer's only non-state write) and posts them as one import session of
 the app `files` on the doorbell (`import.item` per file, `files://sha256/<hex>` as its resource).
 The agents read such a URI through the file store's resolver that `bootstrap` hands them
-(`_media.resolve_attachments`, inlined up to 20 MB). The GUI is a client like any other (HTTP only, through
+(`_media.resolve_attachments`, inlined up to 20 MB). Attachment bytes reach a model once, as the
+attachment; the `EVENT`/`CHUNK` blocks name an inline `data:` resource by type and size, and a
+picture the agent can see comes with a generic "say what is in it" instruction (#370). The GUI is a client like any other (HTTP only, through
 `js/client.js`); the Electron shell in `desktop/` opens it (ADR-0027, `docs/specs/ppma-app.md`).
 The page is the owner: it sends the owner token as `X-PPMA-Setup-Token` and as the bearer, and the
 shell starts a new install's sidecar with `--auth strict` (`desktop/sidecar.js`).
@@ -574,7 +576,7 @@ model; these are the kinds of steps, not a script.
 1. The diet app estimates a lunch and `POST /messages` `diet.meal_logged{over_target, kcal_est, photo}`.
 2. The doorbell records it; the router puts it on the background lane.
 3. Ingestor: the gate says digest (`episode`); extract makes a record from the event (the photo is an
-   attachment); jurisdiction sees this week's two over-target meals on the surface and the weight
+   attachment; extract names what it shows under `seen`, the kcal stay the app's); jurisdiction sees this week's two over-target meals on the surface and the weight
    goal, `observe`s an `episode` and creates a derived situation ("this week is drifting from the
    goal", `until` the end of the week). One commit; a wake record.
 4. Commander: one ask over the external surface returns query commands (`diet.energy_balance`,

@@ -80,3 +80,21 @@ def test_the_order_is_by_time_then_id_whatever_the_input_order() -> None:
     a, b, c = msg(1, hours=0), msg(2, hours=0), msg(3, hours=0)
     assert chunk([c, a, b]) == chunk([b, c, a]) == [[a, b, c]]
     assert chunk([]) == []
+
+
+def test_render_event_names_an_inline_resource_without_its_bytes() -> None:
+    """#370: an import chunk shows a ``data:`` resource by type and size; the bytes are the
+    attachment's, never prompt text."""
+    message = msg(1).model_copy(
+        update={
+            "resources": [
+                ResourceRef(uri="data:image/png;base64,iVBORw0KGgo=", title="p.png"),
+                ResourceRef(uri="data:,hello%20world"),
+            ]
+        }
+    )
+    rendered = json.loads(render_event(message))
+    assert rendered["resources"] == [
+        {"uri": "data:image/png (8 bytes, attached)", "mime_type": None, "title": "p.png"},
+        {"uri": "data:text/plain (11 bytes, attached)", "mime_type": None, "title": None},
+    ]

@@ -76,6 +76,10 @@ gate picked). No surface.
 > it logged, measured, set or holds (a meal it logged, a goal it stores). Set it to false for
 > content the app merely carries, such as the body of a mail or a document. If the event clearly
 > contains things of other categories than those offered, name them in `other_categories`.
+>
+> If a picture is attached, say what is in it: name what you identify in the picture in the
+> record's `text`, and list it in `data` under `seen`. Do not estimate numbers the event does not
+> give (an amount, a size, a total): measuring is the source app's job, and its record says it.
 
 ```json
 {"records": [{"category": "...", "text": "...", "data": {}, "asserted": false}],
