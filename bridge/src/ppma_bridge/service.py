@@ -48,6 +48,10 @@ class BridgeService:
                 descriptor = await self._descriptor(record)
             except BridgeError:
                 return None
+            # Linking can complete while the descriptor request is in flight. Re-check
+            # after the await so an already-linked App is never offered as available.
+            if record.app_id in self.store.links:
+                return None
             compatible = descriptor.protocol == 1 and descriptor.contract_version in {
                 "0.3.0",
                 "0.4.0",
@@ -150,22 +154,30 @@ class BridgeService:
                     owner,
                     descriptor.manifest.model_dump(mode="json"),
                 )
-                credential = await request(
-                    "POST",
-                    f"{ppma_url}/v0/apps/{record.app_id}/token",
-                    owner,
-                    {"revoke_previous": True},
-                )
                 try:
+                    credential = await request(
+                        "POST",
+                        f"{ppma_url}/v0/apps/{record.app_id}/token",
+                        owner,
+                        {"revoke_previous": True},
+                    )
+                    token = credential.get("token") if isinstance(credential, dict) else None
+                    if not isinstance(token, str) or not token:
+                        raise BridgeError("PPMA returned an invalid app credential.")
                     await request(
                         "PUT",
                         record.address + "/_ppma/connection",
                         record.pairing_key,
-                        {"ppma_url": ppma_url, "space": "me", "token": credential["token"]},
+                        {"ppma_url": ppma_url, "space": "me", "token": token},
                         pairing=True,
                     )
                 except BridgeError:
-                    await request("DELETE", f"{ppma_url}/v0/apps/{record.app_id}/token", owner)
+                    # A token POST may have succeeded remotely even when its response failed.
+                    # Best-effort revoke without ever replacing the original link failure.
+                    with suppress(BridgeError):
+                        await request(
+                            "DELETE", f"{ppma_url}/v0/apps/{record.app_id}/token", owner
+                        )
                     raise
                 card.status_detail = "Linked; waiting for the App command stream."
             self.store.links[record.app_id] = SavedLink(

@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from ppma_bridge import service as module
 from ppma_bridge.local import BridgeError, local_url
-from ppma_bridge.models import LinkRequest
+from ppma_bridge.models import AppLink, LinkRequest, SavedLink
 from ppma_bridge.service import BridgeService
 
 KEY = "pairing-key-for-tests-" * 2
@@ -34,6 +34,8 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "connected": False,
         "offline": False,
         "fail_pairing": False,
+        "fail_revoke": False,
+        "fail_token": False,
         "contract": "0.3.0",
     }
 
@@ -70,7 +72,11 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
                 "last_seen_at": datetime.now(UTC).isoformat(),
             }
         if method == "POST" and url.endswith("/token"):
+            if state["fail_token"]:
+                raise BridgeError("token mint failed")
             return {"token": "app-specific-test-token"}
+        if method == "DELETE" and url.endswith("/token") and state["fail_revoke"]:
+            raise BridgeError("revoke failed")
         return {}
 
     monkeypatch.setattr(module, "request", request)
@@ -112,6 +118,58 @@ async def test_failed_pairing_revokes_new_token(tmp_path: Path, native: dict[str
         )
     assert await service.list_links() == []
     assert native["calls"][-1][0:2] == ("DELETE", "http://127.0.0.1:8765/v0/apps/demo/token")
+
+
+@pytest.mark.anyio
+async def test_failed_pairing_preserves_original_error_when_revoke_fails(
+    tmp_path: Path, native: dict[str, Any]
+) -> None:
+    service = BridgeService(None, tmp_path / "discovery")
+    native.update(fail_pairing=True, fail_revoke=True)
+    with pytest.raises(BridgeError, match="pairing failed"):
+        await service.link(LinkRequest(candidate_id="demo"), "http://localhost:8765", "owner-test")
+    assert await service.list_links() == []
+
+
+@pytest.mark.anyio
+async def test_failed_token_mint_attempts_compensating_revoke(
+    tmp_path: Path, native: dict[str, Any]
+) -> None:
+    service = BridgeService(None, tmp_path / "discovery")
+    native["fail_token"] = True
+    with pytest.raises(BridgeError, match="token mint failed"):
+        await service.link(LinkRequest(candidate_id="demo"), "http://localhost:8765", "owner-test")
+    assert any(
+        method == "DELETE" and url.endswith("/token") for method, url, _, _ in native["calls"]
+    )
+    assert await service.list_links() == []
+
+
+@pytest.mark.anyio
+async def test_available_rechecks_link_state_after_descriptor_probe(
+    tmp_path: Path, native: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = BridgeService(None, tmp_path / "discovery")
+    original = service._descriptor
+
+    async def raced(record: Any) -> Any:
+        descriptor = await original(record)
+        service.store.links[record.app_id] = SavedLink(
+            link=AppLink(
+                app_id=record.app_id,
+                name="Demo",
+                shares=[],
+                contract_version="0.3.0",
+                linked_at=datetime.now(UTC),
+            ),
+            address=record.address,
+            ppma_url="http://127.0.0.1:8765",
+            space="me",
+        )
+        return descriptor
+
+    monkeypatch.setattr(service, "_descriptor", raced)
+    assert await service.available() == []
 
 
 @pytest.mark.anyio
