@@ -33,8 +33,14 @@ def test_windows_installer_verifies_download_and_keeps_user_data() -> None:
 
 def test_windows_installer_copies_all_required_electron_files() -> None:
     installer = INSTALLER.read_text(encoding="utf-8")
-    for file in ("package.json", "main.js", "preload.js", "sidecar.js",
-                 "trayTemplate.png", "trayTemplate@2x.png"):
+    for file in (
+        "package.json",
+        "main.js",
+        "preload.js",
+        "sidecar.js",
+        "trayTemplate.png",
+        "trayTemplate@2x.png",
+    ):
         assert (DESKTOP / file).is_file(), file
         assert f'"{file}"' in installer, file
     path_code = (DESKTOP / "sidecar.js").read_text(encoding="utf-8")
