@@ -11,7 +11,7 @@ from typing import Any, Protocol
 
 from ppma.core.commit import Applied
 from ppma.core.credentials import Issued, Revoked
-from ppma.core.decisions import ActivationDecision
+from ppma.core.decisions import ActivationDecision, DispatchRequest
 from ppma.core.triggers import Profile, Trigger
 from ppma.storage.ports.read import FileRef, LedgerEntry, StateRecord
 from ppma_contracts.dispatches import DispatchStatus
@@ -34,6 +34,20 @@ class Handled:
     decision: ActivationDecision
     applied: Applied
     dispatch_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ResumedDispatch:
+    """A dispatch a restart cut off, re-queued by ``start`` for the Runtime to run again (#171).
+
+    ``request`` is the envelope its record kept; ``attempt`` is the new run attempt's number.
+    """
+
+    space: str
+    dispatch_id: str
+    decision_id: str
+    request: DispatchRequest
+    attempt: int
 
 
 class Core(Protocol):
@@ -83,6 +97,8 @@ class Core(Protocol):
     ) -> FileRef: ...
 
     async def mark_recovered(self, space: str, owed: Sequence[LedgerEntry]) -> None: ...
+
+    def resumed_dispatches(self) -> Sequence[ResumedDispatch]: ...
 
     async def dispatch_status(
         self,

@@ -387,11 +387,9 @@ class Committer:
                         key=key,
                         value={
                             **change.value,
-                            "tool_scope": list(decision.dispatch.tool_scope),
-                            "context": [
-                                {"ref": item.ref, "content": item.content}
-                                for item in decision.dispatch.context
-                            ],
+                            # The whole envelope and the run attempt: a restart resumes it (#171).
+                            **records.dispatch_request_fields(decision.dispatch),
+                            "attempt": 1,
                         },
                     )
         provenance = CommitProvenance(
@@ -700,11 +698,13 @@ class Committer:
         status: DispatchStatus,
         progress: float | None = None,
         summary: str | None = None,
+        attempt: int | None = None,
     ) -> Applied:
         """Rewrite a dispatch record in place and emit ``ppma.dispatch_updated``.
 
         Reads the current record (a missing dispatch raises ``KeyError``) and preserves the fields
-        it was created with, changing only ``status``, ``progress`` and ``summary``.
+        it was created with, changing only ``status``, ``progress``, ``summary`` and, when given,
+        the run ``attempt`` (a resume after a restart, #171).
         """
         record = await self._state.get(space, records.dispatch_key(dispatch_id))
         if record is None:
@@ -722,6 +722,7 @@ class Committer:
                 "progress": progress,
                 "summary": summary,
                 "created_at": value.get("created_at"),
+                **({"attempt": attempt} if attempt is not None else {}),
             },
         )
         at = self._clock()

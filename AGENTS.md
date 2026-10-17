@@ -335,6 +335,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   basis has one `model` ref per agent that answered its asks (`record:claude_code/claude-sonnet-5-5`,
   `replay:…`, `fake`), so `explain` and the ledger show whether a decision came from a live model,
   a replayed take or the fake agent (invariant 9).
+- 2026-10-17 — **A dispatch survives a restart (part of #171, ADR-0029 point 1)**: a dispatch
+  record keeps its envelope (goal, criteria, context, tools, budget, deadline, stop conditions,
+  sources) and a run `attempt`. On start, one still queued/running/reviewing is re-queued as the
+  next attempt and the Runtime runs it again in the same sandbox (`Sandbox.reopen`); after three
+  cut-off attempts, or for a record with no kept envelope, it is marked failed. Each attempt has
+  the whole budget. Long-lived missions' lifetime and routing across a restart wait for #170.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).

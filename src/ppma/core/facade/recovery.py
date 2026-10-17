@@ -1,4 +1,4 @@
-"""Accepted events a restart must still handle (ADR-0031): no model call, a bounded scan.
+"""What a restart must still handle (ADR-0031): no model call, a bounded scan.
 
 ``202 accepted`` means the event is in the ledger, but its lane may not have committed a decision
 when the server stopped. A resend is a duplicate, so nothing else would ever handle it. On start
@@ -7,6 +7,12 @@ decision naming it as its trigger and is not an import member (batch intake read
 ledger); it routes them again. The cursor (``handled_through`` on the space's marker in the system
 space) then moves to just before the first event still owed, so the next start scans only what
 came after.
+
+A dispatch in flight when PPMA stopped has no task any more. Its record keeps the envelope, so it
+is re-queued as a new run attempt in its sandbox and the Runtime runs it again (ADR-0029 point 1,
+#171); a mission proposes and never commits, so a second run has no effect the Core has not
+reviewed. A record that predates the kept envelope, or one a restart already cut off
+``MAX_ATTEMPTS`` times, is marked failed instead.
 """
 
 import logging
@@ -15,6 +21,7 @@ from typing import Any
 
 from ppma.core import records
 from ppma.core.commit import CONVERSE_TURN, Committer
+from ppma.core.core import ResumedDispatch
 from ppma.core.decisions import Delta
 from ppma.core.facade.imports import IMPORTS_PREFIX
 from ppma.storage.ports.read import EventLedgerReader, LedgerEntry, StateReader
@@ -28,7 +35,8 @@ CURSOR = "handled_through"
 IN_FLIGHT = frozenset(
     {DispatchStatus.QUEUED.value, DispatchStatus.RUNNING.value, DispatchStatus.REVIEWING.value}
 )
-INTERRUPTED = "interrupted by a restart; the mission did not resume (#171)"
+MAX_ATTEMPTS = 3
+"""Run attempts a dispatch gets across restarts before it is marked failed."""
 
 
 class Recovery:
@@ -67,20 +75,50 @@ class Recovery:
                 owed.append(entry)
             after = page[-1].seq
 
-    async def interrupt_dispatches(self, space: str) -> None:
-        """A dispatch still in flight when PPMA stopped has no task any more: it failed."""
+    async def resume_dispatches(self, space: str) -> list[ResumedDispatch]:
+        """Re-queue each dispatch still in flight when PPMA stopped as its next run attempt."""
+        resumed: list[ResumedDispatch] = []
         for record in await self._state.list(space, prefix="dispatches/"):
             if record.value.get("status") not in IN_FLIGHT:
                 continue
+            dispatch_id = record.key.removeprefix("dispatches/")
+            request = records.dispatch_request(record.value)
+            attempt = int(record.value.get("attempt", 1)) + 1
             try:
-                await self._committer.update_dispatch(
-                    space,
-                    record.key.removeprefix("dispatches/"),
-                    status=DispatchStatus.FAILED,
-                    summary=INTERRUPTED,
-                )
+                if request is None:
+                    await self._fail(space, dispatch_id, "its record keeps no envelope to rerun")
+                elif attempt > MAX_ATTEMPTS:
+                    await self._fail(
+                        space, dispatch_id, f"a restart cut off all {MAX_ATTEMPTS} attempts"
+                    )
+                else:
+                    await self._committer.update_dispatch(
+                        space,
+                        dispatch_id,
+                        status=DispatchStatus.QUEUED,
+                        summary=f"interrupted by a restart; resumed as attempt {attempt}",
+                        attempt=attempt,
+                    )
+                    resumed.append(
+                        ResumedDispatch(
+                            space=space,
+                            dispatch_id=dispatch_id,
+                            decision_id=str(record.value.get("decision_id", "")),
+                            request=request,
+                            attempt=attempt,
+                        )
+                    )
             except Exception:
-                logger.exception("recovery: could not mark dispatch %s interrupted", record.key)
+                logger.exception("recovery: could not resume dispatch %s", record.key)
+        return resumed
+
+    async def _fail(self, space: str, dispatch_id: str, why: str) -> None:
+        await self._committer.update_dispatch(
+            space,
+            dispatch_id,
+            status=DispatchStatus.FAILED,
+            summary=f"interrupted by a restart and not resumed: {why}",
+        )
 
     async def mark(self, space: str, owed: Sequence[LedgerEntry]) -> None:
         """Move the cursor to just before the first event still owed (or to the head)."""
