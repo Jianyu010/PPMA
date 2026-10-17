@@ -7,10 +7,8 @@ from ppma_contracts.base import AppId, ContractModel
 from ppma_contracts.manifest import AppManifest
 
 
-class BridgeModel(ContractModel):
+class BridgeModel(ContractModel, frozen=False):
     """Mutable local model with the same tolerant parsing as public contract models."""
-
-    model_config = {**ContractModel.model_config, "frozen": False}
 
 
 class LinkRequest(BridgeModel):
@@ -36,11 +34,7 @@ class Discovery(BridgeModel):
             raise ValueError("pairing key must be at least 32 characters")
 
     def __repr_args__(self) -> Any:
-        return (
-            (name, value)
-            for name, value in super().__repr_args__()
-            if name != "pairing_key"
-        )
+        return ((name, value) for name, value in super().__repr_args__() if name != "pairing_key")
 
 
 class Descriptor(BridgeModel):
