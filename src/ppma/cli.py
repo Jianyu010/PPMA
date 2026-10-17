@@ -1,14 +1,22 @@
-"""The ``ppma`` command: ``ppma serve`` runs PPMA; ``--profile fake`` runs the mock (ADR-0031)."""
+"""The ``ppma`` command: ``ppma serve`` runs PPMA; ``--profile fake`` runs the mock (ADR-0031).
+
+``ppma backup <path>`` copies the data directory, ``ppma restore <path>`` puts a copy back into
+an empty one (#461).
+"""
 
 import argparse
 import logging
+import sys
 from pathlib import Path
 
 import uvicorn
 
 from ppma.bootstrap import AUTH_MODES, INFERENCE_MODES, PROFILES, build
+from ppma.bootstrap.backups import BackupError, backup_once, default_backup_dir, restore_into
+from ppma.bootstrap.data_dir import DataDirInUse, default_data_dir
 from ppma.bootstrap.trust import TRUST_LEVELS, parse_cleared
 from ppma.bootstrap.wiring import AGENTS
+from ppma.runtime.timers.backup import DEFAULT_INTERVAL
 
 
 def _log_to_stderr() -> None:
@@ -19,6 +27,50 @@ def _log_to_stderr() -> None:
         handler = logging.StreamHandler()
         handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s: %(message)s"))
         root.addHandler(handler)
+
+
+def _backup_dir(value: str | None, data_dir: Path) -> Path | None:
+    """``--backup-dir``: ``none`` turns backups off; unset is ``<data dir>-backup``."""
+    if value is None:
+        return default_backup_dir(data_dir)
+    return None if value.strip().lower() == "none" else Path(value)
+
+
+def _backup_commands(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    backup = commands.add_parser(
+        "backup", help="Copy PPMA's data (a server may be running) into a backup directory."
+    )
+    backup.add_argument("path", type=Path, help="Backup directory (created if missing).")
+    backup.add_argument("--data-dir", type=Path, help="Data directory (default: the usual one).")
+    restore = commands.add_parser(
+        "restore", help="Restore a backup into an empty data directory (no server running)."
+    )
+    restore.add_argument("path", type=Path, help="A backup directory, or one copy in it.")
+    restore.add_argument("--data-dir", type=Path, help="Data directory (default: the usual one).")
+
+
+def _run_backup_command(args: argparse.Namespace) -> int:
+    data_dir = args.data_dir or default_data_dir()
+    try:
+        if args.command == "backup":
+            report = backup_once(args.path, data_dir)
+            if report.outcome != "ok":
+                print(f"ppma backup: failed: {report.error}", file=sys.stderr)
+                return 1
+            print(
+                f"Backed up {data_dir} to {args.path / str(report.copy)}. The copy is not "
+                "encrypted: keep it where you would keep the data itself."
+            )
+        else:
+            report = restore_into(args.path, data_dir)
+            print(
+                f"Restored the backup of {report.at.isoformat()} (PPMA {report.ppma_version}) "
+                f"into {data_dir}. Start PPMA with `ppma serve`."
+            )
+    except (BackupError, DataDirInUse, OSError) as exc:
+        print(f"ppma {args.command}: {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -102,12 +154,32 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument(
         "--calibration", type=Path, help="Per-command-type calibrated confidence TOML."
     )
+    serve.add_argument(
+        "--backup-dir",
+        help=(
+            "Back up the default path here about every --backup-interval seconds, when something "
+            "changed (default: <data dir>-backup, i.e. ~/.local/share/ppma-backup; none: off)."
+        ),
+    )
+    serve.add_argument(
+        "--backup-interval",
+        type=float,
+        default=DEFAULT_INTERVAL,
+        help=f"Seconds between automatic backups (default {DEFAULT_INTERVAL:g}).",
+    )
+    _backup_commands(commands)
     args = parser.parse_args(argv)
+    if args.command in {"backup", "restore"}:
+        return _run_backup_command(args)
     if args.command == "serve":
         if args.data_dir is not None and args.profile == "fake":
             parser.error("--data-dir applies to the default path; the fake profile keeps nothing")
         if args.inference in {"record", "replay"} and args.cassette is None:
             parser.error("--cassette is required with --inference record or replay")
+        if args.backup_dir is not None and args.profile == "fake":
+            parser.error("--backup-dir applies to the default path; the fake profile keeps nothing")
+        if args.backup_interval <= 0:
+            parser.error("--backup-interval must be a positive number of seconds")
         if args.cassette_reuse and args.inference != "record":
             parser.error("--cassette-reuse is only valid with --inference record")
         try:
@@ -130,6 +202,12 @@ def main(argv: list[str] | None = None) -> int:
             agent_trust=args.agent_trust,
             agent_clear=agent_clear,
             engine_settings_path=args.engine_settings,
+            backup_dir=(
+                _backup_dir(args.backup_dir, args.data_dir or default_data_dir())
+                if args.profile == "default"
+                else None
+            ),
+            backup_interval=args.backup_interval,
         )
         uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0

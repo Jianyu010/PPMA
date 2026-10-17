@@ -42,6 +42,7 @@ from ppma_bridge.service import BridgeService
 from ppma.api.app import create_app
 from ppma.api.auth import Authenticator, DevTokenAuth, StrictAuth, owner_token
 from ppma.api.local import LocalState
+from ppma.bootstrap.backups import backup_root
 from ppma.bootstrap.data_dir import DataDir, default_data_dir
 from ppma.bootstrap.engine_runtime import EngineManager, SecretStore
 from ppma.bootstrap.suite_guide import load_guide
@@ -76,6 +77,7 @@ from ppma.runtime.observe.owed import OwedAnswers
 from ppma.runtime.observe.tap import CursorPool, LedgerTap
 from ppma.runtime.service import Runtime
 from ppma.runtime.timers.activation import ParkingSleep, Sleeper, default_sleep
+from ppma.runtime.timers.backup import DEFAULT_INTERVAL, BackupTimer
 from ppma.storage.adapters.files import DiskFileStore
 from ppma.storage.adapters.memory import (
     InMemoryEventLedger,
@@ -189,6 +191,7 @@ def _wire(
     plugins: Sequence[PluginSeed] = (),
     live: bool = False,
     harness: Harness | None = None,
+    backups: BackupTimer | None = None,
 ) -> Wired:
     """Wire one server: the Core, its views and harness, a Runtime over the stores, observers.
 
@@ -199,6 +202,7 @@ def _wire(
     agent. The plug-in seeds are the Core's: it registers them on every start (``Core.start``).
     The tap, the activity board and the owed answers observe every commit and serve the
     loopback ``/_local`` routes. ``harness`` runs missions (default: ``AskHarness`` over the agent).
+    ``backups`` is the automatic backup the Runtime runs (default path only; #461).
     """
     ledger: InMemoryEventLedger | SqliteEventLedger
     state: InMemoryStateStore | SqliteStateStore
@@ -262,6 +266,7 @@ def _wire(
         activity=activity,
         owed=owed,
         retry=LLM_LANE_RETRY if live else DEFAULT_RETRY,
+        backups=backups,
     )
     return Wired(runtime, wired.core, wired.views, tap, activity)
 
@@ -302,7 +307,12 @@ def _app(
         wired.core,
         auth=auth,
         lifespan=lifespan,
-        local=LocalState(tap=wired.tap, activity=wired.activity, inference=inference),
+        local=LocalState(
+            tap=wired.tap,
+            activity=wired.activity,
+            inference=inference,
+            backup=wired.runtime.backups.snapshot if wired.runtime.backups else None,
+        ),
         engine_settings=engine_settings,
         setup_token=engine_settings.setup_token if engine_settings is not None else None,
         apps=BridgeService(
@@ -355,6 +365,8 @@ def build(
     agent_clear: Sequence[str] | None = None,
     engine_settings_path: Path | None = None,
     engine_secrets: SecretStore | None = None,
+    backup_dir: Path | None = None,
+    backup_interval: float = DEFAULT_INTERVAL,
 ) -> FastAPI:
     """Wire the requested profile into a ready-to-serve FastAPI app (ADR-0031).
 
@@ -375,7 +387,9 @@ def build(
     ``ppma.api.auth.owner_token`` and minted app tokens). ``sleep`` replaces the wall-clock
     sleeper (tests). ``agent_trust`` and ``agent_clear`` are the engine's trust level and the
     sensitive labels it may see (ADR-0033; defaults per agent kind, ``bootstrap.trust``); a
-    handed-in agent is ``local`` unless told otherwise.
+    handed-in agent is ``local`` unless told otherwise. ``backup_dir`` turns on the automatic
+    backup of the default path every ``backup_interval`` seconds (``None``: off; the command
+    line defaults it to ``<data dir>-backup``, ``bootstrap.backups``).
     """
     if auth not in AUTH_MODES:
         raise ValueError(f"unknown auth {auth!r}; known: {', '.join(AUTH_MODES)}")
@@ -398,6 +412,8 @@ def build(
         raise ValueError("the fake profile keeps nothing; data_dir applies to the default path")
     if inference in {"record", "replay"} and cassette is None:
         raise ValueError("record/replay inference requires a cassette path")
+    if profile == "fake" and backup_dir is not None:
+        raise ValueError("the fake profile keeps nothing to back up")
     if agent == "configured" and (profile != "default" or agent_instance is not None):
         raise ValueError("Configured engines require the default profile and no agent_instance")
     live = agent == "configured" or is_live(agent, inference)
@@ -432,6 +448,13 @@ def build(
         directory = DataDir((data_dir or default_data_dir()).expanduser())
         directory.prepare()
         files = DiskFileStore(directory.files)
+    backups = (
+        BackupTimer(
+            backup_root(backup_dir, directory), interval=backup_interval, location=backup_dir
+        )
+        if backup_dir is not None and directory is not None
+        else None
+    )
     manager = (
         EngineManager(
             path=engine_settings_path,
@@ -445,7 +468,12 @@ def build(
     if manager is not None:
         agent_instance = manager.agent
     # No agent process reads PPMA's config dir (the owner token) or its data dir (the database).
-    hidden = AGENT_HIDDEN_PATHS + ((directory.path,) if directory is not None else ())
+    # The backup holds the same data, so it is hidden too.
+    hidden = (
+        AGENT_HIDDEN_PATHS
+        + ((directory.path,) if directory is not None else ())
+        + ((backup_dir.expanduser(),) if backup_dir is not None else ())
+    )
     inner = (
         _with_cassette(
             ClearedAgent(
@@ -513,6 +541,7 @@ def build(
         plugins=plugin_files,
         live=live,
         harness=missions,
+        backups=backups,
     )
     return _app(
         wired,

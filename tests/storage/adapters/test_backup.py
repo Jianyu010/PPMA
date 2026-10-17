@@ -1,0 +1,285 @@
+"""The backup root (#461): create-then-swap, incremental files, the pre-upgrade copy, restore."""
+
+import json
+import sqlite3
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from ppma.storage.adapters import backup as backup_module
+from ppma.storage.adapters.backup import BackupError, BackupRoot, find_copy, restore
+from ppma.storage.adapters.sqlite import SqliteStateStore
+
+T0 = datetime(2026, 10, 17, 9, 0, tzinfo=UTC)
+BLOB_A = "a" * 64
+BLOB_B = "b" * 64
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = T0
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+@pytest.fixture
+def data(tmp_path: Path) -> Path:
+    directory = tmp_path / "data"
+    (directory / "files" / "sha256").mkdir(parents=True)
+    return directory
+
+
+async def _schema(store: Path) -> None:
+    state = SqliteStateStore(store)
+    await state.close()
+
+
+def _commit(store: Path, space: str = "me") -> None:
+    """A stand-in for a commit: the space's version moves."""
+    connection = sqlite3.connect(store)
+    connection.execute(
+        "INSERT INTO space_versions (space, version) VALUES (?, 1) "
+        "ON CONFLICT(space) DO UPDATE SET version = version + 1",
+        (space,),
+    )
+    connection.commit()
+    connection.close()
+
+
+def _blob(data: Path, name: str, content: bytes) -> None:
+    (data / "files" / "sha256" / name).write_bytes(content)
+
+
+def _root(tmp_path: Path, data: Path, clock: Clock, version: str = "1.0.0") -> BackupRoot:
+    return BackupRoot(
+        tmp_path / "backup",
+        store=data / "ppma.sqlite",
+        files=data / "files",
+        ppma_version=version,
+        clock=clock,
+    )
+
+
+def _state(tmp_path: Path) -> dict[str, object]:
+    return dict(json.loads((tmp_path / "backup" / "state.json").read_text()))
+
+
+def _copies(tmp_path: Path) -> list[str]:
+    return sorted(p.name for p in (tmp_path / "backup").iterdir() if p.is_dir())
+
+
+def _digest(content: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha256(content).hexdigest()
+
+
+@pytest.mark.anyio
+async def test_a_backup_runs_only_after_a_commit(tmp_path: Path, data: Path) -> None:
+    await _schema(data / "ppma.sqlite")
+    _commit(data / "ppma.sqlite")
+    clock = Clock()
+    root = _root(tmp_path, data, clock)
+
+    first = await root.run_if_due()
+    assert first is not None
+    assert first.outcome == "ok"
+    assert await root.run_if_due() is None  # nothing committed since
+
+    _commit(data / "ppma.sqlite")
+    clock.now += timedelta(minutes=5)
+    second = await root.run_if_due()
+    assert second is not None
+    assert second.outcome == "ok"
+    assert second.copy != first.copy
+    assert _copies(tmp_path) == [second.copy]  # the old copy went after the swap
+    assert _state(tmp_path)["current"] == second.copy
+    current = await root.current()
+    assert current is not None
+    assert current.copy == second.copy
+
+
+@pytest.mark.anyio
+async def test_a_failed_run_keeps_the_old_copy(
+    tmp_path: Path, data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _schema(data / "ppma.sqlite")
+    _blob(data, _digest(b"one"), b"one")
+    clock = Clock()
+    root = _root(tmp_path, data, clock)
+    good = root.run_now()
+    assert good is not None
+    assert good.copy is not None
+    before = sorted(p.relative_to(tmp_path) for p in (tmp_path / "backup" / good.copy).rglob("*"))
+
+    def broken(copy: Path, *, trusted: object = ()) -> None:
+        raise BackupError("the check failed")
+
+    monkeypatch.setattr(backup_module, "check_copy", broken)
+    _commit(data / "ppma.sqlite")
+    failed = await root.run_if_due()
+    assert failed is not None
+    assert failed.outcome == "failed"
+    assert failed.error == "the check failed"
+    assert _state(tmp_path)["current"] == good.copy
+    assert _copies(tmp_path) == [good.copy]  # no half-made copy left behind
+    after = sorted(p.relative_to(tmp_path) for p in (tmp_path / "backup" / good.copy).rglob("*"))
+    assert after == before
+
+
+@pytest.mark.anyio
+async def test_an_interrupted_run_is_swept_and_the_copy_stands(tmp_path: Path, data: Path) -> None:
+    await _schema(data / "ppma.sqlite")
+    root = _root(tmp_path, data, Clock())
+    good = root.run_now()
+    assert good is not None
+    cut_off = tmp_path / "backup" / ".ppma-new-deadbeef0000"
+    (cut_off / "files").mkdir(parents=True)
+    unrelated = tmp_path / "backup" / "copy-of-my-notes"
+    unrelated.mkdir()
+
+    assert await root.run_if_due() is None
+    assert not cut_off.exists()
+    assert unrelated.is_dir()  # never ours: never removed
+    assert _state(tmp_path)["current"] == good.copy
+
+
+@pytest.mark.anyio
+async def test_a_copy_is_checked_against_its_manifest(tmp_path: Path, data: Path) -> None:
+    await _schema(data / "ppma.sqlite")
+    _blob(data, BLOB_A, b"not what the name says")
+    report = _root(tmp_path, data, Clock()).run_now()
+    assert report is not None
+    assert report.outcome == "failed"
+    assert "does not match its manifest" in str(report.error)
+    assert not (tmp_path / "backup" / "state.json").exists()
+
+
+@pytest.mark.anyio
+async def test_files_are_copied_incrementally(tmp_path: Path, data: Path) -> None:
+    await _schema(data / "ppma.sqlite")
+    kept, dropped, added = b"kept photo", b"dropped pdf", b"new export"
+    _blob(data, _digest(kept), kept)
+    _blob(data, _digest(dropped), dropped)
+    clock = Clock()
+    root = _root(tmp_path, data, clock)
+    first = root.run_now()
+    assert first is not None
+    assert first.copy is not None
+    kept_inode = (tmp_path / "backup" / first.copy / "files" / "sha256" / _digest(kept)).stat()
+
+    (data / "files" / "sha256" / _digest(dropped)).unlink()
+    _blob(data, _digest(added), added)
+    _commit(data / "ppma.sqlite")
+    clock.now += timedelta(minutes=5)
+    second = await root.run_if_due()
+    assert second is not None
+    assert second.copy is not None
+    blobs = tmp_path / "backup" / second.copy / "files" / "sha256"
+    assert sorted(p.name for p in blobs.iterdir()) == sorted([_digest(kept), _digest(added)])
+    # The unchanged blob was linked, not copied again.
+    assert (blobs / _digest(kept)).stat().st_ino == kept_inode.st_ino
+    manifest = json.loads((tmp_path / "backup" / second.copy / "manifest.json").read_text())
+    assert set(manifest["files"]) == {f"sha256/{_digest(kept)}", f"sha256/{_digest(added)}"}
+
+
+@pytest.mark.anyio
+async def test_the_pre_upgrade_copy_is_kept_then_removed(tmp_path: Path, data: Path) -> None:
+    await _schema(data / "ppma.sqlite")
+    clock = Clock()
+    old = _root(tmp_path, data, clock, version="1.0.0").run_now()
+    assert old is not None
+
+    upgraded = _root(tmp_path, data, clock, version="1.1.0")
+    clock.now += timedelta(hours=1)
+    assert await upgraded.run_if_due() is None  # nothing new: the old copy stays current
+    _commit(data / "ppma.sqlite")
+    first = await upgraded.run_if_due()
+    assert first is not None
+    assert first.ppma_version == "1.1.0"
+    state = _state(tmp_path)
+    assert state["current"] == first.copy
+    assert state["previous"] == {
+        "copy": old.copy,
+        "ppma_version": "1.0.0",
+        "since": clock.now.isoformat(),
+    }
+
+    for _ in range(3):  # more backups of the new version: still at most two copies
+        _commit(data / "ppma.sqlite")
+        clock.now += timedelta(days=1)
+        latest = await upgraded.run_if_due()
+        assert latest is not None
+        assert _copies(tmp_path) == sorted([str(old.copy), str(latest.copy)])
+
+    assert latest is not None
+    clock.now += timedelta(days=4, minutes=1)  # 7 days since the upgrade's first backup
+    assert await upgraded.run_if_due() is None
+    assert _state(tmp_path)["previous"] is None
+    assert _copies(tmp_path) == [str(latest.copy)]
+
+
+@pytest.mark.anyio
+async def test_restore_round_trip(tmp_path: Path, data: Path) -> None:
+    await _schema(data / "ppma.sqlite")
+    _commit(data / "ppma.sqlite", "me")
+    _blob(data, _digest(b"photo"), b"photo")
+    (data / "files" / "spaces" / "me").mkdir(parents=True)
+    (data / "files" / "spaces" / "me" / f"{_digest(b'photo')}.json").write_text("{}")
+    report = _root(tmp_path, data, Clock()).run_now()
+    assert report is not None
+    assert report.outcome == "ok"
+
+    target = tmp_path / "restored"
+    (target / "files").mkdir(parents=True)
+    manifest = restore(
+        tmp_path / "backup",
+        store=target / "ppma.sqlite",
+        files=target / "files",
+        ppma_version="1.0.0",
+    )
+    assert manifest.spaces == ("me",)
+    connection = sqlite3.connect(target / "ppma.sqlite")
+    assert connection.execute("SELECT version FROM space_versions").fetchall() == [(1,)]
+    connection.close()
+    assert (target / "files" / "sha256" / _digest(b"photo")).read_bytes() == b"photo"
+    assert (target / "files" / "spaces" / "me" / f"{_digest(b'photo')}.json").is_file()
+
+
+@pytest.mark.anyio
+async def test_restore_refuses_a_newer_or_damaged_backup(tmp_path: Path, data: Path) -> None:
+    await _schema(data / "ppma.sqlite")
+    _blob(data, _digest(b"photo"), b"photo")
+    report = _root(tmp_path, data, Clock(), version="2.0.0").run_now()
+    assert report is not None
+    target = tmp_path / "restored"
+    target.mkdir()
+    kwargs = {"store": target / "ppma.sqlite", "files": target / "files"}
+
+    with pytest.raises(BackupError, match=r"made by PPMA 2\.0\.0, newer"):
+        restore(tmp_path / "backup", ppma_version="1.9.0", **kwargs)
+
+    copy = find_copy(tmp_path / "backup")
+    manifest = json.loads((copy / "manifest.json").read_text())
+    (copy / "manifest.json").write_text(json.dumps({**manifest, "schema": 99}))
+    with pytest.raises(BackupError, match="storage schema 99"):
+        restore(tmp_path / "backup", ppma_version="2.0.0", **kwargs)
+
+    (copy / "manifest.json").write_text(json.dumps(manifest))
+    (copy / "files" / "sha256" / _digest(b"photo")).write_bytes(b"tampered")
+    with pytest.raises(BackupError, match="does not match its manifest"):
+        restore(copy, ppma_version="2.0.0", **kwargs)
+    assert not (target / "ppma.sqlite").exists()
+
+
+def test_a_path_that_is_no_backup_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(BackupError, match="neither a PPMA backup"):
+        find_copy(tmp_path)
+
+
+def test_newer_version_compares_releases() -> None:
+    assert backup_module.newer_version("0.2.0", "0.1.9")
+    assert not backup_module.newer_version("0.1.0", "0.1")
+    assert not backup_module.newer_version("0.1.0", "0.10.0")

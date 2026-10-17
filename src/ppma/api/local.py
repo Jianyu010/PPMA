@@ -8,7 +8,8 @@ changes state.
 - ``GET /_local/ledger`` — the ledger tap: what this server committed since it started, as
   rendered entries with per-space ascending cursors (``after``/``limit`` page it).
 - ``GET /_local/status`` — idle / working / waiting, the running and recent activities, owed
-  commands and dispatches, failed dispatches and, when the agent keeps one, its call tally.
+  commands and dispatches, failed dispatches, when the agent keeps one its call tally, and the
+  automatic backup's last run and last good copy (``null`` when backups are off; #461).
 - ``POST /_local/settle`` — wait until the work accepted so far has settled (lanes empty, no
   running task, no command a listening app still owes an answer to); ``504`` if it has not within
   ``timeout`` seconds. No clock moves: a timer due later is not waited for.
@@ -62,11 +63,13 @@ def loopback_only(request: Request) -> None:
 
 @dataclass(frozen=True, slots=True)
 class LocalState:
-    """What the local routes read: the tap, the activity board, the agent's tally (optional)."""
+    """What the local routes read: the tap, the activity board, the agent's tally and the
+    automatic backup's last result (both optional)."""
 
     tap: LedgerTap
     activity: ActivityBoard
     inference: Callable[[], Any] | None = None
+    backup: Callable[[], Any] | None = None
 
 
 def _local(request: Request) -> LocalState:
@@ -120,6 +123,7 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
             "now": _now(),
             **await local.activity.snapshot(space),
             "inference": local.inference() if local.inference is not None else None,
+            "backup": local.backup() if local.backup is not None else None,
         }
 
     @router.post("/_local/settle")

@@ -11,6 +11,8 @@ It holds a person's memory, so it is private: the directories are ``0700`` and t
   files/         imported files, content-addressed (#354)
   sandbox/       dispatch workspaces (Missions)
 ```
+
+The automatic backup lives outside it, in ``<data dir>-backup`` (``bootstrap.backups``, #461).
 """
 
 import errno

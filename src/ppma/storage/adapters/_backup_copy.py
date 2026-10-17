@@ -1,0 +1,283 @@
+"""One backup copy on disk: write it, check it, restore from it (#461, ADR-0035 §2).
+
+Not a port implementation: ``ppma.storage.adapters.backup`` keeps the copies of a backup root
+and swaps them. A copy is a directory:
+
+```text
+copy-<time>-<id>/
+  manifest.json   format, PPMA version, schema, spaces, time, fingerprint, every file's sha256
+  ppma.sqlite     SQLite online backup of the store (one file: no -wal to tear)
+  files/          the file store as it was, content-addressed blobs and their metadata
+```
+
+The database is copied first and the files after it, so every file the copied ledger names is
+in the copy (a file is stored before the event that names it). An unchanged blob is hard-linked
+from the previous copy (blobs never change under their digest) and only a new one is copied;
+a blob the store no longer has is simply not carried over. Everything here is blocking: the
+callers run it in a worker thread.
+"""
+
+import contextlib
+import hashlib
+import json
+import os
+import re
+import shutil
+import sqlite3
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from ppma.storage.adapters.sqlite import SCHEMA_VERSION
+
+FORMAT = 1
+"""The copy's layout and manifest version (``format`` in the manifest)."""
+
+MANIFEST = "manifest.json"
+DATABASE = "ppma.sqlite"
+FILES = "files"
+
+_BLOB = re.compile(r"^sha256/[0-9a-f]{64}$")
+_CHUNK = 1 << 20
+
+
+class BackupError(RuntimeError):
+    """A copy could not be made, failed its check, or cannot be restored."""
+
+
+@dataclass(frozen=True, slots=True)
+class Manifest:
+    """A copy's manifest, as read back."""
+
+    ppma_version: str
+    schema: int
+    created_at: datetime
+    spaces: tuple[str, ...]
+    fingerprint: str
+    database_sha256: str
+    files: Mapping[str, str]
+
+
+def sha256_of(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(_CHUNK):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def fsync(path: Path) -> None:
+    """Flush a file (or, on POSIX, a directory entry) to disk; a no-op where unsupported."""
+    flags = os.O_RDONLY | (os.O_DIRECTORY if path.is_dir() and hasattr(os, "O_DIRECTORY") else 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return
+    try:
+        with contextlib.suppress(OSError):
+            os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def fingerprint(connection: sqlite3.Connection) -> str:
+    """What changes with every commit: the summed space versions and the ledger's size.
+
+    A state commit bumps its space's version and the ledger only grows, so two equal
+    fingerprints mean nothing was committed in between.
+    """
+    try:
+        versions = connection.execute("SELECT COALESCE(SUM(version), 0) FROM space_versions")
+        version_sum = int(versions.fetchone()[0])
+    except sqlite3.OperationalError:
+        version_sum = 0
+    try:
+        events = int(connection.execute("SELECT COUNT(*) FROM events").fetchone()[0])
+    except sqlite3.OperationalError:
+        events = 0
+    return f"v{version_sum}:e{events}"
+
+
+def live_fingerprint(store: Path) -> str | None:
+    """The live store's fingerprint (``None`` when there is no store yet)."""
+    if not store.is_file() or store.stat().st_size == 0:
+        return None
+    connection = sqlite3.connect(str(store), timeout=30.0)
+    try:
+        return fingerprint(connection)
+    finally:
+        connection.close()
+
+
+def _spaces(connection: sqlite3.Connection) -> tuple[str, ...]:
+    spaces: set[str] = set()
+    for query in ("SELECT space FROM space_versions", "SELECT DISTINCT space FROM events"):
+        with contextlib.suppress(sqlite3.OperationalError):
+            spaces.update(str(row[0]) for row in connection.execute(query))
+    return tuple(sorted(spaces))
+
+
+def _copy_database(store: Path, target: Path) -> tuple[str, tuple[str, ...]]:
+    """Online-backup ``store`` into ``target`` as one self-contained file; its fingerprint and
+    spaces, read from the copy, so they describe exactly what was copied."""
+    source = sqlite3.connect(str(store), timeout=30.0)
+    try:
+        copy = sqlite3.connect(str(target))
+        try:
+            source.backup(copy)
+            # The copy is one file: no -wal next to it to lose.
+            copy.execute("PRAGMA journal_mode = DELETE")
+            result = (fingerprint(copy), _spaces(copy))
+        finally:
+            copy.close()
+    finally:
+        source.close()
+    target.chmod(0o600)
+    return result
+
+
+def _copy_file(source: Path, target: Path, *, link_from: Path | None) -> bool:
+    """Copy one file, owner-only; hard-link it from ``link_from`` when given. ``True`` if linked."""
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if link_from is not None:
+        try:
+            os.link(link_from, target)
+            return True
+        except OSError:
+            pass  # another filesystem, or links unsupported: copy instead
+    shutil.copyfile(source, target)
+    target.chmod(0o600)
+    return False
+
+
+def write_copy(
+    store: Path,
+    files: Path,
+    target: Path,
+    *,
+    previous: Path | None,
+    ppma_version: str,
+    now: datetime,
+) -> set[str]:
+    """Write a complete copy of ``store`` and ``files`` into the new directory ``target``.
+
+    ``previous`` is the current copy, whose unchanged blobs are hard-linked. Returns the
+    relative paths that were linked (already checked when ``previous`` was made).
+    """
+    target.mkdir(mode=0o700)
+    if not store.is_file():
+        raise BackupError(f"no store at {store}")
+    database = target / DATABASE
+    marker, spaces = _copy_database(store, database)
+    linked: set[str] = set()
+    hashes: dict[str, str] = {}
+    if files.is_dir():
+        for source in sorted(files.rglob("*")):
+            relative = source.relative_to(files).as_posix()
+            if not source.is_file() or source.name.startswith(".tmp-"):
+                continue  # a directory, or a write the file store has not finished
+            destination = target / FILES / relative
+            old = previous / FILES / relative if previous is not None else None
+            blob = _BLOB.match(relative) is not None
+            reuse = (
+                old
+                if blob
+                and old is not None
+                and old.is_file()
+                and old.stat().st_size == source.stat().st_size
+                else None
+            )
+            try:
+                if _copy_file(source, destination, link_from=reuse):
+                    linked.add(relative)
+            except FileNotFoundError:
+                continue  # gone since the walk listed it
+            # A blob's name is its digest (checked by ``check_copy``); metadata is hashed here.
+            hashes[relative] = relative[7:] if blob else sha256_of(destination)
+    manifest = {
+        "format": FORMAT,
+        "ppma_version": ppma_version,
+        "schema": SCHEMA_VERSION,
+        "created_at": now.isoformat(),
+        "spaces": list(spaces),
+        "fingerprint": marker,
+        "database": {"path": DATABASE, "sha256": sha256_of(database)},
+        "files": hashes,
+    }
+    manifest_path = target / MANIFEST
+    manifest_path.write_text(json.dumps(manifest, indent=1, sort_keys=True), encoding="utf-8")
+    manifest_path.chmod(0o600)
+    for path in (database, manifest_path, target):
+        fsync(path)
+    return linked
+
+
+def read_manifest(copy: Path) -> Manifest:
+    """The manifest of ``copy``; ``BackupError`` if it is missing, unreadable or of a newer
+    format."""
+    try:
+        raw: dict[str, Any] = json.loads((copy / MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise BackupError(f"{copy} has no readable {MANIFEST}: {exc}") from exc
+    try:
+        if int(raw["format"]) > FORMAT:
+            raise BackupError(
+                f"{copy} is in backup format {raw['format']}; this PPMA reads up to {FORMAT}"
+            )
+        return Manifest(
+            ppma_version=str(raw["ppma_version"]),
+            schema=int(raw["schema"]),
+            created_at=datetime.fromisoformat(str(raw["created_at"])),
+            spaces=tuple(str(space) for space in raw["spaces"]),
+            fingerprint=str(raw["fingerprint"]),
+            database_sha256=str(raw["database"]["sha256"]),
+            files={str(key): str(value) for key, value in dict(raw["files"]).items()},
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise BackupError(f"{copy}/{MANIFEST} is malformed: {exc}") from exc
+
+
+def check_copy(copy: Path, *, trusted: Collection[str] = frozenset()) -> Manifest:
+    """Check ``copy`` against its manifest: ``PRAGMA integrity_check``, the database's hash,
+    every listed file present and its hash. Files in ``trusted`` (hard links to a copy already
+    checked) are only checked for presence. ``BackupError`` on any mismatch."""
+    manifest = read_manifest(copy)
+    database = copy / DATABASE
+    if not database.is_file():
+        raise BackupError(f"{copy} has no {DATABASE}")
+    if sha256_of(database) != manifest.database_sha256:
+        raise BackupError(f"{copy}/{DATABASE} does not match its manifest")
+    connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+    try:
+        verdict = [str(row[0]) for row in connection.execute("PRAGMA integrity_check")]
+    except sqlite3.DatabaseError as exc:
+        raise BackupError(f"{copy}/{DATABASE} is not a readable database: {exc}") from exc
+    finally:
+        connection.close()
+    if verdict != ["ok"]:
+        raise BackupError(f"{copy}/{DATABASE} failed its integrity check: {verdict[:3]}")
+    for relative, expected in manifest.files.items():
+        path = copy / FILES / relative
+        if not path.is_file():
+            raise BackupError(f"{copy} is missing {FILES}/{relative}")
+        if relative not in trusted and sha256_of(path) != expected:
+            raise BackupError(f"{copy}/{FILES}/{relative} does not match its manifest")
+    return manifest
+
+
+def restore_copy(copy: Path, store: Path, files: Path) -> None:
+    """Put a checked ``copy`` into a data directory: the database at ``store`` (written to a
+    temporary name, then renamed) and the files under ``files``. The caller checked the copy
+    and holds the data directory's lock."""
+    manifest = read_manifest(copy)
+    temporary = store.with_name(f".{store.name}.restoring")
+    shutil.copyfile(copy / DATABASE, temporary)
+    temporary.chmod(0o600)
+    fsync(temporary)
+    for suffix in ("-wal", "-shm"):
+        store.with_name(store.name + suffix).unlink(missing_ok=True)
+    os.replace(temporary, store)
+    for relative in manifest.files:
+        _copy_file(copy / FILES / relative, files / relative, link_from=None)
