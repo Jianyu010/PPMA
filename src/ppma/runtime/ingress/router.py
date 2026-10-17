@@ -10,6 +10,7 @@ ledger when the session closes); every other app event goes to the background la
 
 from typing import Protocol
 
+from ppma.core.liveness import STREAM_STATUS
 from ppma.core.triggers import BACKGROUND as BACKGROUND_PROFILE
 from ppma.core.triggers import INTERACTIVE as INTERACTIVE_PROFILE
 from ppma_contracts.envelope import Message
@@ -66,7 +67,9 @@ class Router:
             elif self._core.open_import_id(space) == import_id:
                 self._closing[space] = import_id
             return BACKGROUND_PROFILE.name
-        if message.type in STANDARD_TYPES and message.type != IMPORT_ITEM:
+        if message.type == STREAM_STATUS or (
+            message.type in STANDARD_TYPES and message.type != IMPORT_ITEM
+        ):
             return BACKGROUND_PROFILE.name
         if self._open_session(space) is not None:
             return None

@@ -455,18 +455,17 @@ def build(
     live = agent == "configured" or is_live(agent, inference)
 
     plugin_files = list(load_plugin_dir(plugins)) if plugins is not None else []
-    if suite_guide is not None:
-        # The suite guide is plug-in text (spec §12): the same flag seeds it.
-        loaded_guide = load_guide(suite_guide)
-        if loaded_guide is not None:
-            plugin_files.append(
-                PluginSeed(
-                    kind="guide",
-                    name="guide",
-                    body={"text": loaded_guide.content},
-                    registered_by="config",
-                )
+    # Explicit CLI guide takes precedence over PPMA_SUITE_GUIDE.
+    loaded_guide = load_guide(suite_guide)
+    if loaded_guide is not None:
+        plugin_files.append(
+            PluginSeed(
+                kind="guide",
+                name="guide",
+                body={"text": loaded_guide.content},
+                registered_by="config",
             )
+        )
     store = _open_cassette(
         inference, cassette, reuse=cassette_reuse, synthetic=synthetic, in_data_dir=defaulted
     )

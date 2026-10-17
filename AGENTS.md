@@ -572,6 +572,19 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `--synthetic` marks the run's data as made up, which the cassette's header records (`synthetic`;
   a real run reusing it makes it real). `replay` still names its cassette; the fake profile still
   needs one to record. `make soak` passes `--synthetic`.
+- 2026-10-17 — **Backup and export in the app (#464, ADR-0035)**: gear → *Backup and export*.
+  *Export as zip* downloads `/_local/export` as the owner and says the zip is not encrypted;
+  *Automatic backup* shows the last run (worked, or failed with why and which copy stands) and the
+  location from `/_local/status`'s `backup`, and whether it shares a disk with the data
+  directory. The desktop app's *Move to another disk…* (folder picker, `desktop/backup.js`) puts
+  the backup in `<picked>/ppma-backup`, writes `backup_dir` into `desktop.json` and restarts the
+  sidecar (the old folder comes back if PPMA does not start). Preview shows no backup and exports
+  nothing. Restore stays `ppma restore` (server stopped). No contract change.
+
+- 2026-10-17 — **Availability review fixes (#404)**: transition writes release the projection
+  lock; polls stay serialized. Local settle retries observation errors and times out on
+  persistent failure. The Apps router's observer is optional. Projection cursors remain
+  process-local: each restart rebuilds from the ledger history.
 
 ## 3. Read before working
 
@@ -697,8 +710,8 @@ The contract is what app repos depend on. Treat every change as a public API cha
 
 Rules: new fields are optional with defaults; never rename or retype a field in place (add new,
 deprecate old); new message types use a namespace (`<app>.*`, or reserved `ppma.*`, `command.*`,
-`user.*`, `policy.*`, `import.*`, `ui.*`, `resources.*`, `converse.*`); one tool per effect
-(`add_block` / `delete_block`).
+`user.*`, `policy.*`, `import.*`, `ui.*`, `resources.*`, `converse.*`, `app.*`); one tool per
+effect (`add_block` / `delete_block`).
 
 ## 7. Working on core
 

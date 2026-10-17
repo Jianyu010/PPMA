@@ -31,6 +31,7 @@ from ppma.core.decisions import (
     Delta,
     StaleDecision,
 )
+from ppma.core.liveness import STREAM_STATUS, StreamStatus
 from ppma.core.observations import (
     LedgerObserved,
     Observation,
@@ -186,13 +187,16 @@ class Committer:
     async def record_inbound(self, message: Message) -> AppendResult:
         """Append an inbound app event to the ledger (dedupe is the ledger's responsibility).
 
-        PPMA never feeds its own messages back through the ingress path, so a
-        ``source.app == "ppma"`` message is rejected. Only a newly recorded entry is observed.
+        PPMA never feeds commands or projection events back through ingress. The sole
+        exception is its typed transport observation, submitted internally by Runtime;
+        HTTP ingress still refuses all PPMA sources. Only a fresh entry is observed.
         The space is marked first, so an event accepted in a new space is found by restart
         recovery even when no decision for it was ever committed.
         """
         if message.source.app == "ppma":
-            raise ValueError("PPMA-originated messages do not enter through record_inbound")
+            if message.type != STREAM_STATUS or message.kind is not Kind.EVENT:
+                raise ValueError("PPMA-originated messages do not enter through record_inbound")
+            StreamStatus.model_validate(message.payload)
         await self.mark_space(message.space)
         result = await self._ledger.append(message.space, message)
         if not result.duplicate:

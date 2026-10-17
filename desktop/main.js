@@ -18,18 +18,21 @@
 //   PPMA_AGENT_CLEAR  labels the engine may see     ("agent_clear"; e.g. "health,personal", or [])
 //   PPMA_BACKUP_DIR   where the automatic backup goes ("backup_dir"; default
 //                     ~/.local/share/ppma-backup, "none" turns it off; #461)
+//                     The app's Backup and export page can move it to another disk: a folder
+//                     picker, then "backup_dir" in desktop.json and a sidecar restart (#464).
 //   "path" in desktop.json: a directory put first on the sidecar's PATH (where `claude` is)
 //   PPMA_AUTH     auth for a sidecar it starts      (default "strict"; "dev" for app development)
 //   PPMA_TRUST_ATTACHED=1  hand the setup token to a PPMA this shell didn't start (development)
 
 "use strict";
 
-const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, shell } = require("electron");
+const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
+const { backupFolder, checkMove, sameDisk, writeBackupDir } = require("./backup");
 const { rotatingLog } = require("./logfile");
 const {
   authMode,
@@ -50,7 +53,9 @@ const AGENT_MODEL = process.env.PPMA_AGENT_MODEL || config.agent_model || null;
 const AGENT_TRUST = process.env.PPMA_AGENT_TRUST || config.agent_trust || null;
 // An empty variable is unset, like the others; "none" (or [] in desktop.json) clears nothing.
 const AGENT_CLEAR = process.env.PPMA_AGENT_CLEAR || config.agent_clear || null;
-const BACKUP_DIR = process.env.PPMA_BACKUP_DIR || config.backup_dir || null;
+let backupDir = process.env.PPMA_BACKUP_DIR || config.backup_dir || null; // the page may move it
+// The sidecar's data directory: PPMA's default path (ADR-0031); the backup's disk is compared to it.
+const DATA_DIR = path.join(os.homedir(), ".local", "share", "ppma");
 const AUTH = authMode(config, process.env);
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const HOME_URL = `${ORIGIN}/app/`;
@@ -141,7 +146,7 @@ async function ensurePpma() {
     agentModel: AGENT_MODEL,
     agentTrust: AGENT_TRUST,
     agentClear: AGENT_CLEAR,
-    backupDir: BACKUP_DIR,
+    backupDir,
   });
   // The child's output comes through a pipe so this process can rotate the file (5 x 5 MB, #456).
   let log = null;
@@ -308,6 +313,89 @@ ipcMain.handle("ppma:setup-token", async (event) => {
   if (!token) return null;
   if (process.env.PPMA_TRUST_ATTACHED === "1") return token;
   return (await verifyAttachedOwner(ORIGIN, token)) ? token : null;
+});
+
+/** Only PPMA's own page (the main window on PPMA's origin) may ask the shell about the backup. */
+const fromPage = (event) => Boolean(event.senderFrame && event.senderFrame.url.startsWith(ORIGIN + "/"));
+
+/** Stop the sidecar this shell started and start it again (with the current backupDir). */
+async function restartSidecar() {
+  const old = sidecar;
+  if (old) {
+    await new Promise((resolve) => {
+      const force = setTimeout(() => old.kill("SIGKILL"), 15000);
+      old.once("exit", () => {
+        clearTimeout(force);
+        resolve();
+      });
+      old.kill("SIGTERM");
+    });
+  }
+  const started = await ensurePpma();
+  refreshTray();
+  return started;
+}
+
+/**
+ * Is the backup at `location` (what /_local/status says) on the disk PPMA's data is on? `movable`:
+ * the page may offer to move it (nothing outranks desktop.json, and the shell started this PPMA).
+ */
+ipcMain.handle("ppma:backup-disk", (event, location) => {
+  if (!fromPage(event)) return null;
+  return {
+    same_disk: typeof location === "string" && location ? sameDisk(location, DATA_DIR) : null,
+    movable: !process.env.PPMA_BACKUP_DIR && sidecar !== null,
+    reason: process.env.PPMA_BACKUP_DIR
+      ? "PPMA_BACKUP_DIR is set, and it decides where the backup goes."
+      : sidecar === null
+        ? "This PPMA wasn't started by the desktop app, so the app can't restart it with a new backup folder."
+        : null,
+  };
+});
+
+let moving = false;
+
+/**
+ * Pick a folder on another disk; the backup goes into its `ppma-backup` folder. Writes
+ * desktop.json and restarts the sidecar; if PPMA does not come back with the new folder, the old
+ * one is put back and PPMA restarted with it.
+ */
+ipcMain.handle("ppma:move-backup", async (event) => {
+  if (!fromPage(event) || moving) return null;
+  if (process.env.PPMA_BACKUP_DIR || sidecar === null) {
+    return { ok: false, reason: "The desktop app can't move this PPMA's backup (see above)." };
+  }
+  moving = true;
+  try {
+    const picked = await dialog.showOpenDialog(win, {
+      title: "Back up PPMA to another disk",
+      message: "Choose a folder on another disk. PPMA keeps its backup in a ppma-backup folder inside it.",
+      buttonLabel: "Back up here",
+      properties: ["openDirectory", "createDirectory"],
+    });
+    if (picked.canceled || picked.filePaths.length === 0) return { ok: false, cancelled: true };
+    const dir = backupFolder(picked.filePaths[0]);
+    const allowed = checkMove(dir, DATA_DIR, process.env);
+    if (!allowed.ok) return { ok: false, reason: allowed.reason };
+    const previous = config.backup_dir ?? null;
+    writeBackupDir(CONFIG_DIR, dir, { auth: AUTH });
+    config.backup_dir = dir;
+    backupDir = dir;
+    const started = await restartSidecar();
+    if (started.ok) return { ok: true, backup_dir: dir, same_disk: sameDisk(dir, DATA_DIR) };
+    writeBackupDir(CONFIG_DIR, previous, { auth: AUTH });
+    config.backup_dir = previous ?? undefined;
+    backupDir = previous;
+    const back = await restartSidecar();
+    return {
+      ok: false,
+      reason: `PPMA didn't start with the new folder (${started.reason}); it is back on the old one.${back.ok ? "" : ` It didn't restart either: ${back.reason}`}`,
+    };
+  } catch (error) {
+    return { ok: false, reason: String(error.message ?? error) };
+  } finally {
+    moving = false;
+  }
 });
 
 if (!app.requestSingleInstanceLock()) {
