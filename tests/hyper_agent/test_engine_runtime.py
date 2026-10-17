@@ -71,6 +71,8 @@ def _ask(*, s1: bool = False) -> AskRequest:
         question="test",
         shape=OptionsShape(("yes", "no")) if s1 else TextShape(),
         budget=AskBudget(max_seconds=1),
+        # General information: every engine may see it, whatever its trust (ADR-0033).
+        sensitivity=frozenset({"general"}),
     )
 
 
@@ -524,9 +526,7 @@ def test_owner_proof_verifies_attached_ppma_without_exposing_token(tmp_path: Pat
         hashlib.sha256,
     ).hexdigest()
 
-    with TestClient(
-        app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 12345)
-    ) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 12345)) as client:
         response = client.get("/_local/engines/owner-proof", params={"challenge": challenge})
         assert response.status_code == 200
         assert response.json() == {"proof": expected}
@@ -546,9 +546,7 @@ def test_owner_proof_verifies_attached_ppma_without_exposing_token(tmp_path: Pat
             ).status_code
             == 403
         )
-    with TestClient(
-        app, base_url="http://127.0.0.1:8765", client=("192.0.2.44", 12345)
-    ) as remote:
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("192.0.2.44", 12345)) as remote:
         assert (
             remote.get("/_local/engines/owner-proof", params={"challenge": challenge}).status_code
             == 403
