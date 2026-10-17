@@ -487,8 +487,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - 2026-10-17 — **Nightly soak, off until the owner turns it on (#442, ADR-0021 Amendment 3
   point 3)**: `nightly.yml` has a `soak` job on `main` (default pool `ppma-gate`, `SOAK_RUNNER`
   overrides) that runs `make soak` when the repository variable `SOAK_NIGHTLY` is `true` (or a
-  dispatch says `soak: true`); off, it only says so. Defaults: `claude-code`,
-  `claude-sonnet-5-5`, 300 model calls a night (`SOAK_AGENT`, `SOAK_MODEL`, `SOAK_MAX_CALLS`).
+  dispatch says `soak: true`); off, it only says so. Defaults: `openai` through the box's
+  model gateway (`http://127.0.0.1:18081/v1`, the csi-relay adds the key; or the gateway itself
+  with `PPMA_LLM_API_KEY` in the runner's environment, never set by the workflow; no `claude` login),
+  PPMA's `DEFAULT_LLM_MODEL` (with a warning: set `SOAK_MODEL` to one that can see pictures, or the
+  meal photo checks nothing; another `SOAK_AGENT` needs `SOAK_MODEL`), 300 model calls a night (`SOAK_AGENT`, `SOAK_LLM_BASE_URL`,
+  `SOAK_MODEL`, `SOAK_MAX_CALLS`).
   The cap is a `CallCap` (`build(max_calls=…)`, `--max-calls`) under the call policy, so every
   attempt counts, failed ones and retries included: past it attempts are refused with
   `BudgetExhaustedError`, the driver skips the operations and `call_cap` fails the night. Reports stay on the box (`SOAK_DIR`, 30 days) and a night is compared only with the
@@ -776,7 +780,7 @@ make hygiene | secrets               # tier 1 PR rules (needs gh) / secrets scan
 make nightly                         # tier 5 locally: tier 1 on main
 uv run ppma export me.zip            # the owner's readable copy of space `me` (plaintext zip)
 uv run ppma serve --agent claude-code --inference record  # cassette in <data dir>/cassettes/ (#463)
-make soak [SOAK_ARGS=...]            # live soak (claude-code, spends tokens; --max-calls N caps it); report in .ppma/soak/
+make soak [SOAK_ARGS=...]            # live soak (claude-code by hand, openai nightly; spends tokens; --max-calls N caps it); report in .ppma/soak/
 uv run pytest -m live                # live-model system tests (needs an agent; never in PR CI)
 ```
 
@@ -811,7 +815,8 @@ failure locally with the same target.
    until the repository is public (owner, 2026-10-17): never merge by hand on a red or missing
    `merge-gate`.
 5. **Tier 5** nightly on `main` (`make nightly`): tier 1, plus the live-model soak once the owner
-   sets `SOAK_NIGHTLY=true` (`nightly.yml` `soak`, #442; capped at `SOAK_MAX_CALLS` model calls);
+   sets `SOAK_NIGHTLY=true` (`nightly.yml` `soak`, #442; `openai` through the box's model gateway,
+   capped at `SOAK_MAX_CALLS` model calls);
    failures open a `nightly-failure` issue with the soak's summary.
 
 | Step | Fails when | Fix |
