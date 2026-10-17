@@ -1,0 +1,44 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "autoupdate": false,
+  "share": "disabled",
+  "model": "csi/DeepSeek-V4.1-Flash",
+  "provider": {
+    "csi": {
+      "name": "Company LLM via local csi-relay",
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "{env:REVIEW_LLM_BASE_URL}",
+        "apiKey": "injected-by-csi-relay",
+        "timeout": 3600000,
+        "headerTimeout": 3600000,
+        "chunkTimeout": 3600000
+      },
+      "models": {
+        "DeepSeek-V4-Pro": { "name": "DeepSeek-V4-Pro" },
+        "DeepSeek-V4.1-Flash": {
+          "name": "DeepSeek-V4.1-Flash",
+          "limit": { "context": 1048568, "output": 131072 }
+        },
+        "GLM-5.3": { "name": "GLM-5.3" }
+      }
+    }
+  },
+  "permission": {
+    "*": "deny"
+  },
+  "agent": {
+    "pr-reviewer": {
+      "mode": "primary",
+      "description": "Reviews one PR bundle and returns JSON findings. No tools.",
+      "prompt": "{file:../prompts/reviewer.md}",
+      "temperature": 0.1,
+      "permission": {
+        "*": "deny"
+      },
+      "tools": {
+        "*": false
+      }
+    }
+  }
+}

@@ -45,6 +45,7 @@ from ppma.api.local import LocalState
 from ppma.bootstrap.data_dir import DataDir, default_data_dir
 from ppma.bootstrap.engine_runtime import EngineManager, SecretStore
 from ppma.bootstrap.suite_guide import load_guide
+from ppma.bootstrap.trust import engine_trust
 from ppma.bootstrap.wiring import (
     AGENT_HIDDEN_PATHS,
     AGENTS,
@@ -64,6 +65,7 @@ from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.agents.tally import TallyAgent
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.harness import Harness
@@ -349,6 +351,8 @@ def build(
     cassette_reuse: bool = False,
     auth: str = "dev",
     sleep: Sleeper | None = None,
+    agent_trust: str | None = None,
+    agent_clear: Sequence[str] | None = None,
     engine_settings_path: Path | None = None,
     engine_secrets: SecretStore | None = None,
 ) -> FastAPI:
@@ -369,7 +373,9 @@ def build(
     plug-in. ``calibration`` loads a per-command-type calibrated confidence TOML. ``auth`` is
     ``dev`` (any token) or ``strict`` (ADR-0030: the owner token from
     ``ppma.api.auth.owner_token`` and minted app tokens). ``sleep`` replaces the wall-clock
-    sleeper (tests).
+    sleeper (tests). ``agent_trust`` and ``agent_clear`` are the engine's trust level and the
+    sensitive labels it may see (ADR-0033; defaults per agent kind, ``bootstrap.trust``); a
+    handed-in agent is ``local`` unless told otherwise.
     """
     if auth not in AUTH_MODES:
         raise ValueError(f"unknown auth {auth!r}; known: {', '.join(AUTH_MODES)}")
@@ -441,7 +447,20 @@ def build(
     # No agent process reads PPMA's config dir (the owner token) or its data dir (the database).
     hidden = AGENT_HIDDEN_PATHS + ((directory.path,) if directory is not None else ())
     inner = (
-        _with_cassette(agent_instance, store, inference)
+        _with_cassette(
+            ClearedAgent(
+                agent_instance,
+                # A test's handed-in agent is local; an engine the owner configured in the app
+                # (#325) may be any vendor, so it is cloud until the owner says otherwise.
+                engine_trust(
+                    agent if manager is not None else "handed-in",
+                    level=agent_trust or ("cloud" if manager is not None else "local"),
+                    cleared=agent_clear,
+                ),
+            ),
+            store,
+            inference,
+        )
         if agent_instance
         else build_agent(
             agent,
@@ -452,6 +471,15 @@ def build(
             inference_mode=inference,
             files=files.resolve,
             hidden=hidden,
+            trust=(
+                engine_trust(
+                    agent,
+                    level=agent_trust,
+                    cleared=agent_clear,
+                )
+                if agent_trust is not None or agent_clear is not None
+                else None
+            ),
         )
     )
     sandbox_root = (
@@ -472,6 +500,7 @@ def build(
             files=files.resolve,
             # A mission's own agent is counted in the same tally as every other ask.
             wrap=built_agent.over,
+            trust=engine_trust(agent, level=agent_trust, cleared=agent_clear),
         )
     calibrator = load_calibration(calibration) if calibration is not None else None
     wired = _wire(

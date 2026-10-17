@@ -30,6 +30,8 @@ class ContextItem:
 
     ref: str
     content: str
+    sensitivity: frozenset[str] | None = None
+    """The sensitivity labels of the item (ADR-0033); ``None``: not stamped."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +51,9 @@ class DispatchEnvelope:
     deadline: datetime | None
     stop_conditions: tuple[str, ...]
     workspace: Path
+    sensitivity: frozenset[str] | None = None
+    """The union of the labels of everything the dispatch was decided on (ADR-0033): the
+    harness's engine must be cleared for all of them; ``None`` counts as every sensitive one."""
 
 
 class DispatchOutcome(StrEnum):

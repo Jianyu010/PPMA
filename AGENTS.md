@@ -419,6 +419,52 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   (no `~/.ssh`, no Documents). A timeout or a mission's deadline kills the agent's whole
   process group. Every agent child now also cannot read the data dir. Record/replay and the other
   agents keep `AskHarness`.
+- 2026-10-17 — **Same identity reinforces (#389)**: before applying an `observe`, the Core compares
+  the record's normalised `identity_hint` fields with the active entries of its category and, on a
+  match with no other shared field that differs, reinforces that entry instead of observing a
+  duplicate — another app's or the user's record included, since adding evidence is open to every
+  actor. Profile categories only (two lunches share an `episode` hint), and never when the record
+  would make an app or user entry stronger than the held one (an app's own record of an
+  inference). `core.surface.identity` holds the pure key and match; `ingestor.applying` does the
+  redirect against the working entries, so two observes of one identity in one answer make one
+  entry (the observe's links are dropped). The jurisdiction framing and spec §6.3 carry the same
+  rule; no contract change. An unplaced response (rule 12, `new_only`)
+  is never redirected onto a held entry.
+- 2026-10-17 — **Engine trust levels (#159, ADR-0033)**: every ask and dispatch envelope carries
+  the sensitivity labels of what informed it (`AskRequest.sensitivity`, also on blocks,
+  attachments, `ContextItem` and `DispatchEnvelope`; unstamped counts as every sensitive label).
+  Each engine sits behind `ClearedAgent`, which refuses with `NotClearedError` (permanent, nothing
+  sent) a request its trust level is not cleared for; the Core records it like any failed ask.
+  `ppma serve --agent-trust {local,approved-cloud,cloud} --agent-clear LABELS` (desktop:
+  `agent_trust`/`agent_clear`); defaults: `fake` is local (all labels), every other engine cloud
+  (`general` only; a local model too, until the owner says `--agent-trust local`), so a live
+  install refuses health context until the owner clears it. `make soak` clears all labels (synthetic data). An ingest commit now retries
+  as often as any model-free handler (8, was 3: a user's event could be recorded as failed).
+- 2026-10-17 — **ADR-0033 accepted (owner)**: flow policy, sensitivity labels, clearances and
+  engine trust are decided; #178 (green light for real personal data) is closed. Left for later:
+  the bridge's outbound re-check (#137), ask-once in the inbox (#286), `limited` clearances.
+- 2026-10-17 — **CI runs on hp-laptop for now (part of #342)**: GitHub-hosted runners are
+  billing-blocked, so `ci.yml`, `hygiene.yml`, `gate.yml`, `nightly.yml` and
+  `release-contracts.yml` run on three sandboxed self-hosted runners labelled `ppma-ci` on
+  hp-laptop (installed by `~/ppma-ci/install-ci-runner` there; the opencode-review runners are
+  separate). They have uv, CPython 3.12, gitleaks and oasdiff pre-installed and install packages
+  from a mirror, so they set `PPMA_UV_LOCK=--frozen` (same pins; uv.lock freshness is not
+  checked there). A temporary bridge: the dedicated machine of ADR-0021 Amendment 2 replaces it.
+- 2026-10-17 — **First real-app connector (#402)**: `connectors/eventkit` makes macOS Calendar
+  and Reminders one PPMA app (`eventkit`), linked through *Link your apps* like a native app
+  until #391's App SDK exists. It senses every calendar and list (metadata only), imports 30 days
+  back and 60 ahead on link, and writes only to a "PPMA" calendar and list (add/move/remove blocks,
+  add/complete/remove reminders, free time). PPMA's own items never return as news (a later edit
+  names the creating command as `causation_id`). Thresholds: 0.5 to create/move (the uncalibrated
+  default), 0.7 to delete. Connectors import only `ppma_contracts` (import-linter both ways).
+- 2026-10-17 — **OpenCode reviews converge (#394)**: the reviewer's source now lives in
+  `tools/opencode-review/` (deployed by hand to `~/opencode-review` on hp-laptop; `make check`
+  runs its unit tests). One pass reports every finding (up to 50) with a disposition, `must-fix`
+  or `suggestion`, and the review opens with a verdict. Follow-up reviews carry a per-PR ledger of
+  findings in the review body, ask which are fixed or answered, mark the lines changed since the
+  last reviewed commit, and block only on critical/high or must-fix findings in those lines.
+  Resolving a finding's thread dismisses it; a base-branch merge that touches no PR file restates the
+  verdict without a model call. Details: `tools/opencode-review/README.md`.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
@@ -518,7 +564,11 @@ src/ppma/            one directory per component (ADR-0023); ARCHITECTURE.md §3
   common/            boundary types and Protocols (empty until #152)
   bootstrap/         composition root: config → adapters (data_dir.py, suite_guide.py)
   cli.py             `ppma` command
+bridge/              dist `ppma-bridge` — links apps from the GUI (#290, #391); imports only ppma_contracts
+connectors/          one dist per existing app (#391 layout); imports only ppma_contracts
+  eventkit/            macOS Calendar + Reminders (#402): senses all, writes only the PPMA calendar/list
 desktop/             Electron shell for PPMA's GUI (ADR-0027); installed by scripts/install.sh
+tools/opencode-review/  the OpenCode PR reviewer run by the hp-laptop runner (stdlib; README)
 tests/               tests for src/ppma (fake adapters only); test_layout.py guards the component list
 .github/             workflows/ci.yml, pull_request_template.md
 ```
@@ -588,6 +638,7 @@ make lint | types | arch | test      # individual steps of the gate
 make fmt                             # auto-fix formatting and lint
 make contracts                       # re-export contracts/generated/ (contracts-check verifies)
 uv run ppma serve                    # the real path: SQLite in ~/.local/share/ppma (--data-dir DIR)
+uv run ppma serve --agent claude-code --agent-clear health,personal  # what the engine may see (ADR-0033)
 uv run ppma serve --profile fake     # local backend: v0 Core on the fake agent (app-dev mock)
 open http://127.0.0.1:8765/app/      # PPMA's GUI, served by that backend (?sample=1 for samples)
 PPMA_SOURCE=. sh scripts/install.sh  # install this tree as the desktop app (macOS/Linux)

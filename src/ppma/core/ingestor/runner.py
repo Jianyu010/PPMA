@@ -12,7 +12,10 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from ppma.core.asking import Asks, Cost
+from ppma.core.commander.work import answer_sources, load_work
 from ppma.core.decisions import BasisRef
+from ppma.core.flow.labels import Labeller, active_sources
+from ppma.core.flow.load import load_labeller
 from ppma.core.ingestor.applying import (
     Pending,
     UnplacedEvent,
@@ -73,6 +76,18 @@ class Runner:
             thresholds=await self.registry.thresholds(),
             versions=await self.registry.versions(),
         )
+
+    async def labeller(self, space: str) -> Labeller:
+        """How ``space`` labels event sources now (ADR-0033): the asks are stamped with it."""
+        return await load_labeller(self.state, space)
+
+    async def surface_labels(
+        self, space: str, labeller: Labeller, surfaces: Surfaces
+    ) -> frozenset[str]:
+        """What both surfaces carry when an ask shows them whole: every active entry and what it
+        links to, and the answers their open work renders (an answering app's own information)."""
+        answers = answer_sources((await load_work(self.state, space)).values())
+        return labeller.sensitivity((*active_sources(surfaces.entries), *answers))
 
     async def surfaces(self, space: str, registered: Registered) -> Surfaces:
         """The space's entries and open work as a working copy."""

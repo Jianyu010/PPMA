@@ -68,8 +68,11 @@ door will be the second. The south and east ports stay internal and unversioned.
 | **Common** | Types that cross a component boundary, Protocols, domain-free utilities; does no work | `common/` (empty until #152) | Planned (#152) |
 
 Also in this repo, outside `src/ppma`: `contracts/` (the published north contract), `conformance/`
-(black-box contract tests against any backend URL), and the planned `bridge/` package
-(`ppma-bridge`: connectors, the inbox, the vault; imports only `ppma_contracts`, #137).
+(black-box contract tests against any backend URL), the `bridge/` package
+(`ppma-bridge`: linking today; the inbox and the vault planned; imports only `ppma_contracts`,
+#137), and `connectors/`: one package per existing app (`connectors/eventkit`: macOS Calendar and
+Reminders, #402), each importing only `ppma_contracts`; nothing in `ppma` or the bridge imports a
+connector (layout proposed on #391).
 
 **Composition root.** `bootstrap/` is not a component box. It is the one place that chooses which
 concrete parts run (fake, SQLite, an LLM adapter; selected by `--profile`) and connects them. The
@@ -383,13 +386,18 @@ Routing (which agent answers which task, and which one reads which media class) 
 in `bootstrap`, and the task names are one registry: `hyper_agent/ports/tasks.py` holds `Task`
 and `check_route_key`. Every `AskRequest.task` comes from `Task`, and `RoutingAgent` checks each
 table key (and `Profile.routing` each mapping key) at construction, so a misspelt task or media
-class fails at startup instead of routing silently to the default agent. The fake agent is used by
+class fails at startup instead of routing silently to the default agent. **Engine trust**
+(ADR-0033, #159): the Core stamps every ask and dispatch envelope with the sensitivity labels of
+what informed it (`ports/trust.py`; unstamped counts as every sensitive label), and the engine
+behind each agent sits in a `ClearedAgent` that refuses, before sending, a request its trust level
+(`local`, `approved-cloud`, `cloud`; `--agent-trust`, `--agent-clear`) is not cleared for; the
+refusal is a permanent failure the Core records. The fake agent is used by
 all tests and by `ppma serve --profile fake`, the mock backend app repos develop against. The
 ports are internal and unversioned until they need to be published.
 
 **In HyperAgent** (planned, #162): routing and fallback chains (#156), vendor translation, strict
 answer validation and honest provenance (#155), timeouts, retries and budgets (#157; no rate limits, ADR-0028 Amendment 1),
-record/replay per service class (#158), engine trust levels (#159), shadow runs (#160), and a
+record/replay per service class (#158), shadow runs (#160), and a
 conformance kit every adapter must pass (#161). **Never in HyperAgent:** the System-1 → System-2
 escalation decision, calibration (invariant 10), context selection, deciding what is true, committing.
 The core says *what* it asks (task, schema, structured context); HyperAgent decides *how* to phrase it

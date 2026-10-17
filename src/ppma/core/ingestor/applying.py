@@ -9,7 +9,9 @@ verbs: a ``user.request`` that left no entry with evidence from its event gets a
 Rule 12 (#262) runs there too: an app event jurisdiction found responding to something PPMA has
 no record of marks the entries it created ``unplaced``, or gets an ``episode`` that carries it.
 The pending applications are kept so the facade can replay them on fresh entries after a stale
-commit, without a new model call (``Ingestor.reapply``).
+commit, without a new model call (``Ingestor.reapply``). One deterministic rule runs before a verb
+is applied: an ``observe`` whose record names an existing entry's identity is redirected to
+``reinforce`` (#389), so the same thing is never observed twice.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -17,7 +19,17 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from ppma.core.surface.categories import Category
-from ppma.core.surface.entry import Claim, Entries, Entry, EventSource, Origin, Tier, Unplaced
+from ppma.core.surface.entry import (
+    Claim,
+    Entries,
+    Entry,
+    EventSource,
+    JsonValue,
+    Origin,
+    Tier,
+    Unplaced,
+)
+from ppma.core.surface.identity import find_same
 from ppma.core.surface.primitives import Actor, add_evidence, create_entry, derive_origin
 from ppma.core.surface.verb_types import (
     Applied,
@@ -174,10 +186,18 @@ def apply_all(
         if verb is None:
             results.append(Dropped(item.application.verb, "not a registered verb"))
             continue
+        application = item.application
+        if application.verb == "observe" and "reinforce" in verbs:
+            redirect = _same_identity_redirect(
+                application, item.actor, item.records, entries, categories
+            )
+            if redirect is not None:
+                application = redirect
+                verb = verbs["reinforce"]
         for spec in verb.args:
             if spec.type != "entry_id":
                 continue
-            value = item.application.args.get(spec.name)
+            value = application.args.get(spec.name)
             if isinstance(value, str) and value in before and value not in relied:
                 relied.append(value)
         results.append(
@@ -185,13 +205,74 @@ def apply_all(
                 entries,
                 item.actor,
                 verb,
-                item.application,
+                application,
                 records=item.records,
                 ids=ids,
                 categories=categories,
             )
         )
     return Applications(tuple(results), tuple(relied))
+
+
+_ORIGIN_RANK = {Origin.INFERRED: 0, Origin.EXTRACTED: 1, Origin.APP: 2, Origin.USER: 3}
+"""How much an origin vouches for, for the #389 redirect: a stronger app or user record keeps its
+own entry (an extracted record over an inference drops no authority, so it reinforces)."""
+
+
+def _same_identity_redirect(
+    application: VerbApplication,
+    actor: Actor,
+    records: Sequence[ExtractRecord],
+    entries: Entries,
+    categories: Mapping[str, Category],
+) -> VerbApplication | None:
+    """An ``observe`` of a record naming a held entry's identity becomes a ``reinforce`` (#389).
+
+    The effective category and data are the application's own when given, else the bound record's;
+    a record index that is not in range leaves the application unchanged for ``apply_verb`` to
+    drop. Returns the replacement, or None to apply the observe as it stands. The observe's links
+    are dropped: the record is not a new thing to relate, it is evidence for one already held.
+
+    Two cases keep the observe. A category whose default tier is not profile (``episode``,
+    ``commitment``, ``decision``, ``fact``): its hint names a kind of thing, so two lunches share
+    it. And a record that would get a stronger origin than the held entry's (an app's own record
+    of what PPMA only inferred): folding it in as evidence would drop the app's authority.
+    """
+    args = application.args
+    index = args.get("record")
+    if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(records):
+        return None
+    record = records[index]
+    category_name = args.get("category")
+    if not isinstance(category_name, str):
+        category_name = record.category
+    category = categories.get(category_name)
+    if category is None or category.default_tier is not Tier.PROFILE:
+        return None
+    data = args.get("data")
+    if not isinstance(data, dict):
+        data = record.data
+    entry = find_same(entries.values(), category, data)
+    if entry is None:
+        return None
+    origin, _ = derive_origin(actor, from_record=True, asserted=record.asserted)
+    if origin in (Origin.APP, Origin.USER) and _ORIGIN_RANK[origin] > _ORIGIN_RANK[entry.origin]:
+        return None
+    redirected: dict[str, JsonValue] = {"entry": entry.entry_id, "record": index}
+    confidence = args.get("confidence")
+    if (
+        entry.origin in (Origin.INFERRED, Origin.EXTRACTED)
+        and not isinstance(confidence, bool)
+        and isinstance(confidence, int | float)
+        and confidence > entry.confidence
+    ):
+        redirected["confidence"] = confidence
+    until = args.get("until")
+    if until is not None and entry.tier is Tier.SITUATION:
+        redirected["until"] = until
+    hint = ", ".join(category.identity_hint)
+    reason = f"same {category_name} as {entry.entry_id} by identity ({hint}); {application.reason}"
+    return VerbApplication(verb="reinforce", args=redirected, reason=reason)
 
 
 def has_evidence_from(entries: Entries, event_id: str) -> bool:

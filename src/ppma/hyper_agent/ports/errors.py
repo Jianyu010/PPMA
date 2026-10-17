@@ -40,6 +40,11 @@ class BudgetExhaustedError(PermanentInferenceError):
     """
 
 
+class NotClearedError(PermanentInferenceError):
+    """The engine is not cleared for a label the request carries (ADR-0033, #159); nothing was
+    sent. Permanent: the same request to the same engine is refused again."""
+
+
 def is_transient(exc: BaseException) -> bool:
     """Whether ``exc`` is a transient south-port failure worth retrying.
 
