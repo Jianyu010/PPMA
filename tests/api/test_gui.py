@@ -184,3 +184,17 @@ def test_engine_preview_cannot_claim_successful_save_or_test() -> None:
     assert "preview.engines.test(slot)" not in client
     assert "settings cannot be saved or tested" in model
     assert 'error.message.includes("Unable to save engine settings or OS keychain")' in model
+
+
+def test_browser_can_supply_local_owner_token_without_persisting_it() -> None:
+    model = (ASSETS / "js" / "model.js").read_text(encoding="utf-8")
+    client = (ASSETS / "js" / "client.js").read_text(encoding="utf-8")
+    assert "Connect to local PPMA" in model
+    assert 'type: "password"' in model
+    assert 'autocomplete: "off"' in model
+    assert "setSetupToken(tokenDraft.trim())" in model
+    assert "await load();" in model
+    assert "export function hasSetupToken()" in client
+    assert "setupToken = token || null" in client
+    assert "localStorage" not in model
+    assert "sessionStorage" not in model
