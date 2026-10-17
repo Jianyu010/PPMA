@@ -124,6 +124,8 @@ class GitHub:
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 raw = response.read()
+        except urllib.error.HTTPError:
+            raise  # GitHub answered: a real error, whatever the time left
         except (TimeoutError, urllib.error.URLError) as exc:
             # A call clipped to the time left that runs out is the budget, not a GitHub failure.
             if self.deadline is not None and time.monotonic() >= self.deadline - 1:
@@ -440,13 +442,14 @@ def auto(gh: GitHub, number: int, required: list[str], run_url: str, wait: bool 
 
     With ``wait`` off (the sweep), a PR whose ``mergeable`` GitHub has not computed yet does not
     wait up to 30 s for it: every other check still runs and any problem sets the gate pending
-    (fail closed), but success is not posted until ``mergeable`` is known. Success is posted only
-    when a fresh read shows the same head and base, still open, no draft, and no ``ready`` or
-    ``hold``, so a run that started before a retarget or a label cannot overwrite what ``guard``
-    posted since.
+    (fail closed), but success is not posted until ``mergeable`` is known.
+
+    Every write is checked after it lands (``_post``): GitHub stores a change to the PR before
+    its event fires, so the read after the write either sees the change, or the change's own
+    ``guard`` run starts after the write and posts over it. That is what keeps a run judging an
+    old snapshot from restoring a gate that ``guard`` reset or the human route posted.
     """
     pull = gh.pull(number, wait=wait)
-    sha = pull["head"]["sha"]
     if LABEL in {label["name"] for label in pull.get("labels", [])}:
         print(f"auto: #{number} has `{LABEL}`; the human route posts the gate")
         return
@@ -456,31 +459,62 @@ def auto(gh: GitHub, number: int, required: list[str], run_url: str, wait: bool 
         if unknown:
             print(f"auto: #{number}: mergeable not computed yet; left for the next sweep")
             return
-        fresh = gh.pull(number, wait=False)
-        fresh_labels = {label["name"] for label in fresh.get("labels", [])}
-        if (
-            fresh["head"]["sha"] != sha
-            or fresh["base"].get("ref") != pull["base"].get("ref")
-            or fresh.get("state", "open") != "open"
-            or fresh.get("draft")
-            or {LABEL, HOLD} & fresh_labels
-        ):
+        if _changed(gh.pull(number, wait=False), pull):
             print(f"auto: #{number}: the PR changed while it was judged; nothing posted")
             return
-        gh.status(sha, "success", AUTO_SUCCESS, run_url)
+        _post(gh, pull, "success", AUTO_SUCCESS, run_url, required)
         return
     if any("concluded" in p for p in problems):
         print(f"auto: #{number}: {problems[0]} (revoke has failed the gate)")
         return
-    gh.status(sha, "pending", f"{AUTO_PENDING}{problems[0]}", run_url)
+    _post(gh, pull, "pending", f"{AUTO_PENDING}{problems[0]}", run_url, required)
+
+
+CHANGED = "the PR changed while it was judged; the next event or sweep judges it again"
+
+
+def _changed(now: dict[str, Any], judged: dict[str, Any]) -> bool:
+    """Whether the PR moved from the snapshot ``auto`` judged in a way that blocks success."""
+    labels = {label["name"] for label in now.get("labels", [])}
+    return bool(
+        now["head"]["sha"] != judged["head"]["sha"]
+        or now["base"].get("ref") != judged["base"].get("ref")
+        or now.get("state", "open") != "open"
+        or now.get("draft")
+        or now.get("mergeable") is False
+        or {LABEL, HOLD} & labels
+    )
+
+
+def _post(
+    gh: GitHub,
+    pull: dict[str, Any],
+    state: str,
+    description: str,
+    run_url: str,
+    required: list[str],
+) -> None:
+    """Post the automatic route's gate, then re-read the PR and repair what changed meanwhile."""
+    number, sha = int(pull["number"]), pull["head"]["sha"]
+    gh.status(sha, state, description, run_url)
+    after = gh.pull(number, wait=False)
+    if after["head"]["sha"] != sha:
+        return  # a new head has its own gate; this commit's status no longer matters
+    if LABEL in {label["name"] for label in after.get("labels", [])}:
+        # The human route took over meanwhile. Its guard either runs after this write and posts
+        # over it, or already ran (it removes a rejected label), so `finish` restores its result.
+        finish(gh, number, sha, "success", run_url, required)
+        return
+    if state == "success" and _changed(after, pull):
+        gh.status(sha, "pending", f"{AUTO_PENDING}{CHANGED}", run_url)
 
 
 AUTO_SUCCESS = "tier 1 passed and the AI review is clean (automatic)"
 AUTO_PENDING = "automatic route: "
 BASE_CHANGED = "the PR's base changed; push to run tier 1 again"
-# The sweep's job has 5 minutes: no PR is started after SWEEP_BUDGET_S, and no API call is made
-# after SWEEP_BUDGET_S + SWEEP_GRACE_S, which leaves room for fetching the script.
-SWEEP_BUDGET_S = 180.0
+# The sweep's job has 5 minutes and its script fetch may take 2: no PR is started after
+# SWEEP_BUDGET_S, and no API call is made after SWEEP_BUDGET_S + SWEEP_GRACE_S (150 s < 180 s).
+SWEEP_BUDGET_S = 120.0
 SWEEP_GRACE_S = 30.0
 SWEEP_SLOT_S = 900  # the schedule's interval; the starting PR moves on by one each slot
 
@@ -604,7 +638,7 @@ def finish(
     gh: GitHub, number: int, sha: str, result: str, run_url: str, required: list[str]
 ) -> None:
     """Post ``merge-gate`` for the commit the scenario gate ran on."""
-    pr = gh.call("GET", f"/pulls/{number}")
+    pr = gh.pull(number, wait=False)
     still_ready = LABEL in {label["name"] for label in pr.get("labels", [])}
     if pr["head"]["sha"] != sha:
         print(f"finish: the head moved past {sha[:7]}; no status posted")
