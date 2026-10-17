@@ -2,7 +2,7 @@
 // optional System-1 model. Unchecked System-1 means HyperAgent sends fast typed questions to the
 // main agent (today's behaviour). Field names follow EngineUpdate/EngineView (PR #325).
 
-import { engines, hasSetupToken, PpmaError, setSetupToken, sources } from "./client.js";
+import { engines, PpmaError, sources } from "./client.js";
 import { fill, h } from "./dom.js";
 
 export const MAIN_KINDS = [
@@ -117,8 +117,6 @@ export function renderModel(root) {
     return live;
   };
 
-  let tokenDraft = "";
-  let showTokenEntry = false;
   let pollTimer = null;
   let polling = false;
 
@@ -141,39 +139,9 @@ export function renderModel(root) {
 
   const previewNote = () =>
     h(
-      "div",
-      { class: "note" },
-      h("strong", {}, sources.engines.reason?.includes("no setup token")
-        ? "Local authorization required. " : "Preview. "),
-      sources.engines.reason?.includes("no setup token")
-        ? "This browser has no PPMA owner credential. Use the PPMA desktop app, or connect with a local setup token (advanced)."
-        : "HyperAgent settings are unavailable (" + sources.engines.reason
-          + "). Save and Test connection require the running configured PPMA service.",
-      !hasSetupToken() && !showTokenEntry && h("button", {
-        class: "btn", type: "button",
-        onclick: () => { showTokenEntry = true; draw(); },
-      }, "Connect using a local setup token (advanced)"),
-      !hasSetupToken() && showTokenEntry && h("label", { class: "field" },
-        h("span", { class: "field-label" }, "Local PPMA setup token"),
-        h("input", { class: "input", type: "password", autocomplete: "off",
-          placeholder: "Paste the local setup token",
-          "aria-label": "Local PPMA setup token",
-          oninput: (event) => { tokenDraft = event.target.value; },
-        }),
-        h("span", { class: "hint" }, "For a local browser session only. Find setup-token in PPMA’s configuration directory. Never enter your model API key here."),
-        h("button", { class: "btn", type: "button", onclick: async () => {
-          if (!tokenDraft.trim()) return;
-          setSetupToken(tokenDraft.trim());
-          tokenDraft = "";
-          if (!(await load())) {
-            // Wrong credentials or an unavailable server must not trap the
-            // user with a hidden token input and no way to retry.
-            setSetupToken(null);
-            showTokenEntry = true;
-            draw();
-          }
-        } }, "Connect to local PPMA"),
-      ),
+      "p",
+      { class: "hint", role: "status" },
+      "PPMA is not ready to save model settings. Open or restart the PPMA desktop app, then retry Save.",
     );
 
   const slotCard = (slot, title, subtitle, view) => {
@@ -410,7 +378,12 @@ export function renderModel(root) {
 
 function describe(error, kind) {
   if (error instanceof PpmaError) {
-    if (error.status === 503 && error.message.includes("Unable to save engine settings or OS keychain")) return "Couldn't save: your system keychain is locked or unavailable.";
+    if (error.status === 401 || error.status === 403) {
+      return "PPMA cannot access its model settings. Restart the PPMA desktop app and try again.";
+    }
+    if (error.status === 503 && error.message.includes("Unable to save engine settings or OS keychain")) {
+      return "PPMA couldn't save your model settings. Check your system credential store and retry.";
+    }
     return error.message;
   }
   return String(error?.message ?? error);
