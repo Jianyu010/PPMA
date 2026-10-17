@@ -34,7 +34,7 @@ async def run_jurisdiction(
     external, internal = surfaces.blocks()
     answer, raw = await asks.json(
         prompts.JURISDICTION,
-        prompts.JURISDICTION_FRAMING,
+        prompts.SINGLE_JURISDICTION_FRAMING,
         prompts.JURISDICTION_QUESTION,
         JurisdictionAnswer,
         context=[

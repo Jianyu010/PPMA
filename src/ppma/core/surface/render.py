@@ -1,8 +1,9 @@
 """The surfaces: the external/internal split and the rendered blocks a model sees (spec §5).
 
 The split is a derived view, never stored. An entry renders as its id, category, claim, origin,
-confidence, tier, ``until``, links, open work, evidence count and times: never the evidence list
-(spec §14 rule 6). The rendering is JSON text, one entry per line, in the order given.
+confidence, tier, ``until``, links, ``unplaced`` (#262), open work, evidence count and times:
+never the evidence list (spec §14 rule 6). The rendering is JSON text, one entry per line, in the
+order given.
 """
 
 import json
@@ -74,6 +75,11 @@ def render_entry(entry: Entry, open_work: Sequence[OpenWorkItem] = ()) -> dict[s
     if entry.until is not None:
         rendered["until"] = entry.until.isoformat()
     rendered["links"] = [{"kind": link.kind.value, "to": link.to} for link in entry.links]
+    if entry.unplaced is not None:
+        rendered["unplaced"] = {
+            "presupposes": entry.unplaced.presupposes,
+            "note": "PPMA has no record of this; only the user may be told or asked about it",
+        }
     if open_work:
         rendered["open_work"] = [_render_open_work(item) for item in open_work]
     rendered["evidence_count"] = len(entry.evidence)

@@ -54,6 +54,8 @@ class CommandAnswer(_Tolerant):
     type: str
     args: dict[str, Any] = Field(default_factory=dict)
     about: list[str] = Field(default_factory=list)
+    premises: list[str] = Field(default_factory=list)
+    """Entry or open-work ids that must hold for the effect to be right (#262)."""
     confidence: float = 0.5
     reason: str = ""
     expires_at: LenientTime = None

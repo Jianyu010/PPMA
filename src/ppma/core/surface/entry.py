@@ -97,6 +97,19 @@ class Claim(_Frozen):
     data: dict[str, JsonValue] = Field(default_factory=dict)
 
 
+class Unplaced(_Frozen):
+    """The event behind an entry responds to something PPMA has no record of (spec §6.3, #262).
+
+    Intake's judgment, committed on the entry so the Commander reads it: ``presupposes`` names
+    the earlier action the event takes for granted (an invitation, an ask, a booking), ``app``
+    the app the event arrived in, where the user is told. Set only by the Core on an entry the
+    event created; an entry that supersedes it (the user accounted for it) starts placed.
+    """
+
+    presupposes: str
+    app: str | None = None
+
+
 class Entry(_Frozen):
     """One thing PPMA holds: identity, current claim, origin, confidence, tier, links, evidence."""
 
@@ -113,6 +126,12 @@ class Entry(_Frozen):
     lifecycle: Lifecycle = Lifecycle()
     times: Times
     evidence: tuple[Evidence, ...] = ()
+    unplaced: Unplaced | None = None
+
+    @property
+    def is_unplaced(self) -> bool:
+        """True while the entry is active and responds to something PPMA has no record of."""
+        return self.active and self.unplaced is not None
 
     @property
     def active(self) -> bool:
