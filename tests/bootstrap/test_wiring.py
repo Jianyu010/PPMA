@@ -43,6 +43,20 @@ async def test_plugins_are_seeded_once_across_restarts(tmp_path: Path) -> None:
             assert guide["body"] == {"text": "Reply in one sentence.\n"}
 
 
+@pytest.mark.anyio
+async def test_environment_only_suite_guide_is_seeded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "suite-guide.md"
+    path.write_text("For diet.meal_logged, send ui.notify.\n", encoding="utf-8")
+    monkeypatch.setenv("PPMA_SUITE_GUIDE", str(path))
+    app = build("default", data_dir=tmp_path / "data")
+    async with app.router.lifespan_context(app):
+        guide = await _guide(app)
+        assert guide is not None
+        assert guide["body"] == {"text": path.read_text(encoding="utf-8")}
+
+
 def test_a_live_agent_gets_the_long_lane_retry(tmp_path: Path) -> None:
     fake = build("fake", agent="fake")
     live = build("fake", agent="claude-code")
