@@ -2,12 +2,15 @@
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from ppma.bootstrap import build
 from ppma.bootstrap.engine_runtime import EngineManager
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
+from ppma.hyper_agent.ports.trust import TrustLevel
 from tests.api import helpers, system_helpers
 from tests.api.test_imports import _jobs, _one_record_per_event, _upload
 from tests.hyper_agent.test_engine_runtime import MemorySecrets
@@ -31,6 +34,8 @@ async def test_gui_saved_engine_is_used_by_core_and_imports(
         data_dir=tmp_path / "data",
         engine_settings_path=settings,
         engine_secrets=MemorySecrets(),
+        # A configured engine is cloud (ADR-0033); this file is synthetic, so it may see it all.
+        agent_clear=("health", "financial", "personal"),
     )
     token = settings.with_name("setup-token").read_text().strip()
     async with app.router.lifespan_context(app):
@@ -146,3 +151,21 @@ def test_configured_runtime_preserves_the_original_gui(tmp_path: Path) -> None:
             apps = client.get(route, headers={"Authorization": f"Bearer {token}"})
             assert apps.status_code == 200, route
             assert isinstance(apps.json(), list)
+
+
+def test_an_engine_configured_in_the_app_is_cloud_until_the_owner_clears_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR-0033: the app may configure any vendor, so its engine sees only ``general``."""
+    monkeypatch.setattr(EngineManager, "_build", lambda self, value, secret: FakeAgent())
+    app = build(
+        "default",
+        agent="configured",
+        data_dir=tmp_path / "data",
+        engine_settings_path=tmp_path / "config" / "engines.json",
+        engine_secrets=MemorySecrets(),
+    )
+    agent: Any = app.state.core._events._asks._agent
+    while not isinstance(agent, ClearedAgent):
+        agent = agent._inner
+    assert (agent.trust.level, agent.trust.cleared) == (TrustLevel.CLOUD, frozenset())

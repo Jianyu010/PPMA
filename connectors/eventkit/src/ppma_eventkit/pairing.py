@@ -138,7 +138,8 @@ class Pairing:
             if state.linked_to != body.ppma_url:
                 # Another PPMA install: its memory has none of this history yet.
                 state.linked_to, state.imported, state.cursor = body.ppma_url, False, None
-                state.outbox = []
+                # Command ids belong to the previous install; its outcomes and attributions too.
+                state.outbox, state.created_by, state.outcomes = [], {}, {}
             elif persist:
                 # A new token is a new stream identity; never resume the old cursor.
                 state.cursor = None

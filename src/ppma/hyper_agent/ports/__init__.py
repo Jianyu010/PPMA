@@ -6,7 +6,8 @@ implementations in ``ppma.hyper_agent.adapters``. Core code depends on these por
 vendor SDK.
 
 Modules: ``types`` (shared value types), ``ask`` (the agent port), ``harness`` (the
-agent-harness port), ``errors`` (failure classification), ``tasks`` (the ask task registry).
+agent-harness port), ``errors`` (failure classification), ``tasks`` (the ask task registry),
+``trust`` (engine trust levels and request labels, ADR-0033).
 """
 
 from ppma.hyper_agent.ports.ask import (
@@ -26,6 +27,7 @@ from ppma.hyper_agent.ports.errors import (
     AnswerShapeError,
     BudgetExhaustedError,
     InferenceError,
+    NotClearedError,
     PermanentInferenceError,
     TransientInferenceError,
     is_transient,
@@ -40,10 +42,17 @@ from ppma.hyper_agent.ports.harness import (
     Harness,
 )
 from ppma.hyper_agent.ports.tasks import MEDIA_CLASSES, Task, check_route_key
+from ppma.hyper_agent.ports.trust import (
+    SENSITIVE,
+    EngineTrust,
+    TrustLevel,
+    request_labels,
+)
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
 __all__ = [
     "MEDIA_CLASSES",
+    "SENSITIVE",
     "Agent",
     "AnswerShape",
     "AnswerShapeError",
@@ -59,17 +68,21 @@ __all__ = [
     "DispatchEnvelope",
     "DispatchOutcome",
     "DispatchResult",
+    "EngineTrust",
     "Harness",
     "InferenceError",
     "JsonShape",
     "ModelProvenance",
+    "NotClearedError",
     "OptionsShape",
     "PermanentInferenceError",
     "Task",
     "TextShape",
     "ToolSpec",
     "TransientInferenceError",
+    "TrustLevel",
     "Usage",
     "check_route_key",
     "is_transient",
+    "request_labels",
 ]

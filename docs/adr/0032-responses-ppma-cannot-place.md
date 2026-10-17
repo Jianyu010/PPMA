@@ -2,8 +2,8 @@
 
 - Status: Accepted (owner, 2026-10-17)
 - Date: 2026-10-17
-- Amended: 2026-10-17 (Amendment 1, owner, #262 live check: a `ui.*` premise, existing entries,
-  one Core notice per wake)
+- Amended: 2026-10-17 (Amendment 1, accepted by the owner, #262 live check: a `ui.*` premise,
+  existing entries, the episode text, one Core notice per wake)
 
 ## Context
 
@@ -61,7 +61,7 @@ state. The action plan schema (prompts doc §3, §5) gains the two optional fiel
 - Enforced by `core/ingestor/applying.py` (`mark_unplaced`), `core/commander/assemble.py` and
   `tests/api/test_unplaced.py`.
 
-## Amendment 1 (2026-10-17, #262 live check)
+## Amendment 1 (Accepted 2026-10-17, owner, #262 live check)
 
 The live check of the S1 replies (#262) found the decision inconsistent. Point 2 withholds any
 premise that is not "an active, placed entry", so a `ui.ask` naming the unplaced entry in

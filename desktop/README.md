@@ -10,9 +10,12 @@ A thin Electron window around the GUI PPMA serves at `/app/` (ADR-0027). The GUI
 | `preload.js` | exposes `window.ppmaShell` = `{ platform, setupToken() }` to the page; nothing else |
 | `icons.py` | draws `icon.png` and the tray template PNGs (stdlib only) |
 
-Config: `~/.config/ppma/desktop.json` (`ppma`, `port`, `auth`, `agent`, optional `agent_model`),
-written by the installer; `PPMA_BIN`, `PPMA_PORT`, `PPMA_AUTH`, `PPMA_AGENT`, `PPMA_AGENT_MODEL`
-override it. The sidecar runs PPMA's default path, so what it learns is kept in
+Config: `~/.config/ppma/desktop.json` (`ppma`, `port`, `auth`, `agent`, optional `agent_model`,
+`agent_trust` and `agent_clear`), written by the installer; `PPMA_BIN`, `PPMA_PORT`, `PPMA_AUTH`,
+`PPMA_AGENT`, `PPMA_AGENT_MODEL`, `PPMA_AGENT_TRUST`, `PPMA_AGENT_CLEAR` override it.
+`agent_trust`/`agent_clear` say what the engine may see of your data (ADR-0033): a cloud agent
+such as `claude-code` sees only `general` information until you list the labels it may see, e.g.
+`"agent_clear": ["health", "personal"]`. The sidecar runs PPMA's default path, so what it learns is kept in
 `~/.local/share/ppma` (ADR-0031); it puts `~/.local/bin` and Homebrew's bin first on `PATH` so the
 agent's CLI is found from Finder.
 
