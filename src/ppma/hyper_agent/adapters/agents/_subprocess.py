@@ -132,7 +132,7 @@ async def run_subprocess(call: Invocation) -> CompletedRun:
     own process group and on timeout/cancellation taskkill terminates descendants.
     """
     creation = (
-        {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)}
         if _windows()
         else {"start_new_session": True}
     )
