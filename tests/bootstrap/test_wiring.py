@@ -10,6 +10,8 @@ from ppma.bootstrap import build
 from ppma.core.plugins.records import PluginKind, plugin_key
 from ppma.core.records import SYSTEM_SPACE
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
+from ppma.hyper_agent.ports.trust import TrustLevel
 from ppma.runtime.lanes import DEFAULT_RETRY, RetryPolicy
 
 GUIDE_KEY = plugin_key(PluginKind("guide"), "guide")
@@ -69,7 +71,10 @@ def test_a_handed_in_agent_answers_every_question(tmp_path: Path) -> None:
     agent = FakeAgent()
     app = build("default", data_dir=tmp_path / "data", agent_instance=agent)
     tally = app.state.core._events._asks._agent
-    assert tally._inner is agent, "the handed-in agent, behind the call tally (PPMA#324)"
+    cleared = tally._inner
+    assert isinstance(cleared, ClearedAgent), "behind the engine trust check (ADR-0033)"
+    assert cleared.inner is agent, "the handed-in agent, behind the call tally (PPMA#324)"
+    assert cleared.trust.level is TrustLevel.LOCAL
 
 
 def test_build_wires_the_core_on_the_fake_agent(tmp_path: Path) -> None:
@@ -83,7 +88,9 @@ def test_build_wires_the_core_on_the_fake_agent(tmp_path: Path) -> None:
     assert isinstance(core, EpistemicCore)
     agent = core._events._asks._agent
     assert isinstance(agent, RoutingAgent)
-    assert isinstance(agent._default, FakeAgent)
+    assert isinstance(agent._default, ClearedAgent)
+    assert isinstance(agent._default.inner, FakeAgent)
+    assert agent._default.trust.cleared == {"health", "financial", "personal"}
 
 
 def test_cli_serve_defaults_to_the_default_path_on_the_fake_agent(
@@ -116,7 +123,10 @@ def test_the_claude_code_agent_hides_ppmas_config_dir() -> None:
     from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 
     agent = build_agent("claude-code", clock=lambda: datetime.now(UTC))
-    inner = agent._default  # type: ignore[attr-defined]
+    cleared = agent._default  # type: ignore[attr-defined]
+    assert isinstance(cleared, ClearedAgent)
+    assert (cleared.trust.level, cleared.trust.cleared) == (TrustLevel.CLOUD, frozenset())
+    inner = cleared.inner
     assert isinstance(inner, ClaudeCodeAgent)
     assert OWNER_TOKEN_PATH.expanduser().parent in inner.hidden
 

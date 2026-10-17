@@ -12,6 +12,7 @@ from collections.abc import Sequence
 
 from ppma.core.asking import Cost
 from ppma.core.decisions import BasisRef
+from ppma.core.flow.labels import active_sources
 from ppma.core.ingestor import prompts
 from ppma.core.ingestor.applying import Pending, actor_for, event_source
 from ppma.core.ingestor.extract import run_batch_extract
@@ -60,10 +61,13 @@ async def ingest_chunk(
     trigger = import_trigger(import_id)
     basis: list[BasisRef] = [BasisRef("import", import_id, f"chunk of {len(ordered)} events")]
     cost = Cost()
+    labeller = await runner.labeller(space)
+    own = labeller.sensitivity(event_source(message) for message in ordered)
+    seen = own | labeller.sensitivity(active_sources(surfaces.entries))
     stage = prompts.BATCH_EXTRACT
     try:
         extracted, spent = await run_batch_extract(
-            runner.asks,
+            runner.asks.labelled(own),
             now=now,
             messages=ordered,
             attachments=attachments,
@@ -72,7 +76,7 @@ async def ingest_chunk(
         cost = cost.add(spent)
         stage = prompts.BATCH_JURISDICTION
         answer, spent = await run_batch_jurisdiction(
-            runner.asks,
+            runner.asks.labelled(seen),
             now=now,
             messages=ordered,
             records=extracted.records,

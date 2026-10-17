@@ -93,6 +93,11 @@ class LLMClient:
         self._retry_delay = retry_delay
         self._sleep = sleep
 
+    @property
+    def base_url(self) -> str:
+        """The endpoint's base URL (where requests go; the trust level reads its host)."""
+        return self._base_url
+
     async def complete(
         self,
         task: str,

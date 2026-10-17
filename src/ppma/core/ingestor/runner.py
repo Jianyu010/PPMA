@@ -13,6 +13,8 @@ from datetime import datetime
 
 from ppma.core.asking import Asks, Cost
 from ppma.core.decisions import BasisRef
+from ppma.core.flow.labels import Labeller
+from ppma.core.flow.load import load_labeller
 from ppma.core.ingestor.applying import (
     Pending,
     apply_all,
@@ -72,6 +74,10 @@ class Runner:
             thresholds=await self.registry.thresholds(),
             versions=await self.registry.versions(),
         )
+
+    async def labeller(self, space: str) -> Labeller:
+        """How ``space`` labels event sources now (ADR-0033): the asks are stamped with it."""
+        return await load_labeller(self.state, space)
 
     async def surfaces(self, space: str, registered: Registered) -> Surfaces:
         """The space's entries and open work as a working copy."""

@@ -102,3 +102,9 @@ def flow_of(
     """
     ids = list(bound) or list(surface)
     return labeller.pairs(entry_sources(entries, [*ids, *woke]))
+
+
+def active_sources(entries: Mapping[str, Entry]) -> frozenset[EventSource]:
+    """The sources of every active entry and what they link to: both surfaces, as a model that
+    is shown them whole sees them."""
+    return entry_sources(entries, [e.entry_id for e in entries.values() if e.active])

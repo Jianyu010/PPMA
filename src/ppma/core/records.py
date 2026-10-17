@@ -154,6 +154,7 @@ def dispatch_request_fields(request: DispatchRequest) -> dict[str, Any]:
         "deadline": request.deadline.isoformat() if request.deadline is not None else None,
         "sources": list(request.sources),
         "flow_sources": [source.model_dump() for source in request.flow_sources],
+        "sensitivity": (sorted(request.sensitivity) if request.sensitivity is not None else None),
     }
 
 
@@ -183,9 +184,14 @@ def dispatch_request(value: Mapping[str, Any]) -> DispatchRequest | None:
             deadline=datetime.fromisoformat(deadline) if isinstance(deadline, str) else None,
             sources=tuple(str(s) for s in value.get("sources", ())),
             flow_sources=flow_sources(value),
+            sensitivity=_sensitivity(value.get("sensitivity")),
         )
     except (KeyError, TypeError, ValueError, ValidationError):
         return None
+
+
+def _sensitivity(value: Any) -> frozenset[str] | None:
+    return frozenset(str(label) for label in value) if isinstance(value, list) else None
 
 
 def flow_sources(value: Mapping[str, Any]) -> tuple[EventSource, ...]:

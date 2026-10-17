@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ppma.api.auth import OWNER_TOKEN_PATH
+from ppma.bootstrap.trust import engine_trust
 from ppma.core.calibration import Calibrator
 from ppma.core.commander.commander import Commander
 from ppma.core.commit import Committer
@@ -34,10 +35,12 @@ from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.agents.routing import RoutingAgent
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.harness import Harness
+from ppma.hyper_agent.ports.trust import EngineTrust
 from ppma.runtime.ingress.router import Router
 from ppma.storage.ports.read import EventLedgerReader, StateReader
 
@@ -95,10 +98,14 @@ def build_agent(
     cassette: CassetteStore | None = None,
     inference_mode: str = "live",
     files: FileResolver | None = None,
+    trust: EngineTrust | None = None,
 ) -> Agent:
     """One agent per ``--agent`` kind, wrapped for record/replay when a cassette is given.
 
     ``files`` reads the ``files://`` URIs of imported files (the data directory's file store).
+    The engine sits behind the trust check (``trust``, else its kind's default level): a request
+    it is not cleared for is refused before it is sent, recorded too (ADR-0033). Replay sends
+    nothing, so it has no check.
     """
     if kind not in AGENTS:
         raise ValueError(f"unknown agent {kind!r}; known: {', '.join(AGENTS)}")
@@ -122,6 +129,9 @@ def build_agent(
                 "--agent openai needs PPMA_LLM_BASE_URL (an OpenAI-compatible endpoint)"
             )
         inner = OpenAIAgent(client, clock=clock, files=files)
+    if trust is None:
+        trust = engine_trust(kind, base_url=client.base_url if client is not None else None)
+    inner = ClearedAgent(inner, trust)
     if cassette is not None:
         return ReplayAgent(cassette, inner=inner, clock=clock)
     # One routing table (spec §13.2): every task on the same agent until a second one is configured.

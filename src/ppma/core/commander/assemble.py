@@ -262,6 +262,7 @@ class _Assembly:
             flow_sources=tuple(
                 sorted(sources, key=lambda source: (source.app or "", source.type or ""))
             ),
+            sensitivity=self._view.labeller.sensitivity(sources),
         )
 
     def plans(self, answered: CommanderAnswer) -> tuple[PlanOp, ...]:

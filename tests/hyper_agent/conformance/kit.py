@@ -36,13 +36,14 @@ from __future__ import annotations
 
 import asyncio
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from enum import StrEnum
 from typing import Any, Protocol
 
 import pytest
 
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.ports import (
     Agent,
     AnswerShape,
@@ -52,12 +53,15 @@ from ppma.hyper_agent.ports import (
     AskRequest,
     Attachment,
     ContextBlock,
+    EngineTrust,
     InferenceError,
     JsonShape,
+    NotClearedError,
     OptionsShape,
     PermanentInferenceError,
     Task,
     TextShape,
+    TrustLevel,
     is_transient,
 )
 
@@ -392,6 +396,24 @@ def check_budget(agent_factory: ScriptedAgentFactory) -> None:
     _expect_failure(agent, request, transient=True, label="budget")
 
 
+def check_trust(agent_factory: ScriptedAgentFactory) -> None:
+    """R6 (ADR-0033): sensitivity labels never change an adapter's answer, and behind the trust
+    check a request the engine is not cleared for is refused, permanently, before it is sent."""
+    stamped = replace(_request(JsonShape(SCHEMA)), sensitivity=frozenset({"health"}))
+    answer = _ask(agent_factory(EngineScript.ok_json(VALID_JSON)), stamped)
+    assert answer.json == VALID_JSON, "trust: a stamped request answers like any other"
+    cloud = ClearedAgent(
+        agent_factory(EngineScript.ok_json(VALID_JSON)), EngineTrust.of(TrustLevel.CLOUD)
+    )
+    with pytest.raises(NotClearedError, match="health"):
+        _ask(cloud, stamped)
+    cleared = ClearedAgent(
+        agent_factory(EngineScript.ok_json(VALID_JSON)),
+        EngineTrust.of(TrustLevel.CLOUD, ["health"]),
+    )
+    assert _ask(cleared, stamped).json == VALID_JSON, "trust: a cleared request goes through"
+
+
 class AgentConformance:
     """The ``ask``-port conformance suite; subclass it and override ``agent_factory``.
 
@@ -436,6 +458,10 @@ class AgentConformance:
         """R5: ``AskBudget.max_seconds`` bounds the call."""
         check_budget(agent_factory)
 
+    def test_trust(self, agent_factory: ScriptedAgentFactory) -> None:
+        """R6: labels are inert to the adapter; the trust check refuses what is not cleared."""
+        check_trust(agent_factory)
+
 
 __all__ = [
     "CHOSEN_OPTION",
@@ -461,4 +487,5 @@ __all__ = [
     "check_one_reask",
     "check_options_shape",
     "check_text_shape",
+    "check_trust",
 ]

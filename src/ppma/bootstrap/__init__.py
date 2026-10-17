@@ -36,6 +36,7 @@ from ppma.api.auth import Authenticator, DevTokenAuth, StrictAuth, owner_token
 from ppma.api.local import LocalState
 from ppma.bootstrap.data_dir import DataDir, default_data_dir
 from ppma.bootstrap.suite_guide import load_guide
+from ppma.bootstrap.trust import engine_trust
 from ppma.bootstrap.wiring import (
     AGENTS,
     build_agent,
@@ -52,6 +53,7 @@ from ppma.core.views import Views
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.agents.tally import TallyAgent
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.missions.sandbox import Sandbox
@@ -325,6 +327,8 @@ def build(
     cassette_reuse: bool = False,
     auth: str = "dev",
     sleep: Sleeper | None = None,
+    agent_trust: str | None = None,
+    agent_clear: Sequence[str] | None = None,
 ) -> FastAPI:
     """Wire the requested profile into a ready-to-serve FastAPI app (ADR-0031).
 
@@ -343,7 +347,9 @@ def build(
     plug-in. ``calibration`` loads a per-command-type calibrated confidence TOML. ``auth`` is
     ``dev`` (any token) or ``strict`` (ADR-0030: the owner token from
     ``ppma.api.auth.owner_token`` and minted app tokens). ``sleep`` replaces the wall-clock
-    sleeper (tests).
+    sleeper (tests). ``agent_trust`` and ``agent_clear`` are the engine's trust level and the
+    sensitive labels it may see (ADR-0033; defaults per agent kind, ``bootstrap.trust``); a
+    handed-in agent is ``local`` unless told otherwise.
     """
     if auth not in AUTH_MODES:
         raise ValueError(f"unknown auth {auth!r}; known: {', '.join(AUTH_MODES)}")
@@ -396,7 +402,14 @@ def build(
         directory.prepare()
         files = DiskFileStore(directory.files)
     inner = (
-        _with_cassette(agent_instance, store, inference)
+        _with_cassette(
+            ClearedAgent(
+                agent_instance,
+                engine_trust("handed-in", level=agent_trust or "local", cleared=agent_clear),
+            ),
+            store,
+            inference,
+        )
         if agent_instance
         else build_agent(
             agent,
@@ -406,6 +419,16 @@ def build(
             cassette=store,
             inference_mode=inference,
             files=files.resolve,
+            trust=(
+                engine_trust(
+                    agent,
+                    level=agent_trust,
+                    cleared=agent_clear,
+                    base_url=client.base_url if client is not None else None,
+                )
+                if agent_trust is not None or agent_clear is not None
+                else None
+            ),
         )
     )
     built_agent = TallyAgent(inner, mode=inference, cassette=store)

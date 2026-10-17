@@ -367,13 +367,18 @@ Routing (which agent answers which task, and which one reads which media class) 
 in `bootstrap`, and the task names are one registry: `hyper_agent/ports/tasks.py` holds `Task`
 and `check_route_key`. Every `AskRequest.task` comes from `Task`, and `RoutingAgent` checks each
 table key (and `Profile.routing` each mapping key) at construction, so a misspelt task or media
-class fails at startup instead of routing silently to the default agent. The fake agent is used by
+class fails at startup instead of routing silently to the default agent. **Engine trust**
+(ADR-0033, #159): the Core stamps every ask and dispatch envelope with the sensitivity labels of
+what informed it (`ports/trust.py`; unstamped counts as every sensitive label), and the engine
+behind each agent sits in a `ClearedAgent` that refuses, before sending, a request its trust level
+(`local`, `approved-cloud`, `cloud`; `--agent-trust`, `--agent-clear`) is not cleared for; the
+refusal is a permanent failure the Core records. The fake agent is used by
 all tests and by `ppma serve --profile fake`, the mock backend app repos develop against. The
 ports are internal and unversioned until they need to be published.
 
 **In HyperAgent** (planned, #162): routing and fallback chains (#156), vendor translation, strict
 answer validation and honest provenance (#155), timeouts, retries, rate limits and budgets (#157),
-record/replay per service class (#158), engine trust levels (#159), shadow runs (#160), and a
+record/replay per service class (#158), shadow runs (#160), and a
 conformance kit every adapter must pass (#161). **Never in HyperAgent:** the System-1 → System-2
 escalation decision, calibration (invariant 10), context selection, deciding what is true, committing.
 The core says *what* it asks (task, schema, structured context); HyperAgent decides *how* to phrase it

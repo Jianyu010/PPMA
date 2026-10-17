@@ -398,6 +398,16 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `/v0/spaces/{space}/flow` routes (contract, unreleased). Information back to its own app and
   `general` information need no clearance. Also fixed: a dispatch decided in an earlier wake
   round of one surface change was never started (`Handled.queued`).
+- 2026-10-17 — **Engine trust levels (#159, ADR-0033)**: every ask and dispatch envelope carries
+  the sensitivity labels of what informed it (`AskRequest.sensitivity`, also on blocks,
+  attachments, `ContextItem` and `DispatchEnvelope`; unstamped counts as every sensitive label).
+  Each engine sits behind `ClearedAgent`, which refuses with `NotClearedError` (permanent, nothing
+  sent) a request its trust level is not cleared for; the Core records it like any failed ask.
+  `ppma serve --agent-trust {local,approved-cloud,cloud} --agent-clear LABELS` (desktop:
+  `agent_trust`/`agent_clear`); defaults: `fake` and a loopback `openai` are local (all labels),
+  `claude-code` and `openai` cloud (`general` only), so a live install refuses health context until
+  the owner clears it. `make soak` clears all labels (synthetic data). An ingest commit now retries
+  as often as any model-free handler (8, was 3: a user's event could be recorded as failed).
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
@@ -565,6 +575,7 @@ make lint | types | arch | test      # individual steps of the gate
 make fmt                             # auto-fix formatting and lint
 make contracts                       # re-export contracts/generated/ (contracts-check verifies)
 uv run ppma serve                    # the real path: SQLite in ~/.local/share/ppma (--data-dir DIR)
+uv run ppma serve --agent claude-code --agent-clear health,personal  # what the engine may see (ADR-0033)
 uv run ppma serve --profile fake     # local backend: v0 Core on the fake agent (app-dev mock)
 open http://127.0.0.1:8765/app/      # PPMA's GUI, served by that backend (?sample=1 for samples)
 PPMA_SOURCE=. sh scripts/install.sh  # install this tree as the desktop app (macOS/Linux)

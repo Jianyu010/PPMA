@@ -15,6 +15,7 @@ from ppma.core.asking import Asks, Cost, now_block
 from ppma.core.commander import call, prompts
 from ppma.core.commander.answers import ExitAnswer
 from ppma.core.decisions import BasisRef
+from ppma.core.flow.labels import entry_sources
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.hyper_agent.ports.errors import TransientInferenceError
 from ppma.storage.ports.read import StateReader
@@ -57,7 +58,9 @@ async def check(
     basis: list[BasisRef] = [BasisRef("memory", entry_id)]
     basis.extend(BasisRef("plugin", ref) for ref in space_view.plugin_refs)
     try:
-        answer, raw = await asks.json(
+        shown = [entry_id, *(e.entry_id for e in space_view.external)]
+        labels = space_view.labeller.sensitivity(entry_sources(space_view.entries, shown))
+        answer, raw = await asks.labelled(labels).json(
             prompts.EXIT_TASK,
             prompts.EXIT_FRAMING,
             prompts.EXIT_QUESTION,

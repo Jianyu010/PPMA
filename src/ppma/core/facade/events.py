@@ -23,6 +23,7 @@ from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.dispatch_diagnostics import failure_fields
 from ppma.core.facade.commits import Commit, decision, label_delta
+from ppma.core.flow.labels import SENSITIVE
 from ppma.core.ingestor.ingestor import Ingestor, event_summary
 from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote
 from ppma.core.ingestor.surfaces import wake_key
@@ -311,7 +312,8 @@ class Events:
         """
         entries = await self._commit.entries(space)
         external, _ = split(entries.values(), await self._commit.registry.thresholds())
-        text, _answer = await self._asks.text(
+        # The turn is the user's own words, unlabelled: it carries every sensitive label.
+        text, _answer = await self._asks.labelled(SENSITIVE).text(
             Task.CONVERSE_REPLY,
             CONVERSE_FRAMING,
             "Reply to the user's turn.",
@@ -486,7 +488,9 @@ class Events:
             trigger=trigger_ref,
             causation_id=message.id,
             correlation_id=message.correlation_id,
-            attempts=3,
+            # A retry re-applies the cached verbs with no model call, so it gets the attempts of
+            # any model-free handler: with three, a wake and a dispatch's status updates landing
+            # in the window could record a user's event as failed (rule 1).
         )
 
 

@@ -7,6 +7,7 @@ from pathlib import Path
 import uvicorn
 
 from ppma.bootstrap import AUTH_MODES, INFERENCE_MODES, PROFILES, build
+from ppma.bootstrap.trust import TRUST_LEVELS, parse_cleared
 from ppma.bootstrap.wiring import AGENTS
 
 
@@ -46,6 +47,22 @@ def main(argv: list[str] | None = None) -> int:
     )
     serve.add_argument(
         "--agent-model", help="Model for --agent claude-code (default claude-sonnet-5-5)."
+    )
+    serve.add_argument(
+        "--agent-trust",
+        choices=TRUST_LEVELS,
+        help=(
+            "How far the agent's engine is trusted with your data (ADR-0033): local, "
+            "approved-cloud (a no-retention agreement) or cloud. Default: fake and a loopback "
+            "openai endpoint are local, everything else cloud."
+        ),
+    )
+    serve.add_argument(
+        "--agent-clear",
+        help=(
+            "Comma-separated sensitive labels the engine may see (health, financial, personal; "
+            "'none' for none). Default: local all, approved-cloud personal, cloud none."
+        ),
     )
     serve.add_argument(
         "--plugins", type=Path, help="Directory of suite plug-ins registered at startup."
@@ -88,6 +105,10 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--cassette is required with --inference record or replay")
         if args.cassette_reuse and args.inference != "record":
             parser.error("--cassette-reuse is only valid with --inference record")
+        try:
+            agent_clear = parse_cleared(args.agent_clear)
+        except ValueError as exc:
+            parser.error(str(exc))
         _log_to_stderr()
         app = build(
             args.profile,
@@ -101,6 +122,8 @@ def main(argv: list[str] | None = None) -> int:
             agent_model=args.agent_model,
             plugins=args.plugins,
             auth=args.auth,
+            agent_trust=args.agent_trust,
+            agent_clear=agent_clear,
         )
         uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0

@@ -30,10 +30,16 @@ function authMode(config, env) {
  * The `ppma` arguments of a sidecar: the default path (kept in ~/.local/share/ppma, ADR-0031),
  * always loopback, with the configured agent when there is one (else PPMA's own default).
  */
-function serveArgs({ port, auth, agent, agentModel }) {
+function serveArgs({ port, auth, agent, agentModel, agentTrust, agentClear }) {
   const args = ["serve", "--host", "127.0.0.1", "--port", String(port), "--auth", auth];
   if (agent) args.push("--agent", agent);
   if (agentModel) args.push("--agent-model", agentModel);
+  // What the engine may see of your data (ADR-0033); unset, PPMA's per-agent default applies.
+  if (agentTrust) args.push("--agent-trust", agentTrust);
+  if (agentClear !== null && agentClear !== undefined) {
+    const labels = Array.isArray(agentClear) ? agentClear.join(",") : String(agentClear);
+    args.push("--agent-clear", labels || "none");
+  }
   return args;
 }
 
