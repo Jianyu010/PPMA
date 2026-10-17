@@ -9,9 +9,9 @@ PPMA_UV_LOCK ?= --locked
 RUN := uv run $(PPMA_UV_LOCK)
 
 .DEFAULT_GOAL := check
-.PHONY: check lint fmt types arch test hygiene secrets nightly soak conformance-fake conformance-default contracts contracts-check contracts-breaking conformance contracts-ts review-tool-test security-suppressions
+.PHONY: check lint fmt types arch test hygiene secrets nightly soak conformance-fake conformance-default conformance-linking contracts contracts-check contracts-breaking conformance contracts-ts review-tool-test security-suppressions
 
-check: lint types arch test review-tool-test conformance-fake conformance-default contracts-check contracts-breaking security-suppressions ## Full gate = CI
+check: lint types arch test review-tool-test conformance-fake conformance-default conformance-linking contracts-check contracts-breaking security-suppressions ## Full gate = CI
 
 security-suppressions: ## Reject blanket nosec escapes in locked workspace source packages
 	$(RUN) python scripts/ci_suppression_gate.py
@@ -76,6 +76,9 @@ conformance-fake: ## Phase 2: boot the fake backend and run the conformance suit
 conformance-default: ## The same suite against the default path (SQLite) on a temporary --data-dir
 	$(RUN) python scripts/conformance_serve.py --profile default --auth dev
 	$(RUN) python scripts/conformance_serve.py --profile default --auth strict
+
+conformance-linking: ## Offline connector link/status/unlink against isolated strict PPMA
+	$(RUN) python scripts/conformance_linking.py
 
 conformance: ## Phase 2: run the conformance suite against PPMA_BASE_URL
 	$(RUN) pytest --pyargs ppma_conformance.suite

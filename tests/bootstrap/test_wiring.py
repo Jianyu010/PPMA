@@ -113,8 +113,6 @@ def test_build_wires_the_core_on_the_fake_agent(tmp_path: Path) -> None:
 def test_cli_serve_defaults_to_the_default_path_on_configured_engines(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import uvicorn
-
     import ppma.cli as cli
 
     seen: dict[str, Any] = {}
@@ -124,7 +122,7 @@ def test_cli_serve_defaults_to_the_default_path_on_configured_engines(
         return object()
 
     monkeypatch.setattr(cli, "build", fake_build)
-    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "_run_server", lambda *a, **k: None)
     assert cli.main(["serve"]) == 0
     assert seen["profile"] == "default"
     assert seen["agent"] == "configured"
