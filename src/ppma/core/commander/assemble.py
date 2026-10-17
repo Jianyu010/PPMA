@@ -18,7 +18,8 @@ is withheld too; and on the wake of the commit that marked it, when no ``ui.*`` 
 entry, the Core adds a ``ui.notify`` to the app the event came in (once; an unregistered app is
 recorded as unmet, never replaced by another app). A command's ``premises`` must each name a
 live, placed entry or a work record in view; one that does not is withheld with the premise
-named.
+named. A ``ui.*`` command may also name an unplaced entry as its premise: telling or asking the
+user about it is the point (ADR-0032 amendment 1).
 """
 
 import logging
@@ -126,15 +127,21 @@ class _Assembly:
             )
         return None
 
-    def _premise_note(self, premises: Sequence[str]) -> str | None:
-        """Why a command's declared premises do not hold, or ``None`` when they all resolve."""
-        unplaced = self._unplaced_note(premises)
-        if unplaced is not None:
-            return unplaced
+    def _premise_note(self, premises: Sequence[str], *, to_user: bool) -> str | None:
+        """Why a command's declared premises do not hold, or ``None`` when they all resolve.
+
+        For a ``ui.*`` command (``to_user``) an unplaced entry is a resolved premise: telling or
+        asking the user about it is what rule 12 allows (ADR-0032 amendment 1)."""
+        if not to_user:
+            unplaced = self._unplaced_note(premises)
+            if unplaced is not None:
+                return unplaced
         missing = [
             premise
             for premise in dict.fromkeys(premises)
-            if not self._placed(premise) and premise not in self._view.work
+            if not self._placed(premise)
+            and premise not in self._view.work
+            and not (to_user and premise in self.unplaced)
         ]
         if missing:
             return (
@@ -147,9 +154,10 @@ class _Assembly:
         """Validate one command; ``True`` when it became a draft."""
         reason = check_command(answered.target, answered.type, answered.args, self._view.manifests)
         ref = f"{answered.target}.{answered.type}"
+        to_user = answered.type.startswith(UI_PREFIX)
         if reason is None:
-            reason = self._premise_note(answered.premises)
-        if reason is None and not answered.type.startswith(UI_PREFIX):
+            reason = self._premise_note(answered.premises, to_user=to_user)
+        if reason is None and not to_user:
             reason = self._effect_note(answered.about)
         if reason is not None:
             self.miss(ref, reason)
@@ -272,7 +280,7 @@ class _Assembly:
                 text = self._view.entries[entry_id].claim.text
                 presupposes = self.unplaced[entry_id].presupposes
                 lines.append(
-                    f"{text}. It presupposes {presupposes}, which PPMA has no record of. "
+                    f"{text.rstrip('. ')}. PPMA has no record of {presupposes}. "
                     "Did you do this yourself?"
                 )
             self.command(
