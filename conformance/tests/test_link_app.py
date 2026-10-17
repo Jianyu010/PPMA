@@ -127,8 +127,8 @@ def test_an_unlink_that_cannot_stop_the_stream_answers_a_status(
         assert "did not stop" in result.json()["detail"]
         assert app.connection is None, "the link the fixture cannot stream is not kept"
     finally:
-        monkeypatch.setattr(app, "_reader", None)  # Nothing left for close() to join.
-        app.close()
+        app.close()  # A reader that would not stop must not hold up the endpoint's teardown.
+    assert not app.discovery.exists(), "the discovery record goes with the endpoint"
 
 
 class _StreamThatFailsWhileReading:
