@@ -1,9 +1,13 @@
 """Local PPMA Feed is an owner-only read projection of executed UI commands."""
 
+import asyncio
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 
+from ppma.api import feed as feed_module
+from ppma.api.app import stop_streams
 from ppma.bootstrap import build
 from ppma.storage.ports.read import CommitProvenance
 from ppma.storage.ports.write import StateChange
@@ -110,3 +114,54 @@ async def test_feed_requires_local_owner_and_does_not_explain_absent_items(
             headers=AUTH,
         )
         assert missing.status == 404
+
+
+@pytest.mark.anyio
+async def test_the_feed_stream_ends_when_the_server_stops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Shutdown ends the feed as well, rather than waiting on an open GUI tab (#495)."""
+    monkeypatch.setenv("PPMA_OWNER_TOKEN", OWNER)
+    app = build("fake", auth="strict")
+    async with app.router.lifespan_context(app):
+        status, _, body = await helpers.open_stream(app, "GET", "/_local/feed/events", headers=AUTH)
+        assert status == 200
+        assert (await anext(body)).startswith(b"data: ")
+        stop_streams(app)
+        async with asyncio.timeout(5):
+            rest = [chunk async for chunk in body]
+        assert rest == [], "the stream ended on the shutdown seam, without another frame"
+
+
+@pytest.mark.anyio
+async def test_a_second_feed_stream_reuses_the_read_this_window_already_made(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every open tab polls; the projection is listed once per window, not once per tab."""
+    monkeypatch.setenv("PPMA_OWNER_TOKEN", OWNER)
+    monkeypatch.setattr(feed_module, "FEED_REFRESH_SECONDS", 30.0)
+    app = build("fake", auth="strict")
+    async with app.router.lifespan_context(app):
+        reads: list[int] = []
+        listed = app.state.views.feed_items
+
+        async def counting(space: str) -> list[dict[str, Any]]:
+            reads.append(1)
+            items: list[dict[str, Any]] = await listed(space)
+            return items
+
+        monkeypatch.setattr(app.state.views, "feed_items", counting)
+        first_status, _, first = await helpers.open_stream(
+            app, "GET", "/_local/feed/events", headers=AUTH
+        )
+        second_status, _, second = await helpers.open_stream(
+            app, "GET", "/_local/feed/events", headers=AUTH
+        )
+        try:
+            assert first_status == second_status == 200
+            assert (await anext(first)).startswith(b"data: ")
+            assert (await anext(second)).startswith(b"data: ")
+            assert reads == [1], "the second stream reads nothing of its own inside the window"
+        finally:
+            await first.aclose()
+            await second.aclose()
