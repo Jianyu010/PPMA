@@ -5,8 +5,9 @@ import os
 import signal
 import socket
 import sys
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import httpx
 import pytest
@@ -193,6 +194,41 @@ def test_stop_reports_an_owned_service_that_did_not_exit(monkeypatch: pytest.Mon
         stop([{"pid": 123, "identity": "test", "name": "test"}])
 
 
+def test_ready_honors_stop_request_before_http_probe(tmp_path: Path) -> None:
+    cancel = tmp_path / "stop-requested.json"
+    cancel.write_text("{}", encoding="utf-8")
+
+    class Client:
+        def get(self, _: str) -> None:
+            raise AssertionError("cancelled readiness must not issue an HTTP request")
+
+    with pytest.raises(RuntimeError, match="cancelled by stop request"):
+        demo.ready(Client(), "http://127.0.0.1:8765/app/", [], cancel)  # type: ignore[arg-type]
+
+
+def test_stop_demo_requests_cancel_when_start_lock_is_busy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "settings.json"
+    events: list[tuple[str, bool]] = []
+
+    @contextmanager
+    def fake_lock(lock_path: Path, *, blocking: bool = False) -> Iterator[None]:
+        events.append((lock_path.name, blocking))
+        if lock_path.name == "startup.lock" and not blocking:
+            raise RuntimeError("Another demo launcher command is already running.")
+        if lock_path.name == "startup.lock" and blocking:
+            assert (tmp_path / "stop-requested.json").exists()
+        yield
+
+    monkeypatch.setattr(demo, "launcher_lock", fake_lock)
+    monkeypatch.setattr(demo, "stop", lambda _: None)
+    demo.stop_demo(path)
+    assert ("startup.lock", False) in events
+    assert ("startup.lock", True) in events
+    assert not (tmp_path / "stop-requested.json").exists()
+
+
 @pytest.fixture
 def startup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     suite = tmp_path / "suite"
@@ -256,6 +292,17 @@ def test_start_keeps_owner_and_model_secrets_out_of_apps(startup: dict[str, Any]
     records = json.loads((startup["path"].parent / "processes.json").read_text())
     assert len(records) == 7
     assert "model-secret" not in json.dumps(records)
+
+
+def test_start_rechecks_each_service_port_immediately_before_spawn(
+    startup: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checks: list[list[int]] = []
+    monkeypatch.setattr(demo, "check_ports", lambda ports: checks.append(list(ports)))
+    demo.start(startup["path"], open_pages=False)
+    all_ports = [8765, *demo.APPS.values(), 8099]
+    assert checks[0] == all_ports
+    assert checks[1:] == [[8765], *[[port] for port in demo.APPS.values()], [8099]]
 
 
 def test_browser_failure_does_not_stop_ready_services(
