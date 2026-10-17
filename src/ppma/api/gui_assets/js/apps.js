@@ -13,15 +13,33 @@ const STATUS = {
 
 const SOURCE_LABEL = { this_machine: "On this computer", network: "On your network", bridge: "Bridge connector" };
 
+const stableLinks = (links) =>
+  JSON.stringify(
+    links.map(({ app_id, name, kind, shares, status, status_detail, contract_version, linked_at }) => ({
+      app_id,
+      name,
+      kind,
+      shares,
+      status,
+      status_detail,
+      contract_version,
+      linked_at,
+    })),
+  );
+
 export function renderApps(root) {
   const state = { links: [], view: "grid", candidates: null, selected: null, message: null, busy: false };
   let disposed = false;
+  let pollBusy = false;
 
   const load = async () => {
+    pollBusy = true;
     try {
       state.links = await apps.list();
     } catch (error) {
       state.message = describe(error);
+    } finally {
+      pollBusy = false;
     }
     draw();
   };
@@ -235,10 +253,11 @@ export function renderApps(root) {
   draw();
   load();
   const timer = setInterval(async () => {
-    if (disposed || state.busy || state.view === "pick") return;
+    if (disposed || state.busy || pollBusy || state.view === "pick") return;
+    pollBusy = true;
     try {
       const links = await apps.list();
-      if (disposed || state.busy || state.view === "pick" || JSON.stringify(links) === JSON.stringify(state.links)) return;
+      if (disposed || state.busy || state.view === "pick" || stableLinks(links) === stableLinks(state.links)) return;
       state.links = links;
       if (state.selected) state.selected = links.find((link) => link.app_id === state.selected.app_id) ?? state.selected;
       draw();
@@ -247,6 +266,8 @@ export function renderApps(root) {
         state.message = describe(error);
         draw();
       }
+    } finally {
+      pollBusy = false;
     }
   }, 3000);
   return () => { disposed = true; clearInterval(timer); };
