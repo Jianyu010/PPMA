@@ -443,7 +443,7 @@ Commands include their decision ids for explanation; model provenance (`model`) 
 are in the decision basis (§7). The Core calibrates every emitted confidence (`--calibration` loads the suite's priors,
 ADR-0013), never a raw model number. App-side mail confirmation remains required.
 
-### App availability (0.5.0; #391)
+### App availability (0.6.0; #391)
 
 `app` is a reserved namespace. A connector reports upstream availability via `app.status`
 on the ordinary `/messages` route, with its own app token; it cannot report for another

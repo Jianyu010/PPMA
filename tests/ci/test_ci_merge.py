@@ -13,6 +13,8 @@ from scripts import ci_merge
 from scripts.ci_gate import HOLD, LABEL, GitHub
 from scripts.ci_merge import QUEUE, Pull, Step, apply, facts, plan
 
+REQUIRED = ["check", "hygiene"]
+
 
 def _pull(
     number: int,
@@ -156,6 +158,18 @@ class FakeGitHub(GitHub):
             return None
         if path.startswith("/pulls?state=open"):
             return list(self.pulls.values()) if "page=1" in path else []
+        if path.startswith("/commits/") and "/check-runs" in path:
+            sha = path.split("/")[2]
+            pull = next(p for p in self.pulls.values() if p["head"]["sha"] == sha)
+            checks = pull.get("checks", {"check": "success", "hygiene": "success"})
+            return {
+                "check_runs": [
+                    {"name": name, "status": "completed", "conclusion": state, "started_at": "t"}
+                    if state != "in_progress"
+                    else {"name": name, "status": "in_progress", "started_at": "t"}
+                    for name, state in checks.items()
+                ]
+            }
         if path.startswith("/commits/") and path.endswith("/status"):
             sha = path.split("/")[2]
             pull = next(p for p in self.pulls.values() if p["head"]["sha"] == sha)
@@ -199,12 +213,29 @@ def test_facts_read_gate_behind_and_the_person_rule() -> None:
             _api_pull(8, draft=True),
         ]
     )
-    got = {p.number: p for p in facts(gh)}
+    got = {p.number: p for p in facts(gh, REQUIRED)}
     assert (got[5].gate, got[5].behind, got[5].person) == ("success", False, None)
     assert got[6].behind
     assert got[6].person is not None
     assert got[7].gate == "pending"
     assert got[8].draft
+
+
+def test_a_green_gate_counts_only_while_tier1_still_passes() -> None:
+    """A check running again (a re-run, hygiene after an edit) holds the merge until it passes."""
+    gh = FakeGitHub(
+        [
+            _api_pull(5, checks={"check": "success", "hygiene": "in_progress"}),
+            _api_pull(6, checks={"check": "failure", "hygiene": "success"}),
+            _api_pull(7),
+        ]
+    )
+    got = {p.number: p.gate for p in facts(gh, REQUIRED)}
+    assert got == {5: "pending", 6: "pending", 7: "success"}
+    reader = FakeGitHub([_api_pull(5), _api_pull(6), _api_pull(7)])
+    got = {p.number: p.gate for p in facts(gh, REQUIRED, reader)}
+    assert got == {5: "success", 6: "success", 7: "success"}  # check runs come from ``checks``
+    assert _actions(plan(facts(gh, REQUIRED), can_update=True)) == [("merge", 7)]
 
 
 def test_apply_merges_pinned_to_the_head_and_dispatches_the_release() -> None:
@@ -242,7 +273,7 @@ def test_a_refused_merge_is_commented_once_per_head_not_raised() -> None:
 
 def test_facts_see_a_conflict_on_a_pending_pr_and_it_is_commented_once() -> None:
     gh = FakeGitHub([_api_pull(5, gate="pending", conflicts=True)])
-    (pull,) = facts(gh)
+    (pull,) = facts(gh, REQUIRED)
     assert pull.conflicts
     steps = plan([pull], can_update=True)
     apply(gh, steps, "run")

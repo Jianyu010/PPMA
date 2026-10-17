@@ -262,7 +262,7 @@ releases. This amendment says how, and what each step replaces.
 
 ### Amendment 3 as built
 
-- **Point 2 (#441).** The merger is the `merge` job of `gate.yml`, in its own script
+- **Point 2 (#441).** The merger is the `merge` job of `gate-queue.yml`, in its own script
   (`scripts/ci_merge.py`, which applies the automatic route's "needs a person" rule from
   `ci_gate.py` without changing that shared script). The queue's front carries the label
   `merge-queue`, so "one at a time" survives between runs: while the front is being judged again no
@@ -278,16 +278,35 @@ releases. This amendment says how, and what each step replaces.
   the merge token starts the release's own push trigger). (c) GitHub starts no `pull_request`
   workflow for a PR that conflicts with its base, so such a PR would sit with no tier 1 at all; the
   merger comments once per head asking for `main` to be merged in.
+- **Two workflow files (#500).** GitHub lists every job of a PR's `pull_request_target` run on
+  the PR, so jobs that only run on other events showed there as skipped checks. `gate.yml` keeps
+  only that run (`guard`, with `finish` as its last step); `revoke`, the automatic route and the
+  merger are `gate-queue.yml`, whose `workflow_run`, schedule and dispatch runs belong to `main`'s
+  commit. The merger now wakes when a Gate run ends (it used to run on the `ready`, `hold` and
+  ready-for-review events of that same run). Decision 3 is unchanged: both files run `main`'s
+  scripts and no PR code. In the same change a tier-1 run that *starts* stopped waking the queue:
+  `revoke` setting the gate pending at every start was two runner jobs per push, nearly always on a
+  head whose gate was already pending. Only an unsuccessful end fails the gate now, and the merger
+  checks the tier-1 runs on the head itself (with the workflow's token, which can read checks; the
+  merge token is not given the Checks permission) before it trusts a green gate, so a re-run or a hygiene
+  re-check on a green head holds the merge until it passes. (`ci_gate.py`'s docstring still
+  describes the start case; the script is shared with the suite and its `revoke` still handles
+  it.)
 - **Point 3 (#442).** The `soak` job is in `nightly.yml` but runs only when the owner sets the
-  repository variable `SOAK_NIGHTLY=true` (or a dispatch asks for it). The owner's choice of
-  model was still open while it was built, so everything is a repository variable, with these
-  defaults: `claude-code` with `claude-sonnet-5-5` (not `openai` through the box's gateway;
-  `SOAK_AGENT=openai` with `SOAK_LLM_BASE_URL` selects that), a cap of 300 model calls a night,
-  and the `ppma-gate` pool (not a dedicated `ppma-soak` runner; `SOAK_RUNNER` names one once it
-  exists). Turning it on needs a `claude` login for the runner's user on hp-laptop. The cap
-  counts every attempt at the engine edge, under the call policy (failed attempts and retries
-  included): past it every attempt is refused as `BudgetExhaustedError`, the soak skips the phases
-  still to come, and its `call_cap` check fails the night.
+  repository variable `SOAK_NIGHTLY=true` (or a dispatch asks for it). As the amendment says, the
+  agent is `openai` through the box's model gateway (`SOAK_LLM_BASE_URL`, default
+  `http://127.0.0.1:18081/v1`, the csi-relay that also serves the OpenCode reviewer and adds the API
+  key), with no `claude` login. The owner may instead point it at the gateway and put
+  `PPMA_LLM_API_KEY` in the `ppma-gate` runner's environment; the workflow never sets the key, the
+  job inherits it. The model defaults to PPMA's `DEFAULT_LLM_MODEL`; unset, the step warns that the
+  night's meal photo then checks no picture path, and the owner sets `SOAK_MODEL` to one that can
+  see pictures; another `SOAK_AGENT` without `SOAK_MODEL` fails the step. The first build defaulted to
+  `claude-code`, corrected by the owner the same day. Not as the amendment says: the job runs on the
+  `ppma-gate` pool until a dedicated `ppma-soak` runner exists (`SOAK_RUNNER` names it then). The
+  cap is 300 model calls a night by default (`SOAK_MAX_CALLS`) and counts every attempt at the
+  engine edge, under the call policy (failed attempts and retries included): past it every attempt
+  is refused as `BudgetExhaustedError`, the soak skips the phases still to come, and its `call_cap`
+  check fails the night.
 - **Point 4 (#443), first step.** The release runs from `main` with no tag push, but nothing
   opens the release PR yet: a person bumps `contracts/pyproject.toml` and dates the CHANGELOG
   section in an ordinary PR. A PR opened or a branch pushed with the workflow's `GITHUB_TOKEN`
