@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS outbox (
     space      TEXT NOT NULL,
     payload    TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS outbox_space_seq ON outbox (space, seq);
 CREATE TABLE IF NOT EXISTS kv (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -247,17 +248,49 @@ class Store:
         with self._conn:
             self.enqueue_message(self._conn, message_id, space, payload_json)
 
-    def pending_messages(self) -> list[tuple[int, str, str, str]]:
-        """Return ``(seq, message_id, space, payload_json)`` for every undelivered message."""
-        rows = self._conn.execute(
-            "SELECT seq, message_id, space, payload FROM outbox ORDER BY seq"
-        ).fetchall()
+    def pending_messages(
+        self,
+        *,
+        space: str | None = None,
+        limit: int | None = None,
+        through_seq: int | None = None,
+    ) -> list[tuple[int, str, str, str]]:
+        """Undelivered envelopes in sequence order; optionally one bounded space snapshot."""
+        clauses: list[str] = []
+        parameters: list[str | int] = []
+        if space is not None:
+            clauses.append("space = ?")
+            parameters.append(space)
+        if through_seq is not None:
+            clauses.append("seq <= ?")
+            parameters.append(through_seq)
+        query = "SELECT seq, message_id, space, payload FROM outbox"
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY seq"
+        if limit is not None:
+            if limit < 1:
+                raise ValueError("outbox limit must be positive")
+            query += " LIMIT ?"
+            parameters.append(limit)
+        rows = self._conn.execute(query, parameters).fetchall()
         return [(row["seq"], row["message_id"], row["space"], row["payload"]) for row in rows]
+
+    def outbox_head(self, space: str) -> int:
+        """Latest queued sequence for one space, or zero for an empty outbox."""
+        row = self._conn.execute(
+            "SELECT COALESCE(MAX(seq), 0) FROM outbox WHERE space = ?", (space,)
+        ).fetchone()
+        return int(row[0])
+
+    def delete_messages(self, sequences: Iterable[int]) -> None:
+        """Acknowledge one delivered batch atomically; never delete newly appended rows."""
+        with self.transaction() as conn:
+            conn.executemany("DELETE FROM outbox WHERE seq = ?", ((seq,) for seq in sequences))
 
     def delete_message(self, seq: int) -> None:
         """Drop an outbox row once its POST succeeded."""
-        with self._conn:
-            self._conn.execute("DELETE FROM outbox WHERE seq = ?", (seq,))
+        self.delete_messages((seq,))
 
     # ---------------------------------------------------------------- policy
 
