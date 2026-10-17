@@ -13,6 +13,9 @@ dependencies = [
     "keyring>=25",
 ]
 
+[project.scripts]
+ppma-code = "ppma_code.main:main"
+
 [tool.uv.sources]
 ppma-bridge = { path = "../../bridge", editable = true }
 
