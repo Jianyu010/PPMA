@@ -278,7 +278,7 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
 | Trigger | Example |
 |---|---|
 | An external surface change | a situation entry created, updated or retired; an entry crossing into the external surface |
-| An answer or outcome tied to open work | a query answer, an answered ask, a mission report |
+| An answer or outcome tied to open work | a query answer, an answered ask, a mission report, a command that went silent |
 | A plan step falling due | "review the readings every 12 h"; "set monitoring back to normal on Tue 10:00" |
 | An entry's `until` passing | the exit check (§9) |
 | Batch intake finished | §6.5 |
@@ -298,6 +298,14 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
 - No separate scoring call and no second gate: if the model issues a command, it goes out.
 - `about` binds each command, dispatch and plan to the entries it serves. Answers come back to
   those entries' open work, and the next wake continues the plan instead of re-deriving it (#254).
+- **Open work** (#377) is the Commander's record of what PPMA did and what came of it: one record
+  per issued command or dispatch, written by the facade (never a model) and never on `about_me`.
+  Its status is `open`, `answered` (an outcome or report came back), `silent` (the deadline passed
+  with no outcome, ADR-0011) or `settled`. The wake an answer or a silence causes shows that
+  record in `WOKE_BY`; every record not yet settled is in `OPEN_WORK` and in its entries'
+  `open_work`. The decision that saw a finished record (`answered` or `silent`) settles it, unless
+  work of the decision that issued it is still open, so the answers a held mission waits for
+  stay together (§8.6). The skeleton keeps every record for good.
 
 ### 8.3 Tool choice
 

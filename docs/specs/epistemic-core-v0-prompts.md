@@ -26,7 +26,7 @@ then the answer shape. Context blocks are JSON unless noted.
 | `WOKE_BY` | what woke the Commander: the changed entries, the outcome or answer, the due plan step, the entry whose `until` passed; after a restart, kind `missed` names the plans and entries whose timers fell due while PPMA was down (ADR-0031) |
 | `TOOLS` | per app: its tools with their argument schemas and the app's usage instructions; plus the standard `ui.*` commands |
 | `GUIDE` | the suite guide (plain text) |
-| `OPEN_WORK` | open commands (with answers so far) and active plans of the entries in view |
+| `OPEN_WORK` | commands and dispatches not yet settled (`open`, `answered` or `silent`, with answers so far) and active plans |
 
 ## Shared preamble
 

@@ -287,6 +287,17 @@ async def records(app: FastAPI, prefix: str, space: str = SPACE) -> dict[str, di
     return {r.key: dict(r.value) for r in await state_of(app).list(space, prefix=prefix)}
 
 
+async def work_settled(app: FastAPI, work_id: str, space: str = SPACE) -> dict[str, Any]:
+    """The work record of ``work_id`` once a Commander decision has closed it (#377)."""
+
+    async def settled() -> dict[str, Any] | None:
+        record = (await records(app, "surface/work/", space)).get(f"surface/work/{work_id}")
+        return record if record is not None and record["status"] == "settled" else None
+
+    found: dict[str, Any] = await wait_for(settled)
+    return found
+
+
 def manifest(app: str = "notes", *tools: str) -> AppManifest:
     """A manifest declaring ``<app>.add_block`` plus any extra tool names."""
     names = (f"{app}.add_block", *tools)
