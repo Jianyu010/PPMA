@@ -209,7 +209,7 @@ export function renderModel(root) {
       select && h("p", { class: "hint" }, meta.hint),
       ...fields,
       !isApi && meta.cli && h("p", { class: "hint mono" }, `$ ${meta.cli}  ·  login checked when you test`),
-      view.detail && view.kind && !isDirty(slot) && h("p", { class: `detail status-${view.status}` }, view.detail),
+      view.detail && view.kind && !isDirty(slot) && h("p", { class: `detail status-${view.status}`, "data-engine-detail": slot }, view.detail),
       messageFor(slot),
       h(
         "div",
@@ -336,11 +336,29 @@ export function renderModel(root) {
   };
 
   const refreshTestAvailability = (slot) => {
-    // Update only this button; redrawing on input would drop focus/caret.
+    // Update in place: redrawing while typing would lose focus and the caret.
     const button = root.querySelector(`[data-engine-test="${slot}"]`);
     if (button) {
       button.disabled = state.busy !== null || !isTestable(slot);
       button.title = !isTestable(slot) ? "Enter a model URL and model name to test." : "";
+    }
+    const draft = isDirty(slot);
+    const view = state[slot] ?? { kind: null, status: "not_configured" };
+    const status = draft ? "untested" : view.status;
+    const pill = root.querySelector(`[data-engine-status="${slot}"]`);
+    if (pill) {
+      pill.className = `status status-${status}`;
+      const label = pill.querySelector(".engine-status-label");
+      if (label) label.textContent = draft ? "Not saved" : (STATUS_TEXT[status] ?? status);
+    }
+    // The old saved engine's diagnostic must not be presented as draft health.
+    const detail = root.querySelector(`[data-engine-detail="${slot}"]`);
+    if (detail?.matches?.(`[data-engine-detail="${slot}"]`)) detail.hidden = draft;
+    // An earlier probe tested a *different* form; discard its result on input.
+    if (state.message?.slot === slot) {
+      state.message = null;
+      const message = root.querySelector(`[data-engine-message="${slot}"]`);
+      if (message?.matches?.(`[data-engine-message="${slot}"]`)) message.remove();
     }
   };
 
