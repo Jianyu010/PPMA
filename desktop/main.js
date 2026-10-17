@@ -168,9 +168,13 @@ async function ensurePpma() {
     stream.on("error", () => {}); // a torn-down pipe loses output; it must not crash the shell
   }
   let exited = null;
-  sidecar.on("exit", () => {
+  sidecar.on("exit", (code, signal) => {
     sidecar = null;
     refreshTray();
+    // Pipes a grandchild still holds would delay "close": don't wait the whole 30 s for it.
+    setTimeout(() => {
+      exited ??= `PPMA exited (${signal ?? code})`;
+    }, 1000);
   });
   // Explain the exit on "close", not "exit": only then is the child's output fully read.
   sidecar.on("close", (code, signal) => {

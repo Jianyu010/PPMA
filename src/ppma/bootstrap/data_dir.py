@@ -16,6 +16,7 @@ It holds a person's memory, so it is private: the directories are ``0700`` and t
 The automatic backup lives outside it, in ``<data dir>-backup`` (``bootstrap.backups``, #461).
 """
 
+import contextlib
 import errno
 import os
 import sys
@@ -109,9 +110,10 @@ class DataDir:
     def release(self) -> None:
         """Drop the lock (the server stopped); the pid goes first, so no one reads a stale one."""
         if self._lock is not None:
-            self._lock.seek(0)
-            self._lock.truncate()
-            self._lock.flush()
+            with contextlib.suppress(OSError):  # best effort: the unlock below must still run
+                self._lock.seek(0)
+                self._lock.truncate()
+                self._lock.flush()
             if sys.platform == "win32":
                 self._lock.seek(0)
                 msvcrt.locking(self._lock.fileno(), msvcrt.LK_UNLCK, 1)
