@@ -547,6 +547,14 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     `(source app, label)` its target is not cleared for (not its own app, not `general`, not
     pinned `full` by the owner) is withheld as unmet; an undecided pair is recorded as a pending
     flow. The rule 2 acknowledgement then carries the Core's own words instead of the review.
+    Each held label is also a `flow_hold` basis ref (`<label>/<target>`, the owner's answer
+    `ask` or `deny`), so how often the policy blocks is counted (`/_local/status.flow`, the
+    soak). When the owner pins a pair to `full` that PPMA held commands for (pending, or `deny`
+    before), the same decision commits a wake record of kind `flow_cleared` whose text names the
+    pair, so the Commander decides again on what it held (#437); `deny` and `ask` never wake.
+    `ask` starts a pair over: a hold under `deny` leaves no pending record, so after `deny` →
+    `ask` → `full` the held work is decided again on the next wake, as before #437.
+    A `ui.*` command to an app the waking event came in is not checked (ADR-0033 Amendment 1).
 
 ## 15. Concurrency, ordering, failures
 

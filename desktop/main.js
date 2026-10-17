@@ -3,9 +3,10 @@
 // - Attaches to a PPMA already listening on the configured port, or starts one as a sidecar.
 // - Closing the window hides it; PPMA keeps running. Quit is explicit (tray / menu bar / Cmd-Q).
 // - Starts its sidecar with `--auth strict` (ADR-0030) unless told otherwise (PPMA_AUTH / "auth").
-// - Hands the owner token (PPMA_OWNER_TOKEN, else ~/.config/ppma/setup-token) to the page over IPC, only
-//   while the server on the port is the sidecar this shell started (a 200 on /app/ proves nothing
-//   about who is listening). An attached PPMA gets no token unless PPMA_TRUST_ATTACHED=1 (dev).
+// - Hands the owner token (PPMA_OWNER_TOKEN, else ~/.config/ppma/setup-token) to the page over IPC
+//   only after a loopback server proves knowledge of that token with a fresh HMAC challenge.
+//   A 200 on /app/ alone proves nothing. Old/unverified servers fail closed; PPMA_TRUST_ATTACHED=1
+//   is an explicit development override, not a production default.
 //   No Node in the page: contextIsolation + sandbox.
 //
 // Config: ~/.config/ppma/desktop.json (written by scripts/install.sh), overridden by env:
@@ -15,19 +16,34 @@
 //   PPMA_AGENT_MODEL  its model                     ("agent_model"; optional)
 //   PPMA_AGENT_TRUST  its engine's trust level      ("agent_trust"; local, approved-cloud, cloud)
 //   PPMA_AGENT_CLEAR  labels the engine may see     ("agent_clear"; e.g. "health,personal", or [])
+//   PPMA_BACKUP_DIR   where the automatic backup goes ("backup_dir"; default
+//                     ~/.local/share/ppma-backup, "none" turns it off; #461)
+//                     The app's Backup and export page can move it to another disk: a folder
+//                     picker, then "backup_dir" in desktop.json and a sidecar restart (#464).
 //   "path" in desktop.json: a directory put first on the sidecar's PATH (where `claude` is)
 //   PPMA_AUTH     auth for a sidecar it starts      (default "strict"; "dev" for app development)
 //   PPMA_TRUST_ATTACHED=1  hand the setup token to a PPMA this shell didn't start (development)
 
 "use strict";
 
-const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, shell } = require("electron");
+const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { authMode, desktopAgent, ownerToken, serveArgs, sidecarPath } = require("./sidecar");
+const { applyMove, backupFolder, checkMove, sameDisk, writeBackupDir } = require("./backup");
+const { rotatingLog } = require("./logfile");
+const {
+  authMode,
+  desktopAgent,
+  ownerToken,
+  serveArgs,
+  sidecarPath,
+  staleLockReason,
+  stopSidecar,
+  verifyAttachedOwner,
+} = require("./sidecar");
 
 const CONFIG_DIR = path.join(os.homedir(), ".config", "ppma");
 const config = readConfig();
@@ -37,6 +53,9 @@ const AGENT_MODEL = process.env.PPMA_AGENT_MODEL || config.agent_model || null;
 const AGENT_TRUST = process.env.PPMA_AGENT_TRUST || config.agent_trust || null;
 // An empty variable is unset, like the others; "none" (or [] in desktop.json) clears nothing.
 const AGENT_CLEAR = process.env.PPMA_AGENT_CLEAR || config.agent_clear || null;
+let backupDir = process.env.PPMA_BACKUP_DIR || config.backup_dir || null; // the page may move it
+// The sidecar's data directory: PPMA's default path (ADR-0031); the backup's disk is compared to it.
+const DATA_DIR = path.join(os.homedir(), ".local", "share", "ppma");
 const AUTH = authMode(config, process.env);
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const HOME_URL = `${ORIGIN}/app/`;
@@ -46,6 +65,7 @@ let tray = null;
 let refreshTray = () => {}; // rebuilds the tray menu once it exists
 let sidecar = null; // the PPMA process we started, if any
 let quitting = false;
+let stopping = null; // the sidecar's stop, once quitting started it
 
 function readConfig() {
   try {
@@ -93,7 +113,21 @@ function portAnswers() {
 }
 
 async function ensurePpma() {
-  if (await ppmaIsUp()) return { ok: true };
+  if (await ppmaIsUp()) {
+    // An HTTP 200 on /app/ is not evidence that an attached process is PPMA.
+    // Fail at startup rather than presenting a GUI that can never Save/Test.
+    const token = ownerToken(CONFIG_DIR, process.env);
+    if (
+      process.env.PPMA_TRUST_ATTACHED !== "1"
+      && !(await verifyAttachedOwner(ORIGIN, token))
+    ) {
+      return {
+        ok: false,
+        reason: `PPMA is already running on port ${PORT}, but it appears to be an older or incompatible version. Quit the existing PPMA process and reopen the PPMA desktop app to finish updating.`,
+      };
+    }
+    return { ok: true };
+  }
   const logDir = app.getPath("logs");
   fs.mkdirSync(logDir, { recursive: true });
   const logPath = path.join(logDir, "ppma.log");
@@ -104,7 +138,6 @@ async function ensurePpma() {
       reason: `Another program (or an older PPMA without the app) is using port ${PORT}. Stop it, or set "port" in ~/.config/ppma/desktop.json.`,
     };
   }
-  const log = fs.openSync(logPath, "a");
   const command = ppmaCommand();
   const args = serveArgs({
     port: PORT,
@@ -113,27 +146,56 @@ async function ensurePpma() {
     agentModel: AGENT_MODEL,
     agentTrust: AGENT_TRUST,
     agentClear: AGENT_CLEAR,
+    backupDir,
   });
+  // The child's output comes through a pipe so this process can rotate the file (5 x 5 MB, #456).
+  let log = null;
   try {
-    fs.writeSync(log, `\n--- ${new Date().toISOString()} starting: ${command} ${args.join(" ")}\n`);
+    log = rotatingLog(logPath);
+    log.write(`\n--- ${new Date().toISOString()} starting: ${command} ${args.join(" ")}\n`);
     const env = { ...process.env, PATH: sidecarPath(os.homedir(), process.env.PATH, config.path) };
-    sidecar = spawn(command, args, { stdio: ["ignore", log, log], env });
+    sidecar = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], env });
   } catch (error) {
+    log?.close();
     return { ok: false, logPath, reason: String(error) };
-  } finally {
-    fs.closeSync(log); // the child has its own copy
+  }
+  let output = ""; // the last few KB, to explain an early exit
+  for (const stream of [sidecar.stdout, sidecar.stderr]) {
+    stream.on("data", (chunk) => {
+      log.write(chunk);
+      output = (output + chunk.toString("utf8")).slice(-4096);
+    });
+    stream.on("error", () => {}); // a torn-down pipe loses output; it must not crash the shell
   }
   let exited = null;
   sidecar.on("exit", (code, signal) => {
-    exited = `PPMA exited (${signal ?? code})`;
     sidecar = null;
     refreshTray();
+    // Pipes a grandchild still holds would delay "close": don't wait the whole 30 s for it.
+    setTimeout(() => {
+      exited ??= `PPMA exited (${signal ?? code})`;
+    }, 1000);
+  });
+  // Explain the exit on "close", not "exit": only then is the child's output fully read.
+  sidecar.on("close", (code, signal) => {
+    log.close();
+    exited ??= staleLockReason(output, PORT) ?? `PPMA exited (${signal ?? code})`;
   });
   sidecar.on("error", (error) => {
     exited = `Couldn't start ${command}: ${error.message}`;
   });
   for (let i = 0; i < 60 && exited === null; i += 1) {
-    if (await ppmaIsUp()) return { ok: true };
+    if (await ppmaIsUp()) {
+      const token = ownerToken(CONFIG_DIR, process.env);
+      if (process.env.PPMA_TRUST_ATTACHED === "1" || await verifyAttachedOwner(ORIGIN, token)) {
+        return { ok: true };
+      }
+      return {
+        ok: false,
+        logPath,
+        reason: "PPMA needs an update before model settings can be used. Quit PPMA, update the installed PPMA service, and reopen the desktop app.",
+      };
+    }
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   return { ok: false, logPath, reason: exited ?? "PPMA didn't answer within 30 seconds" };
@@ -244,15 +306,99 @@ function createTray() {
   if (process.platform !== "darwin") tray.on("click", showWindow);
 }
 
-/** True while the port is served by the PPMA we spawned (or the user opted into trusting it). */
-function trustedServer() {
-  return sidecar !== null || process.env.PPMA_TRUST_ATTACHED === "1";
+/**
+ * Never hand the owner credential to an arbitrary process occupying the PPMA
+ * port. An attached (or restarted) server must prove that it knows the same
+ * secret first. PPMA_TRUST_ATTACHED is an explicit, insecure dev override.
+ */
+ipcMain.handle("ppma:setup-token", async (event) => {
+  if (!event.senderFrame || !event.senderFrame.url.startsWith(ORIGIN + "/")) return null;
+  const token = ownerToken(CONFIG_DIR, process.env);
+  if (!token) return null;
+  if (process.env.PPMA_TRUST_ATTACHED === "1") return token;
+  return (await verifyAttachedOwner(ORIGIN, token)) ? token : null;
+});
+
+/** Only PPMA's own page (the main window on PPMA's origin) may ask the shell about the backup. */
+const fromPage = (event) => Boolean(event.senderFrame && event.senderFrame.url.startsWith(ORIGIN + "/"));
+
+/** Stop the sidecar this shell started and start it again (with the current backupDir). */
+async function restartSidecar() {
+  const old = sidecar;
+  if (old) {
+    await new Promise((resolve) => {
+      const force = setTimeout(() => old.kill("SIGKILL"), 15000);
+      old.once("exit", () => {
+        clearTimeout(force);
+        resolve();
+      });
+      old.kill("SIGTERM");
+    });
+  }
+  const started = await ensurePpma();
+  refreshTray();
+  return started;
 }
 
-ipcMain.handle("ppma:setup-token", (event) => {
-  if (!event.senderFrame || !event.senderFrame.url.startsWith(ORIGIN + "/")) return null;
-  if (!trustedServer()) return null;
-  return ownerToken(CONFIG_DIR, process.env);
+/**
+ * Is the backup at `location` (what /_local/status says) on the disk PPMA's data is on? Known only
+ * for the sidecar this shell started (DATA_DIR is its data directory; an attached PPMA may run
+ * with another `--data-dir`), else null. `movable`: the page may offer to move it (nothing
+ * outranks desktop.json, and the shell started this PPMA).
+ */
+ipcMain.handle("ppma:backup-disk", (event, location) => {
+  if (!fromPage(event)) return null;
+  return {
+    same_disk: sidecar !== null && typeof location === "string" && location ? sameDisk(location, DATA_DIR) : null,
+    movable: !process.env.PPMA_BACKUP_DIR && sidecar !== null,
+    reason: process.env.PPMA_BACKUP_DIR
+      ? "PPMA_BACKUP_DIR is set, and it decides where the backup goes."
+      : sidecar === null
+        ? "This PPMA wasn't started by the desktop app, so the app can't restart it with a new backup folder."
+        : null,
+  };
+});
+
+let moving = false;
+
+/**
+ * Pick a folder on another disk; the backup goes into its `ppma-backup` folder. Writes
+ * desktop.json and restarts the sidecar; if PPMA does not come back with the new folder, the old
+ * one is put back and PPMA restarted with it.
+ */
+ipcMain.handle("ppma:move-backup", async (event) => {
+  if (!fromPage(event) || moving) return null;
+  if (process.env.PPMA_BACKUP_DIR || sidecar === null) {
+    return { ok: false, reason: "The desktop app can't move this PPMA's backup (see above)." };
+  }
+  moving = true;
+  try {
+    const picked = await dialog.showOpenDialog(win, {
+      title: "Back up PPMA to another disk",
+      message: "Choose a folder on another disk. PPMA keeps its backup in a ppma-backup folder inside it.",
+      buttonLabel: "Back up here",
+      properties: ["openDirectory", "createDirectory"],
+    });
+    if (picked.canceled || picked.filePaths.length === 0) return { ok: false, cancelled: true };
+    const dir = backupFolder(picked.filePaths[0]);
+    const allowed = checkMove(dir, DATA_DIR, process.env);
+    if (!allowed.ok) return { ok: false, reason: allowed.reason };
+    const moved = await applyMove({
+      dir,
+      previous: config.backup_dir ?? null,
+      write: (value) => {
+        writeBackupDir(CONFIG_DIR, value, { auth: AUTH });
+        config.backup_dir = value ?? undefined;
+        backupDir = value;
+      },
+      restart: restartSidecar,
+    });
+    return moved.ok ? { ok: true, backup_dir: dir, same_disk: sameDisk(dir, DATA_DIR) } : moved;
+  } catch (error) {
+    return { ok: false, reason: String(error.message ?? error) };
+  } finally {
+    moving = false;
+  }
 });
 
 if (!app.requestSingleInstanceLock()) {
@@ -261,9 +407,17 @@ if (!app.requestSingleInstanceLock()) {
   app.setName("PPMA");
   app.on("second-instance", showWindow);
   app.on("activate", showWindow);
-  app.on("before-quit", () => {
+  // Quit waits for the sidecar to stop (SIGKILL after a grace period), then quits for real.
+  app.on("before-quit", (event) => {
     quitting = true;
-    if (sidecar) sidecar.kill("SIGTERM");
+    if (!sidecar) return;
+    event.preventDefault();
+    if (!stopping) {
+      stopping = stopSidecar(sidecar).then(() => {
+        sidecar = null;
+        app.quit();
+      });
+    }
   });
   app.on("window-all-closed", () => {
     /* keep running in the tray */
@@ -271,8 +425,8 @@ if (!app.requestSingleInstanceLock()) {
   // An uninstall or logout sends SIGTERM: stop the sidecar and exit.
   process.on("SIGTERM", () => {
     quitting = true;
-    if (sidecar) sidecar.kill("SIGTERM");
-    app.exit(0);
+    stopping = stopping ?? stopSidecar(sidecar);
+    stopping.then(() => app.exit(0));
   });
 
   app.whenReady().then(async () => {

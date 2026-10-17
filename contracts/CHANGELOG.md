@@ -4,7 +4,17 @@ Semver. While on 0.x, a breaking change bumps the minor version. Consumers must 
 fields and message types (tolerant reader), so additive changes are non-breaking.
 
 ## Unreleased
-Flow policy (ADR-0033, PPMA#178). Additive for a tolerant reader.
+
+## 0.6.0 — 2026-10-17
+Minor bump (0.x): app availability (#391, #290), released after contracts-v0.5.0.
+- `app.status {state: ok | degraded | disconnected, reason, since}` reports upstream
+  availability through ordinary app-authenticated ingress.
+- Reserve `app` as a standard namespace; an app id of `app` is no longer accepted.
+  Transport observations remain PPMA-internal events.
+
+## 0.5.0 — 2026-10-17
+Minor bump (0.x): flow policy (ADR-0033, PPMA#178); new owner routes, as 0.4.0 did for its routes.
+Every addition is additive for a tolerant reader.
 - `EventTypeDecl.sensitivity` (optional `Sensitivity`: `health`, `financial`, `personal`,
   `general`). Absent means unlabelled, which PPMA treats as every sensitive label.
 - Owner-only routes: `GET /v0/spaces/{space}/flow` → `FlowPolicy{space, clearances, labels,

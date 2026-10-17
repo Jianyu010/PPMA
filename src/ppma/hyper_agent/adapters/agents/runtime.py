@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, OptionsShape
-from ppma.hyper_agent.ports.errors import PermanentInferenceError
+from ppma.hyper_agent.ports.errors import NotClearedError, PermanentInferenceError
 
 
 class RuntimeAgent:
@@ -61,6 +61,19 @@ class RuntimeAgent:
             )
         try:
             answer = await agent.ask(request)
+        except NotClearedError:
+            # A trust refusal is not a broken engine (#433): nothing was sent. A System-1 the
+            # request may not reach hands it to main, which applies its own check.
+            if not use_s1 or main is None:
+                raise
+            slot, agent = "main", main
+            try:
+                answer = await agent.ask(request)
+            except NotClearedError:
+                raise
+            except Exception:
+                self._observe(slot, agent, False)
+                raise
         except Exception:
             self._observe(slot, agent, False)
             raise

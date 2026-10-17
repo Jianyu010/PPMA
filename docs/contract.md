@@ -83,6 +83,7 @@ These are reserved and defined by the contract:
 | `command.outcome` | `{status, path, result?, detail?, modified_args?}` | `status`: `executed` \| `rejected` \| `modified` \| `expired` \| `failed` \| `dismissed`. `path`: `auto` \| `asked`; `dismissed` ⇒ `path: asked`. `causation_id` = the command id. `result` = the tool's return value (MCP-style). |
 | `user.correction` | `{text, statement_id?, structured?}` | User asserts something about themselves/project. **User authority: PPMA must accept**, then propagate. |
 | `user.request` | `{text, resources?}` | Explicit user ask. PPMA decides what it becomes (answer, command, dispatch). |
+| `app.status` | `{state, reason, since}` | Upstream availability: `ok`, `degraded` or `disconnected`; `since` is timezone-aware. The authenticated source identifies the app. |
 | `policy.changed` | `{tool, threshold, always_ask, pinned}` | User edited an execution-policy entry in the app. |
 | `import.started` | `{import_id, source, expected?}` | Opens an import session (below). `source` says what is imported, free text; `expected` is the item count if known. `correlation_id` = `import_id`. |
 | `import.item` | `{text?}` | Material with no app event type (an uploaded file, a note, an export). The material travels in the envelope's `resources` (`ResourceRef`: URI + media type); `text` is an optional inline note. Inside a session it is a member like an app event and is read by batch intake. |
@@ -262,8 +263,8 @@ reference implementation; empty list = acceptable:
 - `kind` must be `event`;
 - `source.app` must not be `ppma`;
 - a `type` in a reserved namespace (`ppma.*`, `command.*`, `user.*`, `policy.*`, `import.*`,
-  `ui.*`, `resources.*`, `converse.*`) must be a registered standard type with direction
-  app→PPMA;
+  `ui.*`, `resources.*`, `converse.*`, `app.*`) must be a registered standard type with
+  direction app→PPMA;
 - a registered type's payload must validate against its model;
 - `command.outcome` requires `causation_id`.
 
@@ -356,7 +357,7 @@ One line per module of `ppma_contracts`:
 
 ## 11. Local operational surface (NOT part of the contract)
 
-Every profile mounts three read routes under `/_local` (ADR-0031), next to the GUI's local routes
+Every profile mounts four read routes under `/_local` (ADR-0031, ADR-0035), next to the GUI's local routes
 (docs/specs/ppma-app.md). They are **outside the north contract**: not in the route table, not
 versioned, not part of the published spec. They serve loopback clients only and the owner only (the
 contract's owner bearer token; any token under `--auth dev`), and they never change state. The
@@ -369,7 +370,7 @@ space defaults to `me`, the PPMA app's space.
   `first` the oldest one still kept (a space keeps its newest 10 000 entries); `limit` is
   `1..10000`, `after` `>= 0`.
 - `GET /_local/status?space=me` → `{space, now, state, current, waiting_for, failed_dispatches,
-  head, recent, inference}`. `state` is `working` while a lane activity runs, else `waiting` while
+  head, recent, inference, flow}`. `state` is `working` while a lane activity runs, else `waiting` while
   a command has no outcome yet (and is unexpired), a dispatch is still in flight, or a lane is
   backing off a transient model-call failure, else `idle`; `current` is the newest running activity
   (or `null`); `recent` is the last 20 activities oldest-first and `head` their newest `seq`. A
@@ -381,8 +382,12 @@ space defaults to `me`, the PPMA app's space.
   marked). `inference` reports the server's model calls (PPMA#324): `mode`
   (`live`/`record`/`replay`), `cassette` (`{path, records}` or `null`), `live` and `hits` (each
   `{asks, calls, input_tokens, output_tokens}`; a hit's calls and tokens are what the recorded call
-  used, i.e. what the cassette saved; no dollar cost) and `misses` (replay misses), since the
-  server started.
+  used, i.e. what the cassette saved; no dollar cost), `misses` (replay misses) and `failures`
+  (`transient`, `permanent`, and `not_cleared`: the permanent ones an engine refused, ADR-0033),
+  since the server started. `flow` measures the flow policy's over-blocking (ADR-0033, #437):
+  `holds` (`{total, ask, deny, pairs: [{label, target, ask, deny}]}`, commands core rule 13
+  withheld in the space, one per held label) and `refused` (`{total, tasks: {task: n}}`, asks an
+  engine was not cleared for, server-wide; `null` without a tally).
 - `POST /_local/settle?space=me` (optional body `{timeout}` wall seconds, default 600) →
   `{space, head, issued, now}`. The acknowledge-then-settle barrier: the caller first makes its apps
   deliver what they hold (everything sent is accepted, `202`), then calls this. It returns once the
@@ -390,6 +395,10 @@ space defaults to `me`, the PPMA app's space.
   for a command (a `ui.ask` is not owed; neither is an expired command); `504` if that does not
   happen within `timeout`. No clock moves: a timer due later stays asleep. `issued` counts commands
   issued per target app, so an app can check that none is still on the wire to it.
+- `GET /_local/export?space=me` → `application/zip` (`Content-Disposition: attachment`,
+  `X-PPMA-Export-Version`): the owner's readable, plaintext copy of the space, versioned by
+  `export_version` and laid out as `docs/specs/export-format.md` says (#462). `ppma export <path>`
+  writes the same zip from the data directory, while the server runs or not.
 
 Ledger kinds and fields (common: `cursor`, `at`, `kind`):
 
@@ -424,8 +433,36 @@ agent's answers or replays them with no model call (a miss fails the trigger lou
 starts a fresh cassette, so every answer is live; an existing cassette with records is refused
 unless `--cassette-reuse` (then a repeated question is answered from it, marked `replay:` and
 counted as a hit). A live answer's adapter reads `record:<agent>`, a cassette answer's
-`replay:<agent>`; startup logs the mode and the cassette's record count (PPMA#324).
+`replay:<agent>`; startup logs the mode and the cassette's record count (PPMA#324). A cassette
+holds everything the model saw, so with no `--cassette` `record` writes
+`<data dir>/cassettes/<UTC stamp>.json`, and a `--cassette` inside a git work tree is refused
+unless `--synthetic` says the run's data is made up (written in the cassette's `synthetic`
+header; PPMA#463, ADR-0035). `replay` always names its cassette.
 
 Commands include their decision ids for explanation; model provenance (`model`) and cost (`cost`)
 are in the decision basis (§7). The Core calibrates every emitted confidence (`--calibration` loads the suite's priors,
 ADR-0013), never a raw model number. App-side mail confirmation remains required.
+
+### App availability (0.6.0; #391)
+
+`app` is a reserved namespace. A connector reports upstream availability via `app.status`
+on the ordinary `/messages` route, with its own app token; it cannot report for another
+app. `reason` is a nonempty explanation without credentials; `since` is the UTC-normalized
+instant the condition began. Unknown fields are ignored. Recovery is another `ok` event.
+
+PPMA separately observes command streams. Loss of the last stream for 30 seconds records
+an internal `ppma.app_stream_status` event; recovery records `ok`. This event is produced
+only by PPMA, never accepted from HTTP ingress or delivered on the app stream. It uses
+the same record, intake and Core commit machinery. Multiple streams count as one app;
+a short reconnect does not produce a disconnection. After restart, previously observed
+streams receive a fresh grace period. The Apps page combines the recorded observations:
+a live stream cannot turn an upstream `degraded`/`disconnected` report green.
+The first connection is a model-free skeleton observation; it does not itself change a
+memory entry or wake the Commander. Confirmed outages and subsequent recoveries use
+normal memory intake.
+
+Availability observation retries transient recording failures, including during local
+settle; repeated failures keep the settle barrier unsuccessful until its timeout.
+The Apps projection can be read while a transition is being recorded. Its cursor is
+in memory: each restart rebuilds the projection from the full ledger history of
+known spaces; subsequent reads scan only new records.

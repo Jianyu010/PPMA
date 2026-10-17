@@ -1,5 +1,6 @@
 """Tests for SSE framing and the heartbeat stream helper (docs/contract.md §8)."""
 
+import asyncio
 from collections.abc import AsyncIterator
 
 import anyio
@@ -69,3 +70,20 @@ async def test_with_heartbeats_ends_with_source() -> None:
 
     chunks = [chunk async for chunk in with_heartbeats(source(), interval=0.01)]
     assert chunks == [b"only\n\n"]
+
+
+@pytest.mark.anyio
+async def test_with_heartbeats_ends_when_the_server_stops() -> None:
+    async def source() -> AsyncIterator[bytes]:
+        yield b"first\n\n"
+        await asyncio.Event().wait()  # an app's stream: nothing more, ever
+        yield b"never\n\n"
+
+    stop = asyncio.Event()
+    chunks: list[bytes] = []
+    with anyio.fail_after(1.0):
+        async for chunk in with_heartbeats(source(), interval=10.0, stop=stop):
+            chunks.append(chunk)
+            stop.set()
+
+    assert chunks == [b"first\n\n"]

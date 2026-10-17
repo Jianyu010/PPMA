@@ -1,14 +1,37 @@
-"""The ``ppma`` command: ``ppma serve`` runs PPMA; ``--profile fake`` runs the mock (ADR-0031)."""
+"""The ``ppma`` command: ``ppma serve`` runs PPMA; ``--profile fake`` runs the mock (ADR-0031).
+
+``ppma export`` writes the owner's readable copy of a space (#462, ADR-0035).
+``ppma backup <path>`` copies the data directory, ``ppma restore <path>`` puts a copy back into
+an empty one (#461).
+"""
 
 import argparse
+import asyncio
 import logging
+import socket
+import sqlite3
+import sys
 from pathlib import Path
 
 import uvicorn
+from fastapi import FastAPI
 
+from ppma.api.app import stop_streams
 from ppma.bootstrap import AUTH_MODES, INFERENCE_MODES, PROFILES, build
+from ppma.bootstrap.backups import (
+    BackupError,
+    backup_once,
+    check_backup_dir,
+    default_backup_dir,
+    refuse_interrupted_restore,
+    restore_into,
+)
+from ppma.bootstrap.data_dir import DataDir, DataDirInUse, default_data_dir
+from ppma.bootstrap.export import export_space
 from ppma.bootstrap.trust import TRUST_LEVELS, parse_cleared
 from ppma.bootstrap.wiring import AGENTS
+from ppma.runtime.observe.export import PLAINTEXT_NOTICE
+from ppma.runtime.timers.backup import DEFAULT_INTERVAL
 
 
 def _log_to_stderr() -> None:
@@ -19,6 +42,50 @@ def _log_to_stderr() -> None:
         handler = logging.StreamHandler()
         handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s: %(message)s"))
         root.addHandler(handler)
+
+
+def _backup_dir(value: str | None, data_dir: Path) -> Path | None:
+    """``--backup-dir``: ``none`` turns backups off; unset is ``<data dir>-backup``."""
+    if value is None:
+        return default_backup_dir(data_dir)
+    return None if value.strip().lower() == "none" else Path(value)
+
+
+def _backup_commands(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    backup = commands.add_parser(
+        "backup", help="Copy PPMA's data (a server may be running) into a backup directory."
+    )
+    backup.add_argument("path", type=Path, help="Backup directory (created if missing).")
+    backup.add_argument("--data-dir", type=Path, help="Data directory (default: the usual one).")
+    restore = commands.add_parser(
+        "restore", help="Restore a backup into an empty data directory (no server running)."
+    )
+    restore.add_argument("path", type=Path, help="A backup directory, or one copy in it.")
+    restore.add_argument("--data-dir", type=Path, help="Data directory (default: the usual one).")
+
+
+def _run_backup_command(args: argparse.Namespace) -> int:
+    data_dir = args.data_dir or default_data_dir()
+    try:
+        if args.command == "backup":
+            report = backup_once(args.path, data_dir)
+            if report.outcome != "ok":
+                print(f"ppma backup: failed: {report.error}", file=sys.stderr)
+                return 1
+            print(
+                f"Backed up {data_dir} to {args.path / str(report.copy)}. The copy is not "
+                "encrypted: keep it where you would keep the data itself."
+            )
+        else:
+            report = restore_into(args.path, data_dir)
+            print(
+                f"Restored the backup of {report.at.isoformat()} (PPMA {report.ppma_version}) "
+                f"into {data_dir}. Start PPMA with `ppma serve`."
+            )
+    except (BackupError, DataDirInUse, OSError, ValueError) as exc:
+        print(f"ppma {args.command}: {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -59,7 +126,8 @@ def main(argv: list[str] | None = None) -> int:
         help=(
             "How far the agent's engine is trusted with your data (ADR-0033): local, "
             "approved-cloud (a no-retention agreement) or cloud. Default: fake is local, "
-            "everything else cloud (a model on this machine too, until you say local)."
+            "everything else cloud (a model on this machine too, until you say local). For the "
+            "app's configured engines: the default of a slot not pinned in Settings > Privacy."
         ),
     )
     serve.add_argument(
@@ -90,7 +158,22 @@ def main(argv: list[str] | None = None) -> int:
         choices=INFERENCE_MODES,
         help="Live agent calls, or a live agent recorded into / replayed from --cassette.",
     )
-    serve.add_argument("--cassette", type=Path, help="Cassette file to record into or replay from.")
+    serve.add_argument(
+        "--cassette",
+        type=Path,
+        help=(
+            "Cassette file to record into or replay from. record defaults to "
+            "<data dir>/cassettes/<UTC stamp>.json; replay needs it."
+        ),
+    )
+    serve.add_argument(
+        "--synthetic",
+        action="store_true",
+        help=(
+            "With --inference record, the run's data is made up: the cassette may be inside a "
+            "git work tree, and its header says synthetic (default: refused there)."
+        ),
+    )
     serve.add_argument(
         "--cassette-reuse",
         action="store_true",
@@ -102,17 +185,70 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument(
         "--calibration", type=Path, help="Per-command-type calibrated confidence TOML."
     )
+    serve.add_argument(
+        "--backup-dir",
+        help=(
+            "Back up the default path here about every --backup-interval seconds, when something "
+            "changed (default: <data dir>-backup, i.e. ~/.local/share/ppma-backup; none: off)."
+        ),
+    )
+    serve.add_argument(
+        "--backup-interval",
+        type=float,
+        default=DEFAULT_INTERVAL,
+        help=f"Seconds between automatic backups (default {DEFAULT_INTERVAL:g}).",
+    )
+    _backup_commands(commands)
+    export = commands.add_parser(
+        "export",
+        help="Write a readable copy of a space (a zip of JSON and files; not encrypted).",
+        description=(
+            "Write everything PPMA holds about a space to a zip of JSON and files "
+            "(docs/specs/export-format.md). Works while the server runs. " + PLAINTEXT_NOTICE
+        ),
+    )
+    export.add_argument("path", type=Path, help="Where to write the zip.")
+    export.add_argument("--space", default="me", help="The space to export (default: me).")
+    export.add_argument(
+        "--data-dir", type=Path, help="Read this data directory instead of ~/.local/share/ppma."
+    )
+    export.add_argument("--force", action="store_true", help="Replace an existing file.")
     args = parser.parse_args(argv)
+    if args.command == "export":
+        return _export(args)
+    if args.command in {"backup", "restore"}:
+        return _run_backup_command(args)
     if args.command == "serve":
         if args.data_dir is not None and args.profile == "fake":
             parser.error("--data-dir applies to the default path; the fake profile keeps nothing")
-        if args.inference in {"record", "replay"} and args.cassette is None:
-            parser.error("--cassette is required with --inference record or replay")
+        if args.inference == "replay" and args.cassette is None:
+            parser.error("--cassette is required with --inference replay")
+        if args.inference == "record" and args.cassette is None and args.profile == "fake":
+            parser.error("--cassette is required with --inference record on the fake profile")
+        if args.backup_dir is not None and args.profile == "fake":
+            parser.error("--backup-dir applies to the default path; the fake profile keeps nothing")
+        if args.backup_interval <= 0:
+            parser.error("--backup-interval must be a positive number of seconds")
         if args.cassette_reuse and args.inference != "record":
             parser.error("--cassette-reuse is only valid with --inference record")
+        if args.synthetic and args.inference != "record":
+            parser.error("--synthetic is only valid with --inference record")
         try:
             agent_clear = parse_cleared(args.agent_clear)
         except ValueError as exc:
+            parser.error(str(exc))
+        backup_dir = (
+            _backup_dir(args.backup_dir, args.data_dir or default_data_dir())
+            if args.profile == "default"
+            else None
+        )
+        data_dir = (args.data_dir or default_data_dir()).expanduser()
+        try:
+            if backup_dir is not None:
+                check_backup_dir(backup_dir, data_dir)
+            if args.profile == "default":
+                refuse_interrupted_restore(DataDir(data_dir))
+        except (ValueError, BackupError) as exc:
             parser.error(str(exc))
         _log_to_stderr()
         app = build(
@@ -122,6 +258,7 @@ def main(argv: list[str] | None = None) -> int:
             inference=args.inference,
             cassette=args.cassette,
             cassette_reuse=args.cassette_reuse,
+            synthetic=args.synthetic,
             calibration=args.calibration,
             agent=args.agent or ("fake" if args.profile == "fake" else "configured"),
             agent_model=args.agent_model,
@@ -130,8 +267,57 @@ def main(argv: list[str] | None = None) -> int:
             agent_trust=args.agent_trust,
             agent_clear=agent_clear,
             engine_settings_path=args.engine_settings,
+            backup_dir=backup_dir,
+            backup_interval=args.backup_interval,
         )
-        uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+        _run_server(app, host=args.host, port=args.port)
+    return 0
+
+
+GRACEFUL_SHUTDOWN = 5
+"""Seconds a stopping server waits for open requests before it cancels them (#495)."""
+
+
+class _Server(uvicorn.Server):
+    """Uvicorn, ending the apps' open ``/stream`` responses as soon as shutdown starts."""
+
+    def __init__(self, config: uvicorn.Config, app: FastAPI) -> None:
+        super().__init__(config)
+        self._app = app
+
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        stop_streams(self._app)
+        await super().shutdown(sockets)
+
+
+def _run_server(app: FastAPI, *, host: str, port: int) -> None:
+    """Serve until SIGTERM/SIGINT; a stop never waits on clients for more than a few seconds.
+
+    Linked apps keep ``/stream`` open and never hang up; uvicorn would wait for them forever, and
+    the orphaned server would keep the data directory's lock.
+    """
+    config = uvicorn.Config(
+        app, host=host, port=port, log_level="info", timeout_graceful_shutdown=GRACEFUL_SHUTDOWN
+    )
+    _Server(config, app).run()
+
+
+def _export(args: argparse.Namespace) -> int:
+    print(f"ppma export: {PLAINTEXT_NOTICE}", file=sys.stderr)
+    try:
+        manifest = asyncio.run(
+            export_space(args.path, space=args.space, data_dir=args.data_dir, overwrite=args.force)
+        )
+    # No data, an existing or directory target, unwritable, disk full; a corrupt database.
+    except (OSError, sqlite3.Error) as exc:
+        print(f"ppma export: {exc}", file=sys.stderr)
+        return 1
+    counts = manifest["counts"]
+    print(
+        f"Exported space {args.space!r} to {args.path}: {counts['entries']} entries, "
+        f"{counts['events']} events, {counts['files']} files "
+        f"(export_version {manifest['export_version']})."
+    )
     return 0
 
 

@@ -28,9 +28,9 @@ While on 0.x, a breaking change bumps the minor version.
 
 ## Releasing
 
-1. Bump `version` in `pyproject.toml` (0.x: minor bump for breaking changes, patch otherwise)
-   and add a matching `## X.Y.Z` section to `CHANGELOG.md`.
-2. Push a tag: `git tag contracts-vX.Y.Z && git push --tags`.
-3. `.github/workflows/release-contracts.yml` runs `make check`, verifies the tag version equals
-   the package version (and that the CHANGELOG has a section for it), publishes the wheel + sdist
-   as a GitHub Release.
+1. In a PR, bump `version` in `pyproject.toml` (0.x: minor bump for breaking changes, patch
+   otherwise) and turn `CHANGELOG.md`'s `Unreleased` lines into a dated `## X.Y.Z — YYYY-MM-DD`
+   section.
+2. Once the PR is on `main`, `.github/workflows/release-contracts.yml` sees a version with no
+   `contracts-v*` tag (`scripts/verify_release.py --plan`), runs `make check`, and creates the tag
+   and the GitHub Release with the wheel + sdist at that commit. Do not push tags by hand.

@@ -1,0 +1,31 @@
+{
+  "description": "An app's upstream availability, independent of its stream connection.",
+  "properties": {
+    "reason": {
+      "minLength": 1,
+      "title": "Reason",
+      "type": "string"
+    },
+    "since": {
+      "format": "date-time",
+      "title": "Since",
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "ok",
+        "degraded",
+        "disconnected"
+      ],
+      "title": "State",
+      "type": "string"
+    }
+  },
+  "required": [
+    "state",
+    "reason",
+    "since"
+  ],
+  "title": "AppStatusPayload",
+  "type": "object"
+}

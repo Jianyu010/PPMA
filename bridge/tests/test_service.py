@@ -100,7 +100,8 @@ async def test_link_restart_status_and_offline_revoke(
     assert "app-specific-test-token" not in path.read_text(encoding="utf-8")
     assert "owner-test" not in path.read_text(encoding="utf-8")
     restored = BridgeService(path, tmp_path / "discovery")
-    assert (await restored.list_links())[0].status == "connected"
+    assert (await restored.list_links())[0].status == "disconnected"
+    assert not any(call[0] == "GET" and call[1].endswith("/connection") for call in native["calls"])
     await restored.link(LinkRequest(candidate_id="demo"), "http://127.0.0.1:8765", "owner-test")
     assert sum(call[0] == "POST" for call in native["calls"]) == 1
     native["connected"] = False  # Reachable HTTP alone is insufficient for a green card.
@@ -308,3 +309,17 @@ def test_link_store_save_does_not_follow_predictable_temp_symlink(tmp_path: Path
     store.save()
     assert target.read_text(encoding="utf-8") == "untouched"
     assert json.loads(path.read_text(encoding="utf-8")) == {}
+
+
+def test_supported_contracts_run_from_the_oldest_to_the_shipped_one() -> None:
+    from ppma_bridge.service import supported_contract
+
+    import ppma_contracts
+
+    assert supported_contract("0.3.0")
+    assert supported_contract(ppma_contracts.__version__)
+    assert not supported_contract("0.2.0")
+    assert not supported_contract("99.0.0")
+    assert not supported_contract("not-a-version")
+    assert supported_contract("0.3"), "a short version is padded"
+    assert supported_contract("0.4.0rc1"), "a suffix is ignored"

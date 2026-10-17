@@ -6,7 +6,7 @@ name: PR hygiene
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize, ready_for_review, edited]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, edited]
 
 concurrency:
   group: hygiene-${{ github.ref }}

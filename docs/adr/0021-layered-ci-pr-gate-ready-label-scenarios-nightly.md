@@ -8,6 +8,9 @@
 - Amended 2026-10-16 (#330, owner): tier 5 becomes a live-model soak judged on errors, liveness
   and metrics, and CI moves to a dedicated machine that GitHub only triggers. See "Amendment 2"
   at the end.
+- Amended 2026-10-17 (#440–#443, owner): an automatic route to a green `merge-gate` (tier 1 +
+  clean AI review), automatic merges, the soak nightly on hp-laptop, and automatic contracts
+  releases. See "Amendment 3" at the end.
 
 ## Context
 
@@ -180,3 +183,117 @@ and its model use drifting.
 - A night costs model calls. The soak is kept small (one history, three operations, two clock
   moves), and its call counts are reported every night.
 - Thresholds are first guesses and are tuned on real nights before any rollback reads them.
+
+## Amendment 3 (Accepted 2026-10-17, owner, #440–#443)
+
+Status: **Accepted** by the owner on 2026-10-17, all four points; point 2 without rulesets
+until the repository is public (below). Each point is built in its own issue.
+
+**Why.** Since 2026-10-17 the chain runs on hp-laptop (#413, #419; #342 has the details). Tier 1
+and `merge-gate` now run on every PR, but the chain still stops at two people-steps: a
+maintainer's `ready` and a person merging. Neither holds in practice. Agents act through the
+owner's account (#126), so a `ready` cannot say whether a person looked. Meanwhile, PRs merge
+whatever `merge-gate` says: #379 and #422 merged with a red `check` on the same day and broke
+`main`. The owner wants a chain that runs without a person: tier 1 green and clean AI reviews,
+then merge, a nightly live-model soak whose metrics can later decide on a rollback, and automatic
+releases. This amendment says how, and what each step replaces.
+
+1. **An automatic route to a green `merge-gate`, next to `ready` (#440).** The `ready` label
+   keeps its meaning (decision 2) and stays a route a person can always take. In addition,
+   `ci_gate.py` posts `merge-gate` success with no label when all of these hold on the PR's
+   current head:
+   - tier 1 (`check`, `hygiene`) passed;
+   - the OpenCode review of that head says "no blocking findings";
+   - no unresolved Codex comment on the head carries a P0 or P1 badge.
+
+   A review counts only if main's `opencode-review.yml` produced it for that head. The gate
+   checks the producing run through the API, because a PR can add a workflow that posts a
+   look-alike review. A missing, failed, timed-out or outdated review keeps the gate pending
+   (fail closed). The automatic route is closed to drafts, to a PR with the `hold` label, and to
+   PRs that touch CI-sensitive paths, `docs/adr/` or AGENTS.md §4; those need a person's
+   `ready`. This **replaces decision 9** for this repository: the OpenCode review stays outside
+   `make check`, but its verdict now gates the automatic route. AGENTS.md invariant 12 is reworded
+   to match: no real model calls in tests or in PR CI's checks (`make check`, `hygiene`). The
+   OpenCode review is the one model call a PR gets, in its own workflow, as it already was.
+
+2. **Merging is automatic (#441).** A job in the gate workflow (main's code, on a `ppma-gate`
+   runner) merges a PR whose head has a green `merge-gate` and contains the current `main`, one
+   merge at a time. When eligible PRs are behind `main`, only the oldest is updated
+   (`update-branch`), which makes a new head that tier 1 and the review judge again. That is a
+   small merge queue. Merges by people cannot be stopped without a ruleset, which this private
+   repository on a Free plan cannot have. **Owner's choice: no paid plan.** Until the repository
+   goes public, leaving merges to the merger is a convention the team follows (no merging by
+   hand on a red or missing `merge-gate`). Rulesets requiring `merge-gate` and up-to-date
+   branches (decision 4) are turned on when it goes public, where they are free. Automatic
+   revert is not part of this.
+
+3. **The soak runs every night on hp-laptop (#442).** This **replaces Amendment 2 point 6**
+   (MacBook, by hand). `nightly.yml` runs `make soak` on `main` at 02:00 Asia/Shanghai on a
+   dedicated `ppma-soak` runner. That runner admits only `main`'s `nightly.yml`, enforced by a
+   job-started hook like `ppma-gate`'s. The agent is `openai` through the box's model gateway,
+   with a model that can see pictures. The MacBook's `claude` stays out of CI. Pass/fail and
+   metrics are unchanged (Amendment 2 points 2-3), and a failed night uses decision 8's issue.
+   Nights are compared only within the same agent and model, so a model change starts a new
+   baseline. A cap on the night's model calls stops a runaway night. Rollback stays out of scope
+   and needs its own ADR.
+
+4. **Contracts release themselves from `main` (#443).** This **replaces the human tag push**
+   (AGENTS.md §6). After a merge that changed `contracts/src/`, a `ppma-gate` job opens a release
+   PR: `breaking.py` decides the bump (breaking → minor in 0.x, additive → patch) and the
+   CHANGELOG's `Unreleased` section becomes the version. The automatic route merges that PR.
+   Then the job tags the release commit on `main`, builds the package and publishes the GitHub
+   Release. The `contracts-v*` tag trigger is removed, and the gate runners admit the release
+   only from `main`. This closes the gap that a tag pushed at an unmerged commit runs on a gate
+   runner. Suite pin bumps follow once a credential for the suite repo exists (the owner sets it).
+
+**Consequences.**
+- No person is needed from "PR ready for review" to "merged" and "released". A person can still
+  stop a PR at any point (`hold`, a draft, closing the PR) or take the human route (`ready`).
+- The AI review becomes load-bearing. Its misses become merged defects, which tier 1, the
+  nightly soak and the `main` watchdog or ruleset must catch. Its noise becomes delay: repeated
+  rounds of new mediums (#394) hold nothing back, because only blocking findings close the
+  route.
+- Every update of a PR's branch re-runs tier 1 (about 2 min) and the review (model calls). The
+  one-at-a-time queue keeps that to the PR at the front.
+- `scripts/ci_gate.py` stops being byte-identical with ppma-health-suite's copy unless the suite
+  adopts the same amendment (ppma-health-suite#178).
+- Settled while building: the soak's model and its call cap (#442); the suite credential
+  (#443). The release commit lands through a release PR (point 4), not a direct push.
+
+### Amendment 3 as built
+
+- **Point 2 (#441).** The merger is the `merge` job of `gate.yml`, in its own script
+  (`scripts/ci_merge.py`, which applies the automatic route's "needs a person" rule from
+  `ci_gate.py` without changing that shared script). The queue's front carries the label
+  `merge-queue`, so "one at a time" survives between runs: while the front is being judged again no
+  other PR is updated. Three things the amendment did not say: (a) a PR that only a person may pass
+  (CI-sensitive, ADR or invariant changes) merges with `ready` but is never updated by the merger,
+  because an update drops `ready`; it is told to update instead. (b) A branch update or a merge made
+  with the workflow's `GITHUB_TOKEN` starts no workflows, so an updated branch would never be judged
+  again. Updating therefore needs a token the owner provides (`PPMA_MERGE_TOKEN`, a fine-grained
+  token on this repository with read and write on contents, pull requests, issues, actions and
+  workflows, and read on commit statuses); without it the merger merges with the workflow token and
+  comments once per head on behind PRs. A merge with the workflow token also starts no push workflow
+  on `main`, so after such a merge the merger dispatches the contracts release itself (a merge with
+  the merge token starts the release's own push trigger). (c) GitHub starts no `pull_request`
+  workflow for a PR that conflicts with its base, so such a PR would sit with no tier 1 at all; the
+  merger comments once per head asking for `main` to be merged in.
+- **Point 3 (#442).** The `soak` job is in `nightly.yml` but runs only when the owner sets the
+  repository variable `SOAK_NIGHTLY=true` (or a dispatch asks for it). The owner's choice of
+  model was still open while it was built, so everything is a repository variable, with these
+  defaults: `claude-code` with `claude-sonnet-5-5` (not `openai` through the box's gateway;
+  `SOAK_AGENT=openai` with `SOAK_LLM_BASE_URL` selects that), a cap of 300 model calls a night,
+  and the `ppma-gate` pool (not a dedicated `ppma-soak` runner; `SOAK_RUNNER` names one once it
+  exists). Turning it on needs a `claude` login for the runner's user on hp-laptop. The cap
+  counts every attempt at the engine edge, under the call policy (failed attempts and retries
+  included): past it every attempt is refused as `BudgetExhaustedError`, the soak skips the phases
+  still to come, and its `call_cap` check fails the night.
+- **Point 4 (#443), first step.** The release runs from `main` with no tag push, but nothing
+  opens the release PR yet: a person bumps `contracts/pyproject.toml` and dates the CHANGELOG
+  section in an ordinary PR. A PR opened or a branch pushed with the workflow's `GITHUB_TOKEN`
+  starts no workflows, so a bot-opened release PR would get neither tier 1 nor the review until a
+  credential other than that token exists (the owner sets it, like the suite credential). The
+  job releases `main`'s head when its version has no tag, is newer than the newest tag and has a
+  dated section (`verify_release.py --plan`); it runs on a push that touches the version or the
+  CHANGELOG, on a dispatch (the merger's, after its own merges) and daily, and a released version
+  does nothing.

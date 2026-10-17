@@ -25,8 +25,9 @@ from ppma.core.dispatch_diagnostics import failure_fields
 from ppma.core.facade.commits import Commit, decision, label_delta
 from ppma.core.flow.labels import SENSITIVE
 from ppma.core.ingestor.ingestor import Ingestor, event_summary
-from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote
+from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote, event_app_refs
 from ppma.core.ingestor.surfaces import wake_key
+from ppma.core.liveness import STREAM_STATUS, StreamStatus
 from ppma.core.records import flow_sources
 from ppma.core.surface.entry import UNKNOWN_SOURCE, JsonValue
 from ppma.core.surface.render import render_surface, split
@@ -103,6 +104,8 @@ class Answering:
     work_id: str
     wake_kind: str
     extra: tuple[Delta, ...]
+    message: Message | None = None
+    """The answer itself: its app is named on a skipped intake's wake (``came_in``, #434)."""
 
     def finish(self, proposal: SurfaceProposal) -> SurfaceProposal:
         """The proposal with the work id on its wake record and the facade's deltas."""
@@ -111,7 +114,8 @@ class Answering:
 
     def skipped(self, decision_id: str, *, at: datetime) -> tuple[Delta, ...]:
         """The facade's deltas and a wake on the answered work, for a skipped intake."""
-        note = WakeNote(kinds=(self.wake_kind,), refs=(self.work_id,), at=at)
+        apps = event_app_refs((self.message,)) if self.message is not None else ()
+        note = WakeNote(kinds=(self.wake_kind,), refs=(self.work_id, *apps), at=at)
         return (*self.extra, Delta(key=wake_key(decision_id), value=note.model_dump(mode="json")))
 
 
@@ -162,9 +166,25 @@ class Events:
     # ------------------------------------------------------------------ intake
     async def ingest(self, space: str, message: Message) -> Handled:
         """A plain app or user event: gate (unless rule 1), extract, jurisdiction, one commit."""
-        proposal = await self._ingestor.ingest(
-            space, message, skip_gate=skip_gate(message), decision_id=self._ids()
-        )
+        if (
+            message.source.app == "ppma"
+            and message.type == STREAM_STATUS
+            and (status := StreamStatus.model_validate(message.payload)).initial
+            and status.state == "ok"
+        ):
+            # Establishing transport alone says nothing new about the user's world.
+            # Keep its skeleton/provenance, using the existing model-free record seam.
+            # A confirmed outage and recovery do go through ordinary memory intake.
+            proposal = await self._ingestor.record(
+                space,
+                message,
+                decision_id=self._ids(),
+                summary=f"First command stream observed for {status.app}.",
+            )
+        else:
+            proposal = await self._ingestor.ingest(
+                space, message, skip_gate=skip_gate(message), decision_id=self._ids()
+            )
         handled = await self._commit_proposal(space, message, proposal, decision_id=None)
         return await self.after_entries(space, handled, trigger=message.id)
 
@@ -227,7 +247,7 @@ class Events:
             message,
             proposal,
             decision_id=decision_id,
-            answering=Answering(command_id, "answer", tuple(extra)),
+            answering=Answering(command_id, "answer", tuple(extra), message),
         )
         return await self.after_entries(space, handled, trigger=message.id)
 
@@ -295,7 +315,7 @@ class Events:
             message,
             proposal,
             decision_id=decision_id,
-            answering=Answering(dispatch_id, "mission_report", tuple(extra)),
+            answering=Answering(dispatch_id, "mission_report", tuple(extra), message),
         )
 
     async def converse(
