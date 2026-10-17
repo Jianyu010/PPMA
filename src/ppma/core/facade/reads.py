@@ -135,6 +135,8 @@ class IntakeReads:
     # ------------------------------------------------------------------ fetch
     async def start(self, space: str, message: Message, *, decision_id: str) -> Handled | None:
         """Issue the reads and hold ``message``; ``None`` when it has nothing to read."""
+        if not message.resources:  # the common case: no manifest read (review F5)
+            return None
         refs = readable(message, await load_manifests(self._commit.state))
         if not refs:
             return None
@@ -202,12 +204,26 @@ class IntakeReads:
         )
 
     # ------------------------------------------------------------------ answers
+    async def holds(self, space: str) -> dict[str, tuple[str, dict[str, Any]]]:
+        """Every open hold of ``space``, indexed by read id: its key and value (one scan)."""
+        index: dict[str, tuple[str, dict[str, Any]]] = {}
+        for record in await self._commit.state.list(space, prefix=HELD_PREFIX):
+            if record.value is None:
+                continue
+            value = dict(record.value)
+            for read_id in dict(value.get("reads", {})):
+                index[read_id] = (record.key, value)
+        return index
+
     async def hold_of(self, space: str, read_id: str) -> tuple[str, dict[str, Any]] | None:
         """The hold that waits for read ``read_id``: its key and value, else ``None``."""
-        for record in await self._commit.state.list(space, prefix=HELD_PREFIX):
-            if record.value is not None and read_id in dict(record.value.get("reads", {})):
-                return record.key, dict(record.value)
-        return None
+        return (await self.holds(space)).get(read_id)
+
+    async def issued_read(self, space: str, command_id_: str) -> bool:
+        """Whether ``command_id_`` is a ``resources.read`` PPMA issued (an intake read has no
+        work record, so this, with no work record, names one whose hold is gone)."""
+        issued = await self._commit.state.get(space, f"commands/{command_id_}")
+        return issued is not None and issued.value.get("type") == RESOURCES_READ
 
     async def answer(self, space: str, message: Message, *, decision_id: str) -> Handled | None:
         """A ``command.outcome`` of an intake read: keep its bytes, note it on the hold, discard
@@ -266,6 +282,8 @@ class IntakeReads:
         if not isinstance(text, str) or not text:
             return {"status": "failed", "detail": "no inline content (a url is not fetched)"}
         media = str(result.get("mime_type") or read.get("mime_type") or "")
+        if len(text) > (MAX_READ_BYTES * 4) // 3 + 4:  # bound before decoding (review F3)
+            return {"status": "failed", "detail": "the content is over the inline limit"}
         try:
             data = base64.b64decode(text, validate=True)
         except (binascii.Error, ValueError):
@@ -314,8 +332,9 @@ class IntakeReads:
         are the expiry handler's); one delta per hold, however many of its reads went silent.
         Empty when none of ``read_ids`` is an intake read."""
         holds: dict[str, dict[str, Any]] = {}
+        index = await self.holds(space)  # one scan for every read id (review F4)
         for read_id in read_ids:
-            if (found := await self.hold_of(space, read_id)) is None:
+            if (found := index.get(read_id)) is None:
                 continue
             key, hold = found
             hold = holds.get(key, hold)

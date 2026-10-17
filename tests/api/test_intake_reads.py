@@ -255,3 +255,37 @@ async def test_a_read_whose_deadline_passed_while_down_resumes_on_start(tmp_path
         assert label is not None
         assert label.value["status"] == "no_outcome"
         assert await v0.state_of(app).get(v0.SPACE, f"intake/held/{meal.id}") is None
+
+
+async def test_a_late_answer_to_an_intake_read_never_reaches_the_model(tmp_path: Path) -> None:
+    """Review F1: after the read went silent and the event resumed, its hold is gone; the app's
+    late answer is kept on record only, never ingested as a belief."""
+    agent = _agent()
+    async with serving(tmp_path / "data", agent) as app:
+        await v0.register(app, _manifest())
+        await v0.post(app, _meal(_photo()))
+        ((key, _),) = (await v0.wait_for(lambda: _reads(app))).items()
+        command_id = key.removeprefix("commands/")
+        timer_key = f"scheduler/timers/expiry:{command_id}"
+        timer = await v0.state_of(app).get(v0.SPACE, timer_key)
+        assert timer is not None
+        app.state.runtime._submit_timer_trigger(
+            TimerTrigger(
+                v0.SPACE,
+                timer_id=timer.value["timer_id"],
+                fired_at=v0.utcnow(),
+                payload={
+                    **timer.value["payload"],
+                    "timer_key": timer_key,
+                    "timer_version": timer.version,
+                },
+            )
+        )
+        await _gated(agent)
+        assert await app.state.runtime.settle(10.0)
+        extracts = len(v0.requests_for(agent, "ingest.extract"))
+
+        await v0.post(app, _answer(command_id, result=_read_result()))
+        assert await app.state.runtime.settle(10.0)
+        assert len(v0.requests_for(agent, "ingest.extract")) == extracts
+        assert len(v0.requests_for(agent, "ingest.gate")) == 1

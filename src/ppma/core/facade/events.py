@@ -223,11 +223,19 @@ class Events:
         hold = await self._commit.state.get(space, held_key(event_id))
         entry = await self._ledger.get(space, event_id) if self._ledger is not None else None
         if hold is None or hold.value is None or entry is None:
+            if hold is not None:
+                # The event is not on the ledger: nothing can resume it, so the hold must not
+                # stay behind (review F2 on #538).
+                logger.error("intake: held event %s is not on the ledger; hold dropped", event_id)
             noop = decision(
                 self._ids(),
-                rationale=f"no held intake for {event_id} to resume",
+                rationale=(
+                    f"no held intake for {event_id} to resume"
+                    if hold is None
+                    else f"held event {event_id} is not on the ledger: hold dropped"
+                ),
                 basis=(BasisRef("timer", trigger.timer_id),),
-                deltas=done,
+                deltas=(*done, *((Delta(key=hold.key, value=None),) if hold is not None else ())),
             )
             return await self._commit.apply(
                 space, lambda version: _at(noop, version), trigger=trigger_ref
@@ -275,6 +283,10 @@ class Events:
         command = await self._command(space, work)
         manifests = await load_manifests(self._commit.state)
         reason = stays_on_work(payload, work, manifests)
+        if reason is None and work is None and await self._reads.issued_read(space, command_id):
+            # A late answer to an intake read whose event already resumed (ADR-0036): its content
+            # was the picture, never a belief.
+            reason = "late answer to an intake read: kept on record"
         if reason is not None:
             proposal = await self._ingestor.record(
                 space,
