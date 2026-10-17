@@ -132,6 +132,20 @@ def test_start_keeps_owner_and_model_secrets_out_of_apps(startup: dict[str, Any]
     assert "model-secret" not in json.dumps(records)
 
 
+def test_browser_failure_does_not_stop_ready_services(
+    startup: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fail(_: str) -> bool:
+        raise demo.webbrowser.Error("no browser")
+
+    monkeypatch.setattr(demo.webbrowser, "open", fail)
+    demo.start(startup["path"], open_pages=True)
+    assert startup["stopped"] == []
+    records = json.loads((startup["path"].parent / "processes.json").read_text())
+    assert len(records) == 7
+    assert "Demo browser warning" in capsys.readouterr().err
+
+
 def test_partial_startup_failure_cleans_up_owned_services(
     startup: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

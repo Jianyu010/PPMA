@@ -213,13 +213,6 @@ def start(path: Path, *, open_pages: bool) -> None:
                 ready(app_client, f"http://127.0.0.1:{feed_port}/api/feed", records)
                 for app_port in app_ports.values():
                     ready(app_client, f"http://127.0.0.1:{app_port}/docs", records)
-        print("Demo is ready. Link apps in PPMA; existing links resume automatically.")
-        print(f"PPMA: {base}/app/ | Feed: http://127.0.0.1:{feed_port}/")
-        print(f"Logs: {root / 'logs'}")
-        if open_pages:
-            webbrowser.open(base + "/app/#token=" + owner)
-            for app_port in (app_ports["diet"], app_ports["calendar"], feed_port):
-                webbrowser.open(f"http://127.0.0.1:{app_port}/")
     except BaseException:
         try:
             stop(records)
@@ -228,6 +221,17 @@ def start(path: Path, *, open_pages: bool) -> None:
         finally:
             save(state, [record for record in records if alive(record)])
         raise
+
+    print("Demo is ready. Link apps in PPMA; existing links resume automatically.")
+    print(f"PPMA: {base}/app/ | Feed: http://127.0.0.1:{feed_port}/")
+    print(f"Logs: {root / 'logs'}")
+    if open_pages:
+        try:
+            webbrowser.open(base + "/app/#token=" + owner)
+            for app_port in (app_ports["diet"], app_ports["calendar"], feed_port):
+                webbrowser.open(f"http://127.0.0.1:{app_port}/")
+        except (OSError, webbrowser.Error) as exc:
+            print(f"Demo browser warning: {exc}", file=sys.stderr)
 
 
 def main() -> int:
