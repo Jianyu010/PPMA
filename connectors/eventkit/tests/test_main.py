@@ -90,13 +90,13 @@ def test_fake_store_counts_its_own_list_by_identifier() -> None:
     assert per_list == {"fake-ppma-list": {"title": PPMA_NAME, "reminders": 1}}
 
 
-def test_install_app_with_check_runs_the_check_through_the_app(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def _install_check(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, write_report: bool
+) -> tuple[list[Sequence[str]], list[list[str]]]:
+    """Run ``--install-app --check`` with the bundle and ``open`` stubbed out."""
     monkeypatch.setenv("HOME", str(tmp_path))
     log = tmp_path / "Library" / "Logs" / "ppma-eventkit.log"
     log.parent.mkdir(parents=True)
-    log.write_text("INFO earlier run\n")
     built: list[Sequence[str]] = []
     ran: list[list[str]] = []
 
@@ -106,15 +106,48 @@ def test_install_app_with_check_runs_the_check_through_the_app(
 
     def run(command: list[str], check: bool) -> subprocess.CompletedProcess[str]:
         ran.append(command)
-        with log.open("a") as stream:
-            stream.write('{"calendars": 3}\n')
+        with log.open("a") as stream:  # a running connector writes here meanwhile
+            stream.write("WARNING ppma_eventkit.connector: unrelated\n")
+        if write_report:
+            Path(command[command.index("--report") + 1]).write_text('{"calendars": 3}\n')
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr("ppma_eventkit.bundle.make_bundle", make_bundle)
     monkeypatch.setattr("subprocess.run", run)
     monkeypatch.setattr(sys, "argv", ["ppma-eventkit", "--install-app", "--check"])
     main.main()
+    return built, ran
+
+
+def test_install_app_with_check_prints_only_the_check_report(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    built, ran = _install_check(monkeypatch, tmp_path, write_report=True)
     assert "--check" not in built[0]  # the installed app stays the connector
     app = str(tmp_path / "Applications" / "PPMA Calendar Connector.app")
-    assert ran == [["open", "-W", "-n", app, "--args", "--check"]]
+    assert ran[0][:6] == ["open", "-W", "-n", app, "--args", "--check"]
+    assert ran[0][6] == "--report"
     assert capsys.readouterr().out == '{"calendars": 3}\n'
+
+
+def test_install_app_check_that_wrote_no_report_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        _install_check(monkeypatch, tmp_path, write_report=False)
+    assert "did not finish" in str(stopped.value.code)
+
+
+def test_check_writes_its_report_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    report = tmp_path / "report.json"
+    argv = ["ppma-eventkit", "--check", "--fake", "--report", str(report)]
+    monkeypatch.setattr(sys, "argv", argv)
+    main.main()
+    assert json.loads(report.read_text())["access"] == "fake"
+
+
+def test_install_app_refuses_fake(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "argv", ["ppma-eventkit", "--install-app", "--check", "--fake"])
+    with pytest.raises(SystemExit) as stopped:
+        main.main()
+    assert stopped.value.code == 2

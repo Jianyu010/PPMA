@@ -30,7 +30,9 @@ uv run ppma-eventkit --install-app --check   # opens the app once with --check, 
 ```
 
 This rewrites the app as the connector, opens a second instance with `--args --check`, waits for
-it to exit, and prints what it wrote to the log. With `--fake` (`uv run ppma-eventkit --check
+it to exit, and prints the report that instance wrote to its own file (a running connector's log
+lines stay out of it). If the check fails, no report is written and the command exits nonzero,
+pointing at `~/Library/Logs/ppma-eventkit.log`. `--install-app` refuses `--fake`. With `--fake` (`uv run ppma-eventkit --check
 --fake`) it reports on the in-memory store instead.
 
 `--fake` runs on an in-memory store (no calendar access), `--data-dir` moves its state

@@ -9,6 +9,7 @@ import json
 import logging
 import subprocess
 import sys
+import tempfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -58,8 +59,9 @@ def check(store: Store) -> dict[str, object]:
 def install_app(args: argparse.Namespace) -> None:
     """Write the app bundle and open it: as the connector, or once with ``--check``.
 
-    The bundle runs detached and writes to a log, so with ``--check`` this opens a new instance
-    with ``--args --check``, waits for it to exit, and prints what it wrote to the log.
+    The bundle runs detached and writes to a log that a running connector shares, so with
+    ``--check`` this opens a new instance with ``--args --check --report FILE``, waits for it to
+    exit and prints that file. No file means the check failed: exit nonzero, pointing at the log.
     """
     from ppma_eventkit.bundle import make_bundle
 
@@ -77,11 +79,13 @@ def install_app(args: argparse.Namespace) -> None:
         subprocess.run(["open", str(bundle)], check=True)
         print(f"Opened {bundle}; allow Calendar and Reminders when macOS asks. Log: {log}")
         return
-    offset = log.stat().st_size if log.exists() else 0
-    subprocess.run(["open", "-W", "-n", str(bundle), "--args", "--check"], check=True)
-    with log.open("rb") as stream:
-        stream.seek(offset)
-        print(stream.read().decode("utf-8", "replace"), end="", flush=True)
+    with tempfile.TemporaryDirectory(prefix="ppma-eventkit-check-") as scratch:
+        report = Path(scratch) / "report.json"
+        command = ["open", "-W", "-n", str(bundle), "--args", "--check", "--report", str(report)]
+        subprocess.run(command, check=True)
+        if not report.exists():
+            sys.exit(f"The check did not finish; see {log}")
+        print(report.read_text(encoding="utf-8"), end="", flush=True)
 
 
 def main() -> None:
@@ -100,7 +104,10 @@ def main() -> None:
         action="store_true",
         help=f"write {DEFAULT_APP} (needed for macOS's access prompt) and open it",
     )
+    parser.add_argument("--report", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.install_app and args.fake:
+        parser.error("--fake needs no app (no calendar access); run --check --fake instead")
     if args.install_app:
         install_app(args)
         return
@@ -113,7 +120,13 @@ def main() -> None:
 
         store = EventKitStore(create=not args.check)
     if args.check:
-        print(json.dumps(check(store), indent=1), flush=True)
+        text = json.dumps(check(store), indent=1) + "\n"
+        if args.report is None:
+            print(text, end="", flush=True)
+        else:
+            partial = args.report.with_suffix(".partial")
+            partial.write_text(text, encoding="utf-8")
+            partial.replace(args.report)
         return
     address = f"http://127.0.0.1:{args.port}"
     app = build(store, args.data_dir.expanduser(), address, args.poll)
