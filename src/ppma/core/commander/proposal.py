@@ -44,6 +44,9 @@ class CommandProposal:
     work: tuple[WorkRecord, ...] = ()
     """The open work the Commander saw (its keys are in ``relied_on``): the facade settles the
     finished records among it (``work.closed``, #377)."""
+    flow_pending: tuple[tuple[str, str, str], ...] = ()
+    """``(label, target, command type)`` of each command held because the owner has not decided
+    whether the label may reach the target (ADR-0033): the facade records them as pending."""
 
     @property
     def acts(self) -> bool:

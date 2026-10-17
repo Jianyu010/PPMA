@@ -23,6 +23,7 @@ from ppma_contracts.base import (
     Probability,
     UtcDatetime,
 )
+from ppma_contracts.flow import Sensitivity
 
 JsonSchema = dict[str, Any]
 """A JSON Schema document. In v0 it is validated only as a JSON object, not schema-checked."""
@@ -44,6 +45,13 @@ class EventTypeDecl(ContractModel):
     type: MessageType
     description: NonEmptyStr
     payload_schema: JsonSchema
+    sensitivity: Sensitivity | None = Field(
+        default=None,
+        description=(
+            "Flow policy (ADR-0033): how sensitive this event's information is. Absent means "
+            "unlabelled, which PPMA treats as health, financial and personal at once."
+        ),
+    )
 
 
 class ToolDecl(ContractModel):

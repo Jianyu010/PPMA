@@ -16,6 +16,7 @@ from ppma.core.triggers import Profile, Trigger
 from ppma.storage.ports.read import FileRef, LedgerEntry, StateRecord
 from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Message
+from ppma_contracts.flow import Clearance, ClearanceLevel, FlowPolicy, LabelSetting, Sensitivity
 from ppma_contracts.manifest import AppManifest, ManifestReceipt
 
 
@@ -34,6 +35,14 @@ class Handled:
     decision: ActivationDecision
     applied: Applied
     dispatch_id: str | None = None
+    queued: tuple["Handled", ...] = ()
+    """Earlier commits of the same ``handle`` that queued a dispatch (a surface change runs
+    several wake rounds and returns the last): the Runtime starts their dispatches too."""
+
+    def dispatches(self) -> tuple["Handled", ...]:
+        """Every commit of this ``handle`` that queued a dispatch, in order."""
+        own = (self,) if self.decision.dispatch is not None and self.dispatch_id else ()
+        return (*self.queued, *own)
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +79,16 @@ class Core(Protocol):
     async def revoke_app_tokens(self, app: str) -> Revoked: ...
 
     async def app_for_token(self, token: str) -> str | None: ...
+
+    async def flow_policy(self, space: str) -> FlowPolicy: ...
+
+    async def set_clearance(
+        self, space: str, label: Sensitivity, target: str, level: ClearanceLevel
+    ) -> Clearance: ...
+
+    async def set_flow_label(
+        self, space: str, event_type: str, sensitivity: Sensitivity
+    ) -> LabelSetting: ...
 
     async def register_plugin(
         self, kind: str, name: str, body: Mapping[str, Any], *, registered_by: str

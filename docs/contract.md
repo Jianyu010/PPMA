@@ -128,7 +128,7 @@ On the wire, names are snake_case; the MCP bridge maps them to MCP's camelCase (
 ```
 AppManifest {
   app, version, display_name,
-  emits:     [ { type, description, payload_schema } ],
+  emits:     [ { type, description, payload_schema, sensitivity? } ],
   tools:     [ { name, description, input_schema, output_schema?,
                  effect: none|create|update|delete|external,
                  reversible, requires_confirmation, default_threshold } ],
@@ -140,6 +140,10 @@ AppManifest {
   The MCP bridge derives tool annotations from them: `readOnlyHint = (effect == none)`;
   `destructiveHint = (effect == delete) or (effect == update and not reversible)`;
   `openWorldHint = (effect == external)`; `idempotentHint` is not derived.
+- `sensitivity` (`health | financial | personal | general`, optional) labels the information an
+  event type carries, for flow policy (§6a). An event type without one is unlabelled, which PPMA
+  treats as `health`, `financial` and `personal` at once: a connector or app that wants its
+  data to reach other apps declares it.
 - **One tool per effect.** `calendar.add_block` and `calendar.delete_block`, not one tool with a
   mode flag — execution thresholds key on the tool name.
 - Resource reads travel over the command channel (`resources.read`), so an app needs no
@@ -179,6 +183,25 @@ read from the command's outcome:
 Silence outcomes are calibration labels and Core inputs like any other outcome; they are
 never treated as acceptance. Every command therefore carries a required `expires_at`.
 
+## 6a. Flow policy: what may leave PPMA, and to whom (ADR-0033)
+
+Sensing is open: every app feeds one memory. Egress is cleared:
+
+- **Labels.** Each event type carries a `sensitivity` (§5). The owner may set the label of any
+  event type per space (`PUT /v0/spaces/{space}/flow/labels/{type}`); that wins over the
+  manifest. An unlabelled event type counts as `health`, `financial` and `personal` at once.
+  `general` needs no clearance.
+- **Clearances.** Per space, per `(label, target app)`: `full`, `deny` or `ask` (not decided, the
+  default). Set only by the owner (`PUT /v0/spaces/{space}/flow/clearances/{label}/{target}`);
+  PPMA never changes them. Information from an app back to that same app needs none.
+- **The check.** PPMA traces each command through its provenance to the apps and event types
+  behind it. A command carrying a label its target is not cleared for is **not issued**: the
+  decision records it as unmet with the reason (`explain`), and an undecided pair is listed as
+  a pending flow in `GET /v0/spaces/{space}/flow` until the owner answers it. Apps see nothing
+  of this on the wire: a held command is simply never sent.
+- Model vendors and agent harnesses are checked the same way inside PPMA (engine trust levels);
+  that is not part of the north contract.
+
 ## 7. Provenance
 
 Recorded fully inside PPMA, always. On the wire: `rationale` + `decision_id` on commands; the
@@ -207,6 +230,9 @@ a command, …). Both are optional and may be absent or empty; consumers tolerat
 | `GET` | `/v0/spaces/{space}/memory/views` · `/memory/views/{view}` | Snapshot reads. `MemoryView{view, version, statements[{id, text, confidence, origin: user\|app\|inferred, editable, updated_at}]}`; an unknown `origin` reads as `inferred`. Views: `about_me`, `project:{id}`. |
 | `GET` | `/v0/spaces/{space}/dispatches` · `/dispatches/{id}` | Bounded dispatch status. |
 | `GET` | `/v0/spaces/{space}/decisions/{decision_id}/explain` | `{decision_id, rationale, basis[{kind, ref, note}], summary?, steps?[{kind, ref, summary}]}` (§7). |
+| `GET` | `/v0/spaces/{space}/flow` | Owner only: `FlowPolicy{space, clearances[{label, target, level, set_at}], labels[{type, sensitivity, set_at}], pending[{label, target, first_held_at, last_held_at, held, example}]}` (§6a). |
+| `PUT` | `/v0/spaces/{space}/flow/clearances/{label}/{target}` | Owner only: `ClearanceRequest{level: full\|deny\|ask}` → `Clearance`; `ask` unpins the pair; any answer clears its pending flow. |
+| `PUT` | `/v0/spaces/{space}/flow/labels/{type}` | Owner only: `LabelRequest{sensitivity}` → `LabelSetting`. |
 
 Corrections are not an endpoint: they are `user.correction` events on `/messages`.
 
@@ -295,6 +321,7 @@ What each may do (`403 forbidden` otherwise):
 | `POST /messages` | no (not an app) | every message's `source.app == X`, else the whole batch is rejected and nothing is recorded |
 | `GET /stream?app=` | no | `app == X` |
 | memory views, dispatches, explain, `converse` | yes | no (they draw on every app's data) |
+| flow policy (`/flow`, its clearances and labels) | yes | no (an app never widens its own clearance) |
 
 A backend serves this **strict** mode with `ppma serve --auth strict`. The default `--auth dev`
 (for app development against `ppma serve --profile fake`) accepts any non-empty token as the owner
