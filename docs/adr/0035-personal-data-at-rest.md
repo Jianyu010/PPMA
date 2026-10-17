@@ -148,8 +148,9 @@ carry `export_version`/schema so an encrypted or redacted store can still produc
 
 ## Consequences
 
-- The owner can move PPMA to a new machine, recover from a lost disk (with at most about 5
-  minutes of commits lost), and read everything PPMA holds about them outside the app, without
+- The owner can move PPMA to a new machine, recover from a lost disk once the backup is on
+  another disk (decision 2.6; the default shares the data directory's disk), with at most about 5
+  minutes of commits lost, and read everything PPMA holds about them outside the app, without
   remembering to back up. No new dependency, no Core change, no contract change.
 - A real space's recorded model runs no longer land in a checkout by default.
 - At rest, PPMA's data stays as protected as the machine: `0700`/`0600` and whatever disk
@@ -160,19 +161,18 @@ carry `export_version`/schema so an encrypted or redacted store can still produc
   outside this decision: mission workspaces are never removed (`Sandbox.remove` has no caller,
   #455), and the desktop log grows without bound (#456).
 - The deferred table is where a later ADR starts; it does not decide those designs.
-
-- One copy protects against a lost disk, not against bad data within a version: if a bug or a
+- One copy on another disk protects against a lost disk, not against bad data within a version: if a bug or a
   wrong commit damages the live data, the next run copies the damage within 5 minutes; the
   integrity check catches a corrupt file, not wrong content. Only an upgrade keeps an older copy
   (decision 2.5).
 
 ### Follow-up implementation issues
 
-1. #461: automatic backup (the 5-minute run when something was committed, create-check-swap,
+1. #461 (done): automatic backup (the 5-minute run when something was committed, create-check-swap,
    the content-addressed file copy, the previous version's copy across an upgrade, the
    configurable location), `ppma backup <path>` as a one-off, and `ppma restore` (same or older
    version through the startup migration; newer refused).
-2. #462: `ppma export` and `/_local/export`, with a documented, versioned format, created `0600`.
+2. #462 (done): `ppma export` and `/_local/export`, with a documented, versioned format, created `0600`.
 3. #463: the cassette default under `<data dir>/cassettes/` and the git-checkout refusal with
    `--synthetic` (`make soak` passes it; the suite's `demo-up` follows).
 4. #464: the PPMA app's buttons: export, restore, backup status and location (after #461, #462).
