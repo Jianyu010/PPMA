@@ -16,6 +16,9 @@ const LABEL_TEXT = {
   general: "general information",
 };
 
+// A label this page does not know yet (enums are extensible, ADR-0024) shows as its value.
+const labelText = (label) => LABEL_TEXT[label] ?? String(label);
+
 const LEVEL_TEXT = { full: "Allowed", deny: "Never", ask: "Ask me" };
 
 const TRUST_TEXT = {
@@ -28,7 +31,7 @@ const SLOT_TEXT = { main: "Main agent", system1: "System-1 model" };
 
 /** "Allow health details in Calendar?" — the ask-once question of one pending flow. */
 export function question(pending, appName) {
-  return `Allow ${LABEL_TEXT[pending.label] ?? pending.label} in ${appName(pending.target)}?`;
+  return `Allow ${labelText(pending.label)} in ${appName(pending.target)}?`;
 }
 
 export function renderPrivacy(root) {
@@ -79,6 +82,7 @@ export function renderPrivacy(root) {
         { class: "panel-intro" },
         "PPMA learns from every app you link. What it passes on is up to you: no app gets your health, financial or personal details until you allow it.",
       ),
+      messageFor("flow"),
       sources.flow.mode === "preview" &&
         h("div", { class: "note" }, h("strong", {}, "Preview. "), "PPMA isn't connected (", sources.flow.reason, "), so nothing here can be changed."),
       pendingSection(),
@@ -127,8 +131,8 @@ export function renderPrivacy(root) {
   const answer = (item, level) =>
     run("pending", () => flow.setClearance(item.label, item.target, level), () =>
       level === "full"
-        ? `${appName(item.target)} may now receive ${LABEL_TEXT[item.label]}.`
-        : `${appName(item.target)} will never receive ${LABEL_TEXT[item.label]}.`,
+        ? `${appName(item.target)} may now receive ${labelText(item.label)}.`
+        : `${appName(item.target)} will never receive ${labelText(item.label)}.`,
     );
 
   // --------------------------------------------------------------- clearances
@@ -166,7 +170,7 @@ export function renderPrivacy(root) {
               h(
                 "div",
                 { class: "rule", "data-clearance": `${row.label}/${row.target}` },
-                h("span", {}, capital(LABEL_TEXT[row.label]), " → ", h("strong", {}, appName(row.target))),
+                h("span", {}, capital(labelText(row.label)), " → ", h("strong", {}, appName(row.target))),
                 levelSelect(row.level, (level) => setClearance(row.label, row.target, level), `${row.label} to ${row.target}`),
               ),
             ),
@@ -178,7 +182,7 @@ export function renderPrivacy(root) {
           h(
             "select",
             { class: "input compact", "aria-label": "Information", onchange: (event) => { draft.label = event.target.value; } },
-            LABELS.map((label) => h("option", { value: label, selected: label === draft.label }, capital(LABEL_TEXT[label]))),
+            LABELS.map((label) => h("option", { value: label, selected: label === draft.label }, capital(labelText(label)))),
           ),
           h(
             "select",
@@ -199,10 +203,10 @@ export function renderPrivacy(root) {
   const setClearance = (label, target, level) =>
     run("clearances", () => flow.setClearance(label, target, level), () =>
       level === "ask"
-        ? `PPMA will ask before ${LABEL_TEXT[label]} reach ${appName(target)}.`
+        ? `PPMA will ask before ${labelText(label)} reach ${appName(target)}.`
         : level === "full"
-          ? `${appName(target)} may receive ${LABEL_TEXT[label]}.`
-          : `${appName(target)} will never receive ${LABEL_TEXT[label]}.`,
+          ? `${appName(target)} may receive ${labelText(label)}.`
+          : `${appName(target)} will never receive ${labelText(label)}.`,
     );
 
   // --------------------------------------------------------------- event-type labels
@@ -316,7 +320,7 @@ export function renderPrivacy(root) {
                 else draft.cleared.delete(label);
               },
             }),
-            h("span", {}, `May see ${LABEL_TEXT[label]}`),
+            h("span", {}, `May see ${labelText(label)}`),
           ),
         ),
       ),
@@ -375,6 +379,7 @@ function defaultsFor(level, view) {
 }
 
 function capital(text) {
+  text = String(text ?? "");
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 

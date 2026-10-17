@@ -144,3 +144,63 @@ def test_the_page_asks_pending_flows_once_and_pins_engine_trust_as_the_owner() -
         ),
     ]
     assert {c["bearer"] for c in seen["calls"]} == {"Bearer owner-token"}
+
+
+def _run_page(fetch_body: str) -> str:
+    """Render the page with ``fetch_body`` as the stub fetch; return the rendered text."""
+    prelude = PAGE.split("const calls = [];")[0]
+    script = (
+        prelude
+        + "globalThis.fetch = async (path) => {\n"
+        + fetch_body
+        + "\n};\n"
+        + """const settle = () => new Promise((r) => setTimeout(r, 0));
+const client = await import(__CLIENT__);
+client.setSetupToken("owner-token");
+const { renderPrivacy } = await import(__PRIVACY__);
+const root = new TestNode("root");
+renderPrivacy(root);
+await settle(); await settle();
+console.log(JSON.stringify(root.textContent));
+"""
+    )
+    script = script.replace("__CLIENT__", json.dumps((ASSETS / "js" / "client.js").as_uri()))
+    script = script.replace("__PRIVACY__", json.dumps((ASSETS / "js" / "privacy.js").as_uri()))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    text = json.loads(result.stdout)
+    assert isinstance(text, str)
+    return text
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_the_page_shows_a_label_it_does_not_know_as_its_value() -> None:
+    text = _run_page(
+        """
+  let body = [];
+  if (path === "/v0/spaces/me/flow") body = { space: "me", pending: [], labels: [],
+    clearances: [{ label: "biometric", target: "calendar", level: "full",
+      set_at: "2026-10-17T10:00:00Z" }] };
+  return new Response(JSON.stringify(body), { status: 200 });"""
+    )
+    assert "Biometric" in text
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_the_page_shows_why_it_could_not_read_the_policy() -> None:
+    text = _run_page(
+        """
+  if (path === "/v0/spaces/me/flow")
+    return new Response(JSON.stringify({ detail: "store down" }),
+      { status: 500 });
+  return new Response("[]", { status: 200 });"""
+    )
+    assert "Reading your privacy settings" not in text
+    assert "store down" in text, text
