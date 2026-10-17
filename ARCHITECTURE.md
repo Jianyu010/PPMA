@@ -163,7 +163,9 @@ uploaded files content-addressed in the data directory (`storage/adapters/files.
 `Core.store_file`, the Committer's only non-state write) and posts them as one import session of
 the app `files` on the doorbell (`import.item` per file, `files://sha256/<hex>` as its resource).
 The agents read such a URI through the file store's resolver that `bootstrap` hands them
-(`_media.resolve_attachments`, inlined up to 20 MB). The GUI is a client like any other (HTTP only, through
+(`_media.resolve_attachments`, inlined up to 20 MB). Attachment bytes reach a model once, as the
+attachment; the `EVENT`/`CHUNK` blocks name an inline `data:` resource by type and size, and a
+picture the agent can see comes with a generic "say what is in it" instruction (#370). The GUI is a client like any other (HTTP only, through
 `js/client.js`); the Electron shell in `desktop/` opens it (ADR-0027, `docs/specs/ppma-app.md`).
 The page is the owner: it sends the owner token as `X-PPMA-Setup-Token` and as the bearer, and the
 shell starts a new install's sidecar with `--auth strict` (`desktop/sidecar.js`).
@@ -187,8 +189,11 @@ The persistent, doorbell-triggered daemon.
   timeout, 429, dropped connection) with bounded exponential backoff measured on **wall time**
   (`retry_sleep`), never the domain sleeper a test may freeze; an attempt that already forwarded a reply delta is
   never retried (streaming a prefix twice would corrupt the client's reply). Any other exception
-  (validation, `ReplayMiss`) is *permanent*. Once retries are exhausted the Runtime records the
-  failure through the Core (never a silent drop): a `ppma.trigger_failed` ledger event — rendered
+  (validation, `ReplayMiss`) is *permanent*. This is the trigger-level retry: one engine call is
+  retried inside HyperAgent by the call policy (ADR-0028 §6), so with a live agent the lane makes
+  only two attempts (`LLM_LANE_RETRY`), for outages longer than the policy's waits. Once retries
+  are exhausted the Runtime records the failure through the Core (never a silent drop): a
+  `ppma.trigger_failed` ledger event — rendered
   by the ledger tap as kind `failure` with the trigger, reason and time — and a NOOP decision whose
   rationale reads ``could not decide on X because Y`` (readable through `explain`). A committed
   timer is re-armed on a transient failure (at most 3 times per timer version; then the failure
@@ -209,9 +214,12 @@ The persistent, doorbell-triggered daemon.
   step re-armed at its next occurrence after now, an `until` re-checked a day later) and command
   expiries record the silence, in one commit per space that leaves one wake record, so the
   Commander wakes once. An import whose close was interrupted has its idle check set due now and
-  resumes from its last committed chunk; a finished import never runs again. `Runtime.start` then
+  resumes from its last committed chunk (first running the post-entry hooks that chunk's commit
+  still owed, #373); a finished import never runs again. `Runtime.start` then
   re-arms the timers, routes again any accepted event no decision names (`core/facade/recovery.py`),
-  and re-queues the wake records.
+  re-queues the wake records, and runs again each dispatch a restart cut off: its record keeps the
+  envelope and a run `attempt`, the new attempt reuses its sandbox, and after three cut-off attempts
+  (or for a record with no kept envelope) it is marked failed (#171).
 
 Runtime executes routing and lifecycle. It never decides domain truth or commits state.
 
@@ -294,13 +302,14 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
 - **Built:** `sandbox` (one private directory per dispatch), `worker` (runs the harness under
   wall-clock, deadline, cost and token limits; a crash becomes a failed result), `staging` (drops
   artifacts that are missing or outside the workspace). The Runtime's `dispatches` module runs the
-  lifecycle: running → reviewing → result submitted to the `dispatches` lane.
+  lifecycle: running → reviewing → result submitted to the `dispatches` lane. A dispatch's record
+  keeps its envelope, so a run a restart cut off runs again in the same sandbox (#171).
 - **Envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline, stop
   conditions. The Core decides it; the Runtime assembles it. Missions get context as data in the
   envelope and never read memory.
 - **Planned:** long-lived missions bound to entries, with a lifetime the Core extends or ends on
-  evidence and routing rules applied after the doorbell (#170); mission state that survives a
-  restart (#171); runs isolated outside PPMA's process (#164).
+  evidence and routing rules applied after the doorbell (#170) and their lifetime across a restart
+  (#171, after #170); runs isolated outside PPMA's process (#164).
 - **Not here:** deciding to start, extend or end a mission, and reviewing its proposals (Epistemic
   Core); lanes and timers (Runtime); talking to agents and models (HyperAgent).
 
@@ -360,7 +369,7 @@ all tests and by `ppma serve --profile fake`, the mock backend app repos develop
 ports are internal and unversioned until they need to be published.
 
 **In HyperAgent** (planned, #162): routing and fallback chains (#156), vendor translation, strict
-answer validation and honest provenance (#155), timeouts, retries, rate limits and budgets (#157),
+answer validation and honest provenance (#155), timeouts, retries and budgets (#157; no rate limits, ADR-0028 Amendment 1),
 record/replay per service class (#158), engine trust levels (#159), shadow runs (#160), and a
 conformance kit every adapter must pass (#161). **Never in HyperAgent:** the System-1 → System-2
 escalation decision, calibration (invariant 10), context selection, deciding what is true, committing.
@@ -372,6 +381,17 @@ with a Core-side review and an updated conformance kit; adapters change freely i
 (#161). Task names are one registry (#333). Adapters classify failures (transient, permanent,
 `BudgetExhaustedError`) and never retry on their own; one call is retried at one level, by the call
 policy (#157). An adapter renders the Core's framing for its engine and adds no domain text.
+
+**The call policy** (`adapters/agents/call_policy.py`, #157, #331). `bootstrap.build` puts every live
+agent behind `CallPolicyAgent`, just inside the tally, however the agent was built: a `TransientInferenceError` is
+retried up to five attempts with waits of 2, 4, 8 and 16 s, and no retry starts if its wait would
+end at or past the request's `deadline`; each attempt stays inside the `AskBudget` the adapter
+enforces. Permanent failures, `AnswerShapeError` and `BudgetExhaustedError` (the Claude Code CLI's
+`error_max_budget_usd`) are raised at once. The failed attempts count in the answer's `calls`.
+`LLMClient` makes one POST per call. The conformance kit checks that an adapter raises the first
+transient failure instead of calling again (R7) and that a reached cap is `BudgetExhaustedError`
+(R6). Still to come under #157: per-space and per-dispatch money budgets, and cost accounting per
+space. PPMA imposes no rate limits on engine calls (ADR-0028 Amendment 1).
 
 **System 1 and System 2** (#154). S1 calls are fast, typed choices (closed-option asks); S2 calls
 are slow, open work (JSON and text asks, missions). Every request carries a
@@ -483,7 +503,9 @@ enter prompts as untrusted text; the primitives bound what they can cause.
   threshold (64k by default) it emits `ppma.surface_oversize` and runs one trimming pass, a
   jurisdiction ask with the same verbs, recorded with the size before and after.
 - **Silence** (ADR-0011): a command whose deadline passes with no outcome gets `no_outcome` from
-  its committed expiry timer, and its open work is settled; that wakes the Commander like an outcome.
+  its committed expiry timer, and its open work becomes `silent`; that wakes the Commander like an
+  outcome, with the silent record in `WOKE_BY`. The decision that sees a finished record
+  (`answered` or `silent`) settles it (#377).
 
 ## 6. The Ingestor and the Commander
 
@@ -494,8 +516,13 @@ call with an optimistic version (plan §9.1).
 - **Ingestor** — one event at a time per space, in ledger order: **gate** (noise or digest, which
   categories; `user.*` events, outcomes, answers and mission reports skip it), **extract** (records
   from the event alone, each marked `asserted` when it is the app's own record), **jurisdiction**
-  (verbs over both surfaces), one commit. A `user.request` always reaches the external surface: if
-  the model created nothing for it, the Core adds an `episode` situation itself (rule 2). **Batch
+  (verbs over both surfaces), one commit. An outcome lives on its command's work record and
+  becomes an entry only when it can change a belief: a query's answer and an `expired` or `failed`
+  outcome reach no model; any other outcome is extracted with its `COMMAND` (#297). A
+  `user.request` always reaches the external surface: if the model created nothing for it, the
+  Core adds an `episode` situation itself (rule 2). An app event that responds to something PPMA
+  has no record of (jurisdiction's `unplaced`) marks what it created `unplaced`, or an `episode`
+  that holds it, and wakes the Commander (rule 12). **Batch
   intake**: an import session (`import.started` … `import.finished`) is held record-only by the
   router and ingested on close in chunks of whole days, extract and jurisdiction per chunk, each
   chunk a resumable commit.
@@ -509,7 +536,9 @@ call with an optimistic version (plan §9.1).
 - **Per-command validation, never a whole-decision gate.** An unknown `(target, type)`, or a
   standard command whose args fail its payload model, is an **unmet capability**: recorded in the
   basis, visible, and the other commands still issue (rule 9). A user request whose wake issued
-  nothing user-facing gets a Core `ui.notify` acknowledgement (rule 2).
+  nothing user-facing gets a Core `ui.notify` acknowledgement (rule 2). An effect bound to an
+  `unplaced` entry, or whose declared `premises` resolve to nothing on record, is withheld as
+  unmet; an unplaced entry no `ui.*` command names gets a Core `ui.notify` (rule 12, ADR-0032).
 - **Confidence** (invariant 10): every command passes the calibrator before it is emitted (the
   suite's priors per command type, `--calibration`; ADR-0013); the model's own number never leaves
   PPMA. Deadlines come from `ExpiryPolicy`; a command already past its deadline is withheld.
@@ -575,7 +604,7 @@ model; these are the kinds of steps, not a script.
 1. The diet app estimates a lunch and `POST /messages` `diet.meal_logged{over_target, kcal_est, photo}`.
 2. The doorbell records it; the router puts it on the background lane.
 3. Ingestor: the gate says digest (`episode`); extract makes a record from the event (the photo is an
-   attachment); jurisdiction sees this week's two over-target meals on the surface and the weight
+   attachment; extract names what it shows under `seen`, the kcal stay the app's); jurisdiction sees this week's two over-target meals on the surface and the weight
    goal, `observe`s an `episode` and creates a derived situation ("this week is drifting from the
    goal", `until` the end of the week). One commit; a wake record.
 4. Commander: one ask over the external surface returns query commands (`diet.energy_balance`,

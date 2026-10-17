@@ -194,8 +194,8 @@ async def test_rule_3_an_answered_ask_reaches_a_commander_wake(tmp_path: Path) -
         assert answered, open_work
         assert answered[0]["status"] == "answered"
         assert "yes please" in json.dumps(answered[0]["answer"])
-        work = await v0.records(app, "surface/work/")
-        assert work[f"surface/work/{command.id}"]["status"] == "answered"
+        assert [item["id"] for item in woke_by["work"]] == [command.id]
+        assert "yes please" in json.dumps((await v0.work_settled(app, command.id))["answer"])
 
 
 # ---------------------------------------------------------------- rule 4
@@ -782,8 +782,8 @@ async def test_rule_11_a_failed_mission_is_a_failed_dispatch_and_ppma_keeps_goin
         response = await helpers.request(app, "GET", f"/v0/spaces/{SPACE}/dispatches", headers=AUTH)
         dispatches = DispatchList.model_validate_json(response.body).dispatches
         assert [d.status.value for d in dispatches] == ["failed"]
-        work = await v0.records(app, "surface/work/")
-        assert work[f"surface/work/{dispatches[0].dispatch_id}"]["status"] == "answered"
+        # the Commander saw the answered record on the report's wake and closed it
+        await v0.work_settled(app, dispatches[0].dispatch_id)
         # the diagnosis survives on the record (#253): outcome, log, bounded report
         stored = (await v0.records(app, "dispatches/"))[f"dispatches/{dispatches[0].dispatch_id}"]
         diagnostics = stored["diagnostics"]

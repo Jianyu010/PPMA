@@ -62,7 +62,6 @@ def test_every_module_parses_as_an_es_module() -> None:
         assert result.returncode == 0, f"{module.name}: {result.stderr}"
 
 
-
 def test_model_gui_removes_disconnect_and_keeps_original_controls() -> None:
     model = (ASSETS / "js" / "model.js").read_text(encoding="utf-8")
     assert "Confirm disconnect" not in model
@@ -74,7 +73,8 @@ def test_model_gui_removes_disconnect_and_keeps_original_controls() -> None:
     assert "data-engine-status" in model
     assert "label.textContent" in model
     assert "statusPill(view, slot)" in model
-    assert "Connected" in model and "Disconnected" in model
+    assert "Connected" in model
+    assert "Disconnected" in model
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
@@ -136,20 +136,29 @@ def test_model_gui_live_status_refresh_does_not_redraw_inputs() -> None:
         n.tag === "button" && n.textContent === "Disconnect"), reads}));
     """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
     result = subprocess.run(
-        ["node", "--input-type=module"], input=script,
-        capture_output=True, text=True, check=False, timeout=30,
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
     )
     assert result.returncode == 0, result.stderr
     observed = json.loads(result.stdout)
-    assert observed == {"initial":"Connected", "current":"Disconnected",
-                        "sameInput":True, "noDisconnect":True, "reads":2}
+    assert observed == {
+        "initial": "Connected",
+        "current": "Disconnected",
+        "sameInput": True,
+        "noDisconnect": True,
+        "reads": 2,
+    }
 
 
 def test_model_clear_is_an_explicit_select_and_save_not_disconnect() -> None:
     model = (ASSETS / "js" / "model.js").read_text(encoding="utf-8")
     assert "Not configured (remove saved model)" in model
     assert "remove this model and its saved API key" in model
-    assert 'if (kind === null) return { kind: null };' in model
+    assert "if (kind === null) return { kind: null };" in model
     assert '"Disconnect"' not in model
     assert "isDirty(slot)" in model
     assert "Save changes before testing" in model
@@ -160,4 +169,4 @@ def test_dirty_field_immediately_disables_test_without_redrawing_gui() -> None:
     assert '"data-engine-test": slot' in model
     assert "refreshTestAvailability(slot);" in model
     assert "button.disabled = " in model
-    assert 'if (isDirty(slot)) {' in model  # click handler also fails closed
+    assert "if (isDirty(slot)) {" in model  # click handler also fails closed

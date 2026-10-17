@@ -95,6 +95,7 @@ def test_the_sidecar_runs_the_default_path_with_the_configured_agent() -> None:
     explicit = _sidecar(
         's.serveArgs({ port: 8765, auth: "strict", agent: "openai", agentModel: "m" })'
     )
+    assert isinstance(explicit, list)
     assert explicit[-4:] == ["--agent", "openai", "--agent-model", "m"]
     assert _sidecar('s.sidecarPath("/h", "/usr/bin:/h/.local/bin")') == (
         "/h/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin"
@@ -130,6 +131,6 @@ def test_installed_desktop_uses_hot_swappable_settings_and_keyring() -> None:
     project = (repo / "pyproject.toml").read_text(encoding="utf-8")
     assert 'AGENT="configured"' in install
     assert '"agent": "$AGENT"' in install
-    assert 'old_agent=' not in install
+    assert "old_agent=" not in install
     assert '--with "keyring>=25.0"' in install
     assert '"keyring>=25.0"' not in project  # uv --locked stays reproducible

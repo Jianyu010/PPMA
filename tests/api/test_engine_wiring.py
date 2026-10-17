@@ -108,9 +108,7 @@ def test_configured_runtime_preserves_the_original_gui(tmp_path: Path) -> None:
         engine_settings_path=tmp_path / "engines.json",
         engine_secrets=MemorySecrets(),
     )
-    with TestClient(
-        app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 12345)
-    ) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 12345)) as client:
         root = client.get("/", follow_redirects=False)
         assert root.status_code == 307
         assert root.headers["location"] == "/app/"
@@ -144,3 +142,7 @@ def test_configured_runtime_preserves_the_original_gui(tmp_path: Path) -> None:
         engines = client.get("/_local/engines", headers={"X-PPMA-Setup-Token": token})
         assert engines.status_code == 200
         assert {view["slot"] for view in engines.json()} == {"main", "system1"}
+        for route in ("/_local/apps", "/_local/apps/available"):
+            apps = client.get(route, headers={"Authorization": f"Bearer {token}"})
+            assert apps.status_code == 200, route
+            assert isinstance(apps.json(), list)

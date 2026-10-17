@@ -4,6 +4,7 @@
 - Date: 2026-10-16
 - Issues: #153 (this ADR), #331 (port rules), #333 (task registry), #157 (call policy),
   #161 (conformance kit), #159 (trust levels); tracker #162
+- Amended: 2026-10-17 (Amendment 1, owner: no rate limits)
 - Amends: `docs/specs/epistemic-core-v0.md` §15 (who retries a transport failure), once #157's
   call policy exists
 
@@ -40,7 +41,8 @@ redesign than this ADR; it would need its own).
 1. **Scope.** HyperAgent is PPMA's one formatted interface to every AI entity: model vendors
    (south) and third-party agents (east). **In:** the `ask` and `Harness` ports, routing by task
    and media, vendor translation and rendering, answer validation and the one re-ask, the call
-   policy (timeouts, retries, rate limits, budgets), record/replay, provenance and usage stamping,
+   policy (timeouts, retries, budgets; no rate limits, Amendment 1), record/replay, provenance
+   and usage stamping,
    engine trust levels. **Never in:** deciding what is true, committing, calibration
    (invariant 10), context selection, the System-1 → System-2 escalation decision, a mission's
    lifecycle and sandbox (Missions, ADR-0029), storage adapters. External memory systems (Mem0
@@ -116,3 +118,10 @@ redesign than this ADR; it would need its own).
   shape on the envelope (decision 4).
 - An adapter that wants a domain hint in its prompt is the signal that a plug-in description or a
   memory entry is missing; that is fixed on the Core side, not in the adapter.
+
+## Amendment 1 (2026-10-17, owner): no rate limits
+
+PPMA imposes no rate limits on engine calls, per engine, per class or per space. The call policy
+is timeouts, one level of retries and budgets only. An engine's own refusal (an HTTP 429) is a
+transient failure the call policy retries with backoff, like any other. A cap on spending is a
+budget (`BudgetExhaustedError`), never a cap on how often PPMA may ask.

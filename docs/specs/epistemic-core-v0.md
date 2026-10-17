@@ -132,6 +132,14 @@ is sequential, so each decision sees the surface the previous one committed.
 - **Fixed rules:** `user.*` events, answers to PPMA's asks, outcomes of PPMA's commands and
   mission reports are never noise. The Core does not send them to the gate; they go straight to
   extract with all categories.
+- **Outcomes** (#297) live on their command's work record (§8.2), which the Commander sees; they
+  become entries only when they can change a belief about the user or their world. The answer to
+  one of PPMA's own queries (a tool declared `effect: none`, or `resources.read`) and an
+  `expired` or `failed` outcome reach no model: they leave a skeleton node and a wake, no entry.
+  Any other outcome (an executed effect, a rejection or modification, an answer to a `ui.ask`)
+  goes to extract with the command it answers (`COMMAND`), and jurisdiction runs only when
+  extract found something beyond the command having run. A `ui.ask` answer is the user's own
+  words: extract is asked for what it says, and jurisdiction always runs.
 - **Noise:** recorded in the skeleton with its summary; the raw payload has no pointer (§11).
 - Route A: an LLM. Route B: a System-1 model with a closed-options answer.
 
@@ -142,6 +150,8 @@ is sequential, so each decision sees the surface the previous one committed.
 - **Asks:** extract records for each category; report any other categories present.
 - **Answer shape:** `{"records": [{"category", "text", "data"}], "other_categories": [...]}`.
 - Extract never resolves identity (which Alex, "the usual run"). Jurisdiction does that.
+- An attached picture is looked at: extract names what it shows in the record's `text` and under
+  `data.seen`, and estimates no numbers the event does not give (§13.3, #370).
 - **One call by default.** A category plug-in may ask for its own call (e.g. a different agent).
   A non-empty `other_categories` triggers one second pass with those descriptions.
 
@@ -153,6 +163,14 @@ is sequential, so each decision sees the surface the previous one committed.
 - The model chooses confidence, tier (override), `until` and links.
 - The Core validates each verb against the primitives (§7.1) and applies the valid ones. An
   invalid verb application is dropped with its reason in the decision; the rest still apply.
+- **Responses PPMA cannot place** (#262, ADR-0032): single-event jurisdiction also answers
+  `unplaced`, what the event takes for granted that PPMA did (a reply to an invitation, an answer
+  to a question) when neither surface nor the open work shows it. On an app event (never a
+  `user.*` event, an outcome or a mission report), the Core marks every entry the event created
+  `unplaced` (`{presupposes, app}`), or creates an `episode` situation that carries the mark when
+  it created none, and the commit wakes the Commander (wake kind `unplaced`). The mark is
+  committed state, rendered on the entry; it is never cleared in place: an entry that supersedes
+  it (the user or a record accounted for it) starts placed. Batch intake does not ask it.
 
 ### 6.4 Commit
 
@@ -276,7 +294,7 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
 | Trigger | Example |
 |---|---|
 | An external surface change | a situation entry created, updated or retired; an entry crossing into the external surface |
-| An answer or outcome tied to open work | a query answer, an answered ask, a mission report |
+| An answer or outcome tied to open work | a query answer, an answered ask, a mission report, a command that went silent |
 | A plan step falling due | "review the readings every 12 h"; "set monitoring back to normal on Tue 10:00" |
 | An entry's `until` passing | the exit check (§9) |
 | Batch intake finished | §6.5 |
@@ -288,7 +306,8 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
 - **One `ask`**, with sections: a short review, then a typed plan:
   ```
   {"review": "...",
-   "commands": [{"target", "type", "args", "about": [entry ids], "confidence", "reason", "expires_at"}],
+   "commands": [{"target", "type", "args", "about": [entry ids], "premises": [ids],
+                 "confidence", "reason", "expires_at"}],
    "dispatch": {"goal", "context", "tools", "budget", "about": [entry ids]} | null,
    "plans":   [{"op": "install"|"amend"|"stop", "plan_id", "about", "steps": [...], "ends"}],
    "silence": "reason, when nothing is done"}
@@ -296,6 +315,17 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
 - No separate scoring call and no second gate: if the model issues a command, it goes out.
 - `about` binds each command, dispatch and plan to the entries it serves. Answers come back to
   those entries' open work, and the next wake continues the plan instead of re-deriving it (#254).
+- `premises` names what must be true for a command to be right: entries or open work. Each must
+  resolve to an active, placed entry or a work record in view; a command with one that does not
+  is withheld as unmet with the premise named (#262).
+- **Open work** (#377) is the Commander's record of what PPMA did and what came of it: one record
+  per issued command or dispatch, written by the facade (never a model) and never on `about_me`.
+  Its status is `open`, `answered` (an outcome or report came back), `silent` (the deadline passed
+  with no outcome, ADR-0011) or `settled`. The wake an answer or a silence causes shows that
+  record in `WOKE_BY`; every record not yet settled is in `OPEN_WORK` and in its entries'
+  `open_work`. The decision that saw a finished record (`answered` or `silent`) settles it, unless
+  work of the decision that issued it is still open, so the answers a held mission waits for
+  stay together (§8.6). The skeleton keeps every record for good.
 
 ### 8.3 Tool choice
 
@@ -448,6 +478,15 @@ text-only vs multi-modal is mechanical; the request carries the attachments, and
 table routes it to an agent that can read them. One call with the media attached, not
 VLM → text → LLM.
 
+The bytes travel once, as the attachment: the `EVENT` and `CHUNK` blocks name an inline `data:`
+resource by media type and size (`data:image/jpeg (144525 bytes, attached)`), never its base64
+(#370). An agent that can see an attached picture is asked, in words that know no domain, to look at
+it and say what is in it (`_render.PICTURE_INSTRUCTION`). The app digests a photo into its own
+record (a diet app's kcal and items); PPMA records what the picture shows and estimates no numbers
+the event does not give. Claude Code reports which attachments it opened (`ModelProvenance.opened`,
+from its `stream-json` transcript; a warning names an unopened picture); the OpenAI-compatible
+adapter sends pictures as `image_url` parts.
+
 ### 13.4 Kept out of the Core
 
 Routing, retries and timeouts, media fetching, answer validation and repair, record/replay, cost
@@ -458,7 +497,8 @@ This is what keeps the later HyperAgent layer (#162) a swap of `bootstrap` wirin
 
 These hold whatever the model answers. They are the guarantee tests (§17).
 
-1. `user.*` events, answers to asks, outcomes of PPMA's commands and mission reports are never noise.
+1. `user.*` events, answers to asks, outcomes of PPMA's commands and mission reports are never noise
+   (an outcome may still stay on its work record with no entry, §6.1).
 2. A `user.request` reaches the external surface (at least its topic) and gets a user-facing answer.
 3. An answered ask reaches a Commander wake (#250).
 4. `origin` comes from the event's real source; a model cannot claim user or app authority.
@@ -470,6 +510,13 @@ These hold whatever the model answers. They are the guarantee tests (§17).
 10. A plan's pre-approved steps run only while the plan is active.
 11. **No model failure crashes PPMA.** A failed or malformed answer is contained in the stage that
     asked, recorded, and PPMA keeps running (§15).
+12. **PPMA does not act on a premise its records contradict** (#262, ADR-0032). An entry marked
+    `unplaced` (§6.3) may only be told or asked about: a non-`ui.*` command, a dispatch or a
+    plan with effect steps bound to it (`about` or `premises`) is withheld as unmet; on a wake
+    about one, such an effect with no `about` is withheld too; and when no `ui.*` command names
+    it on the wake of the commit that marked it, the Core adds a `ui.notify` to the app the
+    event came in, once (an unregistered app is recorded as unmet, never replaced by another
+    app). A command whose `premises` do not resolve is withheld (§8.2).
 
 ## 15. Concurrency, ordering, failures
 
@@ -487,6 +534,9 @@ These hold whatever the model answers. They are the guarantee tests (§17).
   one engine call is retried there, bounded by its deadline and `AskBudget`; adapters stop
   retrying on their own, and the lane keeps a trigger-level retry with two attempts for live
   agents, only for outages longer than one call's budget.
+  *Done 2026-10-17 (#331, part of #157):* `CallPolicyAgent` retries a transient failure of one
+  call up to five attempts (waits of 2, 4, 8, 16 s, never past the request's deadline);
+  `LLMClient` no longer retries; `LLM_LANE_RETRY` is two attempts, 60 s apart.
 - No failure inside one stage, event, chunk or wake may stop the lanes, the scheduler or the server.
 - **Cost:** each decision records its calls and tokens in its basis (#225).
 

@@ -9,7 +9,7 @@ commit, with no model call. A stage that fails for good (``AnswerShapeError`` or
 ``TransientInferenceError`` propagates for the lane to retry.
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 
 from ppma.core.asking import Cost
@@ -22,7 +22,7 @@ from ppma.core.ingestor.jurisdiction import run_jurisdiction
 from ppma.core.ingestor.proposal import SurfaceProposal, skipped, until_timer_id
 from ppma.core.ingestor.runner import Runner
 from ppma.core.plugins.registry import PluginRegistry
-from ppma.core.surface.entry import Entries
+from ppma.core.surface.entry import Entries, JsonValue
 from ppma.core.surface.render import DEFAULT_THRESHOLD
 from ppma.core.surface.verb_types import VerbApplication
 from ppma.hyper_agent.ports.ask import Agent
@@ -61,11 +61,15 @@ class Ingestor:
         skip_gate: bool,
         decision_id: str,
         wake_kinds: Sequence[str] = (),
+        command: Mapping[str, JsonValue] | None = None,
     ) -> SurfaceProposal:
         """Gate (unless ``skip_gate``), extract, jurisdiction; the proposal for one event.
 
         ``wake_kinds`` are extra kinds the facade wants on the wake record (``answer`` for a
         ``command.outcome``, ``mission_report`` for a report); any of them forces a wake.
+        ``command`` is the command an outcome answers (#297): extract sees it, and an outcome
+        that says nothing beyond the command having run skips jurisdiction (a ``ui.ask`` answer,
+        the user's own words, never does).
         """
         runner = self._runner
         registered = await runner.snapshot()
@@ -117,9 +121,25 @@ class Ingestor:
                 attachments=attachments,
                 offered=offered,
                 categories=registered.categories,
+                command=command,
             )
             cost = cost.add(spent)
             notes.extend(extracted.notes)
+            if command is not None and not prompts.is_ask_answer(command) and not extracted.records:
+                # The outcome is on its command's work record; nothing in it changes a belief.
+                return await runner.finish(
+                    surfaces,
+                    registered,
+                    space=space,
+                    decision_id=decision_id,
+                    caused_by=message.id,
+                    events=(message,),
+                    summaries=(f"{summary}: nothing beyond the command having run",),
+                    wake_kinds=wake_kinds,
+                    basis=basis,
+                    cost=cost,
+                    notes=["outcome: no records beyond the command having run", *notes],
+                )
             stage = prompts.JURISDICTION
             answer, spent = await run_jurisdiction(
                 runner.asks,
@@ -157,7 +177,9 @@ class Ingestor:
             Pending(actor, application, extracted.records) for application in answer.apply
         )
         notes.extend(f"deviation: {line}" for line in answer.deviations)
+        notes.extend(f"unplaced: {line}" for line in answer.unplaced)
         fallback = (message, actor) if message.type == USER_REQUEST else None
+        unplaced = (message, actor, tuple(answer.unplaced)) if answer.unplaced else None
         return await runner.finish(
             surfaces,
             registered,
@@ -172,6 +194,34 @@ class Ingestor:
             basis=basis,
             cost=cost,
             notes=notes,
+            unplaced=unplaced,
+        )
+
+    async def record(
+        self,
+        space: str,
+        message: Message,
+        *,
+        decision_id: str,
+        summary: str,
+        wake_kinds: Sequence[str] = (),
+    ) -> SurfaceProposal:
+        """The event on record (skeleton node, wake) with no model call and no entry change: an
+        outcome whose content is all on its command's work record (#297)."""
+        runner = self._runner
+        registered = await runner.snapshot()
+        surfaces = await runner.surfaces(space, registered)
+        return await runner.finish(
+            surfaces,
+            registered,
+            space=space,
+            decision_id=decision_id,
+            caused_by=message.id,
+            events=(message,),
+            summaries=(summary,),
+            wake_kinds=wake_kinds,
+            basis=(BasisRef("event", message.id),),
+            notes=[summary],
         )
 
     async def ingest_chunk(

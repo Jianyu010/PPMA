@@ -46,9 +46,11 @@ HEALTH_CLI_TIMEOUT = 5.0
 HEALTH_INTERVAL = 1.0
 # Health probes never invoke a billable inference prompt.
 
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req: Any, fp: Any, code: int, msg: str,
-                         headers: Any, newurl: str) -> None:
+    def redirect_request(
+        self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str
+    ) -> None:
         return None
 
 
@@ -84,7 +86,10 @@ def _cli_ready(kind: str, hidden: Path) -> tuple[bool, str | None]:
     try:
         argv = sandboxed(command, (hidden,), environ=os.environ)
         result = subprocess.run(
-            argv, capture_output=True, check=False, timeout=HEALTH_CLI_TIMEOUT,
+            argv,
+            capture_output=True,
+            check=False,
+            timeout=HEALTH_CLI_TIMEOUT,
             env=scrub_env(os.environ),
         )
     except (OSError, subprocess.TimeoutExpired, SandboxUnavailable):
@@ -104,7 +109,6 @@ def _cli_ready(kind: str, hidden: Path) -> tuple[bool, str | None]:
         if not listed or "0 credentials" in listed.lower() or "no credentials" in listed.lower():
             return False, "No authenticated opencode provider"
     return True, None
-
 
 
 class SecretStore(Protocol):
@@ -262,8 +266,13 @@ class EngineManager:
                 hidden=(self.path.parent,),
             )
         if value["kind"] in {"codex", "opencode"}:
-            return CliAgent(value["kind"], model=value.get("model"), clock=self._clock,
-                            hidden=(self.path.parent,), files=self._files)
+            return CliAgent(
+                value["kind"],
+                model=value.get("model"),
+                clock=self._clock,
+                hidden=(self.path.parent,),
+                files=self._files,
+            )
         client = LLMClient(base_url=value["base_url"], model=value["model"], api_key=secret)
         return OpenAIAgent(client, clock=self._clock, files=self._files)
 
@@ -395,7 +404,6 @@ class EngineManager:
             self._status[slot] = "works" if ok else "failing"
             self._detail[slot] = None if ok else "The last model request failed"
 
-
     async def refresh_health(self) -> list[EngineView]:
         """Refresh per-slot readiness, at most once a second without inference calls.
 
@@ -418,6 +426,7 @@ class EngineManager:
                 with self._guard:
                     if self.agent.selected(slot) is chosen:
                         self._status[slot] = "untested"
+                result: tuple[bool, str | None]
                 try:
                     if config["kind"] == "openai":
                         try:

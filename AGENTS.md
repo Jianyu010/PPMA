@@ -335,9 +335,72 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   basis has one `model` ref per agent that answered its asks (`record:claude_code/claude-sonnet-5-5`,
   `replay:…`, `fake`), so `explain` and the ledger show whether a decision came from a live model,
   a replayed take or the fake agent (invariant 9).
-- Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
-  moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
-  convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
+- 2026-10-17 — **A dispatch survives a restart (part of #171, ADR-0029 point 1)**: a dispatch
+  record keeps its envelope (goal, criteria, context, tools, budget, deadline, stop conditions,
+  sources) and a run `attempt`. On start, one still queued/running/reviewing is re-queued as the
+  next attempt and the Runtime runs it again in the same sandbox (`Sandbox.reopen`); after three
+  cut-off attempts, for a record with no kept envelope, or for an envelope with a cost or token cap
+  (the cut-off attempt's spend is not on record), it is marked failed. An attempt counts
+  when its run starts; each has the whole wall-clock budget, but the deadline stays the Core's
+  instant. Long-lived missions' lifetime and routing across a restart wait for #170.
+- 2026-10-17 — **Import resume pays owed hooks (#373)**: each chunk commit records `hooks_owed`
+  (its trigger and version) on the import session; a close resumed after a restart first sends that
+  chunk's `ppma.memory_updated` (same id, so never twice) and runs the size check.
+- 2026-10-17 — **Silence is visible to the Commander (#377)**: a command whose deadline passes
+  with no outcome is `silent` (was `settled`, which hid it), so the wake its silence causes shows
+  the record in `WOKE_BY`; an outcome's or report's wake names the answered work too. The decision
+  that saw a finished record (`answered` or `silent`) settles it, unless work of the decision that
+  issued it is still open (#252), so finished work no longer rides along in every call. An
+  outcome's label, work record and timer discard, and the rule 2 app ref, are re-added after a
+  re-applied commit (they were dropped).
+- 2026-10-17 — **Attached pictures are seen and described (#370)**: the first soak night's meal
+  photo produced no identification. Two causes: nothing asked the model to look, and the soak's
+  photo was three drawn circles. Every Ingestor prompt also carried the photo as base64 text: a
+  144 KB JPEG made each prompt ~196 KB, about 0.75 USD an ask. Now the `EVENT`/`CHUNK` blocks name
+  an inline `data:` resource by type and size, and the bytes travel once, as the attachment. An agent
+  that can see a picture gets a generic "say what is in it" instruction (`PICTURE_INSTRUCTION`,
+  ADR-0028). Extract records the identifications under `data.seen` and estimates no numbers: the app
+  digests the photo into its record. Claude Code runs with `stream-json`, so
+  `ModelProvenance.opened` names the attachments it opened (kept in the cassette), and an unopened
+  picture is logged as a warning. The OpenAI-compatible adapter sends pictures as `image_url`
+  parts. The soak's diet app logs `diet.meal_logged` (kcal, items) with a real CC0 photo attached.
+- 2026-10-17 — **An answer survives a failed intake (#385)**: when the model stage fails for good
+  on a `command.outcome` or a mission report, the failure is recorded as before, and in the same
+  commit the facade still keeps what needs no model: the calibration label, the answered work
+  record, the expiry-timer discard (the dispatch record for a report) and a wake on the answered
+  work. The expiry no longer records `no_outcome` for a command the app answered.
+- 2026-10-17 — **Import open/finish ordering (#384)**: `import.started` now takes the space's ingest
+  lock like every other event. A finish handled first opens its session from what the Core noted when
+  the start was recorded (no ledger scan), and a recorded finish keeps a late start from marking
+  the session open again. Before, under load, a session's `import.finished` could run before its
+  open had committed: the finish found no session, and the import then waited for its idle timer.
+  Two timing-dependent test assertions are fixed: the until-timer test waits for the wake commit,
+  and the soak's `empty_decisions` leaves out the wake-scheduling noops (`SCHEDULING_NOOPS`: joined a
+  running wake, no wake left due, or an open its finish already did).
+- 2026-10-17 — **Outcomes become entries only when they change a belief (#297)**: an outcome lives
+  on its command's work record, which the Commander sees. The answer to one of PPMA's own queries
+  (`effect: none`, `resources.read`) and an `expired` or `failed` outcome reach no model (no
+  extract, no jurisdiction, no entry; a skeleton node and the wake stay). Any other outcome,
+  including a `ui.ask` answer, goes to extract with a `COMMAND` block and a framing that asks only
+  for what it says beyond the command having run; no records means no jurisdiction ask.
+- 2026-10-17 — **Responses PPMA cannot place (#262, ADR-0032 accepted)**: single-event
+  jurisdiction answers `unplaced` (what an app event takes for granted that PPMA has no record
+  of); the Core marks the entries it created `unplaced`, or an `episode` holding it, and wakes the
+  Commander. Core rule 12: an effect bound to an unplaced entry is withheld as unmet and the user
+  is told (`ui.notify` to the event's app) unless a `ui.*` command names it; commands may declare
+  `premises`, withheld when one resolves to nothing on record. No contract change.
+- 2026-10-17 — **One retry level per engine call (#331, part of #157, ADR-0028 §6)**: every live
+  agent sits behind `CallPolicyAgent` (`hyper_agent/adapters/agents/call_policy.py`): a transient
+  failure is retried up to five attempts (2, 4, 8, 16 s; never past the request's deadline), a
+  permanent one is raised at once. `LLMClient` no longer retries on its own; the lane's live retry
+  (`LLM_LANE_RETRY`) is two attempts, 60 s apart. `BudgetExhaustedError` (permanent) is on the
+  ports; the Claude Code CLI's `error_max_budget_usd` raises it. Kit rules R6 (spent) and R7 (no
+  own retry). No rate limits on engine calls (ADR-0028 Amendment 1); money budgets per space are
+  still open on #157.
+- Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
+  were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
+  `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
+  before merge" is a convention: a private repo on a personal Free account has no rulesets (ADR-0021).
 
 - 2026-10-17 — **GUI engine wiring (#289)**: `ppma serve` selects saved main/S1 engines through a stable `Agent.ask` proxy on the durable default path. Local owner-only settings/test routes, native keychain credentials (including an explicit WSL-to-Windows vault transport), live hot switching and offline Core/import regression tests are wired. The fake profile remains offline. Details: `docs/specs/hyperagent-runtime-settings.md`.
 
@@ -576,7 +639,7 @@ failure locally with the same target.
 ## 13. Sibling repos and routes
 
 - Suite repos (ADR-0012), one per app suite, each app in `apps/<app>/`, no app aware of another:
-  - `ppma-health-suite` (`git@github.com:ThinkFlowLab/ppma-health-suite.git`) — first, for the
+  - `ppma-health-suite` (`git@github.com:Jianyu010/ppma-health-suite.git`) — first, for the
     Route A demo: calendar, diet, workout, health, mail, plus the mega-entrance (`shell/` + the `megaentrance` app; optional unified UI).
   - Future suites: `education` (Notes + Calendar; later Review Coach, ExplorePal, Opportunity
     Radar) and `research`.

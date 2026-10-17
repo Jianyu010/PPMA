@@ -11,8 +11,9 @@ from typing import Any
 
 import pytest
 
+from ppma.hyper_agent.adapters.agents._render import PICTURE_INSTRUCTION
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient, LLMTransientError
-from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
+from ppma.hyper_agent.adapters.agents.openai_compat import IMAGE_BUDGET, OpenAIAgent
 from ppma.hyper_agent.ports import (
     AnswerShapeError,
     AskBudget,
@@ -72,9 +73,7 @@ class FakeTransport:
 
 
 def _agent(transport: FakeTransport) -> OpenAIAgent:
-    client = LLMClient(
-        base_url="http://127.0.0.1:18081/v1", model="test-model", post=transport, retry_delay=0.0
-    )
+    client = LLMClient(base_url="http://127.0.0.1:18081/v1", model="test-model", post=transport)
     return OpenAIAgent(client, clock=_fixed_clock)
 
 
@@ -107,11 +106,37 @@ def test_data_uri_attachments_are_resolved_before_the_body_is_rendered() -> None
     )
     assert asyncio.run(agent.ask(request)).text == "ok"
     (_url, _headers, body, _timeout) = transport.calls[0]
-    content = body["messages"][1]["content"]
+    text_part, image_part = body["messages"][1]["content"]
+    content = text_part["text"]
     assert "- note.txt (text/plain):\n```\nhi there\n```" in content
-    assert "- scan.png (image/png), 8 bytes: binary, not readable by this agent" in content
+    assert "- scan.png (image/png), 8 bytes: shown with this message" in content
     assert "- doc.pdf (application/pdf): file:///tmp/doc.pdf" in content
     assert "data:" not in content
+    assert image_part == {
+        "type": "image_url",
+        "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="},
+    }
+
+
+def test_pictures_are_sent_as_image_parts_with_the_picture_instruction() -> None:
+    """#370: a chat model sees an attached picture, and is asked what is in it."""
+    transport = FakeTransport([_response("ok")])
+    request = _request(
+        TextShape(), attachments=(Attachment("lunch.jpg", "image/jpeg", data=b"\xff\xd8"),)
+    )
+    asyncio.run(_agent(transport).ask(request))
+    (_url, _headers, body, _timeout) = transport.calls[0]
+    text_part, image_part = body["messages"][1]["content"]
+    assert text_part["type"] == "text"
+    assert PICTURE_INSTRUCTION in text_part["text"]
+    assert image_part["image_url"]["url"] == "data:image/jpeg;base64,/9g="
+
+
+def test_a_message_with_no_picture_stays_plain_text() -> None:
+    transport = FakeTransport([_response("ok")])
+    request = _request(TextShape(), attachments=(Attachment("n.txt", "text/plain", data=b"hi"),))
+    asyncio.run(_agent(transport).ask(request))
+    assert isinstance(transport.calls[0][2]["messages"][1]["content"], str)
 
 
 def test_malformed_data_uri_is_permanent_and_makes_no_call() -> None:
@@ -217,3 +242,46 @@ def test_inline_attachment_text_is_kept_within_one_budget() -> None:
     assert kept[1].data is not None
     assert b"not shown" in kept[1].data
     assert kept[2].data == b"\x89PNG", "binaries are not text: the budget leaves them alone"
+
+
+def test_only_formats_a_chat_endpoint_accepts_are_sent_as_image_parts() -> None:
+    """#372 review: HEIC (an imported phone photo) is not an accepted image input; it is
+    described, not sent, so the ask is not rejected."""
+    transport = FakeTransport([_response("ok")])
+    request = _request(
+        TextShape(), attachments=(Attachment("img.heic", "image/heic", data=b"\x00\x00heic"),)
+    )
+    asyncio.run(_agent(transport).ask(request))
+    content = transport.calls[0][2]["messages"][1]["content"]
+    assert isinstance(content, str)
+    assert "- img.heic (image/heic), 6 bytes: binary, not readable by this agent" in content
+    assert PICTURE_INSTRUCTION not in content
+
+
+def test_pictures_past_the_image_budget_are_described_not_sent() -> None:
+    """#372 review: like text, images have one per-ask byte budget; a picture past it is
+    described, so an oversized body does not fail the whole ask."""
+    transport = FakeTransport([_response("ok")])
+    big = b"\xff\xd8" + b"x" * IMAGE_BUDGET
+    request = _request(
+        TextShape(),
+        attachments=(
+            Attachment("small.jpg", "image/jpeg", data=b"\xff\xd8"),
+            Attachment("big.jpg", "image/jpeg", data=big),
+        ),
+    )
+    asyncio.run(_agent(transport).ask(request))
+    text_part, *images = transport.calls[0][2]["messages"][1]["content"]
+    assert len(images) == 1
+    assert "- small.jpg (image/jpeg), 2 bytes: shown with this message" in text_part["text"]
+    assert f"- big.jpg (image/jpeg), {len(big)} bytes: binary, not readable" in text_part["text"]
+
+
+def test_an_empty_picture_is_described_not_sent() -> None:
+    """#372 review: an image part with no bytes is invalid and would fail the whole ask."""
+    transport = FakeTransport([_response("ok")])
+    request = _request(TextShape(), attachments=(Attachment("e.jpg", "image/jpeg", data=b""),))
+    asyncio.run(_agent(transport).ask(request))
+    content = transport.calls[0][2]["messages"][1]["content"]
+    assert isinstance(content, str)
+    assert "- e.jpg (image/jpeg), 0 bytes: binary, not readable by this agent" in content

@@ -13,7 +13,7 @@ import asyncio
 import json
 import urllib.error
 import urllib.request
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -31,10 +31,10 @@ class LLMError(Exception):
 
 
 class LLMTransientError(LLMError, TransientInferenceError):
-    """A chat-completions transport failure a lane may retry: timeout, connection error, 429/5xx.
+    """A chat-completions transport failure worth retrying: timeout, connection error, 429/5xx.
 
     It is both an ``LLMError`` (the adapter's own failure type) and a ``TransientInferenceError``
-    (the gateway vocabulary), so the Runtime lane retries it with backoff (PPMA#109/#200).
+    (the port vocabulary), so HyperAgent's call policy retries it (ADR-0028 §6, #157).
     """
 
 
@@ -66,12 +66,13 @@ def post_json(
 
 
 class LLMClient:
-    """A minimal OpenAI-compatible ``/chat/completions`` client with one retry.
+    """A minimal OpenAI-compatible ``/chat/completions`` client: one POST per call, no retry.
 
-    Retries once after ``retry_delay`` seconds on HTTP 429/5xx, timeouts and connection errors,
-    then raises ``LLMTransientError`` so a lane can retry it. Every other failure (other HTTP 4xx,
-    malformed JSON, an empty answer) raises a plain ``LLMError``, which is permanent. The API key
-    is only sent when configured and never appears in an error message.
+    HTTP 429/5xx, timeouts and connection errors raise ``LLMTransientError``; the call policy
+    (``agents.call_policy``) decides whether to try again, the client never does (ADR-0028 §6).
+    Every other failure (other HTTP 4xx, malformed JSON, an empty answer) raises a plain
+    ``LLMError``, which is permanent. The API key is only sent when configured and never appears
+    in an error message.
     """
 
     def __init__(
@@ -82,31 +83,27 @@ class LLMClient:
         api_key: str | None = None,
         timeout: float = 120.0,
         post: PostJson = post_json,
-        retry_delay: float = 2.0,
-        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._model = model
         self._api_key = api_key
         self._timeout = timeout
         self._post = post
-        self._retry_delay = retry_delay
-        self._sleep = sleep
 
     async def complete(
         self,
         task: str,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         *,
         json_mode: bool,
         max_tokens: int | None = None,
         temperature: float = 0.0,
         timeout: float | None = None,
     ) -> Completion:
-        """One JSON-mode-aware chat completion, retried once on a transient failure.
+        """One JSON-mode-aware chat completion: exactly one POST.
 
-        A transport failure (timeout, connection error, HTTP 429 or 5xx) that survives the retry
-        raises ``LLMTransientError``; any other failure raises ``LLMError``.
+        A transport failure (timeout, connection error, HTTP 429 or 5xx) raises
+        ``LLMTransientError``; any other failure raises ``LLMError``.
         """
         url = f"{self._base_url}/chat/completions"
         body: dict[str, Any] = {
@@ -120,31 +117,17 @@ class LLMClient:
             body["response_format"] = {"type": "json_object"}
         headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
         effective_timeout = timeout if timeout is not None else self._timeout
-        for attempt in (0, 1):
-            try:
-                payload = await asyncio.to_thread(self._post, url, headers, body, effective_timeout)
-            except urllib.error.HTTPError as exc:
-                transient = exc.code == 429 or 500 <= exc.code < 600
-                if attempt == 0 and transient:
-                    await self._delay()
-                    continue
-                error_type = LLMTransientError if transient else LLMError
-                raise error_type(
-                    f"chat-completions task={task} failed with HTTP {exc.code}"
-                ) from exc
-            except (urllib.error.URLError, TimeoutError, OSError) as exc:
-                if attempt == 0:
-                    await self._delay()
-                    continue
-                raise LLMTransientError(
-                    f"chat-completions task={task} failed: {type(exc).__name__}"
-                ) from exc
-            return self._parse(payload)
-        raise LLMTransientError(f"chat-completions task={task} failed after retry")
-
-    async def _delay(self) -> None:
-        if self._retry_delay > 0:
-            await self._sleep(self._retry_delay)
+        try:
+            payload = await asyncio.to_thread(self._post, url, headers, body, effective_timeout)
+        except urllib.error.HTTPError as exc:
+            transient = exc.code == 429 or 500 <= exc.code < 600
+            error_type = LLMTransientError if transient else LLMError
+            raise error_type(f"chat-completions task={task} failed with HTTP {exc.code}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise LLMTransientError(
+                f"chat-completions task={task} failed: {type(exc).__name__}"
+            ) from exc
+        return self._parse(payload)
 
     def _parse(self, payload: dict[str, Any]) -> Completion:
         choices = payload.get("choices")

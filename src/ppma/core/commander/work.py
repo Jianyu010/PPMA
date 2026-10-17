@@ -1,13 +1,18 @@
 """Open work: the ``surface/work/<id>`` records (plan §9.3) and how they reach the model.
 
-A work record is one issued command or dispatch with its answer so far. It renders into the
-``OPEN_WORK`` block and into each ``about`` entry's ``open_work`` while its status is not
-``settled`` (the deadline passed with no outcome). The facade writes these records; the
-Commander only reads them.
+A work record is one issued command or dispatch with its answer so far: ``open`` (no answer
+yet), ``answered`` (an outcome or report came back), ``silent`` (its deadline passed with no
+outcome, ADR-0011) or ``settled`` (closed). It renders into the ``OPEN_WORK`` block, into
+``WOKE_BY`` when its answer or silence woke the Commander, and into each ``about`` entry's
+``open_work`` until it is settled. A finished record (``answered`` or ``silent``) is settled by
+the Commander decision that saw it (:func:`closed`), once no work of the decision that issued it
+is still open: the answers a held mission waits for stay together (#252, #377). The facade writes
+these records; the Commander only reads them.
 """
 
 import logging
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -20,6 +25,10 @@ logger = logging.getLogger(__name__)
 
 WORK_PREFIX = "surface/work/"
 """Prefix of every work record in a space."""
+
+
+FINISHED = ("answered", "silent")
+"""The statuses of a record whose answer or silence is in."""
 
 
 def work_key(work_id: str) -> str:
@@ -40,11 +49,12 @@ class WorkRecord(BaseModel):
     goal: str | None = None
     title: str = ""
     issued_at: AwareUtc
-    status: Literal["open", "answered", "settled"] = "open"
+    status: Literal["open", "answered", "silent", "settled"] = "open"
     answer: JsonValue | None = None
     answered_at: AwareUtc | None = None
     decision_id: str = ""
     expires_at: AwareUtc | None = None
+    settled_at: AwareUtc | None = None
 
     @property
     def key(self) -> str:
@@ -55,6 +65,11 @@ class WorkRecord(BaseModel):
     def open(self) -> bool:
         """True while the record renders (``status != "settled"``)."""
         return self.status != "settled"
+
+    @property
+    def finished(self) -> bool:
+        """True once an answer or the silence is in (``answered`` or ``silent``)."""
+        return self.status in FINISHED
 
     def rendered(self) -> dict[str, JsonValue]:
         """The record as the ``OPEN_WORK`` block shows it."""
@@ -118,6 +133,22 @@ def open_work_items(
     for entry_id, items in (plan_items or {}).items():
         by_entry.setdefault(entry_id, []).extend(items)
     return by_entry
+
+
+def closed(
+    seen: Iterable[WorkRecord], work: Mapping[str, WorkRecord], *, at: datetime
+) -> list[WorkRecord]:
+    """The finished records among ``seen`` that a Commander decision closes, as ``settled``.
+
+    A record stays while work of the decision that issued it is still ``open``: a mission held
+    for its decision's queries is dispatched on the wake that shows all their answers (#252).
+    """
+    still_open = {record.decision_id for record in work.values() if record.status == "open"}
+    return [
+        record.model_copy(update={"status": "settled", "settled_at": at})
+        for record in seen
+        if record.finished and not (record.decision_id and record.decision_id in still_open)
+    ]
 
 
 def render_work(work: Mapping[str, WorkRecord]) -> list[dict[str, Any]]:

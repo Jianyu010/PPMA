@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from ppma.core.facade import JOINED_WAKE, NO_WAKE_DUE
 from tests.soak.checks import Check
 from tests.soak.driver import Observation
 from tests.soak.metrics import THRESHOLDS, compare, measure
@@ -13,7 +14,7 @@ from tests.soak.report import build_report, previous_report, write_report
 def _observation() -> Observation:
     return Observation(
         ledger=[
-            {"kind": "event", "type": "diet.photo_uploaded", "source_app": "diet"},
+            {"kind": "event", "type": "diet.meal_logged", "source_app": "diet"},
             {"kind": "event", "type": "mail.message_sent", "source_app": "mail"},
             {"kind": "decision", "activation": "update_state"},
             {"kind": "decision", "activation": "noop"},
@@ -129,3 +130,21 @@ def test_a_report_is_written_whole_or_not_at_all(tmp_path: Path) -> None:
     write_report(path, build_report(run={}, checks=[], metrics=_metrics(), previous=None))
     assert json.loads(path.read_text())["format"] == 1
     assert [p.name for p in tmp_path.iterdir()] == [path.name], "no partial file left behind"
+
+
+def test_wake_scheduling_noops_are_not_empty_decisions() -> None:
+    """A surface change that arrives while a wake runs records a noop (it joins the next round),
+    and one whose wake records an earlier wake already took records "no wake is due". How many of
+    each a night has depends on timing, so counting them made two identical fake nights breach
+    ``empty_decisions`` now and then under load (#384)."""
+    seen = Observation(
+        ledger=[
+            {"kind": "decision", "activation": "noop", "rationale": "silence: nothing to do"},
+            {"kind": "decision", "activation": "noop", "rationale": JOINED_WAKE},
+            {"kind": "decision", "activation": "noop", "rationale": JOINED_WAKE},
+            {"kind": "decision", "activation": "noop", "rationale": NO_WAKE_DUE},
+        ]
+    )
+    metrics = measure(seen)
+    assert metrics["empty_decisions"] == 1
+    assert metrics["decisions"] == 4

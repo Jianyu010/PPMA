@@ -6,19 +6,19 @@ Everything here is a constant, so every night plays the same thing whatever PPMA
 - a light history as three JSON exports (``HISTORY_FILES``: diet, mail, workout), imported
   through the same route the PPMA app uses (``POST /_local/imports``): one import session of the
   ``files`` app;
-- three independent operations, posted in parallel: a meal photo uploaded in diet (the image
-  travels in the envelope's ``resources`` as a ``data:`` URI), a mail asking Sam for tennis on
-  Saturday, and a logged 3-hour run. They happen *now* (``operations(now)``): the night runs on
-  the default path's wall clock, with no clock moves (ADR-0031).
+- three independent operations, posted in parallel: a lunch logged in diet (the app's record,
+  kcal and items, with the meal photo in the envelope's ``resources`` as a ``data:`` URI: the app
+  digests the photo, PPMA looks at it only to say what is in it, #370), a mail asking Sam for
+  tennis on Saturday, and a logged 3-hour run. They happen *now* (``operations(now)``): the night
+  runs on the default path's wall clock, with no clock moves (ADR-0031).
 
 Message ids are fixed; each night runs on a fresh data directory, so they never collide.
 """
 
 import base64
 import json
-import struct
-import zlib
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from ppma_contracts.envelope import Kind, Message, ResourceRef, Source
@@ -194,61 +194,33 @@ HISTORY_FILES: tuple[tuple[str, str, bytes], ...] = (
 """The prepared history: one upload of three files, one import session."""
 
 
-def _png(width: int, height: int, pixel: Any) -> bytes:
-    """A minimal RGB PNG (stdlib only); ``pixel(x, y)`` returns an ``(r, g, b)`` tuple."""
-    rows = b"".join(
-        b"\x00" + b"".join(bytes(pixel(x, y)) for x in range(width)) for y in range(height)
-    )
+MEAL_PHOTO = (Path(__file__).parent / "lunch.jpg").read_bytes()
+"""The lunch the diet app logged: a real meal photo, so a night shows whether the model looked.
 
-    def chunk(tag: bytes, data: bytes) -> bytes:
-        return (
-            struct.pack(">I", len(data))
-            + tag
-            + data
-            + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-        )
-
-    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", header)
-        + chunk(b"IDAT", zlib.compress(rows, 9))
-        + chunk(b"IEND", b"")
-    )
-
-
-def _plate(x: int, y: int) -> tuple[int, int, int]:
-    """A drawn plate: pasta (yellow), a steak (brown) and salad (green) on a white plate."""
-    dx, dy = x - 64, y - 64
-    if dx * dx + dy * dy > 56 * 56:
-        return (90, 60, 40)  # the table
-    if (x - 50) ** 2 + (y - 50) ** 2 < 20 * 20:
-        return (235, 200, 90)
-    if (x - 82) ** 2 + (y - 60) ** 2 < 16 * 16:
-        return (120, 60, 30)
-    if (x - 60) ** 2 + (y - 88) ** 2 < 15 * 15:
-        return (70, 150, 60)
-    return (245, 245, 245)
-
-
-MEAL_PHOTO = _png(128, 128, _plate)
-"""A synthetic meal photo: the soak checks that PPMA handles an image, not what it recognises."""
+``chicken_avocado_salad.jpg`` of ppma-health-suite's ``data/test-photos`` ("A vibrant salad served
+on a dark blue plate", Fatima, wordpress.org/photos, CC0 1.0), resized to 512 px, metadata removed.
+"""
 
 
 def operations(now: datetime) -> tuple[Message, ...]:
     """The three operations at ``now``: independent of each other, posted at once, one per app."""
     at = now.isoformat()
-    photo = _message(
+    meal = _message(
         400,
         "diet",
-        "diet.photo_uploaded",
-        {"meal": "lunch", "caption": "Lunch at the canteen"},
+        "diet.meal_logged",
+        {
+            "meal": "lunch",
+            "kcal": 620,
+            "items": ["grilled chicken", "avocado", "lettuce", "tomato"],
+            "caption": "Lunch at the canteen",
+        },
         at,
         resources=(
             ResourceRef(
-                uri="data:image/png;base64," + base64.b64encode(MEAL_PHOTO).decode("ascii"),
-                mime_type="image/png",
-                title="lunch.png",
+                uri="data:image/jpeg;base64," + base64.b64encode(MEAL_PHOTO).decode("ascii"),
+                mime_type="image/jpeg",
+                title="lunch.jpg",
             ),
         ),
     )
@@ -270,4 +242,4 @@ def operations(now: datetime) -> tuple[Message, ...]:
         {"activity": "run", "duration_min": 180, "distance_km": 30.5, "avg_hr": 151},
         at,
     )
-    return (photo, tennis_mail, long_run)
+    return (meal, tennis_mail, long_run)

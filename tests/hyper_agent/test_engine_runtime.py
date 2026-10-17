@@ -240,8 +240,9 @@ async def test_live_health_poll_detects_failure_and_recovery_without_erasing_key
     keychain = MemorySecrets()
     manager = EngineManager(path=tmp_path / "engines.json", secrets=keychain)
     monkeypatch.setattr(
-        manager, "_build", lambda value, secret: ReplyAgent(value["model"])
-        if value["kind"] else None,
+        manager,
+        "_build",
+        lambda value, secret: ReplyAgent(value["model"]) if value["kind"] else None,
     )
     results = iter([(True, None), (False, "unreachable"), (True, None)])
     calls: list[tuple[str, str, str | None]] = []
@@ -253,8 +254,13 @@ async def test_live_health_poll_detects_failure_and_recovery_without_erasing_key
     monkeypatch.setattr(engine_runtime, "_model_ready", fake_models)
     monkeypatch.setattr(engine_runtime, "HEALTH_INTERVAL", 0.0)
     manager.update(
-        "main", EngineUpdate(kind="openai", base_url="https://models.test/v1",
-                             model="test", api_key="private-test-key")
+        "main",
+        EngineUpdate(
+            kind="openai",
+            base_url="https://models.test/v1",
+            model="test",
+            api_key="private-test-key",
+        ),
     )
     statuses = [(await manager.refresh_health())[0].status for _ in range(3)]
     assert statuses == ["works", "failing", "works"]
@@ -270,14 +276,18 @@ async def test_manager_hot_swaps_providers_on_the_same_core_agent(
 ) -> None:
     manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
     monkeypatch.setattr(
-        manager, "_build",
-        lambda value, secret: ReplyAgent(value.get("model") or value["kind"])
-        if value["kind"] else None,
+        manager,
+        "_build",
+        lambda value, secret: (
+            ReplyAgent(value.get("model") or value["kind"]) if value["kind"] else None
+        ),
     )
     stable = manager.agent
     manager.update(
-        "main", EngineUpdate(kind="openai", base_url="https://models.test/v1",
-                             model="first", api_key="test-key")
+        "main",
+        EngineUpdate(
+            kind="openai", base_url="https://models.test/v1", model="first", api_key="test-key"
+        ),
     )
     first = await stable.ask(_ask())
     manager.update("main", EngineUpdate(kind="codex", model="second"))
@@ -293,8 +303,9 @@ def test_cli_kinds_are_accepted_by_config_and_excluded_from_system1(
 ) -> None:
     manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
     monkeypatch.setattr(
-        manager, "_build", lambda value, secret: ReplyAgent(value["kind"])
-        if value["kind"] else None,
+        manager,
+        "_build",
+        lambda value, secret: ReplyAgent(value["kind"]) if value["kind"] else None,
     )
     cli_kinds: tuple[Kind, ...] = ("codex", "opencode")
     for kind in cli_kinds:
@@ -316,8 +327,9 @@ async def test_old_health_result_cannot_overwrite_a_new_model(
     keychain = MemorySecrets()
     manager = EngineManager(path=tmp_path / "engines.json", secrets=keychain)
     monkeypatch.setattr(
-        manager, "_build", lambda value, secret: ReplyAgent(value["kind"])
-        if value["kind"] else None,
+        manager,
+        "_build",
+        lambda value, secret: ReplyAgent(value["kind"]) if value["kind"] else None,
     )
     entered = threading.Event()
     release = threading.Event()
@@ -329,8 +341,10 @@ async def test_old_health_result_cannot_overwrite_a_new_model(
 
     monkeypatch.setattr(engine_runtime, "_model_ready", stale_probe)
     manager.update(
-        "main", EngineUpdate(kind="openai", base_url="https://old.test/v1",
-                             model="old", api_key="test-key")
+        "main",
+        EngineUpdate(
+            kind="openai", base_url="https://old.test/v1", model="old", api_key="test-key"
+        ),
     )
     pending = asyncio.create_task(manager.refresh_health())
     assert await asyncio.to_thread(entered.wait, 3)
@@ -359,12 +373,18 @@ def test_local_guard_handles_non_ascii_token_as_unauthorized(tmp_path: Path) -> 
     from ppma.api.engine_settings import _local_only
 
     manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
-    request = Request({
-        "type": "http", "method": "GET", "scheme": "http",
-        "headers": [(b"host", b"127.0.0.1:8765"), (b"x-ppma-setup-token", b"\xe9")],
-        "client": ("127.0.0.1", 12345), "server": ("127.0.0.1", 8765),
-        "path": "/_local/engines", "root_path": "",
-    })
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "scheme": "http",
+            "headers": [(b"host", b"127.0.0.1:8765"), (b"x-ppma-setup-token", b"\xe9")],
+            "client": ("127.0.0.1", 12345),
+            "server": ("127.0.0.1", 8765),
+            "path": "/_local/engines",
+            "root_path": "",
+        }
+    )
     with pytest.raises(HTTPException) as exc:
         _local_only(request, manager.setup_token)
     assert exc.value.status_code == 401
@@ -401,12 +421,18 @@ async def test_slow_keychain_writer_does_not_block_async_health(
     monkeypatch.setattr(
         manager, "_build", lambda value, secret: ReplyAgent("ready") if value["kind"] else None
     )
-    writer = asyncio.create_task(asyncio.to_thread(
-        manager.update, "main", EngineUpdate(
-            kind="openai", base_url="https://model.example/v1",
-            model="m", api_key="secret",
+    writer = asyncio.create_task(
+        asyncio.to_thread(
+            manager.update,
+            "main",
+            EngineUpdate(
+                kind="openai",
+                base_url="https://model.example/v1",
+                model="m",
+                api_key="secret",
+            ),
         )
-    ))
+    )
     try:
         assert await asyncio.to_thread(entered.wait, 3)
         observed = await asyncio.wait_for(manager.refresh_health(), 0.5)
@@ -428,9 +454,12 @@ def test_failed_keychain_persist_never_swaps_agent(
 
     monkeypatch.setattr(manager, "_persist", failing_write)
     with pytest.raises(OSError, match="disk full"):
-        manager.update("main", EngineUpdate(
-            kind="openai", base_url="https://example.test/v1", model="m", api_key="secret"
-        ))
+        manager.update(
+            "main",
+            EngineUpdate(
+                kind="openai", base_url="https://example.test/v1", model="m", api_key="secret"
+            ),
+        )
     assert manager.views()[0].kind is None
     assert manager.agent.selected("main") is None
 
@@ -441,6 +470,7 @@ def test_separate_bounded_health_timeouts() -> None:
         HEALTH_HTTP_TIMEOUT,
         HEALTH_INTERVAL,
     )
+
     assert HEALTH_HTTP_TIMEOUT > HEALTH_INTERVAL
     assert HEALTH_CLI_TIMEOUT > HEALTH_HTTP_TIMEOUT
 

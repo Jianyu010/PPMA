@@ -108,8 +108,15 @@ class CliAgent:
 
     def _argv(self) -> tuple[str, ...]:
         if self.kind == "codex":
-            args = [self._command, "exec", "--json", "--ephemeral",
-                    "--sandbox", "read-only", "--skip-git-repo-check"]
+            args = [
+                self._command,
+                "exec",
+                "--json",
+                "--ephemeral",
+                "--sandbox",
+                "read-only",
+                "--skip-git-repo-check",
+            ]
         else:
             args = [self._command, "run", "--format", "json", "--agent", "plan"]
         if self._model:
@@ -146,8 +153,11 @@ class CliAgent:
                 if reask is not None:
                     text += f"\n\n### PREVIOUS ANSWER\n{reask.previous}\n\n{reask.text}"
                 invocation = Invocation(
-                    argv=argv, stdin=text.encode(), timeout=remaining(),
-                    env=scrub_env(os.environ), cwd=workdir,
+                    argv=argv,
+                    stdin=text.encode(),
+                    timeout=remaining(),
+                    env=scrub_env(os.environ),
+                    cwd=workdir,
                 )
                 try:
                     result: CompletedRun = await self._run(invocation)
@@ -159,10 +169,13 @@ class CliAgent:
                     raise PermanentInferenceError(f"{self.kind}: CLI exited {result.returncode}")
                 answer, request_id = parse_events(self.kind, result.stdout)
                 return RawAnswer(
-                    text=answer, usage=Usage(input_tokens=0, output_tokens=0),
+                    text=answer,
+                    usage=Usage(input_tokens=0, output_tokens=0),
                     provenance=ModelProvenance(
-                        adapter=self.kind, model=self._model,
-                        at=self._clock(), request_id=request_id,
+                        adapter=self.kind,
+                        model=self._model,
+                        at=self._clock(),
+                        request_id=request_id,
                     ),
                 )
 

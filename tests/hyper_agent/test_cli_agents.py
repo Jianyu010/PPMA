@@ -64,9 +64,7 @@ async def test_cli_agent_uses_stdin_not_argv_and_scrubs_owner_token(
 
 
 @pytest.mark.parametrize("kind", ["codex", "opencode"])
-def test_cli_empty_or_invalid_events_fail_closed(
-    kind: Literal["codex", "opencode"]
-) -> None:
+def test_cli_empty_or_invalid_events_fail_closed(kind: Literal["codex", "opencode"]) -> None:
     with pytest.raises(PermanentInferenceError):
         parse_events(kind, b'{"type":"tool"}\n')
     with pytest.raises(PermanentInferenceError):
@@ -86,12 +84,15 @@ async def test_cli_prompt_uses_shared_text_attachment_cap() -> None:
         return CompletedRun(0, b'{"type":"text","part":{"text":"OK"}}', b"")
 
     agent = CliAgent(
-        "opencode", clock=lambda: datetime.now(UTC), hidden=(),
-        run=runner, sandbox=lambda argv, hidden, *, environ: tuple(argv),
+        "opencode",
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=runner,
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
     )
-    oversized = replace(_request(), attachments=(
-        Attachment("large.txt", "text/plain", data=b"A" * (300 * 1024)),
-    ))
+    oversized = replace(
+        _request(), attachments=(Attachment("large.txt", "text/plain", data=b"A" * (300 * 1024)),)
+    )
     await agent.ask(oversized)
     assert len(calls) == 1
     assert len(calls[0].stdin) < 16_384
@@ -115,15 +116,23 @@ async def test_cli_reask_uses_remaining_budget_not_the_original_timeout() -> Non
             response = "invalid"
         else:
             response = '{"ok":true}'
-        return CompletedRun(0, json.dumps({
-            "type": "text", "part": {"text": response}
-        }).encode(), b"")
+        return CompletedRun(
+            0, json.dumps({"type": "text", "part": {"text": response}}).encode(), b""
+        )
 
-    agent = CliAgent("opencode", clock=lambda: datetime.now(UTC), hidden=(),
-                     run=runner, sandbox=lambda argv, hidden, *, environ: tuple(argv))
-    question = replace(_request(),
-                       shape=JsonShape({"type": "object", "properties": {
-                           "ok": {"type": "boolean"}}, "required": ["ok"]}))
+    agent = CliAgent(
+        "opencode",
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=runner,
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+    )
+    question = replace(
+        _request(),
+        shape=JsonShape(
+            {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}
+        ),
+    )
     answer = await agent.ask(question)
     assert answer.calls == 2
     assert len(calls) == 2

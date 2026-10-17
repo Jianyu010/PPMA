@@ -12,6 +12,10 @@ a reply delta is never retried — streaming a prefix twice would corrupt the cl
 other failure is **permanent**. Once retries are exhausted the lane reports the failure to its
 ``on_failure`` handler — the Runtime records it through the Core — and settles the item's future
 with the exception. A trigger failure is therefore never a silent drop.
+
+This is the trigger-level retry. One engine call is retried by HyperAgent's call policy
+(ADR-0028 §6), so a transient failure reaches the lane only once that policy has given up; with
+a live agent the lane then tries once more (``bootstrap.LLM_LANE_RETRY``).
 """
 
 import asyncio

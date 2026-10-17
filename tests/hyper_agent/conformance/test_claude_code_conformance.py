@@ -50,6 +50,18 @@ def _run(*, structured: Any | None = None, text: str = "") -> CompletedRun:
     return CompletedRun(0, json.dumps(document).encode("utf-8"), b"")
 
 
+def _budget_exhausted() -> CompletedRun:
+    """The CLI's result when a single turn costs more than ``--max-budget-usd``."""
+    document = {
+        "type": "result",
+        "subtype": "error_max_budget_usd",
+        "is_error": True,
+        "errors": ["Reached maximum budget ($0.05)"],
+        "session_id": "conformance-session",
+    }
+    return CompletedRun(1, json.dumps(document).encode("utf-8"), b"")
+
+
 class ScriptedRunner:
     """The injected ``run`` seam: one CLI result (or failure) per invocation."""
 
@@ -80,6 +92,12 @@ class ScriptedRunner:
         if behaviour is EngineBehaviour.BAD_CONFIG:
             # The engine would answer; the adapter must refuse the request itself.
             return _run(structured=VALID_JSON)
+        if behaviour is EngineBehaviour.BUDGET_EXHAUSTED:
+            return _budget_exhausted()
+        if behaviour is EngineBehaviour.TRANSIENT_THEN_VALID:
+            if self._calls == 1:
+                raise TimeoutError("conformance: the CLI timed out")
+            return _run(structured=self._script.good)
         return _run(text="unused")
 
 

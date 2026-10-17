@@ -12,7 +12,13 @@ from pydantic import ValidationError
 
 from ppma.core.asking import json_block
 from ppma.core.surface.categories import Category, render_categories
-from ppma.core.surface.chunking import render_event
+from ppma.core.surface.chunking import (
+    data_media_type,
+    data_summary,
+    event_body,
+    is_data_uri,
+    render_event,
+)
 from ppma.core.surface.entry import Entry, JsonValue
 from ppma.core.surface.render import OpenWorkItem, render_surface
 from ppma.core.surface.verb_types import ExtractRecord, Verb
@@ -20,6 +26,7 @@ from ppma.core.surface.verbs import render_verbs
 from ppma.hyper_agent.ports.ask import Attachment, ContextBlock
 from ppma.hyper_agent.ports.tasks import Task
 from ppma_contracts.envelope import Message, ResourceRef
+from ppma_contracts.standard import UI_ASK
 
 # ------------------------------------------------------------------ task names
 GATE = Task.INGEST_GATE
@@ -53,9 +60,41 @@ structured `data` that matters (including the category's identity hint fields wh
 gives them). Set `asserted` to true when the record is the source app's own record: something
 it logged, measured, set or holds (a meal it logged, a goal it stores). Set it to false for
 content the app merely carries, such as the body of a mail or a document. If the event clearly
-contains things of other categories than those offered, name them in `other_categories`."""
+contains things of other categories than those offered, name them in `other_categories`.
+
+If a picture is attached, say what is in it: name what you identify in the picture in the
+record's `text`, and list it in `data` under `seen`. Do not estimate numbers the event does not
+give (an amount, a size, a total): measuring is the source app's job, and its record says it."""
 
 EXTRACT_QUESTION = "What records of the offered categories does this event contain?"
+
+OUTCOME_ADDITION = """\
+This event is the outcome of a command PPMA itself issued (`COMMAND`). That the command ran, and
+what it returned, are already on PPMA's open work: do not extract them as records. Extract only
+what the outcome tells about the user or their world beyond that: something now in place for the
+user (a booked time is a commitment), or a choice the user made (a rejected or changed suggestion
+may show a preference). If there is nothing beyond the command having run, return no records."""
+
+EXTRACT_OUTCOME_FRAMING = f"{EXTRACT_FRAMING}\n\n{OUTCOME_ADDITION}"
+
+ASK_ANSWER_ADDITION = """\
+This event is the user's answer to a question PPMA asked (`COMMAND` holds the question). The
+answer is the user's own words: extract what it says about the user or their world."""
+
+EXTRACT_ASK_ANSWER_FRAMING = f"{EXTRACT_FRAMING}\n\n{ASK_ANSWER_ADDITION}"
+
+
+def is_ask_answer(command: Mapping[str, JsonValue] | None) -> bool:
+    """True when ``command`` is a ``ui.ask``: its outcome carries the user's answer."""
+    return command is not None and command.get("type") == UI_ASK
+
+
+def extract_framing(command: Mapping[str, JsonValue] | None) -> str:
+    """The extract framing for an event: plain, an outcome's (#297), or a ``ui.ask`` answer's."""
+    if command is None:
+        return EXTRACT_FRAMING
+    return EXTRACT_ASK_ANSWER_FRAMING if is_ask_answer(command) else EXTRACT_OUTCOME_FRAMING
+
 
 JURISDICTION_FRAMING = """\
 Decide what these records do to PPMA's memory, using the verbs offered.
@@ -78,6 +117,14 @@ For every entry you create or change, set:
 
 Apply only verbs that are listed, with their arguments. Give each a short reason."""  # noqa: RUF001  # prompts doc §3 verbatim
 
+RESPONDS_ADDITION = """\
+Last, ask whether this event **responds to** something PPMA did: a reply to a message or an
+invitation, an answer to a question, a confirmation of a booking. If it does, and neither surface
+nor the open work shows PPMA doing that, say what it takes for granted in `unplaced`, one line
+each ("an invitation sent on the user's behalf"). Do not apply verbs as if the earlier action
+had happened."""
+"""The single-event addition to the jurisdiction framing (prompts doc §3, rule 12, #262)."""
+
 JURISDICTION_QUESTION = "Which verb applications do these records call for, and what deviates?"
 
 BATCH_EXTRACT_ADDITION = """\
@@ -97,6 +144,9 @@ they are still relevant now (`NOW`) or support something that is."""
 
 BATCH_JURISDICTION_FRAMING = f"{JURISDICTION_FRAMING}\n\n{BATCH_JURISDICTION_ADDITION}"
 
+SINGLE_JURISDICTION_FRAMING = f"{JURISDICTION_FRAMING}\n\n{RESPONDS_ADDITION}"
+"""What ``ingest.jurisdiction`` is asked with: the base framing plus ``RESPONDS_ADDITION``."""
+
 TRIM_FRAMING = """\
 The surface has grown past its size limit. Make it smaller without losing what matters:
 retire situations that no longer matter, merge entries that say the same thing, replace many
@@ -109,20 +159,19 @@ TRIM_QUESTION = "Which verb applications bring the surface under its size limit?
 
 # ------------------------------------------------------------------ block builders
 def event_value(message: Message) -> dict[str, JsonValue]:
-    """The EVENT block's value: id, type, source app, time, payload, resources."""
-    return {
-        "id": message.id,
-        "type": message.type,
-        "source": message.source.app,
-        "occurred_at": message.occurred_at.isoformat(),
-        "payload": message.payload,
-        "resources": [resource.model_dump(mode="json") for resource in message.resources],
-    }
+    """The EVENT block's value: id, type, source app, time, payload, resources; an inline
+    ``data:`` resource is named by type and size, its bytes are the attachment (#370)."""
+    return event_body(message)
 
 
 def event_block(message: Message) -> ContextBlock:
     """``EVENT``: one event envelope (gate, extract)."""
     return json_block("EVENT", event_value(message))
+
+
+def command_block(command: Mapping[str, JsonValue]) -> ContextBlock:
+    """``COMMAND``: the command an outcome answers (id, target, type, args; #297)."""
+    return json_block("COMMAND", dict(command))
 
 
 def event_summary_block(message: Message, summary: str) -> ContextBlock:
@@ -183,18 +232,23 @@ DEFAULT_MIME_TYPE = "application/octet-stream"
 
 
 def attachments_of(resources: Iterable[ResourceRef]) -> tuple[Attachment, ...]:
-    """Every ``ResourceRef`` as an ``Attachment(name=title or uri, mime_type, uri=uri)``.
+    """Every ``ResourceRef`` as an ``Attachment(name=title or uri, mime_type, uri=uri)``; an
+    untitled ``data:`` resource is named by its type and size, never its bytes, and one with no
+    declared ``mime_type`` takes the type its URI declares (#370).
 
     The adapter layer resolves ``data:`` URIs to bytes and leaves other schemes as named
     references (plan §3, §7).
     """
-    return tuple(
-        Attachment(
-            name=resource.title or resource.uri,
-            mime_type=resource.mime_type or DEFAULT_MIME_TYPE,
-            uri=resource.uri,
-        )
-        for resource in resources
+    return tuple(_attachment(resource) for resource in resources)
+
+
+def _attachment(resource: ResourceRef) -> Attachment:
+    inline = is_data_uri(resource.uri)
+    return Attachment(
+        name=resource.title or (data_summary(resource.uri) if inline else resource.uri),
+        mime_type=resource.mime_type
+        or (data_media_type(resource.uri) if inline else DEFAULT_MIME_TYPE),
+        uri=resource.uri,
     )
 
 

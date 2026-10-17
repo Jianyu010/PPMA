@@ -78,7 +78,10 @@ async function boot() {
   }
 
   let lastFocus = null;
+  let disposePage = null;
   function openSheet(page) {
+    disposePage?.();
+    disposePage = null;
     lastFocus = document.activeElement;
     const body = h("div", { class: "sheet-body" });
     fill(sheet, 
@@ -94,12 +97,14 @@ async function boot() {
     sheet.hidden = false;
     scrim.hidden = false;
     requestAnimationFrame(() => document.body.classList.add("sheet-open"));
-    PAGES[page].render(body);
+    disposePage = PAGES[page].render(body) ?? null;
     sheet.querySelector(".icon-btn")?.focus();
     location.hash = page;
   }
 
   function closeSheet() {
+    disposePage?.();
+    disposePage = null;
     document.body.classList.remove("sheet-open");
     delete sheet.dataset.page;
     sheet.hidden = true;

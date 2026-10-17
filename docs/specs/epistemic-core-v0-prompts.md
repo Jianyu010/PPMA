@@ -20,13 +20,14 @@ then the answer shape. Context blocks are JSON unless noted.
 | `SURFACE_INTERNAL` | rendered entries below the threshold |
 | `EVENT` | one event envelope: type, source app, time, payload, resources; attachments travel with the request (§13.3) |
 | `CHUNK` | a batch intake chunk: events in time order |
+| `COMMAND` | for an outcome: the command it answers (id, target, type, args) |
 | `CATEGORIES` | the descriptions of the categories offered (built-in and plug-in) |
 | `RECORDS` | extract's output |
 | `VERBS` | the descriptions and arguments of the registered verbs |
 | `WOKE_BY` | what woke the Commander: the changed entries, the outcome or answer, the due plan step, the entry whose `until` passed; after a restart, kind `missed` names the plans and entries whose timers fell due while PPMA was down (ADR-0031) |
 | `TOOLS` | per app: its tools with their argument schemas and the app's usage instructions; plus the standard `ui.*` commands |
 | `GUIDE` | the suite guide (plain text) |
-| `OPEN_WORK` | open commands (with answers so far) and active plans of the entries in view |
+| `OPEN_WORK` | commands and dispatches not yet settled (`open`, `answered` or `silent`, with answers so far) and active plans |
 
 ## Shared preamble
 
@@ -63,8 +64,8 @@ reports to the gate (spec §14 rule 1); they go straight to extract with all cat
 
 ## 2. Extract (`ingest.extract`)
 
-Context: `NOW`, `EVENT` (with attachments), `CATEGORIES` (full descriptions of the categories the
-gate picked). No surface.
+Context: `NOW`, `EVENT` (with attachments), for an outcome `COMMAND`, `CATEGORIES` (full
+descriptions of the categories the gate picked). No surface.
 
 > Extract what this event says, as records of the given categories. Use only what the event and
 > its attachments contain. Do not guess what it refers to elsewhere: write names and references as
@@ -76,6 +77,10 @@ gate picked). No surface.
 > it logged, measured, set or holds (a meal it logged, a goal it stores). Set it to false for
 > content the app merely carries, such as the body of a mail or a document. If the event clearly
 > contains things of other categories than those offered, name them in `other_categories`.
+>
+> If a picture is attached, say what is in it: name what you identify in the picture in the
+> record's `text`, and list it in `data` under `seen`. Do not estimate numbers the event does not
+> give (an amount, a size, a total): measuring is the source app's job, and its record says it.
 
 ```json
 {"records": [{"category": "...", "text": "...", "data": {}, "asserted": false}],
@@ -84,6 +89,22 @@ gate picked). No surface.
 
 `asserted` only ever grants `origin: app` to a record of that app's own event, and never
 overrides a `user.*` event (plan §12 deviation 1).
+
+For a `command.outcome` that reaches extract (spec §6.1, #297), the framing adds:
+
+> This event is the outcome of a command PPMA itself issued (`COMMAND`). That the command ran, and
+> what it returned, are already on PPMA's open work: do not extract them as records. Extract only
+> what the outcome tells about the user or their world beyond that: something now in place for the
+> user (a booked time is a commitment), or a choice the user made (a rejected or changed suggestion
+> may show a preference). If there is nothing beyond the command having run, return no records.
+
+No records from an outcome means no jurisdiction ask.
+
+A `ui.ask` answer is the user's own words, so it gets this addition instead, and jurisdiction
+always runs:
+
+> This event is the user's answer to a question PPMA asked (`COMMAND` holds the question). The
+> answer is the user's own words: extract what it says about the user or their world.
 
 ## 3. Jurisdiction (`ingest.jurisdiction`)
 
@@ -109,10 +130,21 @@ Context: `NOW`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, `EVENT` (summary), `RECO
 > - `tier` only to override the category default, with the reason.
 >
 > Apply only verbs that are listed, with their arguments. Give each a short reason.
+>
+> Last, ask whether this event **responds to** something PPMA did: a reply to a message or an
+> invitation, an answer to a question, a confirmation of a booking. If it does, and neither surface
+> nor the open work shows PPMA doing that, say what it takes for granted in `unplaced`, one line
+> each ("an invitation sent on the user's behalf"). Do not apply verbs as if the earlier action
+> had happened.
+
+The last paragraph is single-event only (`RESPONDS_ADDITION`); batch intake (§4) keeps the
+paragraphs above it. A non-empty `unplaced` on an app event marks the entries the event created,
+or an `episode` the Core creates (spec §14 rule 12, #262).
 
 ```json
 {"apply": [{"verb": "...", "args": {}, "reason": "..."}],
- "deviations": ["one line each, or empty"]}
+ "deviations": ["one line each, or empty"],
+ "unplaced": ["what the event takes for granted that PPMA has no record of, or empty"]}
 ```
 
 ## 4. Batch intake (`ingest.batch_extract`, `ingest.batch_jurisdiction`)
@@ -156,13 +188,18 @@ Context: `NOW`, `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_WORK`, `TOOLS`, `GUIDE`.
 >   to a query or an ask, issue that first and dispatch the mission once the answer is in.
 > - Use a plan for work that runs over time: effect steps run on schedule without asking you
 >   again; review steps wake you with a question.
-> - Bind everything to the entries it serves with `about`.
+> - Bind everything to the entries it serves with `about`. In `premises`, name the entries or open
+>   work that must be true for a command to be right (the invitation it answers, the ask it
+>   follows up); PPMA withholds a command whose premise it cannot find.
+> - An entry marked `unplaced` responds to something PPMA has no record of. Do not act on it as if
+>   that had happened: tell or ask the user (`ui.*`) instead.
 > - Give each command your `confidence` that it is correct as issued (0–1).
 > - Follow the guide's procedures where they apply.
 
 ```json
 {"review": "two or three sentences",
  "commands": [{"target": "app id", "type": "tool", "args": {}, "about": ["entry id"],
+               "premises": ["entry or open work id"],
                "confidence": 0.0, "reason": "...", "expires_at": "time or null"}],
  "dispatch": {"goal": "...", "context": "...", "tools": ["tool"], "about": ["entry id"],
               "deadline": "time"} ,

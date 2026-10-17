@@ -1,24 +1,32 @@
 """The v0 handlers for recorded events: intake, outcomes, mission reports, converse (plan §9.1).
 
 Each handler runs under the space's ``ingest_lock``, asks the Ingestor for a proposal and commits
-it once (rule 1). An outcome also settles its open-work record and label; a mission report
+it once (rule 1). An outcome also answers its open-work record and sets its label, and reaches
+the model only when it can change a belief (``stays_on_work``, #297); a mission report
 closes its dispatch and its work record; a plain event is followed by the size check (rule 6).
+The facade's own deltas and the answered work's id on the wake record (#377) are added again
+after every re-apply, so a commit retried on newer state never drops them, and an answer whose
+intake fails for good still commits them beside the failure (#385).
 """
 
 import logging
-from collections.abc import Awaitable, Callable
-from dataclasses import replace
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
 from ppma.core.asking import Asks, now_block, text_block
+from ppma.core.commander.tools import awaits_answer, load_manifests
 from ppma.core.commander.wakes import APP_REF_PREFIX
+from ppma.core.commander.work import WorkRecord
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.dispatch_diagnostics import failure_fields
 from ppma.core.facade.commits import Commit, decision, label_delta
-from ppma.core.ingestor.ingestor import Ingestor
-from ppma.core.ingestor.proposal import SurfaceProposal
+from ppma.core.ingestor.ingestor import Ingestor, event_summary
+from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote
+from ppma.core.ingestor.surfaces import wake_key
+from ppma.core.surface.entry import JsonValue
 from ppma.core.surface.render import render_surface, split
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.harness import DispatchResult
@@ -26,7 +34,14 @@ from ppma.hyper_agent.ports.tasks import Task
 from ppma_contracts.converse import ConverseRequest
 from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Message
-from ppma_contracts.standard import COMMAND_OUTCOME, USER_REQUEST, CommandOutcomePayload
+from ppma_contracts.manifest import AppManifest
+from ppma_contracts.standard import (
+    COMMAND_OUTCOME,
+    UI_ASK,
+    USER_REQUEST,
+    CommandOutcomePayload,
+    OutcomeStatus,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +74,11 @@ def with_requesting_app(proposal: SurfaceProposal, message: Message) -> SurfaceP
     """Name the requesting app on a ``user.request``'s wake record (the rule 2 target)."""
     if message.type != USER_REQUEST:
         return proposal
-    ref = f"{APP_REF_PREFIX}{message.source.app}"
+    return with_wake_ref(proposal, f"{APP_REF_PREFIX}{message.source.app}")
+
+
+def with_wake_ref(proposal: SurfaceProposal, ref: str) -> SurfaceProposal:
+    """``ref`` added to the proposal's wake record, if it has one."""
     deltas = []
     for delta in proposal.deltas:
         if delta.key.startswith("surface/wake/") and delta.value is not None:
@@ -69,6 +88,53 @@ def with_requesting_app(proposal: SurfaceProposal, message: Message) -> SurfaceP
             delta = Delta(key=delta.key, value={**delta.value, "refs": refs})
         deltas.append(delta)
     return replace(proposal, deltas=tuple(deltas))
+
+
+@dataclass(frozen=True, slots=True)
+class Answering:
+    """What the facade adds to an answer's intake (an outcome or a mission report): the answered
+    work's id on the wake record, so ``WOKE_BY`` shows its record (#377), and its own deltas
+    (label, work record, timer). Neither needs the model, so a skipped intake keeps them (#385).
+    """
+
+    work_id: str
+    wake_kind: str
+    extra: tuple[Delta, ...]
+
+    def finish(self, proposal: SurfaceProposal) -> SurfaceProposal:
+        """The proposal with the work id on its wake record and the facade's deltas."""
+        proposal = with_wake_ref(proposal, self.work_id)
+        return replace(proposal, deltas=(*proposal.deltas, *self.extra))
+
+    def skipped(self, decision_id: str, *, at: datetime) -> tuple[Delta, ...]:
+        """The facade's deltas and a wake on the answered work, for a skipped intake."""
+        note = WakeNote(kinds=(self.wake_kind,), refs=(self.work_id,), at=at)
+        return (*self.extra, Delta(key=wake_key(decision_id), value=note.model_dump(mode="json")))
+
+
+NO_BELIEF_STATUSES = (OutcomeStatus.EXPIRED, OutcomeStatus.FAILED)
+"""Outcome statuses that say how delivery went, never something about the user (#297)."""
+
+
+def stays_on_work(
+    payload: CommandOutcomePayload,
+    work: WorkRecord | None,
+    manifests: Mapping[str, AppManifest],
+) -> str | None:
+    """Why an outcome stays on its command's work record without intake, or ``None`` to ingest.
+
+    The answer to one of PPMA's own queries (a tool declared ``effect: none``, or
+    ``resources.read``) is input to the decision that asked, already on the work record; an
+    ``expired`` or ``failed`` outcome tells how delivery went. Neither changes a belief about the
+    user or their world. A ``ui.ask`` answer is the user's own words and is always ingested.
+    """
+    if payload.status in NO_BELIEF_STATUSES:
+        return f"outcome {payload.status.value}: kept on its work record"
+    if work is None or work.kind != "command" or work.target is None or work.type is None:
+        return None
+    if work.type != UI_ASK and awaits_answer(work.target, work.type, manifests):
+        return f"answer to PPMA's query {work.type}: kept on its work record"
+    return None
 
 
 class Events:
@@ -100,13 +166,32 @@ class Events:
         return await self.after_entries(space, handled, trigger=message.id)
 
     async def outcome(self, space: str, message: Message) -> Handled:
-        """A ``command.outcome``: label, settle the work record, discard the expiry, ingest."""
+        """A ``command.outcome``: label, answer the work record, discard the expiry, and ingest
+        it only when it can change a belief (#297): see :func:`stays_on_work`."""
         command_id = message.causation_id or ""
         payload = CommandOutcomePayload.model_validate(message.payload)
         decision_id = self._ids()
-        proposal = await self._ingestor.ingest(
-            space, message, skip_gate=True, decision_id=decision_id, wake_kinds=("answer",)
-        )
+        work = (await self._commit.work(space)).get(command_id)
+        command = await self._command(space, work)
+        manifests = await load_manifests(self._commit.state)
+        reason = stays_on_work(payload, work, manifests)
+        if reason is not None:
+            proposal = await self._ingestor.record(
+                space,
+                message,
+                decision_id=decision_id,
+                summary=f"{event_summary(message)}: {reason}",
+                wake_kinds=("answer",),
+            )
+        else:
+            proposal = await self._ingestor.ingest(
+                space,
+                message,
+                skip_gate=True,
+                decision_id=decision_id,
+                wake_kinds=("answer",),
+                command=command,
+            )
         extra: list[Delta] = [
             label_delta(
                 command_id,
@@ -115,7 +200,6 @@ class Events:
                 outcome_id=message.id,
             )
         ]
-        work = (await self._commit.work(space)).get(command_id)
         if work is not None:
             answered = work.model_copy(
                 update={
@@ -135,9 +219,22 @@ class Events:
                     ),
                 )
             )
-        proposal = replace(proposal, deltas=(*proposal.deltas, *extra))
-        handled = await self._commit_proposal(space, message, proposal, decision_id=decision_id)
+        handled = await self._commit_proposal(
+            space,
+            message,
+            proposal,
+            decision_id=decision_id,
+            answering=Answering(command_id, "answer", tuple(extra)),
+        )
         return await self.after_entries(space, handled, trigger=message.id)
+
+    async def _command(self, space: str, work: WorkRecord | None) -> dict[str, JsonValue] | None:
+        """The command an outcome answers, as ``COMMAND`` shows it; ``None`` for no record."""
+        if work is None or work.kind != "command":
+            return None
+        issued = await self._commit.state.get(space, f"commands/{work.id}")
+        args = issued.value.get("args", {}) if issued is not None else {}
+        return {"id": work.id, "target": work.target, "type": work.type, "args": args}
 
     async def mission_report(
         self, space: str, dispatch_id: str, result: DispatchResult, *, message: Message
@@ -183,8 +280,13 @@ class Events:
                     )
                 )
             )
-        proposal = replace(proposal, deltas=(*proposal.deltas, *extra))
-        return await self._commit_proposal(space, message, proposal, decision_id=decision_id)
+        return await self._commit_proposal(
+            space,
+            message,
+            proposal,
+            decision_id=decision_id,
+            answering=Answering(dispatch_id, "mission_report", tuple(extra)),
+        )
 
     async def converse(
         self,
@@ -244,26 +346,40 @@ class Events:
         touched = any(delta.key.startswith("surface/entries/") for delta in handled.decision.deltas)
         if not touched:
             return handled
+        after = await self._hooks(space, handled.applied.version, trigger, previous=handled)
+        return after or handled
+
+    async def owed(self, space: str, *, version: int, trigger: str) -> None:
+        """Rule 6 and 7 for a commit at ``version`` whose hooks a restart interrupted (#373).
+
+        The same trigger and version as the interrupted run, so a notice it already sent is not
+        sent twice; the size check re-measures the surface as it is now.
+        """
+        await self._hooks(space, version, trigger, previous=None)
+
+    async def _hooks(
+        self, space: str, version: int, trigger: str, *, previous: Handled | None
+    ) -> Handled | None:
         try:
-            await self._commit.announce(space, handled.applied, trigger=trigger)
+            await self._commit.announce(space, version, trigger=trigger)
         except Exception:
             logger.exception("core: could not announce the about_me change for %s", trigger)
         if space in self._trimming:
-            return handled
+            return previous
         try:
             measured = await self._commit.size(space)
             if measured <= self._trim_threshold:
-                return handled
+                return previous
             self._trimming.add(space)
             try:
-                return await self._trim(space, handled, measured)
+                return await self._trim(space, previous, measured)
             finally:
                 self._trimming.discard(space)
         except Exception:
             logger.exception("core: the trimming pass failed; the next commit re-checks the size")
-            return handled
+            return previous
 
-    async def _trim(self, space: str, previous: Handled, measured: int) -> Handled:
+    async def _trim(self, space: str, previous: Handled | None, measured: int) -> Handled | None:
         decision_id = self._ids()
         oversize = await self._commit.committer.emit(
             space,
@@ -281,7 +397,7 @@ class Events:
         # still queues the Commander (rule 5) when the returned decision is the trim's.
         pending = [
             delta
-            for delta in previous.decision.deltas
+            for delta in (previous.decision.deltas if previous is not None else ())
             if delta.key.startswith("surface/wake/") and delta.value is not None
         ]
         proposal = replace(proposal, deltas=(*proposal.deltas, *pending))
@@ -303,11 +419,21 @@ class Events:
         *,
         decision_id: str | None,
         trigger: str | None = None,
+        answering: Answering | None = None,
     ) -> Handled:
-        """Commit a proposal once; a skipped proposal is recorded as a failure (rule 9)."""
+        """Commit a proposal once; a skipped proposal is recorded as a failure (rule 9).
+
+        ``answering`` adds the facade's own deltas to an answer's proposal and to every re-apply;
+        a skipped answer still commits them, with a wake, beside the failure (#385).
+        """
         trigger_ref = trigger or message.id
         if proposal.skipped is not None:
             failed_id = decision_id or self._ids()
+            kept = (
+                answering.skipped(failed_id, at=self._commit.clock())
+                if answering is not None
+                else ()
+            )
             applied = await self._commit.committer.record_failure(
                 space,
                 decision_id=failed_id,
@@ -315,22 +441,28 @@ class Events:
                 reason=proposal.skipped,
                 causation_id=message.id,
                 correlation_id=message.correlation_id,
+                extra=kept,
             )
             noop = decision(
                 failed_id,
                 rationale=f"could not decide on {trigger_ref} because {proposal.skipped}",
                 basis=proposal.basis,
+                deltas=kept,
             )
             return Handled(decision=noop, applied=applied)
-        proposal = with_requesting_app(proposal, message)
+
+        def prepared(proposal: SurfaceProposal) -> SurfaceProposal:
+            proposal = with_requesting_app(proposal, message)
+            return answering.finish(proposal) if answering is not None else proposal
+
         chosen = decision_id or _decision_id_of(proposal) or self._ids()
-        current = proposal
+        current = prepared(proposal)
 
         async def build(version: int) -> ActivationDecision:
             nonlocal current
             if current.replay is not None and version != await self._commit.state.version(space):
-                current = await self._ingestor.reapply(
-                    current, fresh=await self._commit.entries(space)
+                current = prepared(
+                    await self._ingestor.reapply(current, fresh=await self._commit.entries(space))
                 )
             return decision(
                 chosen,
