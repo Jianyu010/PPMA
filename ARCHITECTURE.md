@@ -227,6 +227,11 @@ The persistent, doorbell-triggered daemon.
   (or for a record with no kept envelope) it is marked failed (#171). Before any lane runs, it
   removes every workspace under `sandbox/` whose dispatch is final or unknown (#455).
 
+The Runtime availability observer serializes polls separately from projection reads;
+recording a transition through the doorbell does not hold the projection lock.
+Local settle retries observation failures and cannot declare quiet while they persist.
+The observation cursor is process-local, so startup reconstructs it from ledger history.
+
 Runtime executes routing and lifecycle. It never decides domain truth or commits state.
 
 **Profiles (ADR-0031).** `ppma serve` runs the **default path**: SQLite in the data directory

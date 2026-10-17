@@ -26,6 +26,7 @@ import copy
 from typing import Any
 
 from ppma.core.commit import PPMA_TRIGGER_FAILED
+from ppma.core.liveness import STREAM_STATUS
 from ppma.core.observations import LedgerObserved, Observation, StateObserved
 from ppma.storage.ports.read import JsonObject
 from ppma_contracts.envelope import Kind, Message
@@ -109,6 +110,8 @@ class LedgerTap:
                 self._observe_command(message, at)
             elif message.type == PPMA_TRIGGER_FAILED:
                 self._observe_failure(message, at)
+            elif message.type == STREAM_STATUS:
+                self._append(message.space, self._event_entry(message, at))
             return
         if message.type == COMMAND_OUTCOME:
             self._observe_outcome(message, at)
