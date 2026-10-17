@@ -183,7 +183,11 @@ jobs:
             echo "summary<<LIVE_SUMMARY_END"
             echo "agent \`$PPMA_LIVE_AGENT\`, model \`$SOAK_MODEL\`, cap $PPMA_LIVE_MAX_CALLS calls per test; exit $status"
             echo '```'
-            grep -E '^\[live\]|PASSED|FAILED|ERROR|passed|failed' "$RUNNER_TEMP/live.log" | tail -n 40
+            if grep -qE '^\[live\]|PASSED|FAILED|ERROR|passed|failed' "$RUNNER_TEMP/live.log"; then
+              grep -E '^\[live\]|PASSED|FAILED|ERROR|passed|failed' "$RUNNER_TEMP/live.log" | tail -n 40
+            else
+              tail -n 20 "$RUNNER_TEMP/live.log"  # pytest never ran (e.g. uv failed to start)
+            fi
             echo '```'
             echo "LIVE_SUMMARY_END"
           } >> "$GITHUB_OUTPUT"

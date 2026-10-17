@@ -253,3 +253,50 @@ def test_no_cap_by_default() -> None:
     assert TallyAgent(_Costly()).snapshot()["cap"] is None
     with pytest.raises(ValueError, match="max_calls"):
         CallCap(-1)
+
+
+class _Reasked:
+    """A live agent whose answers broke their shape once: two engine calls per attempt."""
+
+    name = "reasked"
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.attempts = 0
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        self.attempts += 1
+        if self.fail:
+            error = AnswerShapeError("broke its shape twice")
+            error.calls = 2
+            raise error
+        answer = await _Costly().ask(request)
+        return AskAnswer(
+            text=answer.text,
+            json=answer.json,
+            options=answer.options,
+            calibrated=answer.calibrated,
+            provenance=answer.provenance,
+            usage=answer.usage,
+            calls=2,
+        )
+
+
+def test_a_reask_counts_against_the_cap() -> None:
+    """#529 review: the re-ask is a second engine call inside one admitted attempt."""
+    cap = CallCap(3)
+    inner = _Reasked()
+    agent = CappedAgent(inner, cap)
+    asyncio.run(agent.ask(_request("a")))
+    asyncio.run(agent.ask(_request("b")))
+    assert cap.sent == 4, "one call over the cap at most, counted when the attempt returns"
+    with pytest.raises(BudgetExhaustedError):
+        asyncio.run(agent.ask(_request("c")))
+    assert inner.attempts == 2
+
+
+def test_a_failed_reask_counts_both_calls() -> None:
+    cap = CallCap(5)
+    with pytest.raises(AnswerShapeError):
+        asyncio.run(CappedAgent(_Reasked(fail=True), cap).ask(_request()))
+    assert cap.sent == 2

@@ -77,9 +77,49 @@ def test_lists_with_one_title_in_two_accounts_are_counted_apart() -> None:
         ppma_list=False,
     )
     assert report["reminders_per_list"] == {
-        "home-id": {"title": "Errands", "reminders": 2},
-        "work-id": {"title": "Errands", "reminders": 1},
+        "home-id": {"title": "Errands", "reminders": 2, "open": 2, "completed": 0},
+        "work-id": {"title": "Errands", "reminders": 1, "open": 1, "completed": 0},
     }
+
+
+def test_each_list_reports_its_own_open_and_completed_reminders() -> None:
+    # #436 review: the open/completed split was only global.
+    work, home = ListInfo("work-id", "Work"), ListInfo("home-id", "Home")
+    reminders = [
+        Reminder("r1", "report", "Work", list_id="work-id"),
+        Reminder("r2", "milk", "Home", completed=True, list_id="home-id"),
+    ]
+    report = check_report(
+        access="fake",
+        calendars=1,
+        events=0,
+        lists=[work, home],
+        reminders=reminders,
+        ppma_calendar=True,
+        ppma_list=True,
+    )
+    assert report["reminders_per_list"] == {
+        "work-id": {"title": "Work", "reminders": 1, "open": 1, "completed": 0},
+        "home-id": {"title": "Home", "reminders": 1, "open": 0, "completed": 1},
+    }
+
+
+def test_a_report_without_reminders_access_still_says_what_is_missing() -> None:
+    # #436 review: a denied kind no longer stops the check before it reports.
+    report = check_report(
+        access={"calendars": 3, "reminders": 2},
+        calendars=4,
+        events=7,
+        lists=None,
+        reminders=None,
+        ppma_calendar=True,
+        ppma_list=None,
+    )
+    assert report["access"] == {"calendars": 3, "reminders": 2}
+    assert report["events_in_window"] == 7
+    assert report["reminder_lists"] is None
+    assert report["reminders_per_list"] is None
+    assert report["ppma_list_exists"] is None
 
 
 def test_fake_store_counts_its_own_list_by_identifier() -> None:
@@ -87,7 +127,9 @@ def test_fake_store_counts_its_own_list_by_identifier() -> None:
     store.add_reminder("stretch", None)
     now = datetime.now(UTC)
     per_list = store.check(now - timedelta(days=1), now)["reminders_per_list"]
-    assert per_list == {"fake-ppma-list": {"title": PPMA_NAME, "reminders": 1}}
+    assert per_list == {
+        "fake-ppma-list": {"title": PPMA_NAME, "reminders": 1, "open": 1, "completed": 0}
+    }
 
 
 def _install_check(

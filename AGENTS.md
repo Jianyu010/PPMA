@@ -724,6 +724,15 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   from the new version's wheel. *Remove* is refused while the connector is linked; its
   configuration and vault entries stay. Still to come on #543: signed downloads from release
   assets, and signing a connector's account in from the GUI (until then, `ppma-bridge connect`).
+- 2026-10-18 — **Review follow-ups for the release, live tests and gate queue (#528, #529, #532,
+  #513, #436 reviews)**: the release commit also bumps `uv.lock`, takes only this repository's
+  `release-pr/` branch, pages release notes past 250 commits, leaves out the previous release PR,
+  opens the owed issue when no nightly since the last tag passed, and `prepare` runs after a
+  failed `publish`. `CappedAgent` counts an adapter's shape re-ask (a take ends at most one call
+  over its cap). The live tests' idle wait covers the lane's 60 s retry. The gate queue and the
+  release job fetch every script at one commit (`github.sha`) within the step's time, and a
+  draft's skipped Gate run wakes no merger. `ppma-eventkit --check` reports per-list open and
+  completed counts and still reports without calendar or reminders access.
 
 ## 3. Read before working
 
