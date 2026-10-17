@@ -144,3 +144,65 @@ provider/URL/model/key makes Test connection unavailable with a Save-first hint;
 it must never test the previous saved adapter while appearing to test the new
 visible form. The saved engine's 1 Hz status remains a status of that saved
 configuration until Save is completed.
+
+## Native Windows Claude Code / Codex CLI (issue #466)
+
+The Windows startup import bug is tracked by #421. Even after that fix, a
+normal native-Windows CLI launch **fails closed by design**: PPMA's protected
+agent process sandbox has only Linux (bubblewrap) and macOS (Seatbelt)
+backends. A Windows CLI that runs as the logged-in user can read PPMA's local
+owner token and data directory. Stripping PPMA secrets out of the subprocess
+environment **does not** prevent filesystem reads.
+
+For **trusted local development only**, a native Windows PowerShell session
+may explicitly opt into that security risk (no WSL required):
+
+```powershell
+# Install Claude Code or Codex natively and log in once:
+claude auth login
+# or:
+codex login
+
+# Run from the PPMA checkout; PowerShell must find uv and the chosen CLI:
+.\scripts\serve-windows-cli.ps1 -Provider claude-code -AllowUnsandboxedCli
+# or:
+.\scripts\serve-windows-cli.ps1 -Provider codex -AllowUnsandboxedCli
+```
+
+The launcher verifies the selected executable and its existing CLI login,
+refuses to run without the explicit switch, and temporarily sets
+`PPMA_AGENT_SANDBOX=off` **only inside the server child process**. It
+restores the parent PowerShell environment when PPMA exits. It uses the
+normal `ppma serve` default, so the GUI still owns Main engine selection:
+open `http://127.0.0.1:8765/app/`, select **Claude Code** or **Codex**,
+click **Save**, then **Test connection**. Switching between installed,
+logged-in CLI engines requires no restart. The GUI uses the same local
+owner authentication as all other PPMA settings routes.
+
+This interim opt-in also removes process isolation from agent-driven
+missions; do not use it with untrusted prompts, tools, files or CLI packages,
+and do not expose the server off loopback. There is **no production-safe
+default Windows sandbox** yet. The issue remains open until Windows native
+process isolation is implemented and the child is proven unable to read
+PPMA's owner token and data under actual Windows tests. The POSIX
+sandbox behavior does not change. Offline tests do not certify Windows
+host behavior.
+
+### Windows acceptance on a real machine
+
+1. PowerShell: `Get-Command claude, codex, uv` and `claude auth status`,
+   `codex login status` should find authenticated local tools.
+2. Run the launcher without `-AllowUnsandboxedCli`: it must fail before
+   starting PPMA and explain the security decision.
+3. Run it with the switch, select Claude Code as Main, Save, Test connection
+   and trigger a real Core user request. Verify a real non-empty reply.
+4. Without restarting the PPMA server, change Main to Codex, Save, Test
+   connection, then trigger another real Core request and verify a reply.
+5. Trigger CLI timeout/cancellation. The Windows subprocess group and
+   descendants must be gone; no hanging `node.exe` / `codex.exe` children.
+6. Restart without the opt-in. CLI inference must be denied; HTTP/OpenAI-
+   compatible API inference remains available without a CLI sandbox.
+
+The PowerShell launcher is a temporary interoperability route, **not a
+Windows sandbox implementation**. Its limitations are deliberately visible
+rather than bypassed silently.
