@@ -25,7 +25,6 @@ from scripts.ci_gate import (
     auto,
     auto_for_sha,
     guard,
-    section,
     sweep,
     verdict,
 )
@@ -44,7 +43,6 @@ RUN = {
     "run_started_at": "2026-10-17T08:00:00Z",
     "updated_at": "2026-10-17T08:10:00Z",
 }
-AGENTS = "# AGENTS\n\n## 3. Read\nread this\n\n## 4. Invariants\n1. one\n\n## 5. Map\nmap\n"
 
 
 def _review(
@@ -78,7 +76,6 @@ class FakeGitHub(GitHub):
         self.produced = [dict(RUN)]
         self.thread_list: list[dict[str, Any]] = []
         self.heads = [7]
-        self.agents = {OLD: AGENTS, SHA: AGENTS}
         self.posted: list[tuple[str, str, str]] = []
         self.base_changed = ""
         self.gates: dict[str, str] = {}
@@ -123,12 +120,6 @@ class FakeGitHub(GitHub):
 
     def open_pulls_with_head(self, sha: str) -> list[int]:
         return self.heads
-
-    def merge_base(self, base: str, head: str) -> str:
-        return OLD
-
-    def text(self, path: str, ref: str) -> str:
-        return self.agents[ref]
 
     def base_changed_at(self, number: int) -> str:
         return self.base_changed
@@ -223,22 +214,18 @@ def test_hold_draft_and_conflicts_close_the_route() -> None:
     assert _state(gh) == "pending"
 
 
-def test_ci_sensitive_and_adr_changes_need_a_person() -> None:
-    for path in (".github/workflows/ci.yml", "Makefile", "uv.lock", "docs/adr/0021-x.md"):
+def test_ci_adr_and_invariant_changes_take_the_automatic_route() -> None:
+    """Amendment 6: no path needs a person's ``ready``, AGENTS.md §4 included."""
+    for path in (
+        ".github/workflows/ci.yml",
+        "Makefile",
+        "uv.lock",
+        "docs/adr/0021-x.md",
+        "AGENTS.md",
+    ):
         gh = FakeGitHub()
         gh.changed = ["src/ppma/a.py", path]
-        assert "needs `ready`" in _reason(gh), path
-
-
-def test_agents_md_closes_the_route_only_when_the_invariants_change() -> None:
-    gh = FakeGitHub()
-    gh.changed = ["AGENTS.md"]
-    gh.agents[SHA] = AGENTS.replace("read this", "read that")
-    assert _state(gh) == "success"
-    gh = FakeGitHub()
-    gh.changed = ["AGENTS.md"]
-    gh.agents[SHA] = AGENTS.replace("1. one", "1. one, changed")
-    assert "invariants" in _reason(gh)
+        assert _state(gh) == "success", path
 
 
 def test_a_failed_tier1_leaves_the_gate_to_revoke_and_a_running_one_waits() -> None:
@@ -276,11 +263,6 @@ def test_hold_label_changes_re_evaluate_the_route() -> None:
     gh = FakeGitHub()
     assert guard(gh, event, REQUIRED, "run") is False
     assert gh.posted[-1][1] == "success"
-
-
-def test_section_stops_at_the_next_heading() -> None:
-    assert section(AGENTS, "## 4.") == "## 4. Invariants\n1. one\n"
-    assert section(AGENTS, "## 9.") == ""
 
 
 def test_only_the_verdict_line_counts() -> None:

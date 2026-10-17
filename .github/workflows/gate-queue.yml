@@ -20,11 +20,10 @@
 #   turn a gate green (a successful tier-1 run or a finished review of a PR, a Gate run such as a
 #   `ready` label), after CI on a push to main, and on the 15-minute sweep, it merges every open PR
 #   whose `merge-gate` is green, oldest first, whether or not it is up to date with main (a branch is
-#   never updated; a semantic break shows up in the nightly). Drafts and `hold` are skipped; a PR
-#   that changes CI-sensitive files, ADRs or the invariants merges only with `ready`; a PR that
-#   conflicts with main is told so once per head. With the PPMA_MERGE_TOKEN secret it merges as the
-#   owner (workflow changes allowed, push workflows start); without it, with the workflow token. The
-#   repository variable MERGER=dry-run makes it only print its steps.
+#   never updated; a semantic break shows up in the nightly). Drafts and `hold` are skipped; what
+#   a PR changes does not matter (ADR-0021 Amendment 6); a PR that conflicts with main is told so
+#   once per head. With the PPMA_MERGE_TOKEN secret it merges as the owner (workflow changes
+#   allowed, push workflows start); without it, with the workflow token. The repository variable MERGER=dry-run makes it only print its steps.
 name: Gate queue
 
 on:

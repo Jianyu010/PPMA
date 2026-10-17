@@ -3,7 +3,7 @@
 Runs as the ``merge`` job of ``.github/workflows/gate-queue.yml`` (main's code, a ``ppma-gate``
 runner) after every gate event, on the 15-minute sweep and on a dispatch, from the sparse checkout's
 root: ``python3 -m scripts.ci_merge [--dry-run]``. Standard library only; the rules that decide
-which PRs a person must pass come from ``scripts/ci_gate.py``.
+what counts as a green tier 1 come from ``scripts/ci_gate.py``.
 
 ``merge-gate`` judges a PR's own change, so ``main`` moving does not make it stale: a PR does not
 have to be up to date with ``main`` to merge, and the merger never updates a branch. A textual
@@ -13,9 +13,9 @@ a broken ``main`` from being released (``release-contracts.yml`` runs ``make che
 
 One run looks at every open PR into ``main``; the job's concurrency group keeps runs one at a time:
 
-- a PR is **eligible** when it is not a draft, has no ``hold`` label, does not conflict with its
-  base, and, when it changes CI-sensitive files, ADRs or the invariants, carries ``ready`` (only a
-  person may pass those; ``person_reason``, the rule of ``ci_gate.auto_problems``);
+- a PR is **eligible** when it is not a draft, has no ``hold`` label and does not conflict with
+  its base; what it changes does not matter (CI, ADRs and the invariants too, ADR-0021
+  Amendment 6);
 - **merge**: every eligible PR whose head has a green ``merge-gate`` is merged with a merge commit,
   oldest first, each pinned to its head (a push in between fails that merge). A green gate counts
   only while every tier-1 check (``REQUIRED_CHECKS``) still passes on the head: a tier-1 run that
@@ -44,17 +44,11 @@ import os
 import sys
 import urllib.error
 from dataclasses import dataclass
-from typing import Any
 
 from scripts.ci_gate import (
     CONTEXT,
     HOLD,
-    INVARIANTS_FILE,
-    INVARIANTS_HEADING,
-    LABEL,
     GitHub,
-    closed_paths,
-    section,
     tier1_problems,
 )
 
@@ -76,13 +70,6 @@ class Pull:
     gate: str
     """``merge-gate`` on the head: success, pending, failure, error, or missing."""
     conflicts: bool = False
-    person: str | None = None
-    """Why only a person's ``ready`` may pass it (``None`` when the automatic route may)."""
-
-    @property
-    def needs_person(self) -> bool:
-        """Whether only a person may pass it."""
-        return self.person is not None
 
     def blocked(self) -> str | None:
         """Why the merger leaves this PR alone, or ``None`` when it is eligible."""
@@ -92,8 +79,6 @@ class Pull:
             return f"`{HOLD}`"
         if self.conflicts:
             return "conflicts with main"
-        if self.needs_person and LABEL not in self.labels:
-            return f"needs a person's `{LABEL}`: {self.person}"
         return None
 
 
@@ -105,8 +90,6 @@ class Step:
     number: int
     sha: str
     reason: str
-    needs_ready: bool = False
-    """A merge only a person's ``ready`` may pass: re-checked before merging."""
 
 
 def plan(pulls: list[Pull]) -> list[Step]:
@@ -122,27 +105,8 @@ def plan(pulls: list[Pull]) -> list[Step]:
             steps.append(Step("conflict", pull.number, pull.sha, "conflicts with main"))
     for pull in ordered:
         if pull.blocked() is None and pull.gate == "success":
-            steps.append(
-                Step("merge", pull.number, pull.sha, f"`{CONTEXT}` green", pull.needs_person)
-            )
+            steps.append(Step("merge", pull.number, pull.sha, f"`{CONTEXT}` green"))
     return steps
-
-
-def person_reason(gh: GitHub, pull: dict[str, Any]) -> str | None:
-    """Why only a person's ``ready`` may pass the PR: the automatic route's closed paths and an
-    AGENTS.md §4 change (``ci_gate.auto_problems``; kept here so the shared script stays as is)."""
-    number, sha = int(pull["number"]), pull["head"]["sha"]
-    files = gh.files(number)
-    closed = closed_paths(files)
-    if closed:
-        return f"CI-sensitive or ADR files changed ({', '.join(closed[:3])})"
-    if INVARIANTS_FILE in files:
-        base = gh.merge_base(pull["base"]["sha"], sha)
-        if section(gh.text(INVARIANTS_FILE, base), INVARIANTS_HEADING) != section(
-            gh.text(INVARIANTS_FILE, sha), INVARIANTS_HEADING
-        ):
-            return f"the invariants ({INVARIANTS_FILE} §4) changed"
-    return None
 
 
 def gate_state(gh: GitHub, sha: str) -> str:
@@ -164,7 +128,6 @@ def still_mergeable(
     number: int,
     sha: str,
     *,
-    needs_ready: bool = False,
     required: list[str] | None = None,
     checks: GitHub | None = None,
 ) -> str | None:
@@ -172,9 +135,8 @@ def still_mergeable(
 
     One run merges several PRs, so the snapshot ``facts`` read can be old by the time a later
     PR's turn comes. Any of these since then stops that merge: a ``hold`` or a draft conversion, a
-    base other than ``main``, a new push, a ``ready`` removed from a PR only a person may pass
-    (``needs_ready``), a gate that is no longer green, or a ``required`` tier-1 check on the head
-    that is running again or failed (read with ``checks``, as ``facts`` does).
+    base other than ``main``, a new push, a gate that is no longer green, or a ``required`` tier-1
+    check on the head that is running again or failed (read with ``checks``, as ``facts`` does).
     """
     pull = gh.call("GET", f"/pulls/{number}") or {}
     labels = {label.get("name") for label in pull.get("labels") or []}
@@ -186,8 +148,6 @@ def still_mergeable(
         return "a draft now"
     if HOLD in labels:
         return f"`{HOLD}` added"
-    if needs_ready and LABEL not in labels:
-        return f"`{LABEL}` removed"
     if (pull.get("head") or {}).get("sha", sha) != sha:
         return "pushed since"
     gate = gate_state(gh, sha)
@@ -233,7 +193,6 @@ def facts(gh: GitHub, required: list[str], checks: GitHub | None = None) -> list
                 False,
                 gate,
                 conflicts=pull.get("mergeable") is False,
-                person=person_reason(gh, pull),
             )
         )
     return pulls
@@ -280,9 +239,7 @@ def apply(
                 if exc.code != 404:
                     raise
         elif step.action == "merge":
-            why = still_mergeable(
-                gh, n, step.sha, needs_ready=step.needs_ready, required=required, checks=checks
-            )
+            why = still_mergeable(gh, n, step.sha, required=required, checks=checks)
             if why:
                 print(f"merge: #{n} skipped ({why})")
                 continue

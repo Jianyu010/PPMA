@@ -32,7 +32,8 @@ the gate green while it runs, fails or is cancelled.
 ``auto`` (ADR-0021 Amendment 3 point 1, #440) is the second route to a green ``merge-gate``, with no
 label: it posts success when tier 1 passed on the head, the OpenCode review of that head reports no
 blocking findings, no unresolved Codex thread carries a P0 or P1, and the PR is open to the route
-(not a draft, no ``hold`` label, no CI-sensitive path, ADR or AGENTS.md §4 change). A review counts
+(not a draft, no ``hold`` label; every path is open to it, CI, ADRs and AGENTS.md §4 included,
+ADR-0021 Amendment 6). A review counts
 only when ``github-actions[bot]`` posted it with the head's marker while a successful
 ``pull_request_target`` run of main's ``opencode-review.yml`` for that head was running. Anything
 missing keeps the gate pending (fail closed); ``ready`` stays the route a person can always take.
@@ -53,7 +54,6 @@ reason two open PRs with one head would share it, so the gate never passes such 
 from __future__ import annotations
 
 import argparse
-import base64
 import json
 import os
 import re
@@ -75,23 +75,6 @@ REVIEW_HEADING = "### OpenCode review"
 REVIEW_CLEAN = "**Verdict: ✅ no blocking findings.**"
 CODEX = "chatgpt-codex-connector"
 CODEX_BLOCKING = re.compile(r"!\[P[01] Badge\]")
-# A change here decides what CI runs or what CI is (ADR-0021 Amendment 3 point 1): only a person's
-# `ready` may pass it. Kept in step with ci_hygiene.CI_SENSITIVE, plus the review and the ADRs.
-AUTO_CLOSED = (
-    ".github/",
-    "Makefile",
-    "scripts/ci_",
-    "scripts/scenario_",
-    "ci/",
-    "uv.lock",
-    "pnpm-lock.yaml",
-    ".pre-commit-config.yaml",
-    "pyproject.toml",
-    "tools/opencode-review/",
-    "docs/adr/",
-)
-INVARIANTS_FILE = "AGENTS.md"
-INVARIANTS_HEADING = "## 4."
 MAINTAINER_ROLES = frozenset({"admin", "maintain"})
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
 
@@ -266,21 +249,6 @@ class GitHub:
                 return str(status.get("description") or "")
         return ""
 
-    def merge_base(self, base: str, head: str) -> str:
-        """The merge base of ``base`` and ``head``."""
-        data = self.call("GET", f"/compare/{base}...{head}")
-        return str(data["merge_base_commit"]["sha"])
-
-    def text(self, path: str, ref: str) -> str:
-        """A file's text at ``ref`` ("" when absent)."""
-        try:
-            data = self.call("GET", f"/contents/{urllib.parse.quote(path)}?ref={ref}")
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                return ""
-            raise
-        return base64.b64decode(data.get("content") or "").decode("utf-8", "replace")
-
     def remove_label(self, number: int) -> None:
         """Remove ``ready`` from the PR (absent is fine)."""
         try:
@@ -345,16 +313,6 @@ def ready_problems(
     return problems
 
 
-def section(text: str, heading: str) -> str:
-    """The Markdown section that starts with ``heading`` up to the next ``## `` heading."""
-    lines = text.splitlines()
-    for i, line in enumerate(lines):
-        if line.startswith(heading):
-            end = next((j for j in range(i + 1, len(lines)) if lines[j].startswith("## ")), None)
-            return "\n".join(lines[i:end])
-    return ""
-
-
 def review_problems(
     sha: str, reviews: list[dict[str, Any]], runs: list[dict[str, Any]], since: str = ""
 ) -> list[str]:
@@ -409,11 +367,6 @@ def codex_problems(threads: list[dict[str, Any]]) -> list[str]:
     return []
 
 
-def closed_paths(files: list[str]) -> list[str]:
-    """Changed paths that close the automatic route (a person's `ready` is needed)."""
-    return sorted(p for p in files if p.startswith(AUTO_CLOSED))
-
-
 def auto_problems(gh: GitHub, pull: dict[str, Any], required: list[str]) -> list[str]:
     """Why the automatic route may not pass the PR's head (empty when it may)."""
     number, sha = int(pull["number"]), pull["head"]["sha"]
@@ -428,16 +381,6 @@ def auto_problems(gh: GitHub, pull: dict[str, Any], required: list[str]) -> list
         return ["the PR conflicts with its base"]
     if pull.get("mergeable") is None:
         return ["GitHub has not finished checking whether the PR merges cleanly"]
-    files = gh.files(number)
-    closed = closed_paths(files)
-    if closed:
-        return [f"CI-sensitive or ADR files changed ({', '.join(closed[:3])}); needs `{LABEL}`"]
-    if INVARIANTS_FILE in files:
-        base = gh.merge_base(pull["base"]["sha"], sha)
-        if section(gh.text(INVARIANTS_FILE, base), INVARIANTS_HEADING) != section(
-            gh.text(INVARIANTS_FILE, sha), INVARIANTS_HEADING
-        ):
-            return [f"the invariants ({INVARIANTS_FILE} §4) changed; needs `{LABEL}`"]
     others = [n for n in gh.open_pulls_with_head(sha) if n != number]
     if others:
         return [f"head is also the head of open PR #{others[0]}"]

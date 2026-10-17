@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from scripts import ci_merge
-from scripts.ci_gate import HOLD, LABEL, GitHub
+from scripts.ci_gate import HOLD, GitHub
 from scripts.ci_merge import QUEUE, Pull, Step, apply, facts, plan
 
 REQUIRED = ["check", "hygiene"]
@@ -23,7 +23,6 @@ def _pull(
     labels: tuple[str, ...] = (),
     draft: bool = False,
     conflicts: bool = False,
-    person: str | None = None,
 ) -> Pull:
     return Pull(
         number,
@@ -32,7 +31,6 @@ def _pull(
         draft,
         gate,
         conflicts=conflicts,
-        person=person,
     )
 
 
@@ -58,7 +56,6 @@ def test_every_green_pr_merges_oldest_first() -> None:
         _pull(5, gate="pending"),
         _pull(5, gate="failure"),
         _pull(5, gate="missing"),
-        _pull(5, person="CI-sensitive or ADR files changed (.github/x)"),
     ],
 )
 def test_nothing_happens_to_a_pr_that_may_not_merge(pull: Pull) -> None:
@@ -69,11 +66,6 @@ def test_a_conflicting_pr_is_reported_never_merged() -> None:
     assert _actions(plan([_pull(5, conflicts=True)])) == [("conflict", 5)]
     assert _actions(plan([_pull(6, gate="pending", conflicts=True)])) == [("conflict", 6)]
     assert plan([_pull(7, conflicts=True, draft=True)]) == []
-
-
-def test_a_pr_that_needs_a_person_merges_with_ready() -> None:
-    pull = _pull(5, labels=(LABEL,), person="CI-sensitive or ADR files changed (.github/x)")
-    assert _actions(plan([pull])) == [("merge", 5)]
 
 
 def test_the_old_queue_label_is_removed() -> None:
@@ -152,7 +144,7 @@ def _api_pull(number: int, **extra: Any) -> dict[str, Any]:
     }
 
 
-def test_facts_read_the_gate_and_the_person_rule() -> None:
+def test_facts_read_the_gate_whatever_the_pr_changes() -> None:
     gh = FakeGitHub(
         [
             _api_pull(5),
@@ -162,8 +154,8 @@ def test_facts_read_the_gate_and_the_person_rule() -> None:
         ]
     )
     got = {p.number: p for p in facts(gh, REQUIRED)}
-    assert (got[5].gate, got[5].person) == ("success", None)
-    assert got[6].person is not None
+    assert got[5].gate == "success"
+    assert got[6].blocked() is None  # a CI change needs no person (Amendment 6)
     assert got[7].gate == "pending"
     assert got[8].draft
     assert gh.writes == []
@@ -287,15 +279,6 @@ def test_the_release_is_dispatched_once_per_run() -> None:
         "/pulls/6/merge",
         "/actions/workflows/release-contracts.yml/dispatches",
     ]
-
-
-def test_a_ready_removed_since_the_plan_stops_a_person_pr() -> None:
-    """F6: for a PR only a person may pass, ``ready`` is re-read before merging."""
-    gh = FakeGitHub([_api_pull(5)])
-    assert ci_merge.still_mergeable(gh, 5, _sha(5), needs_ready=True) == "`ready` removed"
-    assert ci_merge.still_mergeable(gh, 5, _sha(5)) is None
-    (step,) = plan([_pull(5, labels=(LABEL,), person="ADR")])
-    assert step.needs_ready
 
 
 def test_a_tier1_run_failing_since_the_plan_stops_the_merge() -> None:

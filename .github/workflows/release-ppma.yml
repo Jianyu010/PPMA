@@ -1,6 +1,6 @@
 # Stable PPMA releases (ADR-0021 Amendment 4, #527): `ppma-vX.Y.Z` tags every other Friday from
-# 2026-10-23, proved by a green Nightly (tier 1, the soak and the live tests), released by a
-# person's `ready` on the release PR this job opens. Main's code on a `ppma-gate` runner, REST API
+# 2026-10-23, proved by a green Nightly (tier 1, the soak and the live tests), released when the
+# release PR this job opens merges on a green automatic `merge-gate` (Amendment 6). Main's code on a `ppma-gate` runner, REST API
 # only (scripts/ci_release.py; git to github.com stalls on hp-laptop, #518).
 #
 # - publish (every trigger): when main's pyproject.toml names an untagged, newer version with a
