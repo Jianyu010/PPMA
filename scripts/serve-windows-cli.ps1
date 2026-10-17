@@ -27,6 +27,9 @@ Only for a trusted local CLI you consciously authorize, rerun with
 "@
 }
 
+$oldPath = $env:Path
+$oldSandbox = [Environment]::GetEnvironmentVariable("PPMA_AGENT_SANDBOX", "Process")
+try {
 $binaryName = if ($Provider -eq "codex") { "codex" } else { "claude" }
 $statusArgs = if ($Provider -eq "codex") { @("login", "status") } else { @("auth", "status") }
 
@@ -37,7 +40,6 @@ if (-not (Get-Command -Name "uv" -ErrorAction SilentlyContinue)) {
 # A stale Node/npm claude.ps1 may resolve before the official native Claude
 # install and invoke a deleted node_modules/.../bin/claude.exe (issue #466).
 # Prefer the official binary for *this process and its PPMA children*.
-$oldPath = $env:Path
 $nativeClaude = Join-Path $HOME ".local\bin\claude.exe"
 if ($Provider -eq "claude-code" -and (Test-Path -LiteralPath $nativeClaude -PathType Leaf)) {
     $env:Path = "$(Split-Path -Parent $nativeClaude);$env:Path"
@@ -71,8 +73,6 @@ Write-Warning "You explicitly allowed an UNSANDBOXED $binary subprocess. Do not 
 Write-Host "PPMA will use saved GUI settings; open http://127.0.0.1:$Port/app/ and choose $Provider as Main."
 Write-Host "Save, then Test connection. You may switch CLI models in the GUI without restarting."
 
-$oldSandbox = [Environment]::GetEnvironmentVariable("PPMA_AGENT_SANDBOX", "Process")
-try {
     $env:PPMA_AGENT_SANDBOX = "off"
     & uv run --with keyring ppma serve --auth strict --host 127.0.0.1 --port $Port
     if ($LASTEXITCODE -ne 0) {
