@@ -173,7 +173,9 @@ class Runtime:
             ),
         }
         self._lanes: Lanes = lanes
-        self._dispatches = DispatchRunner(core, harness, sandbox, lanes, clock=clock, sleep=sleep)
+        self._dispatches = DispatchRunner(
+            core, harness, sandbox, lanes, clock=clock, sleep=sleep, state=state
+        )
         self.doorbell = Doorbell(core, router, lanes)
         self.delivery = Delivery(ledger)
         self._owed = owed
@@ -218,6 +220,9 @@ class Runtime:
         asks a model before the resumed run.
         """
         await self._core.start()
+        resumed_dispatches = self._core.resumed_dispatches()
+        # Before any lane runs: no dispatch can be starting, so a leftover is safe to remove.
+        await self._dispatches.sweep({resumed.dispatch_id for resumed in resumed_dispatches})
         self.delivery.open()
         for lane in self._lanes.values():
             await lane.start()
@@ -263,7 +268,7 @@ class Runtime:
                         )
                     )
         # A dispatch a restart cut off runs again from the envelope its record kept (#171).
-        for resumed in self._core.resumed_dispatches():
+        for resumed in resumed_dispatches:
             task = asyncio.create_task(self._dispatches.resume_dispatch(resumed))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)

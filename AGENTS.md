@@ -479,21 +479,46 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   live-model soak runs nightly on hp-laptop (#442), and contracts release from `main` (#443). No
   paid plan: until the repository is public, not merging by hand on a red or missing `merge-gate`
   is a convention; rulesets come when it goes public. Being built, #440 first.
-- 2026-10-17 — **Personal data at rest (ADR-0035 Proposed, #435, answers #114)**: the first stage
-  is a personal install, so backup, export and the cassette location are decided. Backup is
+- 2026-10-17 — **Mission workspaces are removed (#455)**: once the Core has reviewed a dispatch's
+  result and its record is final (completed, failed, cancelled), the Runtime deletes
+  `<data dir>/sandbox/<dispatch>/`; a dispatch re-queued after a restart keeps it until its last
+  attempt ends. On start, before any lane runs, workspaces of final or unknown (ULID-named)
+  dispatches are removed, so older installs are cleaned too.
+- 2026-10-17 — **Personal data at rest (ADR-0035 accepted, owner; #435, answers #114)**: the first
+  stage is a personal install, so backup, export and the cassette location are decided. Backup is
   automatic: about every 5 minutes when something was committed, one copy (online SQLite copy,
-  content-addressed files, manifest) written next to the old one, checked, then swapped in;
-  `ppma restore` takes the same or an older version. `ppma export` writes a readable versioned
-  zip. `--cassette` defaults to `<data dir>/cassettes/`, and recording into a git work tree needs
-  `--synthetic`. Encryption inside PPMA, forgetting, raw payload expiry and the other copy rules
-  are deferred with named triggers. Open for the owner: one copy does not survive bad data, and
-  the backup's default location. Nothing implemented until the owner accepts.
+  content-addressed files, manifest) written next to the old one, checked, then swapped in, in
+  `~/.local/share/ppma-backup/` by default (configurable); across an upgrade the previous
+  version's copy is kept until the new version has run 7 days and backed up, so at most two
+  copies. `ppma restore` takes the same or an older version. `ppma export` writes a readable
+  versioned zip. `--cassette` defaults to `<data dir>/cassettes/`, and recording into a git work
+  tree needs `--synthetic`. Encryption inside PPMA, forgetting, raw payload expiry and the other
+  copy rules are deferred with named triggers. Implementation: #461, #462, #463, #464.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
   before merge" is a convention: a private repo on a personal Free account has no rulesets (ADR-0021).
 
 - 2026-10-17 — **GUI engine wiring (#289)**: `ppma serve` selects saved main/S1 engines through a stable `Agent.ask` proxy on the durable default path. Local owner-only settings/test routes, native keychain credentials (including an explicit WSL-to-Windows vault transport), live hot switching and offline Core/import regression tests are wired. The fake profile remains offline. Details: `docs/specs/hyperagent-runtime-settings.md`.
+- 2026-10-17 — **Privacy in the app (#433, ADR-0033)**: gear → *Privacy* asks each pending flow
+  once ("Allow health details in Calendar?" *Allow fully* / *Never*), edits clearances and the
+  per-space labels of the manifests' event types (`GET /_local/flow/event-types`) on the owner
+  routes, and pins each configured engine's trust (`PUT /_local/engines/{slot}/trust`). Each
+  engine slot sits behind its own `ClearedAgent`; an unpinned slot takes `--agent-trust`/
+  `--agent-clear`, else cloud; a pin is dropped when the slot's kind, base URL or model changes.
+- 2026-10-17 — **The desktop log is bounded (#456)**: the Electron shell pipes the sidecar's
+  stdout/stderr through `desktop/logfile.js` instead of handing it the file, and rotates `ppma.log`
+  at 5 MB, keeping 5 files (`ppma.log`, `.1`…`.4`); a log already past the limit rotates on start.
+  Same location and content; no new dependency.
+
+- 2026-10-17 — **Export (#462, ADR-0035 point 1)**: `ppma export <path> [--space me]` and the
+  loopback, owner-only `GET /_local/export` write a space as a plaintext zip of JSON and files:
+  both surfaces (`about_me` as the app shows it, and the internal one), every entry with its
+  evidence (retired too), the skeleton, decisions, commands with their outcomes, the rest of the
+  state, the ledger and the imported files; `manifest.json` carries `export_version` (1). The
+  `Exporter` (`runtime/observe/export.py`) reads one state snapshot, then the ledger up to the head
+  after it; the command opens the data directory without its lock, so it runs next to a server.
+  Token hashes are left out. Format: `docs/specs/export-format.md`. No contract change.
 
 ## 3. Read before working
 
@@ -573,7 +598,7 @@ src/ppma/            one directory per component (ADR-0023); ARCHITECTURE.md §3
   api/               API: FastAPI binding of the contract (thin, no domain logic); serves the GUI
                      at /app/ (gui.py, gui_assets/)
   runtime/           Runtime: service, lanes, delivery, dispatches; ingress/ (doorbell, router),
-                     timers/ (activation, scheduler), observe/ (tap, activity, owed: /_local reads)
+                     timers/ (activation, scheduler), observe/ (tap, activity, owed, export: /_local reads)
   core/              Epistemic Core: core.py (the Core seam), commit, calibration, expiry, asking, views;
     facade/            EpistemicCore, the facade the Runtime holds: one commit per handle
     ingestor/          gate → extract → jurisdiction, batch intake, trimming
@@ -671,6 +696,7 @@ open http://127.0.0.1:8765/app/      # PPMA's GUI, served by that backend (?samp
 PPMA_SOURCE=. sh scripts/install.sh  # install this tree as the desktop app (macOS/Linux)
 make hygiene | secrets               # tier 1 PR rules (needs gh) / secrets scan (needs gitleaks)
 make nightly                         # tier 5 locally: tier 1 on main
+uv run ppma export me.zip            # the owner's readable copy of space `me` (plaintext zip)
 make soak [SOAK_ARGS=...]            # live soak by hand (claude-code, spends tokens); report in .ppma/soak/
 uv run pytest -m live                # live-model system tests (needs an agent; never in PR CI)
 ```

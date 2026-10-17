@@ -48,3 +48,17 @@ def test_remove_missing_is_noop(sandbox: Sandbox) -> None:
 
 def test_path_does_not_create(sandbox: Sandbox) -> None:
     assert not sandbox.path("dispatch-1").exists()
+
+
+def test_workspaces_lists_dispatch_directories_only(sandbox: Sandbox, tmp_path: Path) -> None:
+    sandbox.create("dispatch-2")
+    sandbox.create("dispatch-1")
+    root = sandbox.path("dispatch-1").parent
+    (root / "a file").write_text("x")
+    (root / "not an id").mkdir()
+    (root / "link").symlink_to(tmp_path)
+    assert sandbox.workspaces() == ("dispatch-1", "dispatch-2")
+
+
+def test_workspaces_of_a_missing_root_is_empty(tmp_path: Path) -> None:
+    assert Sandbox(tmp_path / "missing").workspaces() == ()
