@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 from ppma_notify.dialogs import (
     CHOOSE_SCRIPT,
@@ -10,6 +12,7 @@ from ppma_notify.dialogs import (
     PICK_SCRIPT,
     TEXT_SCRIPT,
     MacAsker,
+    NoAnswer,
     NullAsker,
 )
 
@@ -60,9 +63,45 @@ def test_pick_argv_passes_options_as_arguments() -> None:
     assert "choose from list" in argv[2]
 
 
-async def test_null_asker_logs_and_answers_nothing() -> None:
+async def test_null_asker_logs_and_can_ask_nothing() -> None:
     asker = NullAsker()
     await asker.notify("Title", "Body", "info")
-    assert await asker.choose("t", "p", ["a", "b"], 1.0) is None
-    assert await asker.text("t", "p", 1.0) is None
-    assert await asker.pick("t", "p", ["a"], 1.0) is None
+    with pytest.raises(NoAnswer):
+        await asker.choose("t", "p", ["a", "b"], 1.0)
+    with pytest.raises(NoAnswer):
+        await asker.text("t", "p", 1.0)
+    with pytest.raises(NoAnswer):
+        await asker.pick("t", "p", ["a"], 1.0)
+
+
+def _script(code: str) -> list[str]:
+    """A stand-in for osascript: a Python child that prints and exits like it would."""
+    return [sys.executable, "-c", code]
+
+
+async def test_a_dialog_that_gave_up_is_no_answer_not_a_refusal() -> None:
+    code = "import sys; sys.stderr.write('execution error: gave up (1001)'); sys.exit(1)"
+    with pytest.raises(NoAnswer):
+        await MacAsker()._run(_script(code), 5.0)
+
+
+async def test_a_closed_dialog_is_none() -> None:
+    code = "import sys; sys.stderr.write('execution error: User canceled. (-128)'); sys.exit(1)"
+    assert await MacAsker()._run(_script(code), 5.0) is None
+
+
+async def test_a_dialog_still_open_past_its_timeout_is_killed_and_no_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("ppma_notify.dialogs._GIVE_UP_OVERHEAD", 0.0)
+    with pytest.raises(NoAnswer):
+        await MacAsker()._run(_script("import time; time.sleep(30)"), 0.2)
+
+
+async def test_an_answer_is_returned() -> None:
+    assert await MacAsker()._run(_script("print('Yes')"), 5.0) == "Yes"
+
+
+def test_dialogs_that_give_up_raise_the_gave_up_error() -> None:
+    assert 'error "gave up" number 1001' in CHOOSE_SCRIPT
+    assert 'error "gave up" number 1001' in TEXT_SCRIPT

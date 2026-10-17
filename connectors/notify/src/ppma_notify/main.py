@@ -26,7 +26,8 @@ from ppma_notify.dialogs import Asker, MacAsker, NullAsker
 from ppma_notify.manifest import APP, MANIFEST
 from ppma_notify.pairing import NotifyPairing
 
-DEFAULT_PORT = 8790
+DEFAULT_PORT = 8792
+"""eventkit uses 8790 and code 8791, so all three can run on one Mac."""
 PLACEHOLDER_URL = "http://127.0.0.1:8765"
 LOOPBACK = "127.0.0.1"
 

@@ -7,7 +7,7 @@ SDK (`ppma_bridge.sdk`) and imports only the contract and the SDK; PPMA never im
 ## Use it
 
 ```bash
-uv run ppma-notify                 # serve the pairing routes on 127.0.0.1:8790
+uv run ppma-notify                 # serve the pairing routes on 127.0.0.1:8792
 uv run ppma-notify --no-dialogs    # log notifications; answer no questions (development)
 ```
 
@@ -15,7 +15,7 @@ Then open PPMA → *Link your apps* → **Notifications (Mac)** → Link. The co
 in the private discovery file `~/.local/share/ppma-native/notify.json`; PPMA's bridge reads it,
 mints an app token and hands it over. From then on the runtime stream is live.
 
-`--port` moves the pairing address (default 8790), `--data-dir` the data directory (default
+`--port` moves the pairing address (default 8792), `--data-dir` the data directory (default
 `~/.local/share/ppma-suite/notify`).
 
 ## What PPMA can and cannot do here
@@ -25,7 +25,8 @@ mints an app token and hands it over. From then on the runtime stream is live.
 - **`ui.ask`** — shown as a dialog. Up to three options become buttons; more become a
   `choose from list` dialog; no options become a free-text field. The dialog gives up when the
   question's deadline passes (at most an hour). A question you close before the deadline is
-  reported as dismissed; one that times out is left for PPMA to record as expired. One dialog is
+  reported as dismissed; one that times out (after at most an hour) or cannot be shown stays
+  pending and is shown again later, until PPMA's deadline expires it. One dialog is
   shown at a time, and a question is never shown twice by one running connector.
 - **`ui.deliver_brief`** — written as markdown to
   `~/.local/share/ppma-suite/notify/briefs/<UTC stamp>-<command id>.md` (file `0600`, directory

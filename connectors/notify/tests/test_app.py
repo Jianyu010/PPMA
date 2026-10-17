@@ -7,6 +7,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from ppma_notify.dialogs import NoAnswer
 
 from ppma_contracts.standard import UI_ASK, UI_DELIVER_BRIEF, UI_NOTIFY
 
@@ -84,7 +85,7 @@ async def test_timed_out_dialog_expires(harness: Any, command: Any) -> None:
     cmd = command(UI_ASK, args={"question": "Tea?", "options": ["Yes", "No"]}, expires_in=1.0)
     await harness.runtime._handle_command(cmd)
 
-    harness.asker.queue = [None]
+    harness.asker.queue = [NoAnswer("timed out")]
     harness.asker.on_ask = lambda: harness.clock.advance(timedelta(seconds=2))
     await harness.app.step()
     await harness.runtime.flush()
@@ -104,6 +105,37 @@ async def test_expired_question_is_not_shown(harness: Any, command: Any) -> None
 
     assert harness.asker.calls == []
     assert harness.backend.outcome_posts()[-1]["payload"]["status"] == "expired"
+
+
+async def test_a_dialog_that_timed_out_before_the_deadline_is_shown_again(
+    harness: Any, command: Any
+) -> None:
+    # Dialogs wait at most an hour; a question due tomorrow must not be dismissed after one.
+    cmd = command(UI_ASK, args={"question": "Tea?", "options": ["Yes", "No"]})
+    await harness.runtime._handle_command(cmd)
+
+    harness.asker.queue = [NoAnswer("timed out"), "Yes"]
+    await harness.app.step()
+    assert harness.runtime.pending_questions() != []
+    await harness.app.step()
+    await harness.runtime.flush()
+
+    assert len(harness.asker.calls) == 2
+    payload = harness.backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "executed"
+    assert payload["result"] == {"answer": "Yes", "option_index": 0}
+
+
+async def test_without_dialogs_a_question_stays_pending(harness: Any, command: Any) -> None:
+    cmd = command(UI_ASK, args={"question": "Tea?", "options": ["Yes", "No"]})
+    await harness.runtime._handle_command(cmd)
+
+    harness.asker.queue = [NoAnswer("no dialogs here")]
+    await harness.app.step()
+    await harness.runtime.flush()
+
+    assert harness.runtime.pending_questions() != []
+    assert harness.backend.outcome_posts() == []
 
 
 async def test_question_is_shown_once(harness: Any, command: Any) -> None:

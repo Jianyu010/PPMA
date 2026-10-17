@@ -18,6 +18,7 @@ import pytest
 from ppma_bridge.client import ContractClient
 from ppma_bridge.sdk import AppRuntime, ManualClock
 from ppma_notify.app import NotifyApp
+from ppma_notify.dialogs import NoAnswer
 from ppma_notify.manifest import MANIFEST
 
 from ppma_contracts.envelope import Kind, Message, Source
@@ -43,13 +44,16 @@ class FakeAsker:
     def __init__(self) -> None:
         self.notifications: list[tuple[str, str, str | None]] = []
         self.calls: list[tuple[str, str, list[str] | None, float]] = []
-        self.queue: list[str | None] = []
+        self.queue: list[str | NoAnswer | None] = []
         self.on_ask: Callable[[], None] | None = None
 
     def _next(self) -> str | None:
         if self.on_ask is not None:
             self.on_ask()
-        return self.queue.pop(0) if self.queue else None
+        item = self.queue.pop(0) if self.queue else NoAnswer("nothing queued")
+        if isinstance(item, NoAnswer):
+            raise item
+        return item
 
     async def notify(self, title: str, body: str, subtitle: str | None = None) -> None:
         self.notifications.append((title, body, subtitle))

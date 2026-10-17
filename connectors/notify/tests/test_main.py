@@ -14,7 +14,7 @@ async def test_build_mounts_pairing_and_runs_lifespan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PPMA_NATIVE_DIR", str(tmp_path / "native"))
-    app = build(tmp_path / "data", "http://127.0.0.1:8790", dialogs=False)
+    app = build(tmp_path / "data", "http://127.0.0.1:8792", dialogs=False)
     async with app.router.lifespan_context(app):
         pairing = app.state.pairing
         assert pairing.connection is None

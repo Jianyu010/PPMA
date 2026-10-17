@@ -6,12 +6,13 @@
   ``{"shown": true}``.
 - ``ui.ask`` (question): a loop takes each new pending question once, shows it (options become
   buttons when there are at most three, a list when there are more, a free-text field when there
-  are none), and answers with a ``UiAskResult``. A dialog the user closes before the deadline is
-  dismissed; one that times out is left for the runtime to record as expired.
+  are none), and answers with a ``UiAskResult``. A dialog the user closes is dismissed; one that
+  times out (dialogs wait at most an hour) or cannot be shown stays pending and is shown again on
+  a later pass, until the runtime records it as expired.
 - ``ui.deliver_brief`` (standard): write the brief as markdown under ``<data dir>/briefs/`` and
   notify with its title and first line. Nothing leaves the machine.
 
-One dialog is shown at a time, and a given question is never shown twice in one process.
+One dialog is shown at a time, and a question is never on screen twice at once.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ from ppma_contracts.standard import (
     UiDeliverBriefArgs,
     UiNotifyArgs,
 )
-from ppma_notify.dialogs import Asker
+from ppma_notify.dialogs import Asker, NoAnswer
 
 LOG = logging.getLogger("ppma_notify.app")
 
@@ -109,16 +110,20 @@ class NotifyApp:
                 if self._expired(question):
                     continue
                 self._shown.add(question.command_id)
-                await self._show(question)
+                try:
+                    await self._show(question)
+                except NoAnswer:
+                    # Timed out or not showable: nobody answered. Leave it pending; a later pass
+                    # shows it again until its deadline.
+                    self._shown.discard(question.command_id)
 
     async def _show(self, question: Question) -> None:
         """Ask one question and turn the answer into the command's outcome."""
         args = UiAskArgs.model_validate(question.args)
         answer = await self._ask(args, self._timeout(question))
         if answer is None:
-            if not self._expired(question):
-                # Closed by the user before the deadline: record it as dismissed.
-                await self._runtime.dismiss_question(question.command_id)
+            # Closed by the user: record it as dismissed (the runtime makes a late one expired).
+            await self._runtime.dismiss_question(question.command_id)
             return
         result = _result(args, answer)
         await self._runtime.answer(question.command_id, result.model_dump(mode="json"))

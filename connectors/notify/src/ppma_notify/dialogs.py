@@ -4,7 +4,9 @@ Every connector asks the user the same way: a small :class:`Asker` protocol with
 and three question shapes. :class:`MacAsker` runs ``/usr/bin/osascript`` with the AppleScript on
 argv and every value passed as an ``on run argv`` argument, so no value is ever interpolated into
 the script text (no quoting bugs, no injection). :class:`NullAsker` is used off macOS or with
-``--no-dialogs``: notifications are logged and every question is left unanswered. Tests use a
+``--no-dialogs``: notifications are logged and every question is left unanswered. A question
+returns the answer, ``None`` when the person closed it, or raises :class:`NoAnswer` when it timed
+out or could not be shown, so a caller never mistakes silence for a refusal. Tests use a
 ``FakeAsker``; none of this touches the network.
 """
 
@@ -20,6 +22,9 @@ LOG = logging.getLogger("ppma_notify.dialogs")
 
 OSASCRIPT = "/usr/bin/osascript"
 """The macOS dialog driver; values travel as argv, never inside the script."""
+
+GAVE_UP = 1001
+"""The AppleScript error number a dialog raises when it gave up (timed out)."""
 
 _GIVE_UP_OVERHEAD = 5.0
 """Seconds past a dialog's own ``giving up after`` before the process is killed anyway."""
@@ -46,7 +51,7 @@ CHOOSE_SCRIPT = """on run argv
   end repeat
   set theResult to display dialog thePrompt with title theTitle buttons theButtons ¬
     default button 1 giving up after theSeconds
-  if gave up of theResult then error number -128
+  if gave up of theResult then error "gave up" number 1001
   return button returned of theResult
 end run"""
 
@@ -56,7 +61,7 @@ TEXT_SCRIPT = """on run argv
   set theSeconds to (item 3 of argv) as integer
   set theResult to display dialog thePrompt with title theTitle default answer "" ¬
     giving up after theSeconds
-  if gave up of theResult then error number -128
+  if gave up of theResult then error "gave up" number 1001
   return text returned of theResult
 end run"""
 
@@ -73,8 +78,16 @@ PICK_SCRIPT = """on run argv
 end run"""
 
 
+class NoAnswer(Exception):
+    """The question timed out or could not be shown: nobody answered, nobody refused."""
+
+
 class Asker(Protocol):
-    """One notification and three question shapes; the answer ``None`` means closed or timed out."""
+    """One notification and three question shapes.
+
+    A question returns the answer, or ``None`` when the person closed it; it raises
+    :class:`NoAnswer` when it timed out or cannot be shown here.
+    """
 
     async def notify(self, title: str, body: str, subtitle: str | None = None) -> None: ...
 
@@ -135,25 +148,27 @@ class MacAsker:
         return await self._run(self.pick_argv(title, prompt, options), timeout_s)
 
     async def _run(self, argv: list[str], timeout_s: float) -> str | None:
-        """Run a dialog past its timeout, kill it, and read the answer; ``None`` if it gives up."""
+        """Run a dialog, read the answer; ``None`` if closed, :class:`NoAnswer` if it gave up."""
         try:
             process = await asyncio.create_subprocess_exec(
                 *argv,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-        except OSError:
+        except OSError as exc:
             LOG.error("Could not start %s", argv[0], exc_info=True)
-            return None
+            raise NoAnswer("the dialog could not be shown") from exc
         try:
-            out, _ = await asyncio.wait_for(
+            out, err = await asyncio.wait_for(
                 process.communicate(), timeout=max(timeout_s, 0.1) + _GIVE_UP_OVERHEAD
             )
         except TimeoutError:
             _kill(process)
             await process.communicate()
-            return None
+            raise NoAnswer("the dialog timed out") from None
         if process.returncode != 0:
+            if f"({GAVE_UP})".encode() in err:
+                raise NoAnswer("the dialog timed out")
             return None
         return out.decode("utf-8", "replace").strip()
 
@@ -178,7 +193,7 @@ class MacAsker:
 
 
 class NullAsker:
-    """Off macOS or with ``--no-dialogs``: log notifications, answer no questions."""
+    """Off macOS or with ``--no-dialogs``: log notifications; no question can be shown."""
 
     async def notify(self, title: str, body: str, subtitle: str | None = None) -> None:
         """Log a notification that would have been shown."""
@@ -187,18 +202,18 @@ class NullAsker:
     async def choose(
         self, title: str, prompt: str, buttons: list[str], timeout_s: float
     ) -> str | None:
-        """Answer no buttons dialog."""
-        return None
+        """Show no buttons dialog: nobody can answer here."""
+        raise NoAnswer("no dialogs here")
 
     async def text(self, title: str, prompt: str, timeout_s: float) -> str | None:
-        """Answer no free-text dialog."""
-        return None
+        """Show no free-text dialog: nobody can answer here."""
+        raise NoAnswer("no dialogs here")
 
     async def pick(
         self, title: str, prompt: str, options: list[str], timeout_s: float
     ) -> str | None:
-        """Answer no list dialog."""
-        return None
+        """Show no list dialog: nobody can answer here."""
+        raise NoAnswer("no dialogs here")
 
 
 def _kill(process: asyncio.subprocess.Process) -> None:
