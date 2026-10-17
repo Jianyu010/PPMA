@@ -78,7 +78,7 @@ async def test_plain_event_becomes_an_entry_with_nodes_timer_wake_and_basis() ->
     }
     wake = delta(proposal, f"surface/wake/{DECISION}")
     assert wake["kinds"] == ["surface_change"]
-    assert set(wake["refs"]) == {"e0001", EVENT}
+    assert set(wake["refs"]) == {"e0001", EVENT, "from:diet"}  # the app it came in (#428)
     assert proposal.wake is not None
     assert proposal.wake.kinds == ("surface_change",)
 

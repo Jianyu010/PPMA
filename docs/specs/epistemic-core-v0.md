@@ -547,6 +547,7 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     `(source app, label)` its target is not cleared for (not its own app, not `general`, not
     pinned `full` by the owner) is withheld as unmet; an undecided pair is recorded as a pending
     flow. The rule 2 acknowledgement then carries the Core's own words instead of the review.
+    A `ui.*` command to an app the waking event came in is not checked (ADR-0033 Amendment 1).
 
 ## 15. Concurrency, ordering, failures
 

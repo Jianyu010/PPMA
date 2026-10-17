@@ -34,6 +34,9 @@ UNPLACED_WAKE = "unplaced"
 UNPLACED_REF_PREFIX = "unplaced:"
 """Wake ref of an entry that became unplaced in this commit: the one wake the Core tells the user
 on (rule 12). The Commander's ``wakes.UNPLACED_REF_PREFIX`` reads it."""
+EVENT_APP_REF_PREFIX = "from:"
+"""Wake ref of an app an event of this commit came in: where the user may be told about it
+(ADR-0033 amendment 1). The Commander's ``wakes.EVENT_APP_REF_PREFIX`` reads it."""
 
 
 def until_timer_id(entry_id: str) -> str:
@@ -218,6 +221,7 @@ async def build(
             *changed,
             *(message.id for message in replay.events),
             *(f"{UNPLACED_REF_PREFIX}{entry_id}" for entry_id in newly_unplaced),
+            *dict.fromkeys(f"{EVENT_APP_REF_PREFIX}{m.source.app}" for m in replay.events),
         )
         wake = WakeNote(kinds=tuple(kinds), refs=refs, at=now)
         deltas.append(Delta(key=wake_key(replay.decision_id), value=wake.model_dump(mode="json")))

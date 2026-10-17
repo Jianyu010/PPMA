@@ -142,8 +142,11 @@ def test_woke_by_names_the_app_an_unplaced_response_came_in() -> None:
     unplaced = entry("s4").model_copy(
         update={"unplaced": Unplaced(presupposes="an invitation PPMA sent", app=SHELL)}
     )
-    woke_by = woke_by_from([], kinds=("surface_change", "unplaced"), refs=("s4", "unplaced:s4"))
+    refs = ("s4", "unplaced:s4", f"from:{SHELL}")
+    woke_by = woke_by_from([], kinds=("surface_change", "unplaced"), refs=refs)
     block = json.loads(render_woke_by(woke_by, entries={"s4": unplaced}, work={}, plans={}))
+    assert block["came_in"] == [SHELL]
+    assert block["refs"] == []
     assert block["entries"][0]["unplaced"] == "an invitation PPMA sent"
     assert block["entries"][0]["came_in"] == SHELL
 

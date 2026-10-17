@@ -466,6 +466,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   last reviewed commit, and block only on critical/high or must-fix findings in those lines.
   Resolving a finding's thread dismisses it; a base-branch merge that touches no PR file restates the
   verdict without a model call. Details: `tools/opencode-review/README.md`.
+- 2026-10-17 — **The user hears the model's own words (#428, ADR-0033 Amendment 1)**: a `ui.*`
+  command to the app the waking event came in skips rule 13 (flow policy), like the Core's rule 12
+  notice; every wake names those apps (`from:<app>`, `came_in` in `WOKE_BY`). The decide framing
+  says `target` is an app id, never a command name, and to send `ui.*` to `came_in`; a command
+  name used as `target` is unmet with that reason. Effects and `ui.*` to other apps are checked as
+  before. An unplaced reply that changes existing entries stays accepted (#416, learn first).
+
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
