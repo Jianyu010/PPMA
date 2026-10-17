@@ -12,7 +12,13 @@ from pathlib import Path
 import uvicorn
 
 from ppma.bootstrap import AUTH_MODES, INFERENCE_MODES, PROFILES, build
-from ppma.bootstrap.backups import BackupError, backup_once, default_backup_dir, restore_into
+from ppma.bootstrap.backups import (
+    BackupError,
+    backup_once,
+    check_backup_dir,
+    default_backup_dir,
+    restore_into,
+)
 from ppma.bootstrap.data_dir import DataDirInUse, default_data_dir
 from ppma.bootstrap.trust import TRUST_LEVELS, parse_cleared
 from ppma.bootstrap.wiring import AGENTS
@@ -67,7 +73,7 @@ def _run_backup_command(args: argparse.Namespace) -> int:
                 f"Restored the backup of {report.at.isoformat()} (PPMA {report.ppma_version}) "
                 f"into {data_dir}. Start PPMA with `ppma serve`."
             )
-    except (BackupError, DataDirInUse, OSError) as exc:
+    except (BackupError, DataDirInUse, OSError, ValueError) as exc:
         print(f"ppma {args.command}: {exc}", file=sys.stderr)
         return 1
     return 0
@@ -186,6 +192,16 @@ def main(argv: list[str] | None = None) -> int:
             agent_clear = parse_cleared(args.agent_clear)
         except ValueError as exc:
             parser.error(str(exc))
+        backup_dir = (
+            _backup_dir(args.backup_dir, args.data_dir or default_data_dir())
+            if args.profile == "default"
+            else None
+        )
+        if backup_dir is not None:
+            try:
+                check_backup_dir(backup_dir, args.data_dir or default_data_dir())
+            except ValueError as exc:
+                parser.error(str(exc))
         _log_to_stderr()
         app = build(
             args.profile,
@@ -202,11 +218,7 @@ def main(argv: list[str] | None = None) -> int:
             agent_trust=args.agent_trust,
             agent_clear=agent_clear,
             engine_settings_path=args.engine_settings,
-            backup_dir=(
-                _backup_dir(args.backup_dir, args.data_dir or default_data_dir())
-                if args.profile == "default"
-                else None
-            ),
+            backup_dir=backup_dir,
             backup_interval=args.backup_interval,
         )
         uvicorn.run(app, host=args.host, port=args.port, log_level="info")

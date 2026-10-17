@@ -6,6 +6,7 @@
 puts one into an empty data directory no server holds (ADR-0031's lock).
 """
 
+import shutil
 from datetime import timedelta
 from importlib import metadata
 from pathlib import Path
@@ -79,7 +80,26 @@ def backup_once(target: Path, data_dir: Path) -> BackupReport:
     return report
 
 
-_EMPTY_OK = {"ppma.lock", "ppma.sqlite", "ppma.sqlite-wal", "ppma.sqlite-shm", "files", "sandbox"}
+_EMPTY_OK = {
+    "ppma.lock",
+    "ppma.sqlite",
+    "ppma.sqlite-wal",
+    "ppma.sqlite-shm",
+    "files",
+    "sandbox",
+    "ppma.restoring",
+}
+_RESTORING = "ppma.restoring"
+"""Present while a restore writes; a later restore finds it and starts from a clean directory."""
+
+
+def _clear_partial_restore(directory: DataDir) -> None:
+    """Remove what a cut-off restore left (its marker says the data is the restore's, not
+    the owner's), so the retry starts from an empty directory."""
+    shutil.rmtree(directory.files, ignore_errors=True)
+    for name in ("ppma.sqlite", "ppma.sqlite-wal", "ppma.sqlite-shm"):
+        (directory.path / name).unlink(missing_ok=True)
+    directory.prepare()
 
 
 def _is_empty(directory: DataDir) -> bool:
@@ -104,10 +124,14 @@ def restore_into(source: Path, data_dir: Path) -> BackupReport:
     directory = DataDir(data_dir.expanduser())
     directory.acquire()
     try:
+        marker = directory.path / _RESTORING
+        if marker.exists():
+            _clear_partial_restore(directory)
         if not _is_empty(directory):
             raise BackupError(
                 f"{directory.path} already holds PPMA data; restore into an empty directory"
             )
+        marker.touch(mode=0o600)
         manifest = restore(
             source.expanduser(),
             store=directory.store,
@@ -115,6 +139,7 @@ def restore_into(source: Path, data_dir: Path) -> BackupReport:
             ppma_version=ppma_version(),
         )
         directory.prepare()  # the restored files owner-only, as the server keeps them
+        marker.unlink()
     finally:
         directory.release()
     return BackupReport(

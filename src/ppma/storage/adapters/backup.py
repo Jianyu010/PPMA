@@ -275,7 +275,7 @@ def find_copy(path: Path) -> Path:
     except (OSError, ValueError) as exc:
         raise BackupError(f"{path} is neither a PPMA backup nor a backup copy") from exc
     name = state.get("current") if isinstance(state, dict) else None
-    if not isinstance(name, str) or not (path / name / MANIFEST).is_file():
+    if not isinstance(name, str) or not _COPY.match(name) or not (path / name / MANIFEST).is_file():
         raise BackupError(f"{path} holds no current backup copy")
     return path / name
 

@@ -283,3 +283,55 @@ def test_newer_version_compares_releases() -> None:
     assert backup_module.newer_version("0.2.0", "0.1.9")
     assert not backup_module.newer_version("0.1.0", "0.1")
     assert not backup_module.newer_version("0.1.0", "0.10.0")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("key", ["../../outside", "/etc/evil", "sha256/../../x", "spaces\\..\\x"])
+async def test_restore_refuses_paths_outside_the_copy(tmp_path: Path, data: Path, key: str) -> None:
+    await _schema(data / "ppma.sqlite")
+    _root(tmp_path, data, Clock()).run_now()
+    copy = find_copy(tmp_path / "backup")
+    manifest = json.loads((copy / "manifest.json").read_text())
+    manifest["files"][key] = _digest(b"payload")
+    (copy / "manifest.json").write_text(json.dumps(manifest))
+    target = tmp_path / "restored"
+    target.mkdir()
+    with pytest.raises(BackupError, match="unsafe path"):
+        restore(copy, store=target / "ppma.sqlite", files=target / "files", ppma_version="1.0.0")
+    assert not (tmp_path / "outside").exists()
+
+
+def test_a_backup_root_naming_another_directory_is_refused(tmp_path: Path) -> None:
+    root = tmp_path / "backup"
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "manifest.json").write_text("{}")
+    root.mkdir()
+    (root / "state.json").write_text(json.dumps({"current": "../elsewhere"}))
+    with pytest.raises(BackupError, match="no current backup copy"):
+        find_copy(root)
+
+
+@pytest.mark.anyio
+async def test_restore_writes_the_database_last(
+    tmp_path: Path, data: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _schema(data / "ppma.sqlite")
+    _blob(data, _digest(b"photo"), b"photo")
+    _root(tmp_path, data, Clock()).run_now()
+    target = tmp_path / "restored"
+    target.mkdir()
+
+    def cut(*args: object, **kwargs: object) -> bool:
+        raise OSError("the medium went away")
+
+    from ppma.storage.adapters import _backup_copy
+
+    monkeypatch.setattr(_backup_copy, "_copy_file", cut)
+    with pytest.raises(OSError, match="went away"):
+        restore(
+            tmp_path / "backup",
+            store=target / "ppma.sqlite",
+            files=target / "files",
+            ppma_version="1.0.0",
+        )
+    assert not (target / "ppma.sqlite").exists()  # no database without its files

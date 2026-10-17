@@ -137,3 +137,43 @@ async def test_restore_refuses_a_locked_or_used_data_dir(tmp_path: Path) -> None
 def test_ppma_backup_without_data_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["backup", str(tmp_path / "b"), "--data-dir", str(tmp_path / "none")]) == 1
     assert "no PPMA data" in capsys.readouterr().err
+
+
+@pytest.mark.anyio
+async def test_an_interrupted_restore_can_be_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data, backups = tmp_path / "data", tmp_path / "backup"
+    app = build("default", data_dir=data)
+    async with app.router.lifespan_context(app):
+        await _post(app)
+        assert main(["backup", str(backups), "--data-dir", str(data)]) == 0
+    target = tmp_path / "target"
+    from ppma.storage.adapters import _backup_copy
+
+    real = _backup_copy.restore_copy
+
+    def cut(copy: Path, store: Path, files: Path) -> None:
+        (files / "sha256").mkdir(parents=True, exist_ok=True)
+        (files / "sha256" / "partial").write_bytes(b"half")
+        raise OSError("killed")
+
+    monkeypatch.setattr("ppma.storage.adapters.backup.restore_copy", cut)
+    with pytest.raises(OSError, match="killed"):
+        restore_into(backups, target)
+    monkeypatch.setattr("ppma.storage.adapters.backup.restore_copy", real)
+    assert restore_into(backups, target).outcome == "ok"
+    assert not (target / "files" / "sha256" / "partial").exists()
+    assert not (target / "ppma.restoring").exists()
+
+
+def test_a_nested_backup_dir_is_an_error_not_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = tmp_path / "data"
+    DataDir(data).prepare()
+    assert main(["backup", str(data / "inside"), "--data-dir", str(data)]) == 1
+    assert "outside the data directory" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        main(["serve", "--data-dir", str(data), "--backup-dir", str(data / "inside")])
+    assert "outside the data directory" in capsys.readouterr().err

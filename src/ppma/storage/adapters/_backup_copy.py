@@ -214,6 +214,22 @@ def write_copy(
     return linked
 
 
+def _safe(relative: str) -> str:
+    """``relative`` if it names a file inside a copy's ``files/``; ``BackupError`` for anything
+    that could reach outside it (a backup may come from untrusted media)."""
+    parts = relative.split("/")
+    if (
+        not relative
+        or "\\" in relative
+        or "\0" in relative
+        or relative.startswith("/")
+        or re.match(r"^[A-Za-z]:", relative)
+        or any(part in {"", ".", ".."} for part in parts)
+    ):
+        raise BackupError(f"the manifest names an unsafe path: {relative!r}")
+    return relative
+
+
 def read_manifest(copy: Path) -> Manifest:
     """The manifest of ``copy``; ``BackupError`` if it is missing, unreadable or of a newer
     format."""
@@ -233,7 +249,7 @@ def read_manifest(copy: Path) -> Manifest:
             spaces=tuple(str(space) for space in raw["spaces"]),
             fingerprint=str(raw["fingerprint"]),
             database_sha256=str(raw["database"]["sha256"]),
-            files={str(key): str(value) for key, value in dict(raw["files"]).items()},
+            files={_safe(str(key)): str(value) for key, value in dict(raw["files"]).items()},
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise BackupError(f"{copy}/{MANIFEST} is malformed: {exc}") from exc
@@ -268,10 +284,13 @@ def check_copy(copy: Path, *, trusted: Collection[str] = frozenset()) -> Manifes
 
 
 def restore_copy(copy: Path, store: Path, files: Path) -> None:
-    """Put a checked ``copy`` into a data directory: the database at ``store`` (written to a
-    temporary name, then renamed) and the files under ``files``. The caller checked the copy
+    """Put a checked ``copy`` into a data directory: the files under ``files`` first, then the
+    database at ``store`` (written to a temporary name, then renamed: the commit point, so a
+    cut-off restore never leaves a database without its files). The caller checked the copy
     and holds the data directory's lock."""
     manifest = read_manifest(copy)
+    for relative in manifest.files:
+        _copy_file(copy / FILES / relative, files / relative, link_from=None)
     temporary = store.with_name(f".{store.name}.restoring")
     shutil.copyfile(copy / DATABASE, temporary)
     temporary.chmod(0o600)
@@ -279,5 +298,4 @@ def restore_copy(copy: Path, store: Path, files: Path) -> None:
     for suffix in ("-wal", "-shm"):
         store.with_name(store.name + suffix).unlink(missing_ok=True)
     os.replace(temporary, store)
-    for relative in manifest.files:
-        _copy_file(copy / FILES / relative, files / relative, link_from=None)
+    fsync(store.parent)
