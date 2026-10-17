@@ -23,6 +23,14 @@ from ppma_contracts.memory import StatementOrigin
 SYSTEM_SPACE = "_ppma"
 """Reserved space for global records (app manifests)."""
 
+IMPORTER_APP = "files"
+"""The source app id of the PPMA app's importer (``api.imports``, #354)."""
+
+NO_USER_APPS = frozenset({IMPORTER_APP})
+"""Apps no user sees: they read no ``/stream``, so a ``ui.*`` command to one is never shown or
+answered and would wait for its expiry (#508). They are never ``came_in`` and never a ``ui.*``
+target."""
+
 
 # ------------------------------------------------------------------ keys
 def manifest_key(app: str) -> str:

@@ -585,6 +585,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   lock; polls stay serialized. Local settle retries observation errors and times out on
   persistent failure. The Apps router's observer is optional. Projection cursors remain
   process-local: each restart rebuilds from the ledger history.
+- 2026-10-17 — **Asks that go nowhere or loop (#508, #494)**: the importer app `files` has no
+  user (`records.NO_USER_APPS`): it is never `came_in`, TOOLS marks it `no_user`, and a `ui.*`
+  command to it is unmet instead of waiting 24 h for its expiry. A `ui.ask` decided on the answer
+  to a `ui.ask` counts one more in a row (`asks_in_row` on its work record); past
+  `MAX_ASKS_IN_ROW` (3) it is withheld as unmet, so an answer that never settles the question
+  cannot loop. The soak's stand-in answers a `ui.ask` with its first option.
 
 ## 3. Read before working
 
