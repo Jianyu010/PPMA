@@ -277,3 +277,31 @@ Installers are external vendor software: review them and use only their
 official HTTPS URLs. These steps prepare the CLI **before** running PPMA.
 No WSL is required, and the local Windows sandbox limitation and explicit
 opt-in from the section above remain unchanged.
+
+## Native Windows API-key Save and draft feedback (#482)
+
+An OpenAI-compatible API key is stored in the **native OS credential vault**
+through Python `keyring`, never as plaintext in `engines.json`. When starting
+PPMA from a Windows development checkout, ensure the runtime process has the
+dependency before opening the GUI:
+
+```powershell
+uv run --no-sync --with "keyring>=25.0" ppma serve --auth dev --host 127.0.0.1
+```
+
+The paired Health Suite fix ([ppma-health-suite PR #198](https://github.com/Jianyu010/ppma-health-suite/pull/198))
+provisions `keyring` for its PPMA demo child only. The companion fix must be
+merged and verified separately; this PPMA GUI change alone cannot repair
+missing package dependencies in another repository. If Windows Credential
+Manager is unavailable or refuses writes, Save remains fail-closed, without a
+plaintext or file-keyring fallback.
+
+When editing a different model or provider, the status label is **Not saved**
+and health polling must not show a stale Claude Code/Codex diagnostic as the
+draft API's status. A failed Save leaves the entered URL, model, and key intact.
+As of #476, **Test connection works before Save** for complete draft settings,
+without replacing the active model or persisting the draft key; Save is still
+needed to activate the model. For HTTPS URLs, the insecure-remote-HTTP opt-in
+is disabled and sent as `false`; switching back to a remote HTTP URL requires
+an explicit fresh opt-in. The backend independently enforces the HTTP policy.
+

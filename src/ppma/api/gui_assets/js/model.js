@@ -38,6 +38,8 @@ export const MAIN_KINDS = [
   },
 ];
 
+const isHttpUrl = (value) => typeof value === "string" && value.trim().toLowerCase().startsWith("http://");
+
 const STATUS_TEXT = {
   not_configured: "Not configured",
   untested: "Checking…",
@@ -181,7 +183,10 @@ export function renderModel(root) {
           h("label", { class: "check" },
             h("input", {
               type: "checkbox",
-              checked: values.allow_insecure_http ?? view.allow_insecure_http ?? false,
+              checked: isHttpUrl(values.base_url ?? view.base_url ?? "")
+                && (values.allow_insecure_http ?? view.allow_insecure_http ?? false),
+              disabled: !isHttpUrl(values.base_url ?? view.base_url ?? ""),
+              "data-engine-http-toggle": slot,
               onchange: (event) => {
                 values.allow_insecure_http = event.target.checked;
                 refreshTestAvailability(slot);
@@ -273,6 +278,15 @@ export function renderModel(root) {
       value: form[slot][name] ?? value ?? "",
       oninput: (event) => {
         form[slot][name] = event.target.value;
+        if (name === "base_url") {
+          const http = isHttpUrl(event.target.value);
+          const toggle = root.querySelector(`[data-engine-http-toggle="${slot}"]`);
+          if (toggle) {
+            toggle.disabled = !http;
+            if (!http) toggle.checked = false;
+          }
+          if (!http) form[slot].allow_insecure_http = false;
+        }
         // Editing invalidates any prior probe result. Update the pill and
         // message in-place rather than redrawing (which would lose focus).
         if (state.message?.slot === slot) {
@@ -311,7 +325,8 @@ export function renderModel(root) {
       kind,
       base_url: (values.base_url ?? state[slot]?.base_url ?? "").trim() || null,
       model: (values.model ?? state[slot]?.model ?? "").trim() || null,
-      allow_insecure_http: values.allow_insecure_http ?? state[slot]?.allow_insecure_http ?? false,
+      allow_insecure_http: isHttpUrl(values.base_url ?? state[slot]?.base_url ?? "")
+        && (values.allow_insecure_http ?? state[slot]?.allow_insecure_http ?? false),
     };
     const key = (values.api_key ?? "").trim();
     if (key) change.api_key = key;
