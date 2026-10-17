@@ -11,6 +11,7 @@ dependencies = [
     "ppma-contracts",
     "ppma-bridge[host]",
     "ppma-gcal",
+    "ppma-gmail",
     "uvicorn>=0.30",
 ]
 
@@ -40,6 +41,7 @@ ppma-contracts = { workspace = true }
 ppma-conformance = { workspace = true }
 ppma-bridge = { path = "bridge", editable = true }
 ppma-gcal = { workspace = true }
+ppma-gmail = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -75,13 +77,15 @@ known-first-party = ["ppma", "ppma_contracts", "ppma_conformance"]
 strict = true
 python_version = "3.12"
 plugins = ["pydantic.mypy"]
-mypy_path = ["src", "contracts/src", "conformance/src", "bridge/src", "connectors/gcal/src"]
+mypy_path = ["src", "contracts/src", "conformance/src", "bridge/src", "connectors/gcal/src", "connectors/gmail/src"]
 files = [
     "src",
     "bridge/src",
     "bridge/tests",
     "connectors/gcal/src",
     "connectors/gcal/tests",
+    "connectors/gmail/src",
+    "connectors/gmail/tests",
     "contracts/src",
     "conformance/src",
     "contracts/scripts",
@@ -109,7 +113,7 @@ markers = ["live: calls a real model provider; needs secrets; excluded by defaul
 # One package per component (ADR-0023): api, runtime, core (the Epistemic Core, with its memory
 # surface core.surface), missions, storage (ports + adapters), hyper_agent (ports + adapters), common.
 [tool.importlinter]
-root_packages = ["ppma_bridge", "ppma_gcal", "ppma", "ppma_contracts", "ppma_conformance"]
+root_packages = ["ppma_bridge", "ppma_gcal", "ppma_gmail", "ppma", "ppma_contracts", "ppma_conformance"]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
@@ -222,16 +226,21 @@ forbidden_modules = ["ppma"]
 name = "PPMA never imports the separate Bridge process"
 type = "forbidden"
 source_modules = ["ppma"]
-forbidden_modules = ["ppma_bridge", "ppma_gcal"]
+forbidden_modules = ["ppma_bridge", "ppma_gcal", "ppma_gmail"]
 
 [[tool.importlinter.contracts]]
 name = "Connectors use the contract and SDK, never PPMA"
 type = "forbidden"
-source_modules = ["ppma_gcal"]
+source_modules = ["ppma_gcal", "ppma_gmail"]
 forbidden_modules = ["ppma"]
 
 [[tool.importlinter.contracts]]
 name = "Bridge has no per-App implementation imports"
 type = "forbidden"
 source_modules = ["ppma_bridge"]
-forbidden_modules = ["ppma_gcal"]
+forbidden_modules = ["ppma_gcal", "ppma_gmail"]
+
+[[tool.importlinter.contracts]]
+name = "Connectors never read each other"
+type = "independence"
+modules = ["ppma_gcal", "ppma_gmail"]

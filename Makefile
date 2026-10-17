@@ -69,7 +69,7 @@ conformance-default: ## The same suite against the default path (SQLite) on a te
 conformance-linking: ## Offline connector link/status/unlink against isolated strict PPMA
 	$(RUN) python scripts/conformance_linking.py
 
-conformance-connectors: ## Calendar sync/execution/restart/echoes on an offline HTTP upstream
+conformance-connectors: ## Calendar and read-only Gmail on offline HTTP upstreams
 	$(RUN) python -m scripts.conformance_calendar
 
 conformance: ## Phase 2: run the conformance suite against PPMA_BASE_URL
