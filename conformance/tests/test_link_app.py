@@ -99,6 +99,38 @@ def test_a_pairing_put_answers_when_the_stream_never_starts(
             app.close()
 
 
+class _ReaderThatNeverStops:
+    """A reader thread that outlives the join, as one behind a wedged event loop would."""
+
+    def join(self, timeout: float | None = None) -> None:
+        return None
+
+    def is_alive(self) -> bool:
+        return True
+
+
+def test_an_unlink_that_cannot_stop_the_stream_answers_a_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A DELETE the fixture cannot complete answers, and forgets the link it can no longer serve."""
+    app = FakeLinkApp(tmp_path / "native")
+    app.start()
+    linked(app, "http://127.0.0.1:1")  # Never contacted: the reader below replaces the stream.
+    monkeypatch.setattr(app, "_reader", _ReaderThatNeverStops())
+    try:
+        with httpx.Client(trust_env=False, timeout=20) as client:
+            result = client.delete(
+                app.address + "/_ppma/connection",
+                headers={"X-PPMA-Pairing-Key": app.key},
+            )
+        assert result.status_code == 502, "a failed unlink is answered, not dropped"
+        assert "did not stop" in result.json()["detail"]
+        assert app.connection is None, "the link the fixture cannot stream is not kept"
+    finally:
+        monkeypatch.setattr(app, "_reader", None)  # Nothing left for close() to join.
+        app.close()
+
+
 class _StreamThatFailsWhileReading:
     """The stream the fixture reads, failing the way httpx reports a stream closed under it."""
 

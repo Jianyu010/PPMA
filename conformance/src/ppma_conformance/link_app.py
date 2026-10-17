@@ -78,8 +78,18 @@ class FakeLinkApp:
                         status = 502
                         body = {"detail": str(exc)}
                 elif self.path == "/_ppma/connection" and method == "DELETE":
-                    app.disconnect()
-                    app.connection = None
+                    try:
+                        app.disconnect()
+                    except RuntimeError as exc:
+                        # A stream that will not stop is answered like any other failed teardown:
+                        # escaping the handler would drop the socket with no status and leave the
+                        # link set, so the runner's last assertion would fail without saying why.
+                        status = 502
+                        body = {"detail": str(exc)}
+                    finally:
+                        # Forgiven either way: a link this fixture can no longer stream is not a
+                        # link it should still report as one.
+                        app.connection = None
                 else:
                     status = 404
                 encoded = json.dumps(body).encode()
