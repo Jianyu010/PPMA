@@ -100,7 +100,7 @@ async def test_an_event_accepted_but_not_handled_is_handled_after_a_restart(
 
 
 @pytest.mark.anyio
-async def test_a_dispatch_in_flight_at_a_restart_is_marked_failed(tmp_path: Path) -> None:
+async def test_a_dispatch_in_flight_with_no_kept_envelope_is_marked_failed(tmp_path: Path) -> None:
     data = tmp_path / "data"
     async with serving(data, FakeAgent(clock=v0.utcnow)) as app:
         await v0.register(app, v0.manifest())
@@ -135,4 +135,4 @@ async def test_a_dispatch_in_flight_at_a_restart_is_marked_failed(tmp_path: Path
         record = await v0.state_of(app).get(SPACE, "dispatches/d1")
         assert record is not None
         assert record.value["status"] == DispatchStatus.FAILED.value
-        assert "restart" in record.value["summary"]
+        assert "not resumed" in record.value["summary"]
