@@ -27,7 +27,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { authMode, desktopAgent, ownerToken, serveArgs, sidecarPath } = require("./sidecar");
+const { authMode, desktopAgent, ownerToken, serveArgs, sidecarPath, verifyAttachedOwner } = require("./sidecar");
 
 const CONFIG_DIR = path.join(os.homedir(), ".config", "ppma");
 const config = readConfig();
@@ -244,15 +244,17 @@ function createTray() {
   if (process.platform !== "darwin") tray.on("click", showWindow);
 }
 
-/** True while the port is served by the PPMA we spawned (or the user opted into trusting it). */
-function trustedServer() {
-  return sidecar !== null || process.env.PPMA_TRUST_ATTACHED === "1";
-}
-
-ipcMain.handle("ppma:setup-token", (event) => {
+/**
+ * Never hand the owner credential to an arbitrary process occupying the PPMA
+ * port. An attached (or restarted) server must prove that it knows the same
+ * secret first. PPMA_TRUST_ATTACHED is an explicit, insecure dev override.
+ */
+ipcMain.handle("ppma:setup-token", async (event) => {
   if (!event.senderFrame || !event.senderFrame.url.startsWith(ORIGIN + "/")) return null;
-  if (!trustedServer()) return null;
-  return ownerToken(CONFIG_DIR, process.env);
+  const token = ownerToken(CONFIG_DIR, process.env);
+  if (!token) return null;
+  if (process.env.PPMA_TRUST_ATTACHED === "1") return token;
+  return (await verifyAttachedOwner(ORIGIN, token)) ? token : null;
 });
 
 if (!app.requestSingleInstanceLock()) {
