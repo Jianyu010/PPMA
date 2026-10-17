@@ -259,3 +259,15 @@ releases. This amendment says how, and what each step replaces.
   adopts the same amendment (ppma-health-suite#178).
 - Settled while building: the soak's model and its call cap (#442); the suite credential
   (#443). The release commit lands through a release PR (point 4), not a direct push.
+
+### Amendment 3 as built
+
+- **Point 4 (#443), first step.** The release runs from `main` with no tag push, but nothing
+  opens the release PR yet: a person bumps `contracts/pyproject.toml` and dates the CHANGELOG
+  section in an ordinary PR. A PR opened or a branch pushed with the workflow's `GITHUB_TOKEN`
+  starts no workflows, so a bot-opened release PR would get neither tier 1 nor the review until a
+  credential other than that token exists (the owner sets it, like the suite credential). The
+  job releases `main`'s head when its version has no tag, is newer than the newest tag and has a
+  dated section (`verify_release.py --plan`); it runs on a push that touches the version or the
+  CHANGELOG, on a dispatch (the merger's, after its own merges) and daily, and a released version
+  does nothing.

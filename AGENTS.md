@@ -484,6 +484,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `<data dir>/sandbox/<dispatch>/`; a dispatch re-queued after a restart keeps it until its last
   attempt ends. On start, before any lane runs, workspaces of final or unknown (ULID-named)
   dispatches are removed, so older installs are cleaned too.
+- 2026-10-17 — **Contracts release from `main` (#443, ADR-0021 Amendment 3 point 4)**: no tag push.
+  `release-contracts.yml` runs on `main` (push touching the version or CHANGELOG, a dispatch, a
+  daily schedule) and releases when `contracts/pyproject.toml` names an untagged version newer than
+  the newest `contracts-v*` tag with a dated CHANGELOG section (`verify_release.py --plan`); a
+  released version does nothing. Not yet: the bot-opened release PR and suite pin bumps.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
@@ -606,11 +611,12 @@ The contract is what app repos depend on. Treat every change as a public API cha
 4. `make check`. If the contract job reports a **breaking** change: bump the version in
    `contracts/pyproject.toml` (0.x: minor bump) and add a `contracts/CHANGELOG.md` entry.
 5. Add or update conformance tests in `conformance/`.
-6. Release (human-approved): push tag `contracts-vX.Y.Z`; `release-contracts.yml` verifies the
-   tag version matches `pyproject.toml` (plus a CHANGELOG section), then publishes the wheel +
-   sdist as a GitHub Release. The TS package is not published for now (ADR-0015).
-   Until #443 lands; then a release runs from `main` with no tag push (ADR-0021 Amendment 3
-   point 4).
+6. Release: bump `version` in `contracts/pyproject.toml` and date its `contracts/CHANGELOG.md`
+   section (`## X.Y.Z — YYYY-MM-DD`) in a PR. Once it is on `main`, `release-contracts.yml` (a
+   `ppma-gate` job running `main`'s code; ADR-0021 Amendment 3 point 4, #443) sees a version with
+   no `contracts-v*` tag, runs `make check`, and creates the tag and the GitHub Release (wheel +
+   sdist) at that commit. Nobody pushes tags. The TS package is not published for now (ADR-0015).
+   Still by hand: the version bump itself and the suites' pin bumps (#443).
 
 Rules: new fields are optional with defaults; never rename or retype a field in place (add new,
 deprecate old); new message types use a namespace (`<app>.*`, or reserved `ppma.*`, `command.*`,
