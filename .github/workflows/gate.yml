@@ -40,6 +40,7 @@ jobs:
     steps:
       # The base branch (main): the gate's own code, never the PR's.
       - uses: actions/checkout@v7
+        timeout-minutes: 2 # a sparse checkout takes seconds; an unreachable github.com takes 2x 133 s
         with:
           persist-credentials: false
           sparse-checkout: scripts/ci_gate.py

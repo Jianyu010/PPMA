@@ -284,7 +284,13 @@ releases. This amendment says how, and what each step replaces.
   merger are `gate-queue.yml`, whose `workflow_run`, schedule and dispatch runs belong to `main`'s
   commit. The merger now wakes when a Gate run ends (it used to run on the `ready`, `hold` and
   ready-for-review events of that same run). Decision 3 is unchanged: both files run `main`'s
-  scripts and no PR code.
+  scripts and no PR code. In the same change a tier-1 run that *starts* stopped waking the queue:
+  `revoke` setting the gate pending at every start was two runner jobs per push, nearly always on a
+  head whose gate was already pending. Only an unsuccessful end fails the gate now, and the merger
+  checks the tier-1 runs on the head itself before it trusts a green gate, so a re-run or a hygiene
+  re-check on a green head holds the merge until it passes. (`ci_gate.py`'s docstring still
+  describes the start case; the script is shared with the suite and its `revoke` still handles
+  it.)
 - **Point 3 (#442).** The `soak` job is in `nightly.yml` but runs only when the owner sets the
   repository variable `SOAK_NIGHTLY=true` (or a dispatch asks for it). The owner's choice of
   model was still open while it was built, so everything is a repository variable, with these

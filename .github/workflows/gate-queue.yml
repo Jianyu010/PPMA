@@ -3,8 +3,11 @@
 # skipped checks on a PR (gate.yml has the PR side). Every job checks out main and runs
 # scripts/ci_gate.py or scripts/ci_merge.py from there; no PR code runs here.
 #
-# - revoke: a tier-1 run on a PR (CI, PR hygiene) that starts sets `merge-gate` pending on its
-#   commit, and one that ends without success fails it (e.g. a re-run after `ready`).
+# - revoke: a tier-1 run on a PR (CI, PR hygiene) that ends without success fails `merge-gate` on
+#   its commit (e.g. a re-run after `ready`). A run that starts no longer wakes this workflow
+#   (#500): that was two runner jobs per push, almost always on a commit whose gate was already
+#   pending. While a check runs again on a green head, the merger reads the checks itself and
+#   treats the gate as pending.
 # - auto: the automatic route (ADR-0021 Amendment 3 point 1, #440). When a tier-1 run succeeds or
 #   the OpenCode review finishes, `merge-gate` goes green with no label if tier 1 passed and main's
 #   review of that head is clean (and no Codex P0/P1 is open); otherwise it stays pending. gate.yml
@@ -24,7 +27,7 @@ name: Gate queue
 on:
   workflow_run:
     workflows: [CI, PR hygiene, OpenCode Review, Gate]
-    types: [in_progress, completed]
+    types: [completed] # not in_progress: see revoke
   workflow_dispatch:
     inputs:
       pr:
@@ -53,6 +56,7 @@ jobs:
       statuses: write
     steps:
       - uses: actions/checkout@v7
+        timeout-minutes: 2 # a sparse checkout takes seconds; an unreachable github.com takes 2x 133 s
         with:
           persist-credentials: false
           sparse-checkout: scripts/ci_gate.py
@@ -90,6 +94,7 @@ jobs:
       statuses: write
     steps:
       - uses: actions/checkout@v7
+        timeout-minutes: 2 # a sparse checkout takes seconds; an unreachable github.com takes 2x 133 s
         with:
           ref: ${{ github.event.repository.default_branch }} # main's rules, whatever was dispatched
           persist-credentials: false
@@ -134,6 +139,7 @@ jobs:
       statuses: read
     steps:
       - uses: actions/checkout@v7
+        timeout-minutes: 2 # a sparse checkout takes seconds; an unreachable github.com takes 2x 133 s
         with:
           ref: ${{ github.event.repository.default_branch }} # main's rules, whatever was dispatched
           persist-credentials: false
@@ -147,6 +153,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.PPMA_MERGE_TOKEN || github.token }}
           MERGE_CAN_UPDATE: ${{ secrets.PPMA_MERGE_TOKEN != '' }}
+          REQUIRED_CHECKS: check,hygiene
           DRY_RUN: ${{ (inputs.merge_dry_run || vars.MERGER == 'dry-run') && 'true' || 'false' }}
         run: |
           if [ "$DRY_RUN" = "true" ]; then

@@ -30,3 +30,11 @@ def test_the_queue_never_runs_on_a_pr_event_and_keeps_its_jobs() -> None:
     source = (WORKFLOWS / "gate-queue.yml").read_text(encoding="utf-8")
     assert "workflows: [CI, PR hygiene, OpenCode Review, Gate]" in source
     assert "workflow_run.name != 'Gate'" in jobs  # the automatic route ignores the Gate run
+    assert "types: [completed]" in source  # a tier-1 run that starts wakes nothing (#500)
+    assert "REQUIRED_CHECKS: check,hygiene" in jobs.split("  merge:", 1)[1]
+
+
+def test_every_gate_checkout_gives_up_quickly() -> None:
+    for name, count in (("gate.yml", 1), ("gate-queue.yml", 3)):
+        source = (WORKFLOWS / name).read_text(encoding="utf-8")
+        assert source.count("uses: actions/checkout@v7\n        timeout-minutes: 2") == count

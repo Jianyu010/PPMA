@@ -11,7 +11,10 @@ One run looks at every open PR into ``main`` and takes at most one step of a sma
   base, and, when it changes CI-sensitive files, ADRs or the invariants, carries ``ready`` (only a
   person may pass those; ``person_reason``, the rule of ``ci_gate.auto_problems``);
 - **merge**: the oldest eligible PR whose head has a green ``merge-gate`` and contains the current
-  ``main`` is merged with a merge commit, pinned to that head (a push in between fails the merge);
+  ``main`` is merged with a merge commit, pinned to that head (a push in between fails the merge).
+  A green gate counts only while every tier-1 check (``REQUIRED_CHECKS``) still passes on the head:
+  a tier-1 run that starts again on a green head (a re-run, a hygiene re-check after an edit) no
+  longer sets the gate pending (#500), so the merger reads the checks itself;
 - **update**: then (or when nothing could merge) the oldest eligible PR with a green
   ``merge-gate`` that is behind ``main`` gets ``update-branch``, the label ``merge-queue``, and is
   the front of the queue: its new head is judged again by tier 1 and the review (or a person's
@@ -53,6 +56,7 @@ from scripts.ci_gate import (
     GitHub,
     closed_paths,
     section,
+    tier1_problems,
 )
 
 QUEUE = "merge-queue"
@@ -183,8 +187,12 @@ def is_behind(gh: GitHub, sha: str) -> bool:
     return int(data.get("behind_by") or 0) > 0
 
 
-def facts(gh: GitHub) -> list[Pull]:
-    """The open PRs into ``main``, with what ``plan`` needs (drafts and ``hold`` read cheaply)."""
+def facts(gh: GitHub, required: list[str]) -> list[Pull]:
+    """The open PRs into ``main``, with what ``plan`` needs (drafts and ``hold`` read cheaply).
+
+    A green ``merge-gate`` reads as ``pending`` while a ``required`` tier-1 check on the head is
+    running again or did not pass: ``revoke`` only reacts to a run that ended without success.
+    """
     pulls: list[Pull] = []
     for item in gh.pages(f"/pulls?state=open&base={BASE}"):
         number, sha = int(item["number"]), str(item["head"]["sha"])
@@ -193,6 +201,8 @@ def facts(gh: GitHub) -> list[Pull]:
             pulls.append(Pull(number, sha, labels, bool(item.get("draft")), "skipped", False))
             continue
         gate = gate_state(gh, sha)
+        if gate == "success" and tier1_problems(gh.check_runs(sha), required):
+            gate = "pending"
         if gate != "success" and QUEUE not in labels:
             # One read, no wait: a conflict stops tier 1 itself, so it is reported either way.
             detail = gh.call("GET", f"/pulls/{number}") or {}
@@ -309,7 +319,8 @@ def main(argv: list[str] | None = None) -> int:
     server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
     run_url = f"{server}/{gh.repo}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
     can_update = os.environ.get("MERGE_CAN_UPDATE") == "true"
-    steps = plan(facts(gh), can_update=can_update)
+    required = [c for c in os.environ.get("REQUIRED_CHECKS", "check").split(",") if c]
+    steps = plan(facts(gh, required), can_update=can_update)
     for step in steps:
         print(
             f"{'would ' if args.dry_run else ''}{step.action} #{step.number} "

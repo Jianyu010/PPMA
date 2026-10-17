@@ -585,7 +585,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   skipped Gate jobs. `revoke`, `auto` and `merge` moved to `gate-queue.yml` ("Gate queue":
   `workflow_run` of CI, PR hygiene, OpenCode Review and Gate, the 15-minute sweep, the dispatch),
   whose runs belong to `main`'s commit. A Gate run ending wakes the merger, as the
-  label events did. Same scripts, same rules.
+  label events did. Less load on the two `ppma-gate` runners (they were the bottleneck: 13–26 min
+  waits, half their time in checkouts hung on an unreachable github.com): a tier-1 run that
+  starts wakes nothing any more (`revoke` only fails the gate after an unsuccessful run, and the
+  merger counts a green gate only while `check` and `hygiene` still pass on the head), and every
+  Gate checkout gives up after 2 minutes instead of the job's 5.
 
 ## 3. Read before working
 
