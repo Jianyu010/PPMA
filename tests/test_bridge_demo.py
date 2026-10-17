@@ -102,22 +102,35 @@ def test_linux_process_identity_uses_start_ticks() -> None:
 def test_windows_stop_tries_graceful_tree_shutdown_before_force(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls: list[list[str]] = []
+    forced_calls: list[list[str]] = []
+    graceful_calls: list[int] = []
     running = True
+
+    def graceful(pid: int) -> bool:
+        graceful_calls.append(pid)
+        return True
 
     def run(args: list[str], **_: Any) -> None:
         nonlocal running
-        calls.append(args)
+        forced_calls.append(args)
         if "/F" in args:
             running = False
 
     monkeypatch.setattr(process_demo.sys, "platform", "win32")
     monkeypatch.setattr(process_demo, "alive", lambda _: running)
+    monkeypatch.setattr(process_demo, "_graceful_windows_stop", graceful)
     monkeypatch.setattr(process_demo.subprocess, "run", run)
     monkeypatch.setattr(process_demo.time, "sleep", lambda _: None)
     stop([{"pid": 123, "identity": "test", "name": "test"}])
-    assert calls[0] == ["taskkill", "/PID", "123", "/T"]
-    assert calls[1] == ["taskkill", "/PID", "123", "/T", "/F"]
+    assert graceful_calls == [123]
+    assert forced_calls == [["taskkill", "/PID", "123", "/T", "/F"]]
+
+
+def test_graceful_windows_stop_is_safe_without_ctrl_break(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delattr(process_demo.signal, "CTRL_BREAK_EVENT", raising=False)
+    assert not process_demo._graceful_windows_stop(123)
 
 
 def test_saved_setup_uses_environment_once_and_does_not_echo_key(

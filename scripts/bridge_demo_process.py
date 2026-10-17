@@ -140,9 +140,12 @@ def spawn(name: str, args: list[str], cwd: Path, env: dict[str, str], root: Path
 
 
 def _graceful_windows_stop(pid: int) -> bool:
-    """Ask a Windows process group to stop via CTRL_BREAK_EVENT."""
+    """Ask a Windows process group to stop via CTRL_BREAK_EVENT when available."""
+    event = getattr(signal, "CTRL_BREAK_EVENT", None)
+    if event is None:
+        return False
     try:
-        os.kill(pid, signal.CTRL_BREAK_EVENT)
+        os.kill(pid, event)
         return True
     except (OSError, ValueError):
         return False
