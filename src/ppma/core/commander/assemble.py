@@ -53,6 +53,7 @@ from ppma.core.commander.wakes import WokeBy
 from ppma.core.commander.work import WorkRecord, answer_sources
 from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
 from ppma.core.flow import check as flow_check
+from ppma.core.flow.content import ContentIndex
 from ppma.core.flow.labels import Pair, entry_sources, flow_of
 from ppma.core.surface.entry import EventSource, Unplaced
 from ppma.hyper_agent.ports.harness import Budget, ContextItem
@@ -116,6 +117,8 @@ class _Assembly:
         )
         self.external_ids = tuple(entry.entry_id for entry in space_view.external)
         self.answers = answer_sources(space_view.work.values())
+        self.content = ContentIndex.build(space_view.external)
+        self.content_dependencies: set[str] = set()
 
     def _entry_ids(self, refs: Iterable[str]) -> tuple[str, ...]:
         """The entries ``refs`` name: an entry id itself, a work record its ``about``."""
@@ -145,6 +148,34 @@ class _Assembly:
             return None
         self.flow_pending.extend(flow_check.pending(found, type_))
         self.unmet_refs.extend(flow_check.hold_refs(found))
+        return flow_check.reason(found)
+
+    def _content_note(
+        self, target: str, type_: str, args: dict[str, object], rationale: str = ""
+    ) -> str | None:
+        """A copied surface fact contributes provenance even when the model binds elsewhere."""
+        copied = self.content.copied_from(args, rationale)
+        self.content_dependencies.update(copied)
+        found = flow_check.holds(
+            target,
+            self._view.labeller.pairs(entry_sources(self._view.entries, copied)),
+            self._view.flow,
+        )
+        if not found:
+            return None
+        self.flow_pending.extend(flow_check.pending(found, type_))
+        self.unmet_refs.extend(flow_check.hold_refs(found))
+        self.unmet_refs.extend(
+            BasisRef(
+                "flow_content", entry_id, "copied surface content; declared binding supplemented"
+            )
+            for entry_id in copied
+            if flow_check.holds(
+                target,
+                self._view.labeller.pairs(entry_sources(self._view.entries, (entry_id,))),
+                self._view.flow,
+            )
+        )
         return flow_check.reason(found)
 
     def bind(self, ids: Iterable[str]) -> tuple[str, ...]:
@@ -240,6 +271,13 @@ class _Assembly:
         if reason is None and not fixed_text and not self._back_to_event_app(answered):
             reason = self._flow_note(
                 answered.target, answered.type, (*answered.about, *answered.premises)
+            )
+        if reason is None and not fixed_text and not self._back_to_event_app(answered):
+            reason = self._content_note(
+                answered.target,
+                answered.type,
+                answered.args,
+                rationale if rationale is not None else answered.reason,
             )
         if reason is not None:
             self.miss(ref, reason)
@@ -345,8 +383,18 @@ class _Assembly:
             # The wake and the answers this plan was decided on travel with it: each later step
             # is checked against them too, not only against its entries as they are then.
             woke = entry_sources(self._view.entries, self.woke_entries) if self.woke_entries else ()
+            copied = tuple(
+                entry_id
+                for step in op.steps
+                if step.kind == "effect" and step.command is not None
+                for entry_id in self.content.copied_from(step.command.args)
+            )
+            self.content_dependencies.update(copied)
+            copied_sources = entry_sources(self._view.entries, copied)
             ops.append(
-                bound.model_copy(update={"flow_sources": sorted_sources((*woke, *self.answers))})
+                bound.model_copy(
+                    update={"flow_sources": sorted_sources((*woke, *self.answers, *copied_sources))}
+                )
             )
         return tuple(ops)
 
@@ -355,6 +403,10 @@ class _Assembly:
         for step in op.steps:
             if step.kind == "effect" and step.command is not None:
                 note = self._flow_note(step.command.target, step.command.type, op.about)
+                if note is None:
+                    note = self._content_note(
+                        step.command.target, step.command.type, step.command.args
+                    )
                 if note is not None:
                     return f"step {step.step_id}: {note}"
         return None
@@ -430,6 +482,7 @@ class _Assembly:
 
     def relied_on(self, review: str) -> tuple[str, ...]:
         keys = [entry_key(entry_id) for entry_id in self.about]
+        keys.extend(entry_key(entry_id) for entry_id in sorted(self.content_dependencies))
         keys.extend(
             entry_key(entry_id)
             for entry_id in self._view.entries
