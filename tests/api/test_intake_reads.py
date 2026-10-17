@@ -252,6 +252,8 @@ async def test_a_read_whose_deadline_passed_while_down_resumes_on_start(tmp_path
     async with serving(data, agent) as app:
         gate = await _gated(agent)
         assert gate.attachments[0].uri == PHOTO
+        # Seeing the gate call is not proof that resumed intake has committed.
+        assert await app.state.runtime.settle(10.0)
         label = await v0.state_of(app).get(v0.SPACE, f"calibration/labels/{command_id}")
         assert label is not None
         assert label.value["status"] == "no_outcome"
