@@ -333,9 +333,8 @@ def followup_section(followup: dict, begin: str, end: str) -> list[str]:
                  "review are unknown and no line is marked. Review the whole diff, but do not "
                  "raise an earlier finding again as new.")
     else:
-        changed = sorted(p for p, lines in delta.items() if lines)
-        scope = (f"{sum(len(v) for v in delta.values())} line(s) in {len(changed)} file(s) changed "
-                 "since then; they start with `*` in the diff below.")
+        scope = (f"{len(delta)} PR file(s) changed since then ({sum(len(v) for v in delta.values())} added "
+                 "or changed line(s), marked with `*` in the diff below; deleted lines have no mark).")
     out = ["", "## Follow-up review",
            f"This is review round {followup['round']}. The previous review was of commit "
            f"{followup['prev_sha'][:12]}. {scope}"]
@@ -725,8 +724,12 @@ def pr_comments_since(gh: GitHub, pr: int, since: str) -> list[str]:
     return out
 
 
-def delta_since(gh: GitHub, prev_sha: str, sha: str, valid_lines: dict[str, set[int]]) -> dict[str, set[int]] | None:
+def delta_since(gh: GitHub, prev_sha: str, sha: str, valid_lines: dict[str, set[int]],
+                pr_files: set[str] | None = None) -> dict[str, set[int]] | None:
     """The PR diff lines added between the last reviewed commit and the head.
+
+    Every PR file the comparison touches is a key, even with no added line (a fix that only
+    deletes lines, or a file too large to review), so `{}` means truly no PR file changed.
 
     Lines that changed only because the base branch was merged in are not in the PR's diff,
     so they drop out. None means unknown: the branch was rebased or force-pushed (the old
@@ -742,13 +745,13 @@ def delta_since(gh: GitHub, prev_sha: str, sha: str, valid_lines: dict[str, set[
     if len(files) >= 300:  # the compare API lists at most 300 files
         return None
     delta: dict[str, set[int]] = {}
+    pr_files = set(valid_lines) | (pr_files or set())
     for f in files:
         name = f.get("filename")
-        if name not in valid_lines:
+        if name not in pr_files:
             continue
-        lines = added_lines(f["patch"]) & valid_lines[name] if f.get("patch") else set(valid_lines[name])
-        if lines:
-            delta[name] = lines
+        valid = valid_lines.get(name, set())
+        delta[name] = added_lines(f["patch"]) & valid if f.get("patch") else set(valid)
     return delta
 
 
@@ -763,7 +766,7 @@ def reconcile(state: dict | None, sha: str, anchored: list[dict], unanchored: li
 
     A new finding blocks if it is critical/high, or a must-fix on a line changed since the
     last review (every line on the first round). An earlier must-fix blocks while the model
-    says it is still open. Re-raised dismissed/answered findings are dropped; restated open
+    says it is still open. Re-raised dismissed/answered findings are dropped (any severity); restated open
     ones are merged into the earlier entry instead of counted again."""
     state = json.loads(json.dumps(state)) if state else {"v": 1, "round": 0, "next_id": 1, "findings": [],
                                                            "history": []}
@@ -807,7 +810,7 @@ def reconcile(state: dict | None, sha: str, anchored: list[dict], unanchored: li
     earlier = list(ledger)  # match restatements against earlier rounds, not against each other
     for f in anchored + unanchored:
         match = next((old for old in reversed(earlier) if similar(f, old)), None)
-        if match and match.get("status") in ("dismissed", "answered") and f["severity"] == "medium":
+        if match and match.get("status") in ("dismissed", "answered"):  # the author's word stands
             stats["dropped"] += 1
             continue
         if match and match.get("status") == "open" and not first:
@@ -1099,7 +1102,8 @@ def review_pr(gh: GitHub, pr_num: int, force: bool, home: Path, model: str, base
     if followup and state:
         # A forced re-review of the reviewed commit looks at the whole diff again.
         if state["sha"] != sha:
-            followup["delta"] = delta_since(gh, state["sha"], sha, valid_lines)
+            followup["delta"] = delta_since(gh, state["sha"], sha, valid_lines,
+                                            {f["filename"] for f in files})
         log(f"follow-up round {followup['round']} since {state['sha'][:12]}: {len(followup['open'])} open, "
             f"{len(followup['closed'])} closed earlier finding(s), delta="
             + ("unknown" if followup["delta"] is None else

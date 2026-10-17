@@ -78,7 +78,15 @@ class Delta(unittest.TestCase):
                     {"filename": "from_main.py", "patch": "@@ -0,0 +1,1 @@\n+z"}]}
         valid = {"src/a.py": {1, 2, 3}}
         self.assertEqual(rp.delta_since(GH("ahead"), OLD, NEW, valid), {"src/a.py": {2}})
+        self.assertEqual(rp.delta_since(GH("ahead"), OLD, NEW, {}), {})  # no PR file touched
         self.assertIsNone(rp.delta_since(GH("diverged"), OLD, NEW, valid))
+
+    def test_a_deletion_only_fix_is_a_change(self):
+        class GH:
+            repo = "o/r"
+            def get(self, path):
+                return {"status": "ahead", "files": [{"filename": "src/a.py", "patch": "@@ -1,2 +1,1 @@\n a\n-b"}]}
+        self.assertEqual(rp.delta_since(GH(), OLD, NEW, {"src/a.py": {1}}), {"src/a.py": set()})
 
 
 class State(unittest.TestCase):
@@ -143,6 +151,14 @@ class Reconcile(unittest.TestCase):
         last = out["state"]["history"][-1]
         self.assertEqual((last["new"], last["in_scope"], last["elsewhere"], last["repeats"], last["dropped"]),
                          (3, 1, 2, 1, 1))
+
+    def test_a_dismissed_high_restated_is_dropped(self):
+        state = {"v": 1, "round": 1, "next_id": 2, "history": [], "sha": OLD, "reviewed_at": "",
+                 "findings": [ledger_entry("F1", "SQL injection in query", severity="high")]}
+        fu = followup(state, {"src/a.py": {11}}, resolved={"F1"})
+        out = rp.reconcile(state, NEW, *validated(finding(title="SQL injection in the query", severity="high")),
+                           [], fu, {"src/a.py"})
+        self.assertEqual(out["blocking"], [])
 
     def test_two_similar_new_findings_are_not_merged_into_each_other(self):
         state = {"v": 1, "round": 1, "next_id": 2, "history": [], "sha": OLD, "reviewed_at": "",
