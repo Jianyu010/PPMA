@@ -54,15 +54,24 @@ async def test_feed_renders_only_confirmed_notification_outcomes(
         await app.state.views._state.commit(
             "me",
             [
-                command("ok", "ui.notify"), outcome("ok", "executed"),
-                command("brief", "ui.deliver_brief"), outcome("brief", "executed"),
+                command("ok", "ui.notify"),
+                outcome("ok", "executed"),
+                command("brief", "ui.deliver_brief"),
+                outcome("brief", "executed"),
                 command("not-yet", "ui.notify"),
-                command("failed", "ui.notify"), outcome("failed", "failed"),
-                command("other", "ui.notify", target="diet"), outcome("other", "executed"),
-                command("unsupported", "diet.annotate_meal"), outcome("unsupported", "executed"),
+                command("failed", "ui.notify"),
+                outcome("failed", "failed"),
+                command("other", "ui.notify", target="diet"),
+                outcome("other", "executed"),
+                command("unsupported", "diet.annotate_meal"),
+                outcome("unsupported", "executed"),
             ],
             CommitProvenance(
-                actor="test", trigger="meal", decision_id=None, basis=(), at=NOW,
+                actor="test",
+                trigger="meal",
+                decision_id=None,
+                basis=(),
+                at=NOW,
             ),
         )
         result = await helpers.request(app, "GET", "/_local/feed", headers=AUTH)
@@ -95,6 +104,9 @@ async def test_feed_requires_local_owner_and_does_not_explain_absent_items(
         owner = await helpers.request(app, "GET", "/_local/feed", headers=AUTH)
         assert owner.status == 200
         missing = await helpers.request(
-            app, "GET", "/_local/feed/unknown/why", headers=AUTH,
+            app,
+            "GET",
+            "/_local/feed/unknown/why",
+            headers=AUTH,
         )
         assert missing.status == 404
