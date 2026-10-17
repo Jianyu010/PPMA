@@ -1,0 +1,119 @@
+// What PPMA knows (#480 point 4): what you told PPMA, what it worked out (and what your apps
+// reported), and the work it has at hand and has done. Read-only: the about_me memory view and the
+// dispatches, both owner routes of the north contract.
+
+import { memory, sources } from "./client.js";
+import { ago, fill, h } from "./dom.js";
+
+const OPEN = new Set(["queued", "running", "reviewing"]);
+const STATUS_TEXT = {
+  queued: "Waiting to start",
+  running: "Working on it",
+  reviewing: "Checking the result",
+  completed: "Done",
+  failed: "Didn't work out",
+  cancelled: "Stopped",
+};
+const DONE_SHOWN = 10;
+
+export function renderKnows(root) {
+  const state = { loaded: false, statements: [], dispatches: [], error: null };
+
+  // Each read keeps its own result: one failing never hides what the other found.
+  const load = async () => {
+    const [view, dispatches] = await Promise.allSettled([memory.aboutMe(), memory.dispatches()]);
+    const errors = [];
+    if (view.status === "fulfilled") state.statements = view.value.statements ?? [];
+    else errors.push(`Couldn't read what PPMA knows: ${view.reason?.message ?? view.reason}`);
+    if (dispatches.status === "fulfilled") state.dispatches = dispatches.value ?? [];
+    else errors.push(`Couldn't read PPMA's work: ${dispatches.reason?.message ?? dispatches.reason}`);
+    state.error = errors.length ? errors.join(" ") : null;
+    state.loaded = true;
+    draw();
+  };
+
+  const draw = () => {
+    if (!state.loaded) {
+      fill(root, h("p", { class: "panel-intro" }, "Reading what PPMA knows…"));
+      return;
+    }
+    const told = state.statements.filter((s) => s.origin === "user");
+    const learned = state.statements.filter((s) => s.origin !== "user");
+    const atHand = state.dispatches.filter((d) => OPEN.has(d.status));
+    const done = state.dispatches
+      .filter((d) => !OPEN.has(d.status))
+      .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))
+      .slice(0, DONE_SHOWN);
+    fill(
+      root,
+      h("p", { class: "panel-intro" }, "Everything PPMA holds about you, and what it is doing with it. It only keeps what your apps and you told it."),
+      sources.memory.mode === "preview" &&
+        h("div", { class: "note" }, h("strong", {}, "Preview. "), "PPMA isn't connected (", sources.memory.reason, "), so this is sample content."),
+      sources.memory.mode === "live" &&
+        sources.work.mode === "preview" &&
+        h("div", { class: "note" }, h("strong", {}, "Work isn't shown. "), "This PPMA doesn't list its work yet (", sources.work.reason, ")."),
+      state.error && h("p", { class: "message error" }, state.error),
+      section(
+        "What you told PPMA",
+        told.length ? null : "Nothing yet. When you correct PPMA or tell it something, it shows up here and PPMA never overrides it.",
+        told.map((s) => statement(s, null)),
+      ),
+      section(
+        "What PPMA has worked out",
+        learned.length ? "From your apps' records, and patterns PPMA noticed. The bar is how sure it is." : "Nothing yet. PPMA learns as your apps tell it what happens.",
+        learned.map((s) => statement(s, s.origin === "app" ? "From your apps" : "Noticed")),
+      ),
+      section(
+        "Work at hand",
+        atHand.length ? null : "Nothing in progress.",
+        atHand.map(work),
+      ),
+      section(
+        "Work done",
+        done.length ? null : "Nothing finished yet.",
+        done.map(work),
+      ),
+    );
+  };
+
+  draw();
+  load();
+}
+
+function section(title, hint, rows) {
+  return h(
+    "section",
+    { class: "slot knows" },
+    h("h3", { class: "slot-title" }, title),
+    hint && h("p", { class: "slot-sub" }, hint),
+    rows.length > 0 && h("ul", { class: "knows-list" }, rows),
+  );
+}
+
+function statement(s, tag) {
+  // The bar's width goes through the CSSOM: the page's CSP refuses style attributes.
+  const fillBar = h("span", { class: "confidence-fill" });
+  if (fillBar.style) fillBar.style.width = `${Math.round(s.confidence * 100)}%`;
+  return h(
+    "li",
+    { class: "knows-item" },
+    h("p", { class: "knows-text" }, s.text),
+    h(
+      "p",
+      { class: "knows-meta" },
+      tag && h("span", { class: `knows-tag origin-${s.origin}` }, tag),
+      tag && h("span", { class: "confidence", title: `${Math.round(s.confidence * 100)}% sure` }, fillBar),
+      ago(s.updated_at),
+    ),
+  );
+}
+
+function work(d) {
+  return h(
+    "li",
+    { class: "knows-item" },
+    h("p", { class: "knows-text" }, d.title),
+    d.summary && h("p", { class: "knows-sub" }, d.summary),
+    h("p", { class: "knows-meta" }, h("span", { class: `knows-tag work-${d.status}` }, STATUS_TEXT[d.status] ?? d.status), ago(d.updated_at)),
+  );
+}

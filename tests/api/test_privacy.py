@@ -204,3 +204,23 @@ def test_the_page_shows_why_it_could_not_read_the_policy() -> None:
     )
     assert "Reading your privacy settings" not in text
     assert "store down" in text, text
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_the_warning_names_only_the_undeclared_events_of_a_partly_labelled_app() -> None:
+    """Review F4: an app is named whole only when none of its event types is labelled."""
+    text = _run_page(
+        """
+  let body = [];
+  if (path === "/v0/spaces/me/flow") body = { space: "me", pending: [], labels: [],
+    clearances: [] };
+  else if (path === "/_local/flow/event-types") body = [
+    { app: "calendar", app_name: "Calendar", type: "calendar.event_added",
+      description: "A block.", declared: null },
+    { app: "workout", app_name: "Workout", type: "workout.session_recorded",
+      description: "A run.", declared: "health" },
+    { app: "workout", app_name: "Workout", type: "workout.plan_set",
+      description: "A plan.", declared: null }];
+  return new Response(JSON.stringify(body), { status: 200 });"""
+    )
+    assert "Calendar and some events of Workout don't say how sensitive they are" in text
