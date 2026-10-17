@@ -85,6 +85,8 @@ class FakeGitHub(GitHub):
         self.reads = 0
         self.retarget_to = ""
         self.later: dict[str, Any] = {}
+        self.roles = {"owner": "admin"}
+        self.labeler = "owner"
         self.later_from = 2  # 1 the judged read, 2 the read before the write, 3 the one after it
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
@@ -129,6 +131,12 @@ class FakeGitHub(GitHub):
 
     def base_changed_at(self, number: int) -> str:
         return self.base_changed
+
+    def labeled_by(self, number: int) -> str:
+        return self.labeler
+
+    def role(self, user: str) -> str:
+        return self.roles.get(user, "none")
 
     def open_pulls(self) -> list[dict[str, Any]]:
         return [self.pr]
@@ -377,7 +385,12 @@ def test_a_label_or_draft_while_auto_runs_posts_no_success() -> None:
 
 
 def test_a_change_that_lands_after_the_success_write_is_repaired() -> None:
-    for later in ({"draft": True}, {"labels": [{"name": HOLD}]}, {"mergeable": False}):
+    for later in (
+        {"draft": True},
+        {"labels": [{"name": HOLD}]},
+        {"mergeable": False},
+        {"mergeable": None},
+    ):
         gh = FakeGitHub()
         gh.later, gh.later_from = later, 3
         auto(gh, 7, REQUIRED, "run")
@@ -400,6 +413,15 @@ def test_the_human_route_taking_over_during_a_write_gets_its_result_back() -> No
     gh.later, gh.later_from = {"labels": [{"name": LABEL}]}, 2  # ... as a maintainer's label lands
     auto(gh, 7, REQUIRED, "run")
     assert [state for _, state, _ in gh.posted] == ["pending", "success"]  # finish's verdict
+    gh = FakeGitHub()
+    gh.thread_list = [
+        {"resolved": False, "author": "chatgpt-codex-connector", "body": "![P1 Badge](x)"}
+    ]
+    gh.later, gh.later_from = {"labels": [{"name": LABEL}]}, 2
+    gh.roles["dev"] = "write"  # not a maintainer: guard will reject it, so no green gate
+    gh.labeler = "dev"
+    auto(gh, 7, REQUIRED, "run")
+    assert [state for _, state, _ in gh.posted] == ["pending", "pending"]
 
 
 def test_an_http_error_near_the_deadline_stays_an_error(monkeypatch: pytest.MonkeyPatch) -> None:

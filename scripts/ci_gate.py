@@ -224,6 +224,16 @@ class GitHub:
             after = info.get("endCursor")
         raise RuntimeError(f"PR #{number} has more review threads than the gate reads")
 
+    def labeled_by(self, number: int) -> str:
+        """Who added ``ready`` most recently ("" if nobody)."""
+        events = self.pages(f"/issues/{number}/events")
+        added = [
+            e
+            for e in events
+            if e.get("event") == "labeled" and (e.get("label") or {}).get("name") == LABEL
+        ]
+        return str((added[-1].get("actor") or {}).get("login") or "") if added else ""
+
     def base_changed_at(self, number: int) -> str:
         """When the PR's base branch was last changed ("" if never)."""
         events = self.pages(f"/issues/{number}/events")
@@ -481,7 +491,7 @@ def _changed(now: dict[str, Any], judged: dict[str, Any]) -> bool:
         or now["base"].get("ref") != judged["base"].get("ref")
         or now.get("state", "open") != "open"
         or now.get("draft")
-        or now.get("mergeable") is False
+        or now.get("mergeable") is not True  # a conflict, or GitHub recomputing after a base move
         or {LABEL, HOLD} & labels
     )
 
@@ -502,7 +512,14 @@ def _post(
         return  # a new head has its own gate; this commit's status no longer matters
     if LABEL in {label["name"] for label in after.get("labels", [])}:
         # The human route took over meanwhile. Its guard either runs after this write and posts
-        # over it, or already ran (it removes a rejected label), so `finish` restores its result.
+        # over it, or already ran; reach the verdict guard reaches (who added the label, draft,
+        # mergeable, tier 1), and let `finish` post it only when guard would have accepted.
+        who = gh.labeled_by(number)
+        role = gh.role(who) if who else "none"
+        problems = ready_problems(role, after, gh.check_runs(sha), required)
+        if problems:
+            gh.status(sha, "pending", f"`{LABEL}` is being checked: {problems[0]}", run_url)
+            return
         finish(gh, number, sha, "success", run_url, required)
         return
     if state == "success" and _changed(after, pull):
