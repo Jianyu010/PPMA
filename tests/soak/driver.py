@@ -19,6 +19,7 @@ driver does not.
 """
 
 import asyncio
+import json
 import logging
 import time
 import uuid
@@ -37,6 +38,10 @@ logger = logging.getLogger(__name__)
 POLL_S = 0.25
 CLIENT_MARGIN_S = 60.0
 """How much longer than a route's own timeout the driver waits for its answer before giving up."""
+
+
+SENSITIVE_LABELS = ("health", "financial", "personal")
+"""The labels that need a clearance (ADR-0033)."""
 
 
 @dataclass
@@ -269,6 +274,23 @@ class Night:
                 self.seen.problems.append(f"could not read the {name}: {exc!r}")
         return self.seen
 
+    async def _clear_all(self) -> None:
+        """The night's data is synthetic: the owner clears every label for every stand-in, so
+        flow policy (ADR-0033) holds nothing and the night measures the rest."""
+        for manifest in scenario.MANIFESTS:
+            for label in SENSITIVE_LABELS:
+                response = await helpers.request(
+                    self._app,
+                    "PUT",
+                    f"/v0/spaces/{scenario.SPACE}/flow/clearances/{label}/{manifest.app}",
+                    headers=HEADERS,
+                    body=json.dumps({"level": "full"}).encode(),
+                )
+                if response.status != 200:
+                    self.seen.problems.append(
+                        f"clearance {label} {manifest.app}: {response.status}"
+                    )
+
     async def _play(self) -> None:
         """The phases: stand-ins up, manifests, the history import, the operations."""
         for stand_in in self.apps.values():
@@ -286,6 +308,7 @@ class Night:
             )
             if response.status != 200:
                 self.seen.problems.append(f"manifest {manifest.app}: {response.status}")
+        await self._clear_all()
         await self._phase("history", self._import_history("history"))
         operations = scenario.operations(datetime.now(UTC))
         await self._phase(

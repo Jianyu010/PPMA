@@ -61,6 +61,8 @@ def _start_server(
             "serve",
             "--profile",
             profile,
+            "--agent",
+            "fake",
             *extra,
             "--host",
             "127.0.0.1",

@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from ppma.core.surface.categories import Category
-from ppma.core.surface.entry import Claim, Entries, Entry, Origin, Tier, Unplaced
+from ppma.core.surface.entry import Claim, Entries, Entry, EventSource, Origin, Tier, Unplaced
 from ppma.core.surface.primitives import Actor, add_evidence, create_entry, derive_origin
 from ppma.core.surface.verb_types import (
     Applied,
@@ -78,17 +78,34 @@ def is_user_event(message: Message) -> bool:
     return message.type.startswith("user.")
 
 
-def actor_for(message: Message, *, at: datetime) -> Actor:
-    """The actor an event's changes are made as: the user, the source app, or nobody (PPMA)."""
+def event_source(message: Message) -> EventSource:
+    """The app and type an entry this event shapes records (flow policy, ADR-0033)."""
+    return EventSource(app=message.source.app, type=message.type)
+
+
+def actor_for(
+    message: Message, *, at: datetime, sources: Sequence[EventSource] | None = None
+) -> Actor:
+    """The actor an event's changes are made as: the user, the source app, or nobody (PPMA).
+
+    Its ``sources`` are the event's own unless the caller knows better: a mission report carries
+    the sources its dispatch was decided on.
+    """
+    carried = (event_source(message),) if sources is None else tuple(sources)
     if is_user_event(message):
-        return Actor(event_id=message.id, at=at, source_app=None, user=True)
+        return Actor(event_id=message.id, at=at, source_app=None, user=True, sources=carried)
     app = None if message.source.app == PPMA_APP else message.source.app
-    return Actor(event_id=message.id, at=at, source_app=app, user=False)
+    return Actor(event_id=message.id, at=at, source_app=app, user=False, sources=carried)
 
 
-def core_actor(trigger: str, *, at: datetime) -> Actor:
-    """The Core acting on its own (an ``until`` timer, a trim), ``trigger`` as its event id."""
-    return Actor(event_id=trigger, at=at, source_app=None, user=False, core=True)
+def core_actor(trigger: str, *, at: datetime, sources: Sequence[EventSource] = ()) -> Actor:
+    """The Core acting on its own (an ``until`` timer, a trim), ``trigger`` as its event id.
+
+    ``sources`` is what it read that a change may carry: a trimming pass saw both surfaces.
+    """
+    return Actor(
+        event_id=trigger, at=at, source_app=None, user=False, core=True, sources=tuple(sources)
+    )
 
 
 @dataclass(frozen=True)

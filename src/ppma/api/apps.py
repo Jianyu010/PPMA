@@ -1,0 +1,67 @@
+"""Thin owner-only GUI routes; the bridge manages native connections over HTTP."""
+
+from collections.abc import Sequence
+from typing import Protocol
+
+from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.params import Depends
+from ppma_bridge.local import BridgeError, local_url
+from ppma_bridge.models import AppCandidate, AppLink, LinkRequest
+
+
+class Apps(Protocol):
+    """Local connection manager, injected by bootstrap."""
+
+    async def available(self) -> list[AppCandidate]: ...
+    async def list_links(self) -> list[AppLink]: ...
+    async def link(self, selection: LinkRequest, ppma_url: str, owner: str) -> AppLink: ...
+    async def unlink(self, app_id: str, ppma_url: str, owner: str) -> None: ...
+
+
+def apps_router(service: Apps, dependencies: Sequence[Depends]) -> APIRouter:
+    """Serve the GUI's existing four routes without changing the north contract."""
+
+    def local_request(request: Request, response: Response) -> None:
+        # Validate Host before forwarding owner credentials to PPMA's own HTTP API.
+        try:
+            local_url(str(request.base_url))
+        except BridgeError as exc:
+            raise HTTPException(403, "App settings require a local PPMA address.") from exc
+        origin = request.headers.get("origin")
+        if origin is not None and origin.rstrip("/") != str(request.base_url).rstrip("/"):
+            raise HTTPException(403, "App settings require a same-origin request.")
+        if request.headers.get("sec-fetch-site") == "cross-site":
+            raise HTTPException(403, "App settings require a same-origin request.")
+        response.headers["Cache-Control"] = "no-store"
+
+    router = APIRouter(dependencies=[*dependencies, Depends(local_request)])
+
+    @router.get("/_local/apps")
+    async def listed() -> list[AppLink]:
+        return await service.list_links()
+
+    @router.get("/_local/apps/available")
+    async def available() -> list[AppCandidate]:
+        return await service.available()
+
+    @router.post("/_local/apps", status_code=201)
+    async def link(body: LinkRequest, request: Request) -> AppLink:
+        try:
+            return await service.link(body, str(request.base_url), _token(request))
+        except BridgeError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+
+    @router.delete("/_local/apps/{app_id}", status_code=204)
+    async def unlink(app_id: str, request: Request) -> Response:
+        try:
+            await service.unlink(app_id, str(request.base_url), _token(request))
+        except BridgeError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+    return router
+
+
+def _token(request: Request) -> str:
+    # The existing authentication dependency has already validated this owner credential.
+    return request.headers.get("authorization", "").partition(" ")[2]

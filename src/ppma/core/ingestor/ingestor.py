@@ -28,7 +28,7 @@ from ppma.core.ingestor.jurisdiction import run_jurisdiction
 from ppma.core.ingestor.proposal import SurfaceProposal, skipped, until_timer_id
 from ppma.core.ingestor.runner import Runner
 from ppma.core.plugins.registry import PluginRegistry
-from ppma.core.surface.entry import Entries, JsonValue
+from ppma.core.surface.entry import Entries, EventSource, JsonValue
 from ppma.core.surface.render import DEFAULT_THRESHOLD
 from ppma.core.surface.verb_types import VerbApplication
 from ppma.hyper_agent.ports.ask import Agent
@@ -68,6 +68,7 @@ class Ingestor:
         decision_id: str,
         wake_kinds: Sequence[str] = (),
         command: Mapping[str, JsonValue] | None = None,
+        sources: Sequence[EventSource] | None = None,
     ) -> SurfaceProposal:
         """Gate (unless ``skip_gate``), extract, jurisdiction; the proposal for one event.
 
@@ -75,7 +76,8 @@ class Ingestor:
         ``command.outcome``, ``mission_report`` for a report); any of them forces a wake.
         ``command`` is the command an outcome answers (#297): extract sees it, and an outcome
         that says nothing beyond the command having run skips jurisdiction (a ``ui.ask`` answer,
-        the user's own words, never does).
+        the user's own words, never does). ``sources`` replaces the event's own on the entries
+        it shapes (a mission report carries its dispatch's, ADR-0033).
         """
         runner = self._runner
         registered = await runner.snapshot()
@@ -172,13 +174,13 @@ class Ingestor:
                 caused_by=message.id,
                 events=(message,),
                 summaries=(event_summary(message),),
-                fallback=(message, actor_for(message, at=now)),
+                fallback=(message, actor_for(message, at=now, sources=sources)),
                 wake_kinds=wake_kinds,
                 basis=(*basis, BasisRef("failure", stage, str(exc))),
                 cost=cost,
                 notes=[f"failed {failure}; the request surfaces by the core rule", *notes],
             )
-        actor = actor_for(message, at=now)
+        actor = actor_for(message, at=now, sources=sources)
         pending = tuple(
             Pending(actor, application, extracted.records) for application in answer.apply
         )

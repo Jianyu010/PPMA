@@ -31,11 +31,14 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
+from ppma_bridge.local import discovery_root
+from ppma_bridge.service import BridgeService
 
 from ppma.api.app import create_app
 from ppma.api.auth import Authenticator, DevTokenAuth, StrictAuth, owner_token
 from ppma.api.local import LocalState
 from ppma.bootstrap.data_dir import DataDir, default_data_dir
+from ppma.bootstrap.engine_runtime import EngineManager, SecretStore
 from ppma.bootstrap.suite_guide import load_guide
 from ppma.bootstrap.wiring import (
     AGENTS,
@@ -257,6 +260,7 @@ def _app(
     auth: Authenticator,
     data_dir: DataDir | None = None,
     inference: Callable[[], Any] | None = None,
+    engine_settings: EngineManager | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -287,6 +291,11 @@ def _app(
         auth=auth,
         lifespan=lifespan,
         local=LocalState(tap=wired.tap, activity=wired.activity, inference=inference),
+        engine_settings=engine_settings,
+        setup_token=engine_settings.setup_token if engine_settings is not None else None,
+        apps=BridgeService(
+            data_dir.path / "bridge" / "links.json" if data_dir else None, discovery_root()
+        ),
     )
 
 
@@ -330,6 +339,8 @@ def build(
     cassette_reuse: bool = False,
     auth: str = "dev",
     sleep: Sleeper | None = None,
+    engine_settings_path: Path | None = None,
+    engine_secrets: SecretStore | None = None,
 ) -> FastAPI:
     """Wire the requested profile into a ready-to-serve FastAPI app (ADR-0031).
 
@@ -352,13 +363,16 @@ def build(
     """
     if auth not in AUTH_MODES:
         raise ValueError(f"unknown auth {auth!r}; known: {', '.join(AUTH_MODES)}")
-    authenticator: Authenticator = StrictAuth(owner_token()) if auth == "strict" else DevTokenAuth()
+    token_path = engine_settings_path.with_name("setup-token") if engine_settings_path else None
+    authenticator: Authenticator = (
+        StrictAuth(owner_token(token_path)) if auth == "strict" else DevTokenAuth()
+    )
     if auth == "strict" and profile == "fake":
         logger.warning(
             "--auth strict over the fake profile's in-memory store: manifests and app tokens "
             "are lost when PPMA stops; re-register and re-mint every app after a restart"
         )
-    if agent not in AGENTS:
+    if agent not in (*AGENTS, "configured"):
         raise ValueError(f"unknown agent {agent!r}; known: {', '.join(AGENTS)}")
     if profile not in PROFILES:
         raise ValueError(f"unknown profile {profile!r}; known profiles: {', '.join(PROFILES)}")
@@ -368,7 +382,9 @@ def build(
         raise ValueError("the fake profile keeps nothing; data_dir applies to the default path")
     if inference in {"record", "replay"} and cassette is None:
         raise ValueError("record/replay inference requires a cassette path")
-    live = is_live(agent, inference)
+    if agent == "configured" and (profile != "default" or agent_instance is not None):
+        raise ValueError("Configured engines require the default profile and no agent_instance")
+    live = agent == "configured" or is_live(agent, inference)
 
     plugin_files = list(load_plugin_dir(plugins)) if plugins is not None else []
     if suite_guide is not None:
@@ -400,6 +416,18 @@ def build(
         directory = DataDir((data_dir or default_data_dir()).expanduser())
         directory.prepare()
         files = DiskFileStore(directory.files)
+    manager = (
+        EngineManager(
+            path=engine_settings_path,
+            secrets=engine_secrets,
+            clock=_utcnow,
+            files=files.resolve,
+        )
+        if agent == "configured"
+        else None
+    )
+    if manager is not None:
+        agent_instance = manager.agent
     inner = (
         _with_cassette(agent_instance, store, inference)
         if agent_instance
@@ -429,7 +457,13 @@ def build(
         plugins=plugin_files,
         live=live,
     )
-    return _app(wired, auth=authenticator, data_dir=directory, inference=_tally(built_agent))
+    return _app(
+        wired,
+        auth=authenticator,
+        data_dir=directory,
+        inference=_tally(built_agent),
+        engine_settings=manager,
+    )
 
 
 def _with_cassette(agent: Agent, store: CassetteStore | None, inference: str) -> Agent:

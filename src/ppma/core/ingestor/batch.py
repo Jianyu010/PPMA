@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from ppma.core.asking import Cost
 from ppma.core.decisions import BasisRef
 from ppma.core.ingestor import prompts
-from ppma.core.ingestor.applying import Pending, actor_for
+from ppma.core.ingestor.applying import Pending, actor_for, event_source
 from ppma.core.ingestor.extract import run_batch_extract
 from ppma.core.ingestor.jurisdiction import run_batch_jurisdiction
 from ppma.core.ingestor.proposal import SurfaceProposal, skipped
@@ -85,7 +85,13 @@ async def ingest_chunk(
         return skipped(f"{stage}: {exc}", basis=basis, cost=cost)
 
     by_id = {message.id: message for message in ordered}
-    chunk_actor = Actor(event_id=trigger, at=now, source_app=None, user=False)
+    chunk_actor = Actor(
+        event_id=trigger,
+        at=now,
+        source_app=None,
+        user=False,
+        sources=tuple(dict.fromkeys(event_source(message) for message in ordered)),
+    )
     pending: list[Pending] = []
     cited: list[str] = []
     for application in answer.apply:

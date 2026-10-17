@@ -14,11 +14,16 @@ It holds a person's memory, so it is private: the directories are ``0700`` and t
 """
 
 import errno
-import fcntl
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
 
 
 def default_data_dir() -> Path:
@@ -70,7 +75,12 @@ class DataDir:
         lock = self.path / "ppma.lock"
         handle = os.fdopen(os.open(lock, os.O_CREAT | os.O_RDWR, 0o600), "r+", encoding="utf-8")
         try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if sys.platform == "win32":
+                # Lock the first byte; locking past EOF is supported by Windows.
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
             handle.close()
             if exc.errno in (errno.EAGAIN, errno.EACCES):
@@ -87,6 +97,10 @@ class DataDir:
     def release(self) -> None:
         """Drop the lock (the server stopped)."""
         if self._lock is not None:
-            fcntl.flock(self._lock.fileno(), fcntl.LOCK_UN)
+            if sys.platform == "win32":
+                self._lock.seek(0)
+                msvcrt.locking(self._lock.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(self._lock.fileno(), fcntl.LOCK_UN)
             self._lock.close()
             self._lock = None
