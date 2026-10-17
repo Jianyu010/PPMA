@@ -130,17 +130,20 @@ async function ensurePpma() {
     agentClear: AGENT_CLEAR,
   });
   // The child's output comes through a pipe so this process can rotate the file (5 x 5 MB, #456).
-  const log = rotatingLog(logPath);
+  let log = null;
   try {
+    log = rotatingLog(logPath);
     log.write(`\n--- ${new Date().toISOString()} starting: ${command} ${args.join(" ")}\n`);
     const env = { ...process.env, PATH: sidecarPath(os.homedir(), process.env.PATH, config.path) };
     sidecar = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], env });
   } catch (error) {
-    log.close();
+    log?.close();
     return { ok: false, logPath, reason: String(error) };
   }
-  sidecar.stdout.on("data", (chunk) => log.write(chunk));
-  sidecar.stderr.on("data", (chunk) => log.write(chunk));
+  for (const stream of [sidecar.stdout, sidecar.stderr]) {
+    stream.on("data", (chunk) => log.write(chunk));
+    stream.on("error", () => {}); // a torn-down pipe loses output; it must not crash the shell
+  }
   sidecar.on("close", () => log.close());
   let exited = null;
   sidecar.on("exit", (code, signal) => {
