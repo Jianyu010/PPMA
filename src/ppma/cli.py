@@ -66,7 +66,8 @@ def main(argv: list[str] | None = None) -> int:
         help=(
             "How far the agent's engine is trusted with your data (ADR-0033): local, "
             "approved-cloud (a no-retention agreement) or cloud. Default: fake is local, "
-            "everything else cloud (a model on this machine too, until you say local)."
+            "everything else cloud (a model on this machine too, until you say local). For the "
+            "app's configured engines: the default of a slot not pinned in Settings > Privacy."
         ),
     )
     serve.add_argument(

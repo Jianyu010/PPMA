@@ -14,6 +14,8 @@ changes state.
   ``timeout`` seconds. No clock moves: a timer due later is not waited for.
 - ``GET /_local/export`` — the owner's readable copy of a space: a versioned zip of JSON and
   files (``docs/specs/export-format.md``; ADR-0035, #462), plaintext.
+- ``GET /_local/flow/event-types`` — every event type the registered manifests declare, with its
+  declared sensitivity label: what the app's Privacy area offers to relabel (ADR-0033, #433).
 
 These replace the demo profile's ``/_demo/ledger``, ``/_demo/status`` and ``/_demo/drain``
 (ADR-0031).
@@ -32,6 +34,7 @@ from fastapi.params import Depends
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from ppma.core.views import Views
 from ppma.runtime.observe.activity import ActivityBoard
 from ppma.runtime.observe.export import EXPORT_VERSION, Exporter
 from ppma.runtime.observe.tap import LedgerTap
@@ -185,5 +188,10 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
                 "X-PPMA-Export-Version": str(EXPORT_VERSION),
             },
         )
+
+    @router.get("/_local/flow/event-types")
+    async def event_types(request: Request) -> list[dict[str, Any]]:
+        """The event types of the registered manifests and their declared labels."""
+        return await cast(Views, request.app.state.views).event_types()
 
     return router

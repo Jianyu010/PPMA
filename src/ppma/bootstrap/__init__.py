@@ -376,7 +376,8 @@ def build(
     ``ppma.api.auth.owner_token`` and minted app tokens). ``sleep`` replaces the wall-clock
     sleeper (tests). ``agent_trust`` and ``agent_clear`` are the engine's trust level and the
     sensitive labels it may see (ADR-0033; defaults per agent kind, ``bootstrap.trust``); a
-    handed-in agent is ``local`` unless told otherwise.
+    handed-in agent is ``local`` unless told otherwise. With ``agent="configured"`` they are the
+    default of each engine slot the owner has not pinned in the app (#433).
     """
     if auth not in AUTH_MODES:
         raise ValueError(f"unknown auth {auth!r}; known: {', '.join(AUTH_MODES)}")
@@ -439,6 +440,10 @@ def build(
             secrets=engine_secrets,
             clock=_utcnow,
             files=files.resolve,
+            # Each slot's engine has its own trust check (#433); the flags are the default of a
+            # slot the owner has not pinned. An engine configured in the app may be any vendor,
+            # so it is cloud until the owner says otherwise (ADR-0033 decision 6).
+            default_trust=engine_trust(agent, level=agent_trust or "cloud", cleared=agent_clear),
         )
         if agent == "configured"
         else None
@@ -449,15 +454,13 @@ def build(
     hidden = AGENT_HIDDEN_PATHS + ((directory.path,) if directory is not None else ())
     inner = (
         _with_cassette(
-            ClearedAgent(
+            # The configured engines are checked per slot inside the manager (#433).
+            manager.agent
+            if manager is not None
+            # A test's handed-in agent is local unless told otherwise.
+            else ClearedAgent(
                 agent_instance,
-                # A test's handed-in agent is local; an engine the owner configured in the app
-                # (#325) may be any vendor, so it is cloud until the owner says otherwise.
-                engine_trust(
-                    agent if manager is not None else "handed-in",
-                    level=agent_trust or ("cloud" if manager is not None else "local"),
-                    cleared=agent_clear,
-                ),
+                engine_trust("handed-in", level=agent_trust or "local", cleared=agent_clear),
             ),
             store,
             inference,
