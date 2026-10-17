@@ -244,26 +244,40 @@ class Events:
         touched = any(delta.key.startswith("surface/entries/") for delta in handled.decision.deltas)
         if not touched:
             return handled
+        after = await self._hooks(space, handled.applied.version, trigger, previous=handled)
+        return after or handled
+
+    async def owed(self, space: str, *, version: int, trigger: str) -> None:
+        """Rule 6 and 7 for a commit at ``version`` whose hooks a restart interrupted (#373).
+
+        The same trigger and version as the interrupted run, so a notice it already sent is not
+        sent twice; the size check re-measures the surface as it is now.
+        """
+        await self._hooks(space, version, trigger, previous=None)
+
+    async def _hooks(
+        self, space: str, version: int, trigger: str, *, previous: Handled | None
+    ) -> Handled | None:
         try:
-            await self._commit.announce(space, handled.applied, trigger=trigger)
+            await self._commit.announce(space, version, trigger=trigger)
         except Exception:
             logger.exception("core: could not announce the about_me change for %s", trigger)
         if space in self._trimming:
-            return handled
+            return previous
         try:
             measured = await self._commit.size(space)
             if measured <= self._trim_threshold:
-                return handled
+                return previous
             self._trimming.add(space)
             try:
-                return await self._trim(space, handled, measured)
+                return await self._trim(space, previous, measured)
             finally:
                 self._trimming.discard(space)
         except Exception:
             logger.exception("core: the trimming pass failed; the next commit re-checks the size")
-            return handled
+            return previous
 
-    async def _trim(self, space: str, previous: Handled, measured: int) -> Handled:
+    async def _trim(self, space: str, previous: Handled | None, measured: int) -> Handled | None:
         decision_id = self._ids()
         oversize = await self._commit.committer.emit(
             space,
@@ -281,7 +295,7 @@ class Events:
         # still queues the Commander (rule 5) when the returned decision is the trim's.
         pending = [
             delta
-            for delta in previous.decision.deltas
+            for delta in (previous.decision.deltas if previous is not None else ())
             if delta.key.startswith("surface/wake/") and delta.value is not None
         ]
         proposal = replace(proposal, deltas=(*proposal.deltas, *pending))
