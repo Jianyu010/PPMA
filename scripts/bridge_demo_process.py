@@ -115,8 +115,8 @@ def save(path: Path, value: Any) -> None:
 
 
 @contextmanager
-def launcher_lock(path: Path) -> Iterator[None]:
-    """Serialize launcher lifecycle commands with an OS lock released on process exit."""
+def launcher_lock(path: Path, *, blocking: bool = False) -> Iterator[None]:
+    """Lock a launcher coordination file; optionally wait for short state critical sections."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     stream = os.fdopen(fd, "r+b", buffering=0)
@@ -130,11 +130,13 @@ def launcher_lock(path: Path) -> Iterator[None]:
             if os.name == "nt":
                 import msvcrt
 
-                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                mode = msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK
+                msvcrt.locking(stream.fileno(), mode, 1)
             else:
                 import fcntl
 
-                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                flags = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
+                fcntl.flock(stream.fileno(), flags)
         except OSError as exc:
             raise RuntimeError("Another demo launcher command is already running.") from exc
         locked = True
