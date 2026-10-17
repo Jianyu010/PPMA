@@ -21,7 +21,7 @@ from ppma.core.facade import SCHEDULING_NOOPS, EpistemicCore
 from ppma.core.facade.imports import LATE_OPEN, Imports
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
-from ppma.hyper_agent.ports.errors import TransientInferenceError
+from ppma.hyper_agent.ports.errors import NotClearedError, TransientInferenceError
 from ppma.storage.ports.read import LedgerEntry
 from ppma_contracts.standard import IMPORT_FINISHED, IMPORT_ITEM, IMPORT_STARTED
 from tests.api import helpers
@@ -432,3 +432,65 @@ async def test_an_upload_over_the_cap_is_refused_while_it_streams(
         )
         assert response.status == 413
         assert await v0.ledger_messages(app, space=SPACE) == []
+
+
+@pytest.mark.anyio
+async def test_a_refused_import_can_be_read_again_from_the_kept_files(tmp_path: Path) -> None:
+    """#530: an import whose parts the engine refused reads the same stored files again."""
+    refused = {"left": 1}
+
+    def extract(request: AskRequest) -> dict[str, Any]:
+        if refused["left"]:
+            refused["left"] -= 1
+            raise NotClearedError(
+                "task=ingest.batch_extract: fake (cloud) is not cleared for health; "
+                "nothing was sent",
+                engine="fake",
+                level="cloud",
+                missing=frozenset({"health"}),
+            )
+        return _one_record_per_event(request)
+
+    agent = FakeAgent(
+        {"ingest.batch_extract": extract, "command.decide": v0.SILENT_DECIDE}, clock=v0.utcnow
+    )
+    async with serving(tmp_path / "data", agent) as app:
+        first = (await _upload(app, [("runs.json", "application/json", JSON)])).json()
+
+        async def finished(import_id: str) -> dict[str, Any] | None:
+            for job in await _jobs(app):
+                if job["import_id"] == import_id and job["status"] in ("done", "failed"):
+                    return job
+            return None
+
+        await v0.wait_for(lambda: finished(first["import_id"]), timeout=10.0)
+        assert await app.state.runtime.settle(10.0)
+        job = await finished(first["import_id"])
+        assert job is not None
+        assert "could not be read" in job["detail"]
+        assert job["can_read_again"] is True
+
+        response = await helpers.request(
+            app, "POST", f"/_local/imports/{first['import_id']}/again", headers=helpers.AUTH
+        )
+        assert response.status == 202, response.body
+        again = response.json()
+        assert again["import_id"] != first["import_id"]
+        assert again["file_name"] == "runs.json"
+        await v0.wait_for(lambda: finished(again["import_id"]), timeout=10.0)
+        assert await app.state.runtime.settle(10.0)
+        redone = await finished(again["import_id"])
+        assert redone is not None
+        assert redone["detail"] == "1 things PPMA now holds from it"
+        assert redone["can_read_again"] is False
+
+        # the same stored file was attached again; nothing was uploaded twice
+        extracts = v0.requests_for(agent, "ingest.batch_extract")
+        assert [a.uri for a in extracts[-1].attachments] == [
+            f"files://sha256/{hashlib.sha256(JSON).hexdigest()}"
+        ]
+
+        missing = await helpers.request(
+            app, "POST", "/_local/imports/01ZZZZZZZZZZZZZZZZZZZZZZZZ/again", headers=helpers.AUTH
+        )
+        assert missing.status == 404

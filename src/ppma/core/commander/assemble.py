@@ -29,6 +29,12 @@ A ``ui.*`` command to an app the waking event came in is not checked: the user i
 they are (ADR-0033 amendment 1).
 A plan's effect steps are checked the same way at install; a dispatch carries its flow's sources
 to the mission (the engine check is HyperAgent's).
+
+Asks in a row (#494): a ``ui.ask`` decided on the answer to a ``ui.ask`` counts one more than the
+longest such chain that woke the Commander. Past ``MAX_ASKS_IN_ROW`` it is withheld as unmet: an
+answer that does not settle the question is not asked again without bound (each round costs an
+extract, a jurisdiction and a decide); the question stays as the user left it until something
+else wakes the Commander.
 """
 
 import logging
@@ -50,7 +56,7 @@ from ppma.core.flow import check as flow_check
 from ppma.core.flow.labels import Pair, entry_sources, flow_of
 from ppma.core.surface.entry import EventSource, Unplaced
 from ppma.hyper_agent.ports.harness import Budget, ContextItem
-from ppma_contracts.standard import UI_NOTIFY, USER_REQUEST
+from ppma_contracts.standard import UI_ASK, UI_NOTIFY, USER_REQUEST
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +70,9 @@ RULE_12_RATIONALE = "core rule 12: a response PPMA cannot place is told to the u
 """Rationale of the notice the Core adds for an unplaced entry no ``ui.*`` command names."""
 
 UI_PREFIX = "ui."
+
+MAX_ASKS_IN_ROW = 3
+"""The most ``ui.ask`` commands in a row, each decided on the previous one's answer (#494)."""
 
 ACKNOWLEDGEMENT = "PPMA has noted your request and is looking into it."
 """The rule 2 acknowledgement's body when the review may not reach the app (rule 13)."""
@@ -222,6 +231,12 @@ class _Assembly:
             reason = self._premise_note(answered.premises, to_user=to_user)
         if reason is None and not to_user:
             reason = self._effect_note(answered.about)
+        asks_in_row = self._asks_in_row() if answered.type == UI_ASK else 0
+        if reason is None and asks_in_row > MAX_ASKS_IN_ROW:
+            reason = (
+                f"withheld: the user has answered {asks_in_row - 1} asks in a row on this "
+                "question; do not ask again, decide with what the answers say or leave it open"
+            )
         if reason is None and not fixed_text and not self._back_to_event_app(answered):
             reason = self._flow_note(
                 answered.target, answered.type, (*answered.about, *answered.premises)
@@ -242,9 +257,23 @@ class _Assembly:
                 rationale=rationale if rationale is not None else answered.reason,
                 expires_at=answered.expires_at,
                 about=self.bind(answered.about),
+                asks_in_row=asks_in_row,
             )
         )
         return True
+
+    def _asks_in_row(self) -> int:
+        """A new ``ui.ask``'s place in its chain: one more than the longest chain of an answered
+        ``ui.ask`` that woke us, else 1 (a record from before #494 counts as 1)."""
+        chains = [
+            max(record.asks_in_row, 1)
+            for ref in self._woke_by.plain_refs
+            if (record := self._view.work.get(ref)) is not None
+            and record.kind == "command"
+            and record.type == UI_ASK
+            and record.status == "answered"
+        ]
+        return 1 + max(chains, default=0)
 
     def _back_to_event_app(self, answered: CommandAnswer) -> bool:
         """A ``ui.*`` command to an app the waking event came in: the user is told where they
@@ -479,4 +508,11 @@ def assemble(
     )
 
 
-__all__ = ["RULE_2_RATIONALE", "RULE_12_RATIONALE", "USER_REQUEST_KIND", "Settings", "assemble"]
+__all__ = [
+    "MAX_ASKS_IN_ROW",
+    "RULE_2_RATIONALE",
+    "RULE_12_RATIONALE",
+    "USER_REQUEST_KIND",
+    "Settings",
+    "assemble",
+]

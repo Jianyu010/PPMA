@@ -42,7 +42,24 @@ class BudgetExhaustedError(PermanentInferenceError):
 
 class NotClearedError(PermanentInferenceError):
     """The engine is not cleared for a label the request carries (ADR-0033, #159); nothing was
-    sent. Permanent: the same request to the same engine is refused again."""
+    sent. Permanent: the same request to the same engine is refused again.
+
+    ``engine``, ``level`` and ``missing`` say the refusal as data (names, never content,
+    ADR-0028 decision 5), so the home screen can tell the owner what was set aside (#530).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        engine: str | None = None,
+        level: str | None = None,
+        missing: frozenset[str] = frozenset(),
+    ) -> None:
+        super().__init__(message)
+        self.engine = engine
+        self.level = level
+        self.missing = missing
 
 
 def is_transient(exc: BaseException) -> bool:

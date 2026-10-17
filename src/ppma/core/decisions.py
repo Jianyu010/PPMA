@@ -68,6 +68,9 @@ class CommandDraft:
     expires_at: datetime | None = None
     about: tuple[str, ...] = ()
     """The surface entries this command serves (spec §8.2); stored with the command."""
+    asks_in_row: int = 0
+    """For a ``ui.ask``: how many asks in a row, this one included, each decided on the answer to
+    the one before (#494); stored on its work record. ``0`` for every other command."""
 
 
 @dataclass(frozen=True, slots=True)
