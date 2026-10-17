@@ -173,14 +173,14 @@ class CalendarConnector:
                     await self._pages(cursor, retry_records)
                     with self.runtime.transaction() as conn:
                         pending = conn.execute("SELECT 1 FROM gcal_pending LIMIT 1").fetchone()
+                    if retry_errors:
+                        status = retry_errors[0].status
+                        raise IncompleteSync(
+                            "Calendar retained-record refresh failed "
+                            f"(HTTP {status}); queued for retry.",
+                            status=status,
+                        )
                     if pending:
-                        if retry_errors:
-                            status = retry_errors[0].status
-                            raise IncompleteSync(
-                                "Calendar retained-record refresh failed "
-                                f"(HTTP {status}); queued for retry.",
-                                status=status,
-                            )
                         raise IncompleteSync("Calendar has invalid records queued for retry.")
                     return True
                 except PendingEcho:
@@ -215,6 +215,7 @@ class CalendarConnector:
                     if exc.status == 429:
                         raise
                     errors.append(exc)
+                    continue
             result.append(raw)
         return result, errors
 
