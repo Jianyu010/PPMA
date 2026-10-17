@@ -69,6 +69,8 @@ def test_the_lock_is_released_and_retaken(tmp_path: Path) -> None:
     if sys.platform != "win32":  # Windows locks the byte that holds the pid
         assert f"(pid {os.getpid()})" in str(refused.value)
     directory.release()
+    # A released lock names no holder: the next refusal never names a process that is gone.
+    assert (tmp_path / "d" / "ppma.lock").read_text() == ""
     other = DataDir(tmp_path / "d")
     other.acquire()
     other.release()

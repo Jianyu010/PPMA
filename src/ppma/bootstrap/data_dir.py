@@ -107,8 +107,11 @@ class DataDir:
         self._lock = handle
 
     def release(self) -> None:
-        """Drop the lock (the server stopped)."""
+        """Drop the lock (the server stopped); the pid goes first, so no one reads a stale one."""
         if self._lock is not None:
+            self._lock.seek(0)
+            self._lock.truncate()
+            self._lock.flush()
             if sys.platform == "win32":
                 self._lock.seek(0)
                 msvcrt.locking(self._lock.fileno(), msvcrt.LK_UNLCK, 1)

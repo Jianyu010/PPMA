@@ -162,12 +162,15 @@ async function ensurePpma() {
     });
     stream.on("error", () => {}); // a torn-down pipe loses output; it must not crash the shell
   }
-  sidecar.on("close", () => log.close());
   let exited = null;
-  sidecar.on("exit", (code, signal) => {
-    exited = staleLockReason(output, PORT) ?? `PPMA exited (${signal ?? code})`;
+  sidecar.on("exit", () => {
     sidecar = null;
     refreshTray();
+  });
+  // Explain the exit on "close", not "exit": only then is the child's output fully read.
+  sidecar.on("close", (code, signal) => {
+    log.close();
+    exited ??= staleLockReason(output, PORT) ?? `PPMA exited (${signal ?? code})`;
   });
   sidecar.on("error", (error) => {
     exited = `Couldn't start ${command}: ${error.message}`;
