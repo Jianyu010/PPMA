@@ -1,4 +1,4 @@
-# ADR-0033: Bridge host, connectors and the App SDK
+# ADR-0034: Bridge host, connectors and the App SDK
 
 - Status: Proposed
 - Date: 2026-10-17
@@ -12,6 +12,8 @@ and executor avoids two implementations of policy, expiry and outcomes. Hosting 
 inside PPMA would expose third-party credentials to the process that runs model agents.
 
 ## Decision
+
+The bridge epic owns connector lifecycle; each app adapter is an independently installed package beside `bridge/`. The generic host discovers installed entry points and contains no Google or domain-specific implementation. A connector depends on the north contract and shared App SDK, never PPMA or another connector. Provider-specific credentials are scoped to one connector/account.
 
 1. **One local host.** `ppma-bridge serve` runs on loopback in its own process, in the
    `bridge/` package of this repository. PPMA's owner-only, same-origin `/_local/apps*`
@@ -59,4 +61,4 @@ unlinking for a native app and a fake connector. The shared executor and fake Ca
 upstream cover restart dedupe, stable event identities and correlation of write echoes to
 outcomes. Real Calendar and read-only Gmail acceptance needs explicitly authorized test
 accounts (#177); fake tests do not satisfy it. Shared inbox (#286), connector distribution
-and flow policy (M2c) remain separate; real personal data waits for flow policy.
+and user-facing connector distribution remain separate; real personal data waits for flow policy.
