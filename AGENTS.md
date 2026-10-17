@@ -496,6 +496,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   routes, and pins each configured engine's trust (`PUT /_local/engines/{slot}/trust`). Each
   engine slot sits behind its own `ClearedAgent`; an unpinned slot takes `--agent-trust`/
   `--agent-clear`, else cloud; a pin is dropped when the slot's kind, base URL or model changes.
+- 2026-10-17 — **The desktop log is bounded (#456)**: the Electron shell pipes the sidecar's
+  stdout/stderr through `desktop/logfile.js` instead of handing it the file, and rotates `ppma.log`
+  at 5 MB, keeping 5 files (`ppma.log`, `.1`…`.4`); a log already past the limit rotates on start.
+  Same location and content; no new dependency.
 - 2026-10-17 — **Automatic backup and `ppma restore` (#461, ADR-0035 §2)**: `ppma serve` backs the
   default path up into `<data dir>-backup` (`~/.local/share/ppma-backup`; `--backup-dir DIR|none`,
   desktop `backup_dir`) every `--backup-interval` (300 s) when something was committed since the
