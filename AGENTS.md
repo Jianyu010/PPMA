@@ -535,6 +535,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   stuck requests 5 s (`timeout_graceful_shutdown`), so a SIGTERM always exits and frees the data
   directory's lock. The desktop shell waits for its sidecar on quit and SIGKILLs it after 8 s; when
   an orphan still holds the lock, the start error names it (`DataDirInUse` now carries its pid).
+- 2026-10-17 — **A queue update keeps its review (#515)**: the merger labels `merge-queue` right
+  after `update-branch`, and that `labeled` run shared the PR's OpenCode concurrency group, so it
+  cancelled the new head's review; the head stayed unreviewed and the queue waited on it forever.
+  A label other than `opencode-review` now runs in a group of its own.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
@@ -599,6 +603,15 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   starts wakes nothing any more (`revoke` only fails the gate after an unsuccessful run, and the
   merger counts a green gate only while `check` and `hygiene` still pass on the head), and every
   Gate checkout gives up after 2 minutes instead of the job's 5.
+- 2026-10-17 — **Gate jobs fetch two files, not a checkout (#510)**: every Gate and Gate queue
+  job reads `scripts/ci_gate.py` (and `ci_merge.py`) from `main` through the contents API with
+  curl's own timeouts and retries (0.7 s on hp-laptop) instead of `actions/checkout`, which hung
+  170–367 s on the wiped workspace whenever github.com stalled. Gate queue jobs start only on runs
+  that can change a gate: no `revoke` on a draft's skipped run, no `auto` or merger on a skipped or
+  cancelled review or a branch push's review, the merger after a PR's successful tier-1 run or
+  review, a Gate run or CI on `main`; a newer `auto` for the same head cancels the older one.
+  A draft takes no runner: tier 1 already skips it, and `guard` now skips a draft's pushes and
+  edits (labels, `converted_to_draft` and `ready_for_review` still run).
 - 2026-10-17 — **Asks that go nowhere or loop (#508, #494)**: the importer app `files` has no
   user (`records.NO_USER_APPS`): it is never `came_in`, TOOLS marks it `no_user`, and any
   command to it (it reads no `/stream`) is unmet instead of waiting 24 h for its expiry. A `ui.ask` decided on the answer
