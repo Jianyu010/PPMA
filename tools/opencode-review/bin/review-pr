@@ -421,6 +421,7 @@ def extract_json(text: str) -> dict:
 
 # ---------------------------------------------------------------- validation
 
+HTML_TAG_RE = re.compile(r"<(?=[A-Za-z/!?])")
 MENTION_RE = re.compile(r"(?<![\w`])@(?=[A-Za-z0-9])")
 
 
@@ -428,6 +429,9 @@ def clean(value: object, limit: int = MAX_FIELD) -> str:
     text = str(value or "").strip()
     text = MARKER_RE.sub("", text).replace("<!--", "&lt;!--")
     text = MENTION_RE.sub("@​", text)  # never ping people from model output
+    # No links, images or HTML tags from model output: `[x](url)` / `![](url)` lose their
+    # target and `<img ...>` renders as text. A bare URL still shows (GitHub autolinks it).
+    text = HTML_TAG_RE.sub("&lt;", text.replace("](", "]\u200b("))
     return text[:limit] + ("…" if len(text) > limit else "")
 
 
@@ -1051,6 +1055,10 @@ def carry_forward(gh: GitHub, pr_num: int, sha: str, state: dict, model: str) ->
                "commits only merge the base branch or touch lines outside the PR), so that review stands.")
     outcome = {"blocking": blocking, "still_open": blocking, "state": state, "round_line": None}
     body = review_body(sha, summary, [], [], model, [], outcome=outcome)
+    current = gh.get(f"/repos/{gh.repo}/pulls/{pr_num}")
+    if current["head"]["sha"] != sha and not os.environ.get("REVIEW_DRY_RUN"):
+        notice(f"PR head moved to {current['head']['sha'][:12]}; not restating the verdict for a stale commit")
+        return 0
     review = post_review(gh, pr_num, {"commit_id": sha, "event": "COMMENT", "body": body})
     log(f"published carry-forward review {review.get('html_url')}")
     return 0

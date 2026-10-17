@@ -74,6 +74,12 @@ class Sanitize(unittest.TestCase):
         self.assertIsNone(rp.MARKER_RE.search(text))
         self.assertNotIn("<!--", text)
 
+    def test_links_images_and_tags_are_defanged(self):
+        text = rp.clean("[click](https://evil.example) ![](https://t.example/p) <img src=x> a < b")
+        self.assertNotIn("](", text)
+        self.assertNotIn("<img", text)
+        self.assertIn("a < b", text)
+
     def test_email_like_text_is_kept(self):
         self.assertEqual(rp.clean("a@b.com"), "a@b.com")
 

@@ -30,9 +30,12 @@ if [[ ! -f $DIR/run.sh ]]; then
   # Download through the API asset endpoint: it redirects to release-assets.githubusercontent.com,
   # which works from the box even when github.com itself is blocked.
   asset=$(jq -r --arg n "$pkg" '.assets[] | select(.name == $n) | .url' <<<"$rel")
-  [[ -f $cache/$pkg ]] || curl -fsSL --http1.1 --retry 5 -C - -H "Accept: application/octet-stream" \
-    -o "$cache/$pkg.part" "$asset"
-  [[ -f $cache/$pkg.part ]] && mv "$cache/$pkg.part" "$cache/$pkg"
+  # A leftover .part from an interrupted download must never replace a complete tarball.
+  if [[ ! -f $cache/$pkg ]]; then
+    curl -fsSL --http1.1 --retry 5 -C - -H "Accept: application/octet-stream" \
+      -o "$cache/$pkg.part" "$asset"
+    mv "$cache/$pkg.part" "$cache/$pkg"
+  fi
   got=$(sha256sum "$cache/$pkg" | cut -d' ' -f1)
   [[ $got == "$want" ]] || { echo "checksum mismatch for $pkg" >&2; rm -f "$cache/$pkg"; exit 1; }
   tar -xzf "$cache/$pkg" -C "$DIR"
