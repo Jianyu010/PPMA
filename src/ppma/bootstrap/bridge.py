@@ -1,9 +1,9 @@
 """Supervise a separate Bridge over authenticated loopback HTTP; never import its package."""
 
 import asyncio
+import json
 import os
 import secrets
-import socket
 import subprocess
 import sys
 import tempfile
@@ -14,6 +14,34 @@ import httpx
 
 from ppma.api.bridge_proxy import BridgeError, local_url
 
+START_ATTEMPTS = 3
+"""Startup tries: a child can still fail before it announces, e.g. on a contended data lock."""
+
+START_TIMEOUT = 10
+"""Wall seconds one attempt may spend waiting for the child's port and health endpoint."""
+
+ANNOUNCE_ENV = "PPMA_BRIDGE_ANNOUNCE"
+"""Carries this parent's per-start token; the child echoes it with the port it bound."""
+
+
+def _announcement(line: bytes, token: str) -> int | None:
+    """The port in one announcement line, or None unless it is this start's own child saying it."""
+    try:
+        said = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(said, dict) or said.get("announce") != token or said.get("protocol") != 1:
+        return None
+    port = said.get("port")
+    return port if isinstance(port, int) and 0 < port < 65536 else None
+
+
+async def _discard(stream: asyncio.StreamReader) -> None:
+    """Read the child's announcement pipe to its end, so a write on it can never block."""
+    with suppress(Exception):
+        while await stream.read(4096):
+            pass
+
 
 class BridgeProcess:
     """Lazy, one child per PPMA instance; the parent pipe ends it if PPMA crashes."""
@@ -22,6 +50,7 @@ class BridgeProcess:
         self.data_dir = data_dir
         self._temporary: tempfile.TemporaryDirectory[str] | None = None
         self._process: asyncio.subprocess.Process | None = None
+        self._drainer: asyncio.Task[None] | None = None
         self._url = ""
         self._key = ""
         self._lock = asyncio.Lock()
@@ -58,11 +87,6 @@ class BridgeProcess:
             else:
                 directory = self.data_dir.with_name(self.data_dir.name + "-bridge")
                 legacy = self.data_dir / "bridge" / "links.json"
-            with socket.socket() as sock:
-                sock.bind(("127.0.0.1", 0))
-                port = int(sock.getsockname()[1])
-            self._url = f"http://127.0.0.1:{port}"
-            self._key = secrets.token_urlsafe(32)
             allowed = {
                 "PATH",
                 "SYSTEMROOT",
@@ -84,55 +108,109 @@ class BridgeProcess:
                 "SSL_CERT_DIR",
             }
             env = {key: value for key, value in os.environ.items() if key.upper() in allowed}
-            env.update(PPMA_BRIDGE_TOKEN=self._key, PYTHONUTF8="1")
-            args = [
-                sys.executable,
-                "-m",
-                "ppma_bridge.cli",
-                "serve",
-                "--port",
-                str(port),
-                "--data-dir",
-                str(directory),
-                "--parent-stdin",
-            ]
-            if legacy is not None:
-                args += ["--legacy-links", str(legacy)]
-            try:
-                self._process = await asyncio.create_subprocess_exec(
-                    *args,
-                    env=env,
-                    stdin=asyncio.subprocess.PIPE,
-                    stdout=asyncio.subprocess.DEVNULL,
-                    stderr=asyncio.subprocess.DEVNULL,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                )
-                async with httpx.AsyncClient(trust_env=False, timeout=0.5) as client:
-                    async with asyncio.timeout(10):
-                        while self._process.returncode is None:
-                            try:
-                                response = await client.get(
-                                    self._url + "/health",
-                                    headers={
-                                        "Authorization": f"Bearer {self._key}",
-                                    },
-                                )
-                                if response.status_code == 200 and response.json() == {
-                                    "protocol": 1
-                                }:
-                                    return self._url, self._key
-                            except (httpx.HTTPError, ValueError):
-                                pass
-                            await asyncio.sleep(0.05)
-            except (OSError, TimeoutError):
-                pass
-            await self.close()
+            env["PYTHONUTF8"] = "1"
+            for attempt in range(START_ATTEMPTS):
+                # The child binds its own loopback port and announces it, together with a token
+                # minted here, over a pipe only this parent holds the read end of. The address
+                # this parent then trusts is one the child already holds, so a local process that
+                # answers /health on a port picked here is never adopted as the Bridge and never
+                # receives the management key or the forwarded owner token.
+                self._key = secrets.token_urlsafe(32)
+                env["PPMA_BRIDGE_TOKEN"] = self._key
+                announce = secrets.token_urlsafe(16)
+                env[ANNOUNCE_ENV] = announce
+                args = [
+                    sys.executable,
+                    "-m",
+                    "ppma_bridge.cli",
+                    "serve",
+                    "--port",
+                    "0",  # The child chooses, and says which port it chose.
+                    "--data-dir",
+                    str(directory),
+                    "--parent-stdin",
+                ]
+                if legacy is not None:
+                    args += ["--legacy-links", str(legacy)]
+                started = False
+                try:
+                    self._process = await asyncio.create_subprocess_exec(
+                        *args,
+                        env=env,
+                        stdin=asyncio.subprocess.PIPE,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.DEVNULL,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                    port = await self._announced(self._process, announce)
+                    if port is not None:
+                        self._url = f"http://127.0.0.1:{port}"
+                        started = await self._healthy(self._process)
+                except (OSError, TimeoutError):
+                    pass
+                if started:
+                    return self._url, self._key
+                exited = self._process is not None and self._process.returncode is not None
+                await self.close()
+                # A child that stopped before it announced is started again: whatever ended it
+                # (a lock another instance holds, a transient spawn failure) may not end the next
+                # one. A child that is alive but silent is the failure it looks like.
+                if not exited or attempt == START_ATTEMPTS - 1:
+                    break
             raise BridgeError("The separate Bridge process could not start.", 503)
+
+    async def _announced(self, child: asyncio.subprocess.Process, token: str) -> int | None:
+        """The loopback port this child announced, or None if it never announced one.
+
+        Only this child can write to the pipe read here, so a port that arrives on it is a port
+        the child holds.
+        """
+        stream = child.stdout
+        if stream is None:
+            return None
+        try:
+            async with asyncio.timeout(START_TIMEOUT):
+                while True:
+                    line = await stream.readline()
+                    if not line:
+                        return None
+                    port = _announcement(line, token)
+                    if port is not None:
+                        # Keep reading for the rest of the child's life: a child that fills this
+                        # pipe blocks on its next write.
+                        self._drainer = asyncio.create_task(_discard(stream))
+                        return port
+        except TimeoutError:
+            return None
+
+    async def _healthy(self, child: asyncio.subprocess.Process) -> bool:
+        """Whether the child answers its health endpoint before this attempt gives up."""
+        async with httpx.AsyncClient(trust_env=False, timeout=0.5) as client:
+            async with asyncio.timeout(START_TIMEOUT):
+                while child.returncode is None:
+                    try:
+                        response = await client.get(
+                            self._url + "/health",
+                            headers={
+                                "Authorization": f"Bearer {self._key}",
+                            },
+                        )
+                        if response.status_code == 200 and response.json() == {"protocol": 1}:
+                            return True
+                    except (httpx.HTTPError, ValueError):
+                        pass
+                    await asyncio.sleep(0.05)
+        return False
 
     async def close(self) -> None:
         """Release only this object's own process and disposable fake data."""
         child = self._process
         self._process = None
+        drainer = self._drainer
+        self._drainer = None
+        if drainer is not None:
+            drainer.cancel()
+            await asyncio.gather(drainer, return_exceptions=True)
         if child is not None:
             if child.stdin is not None:
                 child.stdin.close()
