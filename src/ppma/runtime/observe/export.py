@@ -166,13 +166,14 @@ class Exporter:
             version = max((record.version for record in records), default=0)
         head = await self._ledger.head(space)
         events: list[LedgerEntry] = []
-        while not events or events[-1].seq < head:
+        while head > (events[-1].seq if events else 0):
             page = await self._ledger.read(
                 space, after=events[-1].seq if events else 0, limit=_PAGE
             )
-            if not page:
-                break
-            events.extend(entry for entry in page if entry.seq <= head)
+            reached = [entry for entry in page if entry.seq <= head]
+            if not reached:
+                break  # no progress up to head: stop rather than read the same page again
+            events.extend(reached)
         return Snapshot(version=version, records=records, events=events)
 
     async def write(self, space: str, out: IO[bytes]) -> dict[str, Any]:
@@ -223,14 +224,18 @@ class Exporter:
             "statements": internal_statements,
         }
 
-        members: dict[str, bytes] = {
-            "surfaces/about_me.json": _json(about_me),
-            "surfaces/internal.json": _json(internal_view),
-            **{name: _jsonl(rows) for name, rows in grouped.items()},
-            "commands.jsonl": _jsonl(command_rows),
-            "state/other.jsonl": _jsonl(other),
-            "ledger/events.jsonl": _jsonl([_event(entry) for entry in snapshot.events]),
-        }
+        def serialised() -> dict[str, bytes]:
+            return {
+                "surfaces/about_me.json": _json(about_me),
+                "surfaces/internal.json": _json(internal_view),
+                **{name: _jsonl(rows) for name, rows in grouped.items()},
+                "commands.jsonl": _jsonl(command_rows),
+                "state/other.jsonl": _jsonl(other),
+                "ledger/events.jsonl": _jsonl([_event(entry) for entry in snapshot.events]),
+            }
+
+        # The JSON of a real space is large: build it in a worker thread, off the server's loop.
+        members = await asyncio.to_thread(serialised)
         counts = {
             "about_me": len(about_me["statements"]),
             "internal": len(internal_statements),
@@ -272,7 +277,7 @@ class Exporter:
                         "missing": False,
                     }
                 )
-            members["files/index.json"] = _json(index)
+            members["files/index.json"] = await asyncio.to_thread(_json, index)
             counts["files"] = sum(not item["missing"] for item in index)
             counts["missing_files"] = sum(bool(item["missing"]) for item in index)
 

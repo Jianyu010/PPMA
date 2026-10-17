@@ -5,6 +5,7 @@ decision, a command and its outcome, a skeleton node, a token hash and an import
 zip holds each where ``docs/specs/export-format.md`` says, and nothing else.
 """
 
+import asyncio
 import io
 import json
 import zipfile
@@ -203,3 +204,35 @@ async def test_an_empty_space_exports_an_empty_zip_with_its_manifest() -> None:
     assert set(zipfile.ZipFile(out).namelist()) == MEMBERS
     assert manifest["counts"]["entries"] == manifest["counts"]["events"] == 0
     assert manifest["ledger_head"] == manifest["state_version"] == 0
+
+
+class _RacingLedger(InMemoryEventLedger):
+    """Appends an event before the first page is read: a commit racing the export's head."""
+
+    def __init__(self) -> None:
+        super().__init__(clock=lambda: NOW)
+        self.reads = 0
+
+    async def read(self, space: str, *, after: int = 0, limit: int = 100) -> Any:
+        self.reads += 1
+        if self.reads == 1:
+            await self.append(space, _message("notes.page_saved"))
+        return await super().read(space, after=after, limit=limit)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("seeded", [0, 2])
+async def test_events_recorded_after_the_head_end_the_ledger_read(seeded: int) -> None:
+    state = InMemoryStateStore(clock=lambda: NOW)
+    ledger = _RacingLedger()
+    for _ in range(seeded):
+        await ledger.append(SPACE, _message("notes.page_saved"))
+    exporter = Exporter(
+        state,
+        ledger,
+        InMemoryFileStore(clock=lambda: NOW),
+        Views(state, PluginRegistry(state)),
+        clock=lambda: NOW,
+    )
+    snapshot = await asyncio.wait_for(exporter.snapshot(SPACE), timeout=5)
+    assert [entry.seq for entry in snapshot.events] == list(range(1, seeded + 1))
