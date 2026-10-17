@@ -294,6 +294,29 @@ export const apps = {
     ).then(appsChanged),
 };
 
+// ------------------------------------------------------------------ connectors (bridge, #543)
+//
+// ConnectorOffer { app, distribution, version, description, installed, installed_version,
+//                  compatible: boolean, reason }
+// The connectors this install ships. Adding one installs it in the bridge; it then shows up among
+// the apps to link once its account is connected.
+
+export const connectors = {
+  list: () => live("apps", () => call("GET", "/_local/connectors"), preview.connectors.list),
+  add: (app) =>
+    live(
+      "apps",
+      () => call("POST", `/_local/connectors/${encodeURIComponent(app)}`),
+      () => preview.connectors.add(app),
+    ),
+  remove: (app) =>
+    live(
+      "apps",
+      () => call("DELETE", `/_local/connectors/${encodeURIComponent(app)}`),
+      () => preview.connectors.remove(app),
+    ),
+};
+
 // ------------------------------------------------------------------ imports (bridge, #345)
 //
 // ImportFormat { format_id, label, extensions: string[], description }

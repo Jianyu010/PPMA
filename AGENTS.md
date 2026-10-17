@@ -712,6 +712,18 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   (`ci_gate.AUTO_CLOSED`, the invariants check and `ci_merge.person_reason` are gone), and the
   stable release PR merges on a green automatic gate, which is the release. `ready` stays an
   optional human route; `hold` still stops anything. `ci_gate.py` is shared with the suite.
+- 2026-10-18 — **Connectors are added from the GUI (#543, part 1)**: core `ppma` depends on no
+  connector, and `scripts/install.sh` installs none. It builds the wheel of every connector that
+  declares a `ppma.connectors` entry point (`gcal`, `gmail`) into the tool environment's
+  `share/ppma/connectors/`. In *Link your apps*, *Add a connector* lists what is shipped there.
+  *Add* asks the bridge (`POST /_local/connectors/{app}` → bridge `POST /connectors/{app}`;
+  `ppma_bridge.connector_install`) to unpack that pure-Python wheel into
+  `<bridge data>/site/<app>/` and put it on `sys.path`. Its requirements must already be met by
+  the environment: nothing is resolved or downloaded. The site directory lives outside the tool
+  environment, so an upgrade keeps it, and on start the bridge reinstalls each added connector
+  from the new version's wheel. *Remove* is refused while the connector is linked; its
+  configuration and vault entries stay. Still to come on #543: signed downloads from release
+  assets, and signing a connector's account in from the GUI (until then, `ppma-bridge connect`).
 - 2026-10-18 — **Review follow-ups for the release, live tests and gate queue (#528, #529, #532,
   #513, #436 reviews)**: the release commit also bumps `uv.lock`, takes only this repository's
   `release-pr/` branch, pages release notes past 250 commits, leaves out the previous release PR,
@@ -984,6 +996,20 @@ failure locally with the same target.
   commented on the PR, and a person merges it by hand on its green head. A red `main` after a merge
   (a semantic break between two PRs) is fixed in an ordinary PR. `MERGER=dry-run` (repository
   variable) turns it off.
+- **CI protocol for agents: never skip CI** (#556). Every agent, on every PR:
+  1. Runs `make check` locally before pushing. Never `--no-verify`, never skip, xfail or delete a
+     failing test, never add an import-linter ignore or `# type: ignore` without a reason.
+  2. Marks the PR ready for review so tier 1 runs (drafts get no CI), then waits for it. A red
+     check is a real failure: reproduce it with its `make` target and fix it. A missing or pending
+     check is still queued or broken: find out which (the run's log, the runner), never read it
+     as "nothing ran". The billing-blocked Actions of early October are gone: CI runs on the
+     self-hosted runners (#342).
+  3. Answers every OpenCode review finding on the PR: fixes each must-fix finding and pushes (the
+     new head is reviewed again), replies to each suggestion with the fix or the reason not to.
+  4. Never merges by hand: no `gh pr merge`, no web merge button, no `--admin`, no merging on a
+     red or missing `merge-gate`. The merger merges a green PR on its own. When it is stuck, the
+     agent reads the Gate queue run's `merge` job and tells the owner; only a person merges by
+     hand (the refused-merge case above).
 - **Issue first, PR next.** New work starts as an issue; every PR links one (`Closes #n` or
   `Part of #n`).
 - Behavior change ⇒ update docs in the same PR: `docs/contract.md`, `ARCHITECTURE.md`,
