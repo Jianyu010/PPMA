@@ -49,7 +49,9 @@ dev = [
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-extend-exclude = ["docs/vision"]
+# tools/opencode-review is deployed to the review runner as stdlib-only scripts with its own
+# unittest suite (`make review-tool-test`), so it keeps its own style.
+extend-exclude = ["docs/vision", "tools/opencode-review"]
 
 [tool.ruff.lint]
 select = [

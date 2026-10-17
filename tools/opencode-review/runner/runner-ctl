@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# runner-ctl: start, supervise and inspect the sandboxed GitHub Actions runners on hp-laptop.
+#
+#   runner-ctl ensure             start the relay and every registered instance that is not running (cron, every minute)
+#   runner-ctl boot               same as ensure, after a short wait for the network (cron @reboot)
+#   runner-ctl status             relay, supervisors, and runner connection state
+#   runner-ctl start|stop|restart <instance|all>
+#   runner-ctl logs <instance> [n]
+#   runner-ctl supervise <instance>   (internal) restart loop around the sandboxed run.sh
+#
+# Instances are the directories ~/gh-runner/<name> that contain a configured runner (.runner).
+# Stopping writes ~/gh-runner/state/<name>/disabled so cron does not restart it; start removes it.
+set -uo pipefail
+export PATH=/usr/local/bin:/usr/bin:/bin
+BASE=/home/jump/gh-runner
+APP=/home/jump/opencode-review
+LOGS=$BASE/logs
+RELAY=/home/jump/bin/csi-relay
+mkdir -p "$LOGS"
+
+ts() { date '+%Y-%m-%d %H:%M:%S'; }
+note() { echo "$(ts) $*" >>"$LOGS/runner-ctl.log"; }
+
+instances() {
+  local d
+  for d in "$BASE"/*/; do
+    d=${d%/}
+    [[ -f $d/.runner ]] && basename "$d"
+  done
+}
+
+sup_pid() { cat "$BASE/state/$1/supervisor.pid" 2>/dev/null; }
+sup_alive() { local p; p=$(sup_pid "$1") && [[ -n $p ]] && kill -0 "$p" 2>/dev/null; }
+
+rotate() {  # keep each log under 20 MB, one old copy
+  local f=$1
+  if [[ -f $f && $(stat -c %s "$f") -gt 20000000 ]]; then mv -f "$f" "$f.1"; fi
+}
+
+ensure_relay() {
+  # csi-relay status exits 0 even when stopped, so match its text
+  if ! "$RELAY" status 2>/dev/null | grep -q "running (pid"; then
+    note "csi-relay not running; starting"
+    "$RELAY" start >>"$LOGS/runner-ctl.log" 2>&1 || note "csi-relay start failed"
+  fi
+}
+
+supervise() {
+  local inst=$1 state=$BASE/state/$1 log=$LOGS/$1.log rc
+  mkdir -p "$state"
+  exec 9>"$state/supervisor.lock"
+  flock -n 9 || exit 0  # another supervisor already owns this instance
+  echo $$ >"$state/supervisor.pid"
+  local child=0
+  trap 'note "$inst: supervisor stopping"; [[ $child -gt 0 ]] && kill -TERM "$child" 2>/dev/null; wait; rm -f "$state/supervisor.pid"; exit 0' TERM INT
+  while [[ ! -f $state/disabled ]]; do
+    rotate "$log"
+    find "$BASE/$inst/_diag" -type f -mtime +14 -delete 2>/dev/null
+    echo "$(ts) supervisor: starting runner $inst" >>"$log"
+    "$APP/runner/runner-sandbox" "$inst" ./run.sh >>"$log" 2>&1 9>&- &
+    child=$!
+    wait "$child"; rc=$?
+    child=0
+    echo "$(ts) supervisor: runner $inst exited rc=$rc; restarting in 15s" >>"$log"
+    note "$inst: runner exited rc=$rc"
+    sleep 15
+  done
+  rm -f "$state/supervisor.pid"
+}
+
+start_one() {
+  local inst=$1
+  [[ -f $BASE/$inst/.runner ]] || { echo "no configured runner: $inst"; return 1; }
+  if [[ -f $BASE/state/$inst/disabled && ${FORCE_START:-0} != 1 ]]; then return 0; fi
+  rm -f "$BASE/state/$inst/disabled"
+  if sup_alive "$inst"; then return 0; fi
+  note "$inst: starting supervisor"
+  setsid nohup "$APP/runner/runner-ctl" supervise "$inst" </dev/null >/dev/null 2>&1 &
+}
+
+stop_one() {
+  local inst=$1 p
+  mkdir -p "$BASE/state/$inst"
+  touch "$BASE/state/$inst/disabled"
+  if p=$(sup_pid "$inst") && [[ -n $p ]] && kill -0 "$p" 2>/dev/null; then
+    kill -TERM "$p"
+    for _ in $(seq 30); do kill -0 "$p" 2>/dev/null || break; sleep 1; done
+  fi
+  note "$inst: stopped"
+}
+
+each() {  # each <fn> <instance|all>
+  local fn=$1 target=${2:?instance or all}
+  if [[ $target == all ]]; then
+    for i in $(instances); do "$fn" "$i"; done
+  else
+    "$fn" "$target"
+  fi
+}
+
+case ${1:-status} in
+  ensure)
+    ensure_relay
+    for i in $(instances); do start_one "$i"; done ;;
+  boot)
+    for _ in $(seq 60); do getent hosts api.github.com >/dev/null && break; sleep 5; done
+    note "boot"
+    ensure_relay
+    for i in $(instances); do start_one "$i"; done ;;
+  start) FORCE_START=1 each start_one "${2:-all}" ;;
+  stop) each stop_one "${2:-all}" ;;
+  restart) each stop_one "${2:-all}"; sleep 2; FORCE_START=1 each start_one "${2:-all}" ;;
+  supervise) supervise "${2:?instance}" ;;
+  logs) tail -n "${3:-60}" "$LOGS/${2:?instance}.log" ;;
+  status)
+    "$RELAY" status
+    for i in $(instances); do
+      state=stopped
+      sup_alive "$i" && state="running (supervisor pid $(sup_pid "$i"))"
+      [[ -f $BASE/state/$i/disabled ]] && state="disabled"
+      last=$(grep -hE "Listening for Jobs|Running job|completed with result|Runner connect error|Exiting|exited rc" "$LOGS/$i.log" 2>/dev/null | tail -1)
+      printf '%-12s %s\n%-12s last: %s\n' "$i" "$state" "" "${last:-none}"
+    done ;;
+  *) sed -n '2,13p' "$0"; exit 2 ;;
+esac
