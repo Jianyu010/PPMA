@@ -96,13 +96,13 @@ read it.
    SQLite online backup of `ppma.sqlite` (no torn `-wal`) and a new manifest (PPMA version,
    schema, spaces, time, last commit, every file hash). It checks the copy (`PRAGMA
    integrity_check`; each file copied in this run hashed against the manifest, every listed hash
-   present), then swaps it in with one atomic rename: the manifest names its database file, and
-   renaming `manifest.json.new` over `manifest.json` is the swap. Only then are the old database
-   file and the hashes no manifest names deleted. A failed or interrupted run leaves the old copy
-   whole; the next run removes its leftovers first.
-3. **Files are copied once.** The backup's file store is content-addressed like the data
-   directory's: a run copies only hashes it lacks and, after the swap, drops hashes the new
-   manifest no longer lists, instead of copying every file each time.
+   present), then swaps it in with one atomic rename: each copy is its own directory, and
+   replacing the backup root's `state.json`, which names the current copy, is the swap. Only then
+   is the old copy deleted. A failed or interrupted run leaves the old copy whole; the next run
+   removes its leftovers first.
+3. **Files are copied once.** The file store is content-addressed: a new copy hard-links the
+   files the current copy already holds and copies only new hashes; hashes the new manifest no
+   longer lists go with the old copy, instead of copying every file each time.
 4. **Version bumps need nothing extra.** After an upgrade the next run writes a copy in the new
    version's format and swaps it in like any other run, so the backup always matches the version
    that wrote it. There is no backup upgrade step.
