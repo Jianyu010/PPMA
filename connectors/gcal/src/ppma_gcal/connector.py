@@ -9,6 +9,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+from ppma_bridge.connector_specs import IncompleteSync
 from ppma_bridge.google.http import ProviderError
 from ppma_bridge.sdk import AppRuntime, Clock, SystemClock, ToolCall
 from ppma_bridge.sync import read_value, stable_id, write_value
@@ -173,7 +174,7 @@ class CalendarConnector:
                     with self.runtime.transaction() as conn:
                         pending = conn.execute("SELECT 1 FROM gcal_pending LIMIT 1").fetchone()
                     if pending:
-                        raise ProviderError(502, "Calendar has invalid records queued for retry.")
+                        raise IncompleteSync("Calendar has invalid records queued for retry.")
                     return True
                 except PendingEcho:
                     return False
@@ -197,12 +198,11 @@ class CalendarConnector:
                 try:
                     raw = await self.api.get(upstream_id)
                 except ProviderError as exc:
-                    if exc.status == 429:
-                        raise
                     if exc.status == 404:
                         with self.runtime.transaction() as conn:
                             conn.execute("DELETE FROM gcal_pending WHERE id=?", (identifier,))
                         continue
+                    raise
             result.append(raw)
         return result
 
