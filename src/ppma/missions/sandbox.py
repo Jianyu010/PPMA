@@ -47,6 +47,18 @@ class Sandbox:
         path.mkdir(mode=0o700, exist_ok=True)
         return path
 
+    def workspaces(self) -> tuple[str, ...]:
+        """The dispatch ids with a workspace under the root (directories named by a valid id)."""
+        if not self._root.is_dir():
+            return ()
+        return tuple(
+            sorted(
+                entry.name
+                for entry in self._root.iterdir()
+                if entry.is_dir() and not entry.is_symlink() and is_dispatch_id(entry.name)
+            )
+        )
+
     def remove(self, dispatch_id: str) -> None:
         """Delete the dispatch's workspace tree; a missing workspace is a no-op."""
         shutil.rmtree(self.path(dispatch_id), ignore_errors=True)

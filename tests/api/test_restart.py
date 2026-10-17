@@ -396,7 +396,7 @@ async def test_a_dispatch_cut_off_by_a_restart_runs_again_and_reports_once(
         record = (await v0.records(app, "dispatches/"))[f"dispatches/{dispatch_id}"]
         assert record["status"] == "completed"
         assert record["attempt"] == 2
-        assert (workspace / "notes.txt").read_text(encoding="utf-8") == "half done"
+        assert not workspace.exists(), "the finished dispatch's workspace is removed (#455)"
         updates = await v0.ledger_of_type(app, "ppma.dispatch_updated")
         statuses = [u.payload["status"] for u in updates]
         assert statuses[-4:] == ["queued", "running", "reviewing", "completed"]
