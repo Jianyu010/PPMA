@@ -99,3 +99,50 @@ def test_windows_launcher_never_implicitly_disables_sandbox() -> None:
     assert '$env:PPMA_AGENT_SANDBOX = "off"' in content
     assert "finally {" in content
     assert 'Run \'$binary login\'' in content
+
+
+@pytest.mark.parametrize(
+    ("name", "entry"),
+    [
+        ("claude", ("@anthropic-ai", "claude-code", "cli.js")),
+        ("codex", ("@openai", "codex", "bin", "codex.js")),
+    ],
+)
+def test_windows_npm_cli_uses_node_not_cmd_shell(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str, entry: tuple[str, ...]
+) -> None:
+    monkeypatch.setattr(process, "_windows", lambda: True)
+    shim = tmp_path / f"{name}.cmd"
+    shim.write_text("@echo off")
+    script = tmp_path.joinpath("node_modules", *entry)
+    script.parent.mkdir(parents=True)
+    script.write_text("/* stub */")
+    node = str(tmp_path / "node.exe")
+
+    def which(command: str) -> str | None:
+        return {name: str(shim), "node": node}.get(command)
+
+    monkeypatch.setattr(process.shutil, "which", which)
+    # The schema contains CMD metacharacters, but is never parsed by cmd.exe.
+    argv = (name, "exec", "--json-schema", '{"a":"x&y|z"}')
+    assert process.windows_cli_argv(argv) == (node, str(script), *argv[1:])
+
+
+def test_unknown_windows_cli_batch_shim_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(process, "_windows", lambda: True)
+    shim = tmp_path / "claude.cmd"
+    shim.write_text("@echo off")
+    monkeypatch.setattr(process.shutil, "which", lambda cmd: str(shim))
+    with pytest.raises(OSError, match="cannot be invoked safely"):
+        process.windows_cli_argv(("claude", "-p"))
+
+
+def test_windows_native_executable_is_not_rewritten(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(process, "_windows", lambda: True)
+    executable = str(tmp_path / "codex.exe")
+    monkeypatch.setattr(process.shutil, "which", lambda _: executable)
+    assert process.windows_cli_argv(("codex", "exec", "-")) == (executable, "exec", "-")
