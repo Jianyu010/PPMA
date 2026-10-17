@@ -19,7 +19,7 @@ from ppma_conformance.client import ConformanceClient
 STRICT_MODULES = frozenset({"test_strict_auth"})
 """Modules that run only in strict mode."""
 
-BOTH_MODES = frozenset({"test_auth", "test_linking"})
+BOTH_MODES = frozenset({"test_auth", "test_linking", "test_calendar_connector"})
 """Modules that run in either mode."""
 
 

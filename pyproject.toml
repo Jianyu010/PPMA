@@ -9,7 +9,8 @@ dependencies = [
     "fastapi>=0.115",
     "httpx>=0.27",
     "ppma-contracts",
-    "ppma-bridge",
+    "ppma-bridge[host]",
+    "ppma-gcal",
     "uvicorn>=0.30",
 ]
 
@@ -29,7 +30,7 @@ packages = ["src/ppma"]
 
 # ---------------------------------------------------------------- workspace
 [tool.uv.workspace]
-members = ["contracts", "conformance"]
+members = ["contracts", "conformance", "connectors/*"]
 # The SDK is independently installable: consumers choose their north-contract release.
 # Inheriting this workspace's contract source would force every App onto our HEAD.
 exclude = ["bridge"]
@@ -38,6 +39,7 @@ exclude = ["bridge"]
 ppma-contracts = { workspace = true }
 ppma-conformance = { workspace = true }
 ppma-bridge = { path = "bridge", editable = true }
+ppma-gcal = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -73,11 +75,13 @@ known-first-party = ["ppma", "ppma_contracts", "ppma_conformance"]
 strict = true
 python_version = "3.12"
 plugins = ["pydantic.mypy"]
-mypy_path = ["src", "contracts/src", "conformance/src", "bridge/src"]
+mypy_path = ["src", "contracts/src", "conformance/src", "bridge/src", "connectors/gcal/src"]
 files = [
     "src",
     "bridge/src",
     "bridge/tests",
+    "connectors/gcal/src",
+    "connectors/gcal/tests",
     "contracts/src",
     "conformance/src",
     "contracts/scripts",
@@ -96,7 +100,7 @@ explicit_package_bases = true
 # The repository root goes on sys.path so test modules can import the ``tests`` package by name
 # (e.g. ``from tests.storage import kit``) under ``--import-mode=importlib``.
 pythonpath = ["."]
-testpaths = ["tests", "contracts/tests", "conformance/tests", "bridge/tests"]
+testpaths = ["tests", "contracts/tests", "conformance/tests", "bridge/tests", "connectors"]
 addopts = ["--import-mode=importlib", "-m", "not live", "--strict-markers"]
 markers = ["live: calls a real model provider; needs secrets; excluded by default"]
 
@@ -105,7 +109,7 @@ markers = ["live: calls a real model provider; needs secrets; excluded by defaul
 # One package per component (ADR-0023): api, runtime, core (the Epistemic Core, with its memory
 # surface core.surface), missions, storage (ports + adapters), hyper_agent (ports + adapters), common.
 [tool.importlinter]
-root_packages = ["ppma_bridge", "ppma", "ppma_contracts", "ppma_conformance"]
+root_packages = ["ppma_bridge", "ppma_gcal", "ppma", "ppma_contracts", "ppma_conformance"]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
@@ -218,4 +222,16 @@ forbidden_modules = ["ppma"]
 name = "PPMA never imports the separate Bridge process"
 type = "forbidden"
 source_modules = ["ppma"]
-forbidden_modules = ["ppma_bridge"]
+forbidden_modules = ["ppma_bridge", "ppma_gcal"]
+
+[[tool.importlinter.contracts]]
+name = "Connectors use the contract and SDK, never PPMA"
+type = "forbidden"
+source_modules = ["ppma_gcal"]
+forbidden_modules = ["ppma"]
+
+[[tool.importlinter.contracts]]
+name = "Bridge has no per-App implementation imports"
+type = "forbidden"
+source_modules = ["ppma_bridge"]
+forbidden_modules = ["ppma_gcal"]

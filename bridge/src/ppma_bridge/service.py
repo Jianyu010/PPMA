@@ -13,6 +13,7 @@ from ppma_bridge.models import (
     Descriptor,
     Discovery,
     LinkRequest,
+    NativeStatus,
     SavedLink,
 )
 
@@ -213,7 +214,27 @@ class BridgeService:
             record = next(
                 (item for item in discover(self.discovery) if item.app_id == app_id), None
             )
-            if record is not None and record.address == saved.address:
+            same_connection = record is not None and record.address == saved.address
+            if record is not None and not same_connection:
+                # A hosted connector binds a fresh port after a restart. Only forget
+                # the new endpoint when it confirms the same PPMA/space pairing.
+                try:
+                    state = NativeStatus.model_validate(
+                        await request(
+                            "GET",
+                            record.address + "/_ppma/connection",
+                            record.pairing_key,
+                            pairing=True,
+                        )
+                    )
+                    same_connection = (
+                        state.linked
+                        and state.ppma_url == saved.ppma_url
+                        and state.space == saved.space
+                    )
+                except (BridgeError, ValueError):
+                    pass
+            if record is not None and same_connection:
                 with suppress(BridgeError):
                     await request(
                         "DELETE",

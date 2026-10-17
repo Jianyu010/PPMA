@@ -5,9 +5,9 @@
 RUN := uv run --locked
 
 .DEFAULT_GOAL := check
-.PHONY: check lint fmt types arch test hygiene secrets nightly soak conformance-fake conformance-default contracts contracts-check contracts-breaking conformance contracts-ts
+.PHONY: check lint fmt types arch test hygiene secrets nightly soak conformance-fake conformance-default conformance-linking conformance-connectors contracts contracts-check contracts-breaking conformance contracts-ts
 
-check: lint types arch test conformance-fake conformance-default conformance-linking contracts-check contracts-breaking ## Full gate = CI
+check: lint types arch test conformance-fake conformance-default conformance-linking conformance-connectors contracts-check contracts-breaking ## Full gate = CI
 
 lint: ## Lint + formatting check (ruff)
 	$(RUN) ruff check .
@@ -68,6 +68,9 @@ conformance-default: ## The same suite against the default path (SQLite) on a te
 
 conformance-linking: ## Offline connector link/status/unlink against isolated strict PPMA
 	$(RUN) python scripts/conformance_linking.py
+
+conformance-connectors: ## Calendar sync/execution/restart/echoes on an offline HTTP upstream
+	$(RUN) python -m scripts.conformance_calendar
 
 conformance: ## Phase 2: run the conformance suite against PPMA_BASE_URL
 	$(RUN) pytest --pyargs ppma_conformance.suite

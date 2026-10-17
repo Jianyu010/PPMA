@@ -1,0 +1,226 @@
+"""The real connector and SDK run on fake north HTTP and a fake Calendar REST upstream."""
+
+import asyncio
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from ppma_bridge.client import ContractClient
+from ppma_bridge.google.http import GoogleHTTP
+from ppma_bridge.sdk import AppRuntime, ManualClock
+from ppma_bridge.sync import write_value
+from ppma_gcal import CalendarConnector
+from ppma_gcal.api import CalendarAPI
+from ppma_gcal.models import manifest
+
+from ppma_conformance.fake_calendar import FAKE_TOKEN, FakeCalendar
+from ppma_contracts.envelope import Kind, Message, Source
+from ppma_contracts.ids import new_ulid
+
+NOW = datetime(2026, 10, 17, 12, tzinfo=UTC)
+
+
+class North:
+    def __init__(self) -> None:
+        self.messages: dict[str, dict[str, Any]] = {}
+        self.attempts: list[str] = []
+        self.fail = False
+
+    def reply(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/messages"):
+            messages = json.loads(request.content)["messages"]
+            self.attempts += [message["id"] for message in messages]
+            if self.fail:
+                return httpx.Response(503)
+            self.messages.update((message["id"], message) for message in messages)
+            return httpx.Response(202, json={"accepted": [], "duplicates": []})
+        return httpx.Response(404)
+
+
+class Tokens:
+    async def token(self, *, force: bool = False) -> str:
+        return FAKE_TOKEN
+
+
+def build(
+    path: Path, north: North, upstream: FakeCalendar
+) -> tuple[AppRuntime, ContractClient, CalendarConnector]:
+    client = ContractClient(
+        "http://127.0.0.1:8765",
+        "app-token",
+        space="me",
+        app="gcal",
+        transport=httpx.MockTransport(north.reply),
+    )
+    clock = ManualClock(NOW)
+    runtime = AppRuntime(manifest(), client, path, clock)
+    api = CalendarAPI(
+        GoogleHTTP(
+            "https://www.googleapis.com/calendar/v3",
+            Tokens(),
+            api_path="/calendar/v3",
+            transport=httpx.MockTransport(upstream.respond),
+        )
+    )
+    return runtime, client, CalendarConnector(runtime, api, clock=clock)
+
+
+def command() -> Message:
+    return Message(
+        id=new_ulid(),
+        kind=Kind.COMMAND,
+        type="gcal.add_block",
+        space="me",
+        source=Source(app="ppma", app_version="0"),
+        target="gcal",
+        occurred_at=NOW,
+        expires_at=NOW + timedelta(hours=1),
+        confidence=0.9,
+        rationale="test block",
+        decision_id=new_ulid(),
+        payload={
+            "title": "Test block",
+            "start": "2026-10-18T08:00:00Z",
+            "end": "2026-10-18T09:00:00Z",
+        },
+    )
+
+
+@pytest.mark.anyio
+async def test_sync_pagination_outbox_failure_restart_and_expired_cursor(tmp_path: Path) -> None:
+    north, upstream = North(), FakeCalendar(page_size=1)
+    for identifier in ("a", "b", "c"):
+        upstream.edit(identifier, summary="Test event " + identifier)
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        assert await connector.sync()
+        north.fail = True
+        await runtime.deliver_outbox()
+        first_ids = set(north.attempts)
+        assert len(first_ids) == 3
+    finally:
+        runtime.close()
+        await client.aclose()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        north.fail = False
+        await runtime.deliver_outbox()
+        assert set(north.messages) == first_ids
+        with runtime.transaction() as conn:
+            write_value(conn, "gcal/cursor", "expired")
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert set(north.messages) == first_ids
+        upstream.edit("a", summary="User changed the title")
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert len(north.messages) == 4
+        assert any(
+            message["payload"].get("title") == "User changed the title"
+            for message in north.messages.values()
+        )
+        assert FAKE_TOKEN not in json.dumps(north.messages)
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_command_once_echo_link_and_later_user_edit(tmp_path: Path) -> None:
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        request = command()
+        upstream.drop_insert_response = True
+        await runtime._handle_command(request)
+        await runtime._handle_command(request)
+        await runtime.deliver_outbox()
+        outcome = runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "executed"
+        assert len(upstream.inserts) == 1
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert [message["type"] for message in north.messages.values()] == ["command.outcome"]
+        with runtime.transaction() as conn:
+            echo = conn.execute("SELECT outcome_id FROM gcal_echoes").fetchone()
+            assert echo[0] == outcome.id
+        identifier = connector.upstream_id(request.id)
+        upstream.edit(identifier, summary="User edit after PPMA's write")
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        news = [
+            message
+            for message in north.messages.values()
+            if message["type"] == "gcal.event_changed"
+        ]
+        assert len(news) == 1
+        assert news[0]["payload"]["upstream_id"] == identifier
+        assert news[0]["payload"]["title"] == "User edit after PPMA's write"
+        assert FAKE_TOKEN not in json.dumps(north.messages)
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_crash_after_upstream_insert_is_reconciled_without_inserting_again(
+    tmp_path: Path,
+) -> None:
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    request = command()
+    try:
+        upstream.crash_after_insert = True
+        with pytest.raises(asyncio.CancelledError):
+            await runtime._handle_command(request)
+        assert runtime.recorded_outcome(request.id) is None
+        assert len(upstream.inserts) == 1
+    finally:
+        runtime.close()
+        await client.aclose()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        await runtime._recover()
+        outcome = runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "executed"
+        assert len(upstream.inserts) == 1
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert all(message["type"] == "command.outcome" for message in north.messages.values())
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_full_sync_absence_and_minimal_cancellation_are_facts(tmp_path: Path) -> None:
+    north, upstream = North(), FakeCalendar()
+    upstream.edit("a", summary="Test appointment")
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        await connector.sync()
+        await runtime.deliver_outbox()
+        upstream.records.clear()
+        with runtime.transaction() as conn:
+            write_value(conn, "gcal/cursor", "expired")
+        await connector.sync()
+        await runtime.deliver_outbox()
+        assert any(
+            message["payload"].get("status") == "unavailable" for message in north.messages.values()
+        )
+        upstream.records["a"] = {"id": "a", "status": "cancelled"}
+        with runtime.transaction() as conn:
+            write_value(conn, "gcal/cursor", "expired")
+        await connector.sync()
+        await runtime.deliver_outbox()
+        assert any(
+            message["payload"].get("status") == "cancelled" for message in north.messages.values()
+        )
+    finally:
+        runtime.close()
+        await client.aclose()
