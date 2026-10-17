@@ -130,7 +130,9 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
             raise HTTPException(status_code=503, detail="Unable to save engine settings") from None
 
     @router.post("/_local/engines/{slot}/probe", response_model=EngineView)
-    async def probe_unsaved_engine(slot: Slot, payload: EngineUpdate, response: Response) -> EngineView:
+    async def probe_unsaved_engine(
+        slot: Slot, payload: EngineUpdate, response: Response
+    ) -> EngineView:
         """Test draft credentials without changing the saved provider or its status."""
         response.headers["Cache-Control"] = "no-store"
         try:
