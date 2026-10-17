@@ -13,7 +13,7 @@ these routes answer with these shapes, and the GUI works with no GUI change.**
 
 | Screen | How you get there | What it does |
 |---|---|---|
-| **Feed** (home) | opening PPMA | PPMA's notices, questions and briefs, newest first, questions that need you on top. Answer, dismiss, "Why?". Empty state on day one: "PPMA is listening" + *Link your apps*. Once an app is linked (#480), the home splits: left, the listening dot with each linked app floating around it on a line (dashed and flowing when connected, red with a cross when not; a new app grows out of the dot, an unlinked one sinks into it, the rest glide to new places); right, the feed. Below 900 px the orbit stacks above the feed; reduced motion keeps the apps still. |
+| **Feed** (home) | opening PPMA | PPMA's notices, questions and briefs, newest first, questions that need you on top. Answer, dismiss, "Why?". Empty state on day one: "PPMA is listening" + *Link your apps*. Once an app is linked (#480), the home splits: left, the listening dot with each linked app floating around it on a line (dashed and flowing when connected, red with a cross when not; a new app grows out of the dot, an unlinked one sinks into it, the rest glide to new places); right, the feed. Below 900 px the orbit stacks above the feed; reduced motion keeps the apps still. Under the greeting, *PPMA set some things aside* (#530) shows while an engine is still not cleared for a label it refused (`/_local/status` `flow.refused.recent`: the tally's last 50 refusals with task, engine, level and missing labels), with *Choose what it may see* (Privacy, at the engines); once cleared, it offers *Read again* for imports with `can_read_again`. |
 | **What PPMA knows** | ☰ (top-left) | Read-only (#480): *What you told PPMA* (`about_me` statements with origin `user`), *What PPMA has worked out* (origin `app`, tagged "From your apps", and `inferred`, tagged "Noticed", each with a confidence bar), *Work at hand* (dispatches queued/running/reviewing) and *Work done* (the last 10 finished). Owner routes `GET /v0/spaces/me/memory/views[/about_me]` and `GET /v0/spaces/me/dispatches`. |
 | **Configure your model** | gear (bottom-left) → first item | Main agent: *Claude Code*, *Codex*, *opencode* (logged-in local CLIs) or *API: URL + API key* (+ model). Save, Test connection, status light. Checkbox *Include a System-1 model* → its own URL + key + model. |
 | **Link your apps** | gear → second item | Gray dashed `+` tile. `+` lists compatible apps by name (this computer, network, bridge connectors); a description that is only event types reads as words ("Tells PPMA when: event added, …"). Linking by address is folded away as *Can't find your app? Link it by address (for developers)* (#478). Each linked app is a tile with a light: 🟢 connected, 🟠 disconnected, 🔴 not supported. Tile → details, Unlink. |
@@ -148,11 +148,13 @@ the same shapes later.
 | GET | `/_local/imports/formats` | — | `ImportFormat[]`: PDF, JSON, photos, notes |
 | GET | `/_local/imports` | — | `ImportJob[]`, newest first |
 | POST | `/_local/imports` | multipart: one or more `file` parts | `ImportJob` (202) |
+| POST | `/_local/imports/{import_id}/again` | — | `ImportJob` (202): the same kept files read again as a new import (#530); 404 when the import is unknown |
 
 ```text
 ImportFormat { format_id, label, extensions: string[], description }
 ImportJob    { import_id, file_name, format_id, status: queued | importing | done | failed,
-               detail, events: int | null, created_at, finished_at }
+               detail, events: int | null, created_at, finished_at,
+               can_read_again: bool }   # done/failed with parts that could not be read
 ```
 
 - **One upload is one import.** The picker takes several files at once (`multiple`); they go up in

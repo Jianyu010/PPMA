@@ -161,7 +161,7 @@ async def test_a_health_fact_is_held_from_the_calendar_until_the_owner_clears_it
             "deny": 0,
             "pairs": [{"label": "health", "target": "calendar", "ask": 1, "deny": 0}],
         }
-        assert status["flow"]["refused"] == {"total": 0, "tasks": {}}
+        assert status["flow"]["refused"] == {"total": 0, "tasks": {}, "recent": []}
 
         cleared = await _owner(app, "PUT", "/clearances/health/calendar", {"level": "full"})
         assert (cleared["label"], cleared["level"]) == ("health", "full")

@@ -318,7 +318,29 @@ export const imports = {
       () => preview.imports.upload(list, formatId),
     );
   },
+  /** Read a past import's kept files again as a new import (#530); nothing is uploaded. */
+  again: (importId) =>
+    live(
+      "imports",
+      () => call("POST", `/_local/imports/${encodeURIComponent(importId)}/again`),
+      () => preview.imports.again(importId),
+    ),
 };
+
+// ------------------------------------------------------------------ what PPMA set aside (#530)
+//
+// /_local/status's flow.refused.recent: the engine refusals the tally keeps
+// ({ at, task, engine, level, missing: label[] }). A diagnostic read, not an area of its own: it
+// never changes the connection light, and a PPMA without it reads as "nothing set aside".
+
+export async function refusals() {
+  try {
+    const status = await call("GET", "/_local/status?space=me");
+    return status?.flow?.refused?.recent ?? [];
+  } catch {
+    return preview.refusals();
+  }
+}
 
 // ------------------------------------------------------------------ feed (bridge inbox, #286)
 //

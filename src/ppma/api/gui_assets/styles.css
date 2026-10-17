@@ -236,6 +236,15 @@ button, input, select { font: inherit; color: inherit; }
 .by-address summary { cursor: pointer; font-size: 13px; color: var(--muted); padding: 4px 0; }
 .by-address[open] summary { margin-bottom: 8px; }
 
+/* ---------------------------------------------------------------- what PPMA set aside (#530) */
+
+.blocks:empty { display: none; }
+.blocks { margin: 0 0 20px; }
+.notice-card { border-left: 3px solid var(--orange); }
+.notice-card .card-actions { margin-top: 12px; }
+.again-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 14px; }
+.again-name { min-width: 0; overflow-wrap: anywhere; }
+
 /* ---------------------------------------------------------------- what PPMA knows (#480) */
 
 .knows-btn {

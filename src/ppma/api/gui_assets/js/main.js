@@ -3,6 +3,7 @@
 
 import { memory, onSourceChange, setSetupToken, sources } from "./client.js";
 import { renderApps } from "./apps.js";
+import { renderBlocks } from "./blocks.js";
 import { renderBackup } from "./backup.js";
 import { fill, h, icon } from "./dom.js";
 import { renderFeed } from "./feed.js";
@@ -41,6 +42,7 @@ async function boot() {
   const app = document.getElementById("app");
   const feedRoot = h("main", { class: "feed", id: "feed" });
   const orbitRoot = h("aside", { class: "orbit-side" });
+  const blocksRoot = h("div", { class: "blocks", role: "status" });
   const home = h("div", { class: "home" }, orbitRoot, feedRoot);
   const status = h("div", { class: "conn", role: "status" });
   const menu = h("div", { class: "menu", role: "menu", hidden: true });
@@ -165,7 +167,21 @@ async function boot() {
 
   // With an app linked, the home screen splits: the orbit of linked apps left, the feed right.
   let linked = null; // unknown until the orbit's first app list
-  const feedView = renderFeed(feedRoot, { openApps: () => openSheet("apps"), linked: () => linked });
+  const feedView = renderFeed(feedRoot, { openApps: () => openSheet("apps"), linked: () => linked, notice: blocksRoot });
+  // What PPMA set aside (#530): its button opens Privacy and scrolls to the engines.
+  renderBlocks(blocksRoot, {
+    openPrivacy: () => {
+      openSheet("privacy");
+      let tries = 0;
+      const seek = () => {
+        const target = sheet.querySelector('[data-privacy="engines"]');
+        if (target) target.scrollIntoView({ block: "start" });
+        else if (++tries < 20) setTimeout(seek, 100);
+      };
+      seek();
+    },
+  });
+
   // If the first app list never answers, stop waiting after a moment: show the usual empty state.
   setTimeout(() => {
     if (linked === null) {

@@ -303,7 +303,19 @@ export const imports = {
     jobs.push(job);
     return clone(job);
   },
+  again: async () => {
+    throw new Error("Preview: nothing to read again; the bridge isn't connected.");
+  },
 };
+
+/** ?sample=1: two refusals, as a live install with an uncleared cloud engine has them (#530). */
+export const refusals = async () =>
+  sample
+    ? [
+        { at: minutesAgo(40), task: "ingest.batch_extract", engine: "claude_code", level: "cloud", missing: ["financial", "health", "personal"] },
+        { at: minutesAgo(6), task: "ingest.gate", engine: "claude_code", level: "cloud", missing: ["personal"] },
+      ]
+    : [];
 
 // ------------------------------------------------------------------ flow policy (read-only)
 //

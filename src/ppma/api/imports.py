@@ -183,6 +183,8 @@ def _job(import_id: str, record: dict[str, Any]) -> dict[str, Any]:
         "events": events,
         "created_at": record.get("started_at"),
         "finished_at": record.get("closed_at"),
+        # #530: parts that could not be read (an engine refused them, say) can be read again.
+        "can_read_again": state in ("done", "failed") and bool(failures),
     }
 
 
@@ -207,6 +209,27 @@ def imports_router(dependencies: Sequence[Depends]) -> APIRouter:
         ]
         sessions.sort(key=lambda job: str(job["created_at"] or ""), reverse=True)
         return JSONResponse(sessions, headers={"Cache-Control": "no-store"})
+
+    @router.post("/_local/imports/{import_id}/again", status_code=202)
+    async def again(request: Request, import_id: str, space: str = LOCAL_SPACE) -> JSONResponse:
+        """Read a past import's kept files again as a new session (#530); nothing is uploaded."""
+        views = cast(Views, request.app.state.views)
+        resources = await views.import_items(space, import_id)
+        if not resources:
+            raise HTTPException(status_code=404, detail=f"no import {import_id} to read again")
+        core = cast(Core, request.app.state.core)
+        runtime = cast(Runtime, request.app.state.runtime)
+        lock = uploading.setdefault(space, asyncio.Lock())
+        async with lock:
+            job = await _post_session(
+                core,
+                runtime,
+                space,
+                [(ref.title or ref.uri, ref) for ref in resources],
+                registered,
+                registering,
+            )
+        return JSONResponse(job, status_code=202, headers={"Cache-Control": "no-store"})
 
     @router.post("/_local/imports", status_code=202)
     async def upload(request: Request, space: str = LOCAL_SPACE) -> JSONResponse:
@@ -266,16 +289,27 @@ async def _post(
     registering: asyncio.Lock,
 ) -> dict[str, Any]:
     """Keep the files and post one import session for them; the job as first listed."""
-    async with registering:
-        if id(core) not in registered:
-            await core.register_manifest(MANIFEST)
-            registered.add(id(core))
     resources: list[tuple[str, ResourceRef]] = []
     for name, media, data in files:
         stored = await core.store_file(space, data, mime_type=media, origin_uri=None)
         uri = f"{IMPORTER}://sha256/{stored.file_id}"
         resources.append((name, ResourceRef(uri=uri, mime_type=media, title=name)))
+    return await _post_session(core, runtime, space, resources, registered, registering)
 
+
+async def _post_session(
+    core: Core,
+    runtime: Runtime,
+    space: str,
+    resources: list[tuple[str, ResourceRef]],
+    registered: set[int],
+    registering: asyncio.Lock,
+) -> dict[str, Any]:
+    """Post one import session for files already kept; the job as first listed."""
+    async with registering:
+        if id(core) not in registered:
+            await core.register_manifest(MANIFEST)
+            registered.add(id(core))
     import_id = new_ulid()
     names = ", ".join(name for name, _ in resources)
     messages = [
@@ -286,7 +320,7 @@ async def _post(
             {
                 "import_id": import_id,
                 "source": f"{SOURCE_PREFIX}{names}",
-                "expected": len(files),
+                "expected": len(resources),
             },
         ),
         *(
