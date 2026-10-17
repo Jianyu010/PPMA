@@ -662,6 +662,17 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   path's call policy, lane retry and a per-test cap (`PPMA_LIVE_MAX_CALLS`). `nightly.yml` has a
   `live` job after `soak` on the same runner, agent, model and switch (`SOAK_NIGHTLY`; cap
   `LIVE_MAX_CALLS`, 60); its summary joins the `nightly-failure` issue.
+- 2026-10-18 — **Stable release job (#527, ADR-0021 Amendment 4 points 1, 2, 4)**:
+  `release-ppma.yml` (`scripts/ci_release.py`, REST API only, `ppma-gate`) runs daily at 09:00
+  Asia/Shanghai, on a push touching `pyproject.toml`/`CHANGELOG.md` and on a dispatch (`force`
+  owes a release today). `prepare`: from each release Friday (2026-10-23, then every 14 days) until
+  the root `CHANGELOG.md` has a section dated on or after it, the newest `main` commit whose
+  Nightly passed with the soak and the live tests run gets a release PR from
+  `release-pr/ppma-vX.Y.Z` (candidate + one commit: version minor bump, dated section listing the
+  PRs since the last tag), opened with `PPMA_MERGE_TOKEN`; an open one without `ready` moves to a
+  newer candidate; no candidate opens a "release owed" issue. `ready` on it is the release: the
+  merger merges it even behind `main` (`ci_merge.release_only`) and dispatches the job, and
+  `publish` tags the PR's head `ppma-vX.Y.Z` and publishes the GitHub Release.
 
 ## 3. Read before working
 
@@ -874,7 +885,9 @@ failure locally with the same target.
 4. **Tier 4**: the merger (`gate-queue.yml` `merge`, `scripts/ci_merge.py`, #441) merges the oldest PR
    whose head has a green `merge-gate` and contains `main`, one at a time, then updates the next
    green PR that is behind (label `merge-queue`). It skips drafts and `hold`, and merges a PR that
-   changes CI-sensitive files, ADRs or the invariants only with `ready`. No ruleset enforces it
+   changes CI-sensitive files, ADRs or the invariants only with `ready`. A stable release PR
+   (`release-pr/`, version and CHANGELOG only) merges with `ready` even when behind `main`, and
+   `release-ppma.yml` then tags its head (Amendment 4, #527). No ruleset enforces it
    until the repository is public (owner, 2026-10-17): never merge by hand on a red or missing
    `merge-gate`.
 5. **Tier 5** nightly on `main` (`make nightly`): tier 1, plus the live-model soak (on since

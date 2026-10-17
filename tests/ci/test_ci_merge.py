@@ -337,3 +337,34 @@ def test_dry_run_prints_the_steps_and_writes_nothing(
     assert "would merge #5" in out
     assert "would update #6" in out
     assert gh.writes == []
+
+
+def test_a_release_pr_is_never_behind_so_it_merges_with_ready() -> None:
+    """A stable release PR merges while main moves on (ADR-0021 Amendment 4, #527)."""
+    release = {"sha": "a" * 40, "ref": "release-pr/ppma-v0.1.0"}
+    files = ["CHANGELOG.md", "pyproject.toml"]
+    gh = FakeGitHub(
+        [
+            {**_api_pull(5, behind=True, files=files, labels=(LABEL,)), "head": release},
+            _api_pull(6, behind=True, files=files),  # not on a release branch
+            {
+                **_api_pull(7, behind=True, files=[*files, "src/x.py"]),
+                "head": {"sha": "b" * 40, "ref": "release-pr/ppma-v0.2.0"},
+            },
+        ]
+    )
+    got = {p.number: p for p in facts(gh, REQUIRED)}
+    assert not got[5].behind
+    assert got[5].person is not None  # pyproject.toml: only a person's ready passes it
+    assert got[6].behind
+    assert got[7].behind  # more than the version and the CHANGELOG
+    assert ("merge", 5) in _actions(plan(list(got.values()), can_update=True))
+
+
+def test_a_merged_release_pr_dispatches_the_ppma_release() -> None:
+    gh = FakeGitHub([_api_pull(5, files=["CHANGELOG.md", "pyproject.toml"])])
+    apply(gh, [Step("merge", 5, "a" * 40, "green")], "run")
+    assert gh.writes == [
+        ("PUT", "/pulls/5/merge", {"merge_method": "merge", "sha": "a" * 40}),
+        ("POST", "/actions/workflows/release-ppma.yml/dispatches", {"ref": "main"}),
+    ]

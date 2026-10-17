@@ -32,8 +32,13 @@ One run looks at every open PR into ``main`` and takes at most one step of a sma
   the merger (an update drops ``ready``); it gets the same comment.
 
 After a merge with the workflow's token it dispatches ``release-contracts.yml`` when the PR touched
-``contracts/``, because such a merge starts no push workflow (#443); a merge with the merge token
-pushes to ``main`` and starts the release's own push trigger.
+``contracts/``, and ``release-ppma.yml`` when it touched ``CHANGELOG.md``, because such a merge
+starts no push workflow (#443); a merge with the merge token pushes to ``main`` and starts the
+release's own push trigger.
+
+A stable release PR (``release_only``: a ``release-pr/`` branch that changes only the version and
+the CHANGELOG, ADR-0021 Amendment 4, #527) is never behind: it merges with its ``ready`` while
+``main`` moves on, so the tag stays on the proved candidate plus the bump (``ci_release``).
 
 ``--dry-run`` reads everything and prints the steps it would take, writing nothing. ``plan`` is a
 pure function of the PRs' facts, so the queue's rules are tested without GitHub.
@@ -62,8 +67,9 @@ from scripts.ci_gate import (
 
 QUEUE = "merge-queue"
 BASE = "main"
-RELEASE_WORKFLOW = "release-contracts.yml"
-RELEASE_PATHS = ("contracts/",)
+RELEASES = (("contracts/", "release-contracts.yml"), ("CHANGELOG.md", "release-ppma.yml"))
+RELEASE_BRANCH = "release-pr/"
+RELEASE_FILES = frozenset({"pyproject.toml", "CHANGELOG.md"})
 BEHIND_MARK = "<!-- ci-merge:behind sha={sha} -->"
 CONFLICT_MARK = "<!-- ci-merge:conflict sha={sha} -->"
 REFUSED_MARK = "<!-- ci-merge:refused-{action} sha={sha} -->"
@@ -182,6 +188,13 @@ def gate_state(gh: GitHub, sha: str) -> str:
     return "missing"
 
 
+def release_only(pull: dict[str, Any], files: list[str]) -> bool:
+    """Whether the PR is a stable release PR: a ``release-pr/`` branch changing only the version
+    and the CHANGELOG (``ci_release``), which may merge behind ``main``."""
+    branch = str((pull.get("head") or {}).get("ref") or "")
+    return branch.startswith(RELEASE_BRANCH) and bool(files) and set(files) <= RELEASE_FILES
+
+
 def is_behind(gh: GitHub, sha: str) -> bool:
     """Whether ``sha`` lacks a commit of the current ``main``."""
     data = gh.call("GET", f"/compare/{BASE}...{sha}") or {}
@@ -214,6 +227,7 @@ def facts(gh: GitHub, required: list[str], checks: GitHub | None = None) -> list
             pulls.append(Pull(number, sha, labels, False, gate, False, conflicts=conflicts))
             continue
         pull = gh.pull(number)
+        behind = not release_only(pull, gh.files(number)) and is_behind(gh, sha)
         pulls.append(
             Pull(
                 number,
@@ -221,7 +235,7 @@ def facts(gh: GitHub, required: list[str], checks: GitHub | None = None) -> list
                 labels,
                 False,
                 gate,
-                is_behind(gh, sha),
+                behind,
                 conflicts=pull.get("mergeable") is False,
                 person=person_reason(gh, pull),
             )
@@ -242,8 +256,8 @@ def _comment_once(gh: GitHub, number: int, mark: str, text: str) -> None:
 def apply(gh: GitHub, steps: list[Step], run_url: str, *, dispatch_release: bool = True) -> None:
     """Take the planned steps; a refused merge or update is commented once per head, not raised.
 
-    ``dispatch_release``: dispatch the contracts release after a merge that touched
-    ``contracts/``. Only a merge made with the workflow's token needs it; a merge with the merge
+    ``dispatch_release``: dispatch a release workflow after a merge that touched its path
+    (``RELEASES``). Only a merge made with the workflow's token needs it; a merge with the merge
     token pushes to ``main`` and so starts the release's own push trigger (#443).
     """
     for step in steps:
@@ -266,15 +280,14 @@ def apply(gh: GitHub, steps: list[Step], run_url: str, *, dispatch_release: bool
                     f"A person merges it by hand while `{CONTEXT}` is green. [Run]({run_url})",
                 )
                 continue
-            if dispatch_release and any(path.startswith(RELEASE_PATHS) for path in gh.files(n)):
+            changed = gh.files(n) if dispatch_release else []
+            for prefix, workflow in RELEASES:
+                if not any(path.startswith(prefix) for path in changed):
+                    continue
                 try:
-                    gh.call(
-                        "POST",
-                        f"/actions/workflows/{RELEASE_WORKFLOW}/dispatches",
-                        {"ref": BASE},
-                    )
+                    gh.call("POST", f"/actions/workflows/{workflow}/dispatches", {"ref": BASE})
                 except urllib.error.HTTPError as exc:  # the daily schedule releases it anyway
-                    print(f"merge: could not dispatch {RELEASE_WORKFLOW} ({exc.code})")
+                    print(f"merge: could not dispatch {workflow} ({exc.code})")
         elif step.action == "update":
             # Mark the front before moving it: an updated branch without the marker would let
             # the next run update a second PR while this one is judged again (#521).
