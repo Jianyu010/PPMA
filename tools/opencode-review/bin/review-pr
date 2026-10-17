@@ -1055,9 +1055,14 @@ def start_followup(gh: GitHub, pr_num: int, state: dict) -> dict:
             "delta": None}
 
 
-def carry_forward(gh: GitHub, pr_num: int, sha: str, state: dict, model: str) -> int:
-    """Nothing in the PR's own diff changed since the reviewed commit: restate its verdict."""
+def carry_forward(gh: GitHub, pr_num: int, sha: str, state: dict, model: str,
+                  resolved: set[str] = frozenset()) -> int:
+    """Nothing in the PR's own diff changed since the reviewed commit: restate its verdict
+    (less any finding whose thread was resolved since)."""
     state = json.loads(json.dumps(state))
+    for f in state["findings"]:
+        if f["id"] in resolved and f.get("status") == "open":
+            f.update(status="dismissed", blocking=False)
     prev = state.pop("sha")
     state.pop("reviewed_at", None)
     blocking = [f for f in state["findings"] if f.get("status") == "open" and f.get("blocking")]
@@ -1109,7 +1114,7 @@ def review_pr(gh: GitHub, pr_num: int, force: bool, home: Path, model: str, base
             + ("unknown" if followup["delta"] is None else
                f"{sum(len(v) for v in followup['delta'].values())} line(s)"))
         if followup["delta"] == {} and not force:
-            return carry_forward(gh, pr_num, sha, state, model)
+            return carry_forward(gh, pr_num, sha, state, model, followup["resolved"])
     if not batches:
         body = review_body(sha, "This PR has no textual changes that can be reviewed.", [], [],
                            model, skipped)

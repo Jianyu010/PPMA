@@ -303,6 +303,20 @@ class EndToEnd(unittest.TestCase):
         rp.review_pr(gh, 7, False, Path("."), "m", "u")
         self.assertEqual(len(self.bundles), calls)
         self.assertIn("that review stands", gh.reviews[-1]["body"])
+        self.assertIn("no blocking findings", gh.reviews[-1]["body"])
+
+    def test_carry_forward_honours_a_thread_resolved_since(self):
+        gh = FakeGitHub(OLD, "@@ -1,1 +1,2 @@\n a\n+b")
+        self.model({"summary": "s", "findings": [finding(title="race", line=2)]})
+        rp.review_pr(gh, 7, False, Path("."), "m", "u")
+        self.assertIn("1 blocking", gh.reviews[-1]["body"])
+        gh.threads = [{"isResolved": True, "comments": {"nodes": [
+            {"databaseId": 1, "body": gh.reviews[-1]["comments"][0]["body"], "author": {"login": "github-actions"}}]}}]
+        gh.head = NEW
+        gh.compare = {"status": "ahead", "files": [{"filename": "other.py", "patch": "@@ -0,0 +1 @@\n+x"}]}
+        rp.review_pr(gh, 7, False, Path("."), "m", "u")
+        self.assertIn("that review stands", gh.reviews[-1]["body"])
+        self.assertIn("no blocking findings", gh.reviews[-1]["body"])
         self.assertEqual(rp.decode_state(gh.reviews[-1]["body"])["round"], 2)
         self.assertTrue(rp.already_reviewed(gh, 7, "c" * 40))
 
