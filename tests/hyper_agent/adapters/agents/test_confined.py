@@ -54,7 +54,7 @@ def test_macos_profile_denies_writes_but_the_writable_paths(tmp_path: Path) -> N
     writable_rule = f'(allow file-read* file-write* (subpath "{_real(workspace)}"))'
     # Seatbelt's last matching rule wins: the deeper workspace comes after the data dir.
     assert profile.index(hidden_rule) < profile.index(writable_rule)
-    assert f'(allow file-write* (prefix "{_real(tmp_path)}/.engine.json"))' in profile
+    assert f'(allow file-read* file-write* (prefix "{_real(tmp_path)}/.engine.json"))' in profile
     assert "(deny network*)" not in profile
 
 
@@ -199,3 +199,99 @@ def test_a_confined_child_reads_no_database_and_writes_only_its_workspace(
     ]
     assert not (outside / "f").exists()
     assert (workspace / "f").read_text() == "kept"
+
+
+def test_macos_closes_a_private_tree_but_what_the_engine_reads(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    engine = home / ".local" / "bin"
+    argv = confined(
+        _CMD,
+        (),
+        writable=(tmp_path / "ws",),
+        writable_prefixes=(home / ".engine.json",),
+        private=(home,),
+        readable=(engine,),
+        platform="darwin",
+        which=_which("sandbox-exec"),
+        environ={},
+    )
+    profile = argv[2]
+    closed = f'(deny file-read* (subpath "{_real(home)}"))'
+    opened = f'(allow file-read* (subpath "{_real(engine)}"))'
+    prefix = f'(allow file-read* file-write* (prefix "{_real(home)}/.engine.json"))'
+    assert profile.index(closed) < profile.index(opened) < profile.index(prefix)
+
+
+def test_linux_empties_a_private_tree_and_binds_back_what_the_engine_reads(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    engine = home / ".local" / "bin"
+    engine.mkdir(parents=True)
+    argv = confined(
+        _CMD,
+        (),
+        writable=(),
+        private=(home,),
+        readable=(engine,),
+        platform="linux",
+        which=_which("bwrap"),
+        environ={},
+    )
+    pairs = list(itertools.pairwise(argv))
+    assert pairs.index(("--tmpfs", _real(home))) < pairs.index(("--ro-bind", _real(engine)))
+
+
+def test_a_prefix_inside_a_hidden_path_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="inside a hidden path"):
+        confined(
+            _CMD,
+            (tmp_path,),
+            writable=(),
+            writable_prefixes=(tmp_path / "x.json",),
+            platform="darwin",
+            which=_which("sandbox-exec"),
+            environ={},
+        )
+
+
+_READER = """
+import sys
+from pathlib import Path
+for path in map(Path, sys.argv[1:]):
+    try:
+        path.read_text()
+        print(path.name, "ok")
+    except OSError:
+        print(path.name, "denied")
+"""
+
+
+def test_a_confined_child_reads_nothing_private_but_what_it_was_given(tmp_path: Path) -> None:
+    reason = _sandbox_unusable(tmp_path)
+    if reason is not None:
+        pytest.skip(reason)
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / "engine").mkdir()
+    (home / ".ssh" / "id_key").write_text("secret")
+    (home / "engine" / "login").write_text("token")
+    argv = confined(
+        (
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            _READER,
+            str(home / ".ssh" / "id_key"),
+            str(home / "engine" / "login"),
+        ),
+        (),
+        writable=(tmp_path / "ws",),
+        private=(home,),
+        readable=(home / "engine",),
+        environ={},
+    )
+    ran = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=60)
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout.split("\n")[:2] == ["id_key denied", "login ok"]

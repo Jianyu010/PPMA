@@ -103,26 +103,42 @@ DEVICE_WRITES = (
 """Device files any process writes to (Seatbelt filters); everything else outside is read-only."""
 
 
+_HIDDEN, _PRIVATE, _READABLE, _WRITABLE = "hidden", "private", "readable", "writable"
+_TIE = {_PRIVATE: 0, _READABLE: 1, _WRITABLE: 2, _HIDDEN: 3}
+"""On a tie (the same depth) the stricter rule comes last, so it wins; hidden always wins."""
+
+_SEATBELT = {
+    _HIDDEN: "(deny file-read* file-write* (subpath {}))",
+    _PRIVATE: "(deny file-read* (subpath {}))",
+    _READABLE: "(allow file-read* (subpath {}))",
+    _WRITABLE: "(allow file-read* file-write* (subpath {}))",
+}
+
+
 def confined_profile(
     hidden: Sequence[str],
     writable: Sequence[str],
     *,
     network: bool,
     prefixes: Sequence[str] = (),
+    private: Sequence[str] = (),
+    readable: Sequence[str] = (),
 ) -> str:
-    """A Seatbelt profile: no writes but ``writable`` and ``prefixes``, no reads or writes of
-    ``hidden``.
+    """A Seatbelt profile: no writes but ``writable`` and ``prefixes``; no reads or writes of
+    ``hidden``; no reads under ``private`` but ``readable``, ``writable`` and ``prefixes``.
 
     Seatbelt applies the last matching rule (checked with ``sandbox-exec`` on macOS 26), so the
     path rules go shallowest first: the deeper of two nested paths decides. Prefix rules come
-    before them, so a prefix never uncovers a hidden path.
+    last; ``confined`` refuses a prefix inside a hidden path, so one never uncovers it.
     """
     rules = ["(version 1)(allow default)(deny file-write*)"]
     rules.append(f"(allow file-write* {' '.join(DEVICE_WRITES)})")
-    rules += [f"(allow file-write* (prefix {_seatbelt_string(path)}))" for path in prefixes]
-    for path, is_hidden in _by_depth(hidden, writable):
-        verb = "deny" if is_hidden else "allow"
-        rules.append(f"({verb} file-read* file-write* (subpath {_seatbelt_string(path)}))")
+    paths = {_HIDDEN: hidden, _PRIVATE: private, _READABLE: readable, _WRITABLE: writable}
+    for path, kind in _by_depth(paths):
+        rules.append(_SEATBELT[kind].format(_seatbelt_string(path)))
+    rules += [
+        f"(allow file-read* file-write* (prefix {_seatbelt_string(path)}))" for path in prefixes
+    ]
     if not network:
         rules.append("(deny network*)")
     return "".join(rules)
@@ -134,6 +150,8 @@ def confined(
     *,
     writable: Sequence[Path],
     writable_prefixes: Sequence[Path] = (),
+    private: Sequence[Path] = (),
+    readable: Sequence[Path] = (),
     network: bool = True,
     platform: str = sys.platform,
     which: Callable[[str], str | None] = shutil.which,
@@ -141,24 +159,34 @@ def confined(
 ) -> tuple[str, ...]:
     """``argv`` wrapped so the child cannot read ``hidden`` and writes only inside ``writable``.
 
-    ``writable_prefixes`` are files an engine saves by writing a sibling and renaming it over the
-    file (``~/.claude.json`` with its ``.lock`` and ``.tmp.*``): every path that starts with one
-    is writable on macOS. bubblewrap has no prefix, so on Linux only the existing file is bound;
-    such an engine may then fail to save its own state. Raises ``SandboxUnavailable`` like
-    ``sandboxed``; ``PPMA_AGENT_SANDBOX=off`` returns ``argv``.
+    ``private`` are trees (the user's home) whose contents the child may not read, except under
+    ``readable`` (what the engine needs to start: its binary, its login), ``writable`` and
+    ``writable_prefixes``. ``writable_prefixes`` are files an engine saves by writing a sibling
+    and renaming it over the file (``~/.claude.json`` with its ``.lock`` and ``.tmp.*``): every
+    path that starts with one is readable and writable on macOS. bubblewrap has no prefix, so on
+    Linux only the existing file is bound; such an engine may then fail to save its own state.
+    Raises ``SandboxUnavailable`` like ``sandboxed``, ``ValueError`` for a prefix inside a hidden
+    path; ``PPMA_AGENT_SANDBOX=off`` returns ``argv``.
     """
     command = tuple(argv)
     if environ.get(SANDBOX_ENV) == "off":
         return command
     hide = [os.path.realpath(path) for path in hidden]
     write = [os.path.realpath(path) for path in writable]
+    closed = [os.path.realpath(path) for path in private]
+    read = [os.path.realpath(path) for path in readable]
     # The parent is resolved, not the file: a prefix need not exist yet.
     prefixes = [os.path.join(os.path.realpath(p.parent), p.name) for p in writable_prefixes]
+    for prefix in prefixes:
+        if any(Path(prefix).is_relative_to(path) for path in hide):
+            raise ValueError(f"writable prefix {prefix} lies inside a hidden path")
     if platform == "darwin":
         _refuse_exposed_secrets(environ)
         tool = which("sandbox-exec")
         if tool is not None:
-            profile = confined_profile(hide, write, network=network, prefixes=prefixes)
+            profile = confined_profile(
+                hide, write, network=network, prefixes=prefixes, private=closed, readable=read
+            )
             return (tool, "-p", profile, *command)
     elif platform.startswith("linux"):
         tool = which("bwrap")
@@ -169,17 +197,30 @@ def confined(
             if not network:
                 wrapper.append("--unshare-net")
             # Mounts stack in order: shallowest first, so the deeper of two nested paths wins.
-            for path, is_hidden in _by_depth(hide, [*prefixes, *write]):
-                if os.path.exists(path):
-                    wrapper += ["--tmpfs", path] if is_hidden else ["--bind", path, path]
+            # A private or hidden tree is an empty tmpfs; what is readable is bound back read-only.
+            paths = {
+                _HIDDEN: hide,
+                _PRIVATE: closed,
+                _READABLE: read,
+                _WRITABLE: [*prefixes, *write],
+            }
+            for path, kind in _by_depth(paths):
+                if not os.path.exists(path):
+                    continue
+                if kind in (_HIDDEN, _PRIVATE):
+                    wrapper += ["--tmpfs", path]
+                elif kind == _READABLE:
+                    wrapper += ["--ro-bind", path, path]
+                else:
+                    wrapper += ["--bind", path, path]
             return (*wrapper, "--", *command)
     raise _unavailable(platform)
 
 
-def _by_depth(hidden: Sequence[str], writable: Sequence[str]) -> list[tuple[str, bool]]:
-    """Each path with whether it is hidden, shallowest first; on a tie hidden comes last (wins)."""
-    paths = [(path, False) for path in writable] + [(path, True) for path in hidden]
-    return sorted(paths, key=lambda item: (len(Path(item[0]).parts), item[1]))
+def _by_depth(paths: Mapping[str, Sequence[str]]) -> list[tuple[str, str]]:
+    """Each path with its kind, shallowest first; on a tie the stricter kind comes last."""
+    found = [(path, kind) for kind, listed in paths.items() for path in listed]
+    return sorted(found, key=lambda item: (len(Path(item[0]).parts), _TIE[item[1]]))
 
 
 def _refuse_exposed_secrets(environ: Mapping[str, str]) -> None:

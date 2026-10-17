@@ -12,6 +12,7 @@ per mission, confined to its workspace (#164).
 import json
 import logging
 import os
+import shutil
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -84,6 +85,24 @@ CLAUDE_ENGINE_FILES = (Path.home() / ".claude.json",)
 """Files the ``claude`` CLI saves by a sibling ``.lock``/``.tmp.*`` and a rename (same probe):
 writable as path prefixes (``_sandbox.confined``)."""
 
+CLAUDE_ENGINE_READS = (
+    Path.home() / ".local" / "bin",
+    Path.home() / ".local" / "share" / "claude",
+    Path.home() / "Library" / "Keychains",
+)
+"""What a mission's ``claude`` must read under the home directory, which is otherwise closed to
+it: the installer's binary and its versions, and the macOS keychain files that hold its login
+(secrets in them stay behind the keychain's own access rules). Found with ``sandbox-exec`` on
+2026-10-17: ``claude -p`` answered with only these readable; ``~/.ssh`` and ``~/Documents`` were
+not."""
+
+
+def engine_reads(command: str = "claude") -> tuple[Path, ...]:
+    """``CLAUDE_ENGINE_READS`` plus the directory the ``claude`` on PATH really lives in."""
+    found = shutil.which(command)
+    extra = (Path(os.path.realpath(found)).parent,) if found is not None else ()
+    return (*CLAUDE_ENGINE_READS, *extra)
+
 
 def check_agent_sandbox() -> None:
     """Run ``true`` inside the agent sandbox once, so a missing or unusable one fails at startup.
@@ -106,7 +125,14 @@ def check_mission_sandbox(workspace_root: Path, hidden: Sequence[Path]) -> None:
     if os.environ.get(SANDBOX_ENV) == "off":
         return
     try:
-        probe = confined(("true",), hidden, writable=(workspace_root,), environ=os.environ)
+        probe = confined(
+            ("true",),
+            hidden,
+            writable=(workspace_root,),
+            private=(Path.home(),),
+            readable=engine_reads(),
+            environ=os.environ,
+        )
     except SandboxUnavailable as exc:
         raise ValueError(f"--agent claude-code: {exc}") from exc
     _run_probe(probe)
@@ -183,6 +209,7 @@ def mission_harness(
     sandbox is tried once now (``workspace_root`` holds the workspaces), so a host where it does
     not run fails at startup."""
     check_mission_sandbox(workspace_root, hidden)
+    reads = engine_reads()
 
     def agent_for(workspace: Path) -> Agent:
         def sandbox(
@@ -193,6 +220,9 @@ def mission_harness(
                 hidden,
                 writable=(workspace, *CLAUDE_ENGINE_STATE),
                 writable_prefixes=CLAUDE_ENGINE_FILES,
+                # The rest of the user's files are not the mission's: no ~/.ssh, no Documents.
+                private=(Path.home(),),
+                readable=reads,
                 environ=environ,
             )
 
