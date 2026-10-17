@@ -24,7 +24,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ppma.api.apps import Apps, apps_router
 from ppma.api.auth import Authenticator, Principal, Role
-from ppma.api.engine_settings import router_for
+from ppma.api.engine_settings import owner_proof_router, router_for
 from ppma.api.gui import mount_gui
 from ppma.api.imports import imports_router
 from ppma.api.local import LocalState, local_router, loopback_only
@@ -494,5 +494,6 @@ def create_app(
     if engine_settings is not None:
         if setup_token is None:
             raise ValueError("Engine settings require the install owner token")
+        app.include_router(owner_proof_router(setup_token=setup_token))
         app.include_router(router_for(engine_settings, setup_token=setup_token))
     return app

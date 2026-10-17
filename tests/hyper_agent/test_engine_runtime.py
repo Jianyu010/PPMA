@@ -71,6 +71,8 @@ def _ask(*, s1: bool = False) -> AskRequest:
         question="test",
         shape=OptionsShape(("yes", "no")) if s1 else TextShape(),
         budget=AskBudget(max_seconds=1),
+        # General information: every engine may see it, whatever its trust (ADR-0033).
+        sensitivity=frozenset({"general"}),
     )
 
 
@@ -504,3 +506,48 @@ def test_keychain_delete_uses_installation_namespace(
     left.delete("main")
     assert left.get("main") is None
     assert right.get("main") == "right-secret"
+
+
+def test_owner_proof_verifies_attached_ppma_without_exposing_token(tmp_path: Path) -> None:
+    """The desktop can authenticate an attached server without giving it a key."""
+    import hashlib
+    import hmac
+
+    from ppma.api.engine_settings import owner_proof_router
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    app = FastAPI()
+    app.include_router(owner_proof_router(setup_token=manager.setup_token))
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    challenge = "ad" * 32
+    expected = hmac.new(
+        manager.setup_token.encode("utf-8"),
+        bytes.fromhex(challenge),
+        hashlib.sha256,
+    ).hexdigest()
+
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 12345)) as client:
+        response = client.get("/_local/engines/owner-proof", params={"challenge": challenge})
+        assert response.status_code == 200
+        assert response.json() == {"proof": expected}
+        assert response.headers["cache-control"] == "no-store"
+        assert manager.setup_token not in response.text
+        # Proof must never authorize unrelated settings requests.
+        assert client.get("/_local/engines").status_code == 401
+        assert (
+            client.get("/_local/engines/owner-proof", params={"challenge": "short"}).status_code
+            == 422
+        )
+        assert (
+            client.get(
+                "/_local/engines/owner-proof",
+                params={"challenge": challenge},
+                headers={"origin": "https://untrusted.example"},
+            ).status_code
+            == 403
+        )
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("192.0.2.44", 12345)) as remote:
+        assert (
+            remote.get("/_local/engines/owner-proof", params={"challenge": challenge}).status_code
+            == 403
+        )

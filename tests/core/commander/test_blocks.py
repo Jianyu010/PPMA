@@ -5,7 +5,8 @@ import json
 from typing import Any
 
 from ppma.core.commander.plans import Plan, Step, StepCommand, install
-from ppma.core.commander.wakes import APP_REF_PREFIX, WokeBy, woke_by_from
+from ppma.core.commander.wakes import APP_REF_PREFIX, WokeBy, render_woke_by, woke_by_from
+from ppma.core.surface.entry import Unplaced
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma.storage.adapters.memory import InMemoryStateStore
@@ -134,6 +135,20 @@ def test_woke_by_resolves_entries_work_plans_and_apps() -> None:
     assert block["work"][0]["answer"] == {"status": "executed"}
     assert [item["id"] for item in block["plans"]] == ["p1"]
     assert block["refs"] == ["ev7"]
+
+
+def test_woke_by_names_the_app_an_unplaced_response_came_in() -> None:
+    # #428: the model is told to send `ui.*` to the app the event came in; WOKE_BY names it.
+    unplaced = entry("s4").model_copy(
+        update={"unplaced": Unplaced(presupposes="an invitation PPMA sent", app=SHELL)}
+    )
+    refs = ("s4", "unplaced:s4", f"from:{SHELL}")
+    woke_by = woke_by_from([], kinds=("surface_change", "unplaced"), refs=refs)
+    block = json.loads(render_woke_by(woke_by, entries={"s4": unplaced}, work={}, plans={}))
+    assert block["came_in"] == [SHELL]
+    assert block["refs"] == []
+    assert block["entries"][0]["unplaced"] == "an invitation PPMA sent"
+    assert block["entries"][0]["came_in"] == SHELL
 
 
 def test_woke_by_from_folds_wake_records_without_duplicates() -> None:

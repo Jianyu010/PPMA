@@ -554,6 +554,7 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     pair, so the Commander decides again on what it held (#437); `deny` and `ask` never wake.
     `ask` starts a pair over: a hold under `deny` leaves no pending record, so after `deny` →
     `ask` → `full` the held work is decided again on the next wake, as before #437.
+    A `ui.*` command to an app the waking event came in is not checked (ADR-0033 Amendment 1).
 
 ## 15. Concurrency, ordering, failures
 
