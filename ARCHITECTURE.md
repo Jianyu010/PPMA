@@ -47,7 +47,7 @@ hints at the component or port closest to them.
 |---|---|---|---|---|
 | **North** | Apps: native apps (App SDK), or existing third-party apps through `ppma-bridge` connectors | The user's world: facts in, commands out | **North contract v0** (`docs/contract.md`), public and versioned | Built; bridge planned (#137) |
 | **West** | Agents that *consult* PPMA (a chat agent, the user's assistant) | Read-only use of memory; what they do comes back as ordinary events from the north (ADR-0020) | Memory views, `explain`, `recall` (planned), exposed over MCP | Views and `explain` built; `recall` and MCP planned (#94) |
-| **East** | Third-party agents (Claude Code, Codex, opencode, …) | Work PPMA *delegates*: autonomous, bounded, results are proposals | HyperAgent's `Harness` port, called by Missions | One bounded call per dispatch (ADR-0022); containers planned (#164) |
+| **East** | Third-party agents (Claude Code, Codex, opencode, …) | Work PPMA *delegates*: autonomous, bounded, results are proposals | HyperAgent's `Harness` port, called by Missions | One bounded call per dispatch (ADR-0022); with live Claude Code, a confined process per mission (#164); containers planned |
 | **South** | Model vendors (LLM, VLM, JEV); storage backends (SQLite; Mem0-like systems only as a derived index) | What PPMA *runs on*: no autonomy, called and answered | HyperAgent's `ask` port; Storage ports | Built (fake, record/replay, headless Claude Code, OpenAI-compatible; SQLite) |
 
 **How other software plugs in.** As an app (north: the contract, or a bridge connector), as a
@@ -109,14 +109,16 @@ Runtime ──► Storage     read ports (ledger follow for /stream, timer recon
 
 **One process today.** `ppma serve` runs API, Runtime, Epistemic Core, Missions, HyperAgent's side
 of each call and the storage adapters together, as async tasks on lanes; SQLite is a library writing
-a file. Separate processes are the apps, the bridge (when built) and remote model vendors. The
-separation between components is functional, enforced by import rules, not by process walls.
+a file. Separate processes are the apps, the bridge (when built), remote model vendors and agent
+child processes: headless Claude Code, and with it each mission's tool-using agent, which runs in an
+OS sandbox that walls it off from PPMA's config and data dirs (#164). Between PPMA's own
+components the separation is functional, enforced by import rules, not by process walls.
 
 Planned splits, each cheap once components are reached through Protocols (#152):
 
 | Split | Why | Issue |
 |---|---|---|
-| Missions run outside PPMA's process, ideally in a container | A tool-using third-party agent must not run inside PPMA; invariant 4 is only as strong as that wall | #164 |
+| Missions in a container (a process in an OS sandbox since #164) | A tool-using third-party agent must not run inside PPMA; invariant 4 is only as strong as that wall | #164 |
 | Local engines (S1, VLM) as their own servers; HyperAgent is the client | GPU resources, latency, and health data that never leaves the machine | #165 |
 | A separate API front | Only when PPMA serves many users | #166 |
 
@@ -297,7 +299,9 @@ modules and their record shapes; its §12 lists where the code deviates from the
   basis refs, #368).
 - **Agents** (`hyper_agent/adapters/agents/`) ─ `fake` (scriptable per task; every test),
   headless Claude Code (`claude -p`, the development agent), OpenAI-compatible, record/replay, a
-  routing table by task and media class; missions run as one `mission.run` ask (`AskHarness`).
+  routing table by task and media class; missions run as one `mission.run` ask (`AskHarness`), or,
+  with live Claude Code, as that ask of a tool-using agent in its own confined process
+  (`WorkspaceHarness`, #164).
 
 ### Missions — `src/ppma/missions/` (scope: ADR-0029; tracker #172)
 
@@ -310,12 +314,18 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   artifacts that are missing or outside the workspace). The Runtime's `dispatches` module runs the
   lifecycle: running → reviewing → result submitted to the `dispatches` lane. A dispatch's record
   keeps its envelope, so a run a restart cut off runs again in the same sandbox (#171).
+- **Isolation (#164, ADR-0029 decision 8):** with live `--agent claude-code` a mission runs in its
+  own process, Claude Code with file tools only (`Read`, `Write`, `Edit`, `Glob`, `Grep`; no Bash,
+  no web) in its workspace, under `_sandbox.confined`: it cannot read PPMA's config or data dir and
+  writes only to the workspace and the engine's own state. The worker's deadline kills the
+  process group, so nothing the agent started outlives the mission. Record/replay and the other
+  agents keep the in-process `AskHarness`, which runs no tools.
 - **Envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline, stop
   conditions. The Core decides it; the Runtime assembles it. Missions get context as data in the
   envelope and never read memory.
 - **Planned:** long-lived missions bound to entries, with a lifetime the Core extends or ends on
   evidence and routing rules applied after the doorbell (#170) and their lifetime across a restart
-  (#171, after #170); runs isolated outside PPMA's process (#164).
+  (#171, after #170); missions in containers.
 - **Not here:** deciding to start, extend or end a mission, and reviewing its proposals (Epistemic
   Core); lanes and timers (Runtime); talking to agents and models (HyperAgent).
 
@@ -350,7 +360,7 @@ calls two ports:
 | Port | Shape | Adapters |
 |---|---|---|
 | `Agent.ask` | `AskRequest` (task, instructions, question, labelled context blocks, attachments, tools, budget, an answer shape: text, JSON schema or closed options) → `AskAnswer` (text, JSON or option probabilities; `calibrated`; provenance; usage; calls) | `fake` (scriptable per task; every test), headless Claude Code (`claude -p`), OpenAI-compatible (`llm_client`), record/replay (cassette), a routing table by task and media class |
-| `Harness.run` | DispatchEnvelope → DispatchResult | `AskHarness`: one `mission.run` ask of the configured agent |
+| `Harness.run` | DispatchEnvelope → DispatchResult | `AskHarness`: one `mission.run` ask of the configured agent; `WorkspaceHarness`: the same ask of a tool-using agent made for the mission's workspace (#164) |
 
 An agent that runs as a child process (headless Claude Code) runs inside an OS sandbox
 (`adapters/agents/_sandbox.py`: macOS `sandbox-exec`; Linux `bwrap` with its own PID and user
@@ -359,7 +369,10 @@ namespaces, nested ones disabled) that hides PPMA's config dir, where the owner 
 environment cannot be hidden (same-user processes read each other's exec-time environment), so
 the agent refuses to run while `PPMA_OWNER_TOKEN` is set. Every caller names the paths to hide
 (`hidden` is required); with no sandbox the agent fails at startup (`build_agent`) unless the
-owner sets `PPMA_AGENT_SANDBOX=off`. Walling a tool-using harness off from PPMA's state is #164.
+owner sets `PPMA_AGENT_SANDBOX=off`. Bootstrap also hides the data dir (the database, imported
+files) from every agent child. A mission's tool-using agent runs under the stricter
+`_sandbox.confined`: it may write only to its workspace and the engine's own state (#164); the
+runner kills an agent's whole process group on a timeout or cancellation.
 
 A closed-option ask is the System-1 shape (a JEV-class model answers it with a calibrated
 probability, `calibrated=True`); an LLM answers `calibrated=False` and the Core's calibration
