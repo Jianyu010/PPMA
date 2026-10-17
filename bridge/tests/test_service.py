@@ -7,29 +7,11 @@ from typing import Any
 
 import pytest
 from ppma_bridge import service as module
-from ppma_bridge.compatibility import compatible
 from ppma_bridge.local import BridgeError, LinkStore, local_url
 from ppma_bridge.models import AppLink, LinkRequest, SavedLink
 from ppma_bridge.service import BridgeService
 
 KEY = "pairing-key-for-tests-" * 2
-
-
-@pytest.mark.parametrize(
-    ("version", "expected"),
-    [
-        ("0.2.0", False),
-        ("0.3.0", True),
-        ("0.4.0", True),
-        ("0.5.0", True),
-        ("1.0.0", False),
-        ("0.99.0", False),
-        ("invalid", False),
-    ],
-)
-def test_contract_compatibility_uses_installed_version(version: str, expected: bool) -> None:
-    assert compatible(1, version) is expected
-    assert not compatible(2, version)
 
 
 @pytest.fixture
@@ -327,3 +309,17 @@ def test_link_store_save_does_not_follow_predictable_temp_symlink(tmp_path: Path
     store.save()
     assert target.read_text(encoding="utf-8") == "untouched"
     assert json.loads(path.read_text(encoding="utf-8")) == {}
+
+
+def test_supported_contracts_run_from_the_oldest_to_the_shipped_one() -> None:
+    from ppma_bridge.service import supported_contract
+
+    import ppma_contracts
+
+    assert supported_contract("0.3.0")
+    assert supported_contract(ppma_contracts.__version__)
+    assert not supported_contract("0.2.0")
+    assert not supported_contract("99.0.0")
+    assert not supported_contract("not-a-version")
+    assert supported_contract("0.3"), "a short version is padded"
+    assert supported_contract("0.4.0rc1"), "a suffix is ignored"

@@ -1,0 +1,38 @@
+{
+  "$defs": {
+    "Sensitivity": {
+      "description": "How sensitive an event type's information is (ADR-0033 decision 1).\n\nAn event type with no label, declared or set by the owner, counts as ``health``,\n``financial`` and ``personal`` at once. ``general`` needs no clearance.",
+      "enum": [
+        "health",
+        "financial",
+        "personal",
+        "general"
+      ],
+      "title": "Sensitivity",
+      "type": "string"
+    }
+  },
+  "description": "The owner's label for one event type in a space.",
+  "properties": {
+    "sensitivity": {
+      "$ref": "#/$defs/Sensitivity"
+    },
+    "set_at": {
+      "format": "date-time",
+      "title": "Set At",
+      "type": "string"
+    },
+    "type": {
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "type",
+    "sensitivity",
+    "set_at"
+  ],
+  "title": "LabelSetting",
+  "type": "object"
+}

@@ -15,6 +15,9 @@ from ppma_contracts import __version__
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
 
+STREAM_START_TIMEOUT = 10
+"""Seconds to wait for the stream's response headers; also the client's connect budget."""
+
 
 class FakeLinkApp:
     """Pairing endpoint plus a real north stream consumer and app.status reporter."""
@@ -62,9 +65,18 @@ class FakeLinkApp:
                     }
                 elif self.path == "/_ppma/connection" and method == "PUT":
                     data = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-                    app.disconnect()
-                    app.connection = json.loads(data)
-                    app.connect()
+                    try:
+                        app.disconnect()
+                        app.connection = json.loads(data)
+                        app.connect()
+                    except RuntimeError as exc:
+                        # A stream that never starts or never stops answers a status instead of
+                        # escaping this handler: the bridge must read a defined failure to roll
+                        # back on, and the fixture must not keep a link it never streamed for a
+                        # later close() to trip over.
+                        app.connection = None
+                        status = 502
+                        body = {"detail": str(exc)}
                 elif self.path == "/_ppma/connection" and method == "DELETE":
                     app.disconnect()
                     app.connection = None
@@ -103,7 +115,13 @@ class FakeLinkApp:
         self._started.clear()
         self._reader = threading.Thread(target=self._run, daemon=True)
         self._reader.start()
-        if not self._started.wait(10):
+        if not self._started.wait(STREAM_START_TIMEOUT):
+            # Stop the reader before reporting. Left running, it would surface as a teardown
+            # error from close() and hide why the stream never started.
+            try:
+                self.disconnect()
+            except RuntimeError as exc:
+                raise RuntimeError(f"fake connector stream did not start ({exc})") from exc
             raise RuntimeError("fake connector stream did not start")
 
     def _run(self) -> None:
@@ -117,7 +135,11 @@ class FakeLinkApp:
 
         async def read() -> None:
             async with (
-                httpx.AsyncClient(trust_env=False, timeout=None) as client,
+                # A stream has no read timeout, but a connect that never answers must not wedge
+                # the reader thread.
+                httpx.AsyncClient(
+                    trust_env=False, timeout=httpx.Timeout(None, connect=STREAM_START_TIMEOUT)
+                ) as client,
                 client.stream(
                     "GET",
                     f"{connection['ppma_url']}/v0/spaces/{connection['space']}/stream",
@@ -136,8 +158,11 @@ class FakeLinkApp:
             done, _ = await asyncio.wait((reader, stopped), return_when=asyncio.FIRST_COMPLETED)
             if reader in done:
                 reader.result()
-        except httpx.HTTPError:
-            self.errors.append("fake connector stream failed")
+        except (httpx.HTTPError, httpx.StreamError) as exc:
+            # StreamError (a RuntimeError, not an HTTPError) is what httpx raises when the stream
+            # object is closed under the reader, so catching HTTPError alone would leave the
+            # reader dying with a traceback while ``errors`` stayed empty.
+            self.errors.append(f"fake connector stream failed: {exc!r}")
         finally:
             reader.cancel()
             stopped.cancel()

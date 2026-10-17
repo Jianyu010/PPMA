@@ -26,6 +26,9 @@ EXPECTED_ROUTES = {
     ("GET", "/v0/spaces/{space}/dispatches"),
     ("GET", "/v0/spaces/{space}/dispatches/{dispatch_id}"),
     ("GET", "/v0/spaces/{space}/decisions/{decision_id}/explain"),
+    ("GET", "/v0/spaces/{space}/flow"),
+    ("PUT", "/v0/spaces/{space}/flow/clearances/{label}/{target}"),
+    ("PUT", "/v0/spaces/{space}/flow/labels/{type}"),
 }
 
 _OPENAPI = Path(__file__).resolve().parents[1] / "generated" / "openapi.json"

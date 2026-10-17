@@ -320,3 +320,157 @@ async def test_the_notice_never_goes_to_another_app(tmp_path: Path) -> None:
 
         await v0.wait_for(missed)
         assert not await _commands(app)
+
+
+@pytest.mark.anyio
+async def test_a_ui_command_may_name_the_unplaced_entry_as_its_premise(tmp_path: Path) -> None:
+    """The model's honest ask names the unplaced entry in ``premises`` (as live models do): it
+    issues, and the Core adds no notice of its own. A ``ui.*`` premise that resolves to nothing
+    is still withheld (#262 live check)."""
+
+    def ask(request: AskRequest) -> dict[str, Any]:
+        ids = _unplaced_ids(request)
+        return v0.decide(
+            [
+                {
+                    "target": "notes",
+                    "type": UI_ASK,
+                    "args": {"question": "I have no record of this invitation. Is it on?"},
+                    "about": [],
+                    "premises": ids,
+                    "confidence": 0.8,
+                    "reason": "only the user knows",
+                    "expires_at": None,
+                },
+                {
+                    "target": "notes",
+                    "type": UI_NOTIFY,
+                    "args": {"title": "Sent", "body": "Your invitation went out."},
+                    "about": ids,
+                    "premises": ["cmd-never-sent"],
+                    "confidence": 0.8,
+                    "reason": "follows up a sent command",
+                    "expires_at": None,
+                },
+            ]
+        )
+
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract(v0.record("Alex: 2pm works")),
+            "ingest.jurisdiction": _unplaced_jurisdiction(v0.observe(0, confidence=0.8)),
+            "command.decide": ask,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event(REPLY, payload={"text": "2pm works"}))
+        asked = (await v0.stream_until(app, lambda m: m.type == UI_ASK))[-1]
+        assert [m.type for m in await _commands(app)] == [UI_ASK], "no Core notice"
+        assert asked.decision_id is not None
+        notes = await _unmet_notes(app, asked.decision_id)
+        assert len(notes) == 1
+        assert "cmd-never-sent" in notes[0]
+
+
+@pytest.mark.anyio
+async def test_an_unplaced_response_still_teaches_existing_entries(tmp_path: Path) -> None:
+    """Jurisdiction finds the reply unplaced and reinforces an existing entry with it: the
+    reinforce applies (owner, ADR-0032 Amendment 1 point 2 deferred: learn from every event), and
+    only the entry the reply created is marked."""
+
+    def jurisdiction(request: AskRequest) -> dict[str, Any]:
+        existing = [e["id"] for e in v0.surface_entries(request)]
+        if not existing:
+            return v0.jurisdiction(v0.observe(0, confidence=0.8))
+        return _unplaced_jurisdiction(
+            v0.observe(0, confidence=0.8),
+            {"verb": "reinforce", "args": {"entry": existing[0], "record": 0}, "reason": "more"},
+        )
+
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract(v0.record("Tennis with Alex")),
+            "ingest.jurisdiction": jurisdiction,
+            "command.decide": v0.SILENT_DECIDE,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Tennis"}))
+
+        async def one_entry() -> bool:
+            return len(await v0.records(app, "surface/entries/")) == 1
+
+        await v0.wait_for(one_entry)
+        ((key, before),) = (await v0.records(app, "surface/entries/")).items()
+        await v0.post(app, v0.event(REPLY, payload={"text": "2pm works"}))
+        notice = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
+
+        after = (await v0.records(app, "surface/entries/"))[key]
+        assert len(after["evidence"]) == len(before["evidence"]) + 1
+        assert not after.get("unplaced")
+        (marked,) = await _unplaced_entries(app)
+        assert marked["entry_id"] != before["entry_id"]
+        assert notice.decision_id is not None
+
+
+@pytest.mark.anyio
+async def test_the_episode_of_an_unplaced_response_says_what_the_event_said(
+    tmp_path: Path,
+) -> None:
+    """With no entry kept, the Core's episode carries what the event says, not a generic line,
+    and the notice names the presupposition once."""
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract(v0.record("Jordan cannot make Saturday")),
+            "ingest.jurisdiction": _unplaced_jurisdiction(),
+            "command.decide": v0.SILENT_DECIDE,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event(REPLY, payload={"text": "sorry, can't"}))
+        notice = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
+
+        (entry,) = await _unplaced_entries(app)
+        assert entry["claim"]["text"] == "Jordan cannot make Saturday"
+        body = notice.payload["body"]
+        assert body.count("no record of") == 1
+        assert PRESUPPOSES in body
+
+
+@pytest.mark.anyio
+async def test_a_blank_unplaced_answer_changes_nothing(tmp_path: Path) -> None:
+    """``unplaced: [" "]`` names nothing: the event is placed, and its reinforce still applies."""
+
+    def jurisdiction(request: AskRequest) -> dict[str, Any]:
+        existing = [e["id"] for e in v0.surface_entries(request)]
+        if not existing:
+            return v0.jurisdiction(v0.observe(0, confidence=0.8))
+        reinforce = {"verb": "reinforce", "args": {"entry": existing[0], "record": 0}}
+        return {"apply": [{**reinforce, "reason": "more"}], "deviations": [], "unplaced": [" "]}
+
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract(v0.record("Tennis with Alex")),
+            "ingest.jurisdiction": jurisdiction,
+            "command.decide": v0.SILENT_DECIDE,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Tennis"}))
+
+        async def evidence(count: int) -> bool:
+            entries = await v0.records(app, "surface/entries/")
+            return any(len(e["evidence"]) == count for e in entries.values())
+
+        await v0.wait_for(lambda: evidence(1))
+        await v0.post(app, v0.event(REPLY, payload={"text": "2pm works"}))
+        await v0.wait_for(lambda: evidence(2))
+        assert not await _unplaced_entries(app)

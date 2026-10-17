@@ -47,7 +47,7 @@ hints at the component or port closest to them.
 |---|---|---|---|---|
 | **North** | Apps: native apps (App SDK), or existing third-party apps through `ppma-bridge` connectors | The user's world: facts in, commands out | **North contract v0** (`docs/contract.md`), public and versioned | Built; bridge planned (#137) |
 | **West** | Agents that *consult* PPMA (a chat agent, the user's assistant) | Read-only use of memory; what they do comes back as ordinary events from the north (ADR-0020) | Memory views, `explain`, `recall` (planned), exposed over MCP | Views and `explain` built; `recall` and MCP planned (#94) |
-| **East** | Third-party agents (Claude Code, Codex, opencode, …) | Work PPMA *delegates*: autonomous, bounded, results are proposals | HyperAgent's `Harness` port, called by Missions | One bounded call per dispatch (ADR-0022); containers planned (#164) |
+| **East** | Third-party agents (Claude Code, Codex, opencode, …) | Work PPMA *delegates*: autonomous, bounded, results are proposals | HyperAgent's `Harness` port, called by Missions | One bounded call per dispatch (ADR-0022); with live Claude Code, a confined process per mission (#164); containers planned |
 | **South** | Model vendors (LLM, VLM, JEV); storage backends (SQLite; Mem0-like systems only as a derived index) | What PPMA *runs on*: no autonomy, called and answered | HyperAgent's `ask` port; Storage ports | Built (fake, record/replay, headless Claude Code, OpenAI-compatible; SQLite) |
 
 **How other software plugs in.** As an app (north: the contract, or a bridge connector), as a
@@ -68,8 +68,11 @@ door will be the second. The south and east ports stay internal and unversioned.
 | **Common** | Types that cross a component boundary, Protocols, domain-free utilities; does no work | `common/` (empty until #152) | Planned (#152) |
 
 Also in this repo, outside `src/ppma`: `contracts/` (the published north contract), `conformance/`
-(black-box contract tests against any backend URL), and the planned `bridge/` package
-(`ppma-bridge`: connectors, the inbox, the vault; imports only `ppma_contracts`, #137).
+(black-box contract tests against any backend URL), the `bridge/` package
+(`ppma-bridge`: linking today; the inbox and the vault planned; imports only `ppma_contracts`,
+#137), and `connectors/`: one package per existing app (`connectors/eventkit`: macOS Calendar and
+Reminders, #402), each importing only `ppma_contracts`; nothing in `ppma` or the bridge imports a
+connector (layout proposed on #391).
 
 **Composition root.** `bootstrap/` is not a component box. It is the one place that chooses which
 concrete parts run (fake, SQLite, an LLM adapter; selected by `--profile`) and connects them. The
@@ -109,14 +112,16 @@ Runtime ──► Storage     read ports (ledger follow for /stream, timer recon
 
 **One process today.** `ppma serve` runs API, Runtime, Epistemic Core, Missions, HyperAgent's side
 of each call and the storage adapters together, as async tasks on lanes; SQLite is a library writing
-a file. Separate processes are the apps, the bridge (when built) and remote model vendors. The
-separation between components is functional, enforced by import rules, not by process walls.
+a file. Separate processes are the apps, the bridge (when built), remote model vendors and agent
+child processes: headless Claude Code, and with it each mission's tool-using agent, which runs in an
+OS sandbox that walls it off from PPMA's config and data dirs (#164). Between PPMA's own
+components the separation is functional, enforced by import rules, not by process walls.
 
 Planned splits, each cheap once components are reached through Protocols (#152):
 
 | Split | Why | Issue |
 |---|---|---|
-| Missions run outside PPMA's process, ideally in a container | A tool-using third-party agent must not run inside PPMA; invariant 4 is only as strong as that wall | #164 |
+| Missions in a container (a process in an OS sandbox since #164) | A tool-using third-party agent must not run inside PPMA; invariant 4 is only as strong as that wall | #164 |
 | Local engines (S1, VLM) as their own servers; HyperAgent is the client | GPU resources, latency, and health data that never leaves the machine | #165 |
 | A separate API front | Only when PPMA serves many users | #166 |
 
@@ -129,7 +134,7 @@ Planned splits, each cheap once components are reached through Protocols (#152):
 | Deciding auto-execute vs ask the user | Whoever executes the command: the app, or the bridge executor (policy table, ADR-0006) |
 | How confident a command is | Epistemic Core, `calibration` |
 | Which app a command targets | Epistemic Core, action phase; learned playbook memory (ADR-0018) |
-| What may leave PPMA, and to whom | Epistemic Core, `gate` (flow policy, #137), re-checked by the bridge; toward engines, HyperAgent trust levels (#159) |
+| What may leave PPMA, and to whom | Epistemic Core, `core/flow` (flow policy, ADR-0033, rule 13), re-checked by the bridge (planned); toward engines, HyperAgent trust levels (#159) |
 | Signing in to Google or Strava | The bridge's vault |
 | Showing the user a question | The inbox app, or any app that renders `ui.*` itself |
 | An LLM, VLM or JEV call | A HyperAgent port plus an adapter |
@@ -221,6 +226,11 @@ The persistent, doorbell-triggered daemon.
   envelope and a run `attempt`, the new attempt reuses its sandbox, and after three cut-off attempts
   (or for a record with no kept envelope) it is marked failed (#171).
 
+The Runtime availability observer serializes polls separately from projection reads;
+recording a transition through the doorbell does not hold the projection lock.
+Local settle retries observation failures and cannot declare quiet while they persist.
+The observation cursor is process-local, so startup reconstructs it from ledger history.
+
 Runtime executes routing and lifecycle. It never decides domain truth or commits state.
 
 **Profiles (ADR-0031).** `ppma serve` runs the **default path**: SQLite in the data directory
@@ -277,6 +287,13 @@ modules and their record shapes; its §12 lists where the code deviates from the
   per-command validation records an unknown tool as an unmet capability and issues the rest;
   `about` binds commands, dispatches and plans to entries; plans are committed timers (effect
   steps issue with no model call); the exit check decides keep, act or let go.
+- **Flow policy** (`core/flow/`, ADR-0033) ─ every entry records the `(app, type)` of the events
+  that shaped it; labels come from the manifests' `sensitivity` and the owner's labels (unknown
+  counts as every sensitive label); the Commander withholds a command whose flow (its bound
+  entries, the wake's entries, or the whole surface when it binds nothing) carries a label its
+  target is not cleared for, and records an undecided pair as a pending flow (rule 13); a `ui.*`
+  command to the app the waking event came in is not checked (ADR-0033 Amendment 1). The
+  owner reads and pins clearances on `/v0/spaces/{space}/flow` (`core/facade/flow.py`).
 - **Facade** (`core/facade/`) ─ `EpistemicCore` behind the `Core` Protocol the Runtime holds: one
   commit per handle with an optimistic version, wakes as `surface/wake/*` records consumed by the
   Commander's commit (coalescing and restart recovery follow from state), fired timers completed
@@ -291,7 +308,9 @@ modules and their record shapes; its §12 lists where the code deviates from the
   basis refs, #368).
 - **Agents** (`hyper_agent/adapters/agents/`) ─ `fake` (scriptable per task; every test),
   headless Claude Code (`claude -p`, the development agent), OpenAI-compatible, record/replay, a
-  routing table by task and media class; missions run as one `mission.run` ask (`AskHarness`).
+  routing table by task and media class; missions run as one `mission.run` ask (`AskHarness`), or,
+  with live Claude Code, as that ask of a tool-using agent in its own confined process
+  (`WorkspaceHarness`, #164).
 
 ### Missions — `src/ppma/missions/` (scope: ADR-0029; tracker #172)
 
@@ -304,12 +323,18 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   artifacts that are missing or outside the workspace). The Runtime's `dispatches` module runs the
   lifecycle: running → reviewing → result submitted to the `dispatches` lane. A dispatch's record
   keeps its envelope, so a run a restart cut off runs again in the same sandbox (#171).
+- **Isolation (#164, ADR-0029 decision 8):** with live `--agent claude-code` a mission runs in its
+  own process, Claude Code with file tools only (`Read`, `Write`, `Edit`, `Glob`, `Grep`; no Bash,
+  no web) in its workspace, under `_sandbox.confined`: it cannot read PPMA's config or data dir and
+  writes only to the workspace and the engine's own state. The worker's deadline kills the
+  process group, so nothing the agent started outlives the mission. Record/replay and the other
+  agents keep the in-process `AskHarness`, which runs no tools.
 - **Envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline, stop
   conditions. The Core decides it; the Runtime assembles it. Missions get context as data in the
   envelope and never read memory.
 - **Planned:** long-lived missions bound to entries, with a lifetime the Core extends or ends on
   evidence and routing rules applied after the doorbell (#170) and their lifetime across a restart
-  (#171, after #170); runs isolated outside PPMA's process (#164).
+  (#171, after #170); missions in containers.
 - **Not here:** deciding to start, extend or end a mission, and reviewing its proposals (Epistemic
   Core); lanes and timers (Runtime); talking to agents and models (HyperAgent).
 
@@ -344,7 +369,7 @@ calls two ports:
 | Port | Shape | Adapters |
 |---|---|---|
 | `Agent.ask` | `AskRequest` (task, instructions, question, labelled context blocks, attachments, tools, budget, an answer shape: text, JSON schema or closed options) → `AskAnswer` (text, JSON or option probabilities; `calibrated`; provenance; usage; calls) | `fake` (scriptable per task; every test), headless Claude Code (`claude -p`), OpenAI-compatible (`llm_client`), record/replay (cassette), a routing table by task and media class |
-| `Harness.run` | DispatchEnvelope → DispatchResult | `AskHarness`: one `mission.run` ask of the configured agent |
+| `Harness.run` | DispatchEnvelope → DispatchResult | `AskHarness`: one `mission.run` ask of the configured agent; `WorkspaceHarness`: the same ask of a tool-using agent made for the mission's workspace (#164) |
 
 An agent that runs as a child process (headless Claude Code) runs inside an OS sandbox
 (`adapters/agents/_sandbox.py`: macOS `sandbox-exec`; Linux `bwrap` with its own PID and user
@@ -353,7 +378,10 @@ namespaces, nested ones disabled) that hides PPMA's config dir, where the owner 
 environment cannot be hidden (same-user processes read each other's exec-time environment), so
 the agent refuses to run while `PPMA_OWNER_TOKEN` is set. Every caller names the paths to hide
 (`hidden` is required); with no sandbox the agent fails at startup (`build_agent`) unless the
-owner sets `PPMA_AGENT_SANDBOX=off`. Walling a tool-using harness off from PPMA's state is #164.
+owner sets `PPMA_AGENT_SANDBOX=off`. Bootstrap also hides the data dir (the database, imported
+files) from every agent child. A mission's tool-using agent runs under the stricter
+`_sandbox.confined`: it may write only to its workspace and the engine's own state (#164); the
+runner kills an agent's whole process group on a timeout or cancellation.
 
 A closed-option ask is the System-1 shape (a JEV-class model answers it with a calibrated
 probability, `calibrated=True`); an LLM answers `calibrated=False` and the Core's calibration
@@ -364,13 +392,18 @@ Routing (which agent answers which task, and which one reads which media class) 
 in `bootstrap`, and the task names are one registry: `hyper_agent/ports/tasks.py` holds `Task`
 and `check_route_key`. Every `AskRequest.task` comes from `Task`, and `RoutingAgent` checks each
 table key (and `Profile.routing` each mapping key) at construction, so a misspelt task or media
-class fails at startup instead of routing silently to the default agent. The fake agent is used by
+class fails at startup instead of routing silently to the default agent. **Engine trust**
+(ADR-0033, #159): the Core stamps every ask and dispatch envelope with the sensitivity labels of
+what informed it (`ports/trust.py`; unstamped counts as every sensitive label), and the engine
+behind each agent sits in a `ClearedAgent` that refuses, before sending, a request its trust level
+(`local`, `approved-cloud`, `cloud`; `--agent-trust`, `--agent-clear`) is not cleared for; the
+refusal is a permanent failure the Core records. The fake agent is used by
 all tests and by `ppma serve --profile fake`, the mock backend app repos develop against. The
 ports are internal and unversioned until they need to be published.
 
 **In HyperAgent** (planned, #162): routing and fallback chains (#156), vendor translation, strict
 answer validation and honest provenance (#155), timeouts, retries and budgets (#157; no rate limits, ADR-0028 Amendment 1),
-record/replay per service class (#158), engine trust levels (#159), shadow runs (#160), and a
+record/replay per service class (#158), shadow runs (#160), and a
 conformance kit every adapter must pass (#161). **Never in HyperAgent:** the System-1 → System-2
 escalation decision, calibration (invariant 10), context selection, deciding what is true, committing.
 The core says *what* it asks (task, schema, structured context); HyperAgent decides *how* to phrase it
@@ -414,7 +447,7 @@ import only `common` and the component's own `_common`). Until then, CI enforces
 |---|---|---|
 | API | `api.app`, `api.sse`, `api.auth`, `api.local` (`/_local` observation), `api.gui` | `recall` read route and MCP (ADR-0020, #94) |
 | Runtime | `runtime.service`, `lanes`, `delivery`, `dispatches`; `runtime.ingress.{doorbell, router}`; `runtime.timers.{activation, scheduler}`; `runtime.observe.{tap, activity, owed}` | command delivery/expiry recovery (#92) |
-| Epistemic Core | `core.core` (the `Core` seam), `triggers`, `decisions`, `records`, `observations`, `calibration`, `expiry`, `commit`, `credentials` (app tokens as committed records, ADR-0030), `dispatch_diagnostics`, `asking`, `views`; `core.facade` (facade: `commits`, `events`, `wake`, `timers`, `imports`); `core.surface.*` (entry, primitives, verbs, categories, render, chunking, size); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, tools, wakes, work) | flow-policy check (#137); media routing live; Codex/opencode agents |
+| Epistemic Core | `core.core` (the `Core` seam), `triggers`, `decisions`, `records`, `observations`, `calibration`, `expiry`, `commit`, `credentials` (app tokens as committed records, ADR-0030), `flow` (labels, clearances, rule 13; ADR-0033), `dispatch_diagnostics`, `asking`, `views`; `core.facade` (facade: `commits`, `events`, `wake`, `timers`, `imports`, `flow`); `core.surface.*` (entry, primitives, verbs, categories, render, chunking, size); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, tools, wakes, work) | bridge re-check of flow policy (#137); media routing live; Codex/opencode agents |
 | Missions | `missions.sandbox`, `worker`, `staging` | scope (#169); long-lived missions (#170); durability (#171); isolation (#164) |
 | Storage | `storage.ports.read`, `write`; `storage.adapters.memory`, `sqlite` | other backends; a derived index builder |
 | HyperAgent | `hyper_agent.ports.{types, harness, errors, ask, tasks}`; `hyper_agent.adapters.agents.{fake, claude_code, _sandbox, openai_compat, llm_client, replay, routing}`, `adapters.harnesses.ask`, `adapters.replay.cassette` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
@@ -538,7 +571,7 @@ call with an optimistic version (plan §9.1).
   basis, visible, and the other commands still issue (rule 9). A user request whose wake issued
   nothing user-facing gets a Core `ui.notify` acknowledgement (rule 2). An effect bound to an
   `unplaced` entry, or whose declared `premises` resolve to nothing on record, is withheld as
-  unmet; an unplaced entry no `ui.*` command names gets a Core `ui.notify` (rule 12, ADR-0032).
+  unmet (a `ui.*` command may name an unplaced entry as its premise); an unplaced entry no `ui.*` command names gets a Core `ui.notify` (rule 12, ADR-0032).
 - **Confidence** (invariant 10): every command passes the calibrator before it is emitted (the
   suite's priors per command type, `--calibration`; ADR-0013); the model's own number never leaves
   PPMA. Deadlines come from `ExpiryPolicy`; a command already past its deadline is withheld.
@@ -564,11 +597,11 @@ call with an optimistic version (plan §9.1).
 - **Bridge** (planned, #137). `ppma-bridge` is a package in this repo that imports only
   `ppma_contracts`. To PPMA each connector is an ordinary app; the bridge takes over the app-side duties
   (execution policy, outcomes, expiry) for apps that cannot, and hosts the shared inbox.
-- **Flow policy** (planned, #137, #159). Sensing is open: every app feeds one memory. Egress is
-  cleared: each event type carries a sensitivity label, the user pins which labels may flow to which
-  app or engine, and the Gate checks every command, rationale, resource answer and mission envelope
-  against them through provenance. HyperAgent applies the same clearances to model vendors and
-  third-party agents.
+- **Flow policy** (ADR-0033; #137, #159). Sensing is open: every app feeds one memory. Egress is
+  cleared: each event type carries a sensitivity label, the owner pins which labels may flow to which
+  app, and the Commander withholds every command (and plan step) whose provenance carries a label
+  its target is not cleared for. HyperAgent applies the same labels to model vendors and
+  third-party agents (trust levels, #159); the bridge will repeat the app check outbound.
 - **Chat** (ADR-0020, Proposed). PPMA runs no chat loop and puts no gate in front of a chat. If the user
   wants to chat, a goal-oriented agent the user chose does it; PPMA is that agent's read-only memory pool
   (views, `explain`, and a new additive `recall` route), reached through an MCP server, and it never
@@ -664,3 +697,12 @@ filtered by principal and flow policy (#137).
 
 Decided on 2026-10-13, ADRs still to write: the bridge and connectors (#137), flow policy (#137),
 HyperAgent's scope (#153), Missions (#169), component boundaries and `common` (#152).
+
+### Local engine configuration (#289)
+
+The default CLI uses configured engines behind a stable `Agent.ask` proxy, wired by
+`bootstrap`; Core/Missions do not import concrete adapters. The GUI local settings
+API updates that proxy for subsequent calls without restarting PPMA. Credentials
+live in the native OS vault, configuration JSON contains no provider keys, and the
+settings API uses the same owner token as strict auth. `--profile fake` remains
+offline. See `docs/specs/hyperagent-runtime-settings.md`.

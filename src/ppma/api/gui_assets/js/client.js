@@ -28,6 +28,11 @@ export function setSetupToken(token) {
   setupToken = token || null;
 }
 
+/** Owner credentials are held in memory only, never URL or persistent storage. */
+export function hasSetupToken() {
+  return Boolean(setupToken);
+}
+
 /** Which backend answered each area last: { mode: "live" | "preview", reason: string | null }. */
 export const sources = {
   engines: { mode: "preview", reason: "not checked yet" },
@@ -106,7 +111,10 @@ async function call(method, path, body) {
     throw new Missing(`this PPMA does not serve ${area} yet`, response.status, detail);
   }
   if (response.status === 401 && !setupToken) {
-    throw new Missing("open PPMA from its app to change settings (no setup token)", 401);
+    throw new Missing("PPMA desktop app is not ready to configure models", 401);
+  }
+  if (response.status === 401 && path.startsWith("/_local/engines")) {
+    throw new PpmaError(401, "PPMA needs to reconnect. Restart the desktop app and try again.");
   }
   if (!response.ok) throw new PpmaError(response.status, await detailOf(response));
   return response.status === 204 ? null : response.json();
@@ -143,18 +151,22 @@ const PROBE = { probe: true };
 
 export const engines = {
   list: () => live("engines", () => call("GET", "/_local/engines"), preview.engines.list, PROBE),
-  update: (slot, change) =>
-    live(
-      "engines",
-      () => call("PUT", `/_local/engines/${slot}`, change),
-      () => preview.engines.update(slot, change),
-    ),
-  test: (slot) =>
-    live(
-      "engines",
-      () => call("POST", `/_local/engines/${slot}/test`),
-      () => preview.engines.test(slot),
-    ),
+  health: () => live("engines", () => call("GET", "/_local/engines/health"), preview.engines.list),
+  // Engine settings are security-sensitive and must never claim to save or test
+  // against an in-memory preview. Retry discovery when the backend comes online.
+  update: async (slot, change) => {
+    if (sources.engines.mode === "preview") await engines.list();
+    if (sources.engines.mode !== "live") {
+      throw new PpmaError(503, "PPMA is not ready. Open or restart its desktop app and retry Save.");
+    }
+    return call("PUT", `/_local/engines/${slot}`, change);
+  },
+  test: async (slot) => {
+    if (sources.engines.mode !== "live") {
+      throw new PpmaError(503, "PPMA is not ready. Save your model in the desktop app before testing.");
+    }
+    return call("POST", `/_local/engines/${slot}/test`);
+  },
 };
 
 // ------------------------------------------------------------------ apps (bridge, #290)

@@ -8,7 +8,7 @@ loaders serve the exit check. Reads only, through ``StateReader``.
 
 import logging
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from pydantic import ValidationError
@@ -19,7 +19,9 @@ from ppma.core.commander.plan_ops import load_plans
 from ppma.core.commander.plans import Plan
 from ppma.core.commander.tools import load_manifests, render_tools
 from ppma.core.commander.wakes import WokeBy
-from ppma.core.commander.work import WorkRecord, load_work, open_work_items
+from ppma.core.commander.work import WorkRecord, answer_sources, load_work, open_work_items
+from ppma.core.flow import state as flow_state
+from ppma.core.flow.labels import Labeller, entry_sources
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.entry import Entry
 from ppma.core.surface.render import OpenWorkItem, split
@@ -69,6 +71,13 @@ class SpaceView:
     usage: dict[str, str]
     guide: str
     plugin_refs: tuple[str, ...]
+    flow: flow_state.FlowState = field(default_factory=flow_state.FlowState)
+    """The space's clearances, the owner's labels and the pending flows (ADR-0033)."""
+
+    @property
+    def labeller(self) -> Labeller:
+        """Resolves event sources to labels from the manifests and the owner's labels."""
+        return Labeller(self.manifests, self.flow.owner_labels())
 
     def active_plans(self) -> dict[str, Plan]:
         """The plans whose steps may still run."""
@@ -110,6 +119,7 @@ async def view(state: StateReader, registry: PluginRegistry, space: str) -> Spac
         usage=await registry.usage(),
         guide=await registry.guide(),
         plugin_refs=await registry.versions(),
+        flow=await flow_state.load(state, space),
     )
 
 
@@ -132,3 +142,18 @@ def decide_blocks(
     if space_view.guide:
         blocks.append(prompts.guide_block(space_view.guide))
     return tuple(blocks)
+
+
+def decide_labels(space_view: SpaceView, woke_by: WokeBy) -> frozenset[str]:
+    """What a ``command.decide`` ask carries (ADR-0033): the external surface, the entries the
+    wake names, the entries the open work hangs on, and the answers on that work (an answered
+    command's app replied with its own information)."""
+    refs = [entry.entry_id for entry in space_view.external]
+    refs.extend((*woke_by.plain_refs, *woke_by.newly_unplaced))
+    refs.extend(entry_id for record in space_view.work.values() for entry_id in record.about)
+    shown = [ref for ref in dict.fromkeys(refs) if ref in space_view.entries]
+    sources = (
+        *entry_sources(space_view.entries, shown),
+        *answer_sources(space_view.work.values()),
+    )
+    return space_view.labeller.sensitivity(sources)

@@ -28,7 +28,7 @@ jobs:
   report:
     needs: [check]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
     timeout-minutes: 5
     permissions:
       actions: read
@@ -39,9 +39,12 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts/ci_nightly.py
+          # Its own directory: a sparse checkout left in the shared workspace breaks the next
+          # full checkout on a self-hosted runner.
+          path: .ci-sparse
           sparse-checkout-cone-mode: false
 
       - env:
           GITHUB_TOKEN: ${{ github.token }}
           NEEDS: ${{ toJSON(needs) }}
-        run: python3 scripts/ci_nightly.py --needs "$NEEDS"
+        run: python3 .ci-sparse/scripts/ci_nightly.py --needs "$NEEDS"
