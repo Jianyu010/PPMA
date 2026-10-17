@@ -36,3 +36,10 @@ npx electron@44.4.5 desktop
 ```
 
 Install it for real: `PPMA_SOURCE=. sh scripts/install.sh` (see the repo README).
+
+
+On Windows 11, `scripts/install.ps1` installs the same shell to
+`%LOCALAPPDATA%\\Programs\\PPMA` with a Start-menu shortcut and a
+`%USERPROFILE%\\.config\\ppma\\desktop.json` config. A later `-Uninstall`
+removes the app and Python tool, but keeps user data/settings. Clean-machine
+verification is pending (#336).
