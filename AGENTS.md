@@ -466,6 +466,19 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   last reviewed commit, and block only on critical/high or must-fix findings in those lines.
   Resolving a finding's thread dismisses it; a base-branch merge that touches no PR file restates the
   verdict without a model call. Details: `tools/opencode-review/README.md`.
+- 2026-10-17 — **The user hears the model's own words (#428, ADR-0033 Amendment 1)**: a `ui.*`
+  command to the app the waking event came in skips rule 13 (flow policy), like the Core's rule 12
+  notice; every wake names those apps (`from:<app>`, `came_in` in `WOKE_BY`). The decide framing
+  says `target` is an app id, never a command name, and to send `ui.*` to `came_in`; a command
+  name used as `target` is unmet with that reason. Effects and `ui.*` to other apps are checked as
+  before. An unplaced reply that changes existing entries stays accepted (#416, learn first).
+
+- 2026-10-17 — **ADR-0021 Amendment 3 accepted (owner)**: the chain runs without a person.
+  `merge-gate` also goes green with no label on tier 1 + a clean OpenCode review of the same head
+  (#440; `ready` stays the human route), a gate job merges green PRs one at a time (#441), the
+  live-model soak runs nightly on hp-laptop (#442), and contracts release from `main` (#443). No
+  paid plan: until the repository is public, not merging by hand on a red or missing `merge-gate`
+  is a convention; rulesets come when it goes public. Being built, #440 first.
 - 2026-10-17 — **Personal data at rest (ADR-0035 Proposed, #435, answers #114)**: the first stage
   is a personal install, so only backup and export are decided (`ppma export`, a readable versioned
   zip; `ppma backup`/`restore`, an online SQLite copy plus files). Encryption inside PPMA,
@@ -518,8 +531,10 @@ Do not work around them (no import-linter ignores, no "temporary" bypasses).
     self-reported confidence to apps.
 11. **User-pinned settings are never overridden** by learning (`policy.set_threshold` must not
     touch pinned entries).
-12. **No real model calls in tests or PR CI.** Use `fake` adapters. Real-model tests are marked
-    `@pytest.mark.live`.
+12. **No real model calls in tests or PR CI's checks** (`make check`, `hygiene`). Use `fake`
+    adapters. Real-model tests are marked `@pytest.mark.live`. The one model call a PR gets is the
+    OpenCode review, its own workflow outside the checks; its verdict feeds the automatic route to
+    `merge-gate` (ADR-0021 Amendment 3).
 
 Invariants 3–7 are enforced by `lint-imports` (config: `[tool.importlinter]` in `pyproject.toml`),
 plus the layer order `api > runtime > (core | missions) > (hyper_agent | storage) > common`: a
@@ -594,6 +609,8 @@ The contract is what app repos depend on. Treat every change as a public API cha
 6. Release (human-approved): push tag `contracts-vX.Y.Z`; `release-contracts.yml` verifies the
    tag version matches `pyproject.toml` (plus a CHANGELOG section), then publishes the wheel +
    sdist as a GitHub Release. The TS package is not published for now (ADR-0015).
+   Until #443 lands; then a release runs from `main` with no tag push (ADR-0021 Amendment 3
+   point 4).
 
 Rules: new fields are optional with defaults; never rename or retype a field in place (add new,
 deprecate old); new message types use a namespace (`<app>.*`, or reserved `ppma.*`, `command.*`,

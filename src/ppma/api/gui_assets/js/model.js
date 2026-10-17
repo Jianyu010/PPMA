@@ -2,7 +2,7 @@
 // optional System-1 model. Unchecked System-1 means HyperAgent sends fast typed questions to the
 // main agent (today's behaviour). Field names follow EngineUpdate/EngineView (PR #325).
 
-import { engines, hasSetupToken, PpmaError, setSetupToken, sources } from "./client.js";
+import { engines, PpmaError, sources } from "./client.js";
 import { fill, h } from "./dom.js";
 
 export const MAIN_KINDS = [
@@ -49,17 +49,25 @@ export function renderModel(root) {
   const state = { loaded: false, main: null, system1: null, s1Enabled: false, busy: null, message: null };
 
   const load = async () => {
+    let live = false;
     try {
       const views = await engines.list();
-      state.main = views.find((v) => v.slot === "main") ?? null;
-      state.system1 = views.find((v) => v.slot === "system1") ?? null;
-      state.s1Enabled = Boolean(state.system1?.kind);
+      live = sources.engines.mode === "live";
+      if (live) {
+        state.main = views.find((v) => v.slot === "main") ?? null;
+        state.system1 = views.find((v) => v.slot === "system1") ?? null;
+        state.s1Enabled = Boolean(state.system1?.kind);
+        state.message = null;
+      }
     } catch (error) {
       state.message = { slot: "main", tone: "error", text: describe(error) };
     }
-    // The form starts from what is saved, never from a default: Save must not change the kind.
-    form.main.kind = state.main?.kind ?? "claude-code";
+    // Re-authentication must not discard unsaved URL, model, key or kind.
+    if (!kindTouched && live) form.main.kind = state.main?.kind ?? "claude-code";
+    else if (!state.loaded) form.main.kind = "claude-code";
     state.loaded = true;
+    if (pollTimer !== null) window.clearInterval(pollTimer);
+    pollTimer = null;
     draw();
     // Refresh only the status light: never redraw or reset unsaved URL/key input.
     // Stop the timer as soon as the settings sheet is hidden or replaced.
@@ -107,14 +115,15 @@ export function renderModel(root) {
       };
       pollTimer = window.setInterval(tick, 1000);
     }
+    return live;
   };
 
-  let tokenDraft = "";
   let pollTimer = null;
   let polling = false;
 
   // Form values survive redraws: we read them back from the DOM before re-rendering.
   const form = { main: {}, system1: {} };
+  let kindTouched = false;
 
   const draw = () => {
     const main = state.main ?? { kind: null };
@@ -132,27 +141,9 @@ export function renderModel(root) {
 
   const previewNote = () =>
     h(
-      "div",
-      { class: "note" },
-      h("strong", {}, "Preview. "),
-      "HyperAgent isn't connected (",
-      sources.engines.reason,
-      "), so settings cannot be saved or tested. Open PPMA from its desktop app, then retry Save.",
-      !hasSetupToken() && h("label", { class: "field" },
-        h("span", { class: "field-label" }, "Local PPMA setup token"),
-        h("input", { class: "input", type: "password", autocomplete: "off",
-          placeholder: "Paste the local setup token",
-          "aria-label": "Local PPMA setup token",
-          oninput: (event) => { tokenDraft = event.target.value; },
-        }),
-        h("span", { class: "hint" }, "For a local browser session only. Find setup-token in PPMA’s configuration directory. Never enter your model API key here."),
-        h("button", { class: "btn", type: "button", onclick: async () => {
-          if (!tokenDraft.trim()) return;
-          setSetupToken(tokenDraft.trim());
-          tokenDraft = "";
-          await load();
-        } }, "Connect to local PPMA"),
-      ),
+      "p",
+      { class: "hint", role: "status" },
+      "PPMA is not ready to save model settings. Open or restart the PPMA desktop app, then retry Save.",
     );
 
   const slotCard = (slot, title, subtitle, view) => {
@@ -170,6 +161,7 @@ export function renderModel(root) {
               id: `${slot}-kind`,
               onchange: (event) => {
                 values.kind = event.target.value || null;
+                kindTouched = true;
                 state.message = null;
                 draw();
               },
@@ -382,11 +374,19 @@ export function renderModel(root) {
 
   draw();
   load();
+  return () => {
+    if (pollTimer !== null) window.clearInterval(pollTimer);
+  };
 }
 
 function describe(error, kind) {
   if (error instanceof PpmaError) {
-    if (error.status === 503 && error.message.includes("Unable to save engine settings or OS keychain")) return "Couldn't save: your system keychain is locked or unavailable.";
+    if (error.status === 401 || error.status === 403) {
+      return "PPMA cannot access its model settings. Restart the PPMA desktop app and try again.";
+    }
+    if (error.status === 503 && error.message.includes("Unable to save engine settings or OS keychain")) {
+      return "PPMA couldn't save your model settings. Check your system credential store and retry.";
+    }
     return error.message;
   }
   return String(error?.message ?? error);

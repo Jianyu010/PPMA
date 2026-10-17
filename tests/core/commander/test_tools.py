@@ -76,3 +76,18 @@ def test_load_manifests_reads_the_system_space_and_skips_junk() -> None:
         assert manifests[HEALTH].tool(RECORD_ECG) is not None
 
     asyncio.run(scenario())
+
+
+def test_a_command_name_as_target_says_target_is_an_app() -> None:
+    # #428: the model put the command in `target`; the unmet reason tells the next wake why.
+    assert check_command("ui.ask", "ui.ask", {"question": "?"}, MANIFESTS) == (
+        "no app 'ui.ask' is registered: `target` is an app id from TOOLS, "
+        "and 'ui.ask' is a command (`type`)"
+    )
+
+
+def test_an_event_type_as_target_is_not_called_a_command() -> None:
+    assert check_command("user.request", "ui.ask", {"question": "?"}, MANIFESTS) == (
+        "no app 'user.request' is registered: `target` is an app id from TOOLS, "
+        "and 'user.request' is a reserved message type"
+    )
