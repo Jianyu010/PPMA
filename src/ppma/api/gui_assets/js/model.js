@@ -110,6 +110,7 @@ export function renderModel(root) {
   };
 
   let tokenDraft = "";
+  let showTokenEntry = false;
   let pollTimer = null;
   let polling = false;
 
@@ -138,7 +139,11 @@ export function renderModel(root) {
       "HyperAgent isn't connected (",
       sources.engines.reason,
       "), so settings cannot be saved or tested. Open PPMA from its desktop app, then retry Save.",
-      !hasSetupToken() && h("label", { class: "field" },
+      !hasSetupToken() && !showTokenEntry && h("button", {
+        class: "btn", type: "button",
+        onclick: () => { showTokenEntry = true; draw(); },
+      }, "Connect using a local setup token (advanced)"),
+      !hasSetupToken() && showTokenEntry && h("label", { class: "field" },
         h("span", { class: "field-label" }, "Local PPMA setup token"),
         h("input", { class: "input", type: "password", autocomplete: "off",
           placeholder: "Paste the local setup token",
