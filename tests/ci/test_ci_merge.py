@@ -1,4 +1,4 @@
-"""The merger (scripts/ci_merge.py, ADR-0021 Amendment 4, #523)."""
+"""The merger (scripts/ci_merge.py, ADR-0021 Amendment 5, #523)."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ def _actions(steps: list[Step]) -> list[tuple[str, int]]:
 
 
 def test_every_green_pr_merges_oldest_first() -> None:
-    """No up-to-date rule: main moving does not make a green gate stale (Amendment 4)."""
+    """No up-to-date rule: main moving does not make a green gate stale (Amendment 5)."""
     steps = plan([_pull(9), _pull(5), _pull(7), _pull(6, gate="pending")])
     assert _actions(steps) == [("merge", 5), ("merge", 7), ("merge", 9)]
 
@@ -261,6 +261,7 @@ def test_the_newest_gate_status_wins() -> None:
         (_api_pull(5, draft=True), "a draft now"),
         (_api_pull(5, gate="pending"), "`merge-gate` is pending now"),
         (_api_pull(5, state="closed"), "no longer open"),
+        (_api_pull(5, base={"sha": "f" * 40, "ref": "release"}), "its base is no longer `main`"),
     ],
 )
 def test_each_merge_rereads_its_pr_first(pull: dict[str, Any], why: str) -> None:

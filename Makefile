@@ -9,7 +9,7 @@ PPMA_UV_LOCK ?= --locked
 RUN := uv run $(PPMA_UV_LOCK)
 
 .DEFAULT_GOAL := check
-.PHONY: check lint fmt types arch test hygiene secrets nightly soak conformance-fake conformance-default conformance-linking contracts contracts-check contracts-breaking conformance contracts-ts review-tool-test security-suppressions
+.PHONY: check lint fmt types arch test hygiene secrets nightly soak live conformance-fake conformance-default conformance-linking contracts contracts-check contracts-breaking conformance contracts-ts review-tool-test security-suppressions
 
 check: lint types arch test review-tool-test conformance-fake conformance-default conformance-linking contracts-check contracts-breaking security-suppressions ## Full gate = CI
 
@@ -45,7 +45,7 @@ hygiene: ## Tier 1: PR rules for the current branch's PR (needs gh): linked issu
 secrets: ## Tier 1: scan this branch's commits for secrets (needs gitleaks)
 	gitleaks git --no-banner --redact --exit-code 1 --log-opts="--no-merges origin/main..HEAD"
 
-nightly: check ## Tier 5 locally: tier 1 on main (live-model tests join later, `pytest -m live`)
+nightly: check ## Tier 5 locally: tier 1 on main (the soak and the live tests: `make soak`, `make live`)
 
 # The live-model soak (#330): by hand, or nightly on hp-laptop once the owner turns it on
 # (nightly.yml `soak`, #442; never in PR CI). It calls the model (claude-code by default), so it
@@ -54,6 +54,12 @@ nightly: check ## Tier 5 locally: tier 1 on main (live-model tests join later, `
 # locally with `SOAK_ARGS="--inference replay --cassette .ppma/soak/<night>.cassette.json"`.
 soak: ## Live soak: history + parallel operations, recorded; report in .ppma/soak/
 	$(RUN) python -m tests.soak --synthetic $(SOAK_ARGS)
+
+# The live system tests (tests/live, #527): by hand, or nightly after the soak (nightly.yml
+# `live`; never in PR CI). PPMA_LIVE_AGENT picks the agent (claude-code by default, or openai
+# with PPMA_LLM_BASE_URL/PPMA_LLM_MODEL); PPMA_LIVE_MAX_CALLS caps each test's engine calls.
+live: ## Live system tests on a real model (spends model calls)
+	$(RUN) pytest -m live tests/live -s
 
 contracts: ## Re-export contracts/generated/ from the Pydantic models
 	$(RUN) python contracts/scripts/export.py

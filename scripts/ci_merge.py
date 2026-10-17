@@ -1,4 +1,4 @@
-"""The merger: merge every PR with a green ``merge-gate``, oldest first (ADR-0021 Amendment 4).
+"""The merger: merge every PR with a green ``merge-gate``, oldest first (ADR-0021 Amendment 5).
 
 Runs as the ``merge`` job of ``.github/workflows/gate-queue.yml`` (main's code, a ``ppma-gate``
 runner) after every gate event, on the 15-minute sweep and on a dispatch, from the sparse checkout's
@@ -170,16 +170,18 @@ def still_mergeable(
 ) -> str | None:
     """Why a PR planned for merging may no longer merge (``None`` when it still may).
 
-    One run merges several PRs, so the snapshot ``facts`` read can be old by the time a later PR's
-    turn comes: a ``hold`` or a draft conversion since, a new push, a ``ready`` removed from a PR
-    only a person may pass (``needs_ready``), a gate that is no longer green, or a ``required``
-    tier-1 check on the head that is running again or failed (read with ``checks``, as ``facts``
-    does) stops that merge.
+    One run merges several PRs, so the snapshot ``facts`` read can be old by the time a later
+    PR's turn comes. Any of these since then stops that merge: a ``hold`` or a draft conversion, a
+    base other than ``main``, a new push, a ``ready`` removed from a PR only a person may pass
+    (``needs_ready``), a gate that is no longer green, or a ``required`` tier-1 check on the head
+    that is running again or failed (read with ``checks``, as ``facts`` does).
     """
     pull = gh.call("GET", f"/pulls/{number}") or {}
     labels = {label.get("name") for label in pull.get("labels") or []}
     if pull.get("state", "open") != "open":
         return "no longer open"
+    if (pull.get("base") or {}).get("ref", BASE) != BASE:
+        return f"its base is no longer `{BASE}`"
     if pull.get("draft"):
         return "a draft now"
     if HOLD in labels:

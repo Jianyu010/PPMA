@@ -544,7 +544,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   (logged, the job does not fail); a refused update is commented once per head as before and the
   label is removed again. So an updated branch always carries the marker, and the next run never
   updates a second PR while the front is judged again.
-- 2026-10-17 — **Green PRs merge without being up to date (#523, ADR-0021 Amendment 4,
+- 2026-10-17 — **Green PRs merge without being up to date (#523, ADR-0021 Amendment 5,
   Proposed)**: the merger merges every eligible PR with a green `merge-gate`, oldest first, one run
   at a time, and no longer updates branches or asks authors to. A textual conflict blocks itself; a
   semantic break (each PR passes alone, not together) is accepted and caught by the nightly's tier
@@ -650,6 +650,23 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   (`make contracts-breaking BREAKING_ARGS=--tags-dir DIR`), hygiene's changed paths
   (`pulls/N/files`; `ci_hygiene.py` stays byte-identical with the suite's), and each non-merge PR
   commit's added lines from the PR patch, scanned by `gitleaks dir`. Locally nothing changes.
+- 2026-10-17 — **Nightly soak is on (#442)**: the owner set `SOAK_NIGHTLY=true`, so the
+  scheduled nightly runs `make soak` on `ppma-soak` (`openai`, `DeepSeek-V4.1-Flash`, 300 calls)
+  from 2026-10-18. The trial after #512 passed: history 59 s, operations 989 s, 61 calls, no
+  failed asks, dead ends or re-asks. Unset the variable to turn it off.
+- 2026-10-18 — **Stable releases decided (ADR-0021 Amendment 4, accepted, owner; #527)**: `main`
+  stays the one branch (the rolling version); stable versions are `ppma-vX.Y.Z` tags every other
+  Friday from 2026-10-23. The candidate is the newest commit with a green nightly, which now
+  includes the live tests, and it must pass an upgrade test from the previous stable tag.
+  A bot opens the release PR, and a person's `ready` on it is the release. Backports use the label
+  `backport-X.Y` onto `release/X.Y`. `install.sh` will default to stable (`PPMA_CHANNEL=main` for
+  rolling). Not built yet: the pieces are listed on #527.
+- 2026-10-18 — **Live tests in the nightly (#527, ADR-0021 Amendment 4 point 3)**: `make live`
+  runs `tests/live`; `PPMA_LIVE_AGENT` picks `claude-code` (default) or `openai`
+  (`PPMA_LLM_BASE_URL`/`PPMA_LLM_MODEL`), and the handed-in agent now sits behind the served
+  path's call policy, lane retry and a per-test cap (`PPMA_LIVE_MAX_CALLS`). `nightly.yml` has a
+  `live` job after `soak` on the same runner, agent, model and switch (`SOAK_NIGHTLY`; cap
+  `LIVE_MAX_CALLS`, 60); its summary joins the `nightly-failure` issue.
 
 ## 3. Read before working
 
@@ -832,7 +849,7 @@ make nightly                         # tier 5 locally: tier 1 on main
 uv run ppma export me.zip            # the owner's readable copy of space `me` (plaintext zip)
 uv run ppma serve --agent claude-code --inference record  # cassette in <data dir>/cassettes/ (#463)
 make soak [SOAK_ARGS=...]            # live soak (claude-code by hand, openai nightly; spends tokens; --max-calls N caps it); report in .ppma/soak/
-uv run pytest -m live                # live-model system tests (needs an agent; never in PR CI)
+make live                            # live system tests (PPMA_LIVE_AGENT=claude-code|openai; never in PR CI)
 ```
 
 Secrets: `.env` (gitignored). Never commit keys. `.env.example` lists variables.
@@ -861,13 +878,14 @@ failure locally with the same target.
    same flows live (`@pytest.mark.live`, by hand), spec §17.
 4. **Tier 4**: the merger (`gate-queue.yml` `merge`, `scripts/ci_merge.py`, #441, #523) merges
    every PR whose head has a green `merge-gate`, oldest first, whether or not it is up to date
-   with `main` (ADR-0021 Amendment 4). It skips drafts and `hold`, and merges a PR that changes
+   with `main` (ADR-0021 Amendment 5). It skips drafts and `hold`, and merges a PR that changes
    CI-sensitive files, ADRs or the invariants only with `ready`. No ruleset enforces it until the
    repository is public (owner, 2026-10-17): never merge by hand on a red or missing `merge-gate`.
-5. **Tier 5** nightly on `main` (`make nightly`): tier 1, plus the live-model soak once the owner
-   sets `SOAK_NIGHTLY=true` (`nightly.yml` `soak`, #442; `openai` through the box's model gateway,
-   capped at `SOAK_MAX_CALLS` model calls);
-   failures open a `nightly-failure` issue with the soak's summary.
+5. **Tier 5** nightly on `main` (`make nightly`): tier 1, plus the live-model soak (on since
+   2026-10-17: `SOAK_NIGHTLY=true`; `nightly.yml` `soak`, #442; `openai` through the box's model gateway,
+   capped at `SOAK_MAX_CALLS` model calls), then the live system tests (`nightly.yml` `live`,
+   `make live`, same agent and model, #527); failures open a `nightly-failure` issue with their
+   summaries. A green nightly makes `main`'s commit a stable-release candidate (Amendment 4).
 
 | Step | Fails when | Fix |
 |---|---|---|

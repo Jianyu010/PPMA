@@ -16,7 +16,7 @@
 #   re-evaluates it on a `hold` change or a draft conversion; a manual dispatch from main with the
 #   PR number does too, and a 15-minute sweep re-checks the PRs it posted (late Codex threads). A
 #   newer auto run for the same head replaces an older one.
-# - merge: the merger (ADR-0021 Amendment 4, #523; scripts/ci_merge.py). After any run that can
+# - merge: the merger (ADR-0021 Amendment 5, #523; scripts/ci_merge.py). After any run that can
 #   turn a gate green (a successful tier-1 run or a finished review of a PR, a Gate run such as a
 #   `ready` label), after CI on a push to main, and on the 15-minute sweep, it merges every open PR
 #   whose `merge-gate` is green, oldest first, whether or not it is up to date with main (a branch is
