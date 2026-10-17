@@ -57,7 +57,8 @@ async def test_cli_agent_uses_stdin_not_argv_and_scrubs_owner_token(
     assert "test instructions" not in " ".join(invocation.argv)
     assert "PPMA_OWNER_TOKEN" not in invocation.env
     assert ("exec" if kind == "codex" else "run") in invocation.argv
-    assert invocation.timeout == 3
+    # Setup and attachment resolution consume part of the overall wall budget.
+    assert 0 < invocation.timeout <= 3
 
 
 @pytest.mark.parametrize("kind", ["codex", "opencode"])
