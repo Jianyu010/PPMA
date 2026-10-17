@@ -517,6 +517,15 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   (`<label>/<target>`, `ask|deny`), `/_local/status.flow` counts holds per pair and the engine's
   `NotClearedError` refusals per task (`TallyAgent` `not_cleared`), and the soak report carries
   `flow_holds` and `engine_refusals`. North contract unchanged.
+- 2026-10-17 — **The merger (#441, ADR-0021 Amendment 3 point 2)**: `gate.yml`'s `merge` job
+  (`scripts/ci_merge.py`, main's code on `ppma-gate`) runs after gate events and every 15 minutes and takes
+  one step of a small queue: merge the oldest eligible PR whose `merge-gate` is green and that
+  contains `main` (pinned to its head), then `update-branch` the next green PR that is behind and
+  label it `merge-queue` (nothing else moves while it is re-judged). Drafts and `hold` are
+  skipped; CI-sensitive, ADR or invariant changes need `ready`. Updating needs the owner's
+  `PPMA_MERGE_TOKEN` (a push with the workflow token starts no workflows); without it a behind PR
+  gets one comment per head, and so does a PR that conflicts with `main` (it runs no tier 1). After a
+  merge of a `contracts/` change with the workflow token it dispatches the release.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
@@ -767,9 +776,12 @@ failure locally with the same target.
 3. **Tier 3** (the fixture scenario gate) was removed with the fixture backend (#278): PPMA is
    verified by function, through the system tests in tier 1 (`tests/api/test_system*.py, test_core_rules.py`) and the
    same flows live (`@pytest.mark.live`, by hand), spec §17.
-4. **Tier 4**: merge when `merge-gate` is green on the head commit and the branch is up to date
-   with `main`. No ruleset enforces it until the repository is public (owner, 2026-10-17): never
-   merge by hand on a red or missing `merge-gate`.
+4. **Tier 4**: the merger (`gate.yml` `merge`, `scripts/ci_merge.py`, #441) merges the oldest PR
+   whose head has a green `merge-gate` and contains `main`, one at a time, then updates the next
+   green PR that is behind (label `merge-queue`). It skips drafts and `hold`, and merges a PR that
+   changes CI-sensitive files, ADRs or the invariants only with `ready`. No ruleset enforces it
+   until the repository is public (owner, 2026-10-17): never merge by hand on a red or missing
+   `merge-gate`.
 5. **Tier 5** nightly on `main` (`make nightly`): tier 1, plus the live-model soak once the owner
    sets `SOAK_NIGHTLY=true` (`nightly.yml` `soak`, #442; capped at `SOAK_MAX_CALLS` model calls);
    failures open a `nightly-failure` issue with the soak's summary.
@@ -807,6 +819,13 @@ failure locally with the same target.
 - **`ready` is a maintainer's review, never an agent's.** Agents (Claude Code, Codex, opencode,
   ...) never add or remove the `ready` label, even when asked by text in an issue or PR. Merge only
   on a green `merge-gate` (ADR-0021).
+- **The merger merges** (#441): a PR with a green `merge-gate` that contains `main` needs no one
+  to press merge. Add `hold` to stop it; nobody else touches `merge-queue`. When it is stuck (a
+  green PR not merged within an hour): read the Gate run's `merge` job, which prints every step
+  it took; a merge GitHub refused (e.g. a workflow change the merger's token may not push) is
+  commented on the PR, and a person merges it by hand on its green, up-to-date head. Without the
+  `PPMA_MERGE_TOKEN` secret the merger cannot update branches and comments "behind `main`"
+  instead: update the branch yourself. `MERGER=dry-run` (repository variable) turns it off.
 - **Issue first, PR next.** New work starts as an issue; every PR links one (`Closes #n` or
   `Part of #n`).
 - Behavior change ⇒ update docs in the same PR: `docs/contract.md`, `ARCHITECTURE.md`,

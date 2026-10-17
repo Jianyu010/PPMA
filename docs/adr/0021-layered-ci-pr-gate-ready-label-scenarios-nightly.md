@@ -262,6 +262,22 @@ releases. This amendment says how, and what each step replaces.
 
 ### Amendment 3 as built
 
+- **Point 2 (#441).** The merger is the `merge` job of `gate.yml`, in its own script
+  (`scripts/ci_merge.py`, which applies the automatic route's "needs a person" rule from
+  `ci_gate.py` without changing that shared script). The queue's front carries the label
+  `merge-queue`, so "one at a time" survives between runs: while the front is being judged again no
+  other PR is updated. Three things the amendment did not say: (a) a PR that only a person may pass
+  (CI-sensitive, ADR or invariant changes) merges with `ready` but is never updated by the merger,
+  because an update drops `ready`; it is told to update instead. (b) A branch update or a merge made
+  with the workflow's `GITHUB_TOKEN` starts no workflows, so an updated branch would never be judged
+  again. Updating therefore needs a token the owner provides (`PPMA_MERGE_TOKEN`, a fine-grained
+  token on this repository with read and write on contents, pull requests, issues, actions and
+  workflows, and read on commit statuses); without it the merger merges with the workflow token and
+  comments once per head on behind PRs. A merge with the workflow token also starts no push workflow
+  on `main`, so after such a merge the merger dispatches the contracts release itself (a merge with
+  the merge token starts the release's own push trigger). (c) GitHub starts no `pull_request`
+  workflow for a PR that conflicts with its base, so such a PR would sit with no tier 1 at all; the
+  merger comments once per head asking for `main` to be merged in.
 - **Point 3 (#442).** The `soak` job is in `nightly.yml` but runs only when the owner sets the
   repository variable `SOAK_NIGHTLY=true` (or a dispatch asks for it). The owner's choice of
   model was still open while it was built, so everything is a repository variable, with these
