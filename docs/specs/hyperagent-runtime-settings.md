@@ -47,12 +47,27 @@ credential at the same endpoint; changing the endpoint clears it unless a new
 key is supplied. Disconnect removes the credential. Remote HTTP endpoints require
 the GUI's explicit insecure-HTTP checkbox; HTTPS is the default requirement.
 
+## Engine trust per slot (#433, ADR-0033)
+
+Each slot's engine sits behind its own `ClearedAgent`: a request carrying a label the engine is
+not cleared for is refused before anything is sent. `PUT /_local/engines/{slot}/trust` takes
+`{"trust": "local" | "approved-cloud" | "cloud" | null, "cleared": [labels]?}`; the pin is saved
+in `engines.json` next to the slot (`trust`, `cleared`) and applies to the next ask without
+rebuilding the engine. `trust: null` drops it. A slot with no pin takes the install default: cloud
+(general only), or `--agent-trust`/`--agent-clear` when the server was started with them. Local
+is never inferred from an address, and a pin is dropped when the slot's kind, base URL or model changes,
+like its API key. `EngineView` reports `trust`, `cleared` and `trust_source` (`owner` or
+`default`). The connection test carries nothing of the user's, so it passes any trust. A System-1
+engine the request may not reach hands it to main, which applies its own check; a refusal sends
+nothing, so it never marks an engine as failing.
+
 ## Local API
 
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/_local/engines` | Main/S1 settings and connection state |
 | PUT | `/_local/engines/{slot}` | Save, replace or disconnect an engine |
+| PUT | `/_local/engines/{slot}/trust` | Pin what the slot's engine may see (#433) |
 | POST | `/_local/engines/{slot}/test` | Make a real bounded model probe |
 
 All require the install owner token in `X-PPMA-Setup-Token`, loopback peer/Host
@@ -144,3 +159,106 @@ provider/URL/model/key makes Test connection unavailable with a Save-first hint;
 it must never test the previous saved adapter while appearing to test the new
 visible form. The saved engine's 1 Hz status remains a status of that saved
 configuration until Save is completed.
+
+## Native Windows Claude Code / Codex CLI (issue #466)
+
+The Windows startup import bug is tracked by #421. Even after that fix, a
+normal native-Windows CLI launch **fails closed by design**: PPMA's protected
+agent process sandbox has only Linux (bubblewrap) and macOS (Seatbelt)
+backends. A Windows CLI that runs as the logged-in user can read PPMA's local
+owner token and data directory. Stripping PPMA secrets out of the subprocess
+environment **does not** prevent filesystem reads.
+
+For **trusted local development only**, a native Windows PowerShell session
+may explicitly opt into that security risk (no WSL required):
+
+```powershell
+# Install Claude Code or Codex natively and log in once:
+claude auth login
+# or:
+codex login
+
+# Run from the PPMA checkout; PowerShell must find uv and the chosen CLI:
+.\scripts\serve-windows-cli.ps1 -Provider claude-code -AllowUnsandboxedCli
+# or:
+.\scripts\serve-windows-cli.ps1 -Provider codex -AllowUnsandboxedCli
+```
+
+The launcher verifies the selected executable and its existing CLI login,
+refuses to run without the explicit switch, and temporarily sets
+`PPMA_AGENT_SANDBOX=off` **only inside the server child process**. It
+restores the parent PowerShell environment when PPMA exits. It uses the
+normal `ppma serve` default, so the GUI still owns Main engine selection:
+open `http://127.0.0.1:8765/app/`, select **Claude Code** or **Codex**,
+click **Save**, then **Test connection**. Switching between installed,
+logged-in CLI engines requires no restart. The GUI uses the same local
+owner authentication as all other PPMA settings routes.
+
+This interim opt-in also removes process isolation from agent-driven
+missions; do not use it with untrusted prompts, tools, files or CLI packages,
+and do not expose the server off loopback. There is **no production-safe
+default Windows sandbox** yet. The issue remains open until Windows native
+process isolation is implemented and the child is proven unable to read
+PPMA's owner token and data under actual Windows tests. The POSIX
+sandbox behavior does not change. Offline tests do not certify Windows
+host behavior.
+
+### Windows acceptance on a real machine
+
+1. PowerShell: `Get-Command claude, codex, uv` and `claude auth status`,
+   `codex login status` should find authenticated local tools.
+2. Run the launcher without `-AllowUnsandboxedCli`: it must fail before
+   starting PPMA and explain the security decision.
+3. Run it with the switch, select Claude Code as Main, Save, Test connection
+   and trigger a real Core user request. Verify a real non-empty reply.
+4. Without restarting the PPMA server, change Main to Codex, Save, Test
+   connection, then trigger another real Core request and verify a reply.
+5. Trigger CLI timeout/cancellation. The Windows subprocess group and
+   descendants must be gone; no hanging `node.exe` / `codex.exe` children.
+6. Restart without the opt-in. CLI inference must be denied; HTTP/OpenAI-
+   compatible API inference remains available without a CLI sandbox.
+
+The PowerShell launcher is a temporary interoperability route, **not a
+Windows sandbox implementation**. Its limitations are deliberately visible
+rather than bypassed silently.
+
+### Repairing broken Windows CLI installations (#466)
+
+If `claude auth status` resolves to a WinGet Node.js `claude.ps1` that
+tries to start a missing `node_modules/@anthropic-ai/claude-code/bin/claude.exe`,
+the CLI installation is incomplete or its shim is stale. This is **not a
+PPMA authentication error**. Check `Get-Command claude -All` and use
+Anthropic's supported native Windows installer:
+
+```powershell
+# When an old npm Claude Code install is present, remove that npm package.
+npm uninstall -g @anthropic-ai/claude-code
+irm https://claude.ai/install.ps1 | iex
+# Open a new PowerShell window; check which executable wins on PATH.
+Get-Command claude -All
+claude --version
+claude auth status
+```
+
+If a stale `claude.ps1` still shadows the native executable, prepend the
+official native installation directory for the current terminal only:
+
+```powershell
+$env:PATH = "$HOME\.local\bin;$env:PATH"
+```
+
+The Codex CLI can be installed without npm/Node via OpenAI's Windows native
+installer:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://chatgpt.com/codex/install.ps1 | iex"
+# Open a new PowerShell window.
+codex --version
+codex login
+codex login status
+```
+
+Installers are external vendor software: review them and use only their
+official HTTPS URLs. These steps prepare the CLI **before** running PPMA.
+No WSL is required, and the local Windows sandbox limitation and explicit
+opt-in from the section above remain unchanged.
