@@ -349,13 +349,26 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
         set disabled(v) { if (v) this.attrs.disabled = ""; else delete this.attrs.disabled; }
         get disabled() { return "disabled" in this.attrs; }
         addEventListener(k, fn) { this.events[k] = fn; }
-        append(c) { this.children.push(c); }
+        append(c) { c.parent = this; this.children.push(c); }
         replaceChildren() { this.children = []; }
+        remove() {
+          if (this.parent) this.parent.children = this.parent.children.filter(c => c !== this);
+        }
         closest() { return null; }
-        querySelector(q) {
+        matches(q) {
           const slot = q.match(/main|system1/)?.[0];
-          const field = q.startsWith('[data-engine-test') ?
-            "data-engine-test" : "data-engine-status";
+          if (q.startsWith('[data-engine-message')) return this.attrs["data-engine-message"] === slot;
+          if (q.startsWith('[data-engine-detail')) return this.attrs["data-engine-detail"] === slot;
+          return false;
+        }
+        querySelector(q) {
+          if (q === ".engine-status-label")
+            return this.flatten().find(n => n.className === "engine-status-label") ?? null;
+          const slot = q.match(/main|system1/)?.[0];
+          const field = q.startsWith('[data-engine-test') ? "data-engine-test" :
+            q.startsWith('[data-engine-message') ? "data-engine-message" :
+            q.startsWith('[data-engine-detail') ? "data-engine-detail" :
+            "data-engine-status";
           return this.flatten().find(n => n.attrs[field] === slot) ?? null;
         }
         flatten() { return [this, ...this.children.flatMap(n =>
@@ -421,11 +434,18 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
       const retainedMessage = root.textContent.includes("Connection works. Click Save");
       const keyRetained = find("input", n => n.attrs.name === "api_key").attrs.value
         === "synthetic-test-value";
+      // Editing after a successful preview must invalidate the previous result.
+      find("input", n => n.attrs.name === "model").events.input({
+        target:{value:"different-draft-model"}
+      });
+      const messageAfterEdit = root.textContent.includes("Connection works. Click Save");
+      const badgeAfterEdit = root.querySelector('[data-engine-status="main"]').textContent;
       const writes = calls.filter(c => c.method === "PUT").length;
       const probe = calls.find(c => c.url.endsWith("/probe"));
       console.log(JSON.stringify({
         disabledBefore, enabledAfter, previewMessage, retainedMessage,
-        keyRetained, writes, probe:probe?.body, requests:calls.length,
+        keyRetained, messageAfterEdit, badgeAfterEdit, writes,
+        probe:probe?.body, requests:calls.length,
       }));
     """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
     result = subprocess.run(
@@ -443,6 +463,8 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
     assert found["previewMessage"]
     assert found["retainedMessage"]
     assert found["keyRetained"]
+    assert not found["messageAfterEdit"]
+    assert found["badgeAfterEdit"] == "Not saved"
     assert found["writes"] == 0
     assert found["probe"] == {
         "kind": "openai",
