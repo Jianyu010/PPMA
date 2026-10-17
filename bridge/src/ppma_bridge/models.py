@@ -1,16 +1,14 @@
 """Local GUI and native pairing shapes (not additions to the north contract)."""
 
 from datetime import datetime
-from typing import Any, ClassVar, Literal
+from typing import Any, Literal
 
 from ppma_contracts.base import AppId, ContractModel
 from ppma_contracts.manifest import AppManifest
 
 
-class BridgeModel(ContractModel):
+class BridgeModel(ContractModel, frozen=False):
     """Mutable local model with the same tolerant parsing as public contract models."""
-
-    model_config: ClassVar = {**ContractModel.model_config, "frozen": False}
 
 
 class LinkRequest(BridgeModel):
