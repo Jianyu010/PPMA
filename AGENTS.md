@@ -989,8 +989,10 @@ failure locally with the same target.
   variable) turns it off.
 - **CI protocol for agents: never skip CI** (#556). Every agent, on every PR:
   1. Runs `make check` locally before pushing. Never `--no-verify`, never skip, xfail or delete a
-     failing test, never add an import-linter ignore or `# type: ignore` without a reason.
-  2. Marks the PR ready for review so tier 1 runs (drafts get no CI), then waits for it. A red
+     failing test, never add an import-linter ignore (§4: none at all), and a `# type: ignore[code]`
+     only with a reason comment (§11).
+  2. Converts the PR from draft to "Ready for review" so tier 1 runs (drafts get no CI); this is
+     not the `ready` label, which only a maintainer adds. Then waits for tier 1. A red
      check is a real failure: reproduce it with its `make` target and fix it. A missing or pending
      check is still queued or broken: find out which (the run's log, the runner), never read it
      as "nothing ran". The billing-blocked Actions of early October are gone: CI runs on the
