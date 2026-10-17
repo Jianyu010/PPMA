@@ -61,6 +61,7 @@ from ppma.hyper_agent.adapters.agents._render import (
 )
 from ppma.hyper_agent.adapters.agents._sandbox import Sandboxer, SandboxUnavailable, sandboxed
 from ppma.hyper_agent.adapters.agents._subprocess import (
+    MAX_STDOUT_LINE,
     SCRUBBED_ENV,
     CompletedRun,
     Invocation,
@@ -166,10 +167,17 @@ class ClaudeCodeAgent:
                 text = prompt
                 if reask is not None:
                     text = f"{prompt}\n\n### PREVIOUS ANSWER\n{reask.previous}\n\n{reask.text}"
+                transcript = _Transcript()
                 invocation = Invocation(
-                    argv=argv, stdin=text.encode("utf-8"), timeout=limit, env=env, cwd=workdir
+                    argv=argv,
+                    stdin=text.encode("utf-8"),
+                    timeout=limit,
+                    env=env,
+                    cwd=workdir,
+                    stdout_line=transcript.feed,
                 )
-                raw, read = self._parse(await self._invoke(invocation, request.task))
+                run = await self._invoke(invocation, request.task)
+                raw, read = self._parse(run, transcript if transcript.lines else None)
                 opened.update(index for index, path in files.items() if path in read)
                 return raw
 
@@ -220,7 +228,7 @@ class ClaudeCodeAgent:
 
     async def _invoke(self, invocation: Invocation, task: str) -> CompletedRun:
         try:
-            return await self._run(invocation)
+            run = await self._run(invocation)
         except TimeoutError as exc:
             raise TransientInferenceError(
                 f"claude code task={task} timed out after {invocation.timeout:g}s"
@@ -229,10 +237,30 @@ class ClaudeCodeAgent:
             raise PermanentInferenceError(
                 f"claude code task={task} could not start {self._command!r}: {type(exc).__name__}"
             ) from exc
+        if run.dropped_events:
+            _LOG.warning(
+                "claude code task=%s dropped %d event(s) past the %d MiB stdout cap",
+                task,
+                run.dropped_events,
+                MAX_STDOUT_LINE // (1024 * 1024),
+            )
+        return run
 
-    def _parse(self, run: CompletedRun) -> tuple[RawAnswer, frozenset[str]]:
+    def _parse(
+        self, run: CompletedRun, transcript: _Transcript | None = None
+    ) -> tuple[RawAnswer, frozenset[str]]:
         """The answer, and the paths the model read with a ``Read`` call that succeeded."""
-        result, read = _transcript(run.stdout)
+        result, read = (
+            _transcript(run.stdout)
+            if transcript is None
+            else (transcript.result, transcript.opened)
+        )
+        if result is None:
+            # A stream can still carry the result as one pretty-printed document, which no
+            # single line parses as; the buffered path has always tolerated that, so this one
+            # must too (#372). The retained tail is where such a document survives, and if it
+            # is too long to have survived, nothing here parsed it anyway.
+            result = _whole_document(run.stdout)
         if result is None:
             tail = run.stderr.decode("utf-8", errors="replace").strip()[-_STDERR_TAIL:]
             raise PermanentInferenceError(
@@ -272,38 +300,58 @@ def _transcript(stdout: bytes) -> tuple[Mapping[str, Any] | None, frozenset[str]
     Lines are parsed one at a time and only tool ids, paths and error flags are kept: a ``Read``
     result echoes the file it read, so no parsed event outlives its line.
     """
-    result: Mapping[str, Any] | None = None
-    reads: dict[str, str] = {}
-    failed: set[str] = set()
+    transcript = _Transcript()
     for line in stdout.splitlines():
+        transcript.feed(line)
+    result = transcript.result
+    if result is None:  # one result document over several lines (pretty-printed)
+        result = _whole_document(stdout)
+    return result, transcript.opened
+
+
+def _whole_document(stdout: bytes) -> Mapping[str, Any] | None:
+    """The result of a transcript that is one JSON document over several lines, not events."""
+    try:
+        whole = json.loads(stdout)
+    except ValueError:
+        return None
+    return whole if isinstance(whole, Mapping) and _is_result(whole) else None
+
+
+class _Transcript:
+    """Consume events immediately; retain only the final answer and Read metadata."""
+
+    def __init__(self) -> None:
+        self.result: Mapping[str, Any] | None = None
+        self.reads: dict[str, str] = {}
+        self.failed: set[str] = set()
+        self.lines = 0
+
+    @property
+    def opened(self) -> frozenset[str]:
+        return frozenset(path for tool_id, path in self.reads.items() if tool_id not in self.failed)
+
+    def feed(self, line: bytes) -> None:
+        self.lines += 1
         if not line.strip():
-            continue
+            return
         try:
             event = json.loads(line)
         except ValueError:
-            continue
+            return
         if not isinstance(event, Mapping):
-            continue
+            return
         if _is_result(event):
-            result = event
-            continue
+            self.result = event
+            return
         for block in _content_blocks(event):
             if block.get("type") == "tool_use" and block.get("name") == "Read":
                 tool_input = block.get("input")
                 path = tool_input.get("file_path") if isinstance(tool_input, Mapping) else None
                 if isinstance(block.get("id"), str) and isinstance(path, str):
-                    reads[block["id"]] = path
+                    self.reads[block["id"]] = path
             elif block.get("type") == "tool_result" and block.get("is_error"):
-                failed.add(str(block.get("tool_use_id")))
-    if result is None:  # one result document over several lines (pretty-printed)
-        try:
-            whole = json.loads(stdout)
-        except ValueError:
-            whole = None
-        if isinstance(whole, Mapping) and _is_result(whole):
-            result = whole
-    opened = frozenset(path for tool_id, path in reads.items() if tool_id not in failed)
-    return result, opened
+                self.failed.add(str(block.get("tool_use_id")))
 
 
 def _is_result(event: Mapping[str, Any]) -> bool:
