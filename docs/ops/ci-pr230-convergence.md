@@ -17,13 +17,16 @@ and acceptance of those latter features belong to #440–#443 and #342.
 ## Changes retained here
 
 - `make check` now runs `security-suppressions`, a deterministic **offline**
-  check that rejects unqualified Bandit `# nosec` annotations in all five
-  production package trees, including the Bridge and EventKit connector.
-- The scanner uses Python's tokenizer rather than matching strings containing
-  “# nosec”. Unreadable files or missing production roots fail closed.
+  check that rejects unqualified Bandit `# nosec` directives across the root
+  Python package and all configured uv workspace packages, including new connectors.
+- The scanner matches Bandit's actual `COMMENT`-token semantics, rather than
+  flagging prose mentions of `nosec` or inert Python string literals. Roots
+  are derived from `pyproject.toml` instead of a stale hardcoded allowlist.
+  Unreadable files, absent members or missing production roots fail closed.
 - Negative regression tests show that bare suppressions fail and reviewed,
-  explicit Bandit rule IDs pass. This is a narrow guard **against hiding
-  findings**, not a replacement for a complete Bandit scan or threat model.
+  explicit Bandit rule IDs pass. The target runs with `uv run` to use the same
+  locked Python interpreter as the rest of the CI. This is a narrow guard
+  **against hiding findings**, not a replacement for a full Bandit scan.
 - Existing `make check`, scenario/soak decisions, status/label semantics,
   runner assignments, lockfile and published contracts are otherwise
   unchanged. No privileged workflow or unreviewed network dependency lands.
