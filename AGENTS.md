@@ -443,6 +443,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - 2026-10-17 — **ADR-0033 accepted (owner)**: flow policy, sensitivity labels, clearances and
   engine trust are decided; #178 (green light for real personal data) is closed. Left for later:
   the bridge's outbound re-check (#137), ask-once in the inbox (#286), `limited` clearances.
+- 2026-10-17 — **CI runs on hp-laptop for now (part of #342)**: GitHub-hosted runners are
+  billing-blocked, so `ci.yml`, `hygiene.yml`, `gate.yml`, `nightly.yml` and
+  `release-contracts.yml` run on three sandboxed self-hosted runners labelled `ppma-ci` on
+  hp-laptop (installed by `~/ppma-ci/install-ci-runner` there; the opencode-review runners are
+  separate). They have uv, CPython 3.12, gitleaks and oasdiff pre-installed and install packages
+  from a mirror, so they set `PPMA_UV_LOCK=--frozen` (same pins; uv.lock freshness is not
+  checked there). A temporary bridge: the dedicated machine of ADR-0021 Amendment 2 replaces it.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`

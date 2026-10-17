@@ -2,7 +2,11 @@
 # Every target runs through `uv run --locked`: same tool versions locally and in CI,
 # and a stale uv.lock fails loudly instead of silently resolving something new.
 
-RUN := uv run --locked
+# PPMA_UV_LOCK swaps the flag on a CI runner that installs from a package mirror, where `--locked`
+# cannot match the lockfile's pypi.org URLs (the hp-laptop runners, #342): `--frozen` installs the
+# same pinned versions but does not check that uv.lock is up to date.
+PPMA_UV_LOCK ?= --locked
+RUN := uv run $(PPMA_UV_LOCK)
 
 .DEFAULT_GOAL := check
 .PHONY: check lint fmt types arch test hygiene secrets nightly soak conformance-fake conformance-default contracts contracts-check contracts-breaking conformance contracts-ts

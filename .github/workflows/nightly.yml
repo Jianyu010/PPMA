@@ -28,7 +28,7 @@ jobs:
   report:
     needs: [check]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, ppma-ci] # hp-laptop bridge while hosted runners are blocked (#342)
     timeout-minutes: 5
     permissions:
       actions: read
