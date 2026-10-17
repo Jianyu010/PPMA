@@ -27,7 +27,7 @@ from ppma.core.expiry import ExpiryPolicy
 from ppma.core.facade.catch_up import CatchUp
 from ppma.core.facade.commits import Commit, decision
 from ppma.core.facade.events import PPMA_MISSION_REPORTED, Events, mission_message
-from ppma.core.facade.imports import IMPORT_IDLE, Imports
+from ppma.core.facade.imports import IMPORT_IDLE, LATE_OPEN, Imports
 from ppma.core.facade.recovery import Recovery
 from ppma.core.facade.timers import Timers
 from ppma.core.facade.wake import Wake
@@ -65,6 +65,18 @@ logger = logging.getLogger(__name__)
 UNTIL = "until"
 WAKE_ROUNDS = 5
 """How many consecutive wakes one surface-change trigger may run (coalesced records)."""
+
+
+JOINED_WAKE = "a wake is running; this change joins the next one"
+"""The rationale of the NOOP a surface change records when it joins a running wake: scheduling,
+not a decision about the change (it is decided in the next wake round)."""
+NO_WAKE_DUE = "no wake is due"
+"""The rationale of the NOOP a surface change records when an earlier wake already took its wake
+records: scheduling too."""
+SCHEDULING_NOOPS = frozenset({JOINED_WAKE, NO_WAKE_DUE, LATE_OPEN})
+"""NOOP rationales that record scheduling, not a decision: how surface changes were coalesced into
+wakes, or an ``import.started`` handled after its finish had opened the session. How many a run
+has depends on timing."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,7 +197,7 @@ class EpistemicCore:
         """Record an inbound app event; note an import session's start or end."""
         result = await self._committer.record_inbound(message)
         if not result.duplicate:
-            self._imports.note_recorded(message)
+            self._imports.note_recorded(message, seq=result.entry.seq)
         return Ingested(entry=result.entry, duplicate=result.duplicate)
 
     async def register_manifest(self, manifest: AppManifest) -> ManifestReceipt:
@@ -250,8 +262,13 @@ class EpistemicCore:
         )
 
     async def unhandled(self, space: str) -> list[LedgerEntry]:
-        """Accepted events a restart must still handle (``recovery``); no model call."""
-        return await self._recovery.unhandled(space)
+        """Accepted events a restart must still handle (``recovery``); no model call. Their
+        import markers are noted as when they were recorded, so a replayed finish handled before
+        its start can still open its session (#384)."""
+        owed = await self._recovery.unhandled(space)
+        for entry in owed:
+            self._imports.note_recorded(entry.message, seq=entry.seq)
+        return owed
 
     def resumed_dispatches(self) -> list[ResumedDispatch]:
         """The dispatches ``start`` re-queued after a restart; handed over once (#171)."""
@@ -335,12 +352,14 @@ class EpistemicCore:
         raise TypeError(f"unhandled trigger type: {type(trigger).__name__}")
 
     async def _event(self, space: str, message: Message, seq: int) -> Handled:
-        if message.type == IMPORT_STARTED:
-            return await self._imports.started(space, message, seq=seq)
-        if message.type == IMPORT_FINISHED:
-            async with self._ingest_lock(space):
-                return await self._imports.finished(space, message, seq=seq)
+        # Every event, the session markers included, takes the space's ingest lock, so an open
+        # and a close never interleave. The lock does not order them: a finish that gets it first
+        # opens the session from the ledger itself (``Imports.finished``, #384).
         async with self._ingest_lock(space):
+            if message.type == IMPORT_STARTED:
+                return await self._imports.started(space, message, seq=seq)
+            if message.type == IMPORT_FINISHED:
+                return await self._imports.finished(space, message, seq=seq)
             if message.type == COMMAND_OUTCOME:
                 return await self._events.outcome(space, message)
             return await self._events.ingest(space, message)
@@ -379,9 +398,7 @@ class EpistemicCore:
             # committed after its last round is not left behind. Flag and check happen with no
             # ``await`` between the holder's last check and its release.
             self._rewake.add(space)
-            return await self._noop(
-                space, "a wake is running; this change joins the next one", trigger=trigger_ref
-            )
+            return await self._noop(space, JOINED_WAKE, trigger=trigger_ref)
         async with lock:
             handled: Handled | None = None
             rounds = 0
@@ -397,7 +414,7 @@ class EpistemicCore:
         # The lock is released before the NOOP commit: a trigger that arrives meanwhile takes the
         # lock and runs its own wake instead of joining one that has already ended.
         if handled is None:
-            return await self._noop(space, "no wake is due", trigger=trigger_ref)
+            return await self._noop(space, NO_WAKE_DUE, trigger=trigger_ref)
         return handled
 
     # ------------------------------------------------------------------ helpers

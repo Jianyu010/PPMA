@@ -517,7 +517,12 @@ async def test_the_until_timer_runs_the_exit_check_with_its_three_verdicts(
             if "until" in v0.block(r, "WOKE_BY")["kinds"]
         )
         assert any(e["id"] == by_text["act"]["entry_id"] for e in woke["entries"])
-        assert not await v0.records(app, "surface/wake/")
+
+        # the wake records go in the decision's commit, after the decide answer was recorded
+        async def wake_consumed() -> bool:
+            return not await v0.records(app, "surface/wake/")
+
+        await v0.wait_for(wake_consumed)
 
 
 # ---------------------------------------------------------------- restart

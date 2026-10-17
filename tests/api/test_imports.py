@@ -17,11 +17,16 @@ import pytest
 from fastapi import FastAPI
 
 from ppma.bootstrap import build
+from ppma.core.facade import SCHEDULING_NOOPS, EpistemicCore
+from ppma.core.facade.imports import LATE_OPEN, Imports
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
+from ppma.hyper_agent.ports.errors import TransientInferenceError
+from ppma.storage.ports.read import LedgerEntry
 from ppma_contracts.standard import IMPORT_FINISHED, IMPORT_ITEM, IMPORT_STARTED
 from tests.api import helpers
 from tests.api import system_helpers as v0
+from tests.soak.driver import ledger
 
 SPACE = "me"
 PDF = b"%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n"
@@ -233,6 +238,180 @@ async def test_concurrent_uploads_never_interleave_their_sessions(tmp_path: Path
         jobs = await _jobs(app)
         assert sorted(j["status"] for j in jobs) == ["done", "done"]
         assert sorted(j["events"] for j in jobs) == [5, 5]
+
+
+@pytest.mark.anyio
+async def test_a_slow_open_never_lets_the_finish_overtake_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two background workers take ``import.started`` and ``import.finished`` at once. If the
+    open is slow (a busy machine), the finish must still wait for it: a finish that runs first
+    finds no session, and the open session then waits for its idle timer, which ``settle``
+    does not count (seen as a flaky ``queued`` job under ``make check`` load)."""
+    started = Imports.started
+
+    async def slow_start(self: Imports, space: str, message: Any, *, seq: int) -> Any:
+        await asyncio.sleep(0.2)
+        return await started(self, space, message, seq=seq)
+
+    monkeypatch.setattr(Imports, "started", slow_start)
+    agent = FakeAgent(
+        {"ingest.batch_extract": _one_record_per_event, "command.decide": v0.SILENT_DECIDE},
+        clock=v0.utcnow,
+    )
+    async with serving(tmp_path / "data", agent) as app:
+        response = await _upload(app, [("a.txt", "text/plain", b"a")])
+        assert response.status == 202
+        assert await app.state.runtime.settle(10.0)
+        assert [j["status"] for j in await _jobs(app)] == ["done"]
+
+
+@pytest.mark.anyio
+async def test_a_finish_that_gets_the_lock_first_still_closes_the_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review on #387: the lock serialises, it does not order. If ``import.finished`` reaches
+    the lock first (``import.started`` held up before it, e.g. by a retry), the finish opens the
+    session from the ledger and closes it; the late ``import.started`` then changes nothing."""
+    event = EpistemicCore._event
+
+    async def late_start(self: EpistemicCore, space: str, message: Any, seq: int) -> Any:
+        if message.type == IMPORT_STARTED:
+            await asyncio.sleep(0.2)
+        return await event(self, space, message, seq)
+
+    monkeypatch.setattr(EpistemicCore, "_event", late_start)
+    agent = FakeAgent(
+        {"ingest.batch_extract": _one_record_per_event, "command.decide": v0.SILENT_DECIDE},
+        clock=v0.utcnow,
+    )
+    async with serving(tmp_path / "data", agent) as app:
+        response = await _upload(app, [("a.txt", "text/plain", b"a")])
+        assert response.status == 202
+        assert await app.state.runtime.settle(10.0)
+        jobs = await _jobs(app)
+        assert [(j["status"], j["events"]) for j in jobs] == [("done", 1)]
+        assert not app.state.core.import_open(SPACE)
+        # the late open's NOOP depends on scheduling only, so the soak does not count it
+        rationales = [e.get("rationale") for e in await ledger(app) if e["kind"] == "decision"]
+        assert LATE_OPEN in rationales
+        assert LATE_OPEN in SCHEDULING_NOOPS
+
+
+@pytest.mark.anyio
+async def test_a_recorded_finish_keeps_a_late_open_from_holding_app_events(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review on #387 (P1): the finish is recorded with the start, so when ``import.started``
+    is handled the session must not be marked open again: an app event recorded before the
+    finish runs would be held for the session but fall after its end, and never be read."""
+    seen: list[bool] = []
+    started, finished = Imports.started, Imports.finished
+
+    async def slow_start(self: Imports, space: str, message: Any, *, seq: int) -> Any:
+        await asyncio.sleep(0.2)  # the finish is recorded meanwhile
+        return await started(self, space, message, seq=seq)
+
+    async def watch(self: Imports, space: str, message: Any, *, seq: int) -> Any:
+        seen.append(self.is_open(space))
+        return await finished(self, space, message, seq=seq)
+
+    monkeypatch.setattr(Imports, "started", slow_start)
+    monkeypatch.setattr(Imports, "finished", watch)
+    agent = FakeAgent(
+        {"ingest.batch_extract": _one_record_per_event, "command.decide": v0.SILENT_DECIDE},
+        clock=v0.utcnow,
+    )
+    async with serving(tmp_path / "data", agent) as app:
+        assert (await _upload(app, [("a.txt", "text/plain", b"a")])).status == 202
+        assert await app.state.runtime.settle(10.0)
+        assert seen == [False]
+        assert [j["status"] for j in await _jobs(app)] == ["done"]
+
+
+@pytest.mark.anyio
+async def test_a_finish_with_no_start_reads_no_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review on #387: a stale finish (no ``import.started`` anywhere) must not scan the
+    ledger looking for one; the start is known from when it was recorded."""
+    reads: list[int] = []
+    finished = Imports.finished
+
+    async def counting(self: Imports, space: str, message: Any, *, seq: int) -> Any:
+        read = self._ledger.read
+
+        async def spy(*args: Any, **kwargs: Any) -> Any:
+            reads.append(1)
+            return await read(*args, **kwargs)
+
+        monkeypatch.setattr(self._ledger, "read", spy)
+        try:
+            return await finished(self, space, message, seq=seq)
+        finally:
+            monkeypatch.setattr(self._ledger, "read", read)
+
+    monkeypatch.setattr(Imports, "finished", counting)
+    async with serving(tmp_path / "data", FakeAgent(clock=v0.utcnow)) as app:
+        await v0.post(
+            app,
+            v0.event("import.finished", payload={"import_id": "nope"}, correlation_id="nope"),
+        )
+        assert await app.state.runtime.settle(10.0)
+        assert reads == []
+
+
+def _marker(type_: str, import_id: str) -> Any:
+    payload: dict[str, Any] = {"import_id": import_id}
+    if type_ == IMPORT_STARTED:
+        payload["source"] = "history"
+    return v0.event(type_, payload=payload, correlation_id=import_id)
+
+
+@pytest.mark.anyio
+async def test_replayed_markers_are_noted_like_recorded_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review on #387: after a restart the markers recovery replays are noted as when they
+    were recorded, so a replayed finish handled before its start can still open the session."""
+    async with serving(tmp_path / "data", FakeAgent(clock=v0.utcnow)) as app:
+        core = app.state.core
+        start, finish = _marker(IMPORT_STARTED, "imp-r"), _marker(IMPORT_FINISHED, "imp-r")
+        owed = [
+            LedgerEntry(v0.SPACE, 5, start, v0.utcnow()),
+            LedgerEntry(v0.SPACE, 7, finish, v0.utcnow()),
+        ]
+
+        async def replayed(space: str) -> list[LedgerEntry]:
+            return owed
+
+        monkeypatch.setattr(core._recovery, "unhandled", replayed)
+        assert await core.unhandled(v0.SPACE) == owed
+        assert core._imports._starts[(v0.SPACE, "imp-r")] == (start, 5)
+        assert (v0.SPACE, "imp-r") in core._imports._finishes
+        assert not core.import_open(v0.SPACE)
+
+
+@pytest.mark.anyio
+async def test_a_failed_open_keeps_its_note_for_the_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review on #387: the start's note is dropped only once the open has committed, so a
+    finish that is retried after the open failed still opens the session."""
+    async with serving(tmp_path / "data", FakeAgent(clock=v0.utcnow)) as app:
+        imports = app.state.core._imports
+        start = _marker(IMPORT_STARTED, "imp-f")
+        imports.note_recorded(start, seq=3)
+        get = imports._commit.state.get
+
+        async def broken(*args: Any, **kwargs: Any) -> Any:
+            raise TransientInferenceError("storage hiccup")
+
+        monkeypatch.setattr(imports._commit.state, "get", broken)
+        with pytest.raises(TransientInferenceError):
+            await imports.started(v0.SPACE, start, seq=3)
+        monkeypatch.setattr(imports._commit.state, "get", get)
+        assert imports._starts[(v0.SPACE, "imp-f")] == (start, 3)
 
 
 @pytest.mark.anyio

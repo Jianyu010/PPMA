@@ -369,6 +369,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   commit the facade still keeps what needs no model: the calibration label, the answered work
   record, the expiry-timer discard (the dispatch record for a report) and a wake on the answered
   work. The expiry no longer records `no_outcome` for a command the app answered.
+- 2026-10-17 — **Import open/finish ordering (#384)**: `import.started` now takes the space's ingest
+  lock like every other event. A finish handled first opens its session from what the Core noted when
+  the start was recorded (no ledger scan), and a recorded finish keeps a late start from marking
+  the session open again. Before, under load, a session's `import.finished` could run before its
+  open had committed: the finish found no session, and the import then waited for its idle timer.
+  Two timing-dependent test assertions are fixed: the until-timer test waits for the wake commit,
+  and the soak's `empty_decisions` leaves out the wake-scheduling noops (`SCHEDULING_NOOPS`: joined a
+  running wake, no wake left due, or an open its finish already did).
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
