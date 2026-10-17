@@ -1,57 +1,39 @@
-# Tiers 2-4 of the layered CI (ADR-0021, amended 2026-10-16): the `ready` label and `merge-gate`.
+# Tier 2 of the layered CI (ADR-0021, amended 2026-10-16): the `ready` label on a PR.
 #
 # pull_request_target runs this file and scripts/ci_gate.py from main, never from the PR, so a PR
 # cannot change the rules that judge it. No PR code runs here.
 #
+# This run is the only Gate run GitHub lists on a PR, so it holds one job that runs on every event
+# of a ready PR: a job skipped by its `if` would sit on every PR as a skipped check. Everything that
+# follows a tier-1 run, the review, the 15-minute sweep or a dispatch (`revoke`, `auto`, `merge`)
+# is in gate-queue.yml, whose runs belong to main's commit and so stay off the PR.
+#
 # - guard: a new PR starts with `merge-gate` pending; new commits and title/body/base edits drop
 #   `ready`; `ready` from a non-maintainer, on a draft, on a conflicting PR or before tier 1 is
-#   green is removed with a comment (scripts/ci_gate.py).
-# - finish: posts the `merge-gate` commit status, success only for the reviewed, still-current head
-#   whose tier-1 checks still pass. The scenario gate (tier 3, full fixture takes against the suite)
-#   was removed with the fixture backend (#278); `finish` therefore always runs with
-#   `--result success` once `ready` is accepted. scripts/ci_gate.py is shared byte-for-byte with
+#   green is removed with a comment (scripts/ci_gate.py). A `hold` change or a draft conversion
+#   re-evaluates the automatic route.
+#   Its last step, finish, posts the `merge-gate` commit status once `ready` is accepted: success
+#   only for the reviewed, still-current head whose tier-1 checks still pass. The scenario gate
+#   (tier 3, full fixture takes against the suite) was removed with the fixture backend (#278), so
+#   finish always runs with `--result success`. scripts/ci_gate.py is shared byte-for-byte with
 #   ppma-health-suite, so its wording still names a scenario gate.
-# - revoke: a tier-1 run on a PR (CI, PR hygiene) that starts sets `merge-gate` pending on its
-#   commit, and one that ends without success fails it (e.g. a re-run after `ready`).
-# - auto: the automatic route (ADR-0021 Amendment 3 point 1, #440). When a tier-1 run succeeds or
-#   the OpenCode review finishes, `merge-gate` goes green with no label if tier 1 passed and main's
-#   review of that head is clean (and no Codex P0/P1 is open); otherwise it stays pending. A `hold`
-#   label change or a draft conversion re-evaluates it (guard), and so does a manual dispatch from
-#   main with the PR number; a 15-minute sweep re-checks the PRs it posted (late Codex threads).
-# - merge: the merger (ADR-0021 Amendment 3 point 2, #441; scripts/ci_merge.py). After any event
-#   that can turn a gate green, and on the 15-minute sweep, it merges the oldest open PR whose
-#   `merge-gate` is green and that contains main, then updates the next green PR that is behind
-#   main (one at a time, label `merge-queue`). Drafts and `hold` are skipped; a PR that changes
-#   CI-sensitive files, ADRs or the invariants merges only with `ready`; a PR that conflicts with
-#   main is told so once per head. Updating a branch needs the PPMA_MERGE_TOKEN secret (a push made
-#   with the workflow token starts no workflows); without it the merger asks the PR's author to
-#   update instead. The repository variable MERGER=dry-run makes it only print its steps.
+# When this run ends, gate-queue.yml's merger runs (a `ready` label can turn a gate green).
 name: Gate
 
 on:
   pull_request_target:
     types: [opened, reopened, synchronize, edited, labeled, unlabeled, converted_to_draft, ready_for_review]
-  workflow_run:
-    workflows: [CI, PR hygiene, OpenCode Review]
-    types: [in_progress, completed]
-  workflow_dispatch:
-    inputs:
-      pr:
-        description: Pull request number to re-evaluate by the automatic route
-        required: true
-        type: number
-      merge_dry_run:
-        description: The merger only prints what it would do
-        type: boolean
-        default: false
-  schedule:
-    - cron: "*/15 * * * *" # the automatic route's sweep: Codex threads opened or resolved later
 
 permissions: {}
 
 jobs:
   guard:
-    if: ${{ github.event_name == 'pull_request_target' }}
+    # A draft's pushes and edits take no gate runner (#510): its gate is not green, and the events
+    # that matter on a draft (converted_to_draft, ready_for_review, a label) still run. A draft
+    # lists this check as skipped until it is ready for review.
+    if: >-
+      ${{ !github.event.pull_request.draft
+      || !contains(fromJSON('["opened","reopened","synchronize","edited"]'), github.event.action) }}
     runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
     timeout-minutes: 5
     permissions:
@@ -61,166 +43,34 @@ jobs:
       issues: write
       pull-requests: write
       statuses: write
-    outputs:
-      proceed: ${{ steps.guard.outputs.proceed }}
-      sha: ${{ steps.guard.outputs.sha }}
     steps:
-      # The base branch (main): the gate's own code, never the PR's.
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts/ci_gate.py
-          # Its own directory: a sparse checkout left in the shared workspace breaks the next
-          # full checkout on a self-hosted runner.
-          path: .ci-sparse
-          sparse-checkout-cone-mode: false
+      - name: Fetch main's gate scripts (contents API, not git)
+        # One API request per file at a pinned ref, bounded by curl's timeouts and retries: a
+        # git checkout on the wiped workspace hung for 2x 133 s whenever github.com stalled (#510).
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.sha }} # the base branch (main): the gate's own code, never the PR's
+        run: |
+          mkdir -p "$RUNNER_TEMP/gate/scripts"
+          for f in ci_gate.py; do
+            curl -fsSL --connect-timeout 10 --max-time 30 --retry 5 --retry-delay 2 --retry-all-errors \
+              -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
+              -o "$RUNNER_TEMP/gate/scripts/$f" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$f?ref=$REF"
+          done
 
       - id: guard
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REQUIRED_CHECKS: check,hygiene
-        run: python3 .ci-sparse/scripts/ci_gate.py guard
+        run: python3 "$RUNNER_TEMP"/gate/scripts/ci_gate.py guard
 
-  finish:
-    needs: guard
-    if: ${{ always() && needs.guard.outputs.proceed == 'true' }}
-    runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      checks: read
-      pull-requests: read
-      statuses: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts/ci_gate.py
-          # Its own directory: a sparse checkout left in the shared workspace breaks the next
-          # full checkout on a self-hosted runner.
-          path: .ci-sparse
-          sparse-checkout-cone-mode: false
-
-      - env:
-          GITHUB_TOKEN: ${{ github.token }}
-          REQUIRED_CHECKS: check,hygiene
-        run: >-
-          python3 .ci-sparse/scripts/ci_gate.py finish
-          --pr ${{ github.event.pull_request.number }}
-          --sha ${{ needs.guard.outputs.sha }}
-          --result success
-
-  revoke:
-    if: >-
-      ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'
-      && github.event.workflow_run.name != 'OpenCode Review'
-      && github.event.workflow_run.conclusion != 'success' }}
-    runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      statuses: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts/ci_gate.py
-          # Its own directory: a sparse checkout left in the shared workspace breaks the next
-          # full checkout on a self-hosted runner.
-          path: .ci-sparse
-          sparse-checkout-cone-mode: false
-
-      - env:
-          GITHUB_TOKEN: ${{ github.token }}
-          SHA: ${{ github.event.workflow_run.head_sha }}
-          WORKFLOW: ${{ github.event.workflow_run.name }}
-          CONCLUSION: ${{ github.event.workflow_run.conclusion || github.event.action }}
-        run: python3 .ci-sparse/scripts/ci_gate.py revoke --sha "$SHA" --workflow "$WORKFLOW" --conclusion "$CONCLUSION"
-
-  auto:
-    if: >-
-      ${{ github.event_name == 'schedule'
-      || (github.event_name == 'workflow_dispatch'
-          && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
-      || (github.event_name == 'workflow_run'
-      && github.event.action == 'completed'
-      && contains(fromJSON('["pull_request","pull_request_target"]'), github.event.workflow_run.event)
-      && (github.event.workflow_run.conclusion == 'success'
-          || github.event.workflow_run.name == 'OpenCode Review')) }}
-    runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
-    timeout-minutes: 5
-    permissions:
-      actions: read
-      contents: read
-      checks: read
-      issues: read # the PR's base_ref_changed events
-      pull-requests: read
-      statuses: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.repository.default_branch }} # main's rules, whatever was dispatched
-          persist-credentials: false
-          sparse-checkout: scripts/ci_gate.py
-          path: .ci-sparse
-          sparse-checkout-cone-mode: false
-
-      - env:
-          GITHUB_TOKEN: ${{ github.token }}
-          REQUIRED_CHECKS: check,hygiene
-          PR: ${{ inputs.pr }}
-          SHA: ${{ github.event.workflow_run.head_sha }}
-          SWEEP: ${{ github.event_name == 'schedule' }}
-        run: |
-          if [ "$SWEEP" = "true" ]; then
-            python3 .ci-sparse/scripts/ci_gate.py auto --all
-          elif [ -n "$PR" ]; then
-            python3 .ci-sparse/scripts/ci_gate.py auto --pr "$PR"
-          else
-            python3 .ci-sparse/scripts/ci_gate.py auto --sha "$SHA"
-          fi
-
-  merge:
-    needs: [guard, finish, revoke, auto]
-    if: >-
-      ${{ !cancelled() && (github.event_name == 'schedule'
-      || (github.event_name == 'workflow_dispatch'
-          && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
-      || (github.event_name == 'workflow_run' && github.event.action == 'completed')
-      || (github.event_name == 'pull_request_target'
-          && contains(fromJSON('["labeled","unlabeled","ready_for_review"]'), github.event.action))) }}
-    runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
-    timeout-minutes: 10
-    # One merger at a time, so two PRs never merge against the same main.
-    concurrency:
-      group: merge-queue
-      cancel-in-progress: false
-    permissions:
-      actions: write # dispatch the contracts release after a merge (#443)
-      checks: read
-      contents: write
-      issues: write
-      pull-requests: write
-      statuses: read
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.repository.default_branch }} # main's rules, whatever was dispatched
-          persist-credentials: false
-          sparse-checkout: |
-            scripts/ci_gate.py
-            scripts/ci_merge.py
-          path: .ci-sparse
-          sparse-checkout-cone-mode: false
-
-      - working-directory: .ci-sparse
+      - name: finish
+        if: ${{ steps.guard.outputs.proceed == 'true' }}
         env:
-          GITHUB_TOKEN: ${{ secrets.PPMA_MERGE_TOKEN || github.token }}
-          MERGE_CAN_UPDATE: ${{ secrets.PPMA_MERGE_TOKEN != '' }}
-          DRY_RUN: ${{ (inputs.merge_dry_run || vars.MERGER == 'dry-run') && 'true' || 'false' }}
-        run: |
-          if [ "$DRY_RUN" = "true" ]; then
-            python3 -m scripts.ci_merge --dry-run
-          else
-            python3 -m scripts.ci_merge
-          fi
+          GITHUB_TOKEN: ${{ github.token }}
+          REQUIRED_CHECKS: check,hygiene
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ steps.guard.outputs.sha }}
+        run: python3 "$RUNNER_TEMP"/gate/scripts/ci_gate.py finish --pr "$PR" --sha "$SHA" --result success

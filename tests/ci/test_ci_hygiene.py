@@ -71,6 +71,17 @@ def test_hand_edited_generated_contracts_fail(tmp_path: Path) -> None:
     assert any("docs/contract.md" in w for w in regen.warnings)
 
 
+def test_contract_version_is_a_generation_input_but_unrelated_metadata_is_not(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "contracts" / "generated").mkdir(parents=True)
+    generated = "contracts/generated/openapi.json"
+    release = check(GOOD_TITLE, GOOD_BODY, [generated, "contracts/pyproject.toml"], tmp_path)
+    assert release.errors == []
+    unrelated = check(GOOD_TITLE, GOOD_BODY, [generated, "pyproject.toml"], tmp_path)
+    assert any("never hand-edited" in error for error in unrelated.errors)
+
+
 def test_suite_personal_photos_fail(tmp_path: Path) -> None:
     (tmp_path / "data" / "test-photos").mkdir(parents=True)
     private = check(GOOD_TITLE, GOOD_BODY, ["data/photos/me.jpg"], tmp_path)
