@@ -458,6 +458,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   add/complete/remove reminders, free time). PPMA's own items never return as news (a later edit
   names the creating command as `causation_id`). Thresholds: 0.5 to create/move (the uncalibrated
   default), 0.7 to delete. Connectors import only `ppma_contracts` (import-linter both ways).
+- 2026-10-17 — **OpenCode reviews converge (#394)**: the reviewer's source now lives in
+  `tools/opencode-review/` (deployed by hand to `~/opencode-review` on hp-laptop; `make check`
+  runs its unit tests). One pass reports every finding (up to 50) with a disposition, `must-fix`
+  or `suggestion`, and the review opens with a verdict. Follow-up reviews carry a per-PR ledger of
+  findings in the review body, ask which are fixed or answered, mark the lines changed since the
+  last reviewed commit, and block only on critical/high or must-fix findings in those lines.
+  Resolving a finding's thread dismisses it; a base-branch merge that touches no PR file restates the
+  verdict without a model call. Details: `tools/opencode-review/README.md`.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
@@ -561,6 +569,7 @@ bridge/              dist `ppma-bridge` — links apps from the GUI (#290, #391)
 connectors/          one dist per existing app (#391 layout); imports only ppma_contracts
   eventkit/            macOS Calendar + Reminders (#402): senses all, writes only the PPMA calendar/list
 desktop/             Electron shell for PPMA's GUI (ADR-0027); installed by scripts/install.sh
+tools/opencode-review/  the OpenCode PR reviewer run by the hp-laptop runner (stdlib; README)
 tests/               tests for src/ppma (fake adapters only); test_layout.py guards the component list
 .github/             workflows/ci.yml, pull_request_template.md
 ```
