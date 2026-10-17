@@ -57,7 +57,7 @@ _EXPIRY_PREFIX = "scheduler/timers/expiry:"
 def _textual(media: str) -> bool:
     """Whether ``resources.read`` carries ``media`` as itself, not base64 (docs/contract.md §8).
     Parameters (``; charset=utf-8``) and case do not matter (review F10)."""
-    base = media.split(";", 1)[0].strip().lower()
+    base = _base_type(media)
     return base.startswith("text/") or base == "application/json" or base.endswith("+json")
 
 
@@ -71,8 +71,18 @@ def resume_timer_id(event_id: str) -> str:
     return f"{INTAKE_RESUME}:{event_id}"
 
 
+def _base_type(media: str) -> str:
+    """``media`` without parameters, lower-cased (``Image/JPEG; q=1`` → ``image/jpeg``)."""
+    return media.split(";", 1)[0].strip().lower()
+
+
 def _model_reads(media: str | None) -> bool:
-    return media is not None and (media.startswith(_PREFIXES_READ) or media in _TYPES_READ)
+    """Whether a model reads ``media`` as a picture or document; case and parameters do not
+    matter (review F12)."""
+    if media is None:
+        return False
+    base = _base_type(media)
+    return base.startswith(_PREFIXES_READ) or base in _TYPES_READ
 
 
 def _declared(manifest: AppManifest | None, uri: str) -> str | None:
@@ -147,7 +157,8 @@ class IntakeReads:
         refs = readable(message, await load_manifests(self._commit.state))
         if not refs:
             return None
-        if await self._commit.state.get(space, held_key(message.id)) is not None:
+        held = await self._commit.state.get(space, held_key(message.id))
+        if held is not None and held.value is not None:  # a deleted hold is no hold (F11)
             # A replay of an event already held (recovery is at-least-once): its reads are out,
             # and its hold, maybe complete, must not be replaced (review F8).
             return await self._noop(
@@ -359,6 +370,9 @@ class IntakeReads:
         """The hold deltas for reads whose deadline passed with no answer (the labels and timers
         are the expiry handler's); one delta per hold, however many of its reads went silent.
         Empty when none of ``read_ids`` is an intake read."""
+        read_ids = [read_id for read_id in read_ids if await self.issued_read(space, read_id)]
+        if not read_ids:  # an ordinary command's silence: no hold scan (review F13)
+            return []
         holds: dict[str, dict[str, Any]] = {}
         index = await self.holds(space)  # one scan for every read id (review F4)
         for read_id in read_ids:

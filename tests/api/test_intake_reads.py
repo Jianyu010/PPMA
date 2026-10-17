@@ -18,7 +18,7 @@ import pytest
 from fastapi import FastAPI
 
 from ppma.bootstrap import build
-from ppma.core.facade.reads import _textual
+from ppma.core.facade.reads import _model_reads, _textual
 from ppma.core.triggers import TimerTrigger
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskRequest
@@ -354,3 +354,11 @@ async def test_a_replayed_event_keeps_its_hold_and_resume_waits_for_it(tmp_path:
 def test_textual_media_types_ignore_parameters_and_case(media: str, textual: bool) -> None:
     """Review F10: ``; charset=…`` and case never turn JSON into base64."""
     assert _textual(media) is textual
+
+
+@pytest.mark.parametrize(
+    "media", ["Image/JPEG", "image/png; q=1", "APPLICATION/PDF", "application/pdf; charset=binary"]
+)
+def test_pictures_are_read_whatever_the_case_or_parameters(media: str) -> None:
+    """Review F12: the media type a model reads is matched like ``_textual``."""
+    assert _model_reads(media)
