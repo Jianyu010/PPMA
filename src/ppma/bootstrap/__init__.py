@@ -476,7 +476,6 @@ def build(
                     agent,
                     level=agent_trust,
                     cleared=agent_clear,
-                    base_url=client.base_url if client is not None else None,
                 )
                 if agent_trust is not None or agent_clear is not None
                 else None

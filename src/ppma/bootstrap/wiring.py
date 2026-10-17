@@ -234,7 +234,7 @@ def build_agent(
             )
         inner = OpenAIAgent(client, clock=clock, files=files)
     if trust is None:
-        trust = engine_trust(kind, base_url=client.base_url if client is not None else None)
+        trust = engine_trust(kind)
     inner = ClearedAgent(inner, trust)
     if cassette is not None:
         return ReplayAgent(cassette, inner=inner, clock=clock)

@@ -58,8 +58,8 @@ def main(argv: list[str] | None = None) -> int:
         choices=TRUST_LEVELS,
         help=(
             "How far the agent's engine is trusted with your data (ADR-0033): local, "
-            "approved-cloud (a no-retention agreement) or cloud. Default: fake and a loopback "
-            "openai endpoint are local, everything else cloud."
+            "approved-cloud (a no-retention agreement) or cloud. Default: fake is local, "
+            "everything else cloud (a model on this machine too, until you say local)."
         ),
     )
     serve.add_argument(

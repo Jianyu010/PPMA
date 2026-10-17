@@ -425,8 +425,8 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   Each engine sits behind `ClearedAgent`, which refuses with `NotClearedError` (permanent, nothing
   sent) a request its trust level is not cleared for; the Core records it like any failed ask.
   `ppma serve --agent-trust {local,approved-cloud,cloud} --agent-clear LABELS` (desktop:
-  `agent_trust`/`agent_clear`); defaults: `fake` and a loopback `openai` are local (all labels),
-  `claude-code` and `openai` cloud (`general` only), so a live install refuses health context until
+  `agent_trust`/`agent_clear`); defaults: `fake` is local (all labels), every other engine
+  cloud (`general` only; a local model too, until the owner says `--agent-trust local`), so a live install refuses health context until
   the owner clears it. `make soak` clears all labels (synthetic data). An ingest commit now retries
   as often as any model-free handler (8, was 3: a user's event could be recorded as failed).
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos

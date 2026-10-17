@@ -35,7 +35,8 @@ const PORT = Number(process.env.PPMA_PORT || config.port || 8765);
 const AGENT = desktopAgent(config, process.env);
 const AGENT_MODEL = process.env.PPMA_AGENT_MODEL || config.agent_model || null;
 const AGENT_TRUST = process.env.PPMA_AGENT_TRUST || config.agent_trust || null;
-const AGENT_CLEAR = process.env.PPMA_AGENT_CLEAR ?? config.agent_clear ?? null;
+// An empty variable is unset, like the others; "none" (or [] in desktop.json) clears nothing.
+const AGENT_CLEAR = process.env.PPMA_AGENT_CLEAR || config.agent_clear || null;
 const AUTH = authMode(config, process.env);
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const HOME_URL = `${ORIGIN}/app/`;

@@ -17,7 +17,9 @@ from fastapi import FastAPI
 from ppma.bootstrap import build
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskRequest
+from ppma_contracts.converse import ConverseDone, ConverseRequest
 from ppma_contracts.manifest import AppManifest, EventTypeDecl
+from tests.api import helpers
 from tests.api import system_helpers as v0
 
 MEAL = "diet.meal_logged"
@@ -116,3 +118,27 @@ async def test_a_missions_ask_carries_its_dispatchs_labels(tmp_path: Path) -> No
         assert reports[0].payload["outcome"] == "completed"
         (mission,) = [r for r in agent.requests if r.task == "mission.run"]
         assert mission.sensitivity == frozenset({"health"})
+
+
+@pytest.mark.anyio
+async def test_a_converse_turn_the_engine_may_not_see_is_answered_and_explained(
+    tmp_path: Path,
+) -> None:
+    """Review of #398: the user's turn carries every sensitive label; a cloud engine cleared for
+    none refuses it, and the turn still ends with a reply and an explainable decision."""
+    agent = FakeAgent(clock=v0.utcnow)
+    async with _backend(tmp_path, agent) as app:
+        status, _, events = await helpers.read_sse(
+            app,
+            "POST",
+            f"/v0/spaces/{v0.SPACE}/converse",
+            headers=helpers.AUTH | helpers.JSON_HEADERS,
+            body=helpers.json_body(ConverseRequest(app="diet", text="how is my blood pressure?")),
+        )
+        assert status == 200
+        assert events[-1].event == "converse.done"
+        done = ConverseDone.model_validate_json(events[-1].data)
+        assert "not cleared for" in "".join(e.data for e in events)
+        explanation = await v0.explain(app, done.decision_id)
+        assert [b.kind for b in explanation.basis] == ["converse", "failure"]
+        assert not [r for r in agent.requests if r.task == "converse.reply"], "nothing was sent"

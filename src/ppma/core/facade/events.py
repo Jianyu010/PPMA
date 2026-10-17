@@ -31,6 +31,7 @@ from ppma.core.records import flow_sources
 from ppma.core.surface.entry import UNKNOWN_SOURCE, JsonValue
 from ppma.core.surface.render import render_surface, split
 from ppma.hyper_agent.ports.ask import Agent
+from ppma.hyper_agent.ports.errors import InferenceError, TransientInferenceError
 from ppma.hyper_agent.ports.harness import DispatchResult
 from ppma.hyper_agent.ports.tasks import Task
 from ppma_contracts.converse import ConverseRequest
@@ -312,17 +313,29 @@ class Events:
         """
         entries = await self._commit.entries(space)
         external, _ = split(entries.values(), await self._commit.registry.thresholds())
-        # The turn is the user's own words, unlabelled: it carries every sensitive label.
-        text, _answer = await self._asks.labelled(SENSITIVE).text(
-            Task.CONVERSE_REPLY,
-            CONVERSE_FRAMING,
-            "Reply to the user's turn.",
-            context=[
-                now_block(self._commit.clock()),
-                text_block("SURFACE_EXTERNAL", render_surface(external, {})),
-                text_block("TURN", request.text),
-            ],
-        )
+        basis = [BasisRef("converse", turn_id)]
+        rationale = "Answered in conversation"
+        try:
+            # The turn is the user's own words, unlabelled: it carries every sensitive label.
+            text, _answer = await self._asks.labelled(SENSITIVE).text(
+                Task.CONVERSE_REPLY,
+                CONVERSE_FRAMING,
+                "Reply to the user's turn.",
+                context=[
+                    now_block(self._commit.clock()),
+                    text_block("SURFACE_EXTERNAL", render_surface(external, {})),
+                    text_block("TURN", request.text),
+                ],
+            )
+        except TransientInferenceError:
+            raise
+        except InferenceError as exc:
+            # Contained like every other stage (rule 11): an engine not cleared for the turn
+            # (ADR-0033) or any permanent failure is an explainable answer, not a crash.
+            reason = f"{type(exc).__name__}: {exc}"
+            basis.append(BasisRef("failure", Task.CONVERSE_REPLY, reason))
+            rationale = f"Could not answer in conversation: {reason}"
+            text = f"I could not answer this here. {exc}"
 
         reply = text or "I have nothing to add yet."
         if on_delta is not None:
@@ -331,8 +344,8 @@ class Events:
         async def build(version: int) -> ActivationDecision:
             return decision(
                 self._ids(),
-                rationale="Answered in conversation",
-                basis=(BasisRef("converse", turn_id),),
+                rationale=rationale,
+                basis=basis,
                 expected_version=version,
                 reply=reply,
             )
