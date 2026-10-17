@@ -2,7 +2,8 @@
 
 macOS asks the user once for full access to calendars and to reminders; the process that runs
 the connector holds that permission. The connector creates a "PPMA" calendar and a "PPMA"
-Reminders list in the default account and writes only there. A recurring event's occurrences
+Reminders list in the default account and writes only there; ``--check`` opens the store with
+``create=False`` and creates nothing. A recurring event's occurrences
 share an EventKit identifier, so an occurrence's id here is ``<identifier>@<start>``.
 """
 
@@ -16,7 +17,15 @@ from Foundation import (  # type: ignore[import-untyped, import-not-found, unuse
     NSDate,
 )
 
-from ppma_eventkit.store import PPMA_NAME, Event, NotFound, Reminder, ppma_only
+from ppma_eventkit.store import (
+    PPMA_NAME,
+    Event,
+    ListInfo,
+    NotFound,
+    Reminder,
+    check_report,
+    ppma_only,
+)
 
 EVENTS, REMINDERS = 0, 1
 """``EKEntityTypeEvent`` and ``EKEntityTypeReminder``."""
@@ -66,15 +75,21 @@ def _check(result: Any) -> None:
         raise RuntimeError(str(error.localizedDescription()) if error else "EventKit refused")
 
 
+def _same(calendar: Any, own: Any) -> bool:
+    """Whether ``calendar`` is PPMA's own (``own`` is ``None`` when the store did not create it)."""
+    return own is not None and calendar.calendarIdentifier() == own.calendarIdentifier()
+
+
 class EventKitStore:
     """Calendar and Reminders through one ``EKEventStore``; calls are serialized by the caller."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, create: bool = True) -> None:
+        """Ask for access; find PPMA's calendar and list, creating them only if ``create``."""
         self.ek = EventKit.EKEventStore.alloc().init()
         for kind in (EVENTS, REMINDERS):
             self._access(kind)
-        self.calendar = self._own(EVENTS)
-        self.list = self._own(REMINDERS)
+        self.calendar = self._own(EVENTS) if create else self._find(EVENTS)
+        self.list = self._own(REMINDERS) if create else self._find(REMINDERS)
 
     def _access(self, kind: int) -> None:
         if EventKit.EKEventStore.authorizationStatusForEntityType_(kind) == FULL_ACCESS:
@@ -93,11 +108,18 @@ class EventKitStore:
                 f"Give this app full access to {what} in System Settings → Privacy & Security."
             )
 
-    def _own(self, kind: int) -> Any:
-        """Find or create the calendar (or list) named ``PPMA``."""
-        for calendar in self.ek.calendarsForEntityType_(kind):
+    def _find(self, kind: int) -> Any:
+        """The writable calendar (or list) named ``PPMA``, or ``None``."""
+        for calendar in self.ek.calendarsForEntityType_(kind) or []:
             if calendar.title() == PPMA_NAME and calendar.allowsContentModifications():
                 return calendar
+        return None
+
+    def _own(self, kind: int) -> Any:
+        """Find or create the calendar (or list) named ``PPMA``."""
+        found = self._find(kind)
+        if found is not None:
+            return found
         default = (
             self.ek.defaultCalendarForNewEvents()
             if kind == EVENTS
@@ -128,7 +150,7 @@ class EventKitStore:
             all_day=bool(raw.isAllDay()),
             calendar=str(raw.calendar().title()),
             location=str(location) if location else None,
-            ppma=raw.calendar().calendarIdentifier() == self.calendar.calendarIdentifier(),
+            ppma=_same(raw.calendar(), self.calendar),
             created_at=_time(raw.creationDate()),
         )
 
@@ -143,10 +165,11 @@ class EventKitStore:
             id=str(raw.calendarItemIdentifier()),
             title=str(raw.title() or ""),
             list=str(raw.calendar().title()),
+            list_id=str(raw.calendar().calendarIdentifier()),
             due=due,
             completed=bool(raw.isCompleted()),
             completed_at=_time(raw.completionDate()),
-            ppma=raw.calendar().calendarIdentifier() == self.list.calendarIdentifier(),
+            ppma=_same(raw.calendar(), self.list),
             created_at=_time(raw.creationDate()),
         )
 
@@ -158,22 +181,21 @@ class EventKitStore:
         return raw if raw is not None and isinstance(raw, EventKit.EKReminder) else None
 
     def check(self, start: datetime, end: datetime) -> dict[str, object]:
-        """Counts only, for ``ppma-eventkit --check``: what this process can see."""
+        """Counts only, for ``ppma-eventkit --check``: what this process can see. Writes nothing."""
         status = EventKit.EKEventStore.authorizationStatusForEntityType_
-        lists = list(self.ek.calendarsForEntityType_(REMINDERS) or [])
-        reminders = self.reminders(start)
-        return {
-            "access": {"calendars": int(status(EVENTS)), "reminders": int(status(REMINDERS))},
-            "calendars": len(list(self.ek.calendarsForEntityType_(EVENTS) or [])),
-            "events_in_window": len(self.events(start, end)),
-            "reminder_lists": len(lists),
-            "open_reminders": sum(not r.completed for r in reminders),
-            "completed_reminders_since_start": sum(r.completed for r in reminders),
-            "reminders_per_list": {
-                str(calendar.title()): sum(r.list == str(calendar.title()) for r in reminders)
-                for calendar in lists
-            },
-        }
+        lists = [
+            ListInfo(str(c.calendarIdentifier()), str(c.title()))
+            for c in self.ek.calendarsForEntityType_(REMINDERS) or []
+        ]
+        return check_report(
+            access={"calendars": int(status(EVENTS)), "reminders": int(status(REMINDERS))},
+            calendars=len(list(self.ek.calendarsForEntityType_(EVENTS) or [])),
+            events=len(self.events(start, end)),
+            lists=lists,
+            reminders=self.reminders(start),
+            ppma_calendar=self.calendar is not None,
+            ppma_list=self.list is not None,
+        )
 
     def events(self, start: datetime, end: datetime) -> list[Event]:
         predicate = self.ek.predicateForEventsWithStartDate_endDate_calendars_(

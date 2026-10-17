@@ -45,6 +45,45 @@ def build(store: Store, data_dir: Path, address: str, poll_seconds: float = 30.0
     return app
 
 
+def check(store: Store) -> dict[str, object]:
+    """The ``--check`` report over the import window; reads only."""
+    from datetime import UTC, datetime
+
+    from ppma_eventkit.connector import FUTURE, PAST
+
+    now = datetime.now(UTC)
+    return store.check(now - PAST, now + FUTURE)
+
+
+def install_app(args: argparse.Namespace) -> None:
+    """Write the app bundle and open it: as the connector, or once with ``--check``.
+
+    The bundle runs detached and writes to a log, so with ``--check`` this opens a new instance
+    with ``--args --check``, waits for it to exit, and prints what it wrote to the log.
+    """
+    from ppma_eventkit.bundle import make_bundle
+
+    forwarded = [
+        "--port",
+        str(args.port),
+        "--data-dir",
+        str(args.data_dir.expanduser()),
+        "--poll",
+        str(args.poll),
+    ]
+    log = Path("~/Library/Logs/ppma-eventkit.log").expanduser()
+    bundle = make_bundle(DEFAULT_APP.expanduser(), Path(sys.executable), forwarded, log)
+    if not args.check:
+        subprocess.run(["open", str(bundle)], check=True)
+        print(f"Opened {bundle}; allow Calendar and Reminders when macOS asks. Log: {log}")
+        return
+    offset = log.stat().st_size if log.exists() else 0
+    subprocess.run(["open", "-W", "-n", str(bundle), "--args", "--check"], check=True)
+    with log.open("rb") as stream:
+        stream.seek(offset)
+        print(stream.read().decode("utf-8", "replace"), end="", flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="ppma-eventkit", description=__doc__)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -54,7 +93,7 @@ def main() -> None:
     parser.add_argument(
         "--check",
         action="store_true",
-        help="print what the connector can see (counts only) and exit",
+        help="print what the connector can see (counts only), create nothing, and exit",
     )
     parser.add_argument(
         "--install-app",
@@ -62,23 +101,8 @@ def main() -> None:
         help=f"write {DEFAULT_APP} (needed for macOS's access prompt) and open it",
     )
     args = parser.parse_args()
-    if args.check and args.fake:
-        parser.error("--check reports what macOS lets this app see; it cannot run with --fake")
     if args.install_app:
-        from ppma_eventkit.bundle import make_bundle
-
-        forwarded = [
-            "--port",
-            str(args.port),
-            "--data-dir",
-            str(args.data_dir.expanduser()),
-            "--poll",
-            str(args.poll),
-        ]
-        log = Path("~/Library/Logs/ppma-eventkit.log").expanduser()
-        bundle = make_bundle(DEFAULT_APP.expanduser(), Path(sys.executable), forwarded, log)
-        subprocess.run(["open", str(bundle)], check=True)
-        print(f"Opened {bundle}; allow Calendar and Reminders when macOS asks. Log: {log}")
+        install_app(args)
         return
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     store: Store
@@ -87,15 +111,10 @@ def main() -> None:
     else:
         from ppma_eventkit.macos import EventKitStore
 
-        store = EventKitStore()
-        if args.check:
-            from datetime import UTC, datetime
-
-            from ppma_eventkit.connector import FUTURE, PAST
-
-            now = datetime.now(UTC)
-            print(json.dumps(store.check(now - PAST, now + FUTURE), indent=1), flush=True)
-            return
+        store = EventKitStore(create=not args.check)
+    if args.check:
+        print(json.dumps(check(store), indent=1), flush=True)
+        return
     address = f"http://127.0.0.1:{args.port}"
     app = build(store, args.data_dir.expanduser(), address, args.poll)
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
