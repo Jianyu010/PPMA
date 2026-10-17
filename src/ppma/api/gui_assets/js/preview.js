@@ -12,7 +12,9 @@ const minutesAgo = (m) => new Date(Date.now() - m * 60_000).toISOString();
 // ------------------------------------------------------------------ engines
 
 const engineState = {
-  main: { slot: "main", kind: null, base_url: null, model: null, has_api_key: false },
+  main: sample
+    ? { slot: "main", kind: "claude-code", base_url: null, model: null, has_api_key: false }
+    : { slot: "main", kind: null, base_url: null, model: null, has_api_key: false },
   system1: { slot: "system1", kind: null, base_url: null, model: null, has_api_key: false },
 };
 
@@ -122,7 +124,9 @@ function linkFrom(candidate, status = "connected", detail = null) {
 
 if (sample) {
   links.push(linkFrom(CANDIDATES[0]));
+  links.push(linkFrom(CANDIDATES[1]));
   links.push(linkFrom(CANDIDATES[2], "disconnected", "Not heard from in 3 days."));
+  links.push(linkFrom(CANDIDATES[3]));
   links.push(linkFrom(CANDIDATES[4]));
 }
 
@@ -317,11 +321,15 @@ const FLOW = sample
     }
   : { space: "me", clearances: [], labels: [], pending: [] };
 
+// Shaped like today's health suite: Calendar and Mail declare no sensitivity (#480).
 const EVENT_TYPES = sample
   ? [
-      { app: "calendar", app_name: "Calendar", type: "calendar.event_added", description: "An event was added.", declared: "personal" },
-      { app: "workout", app_name: "Workout", type: "workout.session_logged", description: "A workout was logged.", declared: "health" },
-      { app: "workout", app_name: "Workout", type: "workout.plan_set", description: "A training plan was set.", declared: null },
+      { app: "calendar", app_name: "Calendar", type: "calendar.event_added", description: "A block or meeting was added to the calendar.", declared: null },
+      { app: "calendar", app_name: "Calendar", type: "calendar.event_removed", description: "A block or meeting was removed.", declared: null },
+      { app: "diet", app_name: "Diet", type: "diet.meal_logged", description: "A meal was logged.", declared: "health" },
+      { app: "mail", app_name: "Mail", type: "mail.received", description: "A mail arrived.", declared: null },
+      { app: "workout", app_name: "Workout", type: "workout.session_recorded", description: "A workout was recorded.", declared: "health" },
+      { app: "workout", app_name: "Workout", type: "workout.plan_set", description: "A training plan was set.", declared: "general" },
     ]
   : [];
 

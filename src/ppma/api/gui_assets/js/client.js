@@ -228,6 +228,12 @@ export const flow = {
 //                description, contract_version, compatible: boolean, reason }
 // LinkRequest  { candidate_id } | { address }
 
+/** Tell the page the linked apps changed (the home screen's orbit redraws at once). */
+const appsChanged = (result) => {
+  if (typeof globalThis.dispatchEvent === "function") globalThis.dispatchEvent(new Event("ppma:apps-changed"));
+  return result;
+};
+
 export const apps = {
   list: () => live("apps", () => call("GET", "/_local/apps"), preview.apps.list, PROBE),
   available: () =>
@@ -237,13 +243,13 @@ export const apps = {
       "apps",
       () => call("POST", "/_local/apps", request),
       () => preview.apps.link(request),
-    ),
+    ).then(appsChanged),
   unlink: (appId) =>
     live(
       "apps",
       () => call("DELETE", `/_local/apps/${encodeURIComponent(appId)}`),
       () => preview.apps.unlink(appId),
-    ),
+    ).then(appsChanged),
 };
 
 // ------------------------------------------------------------------ imports (bridge, #345)

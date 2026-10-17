@@ -526,6 +526,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `PPMA_MERGE_TOKEN` (a push with the workflow token starts no workflows); without it a behind PR
   gets one comment per head, and so does a PR that conflicts with `main` (it runs no tier 1). After a
   merge of a `contracts/` change with the workflow token it dispatches the release.
+- 2026-10-17 — **Home orbit, plain Privacy, apps by name (#480, #478)**: once an app is linked,
+  PPMA's home shows the linked apps floating around the listening dot (connected: dashed line;
+  not: red line with a cross) beside the feed; linking and unlinking animate. Privacy shows a
+  warning when an engine or unlabelled events silently block PPMA, clearances as an app × label
+  grid and event kinds in plain words. The app picker names apps; linking by address is folded
+  away for developers. GUI only (`api/gui_assets/`); no route or contract change.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`

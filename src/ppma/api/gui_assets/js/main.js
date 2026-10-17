@@ -7,6 +7,7 @@ import { fill, h, icon } from "./dom.js";
 import { renderFeed } from "./feed.js";
 import { renderImport } from "./imports.js";
 import { renderModel } from "./model.js";
+import { renderOrbit } from "./orbit.js";
 import { renderPrivacy } from "./privacy.js";
 
 const PAGES = {
@@ -33,6 +34,8 @@ async function boot() {
 
   const app = document.getElementById("app");
   const feedRoot = h("main", { class: "feed", id: "feed" });
+  const orbitRoot = h("aside", { class: "orbit-side" });
+  const home = h("div", { class: "home" }, orbitRoot, feedRoot);
   const status = h("div", { class: "conn", role: "status" });
   const menu = h("div", { class: "menu", role: "menu", hidden: true });
   const gear = h("button", { class: "gear", type: "button", "aria-label": "Settings", "aria-haspopup": "menu", "aria-expanded": "false" }, icon("gear", 20));
@@ -41,7 +44,7 @@ async function boot() {
 
   fill(app, 
     h("div", { class: "titlebar" }, h("span", { class: "wordmark" }, "PPMA"), status),
-    feedRoot,
+    home,
     gear,
     menu,
     scrim,
@@ -145,7 +148,17 @@ async function boot() {
   onSourceChange(drawStatus);
   drawStatus();
 
-  renderFeed(feedRoot, { openApps: () => openSheet("apps") });
+  // With an app linked, the home screen splits: the orbit of linked apps left, the feed right.
+  let linked = 0;
+  const feedView = renderFeed(feedRoot, { openApps: () => openSheet("apps"), linked: () => linked });
+  renderOrbit(orbitRoot, {
+    openApps: () => openSheet("apps"),
+    onCount: (count) => {
+      linked = count;
+      home.classList.toggle("linked", count > 0);
+      feedView.redraw();
+    },
+  });
   const followHash = () => {
     const page = location.hash.slice(1);
     if (PAGES[page] && sheet.dataset.page !== page) openSheet(page);
