@@ -1,0 +1,148 @@
+"""GUI settings reach the real Core, with no process restart or live provider in CI."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from ppma.bootstrap import build
+from ppma.bootstrap.engine_runtime import EngineManager
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from tests.api import helpers, system_helpers
+from tests.api.test_imports import _jobs, _one_record_per_event, _upload
+from tests.hyper_agent.test_engine_runtime import MemorySecrets
+
+
+@pytest.mark.anyio
+async def test_gui_saved_engine_is_used_by_core_and_imports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = FakeAgent(
+        {
+            "ingest.batch_extract": _one_record_per_event,
+            "command.decide": system_helpers.SILENT_DECIDE,
+        }
+    )
+    monkeypatch.setattr(EngineManager, "_build", lambda self, value, secret: agent)
+    settings = tmp_path / "config" / "engines.json"
+    app = build(
+        "default",
+        agent="configured",
+        data_dir=tmp_path / "data",
+        engine_settings_path=settings,
+        engine_secrets=MemorySecrets(),
+    )
+    token = settings.with_name("setup-token").read_text().strip()
+    async with app.router.lifespan_context(app):
+        response = await helpers.request(
+            app,
+            "PUT",
+            "/_local/engines/main",
+            headers={"host": "127.0.0.1", "X-PPMA-Setup-Token": token, **helpers.JSON_HEADERS},
+            body=json.dumps(
+                {
+                    "kind": "openai",
+                    "base_url": "https://models.example/v1",
+                    "model": "stub",
+                    "api_key": "offline-test-key",
+                }
+            ).encode(),
+        )
+        assert response.status == 200
+        assert b"offline-test-key" not in response.body
+        assert "offline-test-key" not in settings.read_text()
+        accepted = await _upload(app, [("note.txt", "text/plain", b"Synthetic wiring check")])
+        assert accepted.status == 202
+
+        async def done() -> bool:
+            return any(job["status"] == "done" for job in await _jobs(app))
+
+        await system_helpers.wait_for(done, timeout=10)
+        assert system_helpers.requests_for(agent, "ingest.batch_extract")
+        assert await system_helpers.records(app, "surface/entries/", space="me")
+        observed = await helpers.request(app, "GET", "/_local/status", headers=helpers.AUTH)
+        assert observed.status == 200
+
+
+@pytest.mark.anyio
+async def test_settings_and_owner_auth_share_one_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PPMA_OWNER_TOKEN", raising=False)
+    settings = tmp_path / "engines.json"
+    app = build(
+        "default",
+        agent="configured",
+        auth="strict",
+        data_dir=tmp_path / "data",
+        engine_settings_path=settings,
+        engine_secrets=MemorySecrets(),
+    )
+    token = settings.with_name("setup-token").read_text().strip()
+    async with app.router.lifespan_context(app):
+        for route in ("/_local/engines", "/_local/status"):
+            response = await helpers.request(
+                app,
+                "GET",
+                route,
+                headers={
+                    "host": "127.0.0.1",
+                    "X-PPMA-Setup-Token": token,
+                    "Authorization": f"Bearer {token}",
+                },
+            )
+            assert response.status == 200
+
+
+def test_configured_runtime_preserves_the_original_gui(tmp_path: Path) -> None:
+    """The engine API is additive: the original feed/settings/apps/import shell stays served."""
+    from fastapi.testclient import TestClient
+
+    from ppma.api.gui import ASSETS
+
+    app = build(
+        "default",
+        agent="configured",
+        auth="strict",
+        data_dir=tmp_path / "data",
+        engine_settings_path=tmp_path / "engines.json",
+        engine_secrets=MemorySecrets(),
+    )
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 12345)) as client:
+        root = client.get("/", follow_redirects=False)
+        assert root.status_code == 307
+        assert root.headers["location"] == "/app/"
+        index = client.get("/app/")
+        assert index.status_code == 200
+        assert "<title>PPMA</title>" in index.text
+        for asset in (
+            "styles.css",
+            "icon.svg",
+            "js/main.js",
+            "js/feed.js",
+            "js/model.js",
+            "js/apps.js",
+            "js/imports.js",
+            "js/client.js",
+        ):
+            served = client.get(f"/app/{asset}")
+            assert served.status_code == 200, asset
+            assert served.content == (ASSETS / asset).read_bytes(), asset
+        main = client.get("/app/js/main.js").text
+        for existing_view in (
+            "Configure your model",
+            "Link your apps",
+            "Import",
+            "renderFeed(feedRoot",
+        ):
+            assert existing_view in main
+        # Both interfaces coexist on the same server; the GUI isn't supplanted
+        # by a separate settings server or a rebuilt frontend.
+        token = (tmp_path / "setup-token").read_text(encoding="ascii").strip()
+        engines = client.get("/_local/engines", headers={"X-PPMA-Setup-Token": token})
+        assert engines.status_code == 200
+        assert {view["slot"] for view in engines.json()} == {"main", "system1"}
+        for route in ("/_local/apps", "/_local/apps/available"):
+            apps = client.get(route, headers={"Authorization": f"Bearer {token}"})
+            assert apps.status_code == 200, route
+            assert isinstance(apps.json(), list)

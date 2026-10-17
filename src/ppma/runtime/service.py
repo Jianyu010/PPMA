@@ -335,11 +335,10 @@ class Runtime:
             raise
         if board is not None and activity is not None:
             _observe(lambda: board.finish(activity, handled))
-        if handled.decision.dispatch is not None and handled.dispatch_id is not None:
+        for queued in handled.dispatches():
+            assert queued.dispatch_id is not None  # ``dispatches`` keeps only those with one
             task = asyncio.create_task(
-                self._dispatches.start_dispatch(
-                    trigger.space, handled.decision, handled.dispatch_id
-                )
+                self._dispatches.start_dispatch(trigger.space, queued.decision, queued.dispatch_id)
             )
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)

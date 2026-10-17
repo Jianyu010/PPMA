@@ -397,18 +397,53 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   ports; the Claude Code CLI's `error_max_budget_usd` raises it. Kit rules R6 (spent) and R7 (no
   own retry). No rate limits on engine calls (ADR-0028 Amendment 1); money budgets per space are
   still open on #157.
+- 2026-10-17 — **Flow policy (ADR-0033 Proposed, #178, #137 phase 3)**: sensing is open, egress is
+  cleared. Manifests label event types (`sensitivity`: `health`, `financial`, `personal`,
+  `general`; unlabelled counts as all three sensitive ones); every entry records the `(app, type)`
+  of the events that shaped it (`shaped_by`, Core-only). Fixed Core rule 13: a command, or a plan
+  step, whose flow carries a label its target app is not cleared for is withheld as unmet, and an
+  undecided pair is listed as pending; the owner pins clearances and labels on owner-only
+  `/v0/spaces/{space}/flow` routes (contract, unreleased). Information back to its own app and
+  `general` information need no clearance. Also fixed: a dispatch decided in an earlier wake
+  round of one surface change was never started (`Handled.queued`).
+- 2026-10-17 — **Rule 12 after the live check (#262, ADR-0032 Amendment 1, accepted)**: a `ui.*` command
+  may name an unplaced entry in `premises` (the model's own ask issues; no Core notice); an
+  unplaced response changes no existing entry (the Core drops every verb that takes one); the Core
+  episode claims what the event says; `unplaced` is a short noun phrase. The Core notice stays one
+  per wake for now (owner); batching across events comes later.
+- 2026-10-17 — **Missions run outside PPMA's process (#164, ADR-0029 decision 8)**: with live
+  `--agent claude-code` a mission is a Claude Code process with file tools only (`Read`, `Write`,
+  `Edit`, `Glob`, `Grep`) in its workspace (`WorkspaceHarness`), in an OS sandbox
+  (`_sandbox.confined`) that hides PPMA's config and data dirs and allows writes only to the
+  workspace and the CLI's own state; the user's home is closed except the CLI's binary and login
+  (no `~/.ssh`, no Documents). A timeout or a mission's deadline kills the agent's whole
+  process group. Every agent child now also cannot read the data dir. Record/replay and the other
+  agents keep `AskHarness`.
+- 2026-10-17 — **Same identity reinforces (#389)**: before applying an `observe`, the Core compares
+  the record's normalised `identity_hint` fields with the active entries of its category and, on a
+  match with no other shared field that differs, reinforces that entry instead of observing a
+  duplicate — another app's or the user's record included, since adding evidence is open to every
+  actor. Profile categories only (two lunches share an `episode` hint), and never when the record
+  would make an app or user entry stronger than the held one (an app's own record of an
+  inference). `core.surface.identity` holds the pure key and match; `ingestor.applying` does the
+  redirect against the working entries, so two observes of one identity in one answer make one
+  entry (the observe's links are dropped). The jurisdiction framing and spec §6.3 carry the same
+  rule; no contract change. An unplaced response (rule 12, `new_only`)
+  is never redirected onto a held entry.
 - 2026-10-17 — **OpenCode reviews converge (#394)**: the reviewer's source now lives in
   `tools/opencode-review/` (deployed by hand to `~/opencode-review` on hp-laptop; `make check`
   runs its unit tests). One pass reports every finding (up to 50) with a disposition, `must-fix`
   or `suggestion`, and the review opens with a verdict. Follow-up reviews carry a per-PR ledger of
   findings in the review body, ask which are fixed or answered, mark the lines changed since the
   last reviewed commit, and block only on critical/high or must-fix findings in those lines.
-  Resolving a finding's thread dismisses it; a base-branch merge restates the verdict without a
-  model call. Details: `tools/opencode-review/README.md`.
+  Resolving a finding's thread dismisses it; a base-branch merge that touches no PR file restates the
+  verdict without a model call. Details: `tools/opencode-review/README.md`.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
   before merge" is a convention: a private repo on a personal Free account has no rulesets (ADR-0021).
+
+- 2026-10-17 — **GUI engine wiring (#289)**: `ppma serve` selects saved main/S1 engines through a stable `Agent.ask` proxy on the durable default path. Local owner-only settings/test routes, native keychain credentials (including an explicit WSL-to-Windows vault transport), live hot switching and offline Core/import regression tests are wired. The fake profile remains offline. Details: `docs/specs/hyperagent-runtime-settings.md`.
 
 ## 3. Read before working
 

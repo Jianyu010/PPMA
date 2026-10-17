@@ -638,3 +638,15 @@ def test_a_single_result_object_over_several_lines_is_still_read() -> None:
     assert result is not None
     assert result["result"] == "ok"
     assert opened == frozenset()
+
+
+def test_a_mission_agent_gets_its_tools_pre_approved_in_its_workspace(tmp_path: Path) -> None:
+    """#164: a tool-using mission agent; a headless run cannot ask for permission."""
+    runner = StubRunner([_ok(_result(text="fine"))])
+    agent = _agent(runner, cwd=tmp_path, tools=("Read", "Write"))
+    asyncio.run(agent.ask(_request(TextShape())))
+    argv = list(runner.invocations[0].argv)
+    assert argv[argv.index("--tools") + 1] == "Read,Write"
+    assert argv[argv.index("--allowedTools") + 1] == "Read,Write"
+    assert argv[argv.index("--add-dir") + 1] == str(tmp_path)
+    assert runner.invocations[0].cwd == tmp_path

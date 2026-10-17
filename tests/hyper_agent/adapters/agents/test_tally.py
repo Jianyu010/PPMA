@@ -131,3 +131,13 @@ def test_failed_asks_are_counted_by_kind_and_re_raised() -> None:
         "transient": 1,
         "permanent": 1,
     }
+
+
+def test_an_agent_counted_over_the_tally_adds_to_it() -> None:
+    """A mission's own agent (#164) reports into the shared tally, like every other ask."""
+    tally = TallyAgent(FakeAgent())
+    mission = tally.over(FakeAgent())
+    asyncio.run(mission.ask(_request()))
+    asyncio.run(tally.ask(_request()))
+    assert tally.snapshot()["live"]["asks"] == 2
+    assert mission.name == "fake"

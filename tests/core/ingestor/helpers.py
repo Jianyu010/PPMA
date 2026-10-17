@@ -68,6 +68,7 @@ def entry(
     *,
     category: str = "fact",
     text: str = "Weight 78.4 kg",
+    data: Mapping[str, Any] | None = None,
     origin: Origin = Origin.EXTRACTED,
     source_app: str | None = None,
     confidence: float = 0.8,
@@ -78,7 +79,7 @@ def entry(
     return Entry(
         entry_id=entry_id,
         category=category,
-        claim=Claim(text=text),
+        claim=Claim(text=text, data=dict(data or {})),
         origin=origin,
         source_app=source_app,
         confidence=confidence,

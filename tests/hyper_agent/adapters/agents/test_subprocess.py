@@ -57,3 +57,28 @@ async def test_a_cancelled_caller_kills_the_child(tmp_path: Path) -> None:
     with pytest.raises(asyncio.CancelledError):
         await task
     assert _gone(pid)
+
+
+async def _gone_soon(pid: int) -> bool:
+    """An orphaned grandchild is reaped by init a moment after it dies."""
+    for _ in range(100):
+        if _gone(pid):
+            return True
+        await asyncio.sleep(0.02)
+    return False
+
+
+@pytest.mark.anyio
+async def test_a_timeout_kills_what_the_child_started_too(tmp_path: Path) -> None:
+    # #164: a tool-using agent's grandchildren die with it (the whole process group is killed).
+    pidfile = tmp_path / "pid"
+    call = Invocation(
+        argv=("sh", "-c", f"sleep 30 & echo $! > {pidfile}; wait"),
+        stdin=b"",
+        timeout=0.5,
+        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+        cwd=tmp_path,
+    )
+    with pytest.raises(TimeoutError):
+        await run_subprocess(call)
+    assert await _gone_soon(await _pid_from(pidfile))

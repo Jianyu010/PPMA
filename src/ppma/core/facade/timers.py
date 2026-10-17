@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from ppma.core.commander.commander import Commander
 from ppma.core.commander.plan_ops import load_plans, pending_timers
 from ppma.core.commander.plan_timers import discard
-from ppma.core.commander.plans import fire
+from ppma.core.commander.plans import Plan, StepCommand, fire
 from ppma.core.commander.tools import check_command, load_manifests
 from ppma.core.commander.work import WorkRecord
 from ppma.core.commit import PPMA_TRIGGER_FAILED, command_id
@@ -23,8 +23,13 @@ from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.facade.commits import Commit, decision, label_delta
 from ppma.core.facade.wake import Wake, WakeInput
+from ppma.core.flow import check as flow_check
+from ppma.core.flow import state as flow_state
+from ppma.core.flow.labels import Labeller, flow_of
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.ingestor.proposal import WakeNote
+from ppma.core.ingestor.surfaces import Thresholds
+from ppma.core.surface.render import split
 from ppma.core.triggers import TimerTrigger
 
 logger = logging.getLogger(__name__)
@@ -42,6 +47,15 @@ class FiredTimer:
     stale: bool
     """The record was rewritten (or removed) after the trigger was queued: a later commit
     re-armed or discarded this timer, so its effect belongs to that newer record."""
+
+
+class _HeldAtCommit(Exception):
+    """Rule 13 held a plan step inside its commit attempt; nothing was committed."""
+
+    def __init__(self, reason: str, pending: tuple[Delta, ...]) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.pending = pending
 
 
 class Timers:
@@ -249,26 +263,30 @@ class Timers:
             )
             assert handled is not None
             return handled
-        # The tool was checked when the plan was installed; the manifest may have changed since.
+        # The tool and the flow were checked when the plan was installed; the manifest, the
+        # entries or the owner's clearances may have changed since (rule 13, ADR-0033).
         command = step.command
+        manifests = await load_manifests(self._commit.state)
         problem = (
             "an effect step needs `command`"
             if command is None
-            else check_command(
-                command.target,
-                command.type,
-                command.args,
-                await load_manifests(self._commit.state),
-            )
+            else check_command(command.target, command.type, command.args, manifests)
         )
-        if problem is not None:
+        pending: tuple[Delta, ...] = ()
+        if problem is None and command is not None:
+            problem, pending = await self._flow_hold(space, plan, command)
+
+        async def not_issued(problem: str, pending: tuple[Delta, ...]) -> Handled:
             return await self._commit_deltas(
                 space,
-                list(fired.deltas),
+                [*fired.deltas, *pending],
                 rationale=f"plan {plan_id} step {step_id} not issued: {problem}",
                 trigger=trigger_ref,
                 basis=(*basis, BasisRef("unmet", f"plan.{plan_id}.{step_id}", problem)),
             )
+
+        if problem is not None or command is None:
+            return await not_issued(problem or "an effect step needs `command`", pending)
         draft = self._commander.effect_step(plan, step, at)
         issued = self._commit.issue((draft,))
         decision_id = self._ids()
@@ -298,6 +316,12 @@ class Timers:
             rationale = f"{rationale} — not issued: {'; '.join(issued.withheld)}"
 
         async def build(version_: int) -> ActivationDecision:
+            if issued.commands:
+                # Rule 13 again inside every attempt: a clearance, a label, a manifest or an
+                # entry may have changed since the check above, or since a stale attempt.
+                held, again = await self._flow_hold(space, plan, command)
+                if held is not None:
+                    raise _HeldAtCommit(held, again)
             return decision(
                 decision_id,
                 rationale=rationale,
@@ -307,9 +331,40 @@ class Timers:
                 expected_version=version_,
             )
 
-        return await self._commit.apply(
-            space, build, trigger=trigger_ref, confidences=issued.confidences
+        try:
+            return await self._commit.apply(
+                space, build, trigger=trigger_ref, confidences=issued.confidences
+            )
+        except _HeldAtCommit as held:
+            return await not_issued(held.reason, held.pending)
+
+    async def _flow_hold(
+        self, space: str, plan: Plan, command: StepCommand
+    ) -> tuple[str | None, tuple[Delta, ...]]:
+        """Rule 13 for a firing effect step, read fresh: the reason it is held (``None`` when it
+        may go) and its pending records. The flow is the plan's entries as they are now, plus
+        what the decision that installed it carried (``Plan.flow_sources``)."""
+        manifests = await load_manifests(self._commit.state)
+        entries = await self._commit.entries(space)
+        policy = await flow_state.load(self._commit.state, space)
+        external, _ = split(
+            entries.values(),
+            Thresholds(await self._commit.registry.thresholds(), self._commit.threshold),
         )
+        surface = [entry.entry_id for entry in external]
+        flow = flow_of(
+            Labeller(manifests, policy.owner_labels()),
+            entries,
+            bound=plan.about,
+            surface=surface,
+            also=plan.flow_sources,
+        )
+        found = flow_check.holds(command.target, flow, policy)
+        if not found:
+            return None, ()
+        pending = flow_check.pending(found, command.type)
+        at = self._commit.clock()
+        return flow_check.reason(found), flow_state.pending_deltas(pending, policy, at=at)
 
     async def plan_end(self, trigger: TimerTrigger) -> Handled:
         """The plan's ``ends`` passed: ended, pending timers discarded."""

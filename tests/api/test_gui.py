@@ -1,5 +1,6 @@
 """PPMA's own GUI is served at ``/app/`` from the package, and ``/`` leads there (#286-#288)."""
 
+import json
 import re
 import shutil
 import subprocess
@@ -59,3 +60,113 @@ def test_every_module_parses_as_an_es_module() -> None:
             check=False,
         )
         assert result.returncode == 0, f"{module.name}: {result.stderr}"
+
+
+def test_model_gui_removes_disconnect_and_keeps_original_controls() -> None:
+    model = (ASSETS / "js" / "model.js").read_text(encoding="utf-8")
+    assert "Confirm disconnect" not in model
+    assert '"Disconnect"' not in model
+    assert '"Save"' in model
+    assert '"Test connection"' in model
+    assert "Include a System-1 model" in model
+    assert "window.setInterval(tick, 1000)" in model
+    assert "data-engine-status" in model
+    assert "label.textContent" in model
+    assert "statusPill(view, slot)" in model
+    assert "Connected" in model
+    assert "Disconnected" in model
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_model_gui_live_status_refresh_does_not_redraw_inputs() -> None:
+    """At 1 Hz the GUI changes status labels, not unsaved editor fields."""
+    model = (ASSETS / "js" / "model.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = """
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = [];
+          this.events = {}; this.attrs = {}; this.isConnected = true;
+        }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener(name, cb) { this.events[name] = cb; }
+        append(child) { this.children.push(child); }
+        replaceChildren() { this.children = []; }
+        closest() { return null; }
+        querySelector(query) {
+          if (query === ".engine-status-label")
+            return this.flatten().find(n => n.className === "engine-status-label") || null;
+          const slot = query.match(/main|system1/)?.[0];
+          return this.flatten().find(n => n.attrs["data-engine-status"] === slot) || null;
+        }
+        flatten() { return [this, ...this.children.flatMap(n =>
+          typeof n.flatten === "function" ? n.flatten() : [])]; }
+        set textContent(value) { this.text = value; this.children = []; }
+        get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = { createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text) };
+      globalThis.window = { location: { search: "" },
+        setInterval: fn => { globalThis.tick = fn; return 1; },
+        clearInterval: () => {} };
+      const original = {slot:"main",kind:"openai",base_url:"https://model.test/v1",
+        model:"test",has_api_key:true,status:"works"};
+      let reads=0;
+      globalThis.fetch = async (url) => {
+        if (url !== "/_local/engines" && url !== "/_local/engines/health")
+          throw new Error("Unexpected URL: " + url);
+        reads++;
+        const main = reads === 1 ? original : {...original,status:"failing"};
+        return new Response(JSON.stringify([main, {slot:"system1",kind:null,
+          status:"not_configured"}]), {status:200});
+      };
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("test-owner-token");
+      const {renderModel} = await import(__MODEL__);
+      const root = new TestNode("root");
+      renderModel(root);
+      await new Promise(r => setImmediate(r));
+      const input = root.flatten().find(n => n.tag === "input" && n.attrs.name === "model");
+      const initial = root.querySelector('[data-engine-status="main"]')?.textContent;
+      await globalThis.tick();
+      const current = root.querySelector('[data-engine-status="main"]')?.textContent;
+      console.log(JSON.stringify({initial, current, sameInput:
+        root.flatten().includes(input), noDisconnect: !root.flatten().some(n =>
+        n.tag === "button" && n.textContent === "Disconnect"), reads}));
+    """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    observed = json.loads(result.stdout)
+    assert observed == {
+        "initial": "Connected",
+        "current": "Disconnected",
+        "sameInput": True,
+        "noDisconnect": True,
+        "reads": 2,
+    }
+
+
+def test_model_clear_is_an_explicit_select_and_save_not_disconnect() -> None:
+    model = (ASSETS / "js" / "model.js").read_text(encoding="utf-8")
+    assert "Not configured (remove saved model)" in model
+    assert "remove this model and its saved API key" in model
+    assert "if (kind === null) return { kind: null };" in model
+    assert '"Disconnect"' not in model
+    assert "isDirty(slot)" in model
+    assert "Save changes before testing" in model
+
+
+def test_dirty_field_immediately_disables_test_without_redrawing_gui() -> None:
+    model = (ASSETS / "js" / "model.js").read_text(encoding="utf-8")
+    assert '"data-engine-test": slot' in model
+    assert "refreshTestAvailability(slot);" in model
+    assert "button.disabled = " in model
+    assert "if (isDirty(slot)) {" in model  # click handler also fails closed
