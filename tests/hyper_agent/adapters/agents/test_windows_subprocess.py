@@ -146,3 +146,49 @@ def test_windows_native_executable_is_not_rewritten(
     executable = str(tmp_path / "codex.exe")
     monkeypatch.setattr(process.shutil, "which", lambda _: executable)
     assert process.windows_cli_argv(("codex", "exec", "-")) == (executable, "exec", "-")
+
+
+@pytest.mark.anyio
+async def test_windows_cancellation_reaps_cli_descendants(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(process, "_windows", lambda: True)
+    monkeypatch.setattr(process.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, raising=False)
+
+    class _PendingChild(_Child):
+        async def communicate(self, data: bytes) -> tuple[bytes, bytes]:
+            await asyncio.sleep(3600)
+            return b"", b""
+
+    child = _PendingChild()
+    tree_killed = False
+
+    async def launch(*argv: object, **options: object) -> _Child | _TreeKiller:
+        nonlocal tree_killed
+        if argv[0] == "taskkill":
+            tree_killed = True
+            return _TreeKiller()
+        return child
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    call = Invocation(argv=("claude", "-p"), stdin=b"test", timeout=1000, env={}, cwd=tmp_path)
+    task = asyncio.create_task(process.run_subprocess(call))
+    await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert tree_killed
+    assert child.killed
+
+
+def test_windows_default_still_fails_closed(tmp_path: Path) -> None:
+    from ppma.hyper_agent.adapters.agents._sandbox import SandboxUnavailable, sandboxed
+
+    with pytest.raises(SandboxUnavailable, match="no approved PPMA CLI process sandbox"):
+        sandboxed(
+            ("claude", "-p"),
+            (tmp_path,),
+            platform="win32",
+            environ={},
+            which=lambda _: None,
+        )
