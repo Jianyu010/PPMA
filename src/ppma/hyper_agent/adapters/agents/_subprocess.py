@@ -30,18 +30,19 @@ SCRUBBED_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", *ENV_SECRETS)
 
 @dataclass(frozen=True, slots=True)
 class Invocation:
-    """One CLI run: argv, the prompt on stdin, a wall-clock limit, the child env and cwd."""
+    """One CLI run; optional stdout callback consumes each line without its newline."""
 
     argv: tuple[str, ...]
     stdin: bytes
     timeout: float
     env: Mapping[str, str]
     cwd: Path
+    stdout_line: Callable[[bytes], None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class CompletedRun:
-    """What the runner returns: exit code, stdout and stderr bytes."""
+    """Exit code and output bytes (bounded diagnostic tails when streaming)."""
 
     returncode: int
     stdout: bytes
@@ -49,6 +50,69 @@ class CompletedRun:
 
 
 Runner = Callable[[Invocation], Awaitable[CompletedRun]]
+
+OUTPUT_TAIL = 64 * 1024
+MAX_STDOUT_LINE = 32 * 1024 * 1024
+"""Streaming retains a diagnostic tail and at most one bounded JSON event, never a transcript."""
+
+
+class OutputLimitError(ValueError):
+    """A CLI event exceeds the bounded streaming parser's capacity."""
+
+
+async def _stream_output(
+    process: asyncio.subprocess.Process, call: Invocation
+) -> tuple[bytes, bytes]:
+    assert process.stdin is not None
+    assert process.stdout is not None
+    assert process.stderr is not None
+    assert call.stdout_line is not None
+
+    async def write() -> None:
+        assert process.stdin is not None
+        try:
+            process.stdin.write(call.stdin)
+            await process.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            process.stdin.close()
+
+    async def read(reader: asyncio.StreamReader, *, lines: bool) -> bytes:
+        tail = bytearray()
+        pending = bytearray()
+        while chunk := await reader.read(64 * 1024):
+            tail.extend(chunk)
+            del tail[:-OUTPUT_TAIL]
+            if not lines:
+                continue
+            parts = chunk.split(b"\n")
+            for index, part in enumerate(parts):
+                # Bound the line before copying it; readline's default 64 KiB limit is too small.
+                if len(pending) + len(part) > MAX_STDOUT_LINE:
+                    raise OutputLimitError("CLI stdout event exceeds 32 MiB")
+                pending.extend(part)
+                if index < len(parts) - 1:
+                    assert call.stdout_line is not None
+                    call.stdout_line(bytes(pending))
+                    pending.clear()
+        if lines and pending:
+            assert call.stdout_line is not None
+            call.stdout_line(bytes(pending))
+        return bytes(tail)
+
+    writer = asyncio.create_task(write())
+    stdout = asyncio.create_task(read(process.stdout, lines=True))
+    stderr = asyncio.create_task(read(process.stderr, lines=False))
+    waiter = asyncio.create_task(process.wait())
+    tasks = (writer, stdout, stderr, waiter)
+    try:
+        await asyncio.gather(*tasks)
+        return stdout.result(), stderr.result()
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def _windows() -> bool:
@@ -154,8 +218,13 @@ async def run_subprocess(call: Invocation) -> CompletedRun:
         **creation,
     )
     try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(call.stdin), call.timeout)
-    except (TimeoutError, asyncio.CancelledError):
+        operation = (
+            process.communicate(call.stdin)
+            if call.stdout_line is None
+            else _stream_output(process, call)
+        )
+        stdout, stderr = await asyncio.wait_for(operation, call.timeout)
+    except BaseException:
         await _stop_tree(process)
         raise
     return CompletedRun(process.returncode or 0, stdout, stderr)

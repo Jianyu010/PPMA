@@ -21,6 +21,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-17 — **Bounded Claude Code transcript (#388)**: stdout events are parsed as they
+  arrive; only the final answer and Read metadata are retained. Streaming diagnostics keep
+  64 KiB per pipe, a single event is capped at 32 MiB, and parse failures terminate the child
+  tree just like cancellation and timeout. Offline tests cover 20 MiB attachment echoes.
+
 - 2026-10-15 — **Failed dispatch diagnostics (#253):** rejected results keep a bounded harness
   report, evidence, worker log and Gate verdict in the dispatch record and demo ledger. Worker
   rejection removes effects while preserving diagnostic text. `/_demo/status.failed_dispatches`

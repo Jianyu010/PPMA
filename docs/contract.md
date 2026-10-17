@@ -439,6 +439,11 @@ holds everything the model saw, so with no `--cassette` `record` writes
 unless `--synthetic` says the run's data is made up (written in the cassette's `synthetic`
 header; PPMA#463, ADR-0035). `replay` always names its cassette.
 
+Claude Code execution consumes output incrementally (#388), keeping the final answer and
+attachment-read provenance instead of the full transcript. Individual stdout events are limited
+to 32 MiB; exceeding that limit fails the ask permanently and terminates the child tree. This
+does not change the north API or the answer format.
+
 Commands include their decision ids for explanation; model provenance (`model`) and cost (`cost`)
 are in the decision basis (§7). The Core calibrates every emitted confidence (`--calibration` loads the suite's priors,
 ADR-0013), never a raw model number. App-side mail confirmation remains required.

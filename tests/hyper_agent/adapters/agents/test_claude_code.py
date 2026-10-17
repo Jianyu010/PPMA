@@ -88,6 +88,10 @@ class StubRunner:
         item = self.outcomes.pop(0)
         if isinstance(item, BaseException):
             raise item
+        if invocation.stdout_line is not None:
+            for line in item.stdout.splitlines():
+                invocation.stdout_line(line)
+            return CompletedRun(item.returncode, b"", item.stderr)
         return item
 
 
@@ -509,6 +513,32 @@ def test_the_cli_streams_its_transcript_so_tool_use_is_visible() -> None:
     argv = list(runner.invocations[0].argv)
     assert argv[argv.index("--output-format") + 1] == "stream-json"
     assert "--verbose" in argv
+
+
+def test_streamed_events_supply_the_answer_not_the_diagnostic_tail() -> None:
+    class Streaming(StubRunner):
+        async def __call__(self, invocation: Invocation) -> CompletedRun:
+            assert invocation.stdout_line is not None
+            photo = str(invocation.cwd / "0-lunch.jpg")
+            for line in _stream(
+                _read("t1", photo), _tool_result("t1"), result=_result(text="seen")
+            ).splitlines():
+                invocation.stdout_line(line)
+            # A tail may contain a different complete result. It must never be parsed again.
+            return CompletedRun(0, _result(text="wrong"), b"")
+
+    answer = asyncio.run(_agent(Streaming([])).ask(_photo_request()))
+    assert answer.text == "seen"
+    assert answer.provenance.opened == ("lunch.jpg",)
+    assert answer.usage.input_tokens == 1110
+
+
+def test_oversized_stream_event_is_a_permanent_failure() -> None:
+    from ppma.hyper_agent.adapters.agents._subprocess import OutputLimitError
+
+    runner = StubRunner([OutputLimitError("CLI stdout event exceeds 32 MiB")])
+    with pytest.raises(PermanentInferenceError, match="event exceeds 32 MiB"):
+        asyncio.run(_agent(runner).ask(_request(TextShape())))
 
 
 def test_the_provenance_names_the_attachments_the_agent_opened() -> None:
