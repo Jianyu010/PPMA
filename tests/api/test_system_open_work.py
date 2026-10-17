@@ -15,6 +15,7 @@ import pytest
 from ppma.core.triggers import BACKGROUND, COMMAND_EXPIRY, SurfaceChangedTrigger, TimerTrigger
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskRequest
+from ppma.hyper_agent.ports.errors import PermanentInferenceError
 from ppma_contracts.envelope import Message
 from ppma_contracts.standard import UI_NOTIFY
 from tests.api import system_helpers as v0
@@ -98,6 +99,7 @@ async def test_a_silent_command_is_shown_to_the_wake_it_causes_then_closed(
             (command.id, "silent")
         ]
         assert command.id not in woke_by["refs"]
+        assert woke_by["work"][0]["answered_at"] is None, "nothing answered a silent command"
         assert _work_ids(woken)[command.id] == "silent"
         labels = await v0.records(app, "calibration/labels/")
         assert labels[f"calibration/labels/{command.id}"]["status"] == "no_outcome"
@@ -130,3 +132,35 @@ async def test_an_answered_command_is_closed_by_the_decision_that_saw_the_answer
 
 async def _status_is(app: Any, command_id: str, status: str) -> bool:
     return await _status(app, command_id) == status
+
+
+@pytest.mark.anyio
+async def test_a_failed_ask_leaves_the_silence_for_the_next_decision(tmp_path: Path) -> None:
+    """The silence wake's ask fails for good: no decision saw the record, so it stays ``silent``
+    and the next decision is shown it and closes it."""
+    calls = 0
+
+    def answer(request: AskRequest) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return v0.decide([v0.notify_in_view(request)], review="A page worth a nudge.")
+        if calls == 2:
+            raise PermanentInferenceError("the model returned garbage")
+        return v0.SILENT_DECIDE
+
+    agent = FakeAgent({"ingest.extract": v0.extract_title, DECIDE: answer}, clock=v0.utcnow)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
+        command = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
+
+        await _expire(app, command)
+        await v0.wait_for(lambda: len(v0.requests_for(agent, DECIDE)) >= 2)
+        await v0.wait_for(lambda: v0.ledger_of_type(app, "ppma.trigger_failed"))
+        assert await _status(app, command.id) == "silent"
+
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Later"}))
+        await v0.wait_for(lambda: len(v0.requests_for(agent, DECIDE)) >= 3)
+        assert _work_ids(v0.requests_for(agent, DECIDE)[2])[command.id] == "silent"
+        await v0.wait_for(lambda: _status_is(app, command.id, "settled"))
