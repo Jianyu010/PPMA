@@ -28,7 +28,7 @@ def test_clean_file_and_explicit_rule_ids_pass(source: Path, tmp_path: Path) -> 
 
 @pytest.mark.parametrize(
     "comment",
-    ["# nosec", "# NOSEC", "# nosec because I said so", "# nosec B"],
+    ["# nosec", "# NOSEC", "# nosec because I said so", "# nosec B", "# nosec B310; nosec"],
 )
 def test_blanket_suppressions_fail(source: Path, tmp_path: Path, comment: str) -> None:
     source.write_text(f"answer = 42  {comment}\n", encoding="utf-8")
