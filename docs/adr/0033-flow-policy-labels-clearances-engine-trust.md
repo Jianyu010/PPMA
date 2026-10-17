@@ -1,6 +1,7 @@
 # ADR-0033: Flow policy: sensitivity labels, clearances and engine trust
 
 - Status: Accepted (owner, 2026-10-17)
+- Amended: 2026-10-17 (Amendment 1, accepted by the owner, #428: `ui.*` back to the event's app)
 - Date: 2026-10-17
 - Issues: #178 (green light for real personal data), #137 phase 3 (flow policy), #159 (engine
   trust levels), #164 (missions outside PPMA's process)
@@ -124,3 +125,27 @@ Alternatives considered:
   live tests) clear all labels explicitly.
 - Fixed Core rule 13 (spec §14): a command, dispatch or plan step never carries a label its
   target is not cleared for.
+
+## Amendment 1 (Accepted 2026-10-17, owner, #428)
+
+**Context.** The live re-run of #262's replies beat on a default space (no clearances,
+unlabelled suite apps) showed rule 13 withholding the model's every `ui.ask` and `ui.notify`:
+their flow carries what the bound entries link to (an imported file, another app's mail), and
+the model often sent them to a third app. The user only ever got the Core's fixed-text rule 12
+notice, which skips the check because the Core wrote it and sends it to the event's own app.
+
+**Decision.** A `ui.*` command (`ui.notify`, `ui.ask`, `ui.deliver_brief`) to an app that an
+event of the waking commit came in is not checked by rule 13. Telling or asking the user in the
+app where the thing happened is the user being told, as decision 4 already allows for that app's
+own information. Every wake record names those apps (`from:<app>` refs, rendered as `came_in`
+in `WOKE_BY`), and the decide framing tells the model to send `ui.*` there. A `ui.*` command to
+any other app is checked as before, and so is every effect command. So is a plan's `ui.*`
+step: it fires later, on a timer, where no event came in.
+
+**Consequences.** The event's app may receive, in the model's wording, details from other
+sources (another app's information, an import) that it was not cleared for. That is the price of
+letting the model tell the user where they are; the owner accepted it over keeping the user on
+the Core's canned notice. Rejected: exempting every `ui.*` (any linked app could be picked as a
+channel for sensitive details), no change (the user never hears the model on a default space),
+and an owner-chosen UI app (a new owner setting; can come later if real use asks for it).
+

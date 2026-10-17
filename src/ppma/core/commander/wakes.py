@@ -8,7 +8,9 @@ resolves the refs against what it reads (entries, open work, plans) and renders 
 
 Ref conventions: an entry id, a work id (command or dispatch) or a plan id resolves to that
 thing; ``app:<app id>`` names the app a ``user_request`` came from (the rule 2 fallback's
-target); anything else (an event id, a timer ref) is listed as is.
+target); ``from:<app id>`` an app an event of the waking commit came in (``came_in``: where the
+user may be told about it, ADR-0033 amendment 1); anything else (an event id, a timer ref) is
+listed as is.
 """
 
 import json
@@ -31,6 +33,9 @@ UNPLACED_REF_PREFIX = "unplaced:"
 """Prefix of a ref naming an entry that became unplaced in the commit that woke us (rule 12):
 the Core's notice goes out on that wake only, never again on a later one (#262)."""
 """Prefix of a ref naming the app a ``user_request`` came from."""
+
+EVENT_APP_REF_PREFIX = "from:"
+"""Prefix of a ref naming an app an event of the waking commit came in."""
 
 KINDS = frozenset(
     {
@@ -78,10 +83,21 @@ class WokeBy(BaseModel):
         )
 
     @property
-    def plain_refs(self) -> tuple[str, ...]:
-        """The refs that are neither app refs nor unplaced refs."""
+    def event_apps(self) -> tuple[str, ...]:
+        """The apps named by ``from:<id>`` refs: the apps the waking events came in."""
         return tuple(
-            ref for ref in self.refs if not ref.startswith((APP_REF_PREFIX, UNPLACED_REF_PREFIX))
+            ref.removeprefix(EVENT_APP_REF_PREFIX)
+            for ref in self.refs
+            if ref.startswith(EVENT_APP_REF_PREFIX) and len(ref) > len(EVENT_APP_REF_PREFIX)
+        )
+
+    @property
+    def plain_refs(self) -> tuple[str, ...]:
+        """The refs that are neither app, event-app nor unplaced refs."""
+        return tuple(
+            ref
+            for ref in self.refs
+            if not ref.startswith((APP_REF_PREFIX, EVENT_APP_REF_PREFIX, UNPLACED_REF_PREFIX))
         )
 
 
@@ -145,6 +161,8 @@ def render_woke_by(
         block["text"] = woke_by.text
     if woke_by.requesting_apps:
         block["requesting_apps"] = list(woke_by.requesting_apps)
+    if woke_by.event_apps:
+        block["came_in"] = list(woke_by.event_apps)
     block["entries"] = changed
     block["work"] = answered
     block["plans"] = due_plans
@@ -166,6 +184,8 @@ def _entry_line(entry: Entry) -> dict[str, Any]:
         line["reason"] = entry.lifecycle.reason
     if entry.unplaced is not None:
         line["unplaced"] = entry.unplaced.presupposes
+        if entry.unplaced.app is not None:
+            line["came_in"] = entry.unplaced.app
     return line
 
 

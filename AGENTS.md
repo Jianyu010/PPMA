@@ -466,6 +466,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   last reviewed commit, and block only on critical/high or must-fix findings in those lines.
   Resolving a finding's thread dismisses it; a base-branch merge that touches no PR file restates the
   verdict without a model call. Details: `tools/opencode-review/README.md`.
+- 2026-10-17 — **The user hears the model's own words (#428, ADR-0033 Amendment 1)**: a `ui.*`
+  command to the app the waking event came in skips rule 13 (flow policy), like the Core's rule 12
+  notice; every wake names those apps (`from:<app>`, `came_in` in `WOKE_BY`). The decide framing
+  says `target` is an app id, never a command name, and to send `ui.*` to `came_in`; a command
+  name used as `target` is unmet with that reason. Effects and `ui.*` to other apps are checked as
+  before. An unplaced reply that changes existing entries stays accepted (#416, learn first).
+
 - 2026-10-17 — **ADR-0021 Amendment 3 accepted (owner)**: the chain runs without a person.
   `merge-gate` also goes green with no label on tier 1 + a clean OpenCode review of the same head
   (#440; `ready` stays the human route), a gate job merges green PRs one at a time (#441), the
