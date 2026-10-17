@@ -33,12 +33,15 @@ def default_cassette(data_dir: Path, *, now: datetime | None = None) -> Path:
 def enclosing_work_tree(path: Path) -> Path | None:
     """The git work tree ``path`` would be written into, or ``None``.
 
-    Walks up from ``path`` (resolved; it need not exist yet) for a ``.git`` directory or file (a
-    linked worktree or a submodule has a ``.git`` file).
+    Walks up from ``path`` (it need not exist yet) for a ``.git`` directory or file (a linked
+    worktree or a submodule has a ``.git`` file), both as written and with symlinks resolved: the
+    cassette is replaced at the path as written, so a symlink out of a work tree must not hide it.
     """
-    for directory in path.expanduser().resolve().parents:
-        if (directory / ".git").exists():
-            return directory
+    written = path.expanduser().absolute()
+    for start in (written, written.resolve()):
+        for directory in start.parents:
+            if (directory / ".git").exists():
+                return directory
     return None
 
 

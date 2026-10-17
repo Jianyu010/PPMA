@@ -100,6 +100,15 @@ def test_build_record_finds_a_linked_worktree_by_its_git_file(tmp_path: Path) ->
         build("fake", inference="record", cassette=tmp_path / "take.json")
 
 
+def test_build_record_sees_through_a_symlink_out_of_a_git_work_tree(tmp_path: Path) -> None:
+    repo, outside = tmp_path / "repo", tmp_path / "outside"
+    (repo / ".git").mkdir(parents=True)
+    outside.mkdir()
+    (repo / "take.json").symlink_to(outside / "take.json")
+    with pytest.raises(ValueError, match="git work tree"):
+        build("fake", inference="record", cassette=repo / "take.json")
+
+
 def test_build_record_synthetic_may_record_inside_a_git_work_tree(tmp_path: Path) -> None:
     (tmp_path / ".git").mkdir()
     cassette = tmp_path / "soak" / "night.json"
