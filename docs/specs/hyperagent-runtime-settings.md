@@ -240,12 +240,22 @@ claude --version
 claude auth status
 ```
 
-If a stale `claude.ps1` still shadows the native executable, prepend the
-official native installation directory for the current terminal only:
+If an old `claude.ps1` still shadows the native executable, verify and run the
+native binary by its **full path**, avoiding the broken shim:
 
 ```powershell
-$env:PATH = "$HOME\.local\bin;$env:PATH"
+$nativeClaude = Join-Path $HOME ".local\bin\claude.exe"
+Test-Path -LiteralPath $nativeClaude
+& $nativeClaude --version
+& $nativeClaude auth status
 ```
+
+The `scripts/serve-windows-cli.ps1` launcher now automatically prefers that
+native executable (and prepends its directory to PATH for PPMA's child process)
+when it exists; it restores the caller's PATH when the launcher exits. A failed
+CLI login or a missing executable produces an actionable diagnostic without
+silently turning off the sandbox. Installing Codex or Claude still requires
+explicit action on the developer's Windows machine.
 
 The Codex CLI can be installed without npm/Node via OpenAI's Windows native
 installer:
