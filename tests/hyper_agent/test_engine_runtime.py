@@ -154,7 +154,7 @@ def test_test_connection_updates_health_without_dialling_real_engine(
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("reply", "expected"),
-    [("OK", True), ("OK — connection ready", True), ("  \\n  ", False)],
+    [("OK", True), ("OK — connection ready", True), ("   ", False)],
 )
 async def test_connection_test_accepts_real_response_not_only_literal_ok(
     tmp_path: Path, reply: str, expected: bool
