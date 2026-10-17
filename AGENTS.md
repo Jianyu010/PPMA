@@ -377,6 +377,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   Two timing-dependent test assertions are fixed: the until-timer test waits for the wake commit,
   and the soak's `empty_decisions` leaves out the wake-scheduling noops (`SCHEDULING_NOOPS`: joined a
   running wake, no wake left due, or an open its finish already did).
+- 2026-10-17 — **Outcomes become entries only when they change a belief (#297)**: an outcome lives
+  on its command's work record, which the Commander sees. The answer to one of PPMA's own queries
+  (`effect: none`, `resources.read`) and an `expired` or `failed` outcome reach no model (no
+  extract, no jurisdiction, no entry; a skeleton node and the wake stay). Any other outcome,
+  including a `ui.ask` answer, goes to extract with a `COMMAND` block and a framing that asks only
+  for what it says beyond the command having run; no records means no jurisdiction ask.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`

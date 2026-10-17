@@ -132,6 +132,14 @@ is sequential, so each decision sees the surface the previous one committed.
 - **Fixed rules:** `user.*` events, answers to PPMA's asks, outcomes of PPMA's commands and
   mission reports are never noise. The Core does not send them to the gate; they go straight to
   extract with all categories.
+- **Outcomes** (#297) live on their command's work record (§8.2), which the Commander sees; they
+  become entries only when they can change a belief about the user or their world. The answer to
+  one of PPMA's own queries (a tool declared `effect: none`, or `resources.read`) and an
+  `expired` or `failed` outcome reach no model: they leave a skeleton node and a wake, no entry.
+  Any other outcome (an executed effect, a rejection or modification, an answer to a `ui.ask`)
+  goes to extract with the command it answers (`COMMAND`), and jurisdiction runs only when
+  extract found something beyond the command having run. A `ui.ask` answer is the user's own
+  words: extract is asked for what it says, and jurisdiction always runs.
 - **Noise:** recorded in the skeleton with its summary; the raw payload has no pointer (§11).
 - Route A: an LLM. Route B: a System-1 model with a closed-options answer.
 
@@ -477,7 +485,8 @@ This is what keeps the later HyperAgent layer (#162) a swap of `bootstrap` wirin
 
 These hold whatever the model answers. They are the guarantee tests (§17).
 
-1. `user.*` events, answers to asks, outcomes of PPMA's commands and mission reports are never noise.
+1. `user.*` events, answers to asks, outcomes of PPMA's commands and mission reports are never noise
+   (an outcome may still stay on its work record with no entry, §6.1).
 2. A `user.request` reaches the external surface (at least its topic) and gets a user-facing answer.
 3. An answered ask reaches a Commander wake (#250).
 4. `origin` comes from the event's real source; a model cannot claim user or app authority.

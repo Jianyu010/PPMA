@@ -502,7 +502,9 @@ call with an optimistic version (plan §9.1).
 - **Ingestor** — one event at a time per space, in ledger order: **gate** (noise or digest, which
   categories; `user.*` events, outcomes, answers and mission reports skip it), **extract** (records
   from the event alone, each marked `asserted` when it is the app's own record), **jurisdiction**
-  (verbs over both surfaces), one commit. A `user.request` always reaches the external surface: if
+  (verbs over both surfaces), one commit. An outcome lives on its command's work record and
+  becomes an entry only when it can change a belief: a query's answer and an `expired` or `failed`
+  outcome reach no model; any other outcome is extracted with its `COMMAND` (#297). A `user.request` always reaches the external surface: if
   the model created nothing for it, the Core adds an `episode` situation itself (rule 2). **Batch
   intake**: an import session (`import.started` … `import.finished`) is held record-only by the
   router and ingested on close in chunks of whole days, extract and jurisdiction per chunk, each
