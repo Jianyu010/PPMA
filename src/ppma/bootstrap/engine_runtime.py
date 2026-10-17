@@ -8,6 +8,7 @@ this module never changes Core state or the North Contract.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import importlib
 import json
 import os
@@ -120,6 +121,11 @@ class OSKeychain:
     provide `keyring` and a functional native keychain backend.
     """
 
+    def __init__(self, settings_path: Path = DEFAULT_PATH) -> None:
+        # Identical slots in different installations must never share credentials.
+        canonical = str(settings_path.expanduser().resolve()).encode("utf-8")
+        self._service = f"{KEYCHAIN_SERVICE}/{hashlib.sha256(canonical).hexdigest()[:24]}"
+
     def _provider(self) -> Any:
         if os.environ.get("WSL_DISTRO_NAME") and os.environ.get("PPMA_WINDOWS_PYTHON"):
             from ppma.hyper_agent.adapters.credentials.windows import WindowsKeychain
@@ -148,14 +154,14 @@ class OSKeychain:
 
     def get(self, slot: Slot) -> str | None:
         try:
-            value = self._provider().get_password(KEYCHAIN_SERVICE, slot)
+            value = self._provider().get_password(self._service, slot)
         except Exception as exc:
             raise RuntimeError("OS keychain is locked or unavailable") from exc
         return value if isinstance(value, str) and value else None
 
     def set(self, slot: Slot, secret: str) -> None:
         try:
-            self._provider().set_password(KEYCHAIN_SERVICE, slot, secret)
+            self._provider().set_password(self._service, slot, secret)
         except Exception as exc:
             raise RuntimeError("OS keychain refused the credential") from exc
 
@@ -163,7 +169,7 @@ class OSKeychain:
         try:
             store = self._provider()
             if store.get_password(KEYCHAIN_SERVICE, slot) is not None:
-                store.delete_password(KEYCHAIN_SERVICE, slot)
+                store.delete_password(self._service, slot)
         except Exception as exc:
             raise RuntimeError("OS keychain could not remove the credential") from exc
 
@@ -225,9 +231,11 @@ class EngineManager:
         self.path = path or DEFAULT_PATH
         self.setup_token = owner_token(self.path.with_name("setup-token"))
         self._files = files
-        self._secrets: SecretStore = secrets if secrets is not None else OSKeychain()
+        self._secrets: SecretStore = secrets if secrets is not None else OSKeychain(self.path)
         self._clock = clock
         self._guard = threading.RLock()
+        # Writers serialize separately; health/ask readers never wait for vault I/O.
+        self._update_lock = threading.Lock()
         self._health_lock = asyncio.Lock()
         self._last_health: dict[str, float] = {slot: 0.0 for slot in SLOTS}
         self.agent = RuntimeAgent()
@@ -328,11 +336,16 @@ class EngineManager:
             return [self._view(slot) for slot in SLOTS]
 
     def update(self, slot: Slot, change: EngineUpdate) -> EngineView:
-        with self._guard:
-            if change.clear_api_key and change.api_key is not None:
-                raise ValueError("Specify api_key or clear_api_key, not both")
-            config = _normalize(slot, change)
-            old = self._config[slot]
+        # FastAPI executes this synchronous PUT in a worker thread. Serialize
+        # settings writes, but release _guard during keychain and fsync operations.
+        with self._update_lock:
+            with self._guard:
+                if change.clear_api_key and change.api_key is not None:
+                    raise ValueError("Specify api_key or clear_api_key, not both")
+                config = _normalize(slot, change)
+                old = dict(self._config[slot])
+                next_config = dict(self._config)
+                next_config[slot] = config
             old_secret = self._secrets.get(slot) if old["kind"] == "openai" else None
             keep_key = (
                 config["kind"] == "openai"
@@ -341,10 +354,11 @@ class EngineManager:
                 and not change.clear_api_key
                 and old.get("base_url") == config.get("base_url")
             )
-            if config["kind"] == "openai" and not change.clear_api_key:
-                new_secret = old_secret if keep_key else change.api_key
-            else:
-                new_secret = None
+            new_secret = (
+                (old_secret if keep_key else change.api_key)
+                if config["kind"] == "openai" and not change.clear_api_key
+                else None
+            )
             replacement = self._build(config, new_secret)
             changed_key = old_secret != new_secret
             try:
@@ -353,8 +367,6 @@ class EngineManager:
                         self._secrets.set(slot, new_secret)
                     else:
                         self._secrets.delete(slot)
-                next_config = dict(self._config)
-                next_config[slot] = config
                 self._persist(next_config)
             except Exception:
                 if changed_key:
@@ -364,15 +376,16 @@ class EngineManager:
                         else:
                             self._secrets.delete(slot)
                     except Exception:
-                        pass  # Report the original failure; the new agent was never activated.
+                        pass  # Original error is primary; no in-memory swap occurred.
                 raise
-            self._config = next_config
-            self._has_key[slot] = bool(new_secret)
-            self._status[slot] = "untested" if replacement is not None else "not_configured"
-            self._detail[slot] = None
-            self._last_health[slot] = 0.0
-            self.agent.replace(slot, replacement)
-            return self._view(slot)
+            with self._guard:
+                self._config = next_config
+                self._has_key[slot] = bool(new_secret)
+                self._status[slot] = "untested" if replacement is not None else "not_configured"
+                self._detail[slot] = None
+                self._last_health[slot] = 0.0
+                self.agent.replace(slot, replacement)
+                return self._view(slot)
 
     def _record(self, slot: str, ok: bool) -> None:
         with self._guard:

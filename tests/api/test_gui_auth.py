@@ -129,4 +129,5 @@ def test_installed_desktop_uses_hot_swappable_settings_and_keyring() -> None:
     assert 'AGENT="configured"' in install
     assert '"agent": "$AGENT"' in install
     assert 'old_agent=' not in install
-    assert '"keyring' in project  # uv tool install must include the OS vault driver
+    assert '--with "keyring>=25.0"' in install
+    assert '"keyring>=25.0"' not in project  # uv --locked stays reproducible

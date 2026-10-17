@@ -115,7 +115,7 @@ fi
 [ -f "$SRC/desktop/main.js" ] || die "$SRC has no desktop/ shell (is PPMA_REF older than the desktop app?)"
 
 say "Installing the ppma command"
-uv tool install --force --quiet --python 3.12 "$SRC"
+uv tool install --force --quiet --python 3.12 --with "keyring>=25.0" "$SRC"
 PPMA_BIN="$(uv tool dir --bin)/ppma"
 [ -x "$PPMA_BIN" ] || die "ppma was not installed where expected ($PPMA_BIN)"
 

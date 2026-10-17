@@ -367,3 +367,68 @@ def test_local_guard_handles_non_ascii_token_as_unauthorized(tmp_path: Path) -> 
     with pytest.raises(HTTPException) as exc:
         _local_only(request, manager.setup_token)
     assert exc.value.status_code == 401
+
+
+def test_keychain_is_namespaced_by_settings_installation(tmp_path: Path) -> None:
+    from ppma.bootstrap.engine_runtime import OSKeychain
+
+    left = OSKeychain(tmp_path / "one" / "engines.json")
+    right = OSKeychain(tmp_path / "two" / "engines.json")
+    same = OSKeychain(tmp_path / "one" / "engines.json")
+    assert left._service != right._service
+    assert left._service == same._service
+    assert "one" not in left._service
+
+
+@pytest.mark.anyio
+async def test_slow_keychain_writer_does_not_block_async_health(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    class SlowSecrets(MemorySecrets):
+        def set(self, slot: str, secret: str) -> None:
+            entered.set()
+            assert release.wait(3)
+            super().set(slot, secret)
+
+    secrets = SlowSecrets()
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=secrets)
+    monkeypatch.setattr(
+        manager, "_build", lambda value, secret: ReplyAgent("ready") if value["kind"] else None
+    )
+    writer = asyncio.create_task(asyncio.to_thread(
+        manager.update, "main", EngineUpdate(
+            kind="openai", base_url="https://model.example/v1",
+            model="m", api_key="secret",
+        )
+    ))
+    try:
+        assert await asyncio.to_thread(entered.wait, 3)
+        observed = await asyncio.wait_for(manager.refresh_health(), 0.5)
+        assert observed[0].status == "not_configured"
+    finally:
+        release.set()
+    await writer
+    assert manager.views()[0].kind == "openai"
+
+
+def test_failed_keychain_persist_never_swaps_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(manager, "_build", lambda value, secret: ReplyAgent("next"))
+
+    def failing_write(next_config: dict[str, dict[str, object]]) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(manager, "_persist", failing_write)
+    with pytest.raises(OSError, match="disk full"):
+        manager.update("main", EngineUpdate(
+            kind="openai", base_url="https://example.test/v1", model="m", api_key="secret"
+        ))
+    assert manager.views()[0].kind is None
+    assert manager.agent.selected("main") is None
