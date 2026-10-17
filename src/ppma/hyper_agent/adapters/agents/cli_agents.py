@@ -7,12 +7,14 @@ import json
 import os
 import shutil
 import tempfile
+import time
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
 from ppma.hyper_agent.adapters.agents._media import FileResolver, resolve_attachments
+from ppma.hyper_agent.adapters.agents.openai_compat import _within_text_budget
 from ppma.hyper_agent.adapters.agents._render import (
     RawAnswer,
     ReAsk,
@@ -109,12 +111,20 @@ class CliAgent:
         return tuple(args)
 
     async def ask(self, request: AskRequest) -> AskAnswer:
-        request = await asyncio.to_thread(resolve_attachments, request, self._files)
-        timeout = request.budget.max_seconds
-        if request.deadline is not None:
-            timeout = min(timeout, (request.deadline - self._clock()).total_seconds())
-        if timeout <= 0:
-            raise PermanentInferenceError(f"{self.kind}: deadline expired")
+        started = time.monotonic()
+        request = _within_text_budget(
+            await asyncio.to_thread(resolve_attachments, request, self._files)
+        )
+
+        def remaining() -> float:
+            left = request.budget.max_seconds - (time.monotonic() - started)
+            if request.deadline is not None:
+                left = min(left, (request.deadline - self._clock()).total_seconds())
+            if left <= 0:
+                raise TransientInferenceError(f"{self.kind}: request time budget exhausted")
+            return left
+
+        remaining()
         workdir = Path(tempfile.mkdtemp(prefix="ppma-cli-"))
         try:
             try:
@@ -127,8 +137,10 @@ class CliAgent:
                 text = prompt
                 if reask is not None:
                     text += f"\n\n### PREVIOUS ANSWER\n{reask.previous}\n\n{reask.text}"
-                invocation = Invocation(argv=argv, stdin=text.encode(), timeout=timeout,
-                                        env=scrub_env(os.environ), cwd=workdir)
+                invocation = Invocation(
+                    argv=argv, stdin=text.encode(), timeout=remaining(),
+                    env=scrub_env(os.environ), cwd=workdir,
+                )
                 try:
                     result: CompletedRun = await self._run(invocation)
                 except TimeoutError as exc:

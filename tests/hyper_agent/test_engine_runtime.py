@@ -432,3 +432,11 @@ def test_failed_keychain_persist_never_swaps_agent(
         ))
     assert manager.views()[0].kind is None
     assert manager.agent.selected("main") is None
+
+
+def test_separate_bounded_health_timeouts() -> None:
+    from ppma.bootstrap.engine_runtime import (
+        HEALTH_CLI_TIMEOUT, HEALTH_HTTP_TIMEOUT, HEALTH_INTERVAL
+    )
+    assert HEALTH_HTTP_TIMEOUT > HEALTH_INTERVAL
+    assert HEALTH_CLI_TIMEOUT > HEALTH_HTTP_TIMEOUT

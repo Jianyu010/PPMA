@@ -39,7 +39,10 @@ from ppma.hyper_agent.ports.settings import EngineUpdate, EngineView, Slot
 SLOTS: tuple[Slot, ...] = ("main", "system1")
 KEYCHAIN_SERVICE = "PPMA HyperAgent"
 DEFAULT_PATH = Path.home() / ".config" / "ppma" / "engines.json"
-HEALTH_TIMEOUT = 0.8
+# The UI polls at 1 Hz, but an actual remote/CLI check may need longer.
+# The async lock coalesces probes; it never launches overlapping model calls.
+HEALTH_HTTP_TIMEOUT = 3.0
+HEALTH_CLI_TIMEOUT = 5.0
 HEALTH_INTERVAL = 1.0
 # Health probes never invoke a billable inference prompt.
 
@@ -58,7 +61,7 @@ def _model_ready(base_url: str, model: str, secret: str | None) -> tuple[bool, s
     request = urllib.request.Request(url, headers=headers, method="GET")
     try:
         with urllib.request.build_opener(_NoRedirect()).open(
-            request, timeout=HEALTH_TIMEOUT
+            request, timeout=HEALTH_HTTP_TIMEOUT
         ) as response:
             data = json.loads(response.read(65_537))
         if not isinstance(data, dict) or not isinstance(data.get("data"), list):
@@ -81,7 +84,7 @@ def _cli_ready(kind: str, hidden: Path) -> tuple[bool, str | None]:
     try:
         argv = sandboxed(command, (hidden,), environ=os.environ)
         result = subprocess.run(
-            argv, capture_output=True, check=False, timeout=HEALTH_TIMEOUT,
+            argv, capture_output=True, check=False, timeout=HEALTH_CLI_TIMEOUT,
             env=scrub_env(os.environ),
         )
     except (OSError, subprocess.TimeoutExpired, SandboxUnavailable):

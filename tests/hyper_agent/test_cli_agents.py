@@ -1,5 +1,6 @@
 """Offline Codex and opencode adapters; no actual model requests."""
 
+import asyncio
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -67,3 +68,60 @@ def test_cli_empty_or_invalid_events_fail_closed(
         parse_events(kind, b'{"type":"tool"}\n')
     with pytest.raises(PermanentInferenceError):
         parse_events(kind, b"not-json")
+
+
+@pytest.mark.anyio
+async def test_cli_prompt_uses_shared_text_attachment_cap() -> None:
+    from ppma.hyper_agent.ports import Attachment
+    from dataclasses import replace
+
+    calls: list[Invocation] = []
+
+    async def runner(call: Invocation) -> CompletedRun:
+        calls.append(call)
+        return CompletedRun(0, b'{"type":"text","part":{"text":"OK"}}', b"")
+
+    agent = CliAgent(
+        "opencode", clock=lambda: datetime.now(UTC), hidden=(),
+        run=runner, sandbox=lambda argv, hidden, *, environ: tuple(argv),
+    )
+    oversized = replace(_request(), attachments=(
+        Attachment("large.txt", "text/plain", data=b"A" * (300 * 1024)),
+    ))
+    await agent.ask(oversized)
+    assert len(calls) == 1
+    assert len(calls[0].stdin) < 16_384
+    assert b"300 KiB" not in calls[0].stdin
+    assert b"not shown" in calls[0].stdin
+
+
+@pytest.mark.anyio
+async def test_cli_reask_uses_remaining_budget_not_the_original_timeout() -> None:
+    from dataclasses import replace
+    from ppma.hyper_agent.ports import JsonShape
+    from ppma.hyper_agent.ports.errors import TransientInferenceError
+
+    calls: list[Invocation] = []
+
+    async def runner(call: Invocation) -> CompletedRun:
+        calls.append(call)
+        if len(calls) == 1:
+            # Simulate the first completion consuming part of the total budget.
+            await asyncio.sleep(0.1)
+            response = "invalid"
+        else:
+            response = '{"ok":true}'
+        return CompletedRun(0, json.dumps({
+            "type": "text", "part": {"text": response}
+        }).encode(), b"")
+
+    agent = CliAgent("opencode", clock=lambda: datetime.now(UTC), hidden=(),
+                     run=runner, sandbox=lambda argv, hidden, *, environ: tuple(argv))
+    question = replace(_request(),
+                       shape=JsonShape({"type": "object", "properties": {
+                           "ok": {"type": "boolean"}}, "required": ["ok"]}))
+    answer = await agent.ask(question)
+    assert answer.calls == 2
+    assert len(calls) == 2
+    assert calls[1].timeout < calls[0].timeout
+    assert calls[1].timeout <= 3.0
