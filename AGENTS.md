@@ -656,6 +656,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   A bot opens the release PR, and a person's `ready` on it is the release. Backports use the label
   `backport-X.Y` onto `release/X.Y`. `install.sh` will default to stable (`PPMA_CHANNEL=main` for
   rolling). Not built yet: the pieces are listed on #527.
+- 2026-10-18 — **Live tests in the nightly (#527, ADR-0021 Amendment 4 point 3)**: `make live`
+  runs `tests/live`; `PPMA_LIVE_AGENT` picks `claude-code` (default) or `openai`
+  (`PPMA_LLM_BASE_URL`/`PPMA_LLM_MODEL`), and the handed-in agent now sits behind the served
+  path's call policy, lane retry and a per-test cap (`PPMA_LIVE_MAX_CALLS`). `nightly.yml` has a
+  `live` job after `soak` on the same runner, agent, model and switch (`SOAK_NIGHTLY`; cap
+  `LIVE_MAX_CALLS`, 60); its summary joins the `nightly-failure` issue.
 
 ## 3. Read before working
 
@@ -838,7 +844,7 @@ make nightly                         # tier 5 locally: tier 1 on main
 uv run ppma export me.zip            # the owner's readable copy of space `me` (plaintext zip)
 uv run ppma serve --agent claude-code --inference record  # cassette in <data dir>/cassettes/ (#463)
 make soak [SOAK_ARGS=...]            # live soak (claude-code by hand, openai nightly; spends tokens; --max-calls N caps it); report in .ppma/soak/
-uv run pytest -m live                # live-model system tests (needs an agent; never in PR CI)
+make live                            # live system tests (PPMA_LIVE_AGENT=claude-code|openai; never in PR CI)
 ```
 
 Secrets: `.env` (gitignored). Never commit keys. `.env.example` lists variables.
@@ -873,8 +879,9 @@ failure locally with the same target.
    `merge-gate`.
 5. **Tier 5** nightly on `main` (`make nightly`): tier 1, plus the live-model soak (on since
    2026-10-17: `SOAK_NIGHTLY=true`; `nightly.yml` `soak`, #442; `openai` through the box's model gateway,
-   capped at `SOAK_MAX_CALLS` model calls);
-   failures open a `nightly-failure` issue with the soak's summary.
+   capped at `SOAK_MAX_CALLS` model calls), then the live system tests (`nightly.yml` `live`,
+   `make live`, same agent and model, #527); failures open a `nightly-failure` issue with their
+   summaries. A green nightly makes `main`'s commit a stable-release candidate (Amendment 4).
 
 | Step | Fails when | Fix |
 |---|---|---|
