@@ -62,7 +62,7 @@ contracts-check: ## Fail if contracts/generated/ is stale
 	$(RUN) python contracts/scripts/export.py --check
 
 contracts-breaking: ## Fail if a breaking contract change is not released properly (ADR-0003)
-	$(RUN) python contracts/scripts/breaking.py
+	$(RUN) python contracts/scripts/breaking.py $(BREAKING_ARGS)
 
 contracts-ts: ## Generate the TS SDK types from openapi.json (not in make check)
 	$(RUN) python contracts/scripts/sync_ts.py
