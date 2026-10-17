@@ -5,6 +5,7 @@ and tests without calendar access).
 """
 
 import argparse
+import json
 import logging
 import subprocess
 import sys
@@ -51,6 +52,11 @@ def main() -> None:
     parser.add_argument("--poll", type=float, default=30.0, help="seconds between change checks")
     parser.add_argument("--fake", action="store_true", help="in-memory store, no calendar access")
     parser.add_argument(
+        "--check",
+        action="store_true",
+        help="print what the connector can see (counts only) and exit",
+    )
+    parser.add_argument(
         "--install-app",
         action="store_true",
         help=f"write {DEFAULT_APP} (needed for macOS's access prompt) and open it",
@@ -80,6 +86,14 @@ def main() -> None:
         from ppma_eventkit.macos import EventKitStore
 
         store = EventKitStore()
+        if args.check:
+            from datetime import UTC, datetime
+
+            from ppma_eventkit.connector import FUTURE, PAST
+
+            now = datetime.now(UTC)
+            print(json.dumps(store.check(now - PAST, now + FUTURE), indent=1), flush=True)
+            return
     address = f"http://127.0.0.1:{args.port}"
     app = build(store, args.data_dir.expanduser(), address, args.poll)
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")

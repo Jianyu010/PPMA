@@ -19,7 +19,9 @@ Then open PPMA → *Link your apps* → **Calendar & Reminders (Mac)** → Link.
 30 days and the next 60 (events, open reminders, reminders completed in the last 30 days) as one
 import session. After that it reports changes every 30 s (`--poll`).
 
-`--fake` runs on an in-memory store (no calendar access), `--data-dir` moves its state
+`--check` prints what it can see and exits: access status, how many calendars and lists, events in
+the window, open and recently completed reminders per list (counts only; run it through the app,
+e.g. with `--install-app` arguments, so it has access). `--fake` runs on an in-memory store (no calendar access), `--data-dir` moves its state
 (default `~/.local/share/ppma-eventkit`), `--port` its pairing address (default 8790).
 
 ## What PPMA can and cannot do here
