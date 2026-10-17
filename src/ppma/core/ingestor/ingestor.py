@@ -68,7 +68,8 @@ class Ingestor:
         ``wake_kinds`` are extra kinds the facade wants on the wake record (``answer`` for a
         ``command.outcome``, ``mission_report`` for a report); any of them forces a wake.
         ``command`` is the command an outcome answers (#297): extract sees it, and an outcome
-        that says nothing beyond the command having run skips jurisdiction.
+        that says nothing beyond the command having run skips jurisdiction (a ``ui.ask`` answer,
+        the user's own words, never does).
         """
         runner = self._runner
         registered = await runner.snapshot()
@@ -124,7 +125,7 @@ class Ingestor:
             )
             cost = cost.add(spent)
             notes.extend(extracted.notes)
-            if command is not None and not extracted.records:
+            if command is not None and not prompts.is_ask_answer(command) and not extracted.records:
                 # The outcome is on its command's work record; nothing in it changes a belief.
                 return await runner.finish(
                     surfaces,

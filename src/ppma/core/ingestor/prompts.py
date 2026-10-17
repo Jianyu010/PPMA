@@ -26,6 +26,7 @@ from ppma.core.surface.verbs import render_verbs
 from ppma.hyper_agent.ports.ask import Attachment, ContextBlock
 from ppma.hyper_agent.ports.tasks import Task
 from ppma_contracts.envelope import Message, ResourceRef
+from ppma_contracts.standard import UI_ASK
 
 # ------------------------------------------------------------------ task names
 GATE = Task.INGEST_GATE
@@ -75,6 +76,25 @@ user (a booked time is a commitment), or a choice the user made (a rejected or c
 may show a preference). If there is nothing beyond the command having run, return no records."""
 
 EXTRACT_OUTCOME_FRAMING = f"{EXTRACT_FRAMING}\n\n{OUTCOME_ADDITION}"
+
+ASK_ANSWER_ADDITION = """\
+This event is the user's answer to a question PPMA asked (`COMMAND` holds the question). The
+answer is the user's own words: extract what it says about the user or their world."""
+
+EXTRACT_ASK_ANSWER_FRAMING = f"{EXTRACT_FRAMING}\n\n{ASK_ANSWER_ADDITION}"
+
+
+def is_ask_answer(command: Mapping[str, JsonValue] | None) -> bool:
+    """True when ``command`` is a ``ui.ask``: its outcome carries the user's answer."""
+    return command is not None and command.get("type") == UI_ASK
+
+
+def extract_framing(command: Mapping[str, JsonValue] | None) -> str:
+    """The extract framing for an event: plain, an outcome's (#297), or a ``ui.ask`` answer's."""
+    if command is None:
+        return EXTRACT_FRAMING
+    return EXTRACT_ASK_ANSWER_FRAMING if is_ask_answer(command) else EXTRACT_OUTCOME_FRAMING
+
 
 JURISDICTION_FRAMING = """\
 Decide what these records do to PPMA's memory, using the verbs offered.

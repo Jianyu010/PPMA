@@ -138,7 +138,8 @@ is sequential, so each decision sees the surface the previous one committed.
   `expired` or `failed` outcome reach no model: they leave a skeleton node and a wake, no entry.
   Any other outcome (an executed effect, a rejection or modification, an answer to a `ui.ask`)
   goes to extract with the command it answers (`COMMAND`), and jurisdiction runs only when
-  extract found something beyond the command having run.
+  extract found something beyond the command having run. A `ui.ask` answer is the user's own
+  words: extract is asked for what it says, and jurisdiction always runs.
 - **Noise:** recorded in the skeleton with its summary; the raw payload has no pointer (§11).
 - Route A: an LLM. Route B: a System-1 model with a closed-options answer.
 

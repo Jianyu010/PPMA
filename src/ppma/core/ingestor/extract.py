@@ -54,11 +54,12 @@ async def run_extract(
 ) -> tuple[Extracted, Cost]:
     """``ingest.extract`` over the offered categories, plus one pass on ``other_categories``.
 
-    ``command`` is the command an outcome answers: it is shown as ``COMMAND`` and the framing
-    asks only for what the outcome says beyond the command having run (#297).
+    ``command`` is the command an outcome answers, shown as ``COMMAND``: the framing asks only for
+    what the outcome says beyond the command having run (#297), or, for a ``ui.ask``, for what
+    the user's answer says.
     """
     cost = Cost()
-    framing = prompts.EXTRACT_FRAMING if command is None else prompts.EXTRACT_OUTCOME_FRAMING
+    framing = prompts.extract_framing(command)
     shown = [] if command is None else [prompts.command_block(command)]
     answer, raw = await asks.json(
         prompts.EXTRACT,

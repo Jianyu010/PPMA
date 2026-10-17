@@ -196,3 +196,6 @@ async def test_an_answer_to_an_ask_is_the_users_words_and_is_extracted(tmp_path:
         await _answer_wake(app, agent, command)
         [extract] = _outcome_asks(agent, "ingest.extract")
         assert v0.block(extract, "COMMAND")["type"] == "ui.ask"
+        # the answer is what to extract, not something to leave on the work record
+        assert "the user's answer to a question PPMA asked" in extract.instructions
+        assert "already on PPMA's open work" not in extract.instructions

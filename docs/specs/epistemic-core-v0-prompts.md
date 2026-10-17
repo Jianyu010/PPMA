@@ -100,6 +100,12 @@ For a `command.outcome` that reaches extract (spec §6.1, #297), the framing add
 
 No records from an outcome means no jurisdiction ask.
 
+A `ui.ask` answer is the user's own words, so it gets this addition instead, and jurisdiction
+always runs:
+
+> This event is the user's answer to a question PPMA asked (`COMMAND` holds the question). The
+> answer is the user's own words: extract what it says about the user or their world.
+
 ## 3. Jurisdiction (`ingest.jurisdiction`)
 
 Context: `NOW`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, `EVENT` (summary), `RECORDS`, `VERBS`,
