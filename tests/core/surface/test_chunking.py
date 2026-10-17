@@ -80,3 +80,47 @@ def test_the_order_is_by_time_then_id_whatever_the_input_order() -> None:
     a, b, c = msg(1, hours=0), msg(2, hours=0), msg(3, hours=0)
     assert chunk([c, a, b]) == chunk([b, c, a]) == [[a, b, c]]
     assert chunk([]) == []
+
+
+def test_render_event_names_an_inline_resource_without_its_bytes() -> None:
+    """#370: an import chunk shows a ``data:`` resource by type and size; the bytes are the
+    attachment's, never prompt text."""
+    message = msg(1).model_copy(
+        update={
+            "resources": [
+                ResourceRef(uri="data:image/png;base64,iVBORw0KGgo=", title="p.png"),
+                ResourceRef(uri="data:,hello%20world"),
+            ]
+        }
+    )
+    rendered = json.loads(render_event(message))
+    assert rendered["resources"] == [
+        {"uri": "data:image/png (8 bytes, attached)", "mime_type": None, "title": "p.png"},
+        {"uri": "data:text/plain (11 bytes, attached)", "mime_type": None, "title": None},
+    ]
+
+
+def test_inline_attachment_bytes_count_toward_the_chunk_target() -> None:
+    """#372 review: the CHUNK text names a ``data:`` resource briefly, but its bytes still travel
+    with the chunk's ask, so they count toward the size target (as they did before #370)."""
+    photo = "data:image/jpeg;base64," + "A" * 40_000
+
+    def with_photo(n: int) -> Message:
+        return msg(n, hours=n).model_copy(
+            update={"resources": [ResourceRef(uri=photo, mime_type="image/jpeg")]}
+        )
+
+    chunks = chunk([with_photo(1), with_photo(2)], target_chars=60_000)
+    assert [len(c) for c in chunks] == [1, 1]
+
+
+def test_inline_resources_in_the_payload_count_toward_the_chunk_target_too() -> None:
+    """#372 review: a ``user.request`` carries its resources in the payload; the bytes travel
+    with the ask, so they weigh the same as envelope resources."""
+    photo = "data:image/jpeg;base64," + "A" * 40_000
+
+    def with_photo(n: int) -> Message:
+        return msg(n, hours=n).model_copy(update={"payload": {"resources": [{"uri": photo}]}})
+
+    chunks = chunk([with_photo(1), with_photo(2)], target_chars=60_000)
+    assert [len(c) for c in chunks] == [1, 1]

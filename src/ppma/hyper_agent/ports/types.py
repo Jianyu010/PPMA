@@ -14,13 +14,16 @@ class ModelProvenance:
     """Who produced a result and when (AGENTS.md invariant 9: always recorded).
 
     ``adapter`` is the adapter id (e.g. ``"fake"``, ``"anthropic"``); ``model`` is the
-    underlying model name if known. ``at`` is timezone-aware UTC.
+    underlying model name if known. ``at`` is timezone-aware UTC. ``opened`` names the
+    attachments the agent is known to have opened, in request order (``()``: none), or is
+    ``None`` when the adapter cannot tell (#370).
     """
 
     adapter: str
     model: str | None
     at: datetime
     request_id: str | None = None
+    opened: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)

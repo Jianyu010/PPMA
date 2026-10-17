@@ -142,6 +142,8 @@ is sequential, so each decision sees the surface the previous one committed.
 - **Asks:** extract records for each category; report any other categories present.
 - **Answer shape:** `{"records": [{"category", "text", "data"}], "other_categories": [...]}`.
 - Extract never resolves identity (which Alex, "the usual run"). Jurisdiction does that.
+- An attached picture is looked at: extract names what it shows in the record's `text` and under
+  `data.seen`, and estimates no numbers the event does not give (§13.3, #370).
 - **One call by default.** A category plug-in may ask for its own call (e.g. a different agent).
   A non-empty `other_categories` triggers one second pass with those descriptions.
 
@@ -455,6 +457,15 @@ PPMA assumes no control over apps: an event may carry images or PDFs with no tex
 text-only vs multi-modal is mechanical; the request carries the attachments, and the adapter
 table routes it to an agent that can read them. One call with the media attached, not
 VLM → text → LLM.
+
+The bytes travel once, as the attachment: the `EVENT` and `CHUNK` blocks name an inline `data:`
+resource by media type and size (`data:image/jpeg (144525 bytes, attached)`), never its base64
+(#370). An agent that can see an attached picture is asked, in words that know no domain, to look at
+it and say what is in it (`_render.PICTURE_INSTRUCTION`). The app digests a photo into its own
+record (a diet app's kcal and items); PPMA records what the picture shows and estimates no numbers
+the event does not give. Claude Code reports which attachments it opened (`ModelProvenance.opened`,
+from its `stream-json` transcript; a warning names an unopened picture); the OpenAI-compatible
+adapter sends pictures as `image_url` parts.
 
 ### 13.4 Kept out of the Core
 
