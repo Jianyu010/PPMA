@@ -13,7 +13,9 @@ nothing acts on them yet. No dollar cost is measured, only counts.
 - ``failed_asks``: asks that failed permanently.
 - ``failed_decisions``: triggers PPMA could not decide on (``failure`` ledger entries and decisions
   recording a failure; see ``checks.failed_triggers``).
-- ``empty_decisions``: decisions with activation ``noop``.
+- ``empty_decisions``: decisions with activation ``noop``, except the noops that only record how
+  surface changes were coalesced into wakes (``SCHEDULING_NOOPS``: joined a running wake, or no
+  wake left due): how many of those a night has depends on timing.
 - ``decisions``, ``commands``, ``events`` (app events and outcomes recorded) and
   ``asks_per_event``: ``asks / events``.
 - ``input_tokens``, ``output_tokens`` and ``wall_seconds``, for context.
@@ -22,6 +24,7 @@ nothing acts on them yet. No dollar cost is measured, only counts.
 from dataclasses import dataclass
 from typing import Any
 
+from ppma.core.facade import SCHEDULING_NOOPS
 from tests.soak.checks import failed_trigger_entries
 from tests.soak.driver import Observation
 
@@ -79,7 +82,11 @@ def measure(seen: Observation) -> dict[str, Any]:
         "retries": int(failures.get("transient") or 0),
         "failed_asks": int(failures.get("permanent") or 0),
         "failed_decisions": len(failed_trigger_entries(seen)),
-        "empty_decisions": sum(1 for d in decisions if d.get("activation") == "noop"),
+        "empty_decisions": sum(
+            1
+            for d in decisions
+            if d.get("activation") == "noop" and d.get("rationale") not in SCHEDULING_NOOPS
+        ),
         "decisions": len(decisions),
         "commands": kinds.count("command"),
         "events": events,

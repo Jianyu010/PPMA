@@ -346,6 +346,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - 2026-10-17 — **Import resume pays owed hooks (#373)**: each chunk commit records `hooks_owed`
   (its trigger and version) on the import session; a close resumed after a restart first sends that
   chunk's `ppma.memory_updated` (same id, so never twice) and runs the size check.
+- 2026-10-17 — **Import open/finish ordering (#384)**: `import.started` now takes the space's ingest
+  lock like every other event. Before, under load, a session's `import.finished` could run before its
+  open had committed: the finish found no session, and the import then waited for its idle timer.
+  Two timing-dependent test assertions are fixed: the until-timer test waits for the wake commit,
+  and the soak's `empty_decisions` leaves out the wake-scheduling noops (`SCHEDULING_NOOPS`: joined a
+  running wake, or no wake left due).
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).

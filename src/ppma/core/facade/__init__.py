@@ -67,6 +67,17 @@ WAKE_ROUNDS = 5
 """How many consecutive wakes one surface-change trigger may run (coalesced records)."""
 
 
+JOINED_WAKE = "a wake is running; this change joins the next one"
+"""The rationale of the NOOP a surface change records when it joins a running wake: scheduling,
+not a decision about the change (it is decided in the next wake round)."""
+NO_WAKE_DUE = "no wake is due"
+"""The rationale of the NOOP a surface change records when an earlier wake already took its wake
+records: scheduling too."""
+SCHEDULING_NOOPS = frozenset({JOINED_WAKE, NO_WAKE_DUE})
+"""NOOP rationales that record how surface changes were coalesced into wakes, not a decision;
+how many a run has depends on timing."""
+
+
 @dataclass(frozen=True, slots=True)
 class PluginSeed:
     """A plug-in the Core registers at every start (``--plugins``, the suite guide)."""
@@ -335,12 +346,14 @@ class EpistemicCore:
         raise TypeError(f"unhandled trigger type: {type(trigger).__name__}")
 
     async def _event(self, space: str, message: Message, seq: int) -> Handled:
-        if message.type == IMPORT_STARTED:
-            return await self._imports.started(space, message, seq=seq)
-        if message.type == IMPORT_FINISHED:
-            async with self._ingest_lock(space):
-                return await self._imports.finished(space, message, seq=seq)
+        # Every event, the session markers included, takes the space's ingest lock: two
+        # background workers reach it in ledger order, so a session's ``import.finished`` never
+        # runs before its ``import.started`` has committed the session record.
         async with self._ingest_lock(space):
+            if message.type == IMPORT_STARTED:
+                return await self._imports.started(space, message, seq=seq)
+            if message.type == IMPORT_FINISHED:
+                return await self._imports.finished(space, message, seq=seq)
             if message.type == COMMAND_OUTCOME:
                 return await self._events.outcome(space, message)
             return await self._events.ingest(space, message)
@@ -379,9 +392,7 @@ class EpistemicCore:
             # committed after its last round is not left behind. Flag and check happen with no
             # ``await`` between the holder's last check and its release.
             self._rewake.add(space)
-            return await self._noop(
-                space, "a wake is running; this change joins the next one", trigger=trigger_ref
-            )
+            return await self._noop(space, JOINED_WAKE, trigger=trigger_ref)
         async with lock:
             handled: Handled | None = None
             rounds = 0
@@ -397,7 +408,7 @@ class EpistemicCore:
         # The lock is released before the NOOP commit: a trigger that arrives meanwhile takes the
         # lock and runs its own wake instead of joining one that has already ended.
         if handled is None:
-            return await self._noop(space, "no wake is due", trigger=trigger_ref)
+            return await self._noop(space, NO_WAKE_DUE, trigger=trigger_ref)
         return handled
 
     # ------------------------------------------------------------------ helpers

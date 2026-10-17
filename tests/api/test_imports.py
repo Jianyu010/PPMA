@@ -17,6 +17,7 @@ import pytest
 from fastapi import FastAPI
 
 from ppma.bootstrap import build
+from ppma.core.facade.imports import Imports
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
 from ppma_contracts.standard import IMPORT_FINISHED, IMPORT_ITEM, IMPORT_STARTED
@@ -233,6 +234,32 @@ async def test_concurrent_uploads_never_interleave_their_sessions(tmp_path: Path
         jobs = await _jobs(app)
         assert sorted(j["status"] for j in jobs) == ["done", "done"]
         assert sorted(j["events"] for j in jobs) == [5, 5]
+
+
+@pytest.mark.anyio
+async def test_a_slow_open_never_lets_the_finish_overtake_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two background workers take ``import.started`` and ``import.finished`` at once. If the
+    open is slow (a busy machine), the finish must still wait for it: a finish that runs first
+    finds no session, and the open session then waits for its idle timer, which ``settle``
+    does not count (seen as a flaky ``queued`` job under ``make check`` load)."""
+    started = Imports.started
+
+    async def slow_start(self: Imports, space: str, message: Any, *, seq: int) -> Any:
+        await asyncio.sleep(0.2)
+        return await started(self, space, message, seq=seq)
+
+    monkeypatch.setattr(Imports, "started", slow_start)
+    agent = FakeAgent(
+        {"ingest.batch_extract": _one_record_per_event, "command.decide": v0.SILENT_DECIDE},
+        clock=v0.utcnow,
+    )
+    async with serving(tmp_path / "data", agent) as app:
+        response = await _upload(app, [("a.txt", "text/plain", b"a")])
+        assert response.status == 202
+        assert await app.state.runtime.settle(10.0)
+        assert [j["status"] for j in await _jobs(app)] == ["done"]
 
 
 @pytest.mark.anyio
