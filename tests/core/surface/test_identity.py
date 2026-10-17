@@ -125,3 +125,11 @@ def test_find_same_returns_none_without_a_key() -> None:
     _entry(entries, entry_id="r1", data=DATA)
     partial = {"subject": "user", "relation": "partner"}
     assert find_same(entries.values(), RELATION, partial) is None
+
+
+def test_find_same_skips_an_entry_whose_other_shared_fields_differ() -> None:
+    entries: Entries = {}
+    _entry(entries, entry_id="a", data={**DATA, "since": "2024"})
+    assert find_same(entries.values(), RELATION, {**DATA, "since": "2025"}) is None
+    assert find_same(entries.values(), RELATION, {**DATA, "since": " 2024 "}) is not None
+    assert find_same(entries.values(), RELATION, {**DATA, "note": "plays Saturdays"}) is not None

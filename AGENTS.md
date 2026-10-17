@@ -399,8 +399,9 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   still open on #157.
 - 2026-10-17 — **Same identity reinforces (#389)**: before applying an `observe`, the Core compares
   the record's normalised `identity_hint` fields with the active entries of its category and, on a
-  match, reinforces that entry instead of observing a duplicate — another app's or the user's
-  record included, since adding evidence is open to every actor. `core.surface.identity` holds the
+  match with no other shared field that differs (a second lunch, a moved value), reinforces that
+  entry instead of observing a duplicate — another app's or the user's record included, since
+  adding evidence is open to every actor. `core.surface.identity` holds the
   pure key and match; `ingestor.applying` does the redirect against the working entries, so two
   observes of one identity in one answer make one entry (the observe's links are dropped). The
   jurisdiction framing and spec §6.3 carry the same rule; no contract change.

@@ -2,7 +2,9 @@
 
 A category's ``identity_hint`` names the fields that identify one thing of that category. Two
 records whose hint fields match after normalisation name the same thing whatever their wording,
-so the Ingestor can reinforce the entry already held instead of observing a duplicate. This is
+so the Ingestor can reinforce the entry already held instead of observing a duplicate, unless
+another field both carry differs: a second lunch with its own kcal, or a fact whose value moved, is
+a new observation that shares the identity, not more evidence for the old one. This is
 pure: it reads categories and entries, never a model's answer, and imports only from the surface.
 """
 
@@ -39,10 +41,28 @@ def identity_key(category: Category, data: Mapping[str, JsonValue]) -> tuple[str
     return tuple(key)
 
 
+def _comparable(value: JsonValue) -> str:
+    """A field's value as compared across records: normalised scalars, canonical JSON otherwise."""
+    normalised = _normalise(value)
+    if normalised is not None:
+        return normalised
+    return json.dumps(value, sort_keys=True, ensure_ascii=False)
+
+
+def differs(
+    category: Category, data: Mapping[str, JsonValue], other: Mapping[str, JsonValue]
+) -> bool:
+    """Whether a field outside the hint that both ``data`` and ``other`` carry has another value."""
+    shared = (set(data) & set(other)) - set(category.identity_hint)
+    return any(_comparable(data[field]) != _comparable(other[field]) for field in shared)
+
+
 def find_same(
     entries: Iterable[Entry], category: Category, data: Mapping[str, JsonValue]
 ) -> Entry | None:
     """The active entry of ``category`` naming the same thing as ``data``, if any.
+
+    Same identity key, and no other shared field with a different value (``differs``).
 
     Several matches tie-break by highest confidence, then smallest ``entry_id``.
     """
@@ -55,6 +75,7 @@ def find_same(
         if entry.active
         and entry.category == category.name
         and identity_key(category, entry.claim.data) == key
+        and not differs(category, data, entry.claim.data)
     ]
     if not matches:
         return None

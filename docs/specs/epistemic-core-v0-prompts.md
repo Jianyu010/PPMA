@@ -115,10 +115,10 @@ Context: `NOW`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, `EVENT` (summary), `RECO
 >
 > For each record, work out whether it is new, more evidence for an existing entry, a change to
 > one, in conflict with one, or not worth keeping. Match records to existing entries by meaning,
-> not wording ("Alex" may be an entry about a tennis partner). An entry with the same category and
-> identity fields is the same thing: reinforce it, even when it is another app's record or the
-> user's (anyone may add evidence), and never observe it again. Keep detail only where it will
-> matter; often the topic is worth an entry and the details are not.
+> not wording ("Alex" may be an entry about a tennis partner). An entry with the same category,
+> the same identity fields and no detail that differs is the same thing: reinforce it, even when
+> it is another app's record or the user's (anyone may add evidence), and never observe it again.
+> Keep detail only where it will matter; often the topic is worth an entry and the details are not.
 >
 > Then ask what in this **deviates** from what PPMA holds: a goal being missed, a pattern broken, a
 > preference contradicted, something unusual or urgent. A deviation is worth a situation entry of

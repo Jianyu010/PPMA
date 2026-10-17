@@ -560,6 +560,41 @@ async def test_an_observe_of_a_different_object_creates_an_entry() -> None:
     assert "r1" not in entries
 
 
+async def test_an_observe_of_a_changed_value_is_not_folded_into_the_old_one() -> None:
+    """A second lunch, or a fact whose value moved, shares the identity but not the data."""
+    ingestor, _, state = build(
+        {
+            "ingest.gate": gate("digest", ["episode"]),
+            "ingest.extract": extract(
+                record(
+                    "episode",
+                    "Dinner logged, 900 kcal",
+                    source="diet",
+                    occurrence="meal_logged",
+                    kcal=900,
+                )
+            ),
+            "ingest.jurisdiction": jurisdiction(observe(0, 0.95)),
+        }
+    )
+    await seed(
+        state,
+        entry(
+            "m1",
+            category="episode",
+            text="Lunch logged, 620 kcal",
+            data={"source": "diet", "occurrence": "meal_logged", "kcal": 620},
+            confidence=0.95,
+        ),
+    )
+    proposal = await ingestor.ingest(
+        SPACE, message(app="diet", kind="diet.meal_logged"), skip_gate=False, decision_id=DECISION
+    )
+    entries = entries_of(proposal)
+    assert "e0001" in entries
+    assert "m1" not in entries
+
+
 async def test_an_observe_raises_an_inferred_entry_confidence() -> None:
     ingestor, _, state = build(
         {
