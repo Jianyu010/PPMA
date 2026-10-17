@@ -286,7 +286,8 @@ modules and their record shapes; its §12 lists where the code deviates from the
   that shaped it; labels come from the manifests' `sensitivity` and the owner's labels (unknown
   counts as every sensitive label); the Commander withholds a command whose flow (its bound
   entries, the wake's entries, or the whole surface when it binds nothing) carries a label its
-  target is not cleared for, and records an undecided pair as a pending flow (rule 13). The
+  target is not cleared for, and records an undecided pair as a pending flow (rule 13); a `ui.*`
+  command to the app the waking event came in is not checked (ADR-0033 Amendment 1). The
   owner reads and pins clearances on `/v0/spaces/{space}/flow` (`core/facade/flow.py`).
 - **Facade** (`core/facade/`) ─ `EpistemicCore` behind the `Core` Protocol the Runtime holds: one
   commit per handle with an optimistic version, wakes as `surface/wake/*` records consumed by the
