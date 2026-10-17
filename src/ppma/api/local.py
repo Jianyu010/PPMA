@@ -8,7 +8,8 @@ changes state.
 - ``GET /_local/ledger`` — the ledger tap: what this server committed since it started, as
   rendered entries with per-space ascending cursors (``after``/``limit`` page it).
 - ``GET /_local/status`` — idle / working / waiting, the running and recent activities, owed
-  commands and dispatches, failed dispatches and, when the agent keeps one, its call tally;
+  commands and dispatches, failed dispatches, when the agent keeps one its call tally, and the
+  automatic backup's last run and last good copy (``null`` when backups are off; #461);
   ``flow`` counts the flow policy's rule-13 holds and the engine's refusals (ADR-0033, #437).
 - ``POST /_local/settle`` — wait until the work accepted so far has settled (lanes empty, no
   running task, no command a listening app still owes an answer to); ``504`` if it has not within
@@ -77,13 +78,14 @@ def loopback_only(request: Request) -> None:
 class LocalState:
     """What the local routes read: the tap, the activity board, the agent's tally (optional),
     the rule-13 hold counts (optional), the exporter (optional: no ``/_local/export`` without
-    one)."""
+    one) and the automatic backup's last result (optional)."""
 
     tap: LedgerTap
     activity: ActivityBoard
     inference: Callable[[], Any] | None = None
     flow: FlowHolds | None = None
     exporter: Exporter | None = None
+    backup: Callable[[], Any] | None = None
 
 
 def _flow(local: LocalState, space: str, inference: Any) -> dict[str, Any]:
@@ -158,6 +160,7 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
             **await local.activity.snapshot(space),
             "inference": inference,
             "flow": _flow(local, space, inference),
+            "backup": local.backup() if local.backup is not None else None,
         }
 
     @router.post("/_local/settle")

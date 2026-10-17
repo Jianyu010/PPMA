@@ -41,7 +41,7 @@ function desktopAgent(config, env) {
  * The `ppma` arguments of a sidecar: the default path (kept in ~/.local/share/ppma, ADR-0031),
  * always loopback, with the configured agent when there is one (else PPMA's own default).
  */
-function serveArgs({ port, auth, agent, agentModel, agentTrust, agentClear }) {
+function serveArgs({ port, auth, agent, agentModel, agentTrust, agentClear, backupDir }) {
   const args = ["serve", "--host", "127.0.0.1", "--port", String(port), "--auth", auth];
   if (agent && agent !== "configured") args.push("--agent", agent);
   if (agent && agent !== "configured" && agentModel) args.push("--agent-model", agentModel);
@@ -51,6 +51,8 @@ function serveArgs({ port, auth, agent, agentModel, agentTrust, agentClear }) {
     const labels = Array.isArray(agentClear) ? agentClear.join(",") : String(agentClear);
     args.push("--agent-clear", labels || "none");
   }
+  // Where the automatic backup goes (#461); unset, ~/.local/share/ppma-backup; "none" turns it off.
+  if (backupDir) args.push("--backup-dir", String(backupDir));
   return args;
 }
 

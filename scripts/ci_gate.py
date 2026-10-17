@@ -29,6 +29,18 @@ same head.
 sets ``merge-gate`` on that commit to pending or failure, so a re-run after ``ready`` never leaves
 the gate green while it runs, fails or is cancelled.
 
+``auto`` (ADR-0021 Amendment 3 point 1, #440) is the second route to a green ``merge-gate``, with no
+label: it posts success when tier 1 passed on the head, the OpenCode review of that head reports no
+blocking findings, no unresolved Codex thread carries a P0 or P1, and the PR is open to the route
+(not a draft, no ``hold`` label, no CI-sensitive path, ADR or AGENTS.md §4 change). A review counts
+only when ``github-actions[bot]`` posted it with the head's marker while a successful
+``pull_request_target`` run of main's ``opencode-review.yml`` for that head was running. Anything
+missing keeps the gate pending (fail closed); ``ready`` stays the route a person can always take.
+It runs when a tier-1 run or the review finishes (``workflow_run``), when ``hold`` changes or the
+PR becomes or stops being a draft, on a manual dispatch from ``main``, and every 15 minutes over
+the PRs it posted (``--all``), which is how a Codex thread opened or resolved later is seen. A base
+change makes the earlier tier 1 and review stale until a new push.
+
 ``merge-gate`` is a commit status. Because a status belongs to one commit, a new push leaves the
 new head without a green ``merge-gate``, which is what makes it safe to require. For the same
 reason two open PRs with one head would share it, so the gate never passes such a commit.
@@ -37,8 +49,10 @@ reason two open PRs with one head would share it, so the gate never passes such 
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -47,7 +61,33 @@ import urllib.request
 from typing import Any
 
 LABEL = "ready"
+HOLD = "hold"
 CONTEXT = "merge-gate"
+WAITING = f"waiting for tier 1 and the review, or a maintainer's `{LABEL}`, on this commit"
+REVIEW_WORKFLOW = "opencode-review.yml"
+REVIEW_AUTHOR = "github-actions[bot]"
+REVIEW_MARKER = re.compile(r"<!--\s*opencode-review:sha=([0-9a-f]{40})\s*-->")
+REVIEW_HEADING = "### OpenCode review"
+REVIEW_CLEAN = "**Verdict: ✅ no blocking findings.**"
+CODEX = "chatgpt-codex-connector"
+CODEX_BLOCKING = re.compile(r"!\[P[01] Badge\]")
+# A change here decides what CI runs or what CI is (ADR-0021 Amendment 3 point 1): only a person's
+# `ready` may pass it. Kept in step with ci_hygiene.CI_SENSITIVE, plus the review and the ADRs.
+AUTO_CLOSED = (
+    ".github/",
+    "Makefile",
+    "scripts/ci_",
+    "scripts/scenario_",
+    "ci/",
+    "uv.lock",
+    "pnpm-lock.yaml",
+    ".pre-commit-config.yaml",
+    "pyproject.toml",
+    "tools/opencode-review/",
+    "docs/adr/",
+)
+INVARIANTS_FILE = "AGENTS.md"
+INVARIANTS_HEADING = "## 4."
 MAINTAINER_ROLES = frozenset({"admin", "maintain"})
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
 
@@ -100,6 +140,106 @@ class GitHub:
         """Every check run on ``sha``."""
         data = self.call("GET", f"/commits/{sha}/check-runs?per_page=100&filter=latest")
         return list(data.get("check_runs", []))
+
+    def pages(self, path: str, key: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
+        """Every item of a paginated list (``key`` when the list sits inside an object)."""
+        items: list[dict[str, Any]] = []
+        sep = "&" if "?" in path else "?"
+        for page in range(1, limit + 1):
+            data = self.call("GET", f"{path}{sep}per_page=100&page={page}")
+            batch = list((data or {}).get(key, []) if key else (data or []))
+            items += batch
+            if len(batch) < 100:
+                break
+        return items
+
+    def files(self, number: int) -> list[str]:
+        """The paths the PR changes (renamed files under both names)."""
+        paths: set[str] = set()
+        for item in self.pages(f"/pulls/{number}/files"):
+            paths.add(str(item.get("filename", "")))
+            if item.get("previous_filename"):
+                paths.add(str(item["previous_filename"]))
+        return sorted(paths)
+
+    def reviews(self, number: int) -> list[dict[str, Any]]:
+        """Every review on the PR, oldest first."""
+        return self.pages(f"/pulls/{number}/reviews")
+
+    def review_runs(self, sha: str) -> list[dict[str, Any]]:
+        """Runs of main's review workflow (``pull_request_target`` only) for head ``sha``."""
+        path = f"/actions/workflows/{REVIEW_WORKFLOW}/runs?event=pull_request_target&head_sha={sha}"
+        return self.pages(path, key="workflow_runs", limit=3)
+
+    def threads(self, number: int) -> list[dict[str, Any]]:
+        """The PR's review threads: ``resolved``, first comment's ``author`` and ``body``."""
+        owner, name = self.repo.split("/", 1)
+        query = (
+            "query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:"
+            "$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$after)"
+            "{pageInfo{hasNextPage endCursor} nodes{isResolved "
+            "comments(first:1){nodes{author{login} body}}}}}}}"
+        )
+        threads: list[dict[str, Any]] = []
+        after: str | None = None
+        for _ in range(30):  # every page: a P0/P1 on a later one must not be missed
+            variables = {"owner": owner, "name": name, "number": number, "after": after}
+            data = self.call("POST", f"{API}/graphql", {"query": query, "variables": variables})
+            pull = ((data or {}).get("data") or {}).get("repository", {}).get("pullRequest") or {}
+            found = pull.get("reviewThreads") or {}
+            for node in found.get("nodes") or []:
+                first = ((node.get("comments") or {}).get("nodes") or [{}])[0] or {}
+                threads.append(
+                    {
+                        "resolved": bool(node.get("isResolved")),
+                        "author": str((first.get("author") or {}).get("login") or ""),
+                        "body": str(first.get("body") or ""),
+                    }
+                )
+            info = found.get("pageInfo") or {}
+            if not info.get("hasNextPage"):
+                return threads
+            after = info.get("endCursor")
+        raise RuntimeError(f"PR #{number} has more review threads than the gate reads")
+
+    def base_changed_at(self, number: int) -> str:
+        """When the PR's base branch was last changed ("" if never)."""
+        events = self.pages(f"/issues/{number}/events")
+        return max(
+            (
+                str(e.get("created_at") or "")
+                for e in events
+                if e.get("event") == "base_ref_changed"
+            ),
+            default="",
+        )
+
+    def open_pulls(self) -> list[dict[str, Any]]:
+        """Every open PR."""
+        return self.pages("/pulls?state=open")
+
+    def gate_description(self, sha: str) -> str:
+        """The description of the latest ``merge-gate`` status on ``sha`` ("" if none)."""
+        data = self.call("GET", f"/commits/{sha}/status?per_page=100") or {}
+        for status in data.get("statuses") or []:
+            if status.get("context") == CONTEXT:
+                return str(status.get("description") or "")
+        return ""
+
+    def merge_base(self, base: str, head: str) -> str:
+        """The merge base of ``base`` and ``head``."""
+        data = self.call("GET", f"/compare/{base}...{head}")
+        return str(data["merge_base_commit"]["sha"])
+
+    def text(self, path: str, ref: str) -> str:
+        """A file's text at ``ref`` ("" when absent)."""
+        try:
+            data = self.call("GET", f"/contents/{urllib.parse.quote(path)}?ref={ref}")
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return ""
+            raise
+        return base64.b64decode(data.get("content") or "").decode("utf-8", "replace")
 
     def remove_label(self, number: int) -> None:
         """Remove ``ready`` from the PR (absent is fine)."""
@@ -165,6 +305,160 @@ def ready_problems(
     return problems
 
 
+def section(text: str, heading: str) -> str:
+    """The Markdown section that starts with ``heading`` up to the next ``## `` heading."""
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith(heading):
+            end = next((j for j in range(i + 1, len(lines)) if lines[j].startswith("## ")), None)
+            return "\n".join(lines[i:end])
+    return ""
+
+
+def review_problems(
+    sha: str, reviews: list[dict[str, Any]], runs: list[dict[str, Any]], since: str = ""
+) -> list[str]:
+    """Why the OpenCode review does not clear ``sha`` (empty when it does)."""
+    own = [
+        r
+        for r in reviews
+        if (r.get("user") or {}).get("login") == REVIEW_AUTHOR
+        and any(m == sha for m in REVIEW_MARKER.findall(str(r.get("body") or "")))
+    ]
+    if not own:
+        return ["no OpenCode review of this commit yet"]
+    latest = max(own, key=lambda r: str(r.get("submitted_at") or ""))
+    if verdict(str(latest.get("body") or "")) != REVIEW_CLEAN:
+        return ["the OpenCode review of this commit has blocking findings"]
+    at = str(latest.get("submitted_at") or "")
+    produced = any(
+        run.get("event") == "pull_request_target"
+        and run.get("head_sha") == sha
+        and run.get("conclusion") == "success"
+        and str(run.get("run_started_at") or "") <= at <= str(run.get("updated_at") or "")
+        for run in runs
+    )
+    if not produced:
+        return ["the OpenCode review of this commit did not come from main's review workflow"]
+    if since and str(latest.get("submitted_at") or "") < since:
+        return ["the OpenCode review of this commit predates the PR's base change"]
+    return []
+
+
+def verdict(body: str) -> str:
+    """The review's verdict line: the first non-empty line after its heading ("" if none).
+
+    Only that line counts; the same words later in the body (a summary or finding, which the
+    model writes) are not the verdict.
+    """
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    if len(lines) < 2 or lines[0] != REVIEW_HEADING:
+        return ""
+    return REVIEW_CLEAN if lines[1].startswith(REVIEW_CLEAN) else lines[1]
+
+
+def codex_problems(threads: list[dict[str, Any]]) -> list[str]:
+    """Unresolved Codex threads with a P0 or P1 finding."""
+    open_findings = [
+        t
+        for t in threads
+        if not t["resolved"] and t["author"].startswith(CODEX) and CODEX_BLOCKING.search(t["body"])
+    ]
+    if open_findings:
+        return [f"{len(open_findings)} unresolved Codex P0/P1 thread(s)"]
+    return []
+
+
+def closed_paths(files: list[str]) -> list[str]:
+    """Changed paths that close the automatic route (a person's `ready` is needed)."""
+    return sorted(p for p in files if p.startswith(AUTO_CLOSED))
+
+
+def auto_problems(gh: GitHub, pull: dict[str, Any], required: list[str]) -> list[str]:
+    """Why the automatic route may not pass the PR's head (empty when it may)."""
+    number, sha = int(pull["number"]), pull["head"]["sha"]
+    labels = {label["name"] for label in pull.get("labels", [])}
+    if pull.get("state", "open") != "open":
+        return ["the PR is not open"]
+    if pull.get("draft"):
+        return ["the PR is a draft"]
+    if HOLD in labels:
+        return [f"the PR is on `{HOLD}`"]
+    if pull.get("mergeable") is False:
+        return ["the PR conflicts with its base"]
+    if pull.get("mergeable") is None:
+        return ["GitHub has not finished checking whether the PR merges cleanly"]
+    files = gh.files(number)
+    closed = closed_paths(files)
+    if closed:
+        return [f"CI-sensitive or ADR files changed ({', '.join(closed[:3])}); needs `{LABEL}`"]
+    if INVARIANTS_FILE in files:
+        base = gh.merge_base(pull["base"]["sha"], sha)
+        if section(gh.text(INVARIANTS_FILE, base), INVARIANTS_HEADING) != section(
+            gh.text(INVARIANTS_FILE, sha), INVARIANTS_HEADING
+        ):
+            return [f"the invariants ({INVARIANTS_FILE} §4) changed; needs `{LABEL}`"]
+    others = [n for n in gh.open_pulls_with_head(sha) if n != number]
+    if others:
+        return [f"head is also the head of open PR #{others[0]}"]
+    # Evidence from before a base change judged another diff: CI and the review do not re-run on
+    # an `edited` PR, so a retargeted PR needs a new push (or `ready`).
+    since = gh.base_changed_at(number)
+    runs = gh.check_runs(sha)
+    if since and any(
+        r.get("name") in required and str(r.get("started_at") or "") < since for r in runs
+    ):
+        return ["tier 1 ran before the PR's base changed; push to run it again"]
+    problems = tier1_problems(runs, required)
+    problems += review_problems(sha, gh.reviews(number), gh.review_runs(sha), since)
+    problems += codex_problems(gh.threads(number))
+    return problems
+
+
+def auto(gh: GitHub, number: int, required: list[str], run_url: str) -> None:
+    """Post ``merge-gate`` on the PR's head by the automatic route (no label)."""
+    pull = gh.pull(number)
+    sha = pull["head"]["sha"]
+    if LABEL in {label["name"] for label in pull.get("labels", [])}:
+        print(f"auto: #{number} has `{LABEL}`; the human route posts the gate")
+        return
+    problems = auto_problems(gh, pull, required)
+    if not problems:
+        gh.status(sha, "success", AUTO_SUCCESS, run_url)
+        return
+    if any("concluded" in p for p in problems):
+        print(f"auto: #{number}: {problems[0]} (revoke has failed the gate)")
+        return
+    gh.status(sha, "pending", f"{AUTO_PENDING}{problems[0]}", run_url)
+
+
+AUTO_SUCCESS = "tier 1 passed and the AI review is clean (automatic)"
+AUTO_PENDING = "automatic route: "
+
+
+def sweep(gh: GitHub, required: list[str], run_url: str) -> None:
+    """Re-evaluate every open PR whose ``merge-gate`` the automatic route posted.
+
+    A Codex thread opened or resolved after the gate was posted wakes no trusted workflow (review
+    events run the PR's own workflow file), so a scheduled sweep on main's code catches it.
+    """
+    for pull in gh.open_pulls():
+        if LABEL in {label["name"] for label in pull.get("labels", [])}:
+            continue
+        description = gh.gate_description(pull["head"]["sha"])
+        if description == AUTO_SUCCESS or description.startswith(AUTO_PENDING):
+            auto(gh, int(pull["number"]), required, run_url)
+
+
+def auto_for_sha(gh: GitHub, sha: str, required: list[str], run_url: str) -> None:
+    """Run the automatic route for the one open PR whose head is ``sha``."""
+    numbers = gh.open_pulls_with_head(sha)
+    if len(numbers) != 1:
+        print(f"auto: {len(numbers)} open PRs have head {sha[:7]}; nothing posted")
+        return
+    auto(gh, numbers[0], required, run_url)
+
+
 def _output(name: str, value: str) -> None:
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
@@ -179,12 +473,12 @@ def guard(gh: GitHub, event: dict[str, Any], required: list[str], run_url: str) 
     number, sha = int(pr["number"]), pr["head"]["sha"]
     labels = {label["name"] for label in pr.get("labels", [])}
     if action == "opened":
-        gh.status(sha, "pending", f"waiting for a maintainer's `{LABEL}` on this commit")
+        gh.status(sha, "pending", WAITING)
         return False
     if action == "edited" and LABEL not in labels:
         return False  # without `ready` the gate is not green, so there is nothing to undo
     if action in ("synchronize", "reopened", "edited"):
-        gh.status(sha, "pending", f"waiting for a maintainer's `{LABEL}` on this commit")
+        gh.status(sha, "pending", WAITING)
         if LABEL in labels:
             gh.remove_label(number)
             what = (
@@ -198,7 +492,13 @@ def guard(gh: GitHub, event: dict[str, Any], required: list[str], run_url: str) 
                 f"A maintainer re-adds `{LABEL}` after a look; that re-runs the scenario gate.",
             )
         return False
+    if action in ("converted_to_draft", "ready_for_review") and LABEL not in labels:
+        auto(gh, number, required, run_url)
+        return False
     label = (event.get("label") or {}).get("name")
+    if label == HOLD and action in ("labeled", "unlabeled") and LABEL not in labels:
+        auto(gh, number, required, run_url)
+        return False
     if label != LABEL:
         return False
     if action == "unlabeled":
@@ -273,6 +573,10 @@ def main(argv: list[str] | None = None) -> int:
     fin.add_argument("--pr", type=int, required=True)
     fin.add_argument("--sha", required=True)
     fin.add_argument("--result", choices=("success", "failure"), required=True)
+    aut = sub.add_parser("auto", help="post merge-gate by the automatic route (no label)")
+    aut.add_argument("--pr", type=int)
+    aut.add_argument("--sha")
+    aut.add_argument("--all", action="store_true", help="every PR the automatic route posted")
     rev = sub.add_parser("revoke", help="fail merge-gate after a failed tier-1 run")
     rev.add_argument("--sha", required=True)
     rev.add_argument("--workflow", required=True)
@@ -288,6 +592,16 @@ def main(argv: list[str] | None = None) -> int:
         proceed = guard(gh, event, required, run_url)
         _output("proceed", "true" if proceed else "false")
         _output("sha", event["pull_request"]["head"]["sha"])
+        return 0
+    if args.command == "auto":
+        if args.all:
+            sweep(gh, required, run_url)
+        elif args.pr:
+            auto(gh, args.pr, required, run_url)
+        elif args.sha:
+            auto_for_sha(gh, args.sha, required, run_url)
+        else:
+            parser.error("auto needs --pr or --sha")
         return 0
     if args.command == "revoke":
         revoke(gh, args.sha, args.workflow, args.conclusion, run_url)

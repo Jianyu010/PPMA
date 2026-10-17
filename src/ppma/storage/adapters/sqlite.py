@@ -34,7 +34,11 @@ from ppma.storage.ports.read import CommitProvenance, LedgerEntry, StateRecord
 from ppma.storage.ports.write import AppendResult, CommitResult, ConflictError, StateChange
 from ppma_contracts.envelope import Message
 
-__all__ = ["SqliteEventLedger", "SqliteStateStore", "StorageClosedError"]
+__all__ = ["SCHEMA_VERSION", "SqliteEventLedger", "SqliteStateStore", "StorageClosedError"]
+
+SCHEMA_VERSION = 1
+"""The stores' table layout, recorded in a backup's manifest (#461). Bump it with the startup
+migration that brings an older file up to date; a backup of a newer schema is refused."""
 
 _LEDGER_SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (

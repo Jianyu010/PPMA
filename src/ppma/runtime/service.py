@@ -47,6 +47,7 @@ from ppma.runtime.lanes import (
 from ppma.runtime.observe.activity import ActivityBoard
 from ppma.runtime.observe.owed import OwedAnswers
 from ppma.runtime.timers.activation import Sleeper, default_sleep
+from ppma.runtime.timers.backup import BackupTimer
 from ppma.runtime.timers.scheduler import MAX_TRANSIENT_REFIRES, Scheduler
 from ppma.storage.ports.read import EventLedgerReader, StateReader
 from ppma_contracts.converse import (
@@ -101,7 +102,8 @@ class Runtime:
     ``retry_sleep`` waits out a lane's transient-failure backoff, deliberately separate from the
     domain ``sleep`` (PPMA#140). ``parked`` says whether a tracked task is asleep until a deadline
     (``ParkingSleep.parked``), which ``settle`` treats as idle. ``owed`` tracks commands a
-    listening app has not answered yet; ``settle`` waits for them too.
+    listening app has not answered yet; ``settle`` waits for them too. ``backups`` runs the
+    automatic backup once the Runtime has started (#461).
     """
 
     def __init__(
@@ -121,8 +123,10 @@ class Runtime:
         retry: RetryPolicy = DEFAULT_RETRY,
         activity: ActivityBoard | None = None,
         owed: OwedAnswers | None = None,
+        backups: BackupTimer | None = None,
     ) -> None:
         self._core = core
+        self.backups = backups
         self._router = router
         self._harness = harness
         self._sandbox = sandbox
@@ -262,6 +266,8 @@ class Runtime:
             task = asyncio.create_task(self._dispatches.resume_dispatch(resumed))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
+        if self.backups is not None:
+            self.backups.start()
 
     async def wake_due(self, space: str, *, kind: str | None = None) -> bool:
         """Queue a Commander wake for ``space``'s wake records, if it has any; ``True`` if queued.
@@ -329,6 +335,8 @@ class Runtime:
     async def stop(self) -> None:
         """Stop every lane's worker pool, then cancel and await any outstanding dispatch tasks."""
         self.delivery.close()
+        if self.backups is not None:
+            await self.backups.stop()  # a run in progress finishes before the stores close
         if self._scheduler is not None:
             await self._scheduler.stop()
         for lane in self._lanes.values():

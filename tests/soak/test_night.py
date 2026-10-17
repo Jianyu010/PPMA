@@ -183,3 +183,37 @@ async def test_an_import_that_never_answers_is_a_problem_not_a_hang(
     monkeypatch.setattr(driver, "CLIENT_MARGIN_S", 0.2)
     seen = await _night(tmp_path, FakeAgent({}, clock=v0.utcnow))
     assert any("/_local/imports did not answer" in problem for problem in seen.problems)
+
+
+@pytest.mark.anyio
+async def test_a_night_past_its_call_cap_stops_and_fails(tmp_path: Path) -> None:
+    agent = FakeAgent({}, clock=v0.utcnow)
+    app = build(
+        "default",
+        data_dir=tmp_path / "data",
+        agent_instance=agent,
+        inference="record",
+        cassette=tmp_path / "night.cassette.json",
+        max_calls=2,
+    )
+    async with app.router.lifespan_context(app):
+        seen = await driver.play(app, **FAST)
+    assert len(agent.requests) == 2, "no ask past the cap reaches the agent"
+    assert "operations skipped: the night's call cap was hit" in seen.problems
+    assert "operations" not in seen.phases
+    checks = {check.name: check for check in run_checks(seen)}
+    assert not checks["call_cap"].ok
+    assert "the cap of 2 model calls was hit" in checks["call_cap"].details[0]
+
+
+def test_the_previous_night_is_one_of_the_same_agent_and_model(tmp_path: Path) -> None:
+    base = ["--agent", "fake", "--out", str(tmp_path), "--stall-seconds", "5"]
+    base += ["--phase-timeout", "60"]
+    assert main([*base, "--agent-model", "m1"]) == 0
+    assert main([*base, "--agent-model", "m2"]) == 0
+    assert main([*base, "--agent-model", "m1"]) == 0
+    reports = sorted(p for p in tmp_path.glob("soak-*.json") if ".cassette" not in p.name)
+    _, second, third = (json.loads(path.read_text()) for path in reports)
+    assert second["previous"] is None, "a new model starts a new baseline"
+    assert third["previous"] == str(reports[0])
+    assert third["run"]["agent_model"] == "m1"
