@@ -154,6 +154,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.PPMA_MERGE_TOKEN || github.token }}
           MERGE_CAN_UPDATE: ${{ secrets.PPMA_MERGE_TOKEN != '' }}
           REQUIRED_CHECKS: check,hygiene
+          CHECKS_TOKEN: ${{ github.token }} # check runs: the merge token has no Checks permission
           DRY_RUN: ${{ (inputs.merge_dry_run || vars.MERGER == 'dry-run') && 'true' || 'false' }}
         run: |
           if [ "$DRY_RUN" = "true" ]; then

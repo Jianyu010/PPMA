@@ -287,7 +287,8 @@ releases. This amendment says how, and what each step replaces.
   scripts and no PR code. In the same change a tier-1 run that *starts* stopped waking the queue:
   `revoke` setting the gate pending at every start was two runner jobs per push, nearly always on a
   head whose gate was already pending. Only an unsuccessful end fails the gate now, and the merger
-  checks the tier-1 runs on the head itself before it trusts a green gate, so a re-run or a hygiene
+  checks the tier-1 runs on the head itself (with the workflow's token, which can read checks; the
+  merge token is not given the Checks permission) before it trusts a green gate, so a re-run or a hygiene
   re-check on a green head holds the merge until it passes. (`ci_gate.py`'s docstring still
   describes the start case; the script is shared with the suite and its `revoke` still handles
   it.)

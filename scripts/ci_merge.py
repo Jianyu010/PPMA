@@ -187,12 +187,15 @@ def is_behind(gh: GitHub, sha: str) -> bool:
     return int(data.get("behind_by") or 0) > 0
 
 
-def facts(gh: GitHub, required: list[str]) -> list[Pull]:
+def facts(gh: GitHub, required: list[str], checks: GitHub | None = None) -> list[Pull]:
     """The open PRs into ``main``, with what ``plan`` needs (drafts and ``hold`` read cheaply).
 
     A green ``merge-gate`` reads as ``pending`` while a ``required`` tier-1 check on the head is
     running again or did not pass: ``revoke`` only reacts to a run that ended without success.
+    ``checks`` reads the check runs (the workflow's token, which has ``checks: read``; the merge
+    token is not granted the Checks permission); ``gh`` when not given.
     """
+    checks = checks or gh
     pulls: list[Pull] = []
     for item in gh.pages(f"/pulls?state=open&base={BASE}"):
         number, sha = int(item["number"]), str(item["head"]["sha"])
@@ -201,7 +204,7 @@ def facts(gh: GitHub, required: list[str]) -> list[Pull]:
             pulls.append(Pull(number, sha, labels, bool(item.get("draft")), "skipped", False))
             continue
         gate = gate_state(gh, sha)
-        if gate == "success" and tier1_problems(gh.check_runs(sha), required):
+        if gate == "success" and tier1_problems(checks.check_runs(sha), required):
             gate = "pending"
         if gate != "success" and QUEUE not in labels:
             # One read, no wait: a conflict stops tier 1 itself, so it is reported either way.
@@ -320,7 +323,9 @@ def main(argv: list[str] | None = None) -> int:
     run_url = f"{server}/{gh.repo}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
     can_update = os.environ.get("MERGE_CAN_UPDATE") == "true"
     required = [c for c in os.environ.get("REQUIRED_CHECKS", "check").split(",") if c]
-    steps = plan(facts(gh, required), can_update=can_update)
+    reader = os.environ.get("CHECKS_TOKEN")
+    checks = GitHub(gh.repo, reader) if reader else gh
+    steps = plan(facts(gh, required, checks), can_update=can_update)
     for step in steps:
         print(
             f"{'would ' if args.dry_run else ''}{step.action} #{step.number} "

@@ -232,6 +232,9 @@ def test_a_green_gate_counts_only_while_tier1_still_passes() -> None:
     )
     got = {p.number: p.gate for p in facts(gh, REQUIRED)}
     assert got == {5: "pending", 6: "pending", 7: "success"}
+    reader = FakeGitHub([_api_pull(5), _api_pull(6), _api_pull(7)])
+    got = {p.number: p.gate for p in facts(gh, REQUIRED, reader)}
+    assert got == {5: "success", 6: "success", 7: "success"}  # check runs come from ``checks``
     assert _actions(plan(facts(gh, REQUIRED), can_update=True)) == [("merge", 7)]
 
 

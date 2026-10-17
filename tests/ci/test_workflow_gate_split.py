@@ -31,7 +31,9 @@ def test_the_queue_never_runs_on_a_pr_event_and_keeps_its_jobs() -> None:
     assert "workflows: [CI, PR hygiene, OpenCode Review, Gate]" in source
     assert "workflow_run.name != 'Gate'" in jobs  # the automatic route ignores the Gate run
     assert "types: [completed]" in source  # a tier-1 run that starts wakes nothing (#500)
-    assert "REQUIRED_CHECKS: check,hygiene" in jobs.split("  merge:", 1)[1]
+    merge = jobs.split("  merge:", 1)[1]
+    assert "REQUIRED_CHECKS: check,hygiene" in merge
+    assert "CHECKS_TOKEN: ${{ github.token }}" in merge  # the merge token has no Checks access
 
 
 def test_every_gate_checkout_gives_up_quickly() -> None:
