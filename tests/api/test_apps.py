@@ -103,3 +103,18 @@ async def test_apps_routes_are_live_owner_only_and_local(
             app, "GET", "/_local/apps", headers=headers, client=("192.168.1.5", 123)
         )
         assert result.status == 403
+
+
+@pytest.mark.anyio
+async def test_apps_router_remains_usable_without_observer(tmp_path: Path) -> None:
+    from fastapi import FastAPI
+    from ppma_bridge.service import BridgeService
+
+    from ppma.api.apps import apps_router
+
+    service = BridgeService(tmp_path / "links.json", tmp_path / "discovery")
+    app = FastAPI()
+    app.include_router(apps_router(service, []))
+    result = await helpers.request(app, "GET", "/_local/apps", headers={"host": "localhost"})
+    assert result.status == 200
+    assert result.json() == []

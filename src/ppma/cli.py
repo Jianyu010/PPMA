@@ -40,12 +40,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     serve.add_argument(
         "--agent",
-        default="fake",
-        choices=AGENTS,
-        help="The agent behind every model question (default fake; openai uses PPMA_LLM_*).",
+        default=None,
+        choices=(*AGENTS, "configured"),
+        help="Default: saved GUI engines; fake profile uses fake. openai uses PPMA_LLM_*.",
     )
     serve.add_argument(
-        "--agent-model", help="Model for --agent claude-code (default claude-sonnet-5-5)."
+        "--agent-model", help="Optional model for --agent claude-code, codex or opencode."
+    )
+    serve.add_argument(
+        "--engine-settings",
+        type=Path,
+        help="Non-secret GUI engine settings file (configured agent only).",
     )
     serve.add_argument(
         "--plugins", type=Path, help="Directory of suite plug-ins registered at startup."
@@ -97,10 +102,11 @@ def main(argv: list[str] | None = None) -> int:
             cassette=args.cassette,
             cassette_reuse=args.cassette_reuse,
             calibration=args.calibration,
-            agent=args.agent,
+            agent=args.agent or ("fake" if args.profile == "fake" else "configured"),
             agent_model=args.agent_model,
             plugins=args.plugins,
             auth=args.auth,
+            engine_settings_path=args.engine_settings,
         )
         uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0

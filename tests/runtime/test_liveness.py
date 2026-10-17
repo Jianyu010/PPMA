@@ -1,5 +1,6 @@
 """Availability transitions use the real Core/ledger and retain separate upstream evidence."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -8,6 +9,7 @@ import pytest
 from ppma.core.liveness import STREAM_STATUS
 from ppma.runtime.ingress.doorbell import IngestRejected
 from ppma.runtime.observe.liveness import Liveness
+from ppma_contracts.envelope import Message
 from ppma_contracts.ingest import MessageBatch
 from tests.runtime.helpers import build_runtime, event
 
@@ -108,3 +110,54 @@ async def test_restart_recovers_owed_transport_observation(tmp_path: Path) -> No
     )
     await built.core.ingest(message)
     assert [entry.message.id for entry in await built.core.unhandled("me")] == [message.id]
+
+
+@pytest.mark.anyio
+async def test_snapshot_does_not_wait_for_record_and_polls_do_not_duplicate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built = build_runtime(tmp_path)
+    observer = built.runtime.liveness
+    entered, release = asyncio.Event(), asyncio.Event()
+    record = built.runtime.doorbell.record
+
+    async def slow_record(space: str, message: Message) -> bool:
+        entered.set()
+        await release.wait()
+        return await record(space, message)
+
+    monkeypatch.setattr(built.runtime.doorbell, "record", slow_record)
+    built.runtime.delivery._streams[("me", "notes")] = 1
+    first = asyncio.create_task(observer.poll())
+    second = None
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        second = asyncio.create_task(observer.poll())
+        card = await asyncio.wait_for(observer.snapshot("me", "notes"), 0.2)
+        assert card["status"] == "disconnected"
+    finally:
+        release.set()
+        await first
+        if second is not None:
+            await second
+    transitions = [e for e in await built.ledger.read("me") if e.message.type == STREAM_STATUS]
+    assert len(transitions) == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("permanent", [False, True])
+async def test_settle_retries_availability_failure_without_false_success(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, permanent: bool
+) -> None:
+    built = build_runtime(tmp_path)
+    calls = 0
+
+    async def flaky_poll() -> None:
+        nonlocal calls
+        calls += 1
+        if permanent or calls == 1:
+            raise OSError("temporary ledger failure")
+
+    monkeypatch.setattr(built.runtime.liveness, "poll", flaky_poll)
+    assert await built.runtime.settle(0.1 if permanent else 1) is not permanent
+    assert calls > 1

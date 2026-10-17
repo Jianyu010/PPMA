@@ -15,6 +15,10 @@ The child runs inside an OS sandbox (``_sandbox.sandboxed``) that hides ``hidden
 PPMA's config dir, which holds the owner token); with no sandbox available the ask fails
 permanently rather than run unsandboxed.
 
+A mission's agent (``tools``, #164) gets those CLI tools, pre-approved with ``--allowedTools``
+(a headless run cannot ask), and its fixed ``cwd`` as the one added directory; bootstrap gives
+it a stricter sandbox (``_sandbox.confined``) that lets it write only there.
+
 ``--max-budget-usd`` (from ``AskBudget.max_cost_usd``) is checked by the CLI after the turn: a
 single-turn ask that costs more than the cap ends as ``error_max_budget_usd``, raised as
 ``BudgetExhaustedError`` (permanent, ADR-0028 §5), so callers set it generously or leave it
@@ -113,6 +117,7 @@ class ClaudeCodeAgent:
         environ: Mapping[str, str] | None = None,
         files: FileResolver | None = None,
         sandbox: Sandboxer = sandboxed,
+        tools: Sequence[str] = (),
     ) -> None:
         self._model = model
         self._command = command
@@ -124,6 +129,7 @@ class ClaudeCodeAgent:
         self._files = files
         self._hidden = tuple(hidden)
         self._sandbox = sandbox
+        self._tools = tuple(tools)
 
     @property
     def hidden(self) -> tuple[Path, ...]:
@@ -185,6 +191,7 @@ class ClaudeCodeAgent:
         return limit
 
     def _argv(self, request: AskRequest, workdir: Path, *, with_files: bool) -> tuple[str, ...]:
+        tools = ",".join(self._tools) if self._tools else ("Read" if with_files else "")
         argv = [
             self._command,
             "-p",
@@ -193,13 +200,15 @@ class ClaudeCodeAgent:
             "--verbose",
             "--no-session-persistence",
             "--tools",
-            "Read" if with_files else "",
+            tools,
             "--strict-mcp-config",
             "--setting-sources",
             "",
             "--disable-slash-commands",
         ]
-        if with_files:
+        if self._tools:
+            argv += ["--allowedTools", tools, "--add-dir", str(workdir)]
+        elif with_files:
             argv += ["--add-dir", str(workdir)]
         if isinstance(request.shape, JsonShape):
             argv += ["--json-schema", json.dumps(dict(request.shape.schema), sort_keys=True)]

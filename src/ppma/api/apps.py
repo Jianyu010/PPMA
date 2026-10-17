@@ -21,7 +21,9 @@ class Apps(Protocol):
     async def unlink(self, app_id: str, ppma_url: str, owner: str) -> None: ...
 
 
-def apps_router(service: Apps, dependencies: Sequence[Depends], liveness: Liveness) -> APIRouter:
+def apps_router(
+    service: Apps, dependencies: Sequence[Depends], *, liveness: Liveness | None = None
+) -> APIRouter:
     """Serve the GUI's existing four routes without changing the north contract."""
 
     def local_request(request: Request, response: Response) -> None:
@@ -43,7 +45,7 @@ def apps_router(service: Apps, dependencies: Sequence[Depends], liveness: Livene
     async def listed() -> list[AppLink]:
         links = await service.list_links()
         for index, link in enumerate(links):
-            if link.status != "not_supported":
+            if liveness is not None and link.status != "not_supported":
                 update = await liveness.snapshot(LOCAL_SPACE, link.app_id)
                 links[index] = link.model_copy(update=update)
         return links

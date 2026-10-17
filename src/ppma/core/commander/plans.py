@@ -30,7 +30,7 @@ from ppma.core.commander.plan_timers import (
     timer_key,
 )
 from ppma.core.decisions import Delta
-from ppma.core.surface.entry import AwareUtc, JsonValue
+from ppma.core.surface.entry import AwareUtc, EventSource, JsonValue
 from ppma.storage.ports.read import StateRecord
 
 PLANS_PREFIX = "surface/plans/"
@@ -76,6 +76,9 @@ class PlanOp(BaseModel):
     about: tuple[str, ...] = ()
     ends: AwareUtc | None = None
     steps: tuple[Step, ...] = ()
+    flow_sources: tuple[EventSource, ...] = ()
+    """What the decision that installs or amends the plan carried beyond ``about`` (its wake):
+    every later step is checked against these too (ADR-0033 rule 13)."""
 
 
 class Plan(BaseModel):
@@ -88,6 +91,8 @@ class Plan(BaseModel):
     about: tuple[str, ...] = ()
     ends: AwareUtc | None = None
     steps: tuple[Step, ...] = ()
+    flow_sources: tuple[EventSource, ...] = ()
+    """The install-time flow beyond ``about`` (ADR-0033): checked again at every step."""
     status: Literal["active", "stopped", "ended"] = "active"
     installed_by: str
     installed_at: AwareUtc
@@ -210,6 +215,7 @@ def amend(
         about=op.about or plan.about,
         ends=op.ends if op.ends is not None else plan.ends,
         steps=op.steps,
+        flow_sources=tuple(dict.fromkeys((*plan.flow_sources, *op.flow_sources))),
         status="active",
         installed_by=plan.installed_by,
         installed_at=plan.installed_at,

@@ -1,0 +1,26 @@
+{
+  "$defs": {
+    "ClearanceLevel": {
+      "description": "Whether a label may flow to a target app (ADR-0033 decision 4).",
+      "enum": [
+        "ask",
+        "full",
+        "deny"
+      ],
+      "title": "ClearanceLevel",
+      "type": "string"
+    }
+  },
+  "description": "Body of ``PUT /v0/spaces/{space}/flow/clearances/{label}/{target}``.",
+  "properties": {
+    "level": {
+      "$ref": "#/$defs/ClearanceLevel",
+      "description": "``full`` lets the label reach the target, ``deny`` never, ``ask`` resets the pair to undecided (commands carrying it are held and listed as pending)."
+    }
+  },
+  "required": [
+    "level"
+  ],
+  "title": "ClearanceRequest",
+  "type": "object"
+}

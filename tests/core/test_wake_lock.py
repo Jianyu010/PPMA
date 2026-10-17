@@ -10,6 +10,13 @@ from ppma.core.triggers import BACKGROUND, SurfaceChangedTrigger
 from tests.api import system_helpers as v0
 
 
+class _Round:
+    """A wake round's result as the facade reads it: here, one that queued no dispatch."""
+
+    def dispatches(self) -> tuple[()]:
+        return ()
+
+
 @pytest.mark.anyio
 async def test_a_trigger_joining_during_the_last_round_still_runs(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
@@ -31,8 +38,8 @@ async def test_a_trigger_joining_during_the_last_round_still_runs(
                     SurfaceChangedTrigger(v0.SPACE, ("surface/wake/x",), v0.utcnow(), 0),
                     BACKGROUND,
                 )
-                return object()
-            return object() if len(rounds) < WAKE_ROUNDS else None
+                return _Round()
+            return _Round() if len(rounds) < WAKE_ROUNDS else None
 
         monkeypatch.setattr(core._wake, "run", run)
         await core.handle(

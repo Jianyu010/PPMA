@@ -68,9 +68,17 @@ class TallyAgent:
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         """Ask the inner agent and count the answer by where it came from."""
+        return await self.counted(self._inner, request)
+
+    def over(self, other: Agent) -> Agent:
+        """``other`` with its asks counted in this tally (a mission's own agent, #164)."""
+        return _Counted(self, other)
+
+    async def counted(self, agent: Agent, request: AskRequest) -> AskAnswer:
+        """Ask ``agent`` and count the answer in this tally."""
         task = self._tasks.setdefault(request.task, dict.fromkeys(_TASK_COUNTS, 0))
         try:
-            answer = await self._inner.ask(request)
+            answer = await agent.ask(request)
         except ReplayMiss:
             self._misses += 1
             raise
@@ -101,3 +109,20 @@ class TallyAgent:
             "failures": dict(self._failures),
             "tasks": {task: dict(counts) for task, counts in sorted(self._tasks.items())},
         }
+
+
+class _Counted:
+    """An agent whose asks a ``TallyAgent`` counts as its own (``TallyAgent.over``)."""
+
+    def __init__(self, tally: TallyAgent, inner: Agent) -> None:
+        self._tally = tally
+        self._inner = inner
+
+    @property
+    def name(self) -> str:
+        """The wrapped agent's id."""
+        return self._inner.name
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        """Ask the wrapped agent; the tally counts the answer."""
+        return await self._tally.counted(self._inner, request)
