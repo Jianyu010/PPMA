@@ -108,17 +108,17 @@ def test_the_exit_check_is_stamped_with_the_answers_its_open_work_shows() -> Non
             type="health.reading", description="r", payload_schema={}, sensitivity="general"
         )
         await seed_system(state, (health_manifest().model_copy(update={"emits": (reading,)}),))
-        status = {"status": "answered", "answer": {"bp": 150}} if answered else {}
-        await seed(
-            state,
-            SPACE,
-            [entry_delta(entry("s1", until=at(-1))), work_delta("c1", about=("s1",), **status)],
+        work = (
+            work_delta("c1", about=("s1",), status="answered", answer={"bp": 150})
+            if answered
+            else work_delta("c1", about=("s1",))
         )
+        await seed(state, SPACE, [entry_delta(entry("s1", until=at(-1))), work])
         agent = FakeAgent({"command.exit_check": {"verdict": "let_go", "reason": "x"}}, clock=clock)
         await commander(state, agent).exit_check(SPACE, "s1")
         return agent.requests[0].sensitivity
 
-    assert asyncio.run(run(answered=False)) == {"general"}
+    assert asyncio.run(run(answered=False)) == frozenset({"general"})
     stamped = asyncio.run(run(answered=True))
     assert stamped is not None
     assert stamped >= {"health", "financial", "personal"}

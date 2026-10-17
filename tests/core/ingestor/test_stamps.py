@@ -85,7 +85,7 @@ async def test_a_general_event_over_a_general_surface_is_general() -> None:
 @pytest.mark.anyio
 async def test_an_answer_the_surfaces_render_is_in_their_stamp() -> None:
     stamps = await _stamps(_answered("health"))
-    assert stamps["ingest.extract"] == {"general"}, "extract shows the event alone"
+    assert stamps["ingest.extract"] == frozenset({"general"}), "extract shows the event alone"
     for task in ("ingest.gate", "ingest.jurisdiction"):
         stamped = stamps[task]
         assert stamped is not None
