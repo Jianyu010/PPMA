@@ -193,6 +193,6 @@ def test_attached_server_proof_is_bounded_and_never_sends_owner_token() -> None:
 def test_desktop_authenticates_attached_server_before_loading_gui() -> None:
     main = (DESKTOP / "main.js").read_text(encoding="utf-8")
     assert "await verifyAttachedOwner(ORIGIN, token)" in main
-    assert "A server on 127.0.0.1:" in main
+    assert "PPMA is already running on port ${PORT}" in main
     assert 'ipcMain.handle("ppma:setup-token", async (event) =>' in main
     assert "return (await verifyAttachedOwner(ORIGIN, token)) ? token : null;" in main

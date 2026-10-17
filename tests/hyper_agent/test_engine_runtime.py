@@ -71,6 +71,8 @@ def _ask(*, s1: bool = False) -> AskRequest:
         question="test",
         shape=OptionsShape(("yes", "no")) if s1 else TextShape(),
         budget=AskBudget(max_seconds=1),
+        # General information: every engine may see it, whatever its trust (ADR-0033).
+        sensitivity=frozenset({"general"}),
     )
 
 
@@ -524,9 +526,7 @@ def test_owner_proof_verifies_attached_ppma_without_exposing_token(tmp_path: Pat
         hashlib.sha256,
     ).hexdigest()
 
-    with TestClient(
-        app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 12345)
-    ) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 12345)) as client:
         response = client.get("/_local/engines/owner-proof", params={"challenge": challenge})
         assert response.status_code == 200
         assert response.json() == {"proof": expected}
@@ -546,10 +546,164 @@ def test_owner_proof_verifies_attached_ppma_without_exposing_token(tmp_path: Pat
             ).status_code
             == 403
         )
-    with TestClient(
-        app, base_url="http://127.0.0.1:8765", client=("192.0.2.44", 12345)
-    ) as remote:
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("192.0.2.44", 12345)) as remote:
         assert (
             remote.get("/_local/engines/owner-proof", params={"challenge": challenge}).status_code
             == 403
         )
+
+
+@pytest.mark.anyio
+async def test_unsaved_probe_uses_draft_key_without_persisting_or_hot_swapping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#476: testing typed values must not change the active model or OS vault."""
+    secrets = MemorySecrets()
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=secrets)
+    seen: list[tuple[str, str | None]] = []
+
+    def build(value: dict[str, object], key: str | None) -> ReplyAgent:
+        seen.append((str(value["base_url"]), key))
+        return ReplyAgent("draft")
+
+    monkeypatch.setattr(manager, "_build", build)
+    saved = manager.update(
+        "main",
+        EngineUpdate(
+            kind="openai",
+            base_url="https://saved.example/v1",
+            model="old",
+            api_key="old-secret",
+        ),
+    )
+    selected = manager.agent.selected("main")
+    saved_file = manager.path.read_bytes()
+    result = await manager.probe(
+        "main",
+        EngineUpdate(
+            kind="openai",
+            base_url="https://new.example/v1",
+            model="new",
+            api_key="new-secret",
+        ),
+    )
+    assert result.status == "works"
+    assert result.base_url == "https://new.example/v1"
+    assert result.has_api_key
+    assert result.model == "new"
+    assert "new-secret" not in result.model_dump_json()
+    assert seen[-1] == ("https://new.example/v1", "new-secret")
+    assert secrets.data == {"main": "old-secret"}
+    assert manager.path.read_bytes() == saved_file
+    assert manager.agent.selected("main") is selected
+    assert manager.views()[0] == saved
+
+
+@pytest.mark.anyio
+async def test_unsaved_probe_does_not_forward_key_to_changed_endpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secrets = MemorySecrets()
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=secrets)
+    seen: list[str | None] = []
+
+    def build(value: dict[str, object], key: str | None) -> ReplyAgent:
+        seen.append(key)
+        return ReplyAgent("ready")
+
+    monkeypatch.setattr(manager, "_build", build)
+    manager.update(
+        "main",
+        EngineUpdate(
+            kind="openai",
+            base_url="https://first.example/v1",
+            model="first",
+            api_key="first-private",
+        ),
+    )
+    same = await manager.probe(
+        "main",
+        EngineUpdate(kind="openai", base_url="https://first.example/v1", model="second"),
+    )
+    blank = await manager.probe(
+        "main",
+        EngineUpdate(
+            kind="openai",
+            base_url="https://first.example/v1",
+            model="second",
+            api_key="",
+        ),
+    )
+    changed = await manager.probe(
+        "main",
+        EngineUpdate(kind="openai", base_url="https://second.example/v1", model="second"),
+    )
+    assert same.has_api_key
+    assert blank.has_api_key
+    assert not changed.has_api_key
+    assert seen == ["first-private", "first-private", "first-private", None]
+    assert secrets.data["main"] == "first-private"
+    assert manager.views()[0].model == "first"
+
+
+@pytest.mark.anyio
+async def test_unsaved_probe_rejects_invalid_settings_without_model_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    calls = 0
+
+    def build(value: dict[str, object], key: str | None) -> ReplyAgent:
+        nonlocal calls
+        calls += 1
+        return ReplyAgent("draft")
+
+    monkeypatch.setattr(manager, "_build", build)
+    with pytest.raises(ValueError, match="HTTPS"):
+        await manager.probe(
+            "main",
+            EngineUpdate(
+                kind="openai",
+                base_url="http://remote.example/v1",
+                model="m",
+                api_key="secret",
+            ),
+        )
+    with pytest.raises(ValueError, match="Select a model"):
+        await manager.probe("main", EngineUpdate(kind=None))
+    with pytest.raises(ValueError, match="System-1"):
+        await manager.probe("system1", EngineUpdate(kind="codex"))
+    assert calls == 0
+    assert not manager.path.exists()
+
+
+def test_unsaved_probe_api_is_owner_only_and_never_leaks_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(manager, "_build", lambda value, secret: ReplyAgent("draft"))
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    payload = {
+        "kind": "openai",
+        "base_url": "https://probe.example/v1",
+        "model": "draft-model",
+        "api_key": "synthetic-credential",
+    }
+    path = "/_local/engines/main/probe"
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 123)) as client:
+        assert client.post(path, json=payload).status_code == 401
+        client.headers["X-PPMA-Setup-Token"] = manager.setup_token
+        assert (
+            client.post(path, json=payload, headers={"origin": "https://evil.test"}).status_code
+            == 403
+        )
+        result = client.post(path, json=payload)
+        assert result.status_code == 200
+        assert result.headers["cache-control"] == "no-store"
+        assert result.json()["status"] == "works"
+        assert result.json()["has_api_key"]
+        assert "synthetic-credential" not in result.text
+        assert "synthetic-credential" not in str(manager.views())
+        assert client.get("/_local/engines").json()[0]["kind"] is None
+        assert not manager.path.exists()

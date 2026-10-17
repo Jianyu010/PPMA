@@ -104,7 +104,9 @@ Alternatives considered:
 9. **Not in v0.** The `limited` clearance (a reduced command instead of a held one) is a later
    additive enum value (ADR-0024). Retrying an engine-refused ask with less context is a later
    Core feature. A held command is not re-sent when the owner clears its flow; the next wake
-   decides again.
+   decides again. *(Note, #437: clearing a held pair to `full` is itself that wake: the
+   clearance's decision commits a `flow_cleared` wake record, so the Commander decides again
+   on the held work at once.)*
 
 ## Consequences
 
@@ -118,13 +120,20 @@ Alternatives considered:
   entries (decision 3) and the empty-binding rule narrow that, they do not close it; a content
   check is a later step. The provenance is also conservative (anything with a health ancestor
   counts as health), so the policy will over-block at first. Holds are recorded per pair, so how
-  often it blocks is measurable from the ledger and the pending list.
+  often it blocks is measurable from the ledger and the pending list. *(#437: each hold is a
+  `flow_hold` basis ref; `/_local/status.flow` and the soak report count holds and engine
+  refusals.)*
 - Every live engine starts cleared for `general` only, and unlabelled apps carry every
   sensitive label, so a live install refuses most asks until the owner chooses. That is the
   gate working: the owner decides once, per engine, what it may see. Synthetic runs (`make soak`,
   live tests) clear all labels explicitly.
 - Fixed Core rule 13 (spec §14): a command, dispatch or plan step never carries a label its
   target is not cleared for.
+- The owner also sets engine trust in PPMA's app (#433): each configured engine slot (main,
+  System-1) has its own level and cleared labels, saved with the non-secret engine settings and
+  checked by its own `ClearedAgent`; the flags of decision 6 are the default of a slot with no
+  pin. The app's Privacy area answers pending flows and edits clearances and labels on the
+  owner routes until the inbox (#286) asks them.
 
 ## Amendment 1 (Accepted 2026-10-17, owner, #428)
 
