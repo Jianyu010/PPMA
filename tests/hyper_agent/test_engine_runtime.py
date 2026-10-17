@@ -354,8 +354,9 @@ def test_runtime_agent_system1_snapshot_survives_replacement() -> None:
 
 
 def test_local_guard_handles_non_ascii_token_as_unauthorized(tmp_path: Path) -> None:
-    from ppma.api.engine_settings import _local_only
     from fastapi import HTTPException, Request
+
+    from ppma.api.engine_settings import _local_only
 
     manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
     request = Request({
@@ -436,7 +437,9 @@ def test_failed_keychain_persist_never_swaps_agent(
 
 def test_separate_bounded_health_timeouts() -> None:
     from ppma.bootstrap.engine_runtime import (
-        HEALTH_CLI_TIMEOUT, HEALTH_HTTP_TIMEOUT, HEALTH_INTERVAL
+        HEALTH_CLI_TIMEOUT,
+        HEALTH_HTTP_TIMEOUT,
+        HEALTH_INTERVAL,
     )
     assert HEALTH_HTTP_TIMEOUT > HEALTH_INTERVAL
     assert HEALTH_CLI_TIMEOUT > HEALTH_HTTP_TIMEOUT
