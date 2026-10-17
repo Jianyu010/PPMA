@@ -580,6 +580,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   the backup in `<picked>/ppma-backup`, writes `backup_dir` into `desktop.json` and restarts the
   sidecar (the old folder comes back if PPMA does not start). Preview shows no backup and exports
   nothing. Restore stays `ppma restore` (server stopped). No contract change.
+- 2026-10-17 — **Backup review follow-ups (#496, #509)**: the desktop shell reads a `desktop.json`
+  that is not a JSON object (`null`, a list, broken JSON) as no settings instead of failing to start
+  (`sidecar.parseConfig`), and the page's same-disk answer is unknown, not "same disk", for an
+  ejected volume: a missing folder whose parent is missing too, or a missing entry of `/Volumes`,
+  `/mnt`, `/media`, `/media/<user>` or `/run/media/<user>`. The move (`desktop/backup.js`
+  `applyMove`) puts the old folder back on any failed or throwing restart. No contract change;
+  ARCHITECTURE.md has no desktop-config section to update.
 
 - 2026-10-17 — **Availability review fixes (#404)**: transition writes release the projection
   lock; polls stay serialized. Local settle retries observation errors and times out on
