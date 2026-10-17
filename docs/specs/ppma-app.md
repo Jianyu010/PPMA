@@ -232,17 +232,22 @@ BackupStatus { location, interval_s, last: {at, outcome: ok | failed, copy, ppma
   (`--backup-dir none`, or the in-memory `fake` profile). No stand-in data in preview.
 - **Same disk.** A copy on the disk that holds the data directory does not survive that disk
   (ADR-0035 §2 point 6). In the desktop app the page asks the shell
-  (`window.ppmaShell.backupDisk(location)`: `{same_disk, movable, reason}`; same disk = the nearest
-  existing directories share a device number with `~/.local/share/ppma`) and warns when it is.
-  In a browser it says what a same-disk copy means and names `--backup-dir`.
+  (`window.ppmaShell.backupDisk(location)`: `{same_disk, movable, reason}`; same disk = the
+  directories share a device number with `~/.local/share/ppma`, a folder not made yet counting
+  as its parent's) and warns when it is. `same_disk` is `null` (unknown) when the location's
+  folder and its parent are both missing (an ejected volume) or when the shell did not start the
+  PPMA it talks to (that one may run with another `--data-dir`); the page then shows the general
+  hint, as in a browser, where it says what a same-disk copy means and names `--backup-dir`.
+  When the backup can't be moved, the page shows the shell's `reason`.
 - **Move** (desktop only, `window.ppmaShell.moveBackup()`): a folder picker; the backup goes into
   a `ppma-backup` folder inside the chosen one (PPMA makes its backup root owner-only, which must
   not happen to a disk's root). The shell refuses a folder inside the data directory, one it
-  can't write, and any move while `PPMA_BACKUP_DIR` is set (it outranks `desktop.json`) or while
+  can't write (checked without creating anything), and any move while `PPMA_BACKUP_DIR` is set (it outranks `desktop.json`) or while
   the PPMA it talks to is not its own sidecar; otherwise it writes `backup_dir` into
   `desktop.json` (other keys kept; the sidecar's `auth` written if missing) and restarts the
-  sidecar with `--backup-dir`. If PPMA does not come back, the old folder is put back and PPMA
-  restarted with it. The old copy stays where it was; the first run at the new place makes a
+  sidecar with `--backup-dir`. If PPMA does not come back (a failed start, or the restart
+  throwing), the old folder is put back, PPMA restarted with it, and the new folder removed if
+  it is empty (`desktop/backup.js` `applyMove`). The old copy stays where it was; the first run at the new place makes a
   fresh copy.
 - Restore is not a button: `ppma restore` needs the server stopped and an empty data directory
   (ADR-0035 §2 point 7), so the page names the command.
