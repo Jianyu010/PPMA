@@ -293,15 +293,20 @@ releases. This amendment says how, and what each step replaces.
   describes the start case; the script is shared with the suite and its `revoke` still handles
   it.)
 - **Point 3 (#442).** The `soak` job is in `nightly.yml` but runs only when the owner sets the
-  repository variable `SOAK_NIGHTLY=true` (or a dispatch asks for it). The owner's choice of
-  model was still open while it was built, so everything is a repository variable, with these
-  defaults: `claude-code` with `claude-sonnet-5-5` (not `openai` through the box's gateway;
-  `SOAK_AGENT=openai` with `SOAK_LLM_BASE_URL` selects that), a cap of 300 model calls a night,
-  and the `ppma-gate` pool (not a dedicated `ppma-soak` runner; `SOAK_RUNNER` names one once it
-  exists). Turning it on needs a `claude` login for the runner's user on hp-laptop. The cap
-  counts every attempt at the engine edge, under the call policy (failed attempts and retries
-  included): past it every attempt is refused as `BudgetExhaustedError`, the soak skips the phases
-  still to come, and its `call_cap` check fails the night.
+  repository variable `SOAK_NIGHTLY=true` (or a dispatch asks for it). As the amendment says, the
+  agent is `openai` through the box's model gateway (`SOAK_LLM_BASE_URL`, default
+  `http://127.0.0.1:18081/v1`, the csi-relay that also serves the OpenCode reviewer and adds the API
+  key), with no `claude` login. The owner may instead point it at the gateway and put
+  `PPMA_LLM_API_KEY` in the `ppma-gate` runner's environment; the workflow never sets the key, the
+  job inherits it. The model defaults to PPMA's `DEFAULT_LLM_MODEL`; unset, the step warns that the
+  night's meal photo then checks no picture path, and the owner sets `SOAK_MODEL` to one that can
+  see pictures; another `SOAK_AGENT` without `SOAK_MODEL` fails the step. The first build defaulted to
+  `claude-code`, corrected by the owner the same day. Not as the amendment says: the job runs on the
+  `ppma-gate` pool until a dedicated `ppma-soak` runner exists (`SOAK_RUNNER` names it then). The
+  cap is 300 model calls a night by default (`SOAK_MAX_CALLS`) and counts every attempt at the
+  engine edge, under the call policy (failed attempts and retries included): past it every attempt
+  is refused as `BudgetExhaustedError`, the soak skips the phases still to come, and its `call_cap`
+  check fails the night.
 - **Point 4 (#443), first step.** The release runs from `main` with no tag push, but nothing
   opens the release PR yet: a person bumps `contracts/pyproject.toml` and dates the CHANGELOG
   section in an ordinary PR. A PR opened or a branch pushed with the workflow's `GITHUB_TOKEN`

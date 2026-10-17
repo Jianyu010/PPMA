@@ -1,16 +1,21 @@
 // App frame: the feed fills the window; a gear in the bottom-left corner opens the settings menu,
 // and each item opens a settings sheet over the feed.
 
-import { onSourceChange, setSetupToken, sources } from "./client.js";
+import { memory, onSourceChange, setSetupToken, sources } from "./client.js";
 import { renderApps } from "./apps.js";
 import { renderBackup } from "./backup.js";
 import { fill, h, icon } from "./dom.js";
 import { renderFeed } from "./feed.js";
 import { renderImport } from "./imports.js";
+import { renderKnows } from "./knows.js";
 import { renderModel } from "./model.js";
+import { renderOrbit } from "./orbit.js";
 import { renderPrivacy } from "./privacy.js";
 
+const FIRST_LIST_WAIT_MS = 3000;
+
 const PAGES = {
+  knows: { title: "What PPMA knows", eyebrow: "About you", render: renderKnows },
   model: { title: "Configure your model", render: renderModel },
   apps: { title: "Link your apps", render: renderApps },
   privacy: { title: "Privacy", render: renderPrivacy },
@@ -35,15 +40,22 @@ async function boot() {
 
   const app = document.getElementById("app");
   const feedRoot = h("main", { class: "feed", id: "feed" });
+  const orbitRoot = h("aside", { class: "orbit-side" });
+  const home = h("div", { class: "home" }, orbitRoot, feedRoot);
   const status = h("div", { class: "conn", role: "status" });
   const menu = h("div", { class: "menu", role: "menu", hidden: true });
   const gear = h("button", { class: "gear", type: "button", "aria-label": "Settings", "aria-haspopup": "menu", "aria-expanded": "false" }, icon("gear", 20));
   const scrim = h("div", { class: "scrim", hidden: true });
+  const knowsButton = h(
+    "button",
+    { class: "knows-btn", type: "button", "aria-label": "What PPMA knows", title: "What PPMA knows", onclick: () => openSheet("knows") },
+    icon("menu", 20),
+  );
   const sheet = h("aside", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-labelledby": "sheet-title", hidden: true });
 
   fill(app, 
-    h("div", { class: "titlebar" }, h("span", { class: "wordmark" }, "PPMA"), status),
-    feedRoot,
+    h("div", { class: "titlebar" }, knowsButton, h("span", { class: "wordmark" }, "PPMA"), status),
+    home,
     gear,
     menu,
     scrim,
@@ -94,7 +106,7 @@ async function boot() {
       h(
         "header",
         { class: "sheet-head" },
-        h("div", {}, h("p", { class: "eyebrow" }, "Settings"), h("h2", { id: "sheet-title" }, PAGES[page].title)),
+        h("div", {}, h("p", { class: "eyebrow" }, PAGES[page].eyebrow ?? "Settings"), h("h2", { id: "sheet-title" }, PAGES[page].title)),
         h("button", { class: "icon-btn", type: "button", "aria-label": "Close settings", onclick: closeSheet }, icon("close", 18)),
       ),
       body,
@@ -147,8 +159,28 @@ async function boot() {
   };
   onSourceChange(drawStatus);
   drawStatus();
+  // Probe the two areas only the ☰ panel reads, so the light can say Connected without opening it.
+  memory.aboutMe().catch(() => {});
+  memory.dispatches().catch(() => {});
 
-  renderFeed(feedRoot, { openApps: () => openSheet("apps") });
+  // With an app linked, the home screen splits: the orbit of linked apps left, the feed right.
+  let linked = null; // unknown until the orbit's first app list
+  const feedView = renderFeed(feedRoot, { openApps: () => openSheet("apps"), linked: () => linked });
+  // If the first app list never answers, stop waiting after a moment: show the usual empty state.
+  setTimeout(() => {
+    if (linked === null) {
+      linked = 0;
+      feedView.redraw();
+    }
+  }, FIRST_LIST_WAIT_MS);
+  renderOrbit(orbitRoot, {
+    openApps: () => openSheet("apps"),
+    onCount: (count) => {
+      linked = count;
+      home.classList.toggle("linked", count > 0);
+      feedView.redraw();
+    },
+  });
   const followHash = () => {
     const page = location.hash.slice(1);
     if (PAGES[page] && sheet.dataset.page !== page) openSheet(page);
