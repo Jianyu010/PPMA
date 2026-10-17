@@ -38,4 +38,4 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0029](0029-missions-scope-and-the-harness-edge.md) | Missions: scope, invariant 4 restated, and the Harness edge | Accepted |
 | [0030](0030-auth-v0-owner-and-app-tokens.md) | Auth v0: one owner per install, app tokens bound to `source_app` | Accepted |
 | [0031](0031-one-real-default-path-and-fake.md) | One real default path and `fake`; the demo profile is removed | Accepted (points 4, 5 Proposed) |
-| [0032](0032-responses-ppma-cannot-place.md) | Responses PPMA cannot place, and premises on commands | Proposed |
+| [0032](0032-responses-ppma-cannot-place.md) | Responses PPMA cannot place, and premises on commands | Accepted |

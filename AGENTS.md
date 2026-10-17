@@ -383,7 +383,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   extract, no jurisdiction, no entry; a skeleton node and the wake stay). Any other outcome,
   including a `ui.ask` answer, goes to extract with a `COMMAND` block and a framing that asks only
   for what it says beyond the command having run; no records means no jurisdiction ask.
-- 2026-10-17 — **Responses PPMA cannot place (#262, ADR-0032 Proposed)**: single-event
+- 2026-10-17 — **Responses PPMA cannot place (#262, ADR-0032 accepted)**: single-event
   jurisdiction answers `unplaced` (what an app event takes for granted that PPMA has no record
   of); the Core marks the entries it created `unplaced`, or an `episode` holding it, and wakes the
   Commander. Core rule 12: an effect bound to an unplaced entry is withheld as unmet and the user
