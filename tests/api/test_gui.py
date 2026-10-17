@@ -350,7 +350,9 @@ def test_unsaved_api_selection_hides_previous_cli_health_and_keeps_key_on_failed
         closest() { return null; }
         querySelector(selector) {
           const slot = selector.match(/main|system1/)?.[0];
-          return this.flatten().find(n => n.attrs["data-engine-status"] === slot) || null;
+          const field = selector.startsWith('[data-engine-http-toggle')
+            ? "data-engine-http-toggle" : "data-engine-status";
+          return this.flatten().find(n => n.attrs[field] === slot) || null;
         }
         flatten() { return [this, ...this.children.flatMap(n =>
           typeof n.flatten === "function" ? n.flatten() : [])]; }
@@ -373,6 +375,7 @@ def test_unsaved_api_selection_hides_previous_cli_health_and_keeps_key_on_failed
         detail: "CLI login check unavailable or timed out", has_api_key: false,
       };
       let puts = 0;
+      let lastRequest;
       globalThis.fetch = async (url, options = {}) => {
         if (url === "/_local/engines" || url === "/_local/engines/health") {
           return new Response(JSON.stringify([
@@ -381,6 +384,7 @@ def test_unsaved_api_selection_hides_previous_cli_health_and_keeps_key_on_failed
         }
         if (url === "/_local/engines/main" && options.method === "PUT") {
           puts++;
+          lastRequest = JSON.parse(options.body);
           return new Response(JSON.stringify({
             detail:"Unable to save engine settings or OS keychain credential",
           }), {status:503});
@@ -416,7 +420,8 @@ def test_unsaved_api_selection_hides_previous_cli_health_and_keeps_key_on_failed
       const testButton = find("button", n => n.textContent === "Test connection");
       console.log(JSON.stringify({
         pill, before, afterPoll, afterSave, key: keyInput.attrs.value,
-        model: modelInput.attrs.value, testDisabled: "disabled" in testButton.attrs, puts,
+        model: modelInput.attrs.value, testDisabled: "disabled" in testButton.attrs,
+        allowHttp: lastRequest?.allow_insecure_http, puts,
       }));
     """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
     result = subprocess.run(
@@ -438,3 +443,4 @@ def test_unsaved_api_selection_hides_previous_cli_health_and_keeps_key_on_failed
     assert observed["model"] == "synthetic-test-model"
     assert observed["testDisabled"]
     assert observed["puts"] == 1
+    assert observed["allowHttp"] is False
