@@ -1,9 +1,10 @@
 """The extract stage (spec §6.2, prompts doc §2 and §4): the event's content as records.
 
-Context: ``NOW``, the ``EVENT`` (with attachments) or the ``CHUNK``, and the full descriptions
-of the offered categories. No surface. A non-empty ``other_categories`` naming categories the
-registry knows and the first pass did not offer runs one second pass with those (one, never a
-loop). A record of a category nobody registers is dropped and noted.
+Context: ``NOW``, the ``EVENT`` (with attachments) or the ``CHUNK``, for an outcome the
+``COMMAND`` it answers, and the full descriptions of the offered categories. No surface. A
+non-empty ``other_categories`` naming categories the registry knows and the first pass did not
+offer runs one second pass with those (one, never a loop). A record of a category nobody
+registers is dropped and noted.
 """
 
 from collections.abc import Mapping, Sequence
@@ -14,6 +15,7 @@ from ppma.core.asking import Asks, Cost, now_block
 from ppma.core.ingestor import prompts
 from ppma.core.ingestor.answers import BatchExtractAnswer, BatchRecord, ExtractAnswer
 from ppma.core.surface.categories import Category
+from ppma.core.surface.entry import JsonValue
 from ppma.core.surface.verb_types import ExtractRecord
 from ppma.hyper_agent.ports.ask import Attachment
 from ppma_contracts.envelope import Message
@@ -48,17 +50,26 @@ async def run_extract(
     attachments: Sequence[Attachment],
     offered: Sequence[Category],
     categories: Mapping[str, Category],
+    command: Mapping[str, JsonValue] | None = None,
 ) -> tuple[Extracted, Cost]:
-    """``ingest.extract`` over the offered categories, plus one pass on ``other_categories``."""
+    """``ingest.extract`` over the offered categories, plus one pass on ``other_categories``.
+
+    ``command`` is the command an outcome answers, shown as ``COMMAND``: the framing asks only for
+    what the outcome says beyond the command having run (#297), or, for a ``ui.ask``, for what
+    the user's answer says.
+    """
     cost = Cost()
+    framing = prompts.extract_framing(command)
+    shown = [] if command is None else [prompts.command_block(command)]
     answer, raw = await asks.json(
         prompts.EXTRACT,
-        prompts.EXTRACT_FRAMING,
+        framing,
         prompts.EXTRACT_QUESTION,
         ExtractAnswer,
         context=[
             now_block(now),
             prompts.event_block(message),
+            *shown,
             prompts.categories_block(offered, full=True),
         ],
         attachments=attachments,
@@ -74,12 +85,13 @@ async def run_extract(
     if others:
         second, raw = await asks.json(
             prompts.EXTRACT,
-            prompts.EXTRACT_FRAMING,
+            framing,
             prompts.EXTRACT_QUESTION,
             ExtractAnswer,
             context=[
                 now_block(now),
                 prompts.event_block(message),
+                *shown,
                 prompts.categories_block(others, full=True),
             ],
             attachments=attachments,
