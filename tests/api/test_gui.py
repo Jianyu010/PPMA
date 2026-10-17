@@ -508,6 +508,8 @@ def test_unsaved_api_selection_hides_previous_cli_health_and_keeps_key_on_failed
           this.events = {}; this.attrs = {}; this.isConnected = true;
         }
         setAttribute(k, v) { this.attrs[k] = v; }
+        set disabled(v) { if (v) this.attrs.disabled = ""; else delete this.attrs.disabled; }
+        get disabled() { return "disabled" in this.attrs; }
         addEventListener(k, fn) { this.events[k] = fn; }
         append(c) { this.children.push(c); }
         replaceChildren() { this.children = []; }
