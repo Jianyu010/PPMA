@@ -494,6 +494,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `BudgetExhaustedError`, the driver skips the operations and `call_cap` fails the night. Reports stay on the box (`SOAK_DIR`, 30 days) and a night is compared only with the
   previous night of the same agent and model; a failed night's summary goes into the
   `nightly-failure` issue.
+- 2026-10-17 — **Contracts release from `main` (#443, ADR-0021 Amendment 3 point 4)**: no tag push.
+  `release-contracts.yml` runs on `main` (push touching the version or CHANGELOG, a dispatch, a
+  daily schedule) and releases when `contracts/pyproject.toml` names an untagged version newer than
+  the newest `contracts-v*` tag with a dated CHANGELOG section (`verify_release.py --plan`); a
+  released version does nothing. Not yet: the bot-opened release PR and suite pin bumps.
 - 2026-10-17 — **Personal data at rest (ADR-0035 accepted, owner; #435, answers #114)**: the first
   stage is a personal install, so backup, export and the cassette location are decided. Backup is
   automatic: about every 5 minutes when something was committed, one copy (online SQLite copy,
@@ -655,11 +660,12 @@ The contract is what app repos depend on. Treat every change as a public API cha
 4. `make check`. If the contract job reports a **breaking** change: bump the version in
    `contracts/pyproject.toml` (0.x: minor bump) and add a `contracts/CHANGELOG.md` entry.
 5. Add or update conformance tests in `conformance/`.
-6. Release (human-approved): push tag `contracts-vX.Y.Z`; `release-contracts.yml` verifies the
-   tag version matches `pyproject.toml` (plus a CHANGELOG section), then publishes the wheel +
-   sdist as a GitHub Release. The TS package is not published for now (ADR-0015).
-   Until #443 lands; then a release runs from `main` with no tag push (ADR-0021 Amendment 3
-   point 4).
+6. Release: bump `version` in `contracts/pyproject.toml` and date its `contracts/CHANGELOG.md`
+   section (`## X.Y.Z — YYYY-MM-DD`) in a PR. Once it is on `main`, `release-contracts.yml` (a
+   `ppma-gate` job running `main`'s code; ADR-0021 Amendment 3 point 4, #443) sees a version with
+   no `contracts-v*` tag, runs `make check`, and creates the tag and the GitHub Release (wheel +
+   sdist) at that commit. Nobody pushes tags. The TS package is not published for now (ADR-0015).
+   Still by hand: the version bump itself and the suites' pin bumps (#443).
 
 Rules: new fields are optional with defaults; never rename or retype a field in place (add new,
 deprecate old); new message types use a namespace (`<app>.*`, or reserved `ppma.*`, `command.*`,

@@ -272,3 +272,12 @@ releases. This amendment says how, and what each step replaces.
   counts every attempt at the engine edge, under the call policy (failed attempts and retries
   included): past it every attempt is refused as `BudgetExhaustedError`, the soak skips the phases
   still to come, and its `call_cap` check fails the night.
+- **Point 4 (#443), first step.** The release runs from `main` with no tag push, but nothing
+  opens the release PR yet: a person bumps `contracts/pyproject.toml` and dates the CHANGELOG
+  section in an ordinary PR. A PR opened or a branch pushed with the workflow's `GITHUB_TOKEN`
+  starts no workflows, so a bot-opened release PR would get neither tier 1 nor the review until a
+  credential other than that token exists (the owner sets it, like the suite credential). The
+  job releases `main`'s head when its version has no tag, is newer than the newest tag and has a
+  dated section (`verify_release.py --plan`); it runs on a push that touches the version or the
+  CHANGELOG, on a dispatch (the merger's, after its own merges) and daily, and a released version
+  does nothing.
