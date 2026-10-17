@@ -56,11 +56,16 @@ async def serve(
     from filelock import FileLock
 
     from ppma_bridge.catalog import Catalog
+    from ppma_bridge.connector_install import Installer
 
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     with FileLock(directory / "host.lock", timeout=0):
         path = directory / "links.json"
         service = BridgeService(path, discovery_root())
+        # Before the catalog discovers anything: an upgrade brings added connectors to the wheels
+        # the new version ships (#543).
+        installer = Installer(directory)
+        installer.reconcile()
         if not path.exists() and legacy is not None and legacy.is_file():
             # Native metadata contains no bearer tokens. Copy only validated records and
             # leave the previous install's file intact so a rollback keeps working.
@@ -75,7 +80,7 @@ async def serve(
                 _announce(listener, announce)
             server = uvicorn.Server(
                 uvicorn.Config(
-                    create_host(service, key),
+                    create_host(service, key, installer=installer),
                     log_level="warning",
                     access_log=False,
                 )
@@ -141,18 +146,21 @@ def main() -> int:
     args = parser.parse_args()
     if args.command == "connect":
         from ppma_bridge.catalog import configure
+        from ppma_bridge.connector_install import Installer
         from ppma_bridge.connector_registry import definitions
         from ppma_bridge.connector_specs import ConnectorSpec, oauth_account
         from ppma_bridge.google.auth import AuthorizationError
         from ppma_bridge.google.oauth import authorize
+        from ppma_bridge.google.transport import ProxyConfigError
         from ppma_bridge.vault import Vault, VaultError
 
+        directory = args.data_dir.expanduser().resolve()
+        Installer(directory).activate()
         installed = definitions()
         if args.app not in installed:
             parser.error("This connector is not available in this build.")
         try:
             spec = ConnectorSpec(account=args.account, test_account=True)
-            directory = args.data_dir.expanduser().resolve()
             vault = Vault(directory / "vault")
             browser = print if args.no_browser else webbrowser.open
             asyncio.run(
@@ -166,7 +174,7 @@ def main() -> int:
                 )
             )
             configure(directory, args.app, spec)
-        except (AuthorizationError, VaultError) as exc:
+        except (AuthorizationError, VaultError, ProxyConfigError) as exc:
             parser.error(str(exc))
         except ValueError:
             parser.error("Invalid connector configuration; check the account name and options.")

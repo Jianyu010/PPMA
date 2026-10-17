@@ -4,13 +4,24 @@
 # - check: tier 1 (`make check`) on main, reusing ci.yml.
 # - soak: the live-model soak (`make soak`, #330) on main (ADR-0021 Amendment 3 point 3, #442).
 #   OFF until the owner turns it on: the repository variable SOAK_NIGHTLY=true runs it every night;
-#   a dispatch with `soak: true` runs it once. Off, the job only says so and succeeds. Settings
-#   (repository variables, defaults in brackets): SOAK_AGENT [claude-code], SOAK_MODEL
-#   [claude-sonnet-5-5], SOAK_MAX_CALLS [300] (the night's cap on model calls: past it asks are
-#   refused and the night fails on `call_cap`), SOAK_DIR [$HOME/ppma-soak] (reports and cassettes
-#   stay on the box, 30 days; each night is compared with the previous one of the same agent and
-#   model), SOAK_RUNNER (a JSON list of runner labels) [["self-hosted","ppma-gate"]], and for
-#   SOAK_AGENT=openai, SOAK_LLM_BASE_URL. A failed night's summary goes into the issue below.
+#   a dispatch with `soak: true` runs it once. Off, the job only says so and succeeds. The agent is
+#   `openai` through the box's model gateway, with no `claude` login (ADR-0021 Amendment 3 point
+#   3). By default it goes through the csi-relay on 127.0.0.1:18081 (the one the OpenCode reviewer
+#   uses), which adds the API key. Or the owner points SOAK_LLM_BASE_URL at the gateway itself and
+#   puts PPMA_LLM_API_KEY in the ppma-gate runner's environment: this workflow never sets
+#   PPMA_LLM_API_KEY, the job inherits it. Settings (repository variables, defaults in brackets):
+#   SOAK_AGENT [openai], SOAK_LLM_BASE_URL [http://127.0.0.1:18081/v1], SOAK_MODEL [PPMA's
+#   DEFAULT_LLM_MODEL, openai only; unset, the meal photo checks no picture path (a warning says
+#   so): set one that can see pictures; another SOAK_AGENT needs SOAK_MODEL set],
+#   SOAK_MAX_CALLS [300] (the night's cap on model calls: past it asks are refused and the night
+#   fails on `call_cap`), SOAK_DIR [$HOME/ppma-soak] (reports and cassettes stay on the box, 30
+#   days; each night is compared with the previous one of the same agent and model), SOAK_RUNNER
+#   (a JSON list of runner labels) [["self-hosted","ppma-gate"]]. A failed night's summary goes
+#   into the issue below.
+# - live: the live system tests (`make live`, tests/live) after the soak, on the same runner, agent
+#   and model, under the same switch (ADR-0021 Amendment 4 point 3, #527). They run whether or not
+#   the soak passed. LIVE_MAX_CALLS [60] caps each test's engine calls. A failure's summary goes
+#   into the issue below. A green nightly (every job) makes `main`'s commit a release candidate.
 # - report: one `nightly-failure` issue, opened or updated on failure, closed on green
 #   (scripts/ci_nightly.py).
 # The fixture scenario takes were removed with the fixture backend (#278).
@@ -22,7 +33,7 @@ on:
   workflow_dispatch:
     inputs:
       soak:
-        description: Also run the live-model soak (spends model calls, up to SOAK_MAX_CALLS)
+        description: Also run the live-model soak and the live tests (spends model calls)
         type: boolean
         default: false
 
@@ -72,14 +83,26 @@ jobs:
         if: ${{ env.SOAK_ON == 'true' }}
         shell: bash
         env:
-          SOAK_AGENT: ${{ vars.SOAK_AGENT || 'claude-code' }}
-          SOAK_MODEL: ${{ vars.SOAK_MODEL || 'claude-sonnet-5-5' }}
+          SOAK_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
+          SOAK_MODEL: ${{ vars.SOAK_MODEL }}
           SOAK_MAX_CALLS: ${{ vars.SOAK_MAX_CALLS || '300' }}
           SOAK_DIR_VAR: ${{ vars.SOAK_DIR }}
-          PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL }}
+          PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
         run: |
           out="${SOAK_DIR_VAR:-$HOME/ppma-soak}"
           mkdir -p "$out"
+          # No SOAK_MODEL: PPMA's own default, named so the report compares like with like. That
+          # default is a gateway model, so it only pairs with the openai agent, and nothing says it
+          # can see pictures: the night's meal photo is then not a check of the picture path.
+          if [ -z "$SOAK_MODEL" ]; then
+            if [ "$SOAK_AGENT" != "openai" ]; then
+              echo "::error::SOAK_AGENT=$SOAK_AGENT needs SOAK_MODEL set to one of its models"
+              exit 2
+            fi
+            SOAK_MODEL=$(uv run ${PPMA_UV_LOCK:---locked} python -c \
+              'from ppma.bootstrap import DEFAULT_LLM_MODEL; print(DEFAULT_LLM_MODEL)')
+            echo "::warning::SOAK_MODEL unset: PPMA's default $SOAK_MODEL; set SOAK_MODEL to a model that can see pictures to check the meal photo"
+          fi
           export PPMA_LLM_MODEL="$SOAK_MODEL"
           set +e
           make soak SOAK_ARGS="--agent $SOAK_AGENT --agent-model $SOAK_MODEL --max-calls $SOAK_MAX_CALLS --out $out" \
@@ -102,8 +125,76 @@ jobs:
           find "$out" -maxdepth 1 -type f -name 'soak-*' -mtime +30 -delete || true
           exit "$status"
 
+  live:
+    needs: [soak]
+    if: ${{ always() && github.ref == 'refs/heads/main' }}
+    runs-on: ${{ fromJSON(vars.SOAK_RUNNER || '["self-hosted","ppma-gate"]') }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      summary: ${{ steps.live.outputs.summary }}
+    env:
+      LIVE_ON: >-
+        ${{ (github.event_name == 'schedule' && vars.SOAK_NIGHTLY == 'true')
+        || (github.event_name == 'workflow_dispatch' && inputs.soak) }}
+    steps:
+      - name: The live tests are off
+        if: ${{ env.LIVE_ON != 'true' }}
+        run: echo "The live tests run with the soak; the owner sets SOAK_NIGHTLY=true to run them (#527)."
+
+      - uses: actions/checkout@v7
+        if: ${{ env.LIVE_ON == 'true' }}
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v7
+        if: ${{ env.LIVE_ON == 'true' && runner.environment == 'github-hosted' }}
+
+      - name: Install (packages from uv.lock)
+        if: ${{ env.LIVE_ON == 'true' }}
+        run: uv sync ${PPMA_UV_LOCK:---locked}
+
+      - name: Live tests (make live)
+        id: live
+        if: ${{ env.LIVE_ON == 'true' }}
+        shell: bash
+        env:
+          PPMA_LIVE_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
+          SOAK_MODEL: ${{ vars.SOAK_MODEL }}
+          PPMA_LIVE_MAX_CALLS: ${{ vars.LIVE_MAX_CALLS || '60' }}
+          PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
+        run: |
+          # The soak's model: SOAK_MODEL, else PPMA's default (a gateway model, openai only).
+          if [ -z "$SOAK_MODEL" ]; then
+            if [ "$PPMA_LIVE_AGENT" != "openai" ]; then
+              echo "::error::SOAK_AGENT=$PPMA_LIVE_AGENT needs SOAK_MODEL set to one of its models"
+              exit 2
+            fi
+            SOAK_MODEL=$(uv run ${PPMA_UV_LOCK:---locked} python -c \
+              'from ppma.bootstrap import DEFAULT_LLM_MODEL; print(DEFAULT_LLM_MODEL)')
+          fi
+          export PPMA_LLM_MODEL="$SOAK_MODEL" PPMA_AGENT_MODEL="$SOAK_MODEL"
+          set +e
+          make live 2>&1 | tee "$RUNNER_TEMP/live.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          {
+            echo "summary<<LIVE_SUMMARY_END"
+            echo "agent \`$PPMA_LIVE_AGENT\`, model \`$SOAK_MODEL\`, cap $PPMA_LIVE_MAX_CALLS calls per test; exit $status"
+            echo '```'
+            if grep -qE '^\[live\]|PASSED|FAILED|ERROR|passed|failed' "$RUNNER_TEMP/live.log"; then
+              grep -E '^\[live\]|PASSED|FAILED|ERROR|passed|failed' "$RUNNER_TEMP/live.log" | tail -n 40
+            else
+              tail -n 20 "$RUNNER_TEMP/live.log"  # pytest never ran (e.g. uv failed to start)
+            fi
+            echo '```'
+            echo "LIVE_SUMMARY_END"
+          } >> "$GITHUB_OUTPUT"
+          exit "$status"
+
   report:
-    needs: [check, soak]
+    needs: [check, soak, live]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
     timeout-minutes: 5
@@ -125,10 +216,14 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           NEEDS: ${{ toJSON(needs) }}
           SOAK_SUMMARY: ${{ needs.soak.outputs.summary }}
+          LIVE_SUMMARY: ${{ needs.live.outputs.summary }}
         run: |
           summaries="$RUNNER_TEMP/summaries"
-          rm -rf "$summaries" && mkdir -p "$summaries/soak"
+          rm -rf "$summaries" && mkdir -p "$summaries/soak" "$summaries/live"
           if [ -n "$SOAK_SUMMARY" ]; then
             printf '%s\n' "$SOAK_SUMMARY" > "$summaries/soak/summary.md"
+          fi
+          if [ -n "$LIVE_SUMMARY" ]; then
+            printf '%s\n' "$LIVE_SUMMARY" > "$summaries/live/summary.md"
           fi
           python3 .ci-sparse/scripts/ci_nightly.py --needs "$NEEDS" --summaries "$summaries"

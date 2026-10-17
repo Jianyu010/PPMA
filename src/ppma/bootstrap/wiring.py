@@ -346,7 +346,7 @@ def wire_core(
     )
     return WiredCore(
         core=core,
-        views=Views(state, registry),
+        views=Views(state, registry, ledger),
         harness=harness if harness is not None else AskHarness(agent, clock=clock),
         router=Router(core),
     )

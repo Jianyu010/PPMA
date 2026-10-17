@@ -17,8 +17,9 @@ from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.skeleton.explain import explain
 from ppma.core.surface.entry import Entry, Origin
 from ppma.core.surface.render import split
-from ppma.storage.ports.read import StateReader, StateRecord
+from ppma.storage.ports.read import EventLedgerReader, StateReader, StateRecord
 from ppma_contracts.dispatches import DispatchList, DispatchStatus, DispatchView
+from ppma_contracts.envelope import ResourceRef
 from ppma_contracts.explain import Explanation
 from ppma_contracts.manifest import AppManifest
 from ppma_contracts.memory import (
@@ -29,7 +30,7 @@ from ppma_contracts.memory import (
     Statement,
     StatementOrigin,
 )
-from ppma_contracts.standard import UI_DELIVER_BRIEF, UI_NOTIFY
+from ppma_contracts.standard import IMPORT_ITEM, UI_DELIVER_BRIEF, UI_NOTIFY
 
 ENTRIES_PREFIX = "surface/entries/"
 _DISPATCHES_PREFIX = "dispatches/"
@@ -43,9 +44,15 @@ _ORIGINS: Mapping[Origin, StatementOrigin] = {
 class Views:
     """Snapshot reads: ``about_me`` from the surface, ``explain`` from the skeleton."""
 
-    def __init__(self, state: StateReader, registry: PluginRegistry | None = None) -> None:
+    def __init__(
+        self,
+        state: StateReader,
+        registry: PluginRegistry | None = None,
+        ledger: EventLedgerReader | None = None,
+    ) -> None:
         self._state = state
         self._registry = registry if registry is not None else PluginRegistry(state)
+        self._ledger = ledger
 
     async def external_surface(self, space: str) -> list[Entry]:
         """The space's active entries on the external surface."""
@@ -130,6 +137,25 @@ class Views:
             (record.key.removeprefix("imports/"), dict(record.value))
             for record in await self._state.list(space, prefix="imports/")
         ]
+
+    async def import_items(self, space: str, import_id: str) -> list[ResourceRef] | None:
+        """The files of an import session, in reading order (``import.item`` resources, #530).
+
+        ``None`` when the session is unknown or not split into chunks yet; read only. Needs the
+        ledger: the chunks name the session's message ids.
+        """
+        record = await self._state.get(space, f"imports/{import_id}")
+        if record is None or record.value is None or self._ledger is None:
+            return None
+        chunks = record.value.get("chunks") or []
+        if not chunks:
+            return None
+        found: list[ResourceRef] = []
+        for message_id in (str(i) for part in chunks for i in part):
+            entry = await self._ledger.get(space, message_id)
+            if entry is not None and entry.message.type == IMPORT_ITEM:
+                found.extend(entry.message.resources)
+        return found
 
     async def feed_items(self, space: str) -> list[dict[str, Any]]:
         """Project successful UI commands onto the owner's notification feed.

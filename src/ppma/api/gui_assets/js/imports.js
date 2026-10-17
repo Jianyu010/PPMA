@@ -129,9 +129,31 @@ export function renderImport(root) {
           ago(job.finished_at ?? job.created_at),
         ),
         job.detail && h("span", { class: "job-detail" }, job.detail),
+        // #530: parts that couldn't be read (an engine refused them) can be read again.
+        job.can_read_again &&
+          h(
+            "button",
+            { class: "link-btn", type: "button", disabled: state.busy, onclick: () => readAgain(job) },
+            "Read again",
+          ),
       ),
       h("span", { class: "tile-status" }, h("span", { class: "light" }), status.label),
     );
+  };
+
+  const readAgain = async (job) => {
+    state.busy = true;
+    state.message = null;
+    draw();
+    try {
+      await imports.again(job.import_id);
+      state.jobs = await imports.list();
+    } catch (error) {
+      state.message = describe(error);
+    }
+    state.busy = false;
+    draw();
+    watch();
   };
 
   const send = async (files) => {

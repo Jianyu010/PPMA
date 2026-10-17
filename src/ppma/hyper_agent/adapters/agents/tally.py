@@ -7,18 +7,25 @@ re-raised. Any other failed ask is counted by kind and re-raised: ``transient`` 
 gave up on it; the lane may retry the trigger) or ``permanent``. ``tasks`` counts each task's
 live answers, hits, calls and failures, which is what the nightly soak compares night to night
 (PPMA#330). An engine's refusal (``NotClearedError``, ADR-0033) is a permanent failure and is also
-counted as ``not_cleared``, per task and in total, so over-blocking is measurable (#437).
+counted as ``not_cleared``, per task and in total, so over-blocking is measurable (#437), and
+the latest ``RECENT_REFUSALS`` are kept with their task, engine, level and missing labels
+(``refused``), so the home screen can say what was set aside while it still applies (#530).
 ``snapshot`` renders the tally for ``/_local/status``. The wrapper changes no request and no answer.
 
 ``CallCap`` caps a take's engine calls (the nightly soak, #442). ``CappedAgent`` sits at the engine
 edge, under the call policy, so every attempt counts when it is sent: a failed attempt and each of
 the policy's retries included (a cassette hit too, which only ``replay`` has). Once ``max_calls``
 attempts were sent, every further attempt is refused with ``BudgetExhaustedError`` (permanent:
-nothing sent, no retry) and counted under ``cap.refused``. A ``TallyAgent`` given the cap reports
-it and puts a mission's own agent (``over``) under it too.
+nothing sent, no retry) and counted under ``cap.refused``. An adapter's shape re-ask (spec §15) is
+a second engine call inside one attempt: it is counted when the attempt returns (``calls`` on the
+answer or the error), so a take can end at most one call over its cap but never runs on past it.
+A ``TallyAgent`` given the cap reports it and puts a mission's own agent (``over``) under it too.
 """
 
+from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from ppma.hyper_agent.adapters.replay.cassette import REPLAY_MARK, CassetteStore, ReplayMiss
@@ -27,9 +34,13 @@ from ppma.hyper_agent.ports import (
     AskAnswer,
     AskRequest,
     BudgetExhaustedError,
+    InferenceError,
     NotClearedError,
     TransientInferenceError,
 )
+
+RECENT_REFUSALS = 50
+"""Engine refusals ``TallyAgent`` keeps, newest last (#530)."""
 
 _TASK_COUNTS = ("live", "hits", "calls", "transient", "permanent", "not_cleared")
 
@@ -53,6 +64,10 @@ class CallCap:
             )
         self.sent += 1
 
+    def charge(self, calls: int) -> None:
+        """Count ``calls`` more engine calls an admitted attempt already made (a re-ask)."""
+        self.sent += max(calls, 0)
+
     def render(self) -> dict[str, int]:
         """JSON-ready: the cap, the attempts sent and the attempts refused."""
         return {"max_calls": self.max_calls, "sent": self.sent, "refused": self.refused}
@@ -71,9 +86,15 @@ class CappedAgent:
         return self._inner.name
 
     async def ask(self, request: AskRequest) -> AskAnswer:
-        """Admit the attempt, then ask the wrapped agent."""
+        """Admit the attempt, ask the wrapped agent, then count any re-ask it made."""
         self._cap.admit()
-        return await self._inner.ask(request)
+        try:
+            answer = await self._inner.ask(request)
+        except InferenceError as exc:
+            self._cap.charge(exc.calls - 1)
+            raise
+        self._cap.charge(answer.calls - 1)
+        return answer
 
 
 @dataclass(slots=True)
@@ -113,8 +134,11 @@ class TallyAgent:
         mode: str = "live",
         cassette: CassetteStore | None = None,
         cap: CallCap | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._inner = inner
+        self._clock = clock
+        self._refused: deque[dict[str, Any]] = deque(maxlen=RECENT_REFUSALS)
         self._cap = cap
         self._mode = mode
         self._cassette = cassette
@@ -152,6 +176,15 @@ class TallyAgent:
             if isinstance(exc, NotClearedError):
                 self._failures["not_cleared"] += 1
                 task["not_cleared"] += 1
+                self._refused.append(
+                    {
+                        "at": self._clock().isoformat(),
+                        "task": request.task,
+                        "engine": exc.engine,
+                        "level": exc.level,
+                        "missing": sorted(exc.missing),
+                    }
+                )
             raise
         hit = answer.provenance.adapter.startswith(REPLAY_MARK)
         (self._hits if hit else self._live).add(answer)
@@ -161,7 +194,7 @@ class TallyAgent:
 
     def snapshot(self) -> dict[str, Any]:
         """The tally, JSON-ready: mode, cassette, live, hits, misses, failures, per-task counts,
-        and the cap (``None`` without one)."""
+        the cap (``None`` without one) and the latest refusals."""
         cassette = (
             {"path": str(self._cassette.path), "records": len(self._cassette)}
             if self._cassette is not None
@@ -176,6 +209,7 @@ class TallyAgent:
             "failures": dict(self._failures),
             "tasks": {task: dict(counts) for task, counts in sorted(self._tasks.items())},
             "cap": self._cap.render() if self._cap is not None else None,
+            "refused": list(self._refused),
         }
 
 

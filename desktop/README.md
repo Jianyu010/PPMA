@@ -5,14 +5,16 @@ A thin Electron window around the GUI PPMA serves at `/app/` (ADR-0027). The GUI
 
 | File | Role |
 |---|---|
-| `main.js` | attach to PPMA or start it as a sidecar; window; hide on close; tray (Open, Open at login, Quit) |
+| `main.js` | attach to PPMA or start it as a sidecar; window; hide on close; tray (Open, version and channel, Update, Open at login, Quit) |
 | `sidecar.js` | the sidecar's `ppma serve` arguments (`--auth strict` by default) and the owner-token lookup; plain node, tested by `tests/api/test_gui_auth.py` |
 | `logfile.js` | the sidecar's log, rotated at 5 MB with 5 files kept; plain node, tested by `tests/api/test_desktop_logfile.py` |
+| `update.js` | what is installed (`desktop.json` `install`) and the installer's environment for an update within its channel; plain node, tested by `tests/api/test_install_channels.py` |
+| `install.sh` | copied here by the installer, so the tray's *Update* re-runs it for the same channel (ADR-0021 Amendment 4 point 6) |
 | `backup.js` | moving the automatic backup (#464): the `ppma-backup` folder in the picked one, the checks, the `desktop.json` write, the same-disk test; plain node, tested by `tests/api/test_backup_page.py` |
 | `preload.js` | exposes `window.ppmaShell` = `{ platform, setupToken(), backupDisk(location), moveBackup() }` to the page; nothing else |
 | `icons.py` | draws `icon.png` and the tray template PNGs (stdlib only) |
 
-Config: `~/.config/ppma/desktop.json` (`ppma`, `port`, `auth`, `agent`, optional `agent_model`,
+Config: `~/.config/ppma/desktop.json` (a file that is not a JSON object reads as no settings) (`ppma`, `port`, `auth`, `agent`, optional `agent_model`,
 `agent_trust`, `agent_clear` and `backup_dir`), written by the installer; `PPMA_BIN`, `PPMA_PORT`,
 `PPMA_AUTH`, `PPMA_AGENT`, `PPMA_AGENT_MODEL`, `PPMA_AGENT_TRUST`, `PPMA_AGENT_CLEAR`,
 `PPMA_BACKUP_DIR` override it. `backup_dir` is where PPMA's automatic backup goes (default

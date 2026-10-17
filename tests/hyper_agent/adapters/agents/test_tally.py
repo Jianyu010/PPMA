@@ -8,7 +8,12 @@ import pytest
 
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
-from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent, TallyAgent
+from ppma.hyper_agent.adapters.agents.tally import (
+    RECENT_REFUSALS,
+    CallCap,
+    CappedAgent,
+    TallyAgent,
+)
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore, ReplayMiss
 from ppma.hyper_agent.ports import (
@@ -158,6 +163,26 @@ def test_an_engine_refusal_counts_as_permanent_and_not_cleared() -> None:
     assert engine.requests == []
 
 
+def test_the_tally_keeps_the_latest_refusals_with_their_missing_labels() -> None:
+    """#530: the home screen shows a refusal while its engine is still not cleared for it."""
+    engine = FakeAgent({"ingest.gate": {"verdict": "noise"}}, clock=lambda: FIXED_TIME)
+    tally = TallyAgent(
+        ClearedAgent(engine, EngineTrust.of(TrustLevel.CLOUD)), clock=lambda: FIXED_TIME
+    )
+    for _ in range(RECENT_REFUSALS + 3):
+        with pytest.raises(NotClearedError):
+            asyncio.run(tally.ask(_request()))
+    refused = tally.snapshot()["refused"]
+    assert len(refused) == RECENT_REFUSALS
+    assert refused[-1] == {
+        "at": FIXED_TIME.isoformat(),
+        "task": "ingest.gate",
+        "engine": "fake",
+        "level": "cloud",
+        "missing": ["financial", "health", "personal"],  # unstamped: every sensitive label
+    }
+
+
 def test_an_agent_counted_over_the_tally_adds_to_it() -> None:
     """A mission's own agent (#164) reports into the shared tally, like every other ask."""
     tally = TallyAgent(FakeAgent())
@@ -228,3 +253,50 @@ def test_no_cap_by_default() -> None:
     assert TallyAgent(_Costly()).snapshot()["cap"] is None
     with pytest.raises(ValueError, match="max_calls"):
         CallCap(-1)
+
+
+class _Reasked:
+    """A live agent whose answers broke their shape once: two engine calls per attempt."""
+
+    name = "reasked"
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.attempts = 0
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        self.attempts += 1
+        if self.fail:
+            error = AnswerShapeError("broke its shape twice")
+            error.calls = 2
+            raise error
+        answer = await _Costly().ask(request)
+        return AskAnswer(
+            text=answer.text,
+            json=answer.json,
+            options=answer.options,
+            calibrated=answer.calibrated,
+            provenance=answer.provenance,
+            usage=answer.usage,
+            calls=2,
+        )
+
+
+def test_a_reask_counts_against_the_cap() -> None:
+    """#529 review: the re-ask is a second engine call inside one admitted attempt."""
+    cap = CallCap(3)
+    inner = _Reasked()
+    agent = CappedAgent(inner, cap)
+    asyncio.run(agent.ask(_request("a")))
+    asyncio.run(agent.ask(_request("b")))
+    assert cap.sent == 4, "one call over the cap at most, counted when the attempt returns"
+    with pytest.raises(BudgetExhaustedError):
+        asyncio.run(agent.ask(_request("c")))
+    assert inner.attempts == 2
+
+
+def test_a_failed_reask_counts_both_calls() -> None:
+    cap = CallCap(5)
+    with pytest.raises(AnswerShapeError):
+        asyncio.run(CappedAgent(_Reasked(fail=True), cap).ask(_request()))
+    assert cap.sent == 2

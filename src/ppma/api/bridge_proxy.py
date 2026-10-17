@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import TypeAdapter
 
-from ppma.api.app_links import AppCandidate, AppLink, LinkRequest
+from ppma.api.app_links import AppCandidate, AppLink, ConnectorOffer, LinkRequest
 
 
 def local_url(value: str) -> str:
@@ -40,7 +40,7 @@ class BridgeError(Exception):
 
 
 class BridgeProxy:
-    """Only the four explicit management operations; no arbitrary upstream proxy."""
+    """Only the explicit management operations; no arbitrary upstream proxy."""
 
     def __init__(
         self,
@@ -113,3 +113,44 @@ class BridgeProxy:
     async def unlink(self, app_id: str, ppma_url: str, owner: str) -> None:
         # App ids are validated by the GUI route before they enter a URL path.
         await self._request("DELETE", f"/apps/{app_id}", ppma_url=ppma_url, owner=owner)
+
+    async def connectors(self) -> list[ConnectorOffer]:
+        try:
+            return TypeAdapter(list[ConnectorOffer]).validate_python(
+                await self._request("GET", "/connectors")
+            )
+        except ValueError as exc:
+            raise BridgeError("Bridge returned an invalid connector list.") from exc
+
+    async def add_connector(self, app_id: str) -> ConnectorOffer:
+        # App ids are validated by the GUI route before they enter a URL path.
+        try:
+            return ConnectorOffer.model_validate(
+                await self._request("POST", f"/connectors/{app_id}")
+            )
+        except BridgeError as exc:
+            raise _said(exc, ADD_REFUSED) from exc
+        except ValueError as exc:
+            raise BridgeError("Bridge returned an invalid connector.") from exc
+
+    async def remove_connector(self, app_id: str) -> None:
+        try:
+            await self._request("DELETE", f"/connectors/{app_id}")
+        except BridgeError as exc:
+            raise _said(exc, REMOVE_REFUSED) from exc
+
+
+# The daemon's own text never reaches the browser, so each refusal the GUI can meet has its own.
+ADD_REFUSED = {
+    404: "This install does not ship that connector.",
+    409: "This connector can't be added to this PPMA; its listing says why.",
+}
+REMOVE_REFUSED = {
+    404: "That connector was not added here.",
+    409: "Unlink this connector before removing it.",
+}
+
+
+def _said(exc: BridgeError, known: dict[int, str]) -> BridgeError:
+    detail = known.get(exc.status)
+    return BridgeError(detail, exc.status) if detail is not None else exc

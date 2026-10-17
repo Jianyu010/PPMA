@@ -44,6 +44,8 @@ export const sources = {
   imports: { mode: "preview", reason: "not checked yet" },
   flow: { mode: "preview", reason: "not checked yet" },
   backup: { mode: "preview", reason: "not checked yet" },
+  memory: { mode: "preview", reason: "not checked yet" },
+  work: { mode: "preview", reason: "not checked yet" },
 };
 
 const listeners = new Set();
@@ -268,6 +270,12 @@ export const backup = {
 //                description, contract_version, compatible: boolean, reason }
 // LinkRequest  { candidate_id } | { address }
 
+/** Tell the page the linked apps changed (the home screen's orbit redraws at once). */
+const appsChanged = (result) => {
+  if (typeof globalThis.dispatchEvent === "function") globalThis.dispatchEvent(new Event("ppma:apps-changed"));
+  return result;
+};
+
 export const apps = {
   list: () => live("apps", () => call("GET", "/_local/apps"), preview.apps.list, PROBE),
   available: () =>
@@ -277,12 +285,35 @@ export const apps = {
       "apps",
       () => call("POST", "/_local/apps", request),
       () => preview.apps.link(request),
-    ),
+    ).then(appsChanged),
   unlink: (appId) =>
     live(
       "apps",
       () => call("DELETE", `/_local/apps/${encodeURIComponent(appId)}`),
       () => preview.apps.unlink(appId),
+    ).then(appsChanged),
+};
+
+// ------------------------------------------------------------------ connectors (bridge, #543)
+//
+// ConnectorOffer { app, distribution, version, description, installed, installed_version,
+//                  compatible: boolean, reason }
+// The connectors this install ships. Adding one installs it in the bridge; it then shows up among
+// the apps to link once its account is connected.
+
+export const connectors = {
+  list: () => live("apps", () => call("GET", "/_local/connectors"), preview.connectors.list),
+  add: (app) =>
+    live(
+      "apps",
+      () => call("POST", `/_local/connectors/${encodeURIComponent(app)}`),
+      () => preview.connectors.add(app),
+    ),
+  remove: (app) =>
+    live(
+      "apps",
+      () => call("DELETE", `/_local/connectors/${encodeURIComponent(app)}`),
+      () => preview.connectors.remove(app),
     ),
 };
 
@@ -310,7 +341,29 @@ export const imports = {
       () => preview.imports.upload(list, formatId),
     );
   },
+  /** Read a past import's kept files again as a new import (#530); nothing is uploaded. */
+  again: (importId) =>
+    live(
+      "imports",
+      () => call("POST", `/_local/imports/${encodeURIComponent(importId)}/again`),
+      () => preview.imports.again(importId),
+    ),
 };
+
+// ------------------------------------------------------------------ what PPMA set aside (#530)
+//
+// /_local/status's flow.refused.recent: the engine refusals the tally keeps
+// ({ at, task, engine, level, missing: label[] }). A diagnostic read, not an area of its own: it
+// never changes the connection light, and a PPMA without it reads as "nothing set aside".
+
+export async function refusals() {
+  try {
+    const status = await call("GET", "/_local/status?space=me");
+    return status?.flow?.refused?.recent ?? [];
+  } catch {
+    return preview.refusals();
+  }
+}
 
 // ------------------------------------------------------------------ feed (bridge inbox, #286)
 //
@@ -412,3 +465,28 @@ async function readEvents(path, onData, signal) {
     }
   }
 }
+
+// ------------------------------------------------------------------ what PPMA knows (Core, #480)
+//
+// The owner's read of the space: the about_me memory view (statements with their origin) and the
+// dispatches (work at hand, work done). Both are owner-only routes of the north contract.
+
+const MEMORY_SPACE = "me";
+
+export const memory = {
+  /** The about_me statements, or [] while the space holds nothing yet. */
+  aboutMe: async () => {
+    const list = await live("memory", () => call("GET", `/v0/spaces/${MEMORY_SPACE}/memory/views`), preview.memory.views, PROBE);
+    if (!list.views.some((view) => view.view === "about_me")) return { statements: [], updated_at: null };
+    return live(
+      "memory",
+      () => call("GET", `/v0/spaces/${MEMORY_SPACE}/memory/views/about_me`),
+      preview.memory.aboutMe,
+    );
+  },
+  dispatches: () =>
+    // Its own area: a backend without the dispatch route must not turn about_me into preview.
+    live("work", () => call("GET", `/v0/spaces/${MEMORY_SPACE}/dispatches`), preview.memory.dispatches, PROBE).then(
+      (list) => list.dispatches,
+    ),
+};

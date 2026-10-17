@@ -9,8 +9,8 @@ resolves the refs against what it reads (entries, open work, plans) and renders 
 Ref conventions: an entry id, a work id (command or dispatch) or a plan id resolves to that
 thing; ``app:<app id>`` names the app a ``user_request`` came from (the rule 2 fallback's
 target); ``from:<app id>`` an app an event of the waking commit came in (``came_in``: where the
-user may be told about it, ADR-0033 amendment 1); anything else (an event id, a timer ref) is
-listed as is.
+user may be told about it, ADR-0033 amendment 1; never an app no user sees, #508); anything
+else (an event id, a timer ref) is listed as is.
 """
 
 import json
@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict
 
 from ppma.core.commander.plans import Plan
 from ppma.core.commander.work import WorkRecord
+from ppma.core.records import NO_USER_APPS
 from ppma.core.surface.entry import Entry
 from ppma.storage.ports.read import StateRecord
 
@@ -88,11 +89,14 @@ class WokeBy(BaseModel):
 
     @property
     def event_apps(self) -> tuple[str, ...]:
-        """The apps named by ``from:<id>`` refs: the apps the waking events came in."""
+        """The apps named by ``from:<id>`` refs: the apps the waking events came in, but for
+        the apps no user sees (the importer, #508)."""
         return tuple(
-            ref.removeprefix(EVENT_APP_REF_PREFIX)
+            app
             for ref in self.refs
-            if ref.startswith(EVENT_APP_REF_PREFIX) and len(ref) > len(EVENT_APP_REF_PREFIX)
+            if ref.startswith(EVENT_APP_REF_PREFIX)
+            and (app := ref.removeprefix(EVENT_APP_REF_PREFIX))
+            and app not in NO_USER_APPS
         )
 
     @property
@@ -196,7 +200,7 @@ def _entry_line(entry: Entry) -> dict[str, Any]:
         line["reason"] = entry.lifecycle.reason
     if entry.unplaced is not None:
         line["unplaced"] = entry.unplaced.presupposes
-        if entry.unplaced.app is not None:
+        if entry.unplaced.app is not None and entry.unplaced.app not in NO_USER_APPS:
             line["came_in"] = entry.unplaced.app
     return line
 

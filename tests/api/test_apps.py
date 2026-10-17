@@ -291,3 +291,47 @@ async def test_a_failed_ledger_read_degrades_a_card_instead_of_the_route(
         assert posted.json()["status"] == "disconnected"
     finally:
         await runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_connector_routes_follow_the_bridge_and_its_refusals() -> None:
+    """The GUI adds and removes shipped connectors through the owner-only local routes (#543)."""
+    import httpx
+    from fastapi import FastAPI
+
+    from ppma.api.apps import apps_router
+    from ppma.api.bridge_proxy import BridgeProxy
+
+    async def endpoint() -> tuple[str, str]:
+        return "http://127.0.0.1:8787", "test-management-key"
+
+    offer = {
+        "app": "gcal",
+        "distribution": "ppma-gcal",
+        "version": "0.1.0",
+        "installed": False,
+        "compatible": True,
+    }
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json=[offer])
+        if request.method == "POST":
+            return httpx.Response(201, json={**offer, "installed": True})
+        return httpx.Response(409, json={"detail": "linked"})
+
+    service = BridgeProxy(endpoint, transport=httpx.MockTransport(respond))
+    app = FastAPI()
+    app.include_router(apps_router(service, []))
+    local = {"host": "localhost"}
+    listed = await helpers.request(app, "GET", "/_local/connectors", headers=local)
+    assert listed.status == 200
+    assert listed.json()[0]["app"] == "gcal"
+    added = await helpers.request(app, "POST", "/_local/connectors/gcal", headers=local)
+    assert added.status == 201
+    assert added.json()["installed"] is True
+    refused = await helpers.request(app, "DELETE", "/_local/connectors/gcal", headers=local)
+    assert refused.status == 409
+    assert refused.json()["detail"] == "Unlink this connector before removing it."
+    bad = await helpers.request(app, "POST", "/_local/connectors/Not%20An%20App", headers=local)
+    assert bad.status == 422

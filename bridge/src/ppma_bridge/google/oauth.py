@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import httpx
 
 from ppma_bridge.google.auth import TOKEN_URL, AuthorizationError, GoogleCredentials
+from ppma_bridge.google.transport import google_transport
 from ppma_bridge.vault import Vault
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -44,6 +45,7 @@ async def authorize(
             raise ValueError("invalid OAuth client")
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise AuthorizationError("Provide a Google Desktop OAuth client JSON file.") from exc
+    exchange_transport = transport if transport is not None else google_transport(TOKEN_URL)
     state = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(64)
     challenge = (
@@ -115,7 +117,7 @@ async def authorize(
                 trust_env=False,
                 follow_redirects=False,
                 timeout=20,
-                transport=transport,
+                transport=exchange_transport,
             ) as http:
                 response = await http.post(
                     TOKEN_URL,
@@ -153,3 +155,5 @@ async def authorize(
         await asyncio.to_thread(server.shutdown)
         server.server_close()
         worker.join(timeout=2)
+        if exchange_transport is not None:
+            await exchange_transport.aclose()

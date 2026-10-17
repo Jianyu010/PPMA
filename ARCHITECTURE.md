@@ -83,7 +83,9 @@ in. Under #152 it becomes the only module that imports implementations from more
 (contract client, executor: policy, at-most-once execution, outcomes, expiry) is the library every
 app uses, native or bridged. The *bridge host* is one process that runs connectors, the shared inbox
 (an ordinary app PPMA learns to target, ADR-0018) and the token vault. To PPMA each connector is an
-independent app with its own manifest and app id.
+independent app with its own manifest and app id. Connectors are packages the bridge discovers
+through the `ppma.connectors` entry-point group. An install ships their wheels without installing
+them, and the owner adds one from the GUI, which installs it into the bridge's data directory (#543).
 
 ### 2.3 Interfaces between components
 

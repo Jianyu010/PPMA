@@ -151,6 +151,110 @@ def test_test_connection_updates_health_without_dialling_real_engine(
     assert asyncio.run(manager.test("main")).status == "failing"
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [("OK", True), ("OK — connection ready", True), ("   ", False)],
+)
+async def test_connection_test_accepts_real_response_not_only_literal_ok(
+    tmp_path: Path, reply: str, expected: bool
+) -> None:
+    """#536: a usable provider answer need not match the prompt word for word."""
+
+    class FlexibleReply(ReplyAgent):
+        async def ask(self, request: AskRequest) -> AskAnswer:
+            from dataclasses import replace
+
+            return replace(await super().ask(request), text=reply)
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    assert await manager._connection_probe(FlexibleReply("cli")) is expected
+
+
+@pytest.mark.anyio
+async def test_cli_verified_result_is_not_overwritten_by_auth_status_poll(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The login-status command is weaker evidence than actual CLI inference (#536)."""
+    from ppma.bootstrap import engine_runtime
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(
+        manager,
+        "_build",
+        lambda value, secret: ReplyAgent(value["kind"]) if value["kind"] else None,
+    )
+    calls: list[str] = []
+
+    def auth_status(kind: str, hidden: Path) -> tuple[bool, str | None]:
+        calls.append(kind)
+        return False, "CLI login check unavailable or timed out"
+
+    monkeypatch.setattr(engine_runtime, "_cli_ready", auth_status)
+    monkeypatch.setattr(engine_runtime, "HEALTH_INTERVAL", 0.0)
+    manager.update("main", EngineUpdate(kind="claude-code"))
+    assert (await manager.refresh_health())[0].status == "failing"
+    assert calls == ["claude-code"]
+    assert (await manager.test("main")).status == "works"
+    assert (await manager.refresh_health())[0].status == "works"
+    assert calls == ["claude-code", "claude-code"], "the poll stays live but cannot erase success"
+
+    # A real failure remains visible; an uncertain login failure cannot clear it.
+    manager.agent.replace("main", ReplyAgent("broken", fail=True))
+    with pytest.raises(RuntimeError, match="simulated failure"):
+        await manager.agent.ask(_ask())
+    assert (await manager.refresh_health())[0].status == "failing"
+    assert manager.views()[0].detail == "The last model request failed"
+    assert calls == ["claude-code"] * 3
+
+    # A successful login probe can restore readiness after a failed real ask.
+    monkeypatch.setattr(engine_runtime, "_cli_ready", lambda kind, hidden: (True, None))
+    assert (await manager.refresh_health())[0].status == "works"
+    # Even verified success yields to definitive executable removal.
+    manager.agent.replace("main", ReplyAgent("recovered"))
+    assert (await manager.test("main")).status == "works"
+    monkeypatch.setattr(
+        engine_runtime, "_cli_ready", lambda kind, hidden: (False, "claude CLI is not installed")
+    )
+    assert (await manager.refresh_health())[0].status == "failing"
+
+    # Hot swapping discards the old evidence; the next CLI gets its own probe.
+    monkeypatch.setattr(engine_runtime, "_cli_ready", auth_status)
+    manager.update("main", EngineUpdate(kind="codex"))
+    assert manager.views()[0].status == "untested"
+    assert (await manager.refresh_health())[0].status == "failing"
+    assert calls == ["claude-code", "claude-code", "claude-code", "codex"]
+
+
+@pytest.mark.anyio
+async def test_in_flight_cli_readiness_cannot_undo_concurrent_successful_test(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from ppma.bootstrap import engine_runtime
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(manager, "_build", lambda value, secret: ReplyAgent("working"))
+    manager.update("main", EngineUpdate(kind="claude-code"))
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_auth(kind: str, hidden: Path) -> tuple[bool, str | None]:
+        entered.set()
+        assert release.wait(3)
+        return False, "stale login result"
+
+    monkeypatch.setattr(engine_runtime, "_cli_ready", slow_auth)
+    refresh = asyncio.create_task(manager.refresh_health())
+    assert await asyncio.to_thread(entered.wait, 3)
+    assert (await manager.test("main")).status == "works"
+    release.set()
+    await refresh
+    view = manager.views()[0]
+    assert view.status == "works"
+    assert view.detail is None
+
+
 def test_local_settings_api_and_browser_origin_gate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

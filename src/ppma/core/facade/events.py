@@ -23,6 +23,7 @@ from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.dispatch_diagnostics import failure_fields
 from ppma.core.facade.commits import Commit, decision, label_delta
+from ppma.core.facade.reads import IntakeReads, complete, held_key, repointed
 from ppma.core.flow.labels import SENSITIVE
 from ppma.core.ingestor.ingestor import Ingestor, event_summary
 from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote, event_app_refs
@@ -31,10 +32,12 @@ from ppma.core.liveness import STREAM_STATUS, StreamStatus
 from ppma.core.records import flow_sources
 from ppma.core.surface.entry import UNKNOWN_SOURCE, JsonValue
 from ppma.core.surface.render import render_surface, split
+from ppma.core.triggers import TimerTrigger
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.errors import InferenceError, TransientInferenceError
 from ppma.hyper_agent.ports.harness import DispatchResult
 from ppma.hyper_agent.ports.tasks import Task
+from ppma.storage.ports.read import EventLedgerReader
 from ppma_contracts.converse import ConverseRequest
 from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Message
@@ -155,9 +158,13 @@ class Events:
         *,
         ids: Callable[[], str],
         trim_threshold: int,
+        ledger: EventLedgerReader,
+        reads: IntakeReads | None = None,
     ) -> None:
         self._commit = commit
         self._ingestor = ingestor
+        self._ledger = ledger
+        self._reads = reads if reads is not None else IntakeReads(commit, ingestor)
         self._asks = Asks(agent, clock=commit.clock)
         self._ids = ids
         self._trim_threshold = trim_threshold
@@ -182,15 +189,117 @@ class Events:
                 summary=f"First command stream observed for {status.app}.",
             )
         else:
+            # ADR-0036: a picture of the event's own app is read first; intake resumes later.
+            held = await self._reads.start(space, message, decision_id=self._ids())
+            if held is not None:
+                return held
             proposal = await self._ingestor.ingest(
                 space, message, skip_gate=skip_gate(message), decision_id=self._ids()
             )
         handled = await self._commit_proposal(space, message, proposal, decision_id=None)
         return await self.after_entries(space, handled, trigger=message.id)
 
+    async def resume(self, trigger: TimerTrigger) -> Handled:
+        """ADR-0036: every read of a held event is in; run its intake with what was read."""
+        space = trigger.space
+        event_id = str(trigger.payload.get("event_id", ""))
+        trigger_ref = f"timer:{trigger.timer_id}"
+        timer_key = trigger.payload.get("timer_key")
+        timer = (
+            await self._commit.state.get(space, timer_key) if isinstance(timer_key, str) else None
+        )
+        done = (
+            (
+                Delta(
+                    key=timer.key,
+                    value=self._commit.timer_done(
+                        dict(timer.value), status="completed", at=self._commit.clock()
+                    ),
+                ),
+            )
+            if timer is not None
+            else ()
+        )
+        hold = await self._commit.state.get(space, held_key(event_id))
+        entry = await self._ledger.get(space, event_id)
+        if hold is None or hold.value is None or entry is None:
+            if hold is not None:
+                # The event is not on the ledger: nothing can resume it, so the hold must not
+                # stay behind (review F2 on #538).
+                logger.error("intake: held event %s is not on the ledger; hold dropped", event_id)
+            noop = decision(
+                self._ids(),
+                rationale=(
+                    f"no held intake for {event_id} to resume"
+                    if hold is None
+                    else f"held event {event_id} is not on the ledger: hold dropped"
+                ),
+                basis=(BasisRef("timer", trigger.timer_id),),
+                deltas=(*done, *((Delta(key=hold.key, value=None),) if hold is not None else ())),
+            )
+            return await self._commit.apply(
+                space, lambda version: _at(noop, version), trigger=trigger_ref
+            )
+        if not complete(hold.value):
+            # Fired before every read is in (a replay, review F8): wait. The read that completes
+            # the hold schedules the resume again.
+            discarded = (
+                (
+                    Delta(
+                        key=timer.key,
+                        value=self._commit.timer_done(
+                            dict(timer.value), status="discarded", at=self._commit.clock()
+                        ),
+                    ),
+                )
+                if timer is not None
+                else ()
+            )
+            wait = decision(
+                self._ids(),
+                rationale=f"held event {event_id} still waits for its reads",
+                basis=(BasisRef("timer", trigger.timer_id), BasisRef("hold", hold.key)),
+                deltas=discarded,
+            )
+            return await self._commit.apply(
+                space, lambda version: _at(wait, version), trigger=trigger_ref
+            )
+        message = entry.message
+        proposal = await self._ingestor.ingest(
+            space,
+            repointed(message, hold.value),
+            skip_gate=skip_gate(message),
+            decision_id=self._ids(),
+        )
+        proposal = replace(
+            proposal,
+            basis=(
+                *proposal.basis,
+                BasisRef("hold", hold.key),
+                *(
+                    BasisRef("file", str(read["file"]))
+                    for read in dict(hold.value.get("reads", {})).values()
+                    if read.get("file")
+                ),
+            ),
+        )
+        handled = await self._commit_proposal(
+            space,
+            message,
+            proposal,
+            decision_id=None,
+            trigger=trigger_ref,
+            extra=(Delta(key=hold.key, value=None), *done),
+        )
+        return await self.after_entries(space, handled, trigger=message.id)
+
     async def outcome(self, space: str, message: Message) -> Handled:
         """A ``command.outcome``: label, answer the work record, discard the expiry, and ingest
-        it only when it can change a belief (#297): see :func:`stays_on_work`."""
+        it only when it can change a belief (#297): see :func:`stays_on_work`. The answer to an
+        intake read is kept for the held event instead (ADR-0036)."""
+        read = await self._reads.answer(space, message, decision_id=self._ids())
+        if read is not None:
+            return read
         command_id = message.causation_id or ""
         payload = CommandOutcomePayload.model_validate(message.payload)
         decision_id = self._ids()
@@ -198,6 +307,10 @@ class Events:
         command = await self._command(space, work)
         manifests = await load_manifests(self._commit.state)
         reason = stays_on_work(payload, work, manifests)
+        if reason is None and work is None and await self._reads.issued_read(space, command_id):
+            # A late answer to an intake read whose event already resumed (ADR-0036): its content
+            # was the picture, never a belief.
+            reason = "late answer to an intake read: kept on record"
         if reason is not None:
             proposal = await self._ingestor.record(
                 space,
@@ -463,6 +576,7 @@ class Events:
         decision_id: str | None,
         trigger: str | None = None,
         answering: Answering | None = None,
+        extra: tuple[Delta, ...] = (),
     ) -> Handled:
         """Commit a proposal once; a skipped proposal is recorded as a failure (rule 9).
 
@@ -476,7 +590,7 @@ class Events:
                 answering.skipped(failed_id, at=self._commit.clock())
                 if answering is not None
                 else ()
-            )
+            ) + extra
             applied = await self._commit.committer.record_failure(
                 space,
                 decision_id=failed_id,
@@ -496,7 +610,8 @@ class Events:
 
         def prepared(proposal: SurfaceProposal) -> SurfaceProposal:
             proposal = with_requesting_app(proposal, message)
-            return answering.finish(proposal) if answering is not None else proposal
+            proposal = answering.finish(proposal) if answering is not None else proposal
+            return replace(proposal, deltas=(*proposal.deltas, *extra)) if extra else proposal
 
         chosen = decision_id or _decision_id_of(proposal) or self._ids()
         current = prepared(proposal)
@@ -525,6 +640,11 @@ class Events:
             # any model-free handler: with three, a wake and a dispatch's status updates landing
             # in the window could record a user's event as failed (rule 1).
         )
+
+
+async def _at(built: ActivationDecision, version: int) -> ActivationDecision:
+    """``built`` expecting ``version`` (a decision that reads no state of its own)."""
+    return replace(built, expected_version=version)
 
 
 def _decision_id_of(proposal: SurfaceProposal) -> str | None:

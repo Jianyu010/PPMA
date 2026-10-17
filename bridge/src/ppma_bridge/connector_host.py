@@ -17,6 +17,7 @@ from ppma_bridge.client import ContractClient
 from ppma_bridge.connector_specs import ConnectorDefinition, ConnectorSpec, IncompleteSync
 from ppma_bridge.google.auth import AuthorizationError
 from ppma_bridge.google.http import GoogleHTTP, ProviderError, Tokens
+from ppma_bridge.google.transport import ProxyConfigError
 from ppma_bridge.local import DEFAULT_SPACE
 from ppma_bridge.pairing_vault import VaultConnection
 from ppma_bridge.sdk import AppRuntime
@@ -158,6 +159,9 @@ class HostedConnector:
                 except IncompleteSync as exc:
                     self._status("degraded", str(exc))
                     backoff = self.spec.poll_interval
+                except ProxyConfigError as exc:
+                    self._status("degraded", str(exc))
+                    delay = max(30.0, self.spec.poll_interval)
                 except AuthorizationError:
                     self._status("disconnected", "Upstream authorization needs renewed consent.")
                     delay = max(30.0, self.spec.poll_interval)

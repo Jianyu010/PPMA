@@ -27,7 +27,7 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0018](0018-surface-hubs-and-attention.md) | The surface: exposed hubs with memory attached; attention drives proactivity | Superseded by 0025 |
 | [0019](0019-intake-and-action-are-separate.md) | Intake and action are separate | Superseded by 0026 |
 | [0020](0020-chat-is-an-agents-job.md) | Chat is an agent's job; PPMA is its memory and observes the conversation | Accepted |
-| [0021](0021-layered-ci-pr-gate-ready-label-scenarios-nightly.md) | Layered CI: PR gate, `ready` label, scenario gate, nightly | Accepted (as amended 2026-10-16: tier 3 removed; 2026-10-17: automatic ready route and merge, nightly soak, releases) |
+| [0021](0021-layered-ci-pr-gate-ready-label-scenarios-nightly.md) | Layered CI: PR gate, `ready` label, scenario gate, nightly | Accepted (as amended 2026-10-16: tier 3 removed; 2026-10-17: automatic ready route and merge, nightly soak, releases; 2026-10-18: stable `ppma-v*` releases; Amendment 5 proposed: green PRs merge without being up to date; Amendment 6: no gate needs `ready`) |
 | [0022](0022-route-a-inference-for-the-10-21-demo.md) | Route A inference for the Wed 2026-10-21 demo | Superseded by 0026 |
 | [0023](0023-package-layout-follows-the-component-map.md) | The package layout follows the component map | Accepted |
 | [0024](0024-enum-values-are-extensible.md) | Enum values are extensible (tolerant reader covers enum values) | Proposed |
@@ -41,3 +41,4 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0032](0032-responses-ppma-cannot-place.md) | Responses PPMA cannot place, and premises on commands | Accepted |
 | [0033](0033-flow-policy-labels-clearances-engine-trust.md) | Flow policy: sensitivity labels, clearances and engine trust | Accepted (amended) |
 | [0035](0035-personal-data-at-rest.md) | Personal data at rest: backup and export first; the rest when PPMA grows | Accepted |
+| [0036](0036-intake-reads-app-resources.md) | Intake reads an event's app resources before asking the model | Accepted |

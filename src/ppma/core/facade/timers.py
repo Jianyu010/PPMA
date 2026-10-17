@@ -8,7 +8,7 @@ call; a review step and an ``until`` that needs action leave a wake record for t
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -22,6 +22,7 @@ from ppma.core.commit import PPMA_TRIGGER_FAILED, command_id
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.facade.commits import Commit, decision, label_delta
+from ppma.core.facade.reads import IntakeReads
 from ppma.core.facade.wake import Wake, WakeInput
 from ppma.core.flow import check as flow_check
 from ppma.core.flow import state as flow_state
@@ -72,8 +73,10 @@ class Timers:
         wake: Wake,
         *,
         ids: Callable[[], str],
+        reads: IntakeReads | None = None,
     ) -> None:
         self._commit = commit
+        self._reads = reads if reads is not None else IntakeReads(commit, ingestor)
         self._ingestor = ingestor
         self._commander = commander
         self._wake = wake
@@ -113,6 +116,10 @@ class Timers:
                 value=self._commit.timer_done(value, status=status, at=self._commit.clock()),
             )
         ]
+
+    async def intake_reads_silent(self, space: str, read_ids: Sequence[str]) -> list[Delta]:
+        """The hold deltas of intake reads among ``read_ids`` that went silent (ADR-0036)."""
+        return await self._reads.silent(space, read_ids)
 
     def new_id(self) -> str:
         """A fresh decision id."""
@@ -180,6 +187,16 @@ class Timers:
                 space,
                 self._done(key, value, "discarded"),
                 rationale="Outcome already recorded",
+                trigger=f"timer:{trigger.timer_id}",
+                basis=basis,
+            )
+        held = await self._reads.silent(space, (command_id_,))
+        if held:
+            # An intake read (ADR-0036): the held event resumes; the Commander is not woken.
+            return await self._commit_deltas(
+                space,
+                [*deltas, *held],
+                rationale="App silence: no answer to an intake read by its deadline",
                 trigger=f"timer:{trigger.timer_id}",
                 basis=basis,
             )

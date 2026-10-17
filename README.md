@@ -29,6 +29,14 @@ access, through `gh auth login` or an ssh key:
 gh api repos/Jianyu010/PPMA/contents/scripts/install.sh -H 'Accept: application/vnd.github.raw' | sh
 ```
 
+It installs the newest **stable** version, the newest `ppma-v*` tag (released every other Friday,
+ADR-0021 Amendment 4); until the first one exists it installs `main` and says so. `PPMA_CHANNEL=main`
+installs the **rolling** version (`main` as it is now), `PPMA_REF=<branch or tag>` pins one:
+
+```bash
+gh api repos/Jianyu010/PPMA/contents/scripts/install.sh -H 'Accept: application/vnd.github.raw' | PPMA_CHANNEL=main sh
+```
+
 From a checkout: `sh scripts/install.sh`, or `PPMA_SOURCE=. sh scripts/install.sh` to install that
 tree. Needs `curl`, `unzip` and `gh` or git; it brings its own Python (through `uv`) and needs no Node.
 
@@ -53,12 +61,13 @@ answers.
 
 | Where | What |
 |---|---|
-| `~/.config/ppma/desktop.json` | `port`, `auth`, `agent` and the path to `ppma`; an upgrade keeps your port, auth and agent |
+| `~/.config/ppma/desktop.json` | `port`, `auth`, `agent`, the path to `ppma`, and `install`: the channel, ref, version and exact commit installed; an upgrade keeps your settings |
 | `~/.local/share/ppma/` | PPMA's data: `ppma.sqlite` (ledger and state), `files/` (imports), `sandbox/` |
 | `~/.local/share/ppma-backup/` | PPMA's automatic backup: one copy, refreshed about every 5 minutes when something changed |
 | `~/Library/Logs/PPMA/ppma.log` (macOS) | the background PPMA's log, if the app says it couldn't start |
 
-Re-run the same command to upgrade. To uninstall, pass `--uninstall` (`… | sh -s -- --uninstall`, or
+Re-run the same command to upgrade, or use the tray's *Update* item: it shows the installed version
+and channel (and the commit, for `main`) and re-runs the installer for that channel. To uninstall, pass `--uninstall` (`… | sh -s -- --uninstall`, or
 `sh scripts/install.sh --uninstall`). That removes the app and the `ppma` command and keeps
 `~/.config/ppma` (your settings) and `~/.local/share/ppma` (your data). A signed `.dmg` and a Windows installer built on release
 tags come later (#284).

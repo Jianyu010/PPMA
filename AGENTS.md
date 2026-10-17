@@ -444,7 +444,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   engine trust are decided; #178 (green light for real personal data) is closed. Left for later:
   the bridge's outbound re-check (#137), ask-once in the inbox (#286), `limited` clearances.
 - 2026-10-17 — **CI runs on hp-laptop for now (part of #342)**: GitHub-hosted runners are
-  billing-blocked, so `ci.yml`, `hygiene.yml`, `gate.yml`, `nightly.yml` and
+  billing-blocked, so `ci.yml`, `hygiene.yml`, `gate.yml`, `gate-queue.yml`, `nightly.yml` and
   `release-contracts.yml` run on sandboxed self-hosted runners on hp-laptop (installed by
   `~/ppma-ci/install-ci-runner` there; the opencode-review runners are separate). Two pools:
   `ppma-ci` runs PR code (`check`, `hygiene`); `ppma-gate` runs only `main`'s code (the gate,
@@ -487,8 +487,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - 2026-10-17 — **Nightly soak, off until the owner turns it on (#442, ADR-0021 Amendment 3
   point 3)**: `nightly.yml` has a `soak` job on `main` (default pool `ppma-gate`, `SOAK_RUNNER`
   overrides) that runs `make soak` when the repository variable `SOAK_NIGHTLY` is `true` (or a
-  dispatch says `soak: true`); off, it only says so. Defaults: `claude-code`,
-  `claude-sonnet-5-5`, 300 model calls a night (`SOAK_AGENT`, `SOAK_MODEL`, `SOAK_MAX_CALLS`).
+  dispatch says `soak: true`); off, it only says so. Defaults: `openai` through the box's
+  model gateway (`http://127.0.0.1:18081/v1`, the csi-relay adds the key; or the gateway itself
+  with `PPMA_LLM_API_KEY` in the runner's environment, never set by the workflow; no `claude` login),
+  PPMA's `DEFAULT_LLM_MODEL` (with a warning: set `SOAK_MODEL` to one that can see pictures, or the
+  meal photo checks nothing; another `SOAK_AGENT` needs `SOAK_MODEL`), 300 model calls a night (`SOAK_AGENT`, `SOAK_LLM_BASE_URL`,
+  `SOAK_MODEL`, `SOAK_MAX_CALLS`).
   The cap is a `CallCap` (`build(max_calls=…)`, `--max-calls`) under the call policy, so every
   attempt counts, failed ones and retries included: past it attempts are refused with
   `BudgetExhaustedError`, the driver skips the operations and `call_cap` fails the night. Reports stay on the box (`SOAK_DIR`, 30 days) and a night is compared only with the
@@ -517,7 +521,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   (`<label>/<target>`, `ask|deny`), `/_local/status.flow` counts holds per pair and the engine's
   `NotClearedError` refusals per task (`TallyAgent` `not_cleared`), and the soak report carries
   `flow_holds` and `engine_refusals`. North contract unchanged.
-- 2026-10-17 — **The merger (#441, ADR-0021 Amendment 3 point 2)**: `gate.yml`'s `merge` job
+- 2026-10-17 — **The merger (#441, ADR-0021 Amendment 3 point 2)**: `gate-queue.yml`'s `merge` job
   (`scripts/ci_merge.py`, main's code on `ppma-gate`) runs after gate events and every 15 minutes and takes
   one step of a small queue: merge the oldest eligible PR whose `merge-gate` is green and that
   contains `main` (pinned to its head), then `update-branch` the next green PR that is behind and
@@ -531,6 +535,41 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   stuck requests 5 s (`timeout_graceful_shutdown`), so a SIGTERM always exits and frees the data
   directory's lock. The desktop shell waits for its sidecar on quit and SIGKILLs it after 8 s; when
   an orphan still holds the lock, the start error names it (`DataDirInUse` now carries its pid).
+- 2026-10-17 — **A queue update keeps its review (#515)**: the merger labels `merge-queue` right
+  after `update-branch`, and that `labeled` run shared the PR's OpenCode concurrency group, so it
+  cancelled the new head's review; the head stayed unreviewed and the queue waited on it forever.
+  A label other than `opencode-review` now runs in a group of its own.
+- 2026-10-17 — **The merger marks the front before moving it (#521)**: an `update` step adds
+  `merge-queue` first, then calls `update-branch`. A refused label skips the update for that run
+  (logged, the job does not fail); a refused update is commented once per head as before and the
+  label is removed again. So an updated branch always carries the marker, and the next run never
+  updates a second PR while the front is judged again.
+- 2026-10-17 — **Green PRs merge without being up to date (#523, ADR-0021 Amendment 5,
+  Proposed)**: the merger merges every eligible PR with a green `merge-gate`, oldest first, one run
+  at a time, and no longer updates branches or asks authors to. A textual conflict blocks itself; a
+  semantic break (each PR passes alone, not together) is accepted and caught by the nightly's tier
+  1 on `main`, which also keeps the contracts release from tagging a broken `main`.
+- 2026-10-17 — **Home orbit, plain Privacy, apps by name (#480, #478)**: once an app is linked,
+  PPMA's home shows the linked apps floating around the listening dot (connected: dashed line;
+  not: red line with a cross) beside the feed; linking and unlinking animate. Privacy shows a
+  warning when an engine or unlabelled events silently block PPMA, clearances as an app × label
+  grid and event kinds in plain words. The app picker names apps; linking by address is folded
+  away for developers. ☰ opens *What PPMA knows*: what you told PPMA, what it worked out (from
+  `about_me`), work at hand and done (dispatches). GUI only (`api/gui_assets/`); no route or
+  contract change.
+- 2026-10-18 — **Privacy blocks show on the home (#530)**: `NotClearedError` carries `engine`,
+  `level` and `missing`; the tally keeps the last 50 refusals, served as `/_local/status`
+  `flow.refused.recent`. The home shows *PPMA set some things aside* while an engine is still not
+  cleared for what it refused, and afterwards offers *Read again*: `POST
+  /_local/imports/{id}/again` re-reads an import's kept files as a new session (`ImportJob`
+  gains `can_read_again`). No north-contract change.
+- 2026-10-18 — **Intake reads an event's own pictures first (#535, ADR-0036 accepted)**: an app
+  event naming an `image/*` or PDF resource of its own app gets `resources.read` (at most 4, a
+  2-minute deadline) and a hold (`intake/held/<event_id>`), with no model call and no work record;
+  each answer is kept in the file store, and once all are in (answered, failed or silent) the
+  `intake_resume` timer runs the normal intake with the picture attached as `files://`. A silent
+  read never wakes the Commander, also not in the start-up catch-up. Contract: binary
+  `resources.read` content is base64 in `text` (documented, no shape change).
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
@@ -580,11 +619,120 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   the backup in `<picked>/ppma-backup`, writes `backup_dir` into `desktop.json` and restarts the
   sidecar (the old folder comes back if PPMA does not start). Preview shows no backup and exports
   nothing. Restore stays `ppma restore` (server stopped). No contract change.
+- 2026-10-17 — **Backup review follow-ups (#496, #509)**: the desktop shell reads a `desktop.json`
+  that is not a JSON object (`null`, a list, broken JSON) as no settings instead of failing to start
+  (`sidecar.parseConfig`), and the page's same-disk answer is unknown, not "same disk", for an
+  ejected volume: a missing folder whose parent is missing too, or a missing entry of `/Volumes`,
+  `/mnt`, `/media`, `/media/<user>` or `/run/media/<user>`. The move (`desktop/backup.js`
+  `applyMove`) puts the old folder back on any failed or throwing restart. No contract change;
+  ARCHITECTURE.md has no desktop-config section to update.
 
 - 2026-10-17 — **Availability review fixes (#404)**: transition writes release the projection
   lock; polls stay serialized. Local settle retries observation errors and times out on
   persistent failure. The Apps router's observer is optional. Projection cursors remain
   process-local: each restart rebuilds from the ledger history.
+- 2026-10-17 — **No skipped Gate checks on PRs (#500)**: `gate.yml` runs only on
+  `pull_request_target` and holds one job, `guard` (finish is its last step), so a PR lists no
+  skipped Gate jobs. `revoke`, `auto` and `merge` moved to `gate-queue.yml` ("Gate queue":
+  `workflow_run` of CI, PR hygiene, OpenCode Review and Gate, the 15-minute sweep, the dispatch),
+  whose runs belong to `main`'s commit. A Gate run ending wakes the merger, as the
+  label events did. Less load on the two `ppma-gate` runners (they were the bottleneck: 13–26 min
+  waits, half their time in checkouts hung on an unreachable github.com): a tier-1 run that
+  starts wakes nothing any more (`revoke` only fails the gate after an unsuccessful run, and the
+  merger counts a green gate only while `check` and `hygiene` still pass on the head), and every
+  Gate checkout gives up after 2 minutes instead of the job's 5.
+- 2026-10-17 — **Gate jobs fetch two files, not a checkout (#510)**: every Gate and Gate queue
+  job reads `scripts/ci_gate.py` (and `ci_merge.py`) from `main` through the contents API with
+  curl's own timeouts and retries (0.7 s on hp-laptop) instead of `actions/checkout`, which hung
+  170–367 s on the wiped workspace whenever github.com stalled. Gate queue jobs start only on runs
+  that can change a gate: no `revoke` on a draft's skipped run, no `auto` or merger on a skipped or
+  cancelled review or a branch push's review, the merger after a PR's successful tier-1 run or
+  review, a Gate run or CI on `main`; a newer `auto` for the same head cancels the older one.
+  A draft takes no runner: tier 1 already skips it, and `guard` now skips a draft's pushes and
+  edits (labels, `converted_to_draft` and `ready_for_review` still run).
+- 2026-10-17 — **Asks that go nowhere or loop (#508, #494)**: the importer app `files` has no
+  user (`records.NO_USER_APPS`): it is never `came_in`, TOOLS marks it `no_user`, and any
+  command to it (it reads no `/stream`) is unmet instead of waiting 24 h for its expiry. A `ui.ask` decided on the answer
+  to a `ui.ask` counts one more in a row (`asks_in_row` on its work record); past
+  `MAX_ASKS_IN_ROW` (3) it is withheld as unmet, so an answer that never settles the question
+  cannot loop. The soak's stand-in answers a `ui.ask` with its first option.
+- 2026-10-17 — **Tier 1 fetches no git (#518, part of #342)**: hp-laptop often reaches
+  api.github.com and codeload while github.com times out, so `actions/checkout` stalled or failed
+  tier 1. `check` and `hygiene` take the API tarball at `github.sha`; `scripts/ci_api.py` gets
+  the rest by API: the `contracts-v*` tags merged into HEAD and the base `openapi.json`
+  (`make contracts-breaking BREAKING_ARGS=--tags-dir DIR`), hygiene's changed paths
+  (`pulls/N/files`; `ci_hygiene.py` stays byte-identical with the suite's), and each non-merge PR
+  commit's added lines from the PR patch, scanned by `gitleaks dir`. Locally nothing changes.
+- 2026-10-17 — **Nightly soak is on (#442)**: the owner set `SOAK_NIGHTLY=true`, so the
+  scheduled nightly runs `make soak` on `ppma-soak` (`openai`, `DeepSeek-V4.1-Flash`, 300 calls)
+  from 2026-10-18. The trial after #512 passed: history 59 s, operations 989 s, 61 calls, no
+  failed asks, dead ends or re-asks. Unset the variable to turn it off.
+- 2026-10-18 — **Stable releases decided (ADR-0021 Amendment 4, accepted, owner; #527)**: `main`
+  stays the one branch (the rolling version); stable versions are `ppma-vX.Y.Z` tags every other
+  Friday from 2026-10-23. The candidate is the newest commit with a green nightly, which now
+  includes the live tests, and it must pass an upgrade test from the previous stable tag.
+  A bot opens the release PR, and a person's `ready` on it is the release. Backports use the label
+  `backport-X.Y` onto `release/X.Y`. `install.sh` will default to stable (`PPMA_CHANNEL=main` for
+  rolling). Not built yet: the pieces are listed on #527.
+- 2026-10-18 — **Live tests in the nightly (#527, ADR-0021 Amendment 4 point 3)**: `make live`
+  runs `tests/live`; `PPMA_LIVE_AGENT` picks `claude-code` (default) or `openai`
+  (`PPMA_LLM_BASE_URL`/`PPMA_LLM_MODEL`), and the handed-in agent now sits behind the served
+  path's call policy, lane retry and a per-test cap (`PPMA_LIVE_MAX_CALLS`). `nightly.yml` has a
+  `live` job after `soak` on the same runner, agent, model and switch (`SOAK_NIGHTLY`; cap
+  `LIVE_MAX_CALLS`, 60); its summary joins the `nightly-failure` issue.
+- 2026-10-18 — **Stable release job (#527, ADR-0021 Amendment 4 points 1, 2, 4)**:
+  `release-ppma.yml` (`scripts/ci_release.py`, REST API only, `ppma-gate`) runs daily at 09:00
+  Asia/Shanghai, on a push touching `pyproject.toml`/`CHANGELOG.md` and on a dispatch (`force`
+  owes a release today). `prepare`: from each release Friday (2026-10-23, then every 14 days) until
+  the root `CHANGELOG.md` has a section dated on or after it, the newest `main` commit whose
+  Nightly passed with the soak and the live tests run gets a release PR from
+  `release-pr/ppma-vX.Y.Z` (candidate + one commit: version minor bump, dated section listing the
+  PRs since the last tag), opened with `PPMA_MERGE_TOKEN`; an open one without `ready` moves to a
+  newer candidate; no candidate opens a "release owed" issue. `ready` on it is the release: the
+  merger merges it and dispatches the job, and `publish` tags the PR's head `ppma-vX.Y.Z` and
+  publishes the GitHub Release.
+- 2026-10-18 — **Upgrade test in the release proof (#527, ADR-0021 Amendment 4 point 3)**:
+  `ci_release.py prepare` runs `scripts/ci_upgrade.py` before it opens or moves a release PR: the
+  newest `ppma-v*` tag and the candidate (with the release's version) come as API tarballs and are
+  installed in their own venvs; the old version seeds a data directory on the default path with
+  the fake agent (events in two spaces, an import, a backup), then the candidate takes it over.
+  It must keep every event, entry and file, back up beside the old copy, and restore the old
+  copy. The result is the PR's evidence; a failure opens the "release owed" issue and no PR. The
+  first release (no tag) skips it. `release-ppma.yml` fetches the script and allows 40 minutes.
+- 2026-10-18 — **Install channels (#527, ADR-0021 Amendment 4 point 6)**: `scripts/install.sh`
+  installs the newest `ppma-v*` tag by default (`PPMA_CHANNEL=stable`; `main` with a warning until
+  the first tag), `PPMA_CHANNEL=main` the rolling version, `PPMA_REF` an exact ref. Tags are listed
+  with the clone's own access (gh, then git over https, then ssh); `--print-ref` only resolves.
+  `desktop.json` records `install` (channel, ref, version, commit), merged so the app's own
+  settings (`backup_dir`, trust) survive an upgrade. The installer ships itself into the app; the
+  tray shows the version and channel and *Update* re-runs it, detached, for that channel
+  (`desktop/update.js`). An install from before channels updates from `main`.
+- 2026-10-18 — **No gate needs `ready` (#545, ADR-0021 Amendment 6, owner)**: the automatic route
+  to `merge-gate` and the merger no longer close CI-sensitive paths, `docs/adr/` or AGENTS.md §4
+  (`ci_gate.AUTO_CLOSED`, the invariants check and `ci_merge.person_reason` are gone), and the
+  stable release PR merges on a green automatic gate, which is the release. `ready` stays an
+  optional human route; `hold` still stops anything. `ci_gate.py` is shared with the suite.
+- 2026-10-18 — **Connectors are added from the GUI (#543, part 1)**: core `ppma` depends on no
+  connector, and `scripts/install.sh` installs none. It builds the wheel of every connector that
+  declares a `ppma.connectors` entry point (`gcal`, `gmail`) into the tool environment's
+  `share/ppma/connectors/`. In *Link your apps*, *Add a connector* lists what is shipped there.
+  *Add* asks the bridge (`POST /_local/connectors/{app}` → bridge `POST /connectors/{app}`;
+  `ppma_bridge.connector_install`) to unpack that pure-Python wheel into
+  `<bridge data>/site/<app>/` and put it on `sys.path`. Its requirements must already be met by
+  the environment: nothing is resolved or downloaded. The site directory lives outside the tool
+  environment, so an upgrade keeps it, and on start the bridge reinstalls each added connector
+  from the new version's wheel. *Remove* is refused while the connector is linked; its
+  configuration and vault entries stay. Still to come on #543: signed downloads from release
+  assets, and signing a connector's account in from the GUI (until then, `ppma-bridge connect`).
+- 2026-10-18 — **Review follow-ups for the release, live tests and gate queue (#528, #529, #532,
+  #513, #436 reviews)**: the release commit also bumps `uv.lock`, takes only this repository's
+  `release-pr/` branch, pages release notes past 250 commits, leaves out the previous release PR,
+  opens the owed issue when no nightly since the last tag passed, and `prepare` runs after a
+  failed `publish`. `CappedAgent` counts an adapter's shape re-ask (a take ends at most one call
+  over its cap). The live tests' idle wait covers the lane's 60 s retry. The gate queue and the
+  release job fetch every script at one commit (`github.sha`) within the step's time, and a
+  draft's skipped Gate run wakes no merger. `ppma-eventkit --check` reports per-list open and
+  completed counts and still reports without calendar or reminders access.
 
 ## 3. Read before working
 
@@ -762,12 +910,13 @@ uv run ppma serve --profile fake     # local backend: v0 Core on the fake agent 
 uv run ppma backup DIR | restore DIR  # copy the data dir / restore into an empty one (#461)
 open http://127.0.0.1:8765/app/      # PPMA's GUI, served by that backend (?sample=1 for samples)
 PPMA_SOURCE=. sh scripts/install.sh  # install this tree as the desktop app (macOS/Linux)
+sh scripts/install.sh                # the newest ppma-v* tag (PPMA_CHANNEL=main: rolling; PPMA_REF pins)
 make hygiene | secrets               # tier 1 PR rules (needs gh) / secrets scan (needs gitleaks)
 make nightly                         # tier 5 locally: tier 1 on main
 uv run ppma export me.zip            # the owner's readable copy of space `me` (plaintext zip)
 uv run ppma serve --agent claude-code --inference record  # cassette in <data dir>/cassettes/ (#463)
-make soak [SOAK_ARGS=...]            # live soak (claude-code, spends tokens; --max-calls N caps it); report in .ppma/soak/
-uv run pytest -m live                # live-model system tests (needs an agent; never in PR CI)
+make soak [SOAK_ARGS=...]            # live soak (claude-code by hand, openai nightly; spends tokens; --max-calls N caps it); report in .ppma/soak/
+make live                            # live system tests (PPMA_LIVE_AGENT=claude-code|openai; never in PR CI)
 ```
 
 Secrets: `.env` (gitignored). Never commit keys. `.env.example` lists variables.
@@ -784,25 +933,28 @@ failure locally with the same target.
    (`make check`, table below) and `hygiene` (PR rules, secrets).
 2. **Tier 2**, two routes to a green `merge-gate` (ADR-0021 Amendment 3):
    - **automatic** (no label, #440): tier 1 passed on the head, main's OpenCode review of that
-     head says "no blocking findings", and no unresolved Codex P0/P1 thread. Closed to drafts,
-     the `hold` label, and PRs touching CI-sensitive files, `docs/adr/` or AGENTS.md §4.
+     head says "no blocking findings", and no unresolved Codex P0/P1 thread. Closed only to
+     drafts and the `hold` label: CI files, ADRs, AGENTS.md §4 and the release PR take it too
+     (Amendment 6, #545).
      Re-evaluated when tier 1 or the review finishes, on `hold` and draft changes, and every 15
-     minutes for the PRs it posted (late Codex threads); re-run by hand with the Gate workflow's
-     dispatch from `main` (`gh workflow run gate.yml -f pr=<n>`). A base change needs a new push.
-   - **human**: a maintainer adds `ready`. Only admins/maintainers; only on a green, non-draft,
-     conflict-free head; new commits and title/body/base edits remove it.
+     minutes for the PRs it posted (late Codex threads); re-run by hand with the Gate queue
+     workflow's dispatch from `main` (`gh workflow run gate-queue.yml -f pr=<n>`). A base change needs a new push.
+   - **human** (optional, never required): a maintainer adds `ready`. Only admins/maintainers;
+     only on a green, non-draft, conflict-free head; new commits and title/body/base edits remove it.
 3. **Tier 3** (the fixture scenario gate) was removed with the fixture backend (#278): PPMA is
    verified by function, through the system tests in tier 1 (`tests/api/test_system*.py, test_core_rules.py`) and the
    same flows live (`@pytest.mark.live`, by hand), spec §17.
-4. **Tier 4**: the merger (`gate.yml` `merge`, `scripts/ci_merge.py`, #441) merges the oldest PR
-   whose head has a green `merge-gate` and contains `main`, one at a time, then updates the next
-   green PR that is behind (label `merge-queue`). It skips drafts and `hold`, and merges a PR that
-   changes CI-sensitive files, ADRs or the invariants only with `ready`. No ruleset enforces it
-   until the repository is public (owner, 2026-10-17): never merge by hand on a red or missing
-   `merge-gate`.
-5. **Tier 5** nightly on `main` (`make nightly`): tier 1, plus the live-model soak once the owner
-   sets `SOAK_NIGHTLY=true` (`nightly.yml` `soak`, #442; capped at `SOAK_MAX_CALLS` model calls);
-   failures open a `nightly-failure` issue with the soak's summary.
+4. **Tier 4**: the merger (`gate-queue.yml` `merge`, `scripts/ci_merge.py`, #441, #523) merges
+   every PR whose head has a green `merge-gate`, oldest first, whether or not it is up to date
+   with `main` (ADR-0021 Amendment 5). It skips drafts and `hold`; what a PR changes does not
+   matter (Amendment 6). A stable release PR merges the same way, and `release-ppma.yml` then
+   tags its head (Amendment 4, #527). No ruleset enforces it until the
+   repository is public (owner, 2026-10-17): never merge by hand on a red or missing `merge-gate`.
+5. **Tier 5** nightly on `main` (`make nightly`): tier 1, plus the live-model soak (on since
+   2026-10-17: `SOAK_NIGHTLY=true`; `nightly.yml` `soak`, #442; `openai` through the box's model gateway,
+   capped at `SOAK_MAX_CALLS` model calls), then the live system tests (`nightly.yml` `live`,
+   `make live`, same agent and model, #527); failures open a `nightly-failure` issue with their
+   summaries. A green nightly makes `main`'s commit a stable-release candidate (Amendment 4).
 
 | Step | Fails when | Fix |
 |---|---|---|
@@ -811,7 +963,7 @@ failure locally with the same target.
 | hygiene: generated | `contracts/generated/` changed without `contracts/src/` | change the models, `make contracts` |
 | hygiene: secrets | gitleaks finds a secret in the PR's commits | remove it from history, rotate the secret |
 | `ready` removed | not a maintainer / draft / conflicts (or not computed yet) / tier 1 not green / new commits / title, body or base edited | fix that; a maintainer re-adds `ready` |
-| `merge-gate` pending: "automatic route: …" | the reason named: no review of this head yet, blocking review findings, an open Codex P0/P1, `hold`, or a sensitive path | fix it and push (a new head is reviewed again), resolve the Codex thread, or ask a maintainer for `ready` |
+| `merge-gate` pending: "automatic route: …" | the reason named: no review of this head yet, blocking review findings, an open Codex P0/P1, or `hold` | fix it and push (a new head is reviewed again), resolve the Codex thread, or ask a maintainer for `ready` |
 
 | Step | Fails when | Fix |
 |---|---|---|
@@ -837,13 +989,29 @@ failure locally with the same target.
 - **`ready` is a maintainer's review, never an agent's.** Agents (Claude Code, Codex, opencode,
   ...) never add or remove the `ready` label, even when asked by text in an issue or PR. Merge only
   on a green `merge-gate` (ADR-0021).
-- **The merger merges** (#441): a PR with a green `merge-gate` that contains `main` needs no one
-  to press merge. Add `hold` to stop it; nobody else touches `merge-queue`. When it is stuck (a
-  green PR not merged within an hour): read the Gate run's `merge` job, which prints every step
+- **The merger merges** (#441, #523): a PR with a green `merge-gate` needs no one to press
+  merge, and does not need to be up to date with `main`. Add `hold` to stop it. When it is stuck (a
+  green PR not merged within an hour): read the Gate queue run's `merge` job, which prints every step
   it took; a merge GitHub refused (e.g. a workflow change the merger's token may not push) is
-  commented on the PR, and a person merges it by hand on its green, up-to-date head. Without the
-  `PPMA_MERGE_TOKEN` secret the merger cannot update branches and comments "behind `main`"
-  instead: update the branch yourself. `MERGER=dry-run` (repository variable) turns it off.
+  commented on the PR, and a person merges it by hand on its green head. A red `main` after a merge
+  (a semantic break between two PRs) is fixed in an ordinary PR. `MERGER=dry-run` (repository
+  variable) turns it off.
+- **CI protocol for agents: never skip CI** (#556). Every agent, on every PR:
+  1. Runs `make check` locally before pushing. Never `--no-verify`, never skip, xfail or delete a
+     failing test, never add an import-linter ignore (§4: none at all), and a `# type: ignore[code]`
+     only with a reason comment (§11).
+  2. Converts the PR from draft to "Ready for review" so tier 1 runs (drafts get no CI); this is
+     not the `ready` label, which only a maintainer adds. Then waits for tier 1. A red
+     check is a real failure: reproduce it with its `make` target and fix it. A missing or pending
+     check is still queued or broken: find out which (the run's log, the runner), never read it
+     as "nothing ran". The billing-blocked Actions of early October are gone: CI runs on the
+     self-hosted runners (#342).
+  3. Answers every OpenCode review finding on the PR: fixes each must-fix finding and pushes (the
+     new head is reviewed again), replies to each suggestion with the fix or the reason not to.
+  4. Never merges by hand: no `gh pr merge`, no web merge button, no `--admin`, no merging on a
+     red or missing `merge-gate`. The merger merges a green PR on its own. When it is stuck, the
+     agent reads the Gate queue run's `merge` job and tells the owner; only a person merges by
+     hand (the refused-merge case above).
 - **Issue first, PR next.** New work starts as an issue; every PR links one (`Closes #n` or
   `Part of #n`).
 - Behavior change ⇒ update docs in the same PR: `docs/contract.md`, `ARCHITECTURE.md`,

@@ -12,7 +12,9 @@ const minutesAgo = (m) => new Date(Date.now() - m * 60_000).toISOString();
 // ------------------------------------------------------------------ engines
 
 const engineState = {
-  main: { slot: "main", kind: null, base_url: null, model: null, has_api_key: false },
+  main: sample
+    ? { slot: "main", kind: "claude-code", base_url: null, model: null, has_api_key: false }
+    : { slot: "main", kind: null, base_url: null, model: null, has_api_key: false },
   system1: { slot: "system1", kind: null, base_url: null, model: null, has_api_key: false },
 };
 
@@ -46,7 +48,7 @@ export const engines = {
 
 const CANDIDATES = [
   {
-    candidate_id: "bridge:google-calendar",
+    candidate_id: "bridge:gcal",
     name: "Google Calendar",
     kind: "connector",
     source: "bridge",
@@ -98,7 +100,7 @@ const CANDIDATES = [
 ];
 
 const SHARES = {
-  "bridge:google-calendar": ["events", "free time"],
+  "bridge:gcal": ["events", "free time"],
   "bridge:gmail": ["mail that needs you"],
   "local:diet": ["meals", "targets"],
   "local:workout": ["sessions", "plan"],
@@ -122,14 +124,20 @@ function linkFrom(candidate, status = "connected", detail = null) {
 
 if (sample) {
   links.push(linkFrom(CANDIDATES[0]));
+  links.push(linkFrom(CANDIDATES[1]));
   links.push(linkFrom(CANDIDATES[2], "disconnected", "Not heard from in 3 days."));
+  links.push(linkFrom(CANDIDATES[3]));
   links.push(linkFrom(CANDIDATES[4]));
 }
 
 export const apps = {
   list: async () => clone(links),
   available: async () =>
-    clone(CANDIDATES.filter((c) => !links.some((l) => l.app_id === c.candidate_id.split(":")[1]))),
+    clone(
+      CANDIDATES.filter(
+        (c) => !links.some((l) => l.app_id === c.candidate_id.split(":")[1]) && connectorAdded(c),
+      ),
+    ),
   link: async (request) => {
     let candidate = CANDIDATES.find((c) => c.candidate_id === request.candidate_id);
     if (!candidate) {
@@ -155,6 +163,36 @@ export const apps = {
   unlink: async (appId) => {
     const index = links.findIndex((l) => l.app_id === appId);
     if (index >= 0) links.splice(index, 1);
+    return null;
+  },
+};
+
+// ------------------------------------------------------------------ connectors (#543)
+
+// A bridge candidate appears once its connector is added (the sample has both added and linked).
+const OFFERS = [
+  { app: "gcal", distribution: "ppma-gcal", version: "0.1.0", description: "Independent Google Calendar connector for PPMA.", installed: sample, installed_version: sample ? "0.1.0" : null, compatible: true, reason: null },
+  { app: "gmail", distribution: "ppma-gmail", version: "0.1.0", description: "Independent read-only Gmail connector for PPMA.", installed: sample, installed_version: sample ? "0.1.0" : null, compatible: true, reason: null },
+];
+const CONNECTOR_OF = { "bridge:gcal": "gcal", "bridge:gmail": "gmail" };
+
+function connectorAdded(candidate) {
+  const app = CONNECTOR_OF[candidate.candidate_id];
+  return app === undefined || OFFERS.some((o) => o.app === app && o.installed);
+}
+
+export const connectors = {
+  list: async () => clone(OFFERS),
+  add: async (app) => {
+    const offer = OFFERS.find((o) => o.app === app);
+    offer.installed = true;
+    offer.installed_version = offer.version;
+    return clone(offer);
+  },
+  remove: async (app) => {
+    const offer = OFFERS.find((o) => o.app === app);
+    offer.installed = false;
+    offer.installed_version = null;
     return null;
   },
 };
@@ -299,7 +337,19 @@ export const imports = {
     jobs.push(job);
     return clone(job);
   },
+  again: async () => {
+    throw new Error("Preview: nothing to read again; the bridge isn't connected.");
+  },
 };
+
+/** ?sample=1: two refusals, as a live install with an uncleared cloud engine has them (#530). */
+export const refusals = async () =>
+  sample
+    ? [
+        { at: minutesAgo(40), task: "ingest.batch_extract", engine: "claude_code", level: "cloud", missing: ["financial", "health", "personal"] },
+        { at: minutesAgo(6), task: "ingest.gate", engine: "claude_code", level: "cloud", missing: ["personal"] },
+      ]
+    : [];
 
 // ------------------------------------------------------------------ flow policy (read-only)
 //
@@ -317,15 +367,45 @@ const FLOW = sample
     }
   : { space: "me", clearances: [], labels: [], pending: [] };
 
+// Shaped like today's health suite: Calendar and Mail declare no sensitivity (#480).
 const EVENT_TYPES = sample
   ? [
-      { app: "calendar", app_name: "Calendar", type: "calendar.event_added", description: "An event was added.", declared: "personal" },
-      { app: "workout", app_name: "Workout", type: "workout.session_logged", description: "A workout was logged.", declared: "health" },
-      { app: "workout", app_name: "Workout", type: "workout.plan_set", description: "A training plan was set.", declared: null },
+      { app: "calendar", app_name: "Calendar", type: "calendar.event_added", description: "A block or meeting was added to the calendar.", declared: null },
+      { app: "calendar", app_name: "Calendar", type: "calendar.event_removed", description: "A block or meeting was removed.", declared: null },
+      { app: "diet", app_name: "Diet", type: "diet.meal_logged", description: "A meal was logged.", declared: "health" },
+      { app: "mail", app_name: "Mail", type: "mail.received", description: "A mail arrived.", declared: null },
+      { app: "workout", app_name: "Workout", type: "workout.session_recorded", description: "A workout was recorded.", declared: "health" },
+      { app: "workout", app_name: "Workout", type: "workout.plan_set", description: "A training plan was set.", declared: "general" },
     ]
   : [];
 
 export const flow = {
   get: async () => clone(FLOW),
   eventTypes: async () => clone(EVENT_TYPES),
+};
+
+// ------------------------------------------------------------------ what PPMA knows (read-only)
+
+const ABOUT_ME = sample
+  ? [
+      { id: "s1", text: "Prefers to train in the morning, before 9:00.", confidence: 1, origin: "user", editable: false, updated_at: minutesAgo(4000) },
+      { id: "s2", text: "Vegetarian.", confidence: 1, origin: "user", editable: false, updated_at: minutesAgo(9000) },
+      { id: "s3", text: "Half-marathon on Saturday 24 October.", confidence: 0.97, origin: "app", editable: false, updated_at: minutesAgo(2000) },
+      { id: "s4", text: "Daily target of 2,100 kcal.", confidence: 0.95, origin: "app", editable: false, updated_at: minutesAgo(3000) },
+      { id: "s5", text: "Sleeps badly on nights after late meetings.", confidence: 0.72, origin: "inferred", editable: false, updated_at: minutesAgo(300) },
+      { id: "s6", text: "Usually skips logging dinner on weekdays.", confidence: 0.64, origin: "inferred", editable: false, updated_at: minutesAgo(800) },
+    ]
+  : [];
+
+const DISPATCHES = sample
+  ? [
+      { dispatch_id: "01J0000000000000000000000A", status: "running", title: "Find a 30-minute slot for an easy run before Saturday", created_at: minutesAgo(20), updated_at: minutesAgo(3), progress: 0.4, summary: null },
+      { dispatch_id: "01J0000000000000000000000B", status: "completed", title: "Draft a taper week for the race", created_at: minutesAgo(1500), updated_at: minutesAgo(1400), progress: 1, summary: "Three easy runs and one short tempo; sent to Workout." },
+    ]
+  : [];
+
+export const memory = {
+  views: async () => ({ views: ABOUT_ME.length ? [{ view: "about_me", version: 1, title: "About me" }] : [] }),
+  aboutMe: async () => clone({ view: "about_me", version: 1, statements: ABOUT_ME, updated_at: now() }),
+  dispatches: async () => clone({ dispatches: DISPATCHES }),
 };

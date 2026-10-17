@@ -23,6 +23,7 @@ async def test_bridge_process_migrates_safe_metadata_and_closes(
     legacy.write_text("malformed old registry", encoding="utf-8")
     monkeypatch.setenv("PPMA_OWNER_TOKEN", "owner-must-not-be-inherited")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "model-key-must-not-be-inherited")
+    monkeypatch.setenv("PPMA_GOOGLE_PROXY", "http://127.0.0.1:9")
     monkeypatch.setenv("PPMA_NATIVE_DIR", str(tmp_path / "native"))
     monkeypatch.delenv("PPMA_BRIDGE_URL", raising=False)
     spawn = asyncio.create_subprocess_exec
@@ -42,6 +43,7 @@ async def test_bridge_process_migrates_safe_metadata_and_closes(
         assert child.pid != os.getpid()
         assert "PPMA_OWNER_TOKEN" not in captured["env"]
         assert "ANTHROPIC_API_KEY" not in captured["env"]
+        assert captured["env"]["PPMA_GOOGLE_PROXY"] == "http://127.0.0.1:9"
         assert len(captured["env"]["PPMA_BRIDGE_TOKEN"]) >= 32
         assert len(captured["env"]["PPMA_BRIDGE_ANNOUNCE"]) >= 16
         assert (tmp_path / "ppma-bridge" / "links.json").is_file()
