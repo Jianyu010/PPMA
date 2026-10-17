@@ -123,6 +123,39 @@ def test_the_claude_code_agent_hides_ppmas_config_dir() -> None:
     assert OWNER_TOKEN_PATH.expanduser().parent in inner.hidden
 
 
+def test_live_claude_code_runs_each_mission_in_a_confined_process(tmp_path: Path) -> None:
+    """#164: no agent process reads the data dir; a mission gets file tools in its workspace."""
+    from ppma.api.auth import OWNER_TOKEN_PATH
+    from ppma.bootstrap.wiring import MISSION_TOOLS
+    from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
+    from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
+    from ppma.hyper_agent.adapters.harnesses import AskHarness, WorkspaceHarness
+
+    data = tmp_path / "data"
+    app = build("default", data_dir=data, agent="claude-code")
+    hidden = {OWNER_TOKEN_PATH.expanduser().parent, data}
+    asker = app.state.local.inference.__self__._inner._inner._default
+    assert isinstance(asker, ClaudeCodeAgent)
+    assert set(asker.hidden) == hidden
+
+    harness = app.state.runtime._harness
+    assert isinstance(harness, WorkspaceHarness)
+    workspace = data / "sandbox" / "d-1"
+    mission = harness._agent_for(type("Envelope", (), {"workspace": workspace})())
+    assert isinstance(mission, CallPolicyAgent)
+    inner = mission._inner
+    assert isinstance(inner, ClaudeCodeAgent)
+    assert set(inner.hidden) == hidden
+    assert inner._cwd == workspace
+    assert inner._tools == MISSION_TOOLS
+    assert "Bash" not in MISSION_TOOLS
+
+    # Record and replay keep the one-ask harness, so the cassette sees the mission's ask.
+    recorded = build("fake", agent="claude-code", inference="record", cassette=tmp_path / "c.json")
+    assert isinstance(recorded.state.runtime._harness, AskHarness)
+    assert isinstance(build("fake", agent="fake").state.runtime._harness, AskHarness)
+
+
 def test_only_a_live_agent_sits_behind_the_call_policy(tmp_path: Path) -> None:
     from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
     from ppma.hyper_agent.adapters.agents.tally import TallyAgent

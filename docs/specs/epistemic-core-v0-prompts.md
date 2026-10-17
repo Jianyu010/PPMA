@@ -262,6 +262,17 @@ surface), `NOW`, the allowed `tools` with their schemas, the deadline.
 The report returns to PPMA as an event and goes through the Ingestor; proposed commands and plans
 reach the Commander through it.
 
+A mission whose agent has file tools (`WorkspaceHarness`, #164) gets one more paragraph and one
+more answer field:
+
+> You work in the current directory, which is this task's private workspace. You may read and
+> write files there and must not write anywhere else. Name every file you produced under
+> `artifacts`, with its path relative to the current directory.
+
+```json
+{"artifacts": [{"path": "relative/path", "description": "..."}]}
+```
+
 ## 9. Re-ask after a schema failure
 
 Appended to the same request once (spec §15):

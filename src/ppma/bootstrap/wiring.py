@@ -5,13 +5,15 @@ v0 Core (invariant 6). ``build_agent`` picks the adapter (``fake``, ``claude-cod
 and wraps it for record/replay; ``wire_core`` builds the registry, Ingestor, Commander and the
 facade over the shared stores; ``load_plugin_dir`` reads a suite's plug-ins (``*.json`` with
 ``kind``/``name``/``registered_by``/``body``, and ``guide.md``) for registration at startup.
+``mission_harness`` is the tool-using harness for ``--agent claude-code``: a Claude Code process
+per mission, confined to its workspace (#164).
 """
 
 import json
 import logging
 import os
 import subprocess
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -27,7 +29,13 @@ from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD
 from ppma.core.views import Views
 from ppma.hyper_agent.adapters.agents._media import FileResolver
-from ppma.hyper_agent.adapters.agents._sandbox import SANDBOX_ENV, SandboxUnavailable, sandboxed
+from ppma.hyper_agent.adapters.agents._sandbox import (
+    SANDBOX_ENV,
+    SandboxUnavailable,
+    confined,
+    sandboxed,
+)
+from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
@@ -35,6 +43,7 @@ from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.agents.routing import RoutingAgent
 from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
+from ppma.hyper_agent.adapters.harnesses.workspace import WorkspaceHarness
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.harness import Harness
@@ -58,7 +67,22 @@ def is_live(agent: str, inference_mode: str) -> bool:
 
 
 AGENT_HIDDEN_PATHS = (OWNER_TOKEN_PATH.expanduser().parent,)
-"""What an agent's child process may not read: PPMA's config dir (the owner token, ADR-0030)."""
+"""What an agent's child process may not read: PPMA's config dir (the owner token, ADR-0030).
+Bootstrap adds the data dir (the database and imported files) when there is one (#164)."""
+
+MISSION_TOOLS = ("Read", "Write", "Edit", "Glob", "Grep")
+"""The Claude Code tools a mission gets: files in its workspace only. No Bash and no web tools;
+the network stays open only because the engine needs its API."""
+
+CLAUDE_ENGINE_STATE = (Path.home() / ".claude", Path("/tmp") / f"claude-{os.getuid()}")
+"""Directories the ``claude`` CLI writes to run at all, so a mission's sandbox leaves them
+writable: ``~/.claude`` (its session registry and per-project dirs, written even with
+``--no-session-persistence``) and ``/tmp/claude-<uid>`` (its temp dir). Found by one confined
+``claude -p`` run with every write outside the workspace reported (CLI 2.1.296, 2026-10-17)."""
+
+CLAUDE_ENGINE_FILES = (Path.home() / ".claude.json",)
+"""Files the ``claude`` CLI saves by a sibling ``.lock``/``.tmp.*`` and a rename (same probe):
+writable as path prefixes (``_sandbox.confined``)."""
 
 
 def check_agent_sandbox() -> None:
@@ -74,6 +98,21 @@ def check_agent_sandbox() -> None:
         probe = sandboxed(("true",), AGENT_HIDDEN_PATHS, environ=os.environ)
     except SandboxUnavailable as exc:
         raise ValueError(f"--agent claude-code: {exc}") from exc
+    _run_probe(probe)
+
+
+def check_mission_sandbox(workspace_root: Path, hidden: Sequence[Path]) -> None:
+    """``check_agent_sandbox`` for a mission's stricter sandbox (``confined``), at startup."""
+    if os.environ.get(SANDBOX_ENV) == "off":
+        return
+    try:
+        probe = confined(("true",), hidden, writable=(workspace_root,), environ=os.environ)
+    except SandboxUnavailable as exc:
+        raise ValueError(f"--agent claude-code: {exc}") from exc
+    _run_probe(probe)
+
+
+def _run_probe(probe: Sequence[str]) -> None:
     try:
         ran = subprocess.run(probe, capture_output=True, check=False, timeout=30)
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -95,10 +134,12 @@ def build_agent(
     cassette: CassetteStore | None = None,
     inference_mode: str = "live",
     files: FileResolver | None = None,
+    hidden: Sequence[Path] = AGENT_HIDDEN_PATHS,
 ) -> Agent:
     """One agent per ``--agent`` kind, wrapped for record/replay when a cassette is given.
 
-    ``files`` reads the ``files://`` URIs of imported files (the data directory's file store).
+    ``files`` reads the ``files://`` URIs of imported files (the data directory's file store);
+    ``hidden`` is what an agent's child process may not read.
     """
     if kind not in AGENTS:
         raise ValueError(f"unknown agent {kind!r}; known: {', '.join(AGENTS)}")
@@ -113,7 +154,7 @@ def build_agent(
         inner = ClaudeCodeAgent(
             model=model or DEFAULT_CLAUDE_MODEL,
             clock=clock,
-            hidden=AGENT_HIDDEN_PATHS,
+            hidden=hidden,
             files=files,
         )
     else:
@@ -126,6 +167,47 @@ def build_agent(
         return ReplayAgent(cassette, inner=inner, clock=clock)
     # One routing table (spec §13.2): every task on the same agent until a second one is configured.
     return RoutingAgent({}, inner)
+
+
+def mission_harness(
+    *,
+    clock: Callable[[], datetime],
+    hidden: Sequence[Path],
+    workspace_root: Path,
+    model: str | None = None,
+    files: FileResolver | None = None,
+) -> WorkspaceHarness:
+    """The live ``--agent claude-code`` mission harness: per dispatch, Claude Code with
+    ``MISSION_TOOLS`` in the workspace, in a sandbox that hides ``hidden`` and lets it write only
+    to the workspace and the engine's own state, behind the call policy (ADR-0028 §6). The
+    sandbox is tried once now (``workspace_root`` holds the workspaces), so a host where it does
+    not run fails at startup."""
+    check_mission_sandbox(workspace_root, hidden)
+
+    def agent_for(workspace: Path) -> Agent:
+        def sandbox(
+            argv: Sequence[str], hidden: Sequence[Path], *, environ: Mapping[str, str]
+        ) -> tuple[str, ...]:
+            return confined(
+                argv,
+                hidden,
+                writable=(workspace, *CLAUDE_ENGINE_STATE),
+                writable_prefixes=CLAUDE_ENGINE_FILES,
+                environ=environ,
+            )
+
+        agent = ClaudeCodeAgent(
+            model=model or DEFAULT_CLAUDE_MODEL,
+            clock=clock,
+            hidden=hidden,
+            files=files,
+            cwd=workspace,
+            tools=MISSION_TOOLS,
+            sandbox=sandbox,
+        )
+        return CallPolicyAgent(agent, clock=clock)
+
+    return WorkspaceHarness(agent_for, clock=clock)
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,11 +232,13 @@ def wire_core(
     expiry: ExpiryPolicy | None = None,
     trim_threshold: int = DEFAULT_TRIM_THRESHOLD,
     plugins: Sequence[PluginSeed] = (),
+    harness: Harness | None = None,
 ) -> WiredCore:
     """Build the object graph over the shared stores (plan §9.2).
 
     ``trim_threshold`` is the facade's surface size limit (tests lower it to exercise the trim);
-    ``plugins`` are the seeds the Core registers at every start (``--plugins``, the suite guide).
+    ``plugins`` are the seeds the Core registers at every start (``--plugins``, the suite guide);
+    ``harness`` runs missions (default: ``AskHarness`` over ``agent``).
     """
     registry = PluginRegistry(state)
     policy = expiry or ExpiryPolicy()
@@ -178,7 +262,7 @@ def wire_core(
     return WiredCore(
         core=core,
         views=Views(state, registry),
-        harness=AskHarness(agent, clock=clock),
+        harness=harness if harness is not None else AskHarness(agent, clock=clock),
         router=Router(core),
     )
 
