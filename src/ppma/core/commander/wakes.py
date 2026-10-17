@@ -34,6 +34,9 @@ UNPLACED_REF_PREFIX = "unplaced:"
 the Core's notice goes out on that wake only, never again on a later one (#262)."""
 """Prefix of a ref naming the app a ``user_request`` came from."""
 
+FLOW_CLEARED = "flow_cleared"
+"""The wake kind of a clearance to ``full`` on a pair PPMA held commands for (#437)."""
+
 EVENT_APP_REF_PREFIX = "from:"
 """Prefix of a ref naming an app an event of the waking commit came in."""
 
@@ -49,6 +52,7 @@ KINDS = frozenset(
         "batch_finished",
         "missed",
         "unplaced",
+        FLOW_CLEARED,
     }
 )
 """The wake kinds (plan §8); an unknown kind in a record is kept as text."""
@@ -113,11 +117,18 @@ def woke_by_from(
     refs: Iterable[str] = (),
     text: str = "",
 ) -> WokeBy:
-    """Fold wake records and extra kinds/refs into one ``WokeBy`` (ordered, no duplicates)."""
+    """Fold wake records and extra kinds/refs into one ``WokeBy`` (ordered, no duplicates).
+
+    A record's own ``text`` (a ``flow_cleared`` wake's, #437) joins the extra text.
+    """
     found_kinds: list[str] = []
     found_refs: list[str] = []
+    texts: list[str] = []
     for record in records:
         value = record.value
+        own = value.get("text")
+        if isinstance(own, str):
+            _append(texts, own.strip())
         for kind in _strings(value.get("kinds")):
             _append(found_kinds, kind)
         for ref in _strings(value.get("refs")):
@@ -126,7 +137,8 @@ def woke_by_from(
         _append(found_kinds, kind)
     for ref in refs:
         _append(found_refs, ref)
-    return WokeBy(kinds=tuple(found_kinds), refs=tuple(found_refs), text=text)
+    _append(texts, text.strip())
+    return WokeBy(kinds=tuple(found_kinds), refs=tuple(found_refs), text="\n".join(texts))
 
 
 def render_woke_by(

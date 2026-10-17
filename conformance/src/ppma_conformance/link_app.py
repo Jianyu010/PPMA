@@ -78,8 +78,18 @@ class FakeLinkApp:
                         status = 502
                         body = {"detail": str(exc)}
                 elif self.path == "/_ppma/connection" and method == "DELETE":
-                    app.disconnect()
-                    app.connection = None
+                    try:
+                        app.disconnect()
+                    except RuntimeError as exc:
+                        # A stream that will not stop is answered like any other failed teardown:
+                        # escaping the handler would drop the socket with no status and leave the
+                        # link set, so the runner's last assertion would fail without saying why.
+                        status = 502
+                        body = {"detail": str(exc)}
+                    finally:
+                        # Forgiven either way: a link this fixture can no longer stream is not a
+                        # link it should still report as one.
+                        app.connection = None
                 else:
                     status = 404
                 encoded = json.dumps(body).encode()
@@ -170,13 +180,17 @@ class FakeLinkApp:
 
     def disconnect(self) -> None:
         """Close only the stream thread owned by this fixture."""
-        if self._reader is not None:
+        reader = self._reader
+        if reader is not None:
+            # Given up on before the join, so a thread that outlives it — one wedged behind an
+            # event loop that never comes back — is not kept here for a later close() to raise
+            # the same failure over, after the link it belonged to has already been forgotten.
+            self._reader = None
             if self._loop is not None and self._stop is not None and self._loop.is_running():
                 self._loop.call_soon_threadsafe(self._stop.set)
-            self._reader.join(timeout=10)
-            if self._reader.is_alive():
+            reader.join(timeout=10)
+            if reader.is_alive():
                 raise RuntimeError("fake connector stream did not stop")
-            self._reader = None
 
     def status(self, state: str, reason: str) -> tuple[Message, httpx.Response]:
         """Report an upstream condition through ordinary app-authenticated ingress."""
@@ -200,8 +214,13 @@ class FakeLinkApp:
 
     def close(self) -> None:
         """Stop the fixture without touching any user process or discovery record."""
-        self.disconnect()
-        self.server.shutdown()
-        self.server.server_close()
-        self._server.join(timeout=5)
-        self.discovery.unlink(missing_ok=True)
+        try:
+            self.disconnect()
+        finally:
+            # Runs even when a stream would not stop: the endpoint, its thread and the discovery
+            # record outlive the test that owns them otherwise, and a later poll for available
+            # Apps can pick the dead endpoint up from the record left behind.
+            self.server.shutdown()
+            self.server.server_close()
+            self._server.join(timeout=5)
+            self.discovery.unlink(missing_ok=True)

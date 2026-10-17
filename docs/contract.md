@@ -357,7 +357,7 @@ One line per module of `ppma_contracts`:
 
 ## 11. Local operational surface (NOT part of the contract)
 
-Every profile mounts three read routes under `/_local` (ADR-0031), next to the GUI's local routes
+Every profile mounts four read routes under `/_local` (ADR-0031, ADR-0035), next to the GUI's local routes
 (docs/specs/ppma-app.md). They are **outside the north contract**: not in the route table, not
 versioned, not part of the published spec. They serve loopback clients only and the owner only (the
 contract's owner bearer token; any token under `--auth dev`), and they never change state. The
@@ -370,7 +370,7 @@ space defaults to `me`, the PPMA app's space.
   `first` the oldest one still kept (a space keeps its newest 10 000 entries); `limit` is
   `1..10000`, `after` `>= 0`.
 - `GET /_local/status?space=me` → `{space, now, state, current, waiting_for, failed_dispatches,
-  head, recent, inference}`. `state` is `working` while a lane activity runs, else `waiting` while
+  head, recent, inference, flow}`. `state` is `working` while a lane activity runs, else `waiting` while
   a command has no outcome yet (and is unexpired), a dispatch is still in flight, or a lane is
   backing off a transient model-call failure, else `idle`; `current` is the newest running activity
   (or `null`); `recent` is the last 20 activities oldest-first and `head` their newest `seq`. A
@@ -382,8 +382,12 @@ space defaults to `me`, the PPMA app's space.
   marked). `inference` reports the server's model calls (PPMA#324): `mode`
   (`live`/`record`/`replay`), `cassette` (`{path, records}` or `null`), `live` and `hits` (each
   `{asks, calls, input_tokens, output_tokens}`; a hit's calls and tokens are what the recorded call
-  used, i.e. what the cassette saved; no dollar cost) and `misses` (replay misses), since the
-  server started.
+  used, i.e. what the cassette saved; no dollar cost), `misses` (replay misses) and `failures`
+  (`transient`, `permanent`, and `not_cleared`: the permanent ones an engine refused, ADR-0033),
+  since the server started. `flow` measures the flow policy's over-blocking (ADR-0033, #437):
+  `holds` (`{total, ask, deny, pairs: [{label, target, ask, deny}]}`, commands core rule 13
+  withheld in the space, one per held label) and `refused` (`{total, tasks: {task: n}}`, asks an
+  engine was not cleared for, server-wide; `null` without a tally).
 - `POST /_local/settle?space=me` (optional body `{timeout}` wall seconds, default 600) →
   `{space, head, issued, now}`. The acknowledge-then-settle barrier: the caller first makes its apps
   deliver what they hold (everything sent is accepted, `202`), then calls this. It returns once the
@@ -391,6 +395,10 @@ space defaults to `me`, the PPMA app's space.
   for a command (a `ui.ask` is not owed; neither is an expired command); `504` if that does not
   happen within `timeout`. No clock moves: a timer due later stays asleep. `issued` counts commands
   issued per target app, so an app can check that none is still on the wire to it.
+- `GET /_local/export?space=me` → `application/zip` (`Content-Disposition: attachment`,
+  `X-PPMA-Export-Version`): the owner's readable, plaintext copy of the space, versioned by
+  `export_version` and laid out as `docs/specs/export-format.md` says (#462). `ppma export <path>`
+  writes the same zip from the data directory, while the server runs or not.
 
 Ledger kinds and fields (common: `cursor`, `at`, `kind`):
 
@@ -425,13 +433,17 @@ agent's answers or replays them with no model call (a miss fails the trigger lou
 starts a fresh cassette, so every answer is live; an existing cassette with records is refused
 unless `--cassette-reuse` (then a repeated question is answered from it, marked `replay:` and
 counted as a hit). A live answer's adapter reads `record:<agent>`, a cassette answer's
-`replay:<agent>`; startup logs the mode and the cassette's record count (PPMA#324).
+`replay:<agent>`; startup logs the mode and the cassette's record count (PPMA#324). A cassette
+holds everything the model saw, so with no `--cassette` `record` writes
+`<data dir>/cassettes/<UTC stamp>.json`, and a `--cassette` inside a git work tree is refused
+unless `--synthetic` says the run's data is made up (written in the cassette's `synthetic`
+header; PPMA#463, ADR-0035). `replay` always names its cassette.
 
 Commands include their decision ids for explanation; model provenance (`model`) and cost (`cost`)
 are in the decision basis (§7). The Core calibrates every emitted confidence (`--calibration` loads the suite's priors,
 ADR-0013), never a raw model number. App-side mail confirmation remains required.
 
-### App availability (0.5.0; #391)
+### App availability (0.6.0; #391)
 
 `app` is a reserved namespace. A connector reports upstream availability via `app.status`
 on the ordinary `/messages` route, with its own app token; it cannot report for another

@@ -19,9 +19,23 @@ Then open PPMA → *Link your apps* → **Calendar & Reminders (Mac)** → Link.
 30 days and the next 60 (events, open reminders, reminders completed in the last 30 days) as one
 import session. After that it reports changes every 30 s (`--poll`).
 
-`--check` prints what it can see and exits: access status, how many calendars and lists, events in
-the window, open and recently completed reminders per list (counts only; run it through the app,
-e.g. with `--install-app` arguments, so it has access). `--fake` runs on an in-memory store (no calendar access), `--data-dir` moves its state
+`--check` prints what the connector can see and exits: access status, how many calendars and lists,
+events in the window, open and recently completed reminders per list (keyed by the list's
+identifier, with its title, so two lists named alike in different accounts count apart), and
+whether the PPMA calendar and list exist. It is read-only: it creates nothing, not even the PPMA
+calendar or list. It needs the app's access, so run it through the app:
+
+```bash
+uv run ppma-eventkit --install-app --check   # opens the app once with --check, prints its report
+```
+
+This rewrites the app as the connector, opens a second instance with `--args --check`, waits for
+it to exit, and prints the report that instance wrote to its own file (a running connector's log
+lines stay out of it). If the check fails, no report is written and the command exits nonzero,
+pointing at `~/Library/Logs/ppma-eventkit.log`. `--install-app` refuses `--fake`. With `--fake` (`uv run ppma-eventkit --check
+--fake`) it reports on the in-memory store instead.
+
+`--fake` runs on an in-memory store (no calendar access), `--data-dir` moves its state
 (default `~/.local/share/ppma-eventkit`), `--port` its pairing address (default 8790).
 
 ## What PPMA can and cannot do here
@@ -29,7 +43,7 @@ e.g. with `--install-app` arguments, so it has access). `--fake` runs on an in-m
 - **Sees** every calendar and list: title, times, all-day, location, calendar or list name.
   Not notes, not attendees.
 - **Changes only its own space**: a calendar and a Reminders list named **PPMA**, created on first
-  run. Put things there to let PPMA manage them. It can add, move and remove its blocks, add,
+  run (not by `--check`). Put things there to let PPMA manage them. It can add, move and remove its blocks, add,
   tick off and remove its reminders (a due time makes the reminder alert, also on your phone and
   watch), and look up free time. It never sends invitations or touches your own items.
 - **Thresholds** (ADR-0006): adding and moving run at confidence 0.5 or more, the value an

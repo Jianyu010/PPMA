@@ -128,6 +128,7 @@ def test_configured_runtime_preserves_the_original_gui(tmp_path: Path) -> None:
             "js/model.js",
             "js/apps.js",
             "js/imports.js",
+            "js/privacy.js",
             "js/client.js",
         ):
             served = client.get(f"/app/{asset}")
@@ -137,6 +138,7 @@ def test_configured_runtime_preserves_the_original_gui(tmp_path: Path) -> None:
         for existing_view in (
             "Configure your model",
             "Link your apps",
+            "Privacy",
             "Import",
             "renderFeed(feedRoot",
         ):
@@ -156,16 +158,73 @@ def test_configured_runtime_preserves_the_original_gui(tmp_path: Path) -> None:
 def test_an_engine_configured_in_the_app_is_cloud_until_the_owner_clears_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """ADR-0033: the app may configure any vendor, so its engine sees only ``general``."""
+    """ADR-0033: the app may configure any vendor, so its engine sees only ``general``; the
+    check is per slot (#433), so nothing wraps the whole runtime agent in one trust."""
     monkeypatch.setattr(EngineManager, "_build", lambda self, value, secret: FakeAgent())
+    settings = tmp_path / "config" / "engines.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"version": 1, "slots": {"main": {"kind": "claude-code"}}}))
     app = build(
         "default",
         agent="configured",
         data_dir=tmp_path / "data",
-        engine_settings_path=tmp_path / "config" / "engines.json",
+        engine_settings_path=settings,
         engine_secrets=MemorySecrets(),
     )
     agent: Any = app.state.core._events._asks._agent
-    while not isinstance(agent, ClearedAgent):
+    while hasattr(agent, "_inner"):
+        assert not isinstance(agent, ClearedAgent), "no install-wide trust around the runtime"
         agent = agent._inner
-    assert (agent.trust.level, agent.trust.cleared) == (TrustLevel.CLOUD, frozenset())
+    selected = agent.selected("main")
+    assert isinstance(selected, ClearedAgent)
+    assert (selected.trust.level, selected.trust.cleared) == (TrustLevel.CLOUD, frozenset())
+
+
+def test_agent_trust_flags_are_the_default_of_an_unpinned_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(EngineManager, "_build", lambda self, value, secret: FakeAgent())
+    settings = tmp_path / "config" / "engines.json"
+    settings.parent.mkdir()
+    settings.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "slots": {
+                    "main": {"kind": "claude-code"},
+                    "system1": {
+                        "kind": "openai",
+                        "base_url": "https://s1.example/v1",
+                        "model": "s1",
+                        "trust": "cloud",
+                        "cleared": [],
+                    },
+                },
+            }
+        )
+    )
+    app = build(
+        "default",
+        agent="configured",
+        data_dir=tmp_path / "data",
+        engine_settings_path=settings,
+        engine_secrets=MemorySecrets(),
+        agent_trust="approved-cloud",
+        agent_clear=("health",),
+    )
+    runtime = _runtime_agent(app)
+    main, system1 = runtime.selected("main"), runtime.selected("system1")
+    assert isinstance(main, ClearedAgent)
+    assert isinstance(system1, ClearedAgent)
+    assert (main.trust.level, main.trust.cleared) == (
+        TrustLevel.APPROVED_CLOUD,
+        frozenset({"health"}),
+    )
+    assert (system1.trust.level, system1.trust.cleared) == (TrustLevel.CLOUD, frozenset())
+
+
+def _runtime_agent(app: Any) -> Any:
+    agent: Any = app.state.core._events._asks._agent
+    while hasattr(agent, "_inner"):
+        agent = agent._inner
+    return agent
