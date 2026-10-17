@@ -480,10 +480,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   paid plan: until the repository is public, not merging by hand on a red or missing `merge-gate`
   is a convention; rulesets come when it goes public. Being built, #440 first.
 - 2026-10-17 — **Personal data at rest (ADR-0035 Proposed, #435, answers #114)**: the first stage
-  is a personal install, so only backup and export are decided (`ppma export`, a readable versioned
-  zip; `ppma backup`/`restore`, an online SQLite copy plus files). Encryption inside PPMA,
-  forgetting, raw payload expiry and copy rules are deferred with named triggers and a starting
-  shape. Nothing implemented until the owner accepts.
+  is a personal install, so backup, export and the cassette location are decided. Backup is
+  automatic: about every 5 minutes when something was committed, one copy (online SQLite copy,
+  content-addressed files, manifest) written next to the old one, checked, then swapped in;
+  `ppma restore` takes the same or an older version. `ppma export` writes a readable versioned
+  zip. `--cassette` defaults to `<data dir>/cassettes/`, and recording into a git work tree needs
+  `--synthetic`. Encryption inside PPMA, forgetting, raw payload expiry and the other copy rules
+  are deferred with named triggers. Open for the owner: one copy does not survive bad data, and
+  the backup's default location. Nothing implemented until the owner accepts.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`

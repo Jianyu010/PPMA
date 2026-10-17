@@ -49,9 +49,12 @@ whoever can read PPMA's data directory as the owner can read those too. OS disk 
 the owner turned it on, covers a stolen disk for all of it alike.
 
 At this stage two things matter to the owner: not losing what PPMA has built up (backup), and
-being able to take it out (export). Encryption inside PPMA, forgetting, retention and the copy
-rules matter once PPMA grows past one person on one machine; until then they cost more than they
-protect.
+being able to take it out (export). One copy rule matters now too: recorded model runs hold a
+real space's surface and events, and today they land wherever `--cassette` points, a git checkout
+included (the suite's `demo-up` writes `.data/cassettes/suite.json` in its checkout, `make soak`
+writes `.ppma/soak/` in PPMA's; both gitignored, one `git add -f` from a push). Encryption inside
+PPMA, forgetting, retention and the other copy rules matter once PPMA grows past one person on one
+machine; until then they cost more than they protect.
 
 ### Alternatives considered
 
@@ -61,7 +64,11 @@ protect.
   Core changes (a `Forget` trigger, a `redact` write port).
 - *Do nothing:* the owner can neither move PPMA to a new machine safely (copying a live SQLite
   file with its `-wal` can lose recent commits) nor read what PPMA holds outside the app.
-- *Backup and export only, the rest deferred with named triggers* (chosen).
+- *Dated backups kept by a retention schedule:* protect against bad data as well as a lost disk,
+  but grow without bound or need a pruning policy the owner has to understand. The owner chose
+  one copy, always replaced (see the open points under Consequences).
+- *Backup, export and the cassette location only, the rest deferred with named triggers*
+  (chosen).
 
 ## Decision
 
@@ -74,30 +81,59 @@ protect.
 - the ledger (every recorded event) and the imported files.
 
 It is owner-only and local (`/_local/export`, loopback, ADR-0030); no contract change (#114 q4).
-It is plaintext, because it is the owner's to read and to take elsewhere; the command says so.
+It is plaintext, because it is the owner's to read and to take elsewhere; the command says so. The
+zip is created `0600` (a directory PPMA creates for it `0700`), never through the umask.
 The format is versioned (`export_version`) and documented, so a later import or another tool can
 read it.
 
-### 2. Backup: restore PPMA as it was
+### 2. Backup: automatic, one copy, replaced by create-then-swap
 
-1. `ppma backup <path>` makes a consistent copy while the server runs: the SQLite online backup
-   of `ppma.sqlite` (no torn `-wal`) plus the file store, in one archive with a manifest
-   (PPMA version, schema, space list, time).
-2. `ppma restore <path>` puts a backup into an empty data directory (refused while a server holds
-   the lock, ADR-0031) and checks it before the server starts; `Core.start`'s catch-up handles
-   the time that passed (ADR-0031 point 4).
-3. Copying the data directory with the server stopped stays a valid backup, and so does the
+1. **Automatic.** The running server backs itself up about every 5 minutes, and only when
+   something was committed since the last backup (the manifest records the last commit it holds;
+   a run with nothing newer does nothing). It is a Storage task, not a Core trigger: it reads the
+   stores and changes no state. There is exactly one backup, always replaced; no dated copies.
+2. **Create, check, then swap.** Each run writes a complete new copy next to the old one: the
+   SQLite online backup of `ppma.sqlite` (no torn `-wal`) and a new manifest (PPMA version,
+   schema, spaces, time, last commit, every file hash). It checks the copy (`PRAGMA
+   integrity_check`; each file copied in this run hashed against the manifest, every listed hash
+   present), then swaps it in with one atomic rename: the manifest names its database file, and
+   renaming `manifest.json.new` over `manifest.json` is the swap. Only then are the old database
+   file and the hashes no manifest names deleted. A failed or interrupted run leaves the old copy
+   whole; the next run removes its leftovers first.
+3. **Files are copied once.** The backup's file store is content-addressed like the data
+   directory's: a run copies only hashes it lacks and, after the swap, drops hashes the new
+   manifest no longer lists, instead of copying every file each time.
+4. **Version bumps need nothing extra.** After an upgrade the next run writes a copy in the new
+   version's format and swaps it in like any other run, so the backup always matches the version
+   that wrote it. There is no backup upgrade step.
+5. `ppma restore <path>` puts a backup into an empty data directory (refused while a server holds
+   the lock, ADR-0031) and checks it as a run does before the server starts. It takes a backup made
+   by the same or an older PPMA (an older one goes through the normal startup migration, like an
+   old data directory) and refuses one made by a newer PPMA. `Core.start`'s catch-up handles the
+   time that passed (ADR-0031 point 4).
+6. `ppma backup <path>` stays as a manual one-off: the same layout written once to another place.
+7. A backup holds the data as PPMA does: in clear, created `0700`/`0600` like the data directory.
+   Copying the data directory with the server stopped stays a valid backup, and so does the
    owner's OS backup of it; the docs say the server must be stopped for a plain copy.
-4. A backup holds the data as PPMA does: in clear. Where the owner keeps it is their choice.
 
-### 3. Deferred, until PPMA grows
+### 3. Recorded model runs live in the data directory
+
+1. With `--inference record`, `--cassette` defaults to a new file under `<data dir>/cassettes/`
+   (the data directory is `~/.local/share/ppma`, ADR-0031); a bare name resolves there too, for
+   record and replay.
+2. `--inference record` refuses a cassette path inside a git work tree unless the run is marked
+   synthetic with `--synthetic` (its data is made up). No profile implies it: `--profile fake`
+   needs the flag as well. `make soak` passes `--synthetic`; the suite's `demo-up` uses the
+   default or marks its synthetic take itself.
+
+### 4. Deferred, until PPMA grows
 
 | Deferred | Comes back when | The shape it starts from |
 |---|---|---|
 | Encryption inside PPMA | several people on one machine, backups or sync leaving the machine, a hosted deployment, or forgetting in old backups | envelope encryption: a master key in the OS keychain (as #325 and the bridge vault in PR #423) wrapping a key per space and per source; crypto-shredding an app or an import |
 | Forgetting (a fact, an import, an app, everything) | user-facing data controls, more than one user, or a legal ask | a Core commit through a `Forget` trigger and a `redact` write port; tombstones keep ids, actors, times and links and drop content; invariant 9 keeps who, when and links, not content |
 | Raw payload expiry | the database grows enough to matter, or forgetting arrives | spec §11: a raw event no entry points to loses its payload after a grace period; envelope and skeleton stay |
-| Copy rules (cassettes only in the data dir or marked synthetic, a hygiene check, no payloads in logs, log rotation, engines without transcripts) | anyone other than the owner records with `--inference record` on real data, or logs leave the machine | cassettes recorded against a real space live in `<data dir>/cassettes/`; `--synthetic` elsewhere |
+| The other copy rules (a hygiene check for cassettes committed to a repo, no payloads in logs, log rotation, engines without transcripts) | anyone other than the owner runs PPMA on real data, or logs leave the machine | the cassette rule of decision 3 |
 | A disk-encryption check on start, `secure_delete` | with encryption or forgetting | |
 
 Backup and export must not make any of these harder: the export format and the backup manifest
@@ -105,8 +141,10 @@ carry `export_version`/schema so an encrypted or redacted store can still produc
 
 ## Consequences
 
-- The owner can move PPMA to a new machine, recover from a lost disk, and read everything PPMA
-  holds about them outside the app. No new dependency, no Core change, no contract change.
+- The owner can move PPMA to a new machine, recover from a lost disk (with at most about 5
+  minutes of commits lost), and read everything PPMA holds about them outside the app, without
+  remembering to back up. No new dependency, no Core change, no contract change.
+- A real space's recorded model runs no longer land in a checkout by default.
 - At rest, PPMA's data stays as protected as the machine: `0700`/`0600` and whatever disk
   encryption the owner uses. A stolen unencrypted disk or an unencrypted backup exposes it. The
   docs say so.
@@ -116,8 +154,23 @@ carry `export_version`/schema so an encrypted or redacted store can still produc
   #455), and the desktop log grows without bound (#456).
 - The deferred table is where a later ADR starts; it does not decide those designs.
 
+### Open points for the owner (not decided here)
+
+- **One copy protects against a lost disk, not against bad data.** If a bug or a wrong commit
+  damages the live data, the next run copies the damage within 5 minutes and the good copy is
+  gone; the integrity check catches a corrupt file, not wrong content. The cheapest guard would be
+  keeping the previous version's copy across an upgrade until the new version has run for a while
+  (at most two copies).
+- **Location.** A backup on the same disk as the data directory does not survive that disk. The
+  default location (proposed: `~/.local/share/ppma-backup/`, configurable; the desktop app could
+  offer to point it at another disk) is the owner's call.
+
 ### Follow-up implementation issues (filed on acceptance)
 
-1. `ppma export` and `/_local/export`, with a documented, versioned format.
-2. `ppma backup` and `ppma restore` (online SQLite backup, file store, manifest).
-3. The PPMA app's export and backup buttons (after 1 and 2).
+1. Automatic backup: the 5-minute run when something was committed, create-check-swap, the
+   content-addressed file copy, the configurable location; `ppma backup <path>` as a one-off.
+2. `ppma restore` (same or older version through the startup migration; newer refused).
+3. `ppma export` and `/_local/export`, with a documented, versioned format, created `0600`.
+4. The cassette default under `<data dir>/cassettes/` and the git-checkout refusal with
+   `--synthetic` (`make soak` passes it; the suite's `demo-up` follows).
+5. The PPMA app's buttons: export, restore, backup status and location (after 1–3).
