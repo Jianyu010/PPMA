@@ -20,13 +20,18 @@ from fastapi import FastAPI
 from ppma.bootstrap import build
 from ppma.core import records
 from ppma.core.commander.plan_timers import PLAN_STEP, timer_record
+from ppma.core.facade.commits import Commit
 from ppma.core.triggers import COMMAND_EXPIRY
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
 from ppma.storage.adapters.sqlite import SqliteStateStore
 from ppma.storage.ports.read import CommitProvenance
 from ppma.storage.ports.write import StateChange
-from ppma_contracts.standard import PPMA_IMPORT_FINISHED, PPMA_IMPORT_PROGRESS
+from ppma_contracts.standard import (
+    PPMA_IMPORT_FINISHED,
+    PPMA_IMPORT_PROGRESS,
+    PPMA_MEMORY_UPDATED,
+)
 from tests.api import system_helpers as v0
 
 SPACE = v0.SPACE
@@ -447,6 +452,70 @@ async def test_a_start_that_never_runs_the_dispatch_uses_no_attempt(
         await asyncio.wait_for(hangs.running.wait(), 10.0)
         record = (await v0.records(app, "dispatches/"))[f"dispatches/{dispatch_id}"]
         assert record["attempt"] == 2
+
+
+@pytest.mark.anyio
+async def test_a_restart_between_a_chunk_and_its_hooks_runs_the_hooks_on_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#373: the chunk's commit owes its notice and size check; the resumed close pays them."""
+    data = tmp_path / "data"
+    original_announce = Commit.announce
+    original_size = Commit.size
+    cut = asyncio.Event()
+
+    async def stop_here(self: Commit, space: str, version: int, *, trigger: str) -> None:
+        cut.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(Commit, "announce", stop_here)
+    first = FakeAgent({"ingest.batch_extract": _batch_extract_one}, clock=v0.utcnow)
+    async with serving(data, first) as app:
+        await v0.register(app, v0.manifest())
+        await _import(app, "imp-h")
+        await asyncio.wait_for(cut.wait(), 10.0)
+        session = await _session(app, "imp-h")
+        assert session["chunks_done"] == 1
+        owed = session["hooks_owed"]
+        assert owed is not None, "the chunk's commit records the hooks it owes"
+
+    monkeypatch.setattr(Commit, "announce", original_announce)
+    sized: list[str] = []
+
+    async def size(self: Commit, space: str) -> int:
+        sized.append(space)
+        return await original_size(self, space)
+
+    monkeypatch.setattr(Commit, "size", size)
+    second = FakeAgent(
+        {"ingest.batch_extract": _batch_extract_one, "command.decide": v0.SILENT_DECIDE},
+        clock=v0.utcnow,
+    )
+    async with serving(data, second) as app:
+
+        async def closed() -> bool:
+            return bool((await _session(app, "imp-h"))["status"] == "closed")
+
+        await v0.wait_for(closed, timeout=10.0)
+        await _settled(app)
+        notices = [
+            m
+            for m in await v0.ledger_of_type(app, PPMA_MEMORY_UPDATED)
+            if m.payload["version"] == owed["version"]
+        ]
+        assert len(notices) == 1, "the interrupted chunk's notice is sent once on resume"
+        assert len(sized) >= 2, "the owed size check and chunk 2's both ran"
+        assert (await _session(app, "imp-h"))["hooks_owed"] is None
+
+    # A second restart owes nothing and sends no notice again.
+    async with serving(data, NoModel()) as app:
+        await _settled(app)
+        again = [
+            m
+            for m in await v0.ledger_of_type(app, PPMA_MEMORY_UPDATED)
+            if m.payload["version"] == owed["version"]
+        ]
+        assert len(again) == 1
 
 
 def test_a_missed_recurring_step_keeps_its_phase_after_now() -> None:

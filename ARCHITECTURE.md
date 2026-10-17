@@ -209,7 +209,8 @@ The persistent, doorbell-triggered daemon.
   step re-armed at its next occurrence after now, an `until` re-checked a day later) and command
   expiries record the silence, in one commit per space that leaves one wake record, so the
   Commander wakes once. An import whose close was interrupted has its idle check set due now and
-  resumes from its last committed chunk; a finished import never runs again. `Runtime.start` then
+  resumes from its last committed chunk (first running the post-entry hooks that chunk's commit
+  still owed, #373); a finished import never runs again. `Runtime.start` then
   re-arms the timers, routes again any accepted event no decision names (`core/facade/recovery.py`),
   re-queues the wake records, and runs again each dispatch a restart cut off: its record keeps the
   envelope and a run `attempt`, the new attempt reuses its sandbox, and after three cut-off attempts
