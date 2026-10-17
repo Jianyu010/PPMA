@@ -157,6 +157,24 @@ class EventKitStore:
         raw = self.ek.calendarItemWithIdentifier_(item_id)
         return raw if raw is not None and isinstance(raw, EventKit.EKReminder) else None
 
+    def check(self, start: datetime, end: datetime) -> dict[str, object]:
+        """Counts only, for ``ppma-eventkit --check``: what this process can see."""
+        status = EventKit.EKEventStore.authorizationStatusForEntityType_
+        lists = list(self.ek.calendarsForEntityType_(REMINDERS) or [])
+        reminders = self.reminders(start)
+        return {
+            "access": {"calendars": int(status(EVENTS)), "reminders": int(status(REMINDERS))},
+            "calendars": len(list(self.ek.calendarsForEntityType_(EVENTS) or [])),
+            "events_in_window": len(self.events(start, end)),
+            "reminder_lists": len(lists),
+            "open_reminders": sum(not r.completed for r in reminders),
+            "completed_reminders_since_start": sum(r.completed for r in reminders),
+            "reminders_per_list": {
+                str(calendar.title()): sum(r.list == str(calendar.title()) for r in reminders)
+                for calendar in lists
+            },
+        }
+
     def events(self, start: datetime, end: datetime) -> list[Event]:
         predicate = self.ek.predicateForEventsWithStartDate_endDate_calendars_(
             _date(start), _date(end), None

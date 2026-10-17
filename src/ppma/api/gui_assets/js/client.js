@@ -114,7 +114,10 @@ async function call(method, path, body) {
     throw new Missing(`this PPMA does not serve ${area} yet`, response.status, detail);
   }
   if (response.status === 401 && !setupToken) {
-    throw new Missing("open PPMA from its app to change settings (no setup token)", 401);
+    throw new Missing("PPMA desktop app is not ready to configure models", 401);
+  }
+  if (response.status === 401 && path.startsWith("/_local/engines")) {
+    throw new PpmaError(401, "PPMA needs to reconnect. Restart the desktop app and try again.");
   }
   if (!response.ok) throw new PpmaError(response.status, await detailOf(response));
   return response.status === 204 ? null : response.json();
@@ -157,7 +160,7 @@ export const engines = {
   update: async (slot, change) => {
     if (sources.engines.mode === "preview") await engines.list();
     if (sources.engines.mode !== "live") {
-      throw new PpmaError(503, "HyperAgent is not connected. Open PPMA from its desktop app and retry Save.");
+      throw new PpmaError(503, "PPMA is not ready. Open or restart its desktop app and retry Save.");
     }
     return call("PUT", `/_local/engines/${slot}`, change);
   },
@@ -170,7 +173,7 @@ export const engines = {
   },
   test: async (slot) => {
     if (sources.engines.mode !== "live") {
-      throw new PpmaError(503, "HyperAgent is not connected. Save to the live backend before testing.");
+      throw new PpmaError(503, "PPMA is not ready. Save your model in the desktop app before testing.");
     }
     return call("POST", `/_local/engines/${slot}/test`);
   },

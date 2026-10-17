@@ -1,0 +1,24 @@
+"""``prompts``: the Commander's framings are the prompts doc's text, verbatim."""
+
+from pathlib import Path
+
+from ppma.core.commander import prompts
+
+DOC = Path(__file__).parents[3] / "docs" / "specs" / "epistemic-core-v0-prompts.md"
+
+
+def _quoted(doc: str) -> str:
+    """The doc's blockquote lines, unquoted, one text."""
+    lines = [line for line in doc.splitlines() if line.startswith(">")]
+    return "\n".join(line[2:] if line.startswith("> ") else line[1:] for line in lines)
+
+
+def test_the_decide_framing_is_the_prompts_doc_verbatim() -> None:
+    assert prompts.DECIDE_FRAMING.strip() in _quoted(DOC.read_text(encoding="utf-8"))
+
+
+def test_the_decide_framing_says_where_ui_commands_go() -> None:
+    # #428: one answer sent its ask to app "ui.ask". `target` is an app id, never a command.
+    framing = prompts.DECIDE_FRAMING
+    assert "never a command name" in framing
+    assert "the app the event came in" in framing

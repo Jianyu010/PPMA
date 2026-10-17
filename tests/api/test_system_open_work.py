@@ -203,6 +203,7 @@ async def test_an_outcome_whose_intake_fails_keeps_its_label_answer_and_wake(
             (command.id, "answered")
         ]
         assert woke_by["work"][0]["answer"]["status"] == "rejected"
+        assert woke_by["came_in"] == ["notes"], "the outcome's app, for a ui.* reply (#434)"
 
 
 def _extract_but_not_reports(request: AskRequest) -> dict[str, Any]:
