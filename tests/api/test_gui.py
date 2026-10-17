@@ -346,6 +346,8 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
           this.events = {}; this.isConnected = true;
         }
         setAttribute(k, v) { this.attrs[k] = v; }
+        set disabled(v) { if (v) this.attrs.disabled = ""; else delete this.attrs.disabled; }
+        get disabled() { return "disabled" in this.attrs; }
         addEventListener(k, fn) { this.events[k] = fn; }
         append(c) { this.children.push(c); }
         replaceChildren() { this.children = []; }
@@ -432,9 +434,12 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
     )
     assert result.returncode == 0, result.stderr
     found = json.loads(result.stdout)
-    assert found["disabledBefore"] and found["enabledAfter"]
-    assert found["previewMessage"] and found["retainedMessage"]
-    assert found["keyRetained"] and found["writes"] == 0
+    assert found["disabledBefore"]
+    assert found["enabledAfter"]
+    assert found["previewMessage"]
+    assert found["retainedMessage"]
+    assert found["keyRetained"]
+    assert found["writes"] == 0
     assert found["probe"] == {
         "kind": "openai", "base_url": "https://gateway.example/v1",
         "model": "draft-model", "allow_insecure_http": False,
