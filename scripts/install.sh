@@ -15,21 +15,27 @@
 #   4. writes ~/.config/ppma/desktop.json and opens PPMA.
 #
 # Options (environment):
+#   PPMA_CHANNEL=stable  the newest stable version, the newest `ppma-v*` tag (default; ADR-0021
+#                        Amendment 4). Until the first tag exists it installs `main`, with a warning.
+#   PPMA_CHANNEL=main    the rolling version: `main` as it is now
+#   PPMA_REF=<ref>       pin an exact branch or tag instead of a channel
 #   PPMA_SOURCE=<path>   install from a local checkout instead of fetching (development)
-#   PPMA_REF=<ref>       branch or tag to fetch (default: main)
 #   PPMA_REPO=<repo>     owner/name on GitHub (default: Jianyu010/PPMA)
 #   PPMA_PORT=<port>     loopback port PPMA listens on (default: 8765)
 #   PPMA_NO_OPEN=1       don't open PPMA at the end
 # Flags:
 #   --uninstall          remove the app and the `ppma` command; keeps ~/.config/ppma and your data
+#   --print-ref          print the channel and the ref it would install, then stop (no install)
 #
-# Re-running upgrades in place. Your data and settings are never touched.
+# Re-running upgrades in place, within the channel. Your data and settings are never touched.
+# desktop.json records the channel, ref, version and exact commit installed (a rolling install
+# is told apart by its commit), and the desktop app's tray re-runs this script for its channel.
 
 set -eu
 
 ELECTRON_VERSION="44.4.5"
 REPO="${PPMA_REPO:-Jianyu010/PPMA}"
-REF="${PPMA_REF:-main}"
+CHANNEL="${PPMA_CHANNEL:-stable}"
 PORT="${PPMA_PORT:-8765}"
 CONFIG_DIR="$HOME/.config/ppma"
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/ppma"
@@ -75,6 +81,56 @@ if [ "${1:-}" = "--uninstall" ]; then
   exit 0
 fi
 
+# ------------------------------------------------------------------ channel -> ref
+
+# The ppma-v* tag names on GitHub, one per line, with the access the clone below uses (gh, then
+# git over https, then git over ssh, while the repo is private). Fails when none can read it.
+remote_tags() {
+  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+    gh api "repos/$REPO/git/matching-refs/tags/ppma-v" --jq '.[].ref' && return 0
+  fi
+  if command -v git >/dev/null 2>&1; then
+    GIT_TERMINAL_PROMPT=0 git ls-remote --tags --refs "https://github.com/$REPO.git" 'ppma-v*' 2>/dev/null ||
+      git ls-remote --tags --refs "git@github.com:$REPO.git" 'ppma-v*' 2>/dev/null ||
+      return 1
+  else
+    return 1
+  fi
+}
+
+# The newest stable tag (highest X.Y.Z), or nothing when there is none yet.
+newest_stable() {
+  sed -n 's|.*refs/tags/ppma-v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$|\1|p' |
+    sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1 | sed 's/^/ppma-v/'
+}
+
+if [ -n "${PPMA_SOURCE:-}" ]; then
+  CHANNEL=source
+  REF=""
+elif [ -n "${PPMA_REF:-}" ]; then
+  CHANNEL=ref
+  REF="$PPMA_REF"
+else
+  case "$CHANNEL" in
+    main) REF=main ;;
+    stable)
+      tags="$(remote_tags)" ||
+        die "couldn't list $REPO's tags. While the repo is private you need GitHub access: 'gh auth login' or an ssh key."
+      REF="$(printf '%s\n' "$tags" | newest_stable)"
+      if [ -z "$REF" ]; then
+        warn "no stable version (ppma-v* tag) yet; installing the rolling version (main) instead"
+        REF=main
+      fi
+      ;;
+    *) die "unknown PPMA_CHANNEL '$CHANNEL' (stable or main)" ;;
+  esac
+fi
+
+if [ "${1:-}" = "--print-ref" ]; then
+  printf '%s %s\n' "$CHANNEL" "$REF"
+  exit 0
+fi
+
 need curl
 need unzip
 
@@ -101,7 +157,7 @@ if [ -n "${PPMA_SOURCE:-}" ]; then
   say "Using PPMA from $SRC"
 else
   SRC="$WORK/ppma"
-  say "Fetching PPMA ($REPO@$REF)"
+  say "Fetching PPMA ($REPO@$REF, channel: $CHANNEL)"
   if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
     gh repo clone "$REPO" "$SRC" -- --quiet --depth 1 --branch "$REF"
   elif GIT_TERMINAL_PROMPT=0 git clone --quiet --depth 1 --branch "$REF" "https://github.com/$REPO.git" "$SRC" 2>/dev/null; then
@@ -113,6 +169,28 @@ else
   fi
 fi
 [ -f "$SRC/desktop/main.js" ] || die "$SRC has no desktop/ shell (is PPMA_REF older than the desktop app?)"
+# What exactly is installed: a rolling install is told apart by its commit (ADR-0021 Amendment 4).
+COMMIT="$(git -C "$SRC" rev-parse HEAD 2>/dev/null || true)"
+VERSION="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "$SRC/pyproject.toml" | head -n 1)"
+
+# Quit the running app first: it stops its sidecar, which must not keep serving from the tool
+# environment `uv tool install --force` is about to replace (also when the tray started this).
+quit_app() {
+  if [ "$PLATFORM" = darwin ]; then
+    osascript -e 'quit app "PPMA"' >/dev/null 2>&1 || true
+    pattern="$APP_DIR/Contents/MacOS/"
+  else
+    pkill -TERM -f "$APP_DIR/electron" 2>/dev/null || true
+    pattern="$APP_DIR/electron"
+  fi
+  # The app waits up to 8 s for its sidecar to stop (#495); give it a little more.
+  i=0
+  while pgrep -f "$pattern" >/dev/null 2>&1 && [ "$i" -lt 12 ]; do
+    sleep 1
+    i=$((i + 1))
+  done
+}
+quit_app
 
 say "Installing the ppma command"
 # Install from wheels, not the source tree: the bridge is a path source outside the workspace
@@ -154,12 +232,15 @@ unzip -q "$CACHE_DIR/$ZIP" -d "$WORK/electron"
 copy_shell() { # $1 = resources dir
   rm -rf "$1/app" "$1/default_app.asar"
   mkdir -p "$1/app"
-  cp "$SRC/desktop/package.json" "$SRC/desktop/main.js" "$SRC/desktop/preload.js" "$SRC/desktop/sidecar.js" "$SRC/desktop/logfile.js" "$SRC/desktop/backup.js" \
-    "$SRC/desktop/trayTemplate.png" "$SRC/desktop/trayTemplate@2x.png" "$1/app/"
+  # Every module by glob, not by name: the tray's update runs the installer of the version being
+  # replaced, which must still copy a module the fetched main.js requires (and a pinned older ref
+  # lacks the newer ones).
+  cp "$SRC/desktop/package.json" "$SRC/desktop"/*.js "$SRC/desktop"/trayTemplate*.png "$1/app/"
+  # The installer itself, so the app can update within its channel (tray -> Update PPMA).
+  if [ -f "$SRC/scripts/install.sh" ]; then cp "$SRC/scripts/install.sh" "$1/app/install.sh"; fi
 }
 
 if [ "$PLATFORM" = darwin ]; then
-  osascript -e 'quit app "PPMA"' >/dev/null 2>&1 || true
   mkdir -p "$HOME/Applications"
   rm -rf "$APP_DIR"
   mv "$WORK/electron/Electron.app" "$APP_DIR"
@@ -184,7 +265,6 @@ if [ "$PLATFORM" = darwin ]; then
   xattr -dr com.apple.quarantine "$APP_DIR" 2>/dev/null || true
   touch "$APP_DIR"
 else
-  pkill -TERM -f "$APP_DIR/electron" 2>/dev/null && sleep 2 || true
   rm -rf "$APP_DIR"
   mkdir -p "$(dirname "$APP_DIR")"
   mv "$WORK/electron" "$APP_DIR"
@@ -233,19 +313,46 @@ if [ -f "$CONFIG_DIR/desktop.json" ]; then
   # A config written before "auth" existed ran its sidecar on dev auth; keep that on upgrade.
   if [ -n "$old_auth" ]; then AUTH="$old_auth"; else AUTH="dev"; fi
 fi
-EXTRA=""
-[ -n "$CLAUDE_DIR" ] && EXTRA="$EXTRA,
-  \"path\": \"$CLAUDE_DIR\""
-cat >"$CONFIG_DIR/desktop.json" <<EOF
-{
-  "ppma": "$PPMA_BIN",
-  "port": $PORT,
-  "auth": "$AUTH",
-  "agent": "$AGENT"$EXTRA
-}
-EOF
+# Merge into desktop.json with the Python ppma was just installed with: settings the app wrote
+# (backup_dir, agent_trust, ...) survive an upgrade, which the app itself now starts.
+PPMA_PY="$(uv tool dir)/ppma/bin/python"
+[ -x "$PPMA_PY" ] || die "ppma's Python was not installed where expected ($PPMA_PY)"
+"$PPMA_PY" - "$CONFIG_DIR/desktop.json" "$PPMA_BIN" "$PORT" "$AUTH" "$AGENT" "$CLAUDE_DIR" \
+  "$CHANNEL" "$REF" "$COMMIT" "$VERSION" "${PPMA_SOURCE:+$SRC}" <<'PY'
+import json, os, sys
+from datetime import datetime, timezone
 
-say "PPMA is installed (agent: $AGENT; data: ~/.local/share/ppma)."
+path, ppma, port, auth, agent, claude_dir, channel, ref, commit, version, source = sys.argv[1:]
+try:
+    with open(path, encoding="utf-8") as handle:
+        config = json.load(handle)
+except (OSError, ValueError):
+    config = {}
+if not isinstance(config, dict):
+    config = {}
+config.update({"ppma": ppma, "port": int(port), "auth": auth, "agent": agent})
+if claude_dir:
+    config["path"] = claude_dir
+config["install"] = {
+    "channel": channel,
+    "ref": ref or None,
+    "commit": commit or None,
+    "version": version or None,
+    "source": source or None,
+    "installed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+}
+temporary = f"{path}.{os.getpid()}.tmp"
+with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
+    json.dump(config, handle, indent=2)
+    handle.write("\n")
+os.replace(temporary, path)
+PY
+
+case "$CHANNEL" in
+  source) INSTALLED="from $SRC" ;;
+  *) INSTALLED="$REF (channel: $CHANNEL)" ;;
+esac
+say "PPMA $VERSION is installed: $INSTALLED${COMMIT:+, commit $(printf '%.12s' "$COMMIT")} (data: ~/.local/share/ppma)."
 if [ "$PLATFORM" = darwin ]; then
   echo "    Open it from ~/Applications/PPMA.app (or Spotlight: PPMA)."
 else

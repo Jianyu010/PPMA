@@ -432,6 +432,44 @@ def test_a_success_whose_check_fails_is_set_back_and_the_error_raised() -> None:
     assert [state for _, state, _ in gh.posted] == ["success", "pending"]
 
 
+class _SecondPrOpensDuringWrite(FakeGitHub):
+    """Another PR with the same head opens between the judged reads and the success write."""
+
+    def open_pulls_with_head(self, sha: str) -> list[int]:
+        return [7, 9] if self.posted else [7]
+
+
+def test_a_shared_head_that_appears_during_the_write_is_repaired() -> None:
+    gh = _SecondPrOpensDuringWrite()
+    auto(gh, 7, REQUIRED, "run")
+    assert [state for _, state, _ in gh.posted] == ["success", "pending"]
+    assert "open PR #9" in gh.posted[-1][2]
+
+
+def test_a_shared_head_is_repaired_even_when_this_pr_moved_on() -> None:
+    gh = _SecondPrOpensDuringWrite()
+    gh.later, gh.later_from = {"head": {"sha": "c" * 40}}, 3  # a new commit lands after the write
+    auto(gh, 7, REQUIRED, "run")
+    assert [(sha, state) for sha, state, _ in gh.posted] == [(SHA, "success"), (SHA, "pending")]
+
+
+class _HeadsReadFails(FakeGitHub):
+    """GitHub fails the shared-head read that checks a success write."""
+
+    def open_pulls_with_head(self, sha: str) -> list[int]:
+        if self.posted:
+            raise urllib.error.URLError("connection reset")
+        return [7]
+
+
+def test_a_failed_shared_head_check_sets_the_success_back() -> None:
+    gh = _HeadsReadFails()
+    with pytest.raises(urllib.error.URLError):
+        auto(gh, 7, REQUIRED, "run")
+    assert [state for _, state, _ in gh.posted] == ["success", "pending"]
+    assert UNCHECKED in gh.posted[-1][2]
+
+
 def test_a_conflict_seen_before_the_write_posts_no_success() -> None:
     gh = FakeGitHub()
     gh.later = {"mergeable": False}

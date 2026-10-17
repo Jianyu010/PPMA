@@ -7,9 +7,13 @@
 #   dated CHANGELOG.md section, tag the merged release PR's head and publish the GitHub Release.
 # - prepare (schedule and dispatch): while a release is owed, open the release PR on the newest
 #   main commit whose Nightly ran the soak and the live tests and passed, or move the open one
-#   to a newer candidate (never one with `ready`); with no candidate, an issue says so and the next
-#   day tries again. The PR is opened with PPMA_MERGE_TOKEN: one opened with the workflow's token
-#   would start no workflows, so it could never get tier 1 or `ready`.
+#   to a newer candidate (never one with `ready`). The candidate first passes the upgrade test from
+#   the newest `ppma-v*` tag (scripts/ci_upgrade.py: both installed from API tarballs with uv, the
+#   old one seeds a data dir on the fake agent, the candidate takes it over, backs up and restores
+#   the old copy; skipped before the first tag). Both are main's commits, never PR code, and the
+#   result is the PR's evidence. With no candidate, or one that fails the upgrade test, an issue
+#   says so and the next day tries again. The PR is opened with PPMA_MERGE_TOKEN: one opened with
+#   the workflow's token would start no workflows, so it could never get tier 1 or `ready`.
 # Triggers: daily at 09:00 Asia/Shanghai (after the 02:00 nightly), a push to main touching the
 # version or the CHANGELOG (a merge with the merge token), and a dispatch (the merger's, after a
 # release PR it merged with the workflow's token; or a person's, with `force` to owe one today).
@@ -40,7 +44,7 @@ jobs:
   release:
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
-    timeout-minutes: 10
+    timeout-minutes: 40 # the upgrade test installs two PPMA versions
     permissions:
       actions: read # the Nightly runs that prove a candidate
       contents: write # the tag and the GitHub Release
@@ -54,7 +58,7 @@ jobs:
           REF: ${{ github.event.repository.default_branch }}
         run: |
           mkdir -p "$RUNNER_TEMP/release/scripts"
-          for f in ci_gate.py ci_release.py; do
+          for f in ci_gate.py ci_release.py ci_upgrade.py; do
             curl -fsSL --connect-timeout 10 --max-time 30 --retry 5 --retry-delay 2 --retry-all-errors \
               -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
               -o "$RUNNER_TEMP/release/scripts/$f" \
