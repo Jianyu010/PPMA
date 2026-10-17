@@ -7,7 +7,7 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field
 
 Slot = Literal["main", "system1"]
-Kind = Literal["openai", "claude-code"]
+Kind = Literal["openai", "claude-code", "codex", "opencode"]
 
 
 class EngineUpdate(BaseModel):
@@ -44,3 +44,5 @@ class EngineSettings(Protocol):
     def update(self, slot: Slot, change: EngineUpdate) -> EngineView: ...
 
     async def test(self, slot: Slot) -> EngineView: ...
+
+    async def refresh_health(self) -> list[EngineView]: ...

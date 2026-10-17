@@ -63,108 +63,83 @@ def test_every_module_parses_as_an_es_module() -> None:
 
 
 
+def test_model_gui_removes_disconnect_and_keeps_original_controls() -> None:
+    model = (ASSETS / "js" / "model.js").read_text(encoding="utf-8")
+    assert "Confirm disconnect" not in model
+    assert '"Disconnect"' not in model
+    assert '"Save"' in model
+    assert '"Test connection"' in model
+    assert "Include a System-1 model" in model
+    assert "window.setInterval(tick, 1000)" in model
+    assert "data-engine-status" in model
+    assert "label.textContent" in model
+    assert "statusPill(view, slot)" in model
+    assert "Connected" in model and "Disconnected" in model
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
-def test_model_disconnect_is_secondary_and_requires_confirmation() -> None:
-    """Disconnect is not the primary action and never clears the model on one click."""
-    client_module = (ASSETS / "js" / "client.js").as_uri()
-    model_module = (ASSETS / "js" / "model.js").as_uri()
+def test_model_gui_live_status_refresh_does_not_redraw_inputs() -> None:
+    """At 1 Hz the GUI changes status labels, not unsaved editor fields."""
+    model = (ASSETS / "js" / "model.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
     script = """
       class TestNode {
-        constructor(tag, value = null) {
-          this.tag = tag;
-          this.value = value;
-          this.children = [];
-          this.attrs = {};
-          this.events = {};
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = [];
+          this.events = {}; this.attrs = {}; this.isConnected = true;
         }
-        setAttribute(name, value) { this.attrs[name] = value; }
-        addEventListener(name, listener) { this.events[name] = listener; }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener(name, cb) { this.events[name] = cb; }
         append(child) { this.children.push(child); }
         replaceChildren() { this.children = []; }
-        get textContent() {
-          return this.value ?? this.children.map(child => child.textContent).join("");
+        closest() { return null; }
+        querySelector(query) {
+          if (query === ".engine-status-label")
+            return this.flatten().find(n => n.className === "engine-status-label") || null;
+          const slot = query.match(/main|system1/)?.[0];
+          return this.flatten().find(n => n.attrs["data-engine-status"] === slot) || null;
         }
+        flatten() { return [this, ...this.children.flatMap(n =>
+          typeof n.flatten === "function" ? n.flatten() : [])]; }
+        set textContent(value) { this.text = value; this.children = []; }
+        get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
       }
       globalThis.Node = TestNode;
-      globalThis.document = {
-        createElement: tag => new TestNode(tag),
-        createTextNode: value => new TestNode("#text", value),
+      globalThis.document = { createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text) };
+      globalThis.window = { location: { search: "" },
+        setInterval: fn => { globalThis.tick = fn; return 1; },
+        clearInterval: () => {} };
+      const original = {slot:"main",kind:"openai",base_url:"https://model.test/v1",
+        model:"test",has_api_key:true,status:"works"};
+      let reads=0;
+      globalThis.fetch = async (url) => {
+        if (url !== "/_local/engines" && url !== "/_local/engines/health")
+          throw new Error("Unexpected URL: " + url);
+        reads++;
+        const main = reads === 1 ? original : {...original,status:"failing"};
+        return new Response(JSON.stringify([main, {slot:"system1",kind:null,
+          status:"not_configured"}]), {status:200});
       };
-      globalThis.window = { location: { search: "" } };
-      const saved = {
-        slot: "main", kind: "openai", base_url: "https://example.test/v1",
-        model: "test-model", has_api_key: true, status: "works",
-      };
-      const system1 = { slot: "system1", kind: null, status: "not_configured" };
-      const updates = [];
-      globalThis.fetch = async (path, options) => {
-        if (path === "/_local/engines") {
-          return new Response(JSON.stringify([saved, system1]), { status: 200 });
-        }
-        if (path === "/_local/engines/main" && options.method === "PUT") {
-          updates.push(JSON.parse(options.body));
-          return new Response(JSON.stringify({ ...saved, kind: null,
-            has_api_key: false, status: "not_configured" }), { status: 200 });
-        }
-        throw new Error("unexpected call: " + options.method + " " + path);
-      };
-      const { setSetupToken } = await import(__CLIENT_MODULE__);
+      const {setSetupToken} = await import(__CLIENT__);
       setSetupToken("test-owner-token");
-      const { renderModel } = await import(__MODEL_MODULE__);
+      const {renderModel} = await import(__MODEL__);
       const root = new TestNode("root");
       renderModel(root);
-      await new Promise(resolve => setImmediate(resolve));
-      function flatten(node) {
-        return [node, ...node.children.flatMap(flatten)];
-      }
-      function button(name) {
-        return flatten(root).find(node =>
-          node.tag === "button" && node.textContent === name
-        );
-      }
-      const originalActions = Boolean(button("Save") && button("Test connection"));
-      const disconnect = button("Disconnect");
-      const quietClass = disconnect?.className === "link-btn model-disconnect";
-      disconnect.events.click();
-      const firstClickCalls = updates.length;
-      const confirm = Boolean(button("Confirm disconnect"));
-      const explanation = flatten(root).some(node =>
-        node.tag === "p" && node.textContent.includes("saved API key")
-      );
-      button("Cancel").events.click();
-      const cancelledWithoutChange = updates.length === 0
-        && Boolean(button("Disconnect"))
-        && !button("Confirm disconnect");
-      button("Disconnect").events.click();
-      button("Confirm disconnect").events.click();
-      await new Promise(resolve => setImmediate(resolve));
-      console.log(JSON.stringify({
-        originalActions, quietClass, firstClickCalls, confirm, explanation,
-        cancelledWithoutChange, finalCalls: updates.length,
-        cleared: updates[0]?.kind === null,
-        hiddenOnceDisconnected: !button("Disconnect"),
-      }));
-    """
-    script = script.replace("__CLIENT_MODULE__", json.dumps(client_module))
-    script = script.replace("__MODEL_MODULE__", json.dumps(model_module))
+      await new Promise(r => setImmediate(r));
+      const input = root.flatten().find(n => n.tag === "input" && n.attrs.name === "model");
+      const initial = root.querySelector('[data-engine-status="main"]')?.textContent;
+      await globalThis.tick();
+      const current = root.querySelector('[data-engine-status="main"]')?.textContent;
+      console.log(JSON.stringify({initial, current, sameInput:
+        root.flatten().includes(input), noDisconnect: !root.flatten().some(n =>
+        n.tag === "button" && n.textContent === "Disconnect"), reads}));
+    """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
     result = subprocess.run(
-        ["node", "--input-type=module"],
-        input=script,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
+        ["node", "--input-type=module"], input=script,
+        capture_output=True, text=True, check=False, timeout=30,
     )
     assert result.returncode == 0, result.stderr
     observed = json.loads(result.stdout)
-    assert observed == {
-        "originalActions": True,
-        "quietClass": True,
-        "firstClickCalls": 0,
-        "confirm": True,
-        "explanation": True,
-        "cancelledWithoutChange": True,
-        "finalCalls": 1,
-        "cleared": True,
-        "hiddenOnceDisconnected": True,
-    }
+    assert observed == {"initial":"Connected", "current":"Disconnected",
+                        "sameInput":True, "noDisconnect":True, "reads":2}

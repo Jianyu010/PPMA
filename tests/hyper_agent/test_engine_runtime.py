@@ -229,3 +229,114 @@ def test_insecure_remote_http_requires_explicit_consent(tmp_path: Path) -> None:
         )
     with pytest.raises(ValueError, match="System-1"):
         manager.update("system1", EngineUpdate(kind="claude-code"))
+
+
+@pytest.mark.anyio
+async def test_live_health_poll_detects_failure_and_recovery_without_erasing_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ppma.bootstrap import engine_runtime
+
+    keychain = MemorySecrets()
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=keychain)
+    monkeypatch.setattr(
+        manager, "_build", lambda value, secret: ReplyAgent(value["model"])
+        if value["kind"] else None,
+    )
+    results = iter([(True, None), (False, "unreachable"), (True, None)])
+    calls = []
+
+    def fake_models(url: str, model: str, key: str | None):
+        calls.append((url, model, key))
+        return next(results)
+
+    monkeypatch.setattr(engine_runtime, "_model_ready", fake_models)
+    monkeypatch.setattr(engine_runtime, "HEALTH_INTERVAL", 0.0)
+    manager.update(
+        "main", EngineUpdate(kind="openai", base_url="https://models.test/v1",
+                             model="test", api_key="private-test-key")
+    )
+    statuses = [(await manager.refresh_health())[0].status for _ in range(3)]
+    assert statuses == ["works", "failing", "works"]
+    assert len(calls) == 3
+    assert all(key == "private-test-key" for _, _, key in calls)
+    assert keychain.data["main"] == "private-test-key"
+    assert manager.views()[0].model == "test"
+
+
+@pytest.mark.anyio
+async def test_manager_hot_swaps_providers_on_the_same_core_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(
+        manager, "_build",
+        lambda value, secret: ReplyAgent(value.get("model") or value["kind"])
+        if value["kind"] else None,
+    )
+    stable = manager.agent
+    manager.update(
+        "main", EngineUpdate(kind="openai", base_url="https://models.test/v1",
+                             model="first", api_key="test-key")
+    )
+    first = await stable.ask(_ask())
+    manager.update("main", EngineUpdate(kind="codex", model="second"))
+    second = await stable.ask(_ask())
+    assert manager.agent is stable
+    assert first.provenance.adapter == "first"
+    assert second.provenance.adapter == "second"
+    assert manager.views()[0].kind == "codex"
+
+
+def test_cli_kinds_are_accepted_by_config_and_excluded_from_system1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(
+        manager, "_build", lambda value, secret: ReplyAgent(value["kind"])
+        if value["kind"] else None,
+    )
+    for kind in ("codex", "opencode"):
+        saved = manager.update("main", EngineUpdate(kind=kind))
+        assert saved.kind == kind
+        assert not saved.has_api_key
+    with pytest.raises(ValueError, match="System-1"):
+        manager.update("system1", EngineUpdate(kind="codex"))
+
+
+@pytest.mark.anyio
+async def test_old_health_result_cannot_overwrite_a_new_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from ppma.bootstrap import engine_runtime
+
+    keychain = MemorySecrets()
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=keychain)
+    monkeypatch.setattr(
+        manager, "_build", lambda value, secret: ReplyAgent(value["kind"])
+        if value["kind"] else None,
+    )
+    entered = threading.Event()
+    release = threading.Event()
+
+    def stale_probe(url: str, model: str, key: str | None):
+        entered.set()
+        assert release.wait(3)
+        return (False, "old gateway disconnected")
+
+    monkeypatch.setattr(engine_runtime, "_model_ready", stale_probe)
+    manager.update(
+        "main", EngineUpdate(kind="openai", base_url="https://old.test/v1",
+                             model="old", api_key="test-key")
+    )
+    pending = asyncio.create_task(manager.refresh_health())
+    assert await asyncio.to_thread(entered.wait, 3)
+    manager.update("main", EngineUpdate(kind="codex"))
+    release.set()
+    await pending
+    current = manager.views()[0]
+    assert current.kind == "codex"
+    assert current.status == "untested"
+    assert current.detail is None

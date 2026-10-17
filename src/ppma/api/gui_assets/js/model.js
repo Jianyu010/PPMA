@@ -33,14 +33,14 @@ export const MAIN_KINDS = [
 ];
 
 const STATUS_TEXT = {
-  not_configured: "Not set up",
-  untested: "Saved, not tested",
-  works: "Works",
-  failing: "Failing",
+  not_configured: "Not configured",
+  untested: "Checking…",
+  works: "Connected",
+  failing: "Disconnected",
 };
 
 export function renderModel(root) {
-  const state = { loaded: false, main: null, system1: null, s1Enabled: false, busy: null, message: null, confirmDisconnect: null };
+  const state = { loaded: false, main: null, system1: null, s1Enabled: false, busy: null, message: null };
 
   const load = async () => {
     try {
@@ -55,7 +55,56 @@ export function renderModel(root) {
     form.main.kind = state.main?.kind ?? "claude-code";
     state.loaded = true;
     draw();
+    // Refresh only the status light: never redraw or reset unsaved URL/key input.
+    // Stop the timer as soon as the settings sheet is hidden or replaced.
+    if (root.isConnected && !root.closest("[hidden]")) {
+      const tick = async () => {
+        if (!root.isConnected || root.closest("[hidden]")) {
+          window.clearInterval(pollTimer);
+          return;
+        }
+        if (state.busy !== null || polling) return;
+        polling = true;
+        try {
+          const views = await engines.health();
+          for (const slot of ["main", "system1"]) {
+            const next = views.find((item) => item.slot === slot);
+            if (!next) continue;
+            const previous = state[slot];
+            state[slot] = next;
+            const pill = root.querySelector(`[data-engine-status="${slot}"]`);
+            if (pill) {
+              pill.className = `status status-${next.status}`;
+              const label = pill.querySelector(".engine-status-label");
+              if (label) label.textContent = STATUS_TEXT[next.status] ?? next.status;
+            }
+            if (previous?.status !== next.status && state.message?.slot === slot) {
+              state.message = null;
+              root.querySelector(`[data-engine-message="${slot}"]`)?.remove();
+            }
+          }
+        } catch {
+          // The next tick may recover. Never claim an old success is still live.
+          for (const slot of ["main", "system1"]) {
+            if (!state[slot]?.kind) continue;
+            state[slot] = { ...state[slot], status: "failing" };
+            const pill = root.querySelector(`[data-engine-status="${slot}"]`);
+            if (pill) {
+              pill.className = "status status-failing";
+              const label = pill.querySelector(".engine-status-label");
+              if (label) label.textContent = "Disconnected";
+            }
+          }
+        } finally {
+          polling = false;
+        }
+      };
+      pollTimer = window.setInterval(tick, 1000);
+    }
   };
+
+  let pollTimer = null;
+  let polling = false;
 
   // Form values survive redraws: we read them back from the DOM before re-rendering.
   const form = { main: {}, system1: {} };
@@ -100,7 +149,6 @@ export function renderModel(root) {
               onchange: (event) => {
                 values.kind = event.target.value;
                 state.message = null;
-                state.confirmDisconnect = null;
                 draw();
               },
             },
@@ -130,9 +178,9 @@ export function renderModel(root) {
           "div",
           { class: "slot-head" },
           h("div", {}, h("h3", { class: "slot-title" }, title), h("p", { class: "slot-sub" }, subtitle)),
-          statusPill(view),
+          statusPill(view, slot),
         )
-      : h("div", { class: "slot-head nested-head" }, statusPill(view));
+      : h("div", { class: "slot-head nested-head" }, statusPill(view, slot));
     return h(
       "section",
       { class: title ? "slot" : "slot nested" },
@@ -148,39 +196,7 @@ export function renderModel(root) {
         { class: "row" },
         h("button", { class: "btn btn-primary", type: "button", disabled: state.busy !== null, onclick: () => save(slot) }, state.busy === `save-${slot}` ? "Saving…" : "Save"),
         h("button", { class: "btn", type: "button", disabled: state.busy !== null || !view.kind, onclick: () => test(slot) }, state.busy === `test-${slot}` ? "Testing…" : "Test connection"),
-        view.kind &&
-          h("button", {
-            class: "link-btn model-disconnect",
-            type: "button",
-            disabled: state.busy !== null,
-            onclick: () => {
-              state.confirmDisconnect = slot;
-              draw();
-            },
-          }, "Disconnect"),
       ),
-      state.confirmDisconnect === slot && view.kind &&
-        h(
-          "div",
-          { class: "disconnect-confirm", role: "group", "aria-label": "Confirm model disconnect" },
-          h("p", {}, slot === "main"
-            ? "Remove this model and its saved API key? PPMA will stop using it until another model is connected."
-            : "Remove the System-1 model and its saved API key? Quick questions will use the main model."),
-          h("div", { class: "row tight" },
-            h("button", {
-              class: "btn",
-              type: "button",
-              disabled: state.busy !== null,
-              onclick: () => { state.confirmDisconnect = null; draw(); },
-            }, "Cancel"),
-            h("button", {
-              class: "btn danger",
-              type: "button",
-              disabled: state.busy !== null,
-              onclick: () => disconnect(slot),
-            }, "Confirm disconnect"),
-          ),
-        ),
     );
   };
 
@@ -234,13 +250,13 @@ export function renderModel(root) {
     return h("label", { class: "field" }, h("span", { class: "field-label" }, label), input);
   };
 
-  const statusPill = (view) => {
+  const statusPill = (view, slot) => {
     const status = view?.status ?? "not_configured";
-    return h("span", { class: `status status-${status}` }, h("span", { class: "light" }), STATUS_TEXT[status] ?? status);
+    return h("span", { class: `status status-${status}`, "data-engine-status": slot }, h("span", { class: "light" }), h("span", { class: "engine-status-label" }, STATUS_TEXT[status] ?? status));
   };
 
   const messageFor = (slot) =>
-    state.message?.slot === slot ? h("p", { class: `message ${state.message.tone}` }, state.message.text) : null;
+    state.message?.slot === slot ? h("p", { class: `message ${state.message.tone}`, "data-engine-message": slot }, state.message.text) : null;
 
   const changeFor = (slot) => {
     const values = form[slot];
@@ -293,13 +309,10 @@ export function renderModel(root) {
     );
 
   const disconnect = async (slot) => {
-    state.confirmDisconnect = null;
-    await run(slot, "save", () => engines.update(slot, { kind: null }), () => ({ slot, tone: "ok", text: "Disconnected." }));
-    // If the disconnect failed, System-1 is still in use: keep its section (and the error) visible.
-    if (slot === "system1") {
-      state.s1Enabled = Boolean(state.system1?.kind);
-      draw();
-    }
+    // System-1 checkbox off: clear only the optional slot; there is no Disconnect button.
+    await run(slot, "save", () => engines.update(slot, { kind: null }), () => ({ slot, tone: "ok", text: "System-1 disabled." }));
+    state.s1Enabled = Boolean(state.system1?.kind);
+    draw();
   };
 
   draw();
@@ -308,9 +321,6 @@ export function renderModel(root) {
 
 function describe(error, kind) {
   if (error instanceof PpmaError) {
-    if (error.status === 422 && (kind === "codex" || kind === "opencode")) {
-      return `This PPMA can't use ${kind} yet (HyperAgent #292). ${error.message}`;
-    }
     if (error.status === 503) return "Couldn't save: your system keychain is locked or unavailable.";
     return error.message;
   }

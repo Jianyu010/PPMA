@@ -45,7 +45,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Default: saved GUI engines; fake profile uses fake. openai uses PPMA_LLM_*.",
     )
     serve.add_argument(
-        "--agent-model", help="Model for --agent claude-code (default claude-sonnet-5-5)."
+        "--agent-model", help="Optional model for --agent claude-code, codex or opencode."
     )
     serve.add_argument(
         "--engine-settings",

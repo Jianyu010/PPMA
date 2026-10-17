@@ -103,3 +103,32 @@ a 403 is the correct secure response. See
 The original GUI/Model/Feed/Apps/Import assets must not be removed or
 replaced by this engine settings PR; its additive GUI smoke test is
 `tests/api/test_engine_wiring.py::test_configured_runtime_preserves_the_original_gui`.
+
+
+## Runtime switching, Codex/opencode and 1-second connection status (#292, #376)
+
+The main slot now supports `openai`, `claude-code`, `codex` and `opencode`
+behind the same `RuntimeAgent.ask` port. Changing the GUI selection and pressing
+Save persists the choice and replaces the agent used by *subsequent* Core/Mission
+requests immediately; in-flight requests finish on their previously selected
+adapter. No PPMA restart, synthetic profile or new North Contract route is used.
+Codex uses `codex exec --json --ephemeral --sandbox read-only ... -`;
+opencode uses `opencode run --format json --agent plan`. Prompts travel via
+stdin and run in the existing protected subprocess sandbox; credentials stay
+in the respective CLI's own authenticated session. CLI JSONL responses use the
+existing shape validation / one re-ask contract. CLI versions vary, and real
+login/model access must be tested manually before declaring integration ready.
+
+When the model sheet is visible, the frontend refreshes status every 1000 ms
+with no overlapping polls, updating only the status light (not input fields).
+It shows **Connected**, **Disconnected**, or **Not configured**. The separate
+Disconnect button was removed; turning off System-1 still clears that optional
+slot. `GET /_local/engines/health` performs at-most-1-Hz bounded, non-generating
+probes: OpenAI-compatible `GET /models` checks for the configured model;
+Codex/Claude Code check CLI login status; opencode lists authenticated
+providers. Probe failures do not mutate settings or remove API credentials.
+An API gateway without `/models` discovery cannot be verified cheaply and
+will read Disconnected until support for an alternate safe check is added;
+manual **Test connection** still performs an actual inference. Successful
+discovery/login is not a guarantee that a later full inference will succeed.
+No automatic 1-Hz paid inference is performed.

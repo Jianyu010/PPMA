@@ -7,11 +7,16 @@ this module never changes Core state or the North Contract.
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import threading
+import time
+import urllib.request
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,6 +26,9 @@ from urllib.parse import urlsplit
 from ppma.api.auth import owner_token
 from ppma.hyper_agent.adapters.agents._media import FileResolver
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
+from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent
+from ppma.hyper_agent.adapters.agents._sandbox import SandboxUnavailable, sandboxed
+from ppma.hyper_agent.adapters.agents._subprocess import scrub_env
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
@@ -30,6 +38,69 @@ from ppma.hyper_agent.ports.settings import EngineUpdate, EngineView, Slot
 SLOTS: tuple[Slot, ...] = ("main", "system1")
 KEYCHAIN_SERVICE = "PPMA HyperAgent"
 DEFAULT_PATH = Path.home() / ".config" / "ppma" / "engines.json"
+HEALTH_TIMEOUT = 0.8
+HEALTH_INTERVAL = 1.0
+# Health probes never invoke a billable inference prompt.
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str,
+                         headers: Any, newurl: str) -> None:
+        return None
+
+
+def _model_ready(base_url: str, model: str, secret: str | None) -> tuple[bool, str | None]:
+    """Authentication-aware, non-generating /models discovery probe (bounded)."""
+    url = base_url.rstrip("/") + "/models"
+    headers = {"Accept": "application/json"}
+    if secret:
+        headers["Authorization"] = f"Bearer {secret}"
+    request = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.build_opener(_NoRedirect()).open(
+            request, timeout=HEALTH_TIMEOUT
+        ) as response:
+            data = json.loads(response.read(65_537))
+        if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+            return False, "Model discovery unavailable (use Test connection)"
+        ids = [entry.get("id") for entry in data["data"] if isinstance(entry, dict)]
+        return (True, None) if model in ids else (False, "Configured model not listed")
+    except (OSError, ValueError, TypeError):
+        return False, "Model discovery unreachable (use Test connection)"
+
+
+def _cli_ready(kind: str, hidden: Path) -> tuple[bool, str | None]:
+    """Check CLI login without starting inference or exposing provider output."""
+    command = {
+        "claude-code": ("claude", "auth", "status"),
+        "codex": ("codex", "login", "status"),
+        "opencode": ("opencode", "auth", "list"),
+    }[kind]
+    if shutil.which(command[0]) is None:
+        return False, f"{command[0]} CLI is not installed"
+    try:
+        argv = sandboxed(command, (hidden,), environ=os.environ)
+        result = subprocess.run(
+            argv, capture_output=True, check=False, timeout=HEALTH_TIMEOUT,
+            env=scrub_env(os.environ),
+        )
+    except (OSError, subprocess.TimeoutExpired, SandboxUnavailable):
+        return False, "CLI login check unavailable or timed out"
+    if result.returncode != 0:
+        return False, f"{command[0]} is not logged in"
+    if kind == "claude-code":
+        try:
+            status = json.loads(result.stdout)
+        except ValueError:
+            status = {}
+        if isinstance(status, dict) and status.get("loggedIn") is False:
+            return False, "claude is not logged in"
+    if kind == "opencode":
+        # Empty credentials are not a usable login. Never show credential output.
+        listed = result.stdout.decode("utf-8", errors="replace").strip()
+        if not listed or "0 credentials" in listed.lower() or "no credentials" in listed.lower():
+            return False, "No authenticated opencode provider"
+    return True, None
+
 
 
 class SecretStore(Protocol):
@@ -120,16 +191,16 @@ def _url(value: str, *, allow_insecure_http: bool) -> str:
 
 
 def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
-    if slot == "system1" and value.kind == "claude-code":
+    if slot == "system1" and value.kind in {"claude-code", "codex", "opencode"}:
         raise ValueError("System-1 supports OpenAI-compatible APIs only")
     if value.kind is None:
         if value.api_key or value.base_url or value.model:
             raise ValueError("An unconfigured slot cannot have API settings")
         return {"kind": None}
-    if value.kind == "claude-code":
+    if value.kind in {"claude-code", "codex", "opencode"}:
         if value.api_key or value.base_url:
-            raise ValueError("Claude Code uses local CLI login, not an API URL or key")
-        return {"kind": "claude-code", "model": value.model or None}
+            raise ValueError("CLI models use local login, not an API URL or key")
+        return {"kind": value.kind, "model": value.model or None}
     if not value.base_url or not value.model or not value.model.strip():
         raise ValueError("OpenAI-compatible engines require a base URL and model")
     return {
@@ -157,6 +228,8 @@ class EngineManager:
         self._secrets: SecretStore = secrets if secrets is not None else OSKeychain()
         self._clock = clock
         self._guard = threading.RLock()
+        self._health_lock = asyncio.Lock()
+        self._last_health: dict[str, float] = {slot: 0.0 for slot in SLOTS}
         self.agent = RuntimeAgent()
         self.agent.bind_status(self._record)
         self._config: dict[str, dict[str, Any]] = {slot: {"kind": None} for slot in SLOTS}
@@ -177,6 +250,9 @@ class EngineManager:
                 files=self._files,
                 hidden=(self.path.parent,),
             )
+        if value["kind"] in {"codex", "opencode"}:
+            return CliAgent(value["kind"], model=value.get("model"), clock=self._clock,
+                            hidden=(self.path.parent,), files=self._files)
         client = LLMClient(base_url=value["base_url"], model=value["model"], api_key=secret)
         return OpenAIAgent(client, clock=self._clock, files=self._files)
 
@@ -294,6 +370,7 @@ class EngineManager:
             self._has_key[slot] = bool(new_secret)
             self._status[slot] = "untested" if replacement is not None else "not_configured"
             self._detail[slot] = None
+            self._last_health[slot] = 0.0
             self.agent.replace(slot, replacement)
             return self._view(slot)
 
@@ -301,6 +378,50 @@ class EngineManager:
         with self._guard:
             self._status[slot] = "works" if ok else "failing"
             self._detail[slot] = None if ok else "The last model request failed"
+
+
+    async def refresh_health(self) -> list[EngineView]:
+        """Refresh per-slot readiness, at most once a second without inference calls.
+
+        Multiple browser polls share one in-flight probe. Each result is bound to
+        the exact selected adapter, so an old response cannot override a hot swap.
+        """
+        if self._health_lock.locked():
+            return self.views()
+        async with self._health_lock:
+            for slot in SLOTS:
+                with self._guard:
+                    config = dict(self._config[slot])
+                    chosen = self.agent.selected(slot)
+                    old = self._last_health[slot]
+                if config["kind"] is None or chosen is None:
+                    continue
+                now = time.monotonic()
+                if old and now - old < HEALTH_INTERVAL:
+                    continue
+                with self._guard:
+                    if self.agent.selected(slot) is chosen:
+                        self._status[slot] = "untested"
+                try:
+                    if config["kind"] == "openai":
+                        try:
+                            key = await asyncio.to_thread(self._secrets.get, slot)
+                        except RuntimeError:
+                            result = (False, "OS keychain is unavailable")
+                        else:
+                            result = await asyncio.to_thread(
+                                _model_ready, config["base_url"], config["model"], key
+                            )
+                    else:
+                        result = await asyncio.to_thread(_cli_ready, config["kind"], self.path.parent)
+                except Exception:
+                    result = (False, "Readiness probe failed")
+                with self._guard:
+                    if self.agent.selected(slot) is chosen:
+                        self._status[slot] = "works" if result[0] else "failing"
+                        self._detail[slot] = result[1]
+                        self._last_health[slot] = time.monotonic()
+            return self.views()
 
     async def test(self, slot: Slot) -> EngineView:
         with self._guard:

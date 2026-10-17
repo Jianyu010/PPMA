@@ -60,6 +60,12 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
         response.headers["Cache-Control"] = "no-store"
         return manager.views()
 
+    @router.get("/_local/engines/health", response_model=list[EngineView])
+    async def engine_health(response: Response) -> list[EngineView]:
+        """Opt-in bounded readiness probes; plain settings reads stay offline."""
+        response.headers["Cache-Control"] = "no-store"
+        return await manager.refresh_health()
+
     @router.put("/_local/engines/{slot}", response_model=EngineView)
     def update_engine(slot: Slot, payload: EngineUpdate, response: Response) -> EngineView:
         response.headers["Cache-Control"] = "no-store"
