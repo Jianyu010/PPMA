@@ -1,7 +1,6 @@
 # Tier 1 of the layered CI (ADR-0021, amending ADR-0010): `make check`, on PRs that are ready for
-# review and every push to them (drafts are skipped), on pushes to main, and on the merger's
-# dispatch on `merge-queue/staging` (main + the batch about to land; ADR-0021 Amendment 4). The
-# nightly reuses it (workflow_call). One step per target so the failing check is obvious; every step runs even if an
+# review and every push to them (drafts are skipped), and on pushes to main. The nightly reuses it
+# (workflow_call). One step per target so the failing check is obvious; every step runs even if an
 # earlier one failed, so you see all problems at once. PR hygiene is .github/workflows/hygiene.yml;
 # the `ready` label and `merge-gate` are .github/workflows/gate.yml and gate-queue.yml.
 name: CI
@@ -11,7 +10,6 @@ on:
     types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
   push:
     branches: [main]
-  workflow_dispatch: # the merger, on merge-queue/staging (scripts/ci_merge.py)
   workflow_call:
 
 concurrency:
@@ -28,10 +26,24 @@ jobs:
     runs-on: [self-hosted, ppma-ci] # hp-laptop bridge while hosted runners are blocked (#342)
     timeout-minutes: 30
     steps:
-      # fetch-depth: 0 so `contracts-v*` tags are available to the breaking-change gate.
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
+      # No git from github.com (#518): hp-laptop often reaches api.github.com and codeload while
+      # github.com times out (#342, #499). The tree is the API tarball at github.sha (for a PR
+      # its merge commit, as actions/checkout took). The job's read-only token is passed only to
+      # the steps that call the API, and nothing keeps it (as `persist-credentials: false`).
+      - name: Fetch the tree (API tarball, no git)
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          curl -sSfL --connect-timeout 10 --max-time 120 --retry 5 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            -o "$RUNNER_TEMP/tree.tar.gz" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA"
+          tar -xzf "$RUNNER_TEMP/tree.tar.gz" -C "$GITHUB_WORKSPACE" --strip-components=1 \
+            --no-same-owner
+          rm -f "$RUNNER_TEMP/tree.tar.gz"
 
       - uses: astral-sh/setup-uv@v7
         if: ${{ runner.environment == 'github-hosted' }}
@@ -83,6 +95,19 @@ jobs:
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: make contracts-check
 
-      - name: Contract breaking change (make contracts-breaking)
+      # The breaking-change gate's `contracts-v*` tags and base openapi.json, also by API.
+      - name: Contract tags (API, no git)
+        id: tags
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
-        run: make contracts-breaking
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 scripts/ci_api.py contract-tags
+          --head "$GITHUB_SHA" --out "$RUNNER_TEMP/contract-tags"
+
+      - name: Contract breaking change (make contracts-breaking)
+        if: >-
+          ${{ !cancelled() && steps.sync.outcome == 'success'
+          && steps.tags.outcome == 'success' }}
+        run: make contracts-breaking BREAKING_ARGS="--tags-dir $RUNNER_TEMP/contract-tags"

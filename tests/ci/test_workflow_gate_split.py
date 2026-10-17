@@ -70,11 +70,7 @@ def test_queue_jobs_start_only_on_runs_that_can_change_a_gate() -> None:
     assert f"group: {group}" in auto
     assert "cancel-in-progress: true" in auto
     assert "group: merge-queue\n      cancel-in-progress: false" in merge
-    # the merger wakes on a PR's success or review, a Gate run, main moving or a staging run
-    # ending (ADR-0021 Amendment 4); not on any run
+    # the merger wakes on a PR's success or review, a Gate run, or main moving; not on any run
     assert "github.event.workflow_run.name == 'Gate'" in merge
-    ci_ended = (
-        "github.event.workflow_run.name == 'CI'\n                  && contains(fromJSON("
-        '\'["push","workflow_dispatch"]\'), github.event.workflow_run.event)'
-    )
-    assert ci_ended in merge
+    main_moved = "workflow_run.name == 'CI' && github.event.workflow_run.event == 'push'"
+    assert main_moved in merge
