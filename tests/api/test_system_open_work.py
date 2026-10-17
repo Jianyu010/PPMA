@@ -3,7 +3,8 @@
 A command that gets no outcome by its deadline is ``silent``: the wake its silence causes shows
 the command's record in ``WOKE_BY`` and ``OPEN_WORK``, not a bare id. A finished record
 (``answered`` or ``silent``) is closed (``settled``) by the Commander decision that saw it, so it
-does not ride along in every later call.
+does not ride along in every later call. An outcome whose intake fails for good still records
+its label and answer and wakes the Commander (#385).
 """
 
 from datetime import UTC, datetime
@@ -164,3 +165,101 @@ async def test_a_failed_ask_leaves_the_silence_for_the_next_decision(tmp_path: P
         await v0.wait_for(lambda: len(v0.requests_for(agent, DECIDE)) >= 3)
         assert _work_ids(v0.requests_for(agent, DECIDE)[2])[command.id] == "silent"
         await v0.wait_for(lambda: _status_is(app, command.id, "settled"))
+
+
+def _extract_but_not_outcomes(request: AskRequest) -> dict[str, Any]:
+    """Extract answers for app events; the model fails for good on a ``command.outcome``."""
+    event = v0.block(request, "EVENT")
+    if isinstance(event, dict) and event.get("type") == "command.outcome":
+        raise PermanentInferenceError("the model returned garbage")
+    return v0.extract_title(request)
+
+
+@pytest.mark.anyio
+async def test_an_outcome_whose_intake_fails_keeps_its_label_answer_and_wake(
+    tmp_path: Path,
+) -> None:
+    agent = FakeAgent(
+        {"ingest.extract": _extract_but_not_outcomes, DECIDE: _nudge_once()}, clock=v0.utcnow
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
+        command = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
+
+        await v0.post(app, v0.outcome(command, status="rejected"))
+        # the failure stays on record ...
+        await v0.wait_for(lambda: v0.ledger_of_type(app, "ppma.trigger_failed"))
+        # ... and what the facade knows without a model is kept: the label, the timer, the wake
+        labels = await v0.records(app, "calibration/labels/")
+        assert labels[f"calibration/labels/{command.id}"]["status"] == "rejected"
+        timer = await v0.state_of(app).get(SPACE, f"scheduler/timers/expiry:{command.id}")
+        assert timer is not None
+        assert timer.value["status"] == "discarded"
+        await v0.wait_for(lambda: len(v0.requests_for(agent, DECIDE)) >= 2)
+        woke_by = v0.block(v0.requests_for(agent, DECIDE)[1], "WOKE_BY")
+        assert "answer" in woke_by["kinds"]
+        assert [(item["id"], item["status"]) for item in woke_by["work"]] == [
+            (command.id, "answered")
+        ]
+        assert woke_by["work"][0]["answer"]["status"] == "rejected"
+
+
+def _extract_but_not_reports(request: AskRequest) -> dict[str, Any]:
+    """Extract answers for app events; the model fails for good on a mission's report."""
+    event = v0.block(request, "EVENT")
+    if isinstance(event, dict) and event.get("type") == "ppma.mission_reported":
+        raise PermanentInferenceError("the model returned garbage")
+    return v0.extract_title(request)
+
+
+@pytest.mark.anyio
+async def test_a_report_whose_intake_fails_closes_its_dispatch_and_says_so(
+    tmp_path: Path,
+) -> None:
+    def dispatch(request: AskRequest) -> dict[str, Any]:
+        mission = {
+            "goal": "Check the plan for gaps",
+            "context": "The user keeps a plan page.",
+            "tools": [],
+            "about": v0.external_ids(request)[:1],
+            "deadline": None,
+        }
+        return v0.decide(dispatch=mission, review="A mission can review the plan.")
+
+    report = {
+        "outcome": "completed",
+        "report": "No gaps.",
+        "evidence": ["the page is complete"],
+        "proposed": {"commands": [], "plan": None},
+    }
+    agent = FakeAgent(
+        {
+            "ingest.extract": _extract_but_not_reports,
+            DECIDE: [dispatch, v0.SILENT_DECIDE],
+            "mission.run": report,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
+        await v0.wait_for(lambda: v0.ledger_of_type(app, "ppma.trigger_failed"))
+
+        async def finished() -> str | None:
+            found = await v0.records(app, "dispatches/")
+            done = [key for key, record in found.items() if record["status"] == "completed"]
+            return done[0].removeprefix("dispatches/") if done else None
+
+        dispatch_id = await v0.wait_for(finished)
+        # apps hear that the dispatch finished, as on the success path
+        updates = await v0.ledger_of_type(app, "ppma.dispatch_updated")
+        assert [u.payload["status"] for u in updates if u.payload["dispatch_id"] == dispatch_id][
+            -1
+        ] == "completed"
+        await v0.wait_for(lambda: len(v0.requests_for(agent, DECIDE)) >= 2)
+        woke_by = v0.block(v0.requests_for(agent, DECIDE)[1], "WOKE_BY")
+        assert "mission_report" in woke_by["kinds"]
+        assert [(item["id"], item["status"]) for item in woke_by["work"]] == [
+            (dispatch_id, "answered")
+        ]

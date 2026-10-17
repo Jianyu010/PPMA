@@ -364,6 +364,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `ModelProvenance.opened` names the attachments it opened (kept in the cassette), and an unopened
   picture is logged as a warning. The OpenAI-compatible adapter sends pictures as `image_url`
   parts. The soak's diet app logs `diet.meal_logged` (kcal, items) with a real CC0 photo attached.
+- 2026-10-17 — **An answer survives a failed intake (#385)**: when the model stage fails for good
+  on a `command.outcome` or a mission report, the failure is recorded as before, and in the same
+  commit the facade still keeps what needs no model: the calibration label, the answered work
+  record, the expiry-timer discard (the dispatch record for a report) and a wake on the answered
+  work. The expiry no longer records `no_outcome` for a command the app answered.
 - 2026-10-17 — **Import open/finish ordering (#384)**: `import.started` now takes the space's ingest
   lock like every other event. A finish handled first opens its session from what the Core noted when
   the start was recorded (no ledger scan), and a recorded finish keeps a late start from marking
