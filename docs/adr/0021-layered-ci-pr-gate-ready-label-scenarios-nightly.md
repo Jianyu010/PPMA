@@ -259,3 +259,16 @@ releases. This amendment says how, and what each step replaces.
   adopts the same amendment (ppma-health-suite#178).
 - Settled while building: the soak's model and its call cap (#442); the suite credential
   (#443). The release commit lands through a release PR (point 4), not a direct push.
+
+### Amendment 3 as built
+
+- **Point 3 (#442).** The `soak` job is in `nightly.yml` but runs only when the owner sets the
+  repository variable `SOAK_NIGHTLY=true` (or a dispatch asks for it). The owner's choice of
+  model was still open while it was built, so everything is a repository variable, with these
+  defaults: `claude-code` with `claude-sonnet-5-5` (not `openai` through the box's gateway;
+  `SOAK_AGENT=openai` with `SOAK_LLM_BASE_URL` selects that), a cap of 300 model calls a night,
+  and the `ppma-gate` pool (not a dedicated `ppma-soak` runner; `SOAK_RUNNER` names one once it
+  exists). Turning it on needs a `claude` login for the runner's user on hp-laptop. The cap
+  counts every attempt at the engine edge, under the call policy (failed attempts and retries
+  included): past it every attempt is refused as `BudgetExhaustedError`, the soak skips the phases
+  still to come, and its `call_cap` check fails the night.

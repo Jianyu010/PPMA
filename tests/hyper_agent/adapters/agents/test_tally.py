@@ -8,12 +8,13 @@ import pytest
 
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
-from ppma.hyper_agent.adapters.agents.tally import TallyAgent
+from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent, TallyAgent
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore, ReplayMiss
 from ppma.hyper_agent.ports import (
     AnswerShapeError,
     AskAnswer,
     AskRequest,
+    BudgetExhaustedError,
     ContextBlock,
     JsonShape,
     TransientInferenceError,
@@ -141,3 +142,65 @@ def test_an_agent_counted_over_the_tally_adds_to_it() -> None:
     asyncio.run(tally.ask(_request()))
     assert tally.snapshot()["live"]["asks"] == 2
     assert mission.name == "fake"
+
+
+class _Down:
+    """A live agent that fails every attempt transiently."""
+
+    name = "down"
+
+    def __init__(self) -> None:
+        self.attempts = 0
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        self.attempts += 1
+        raise TransientInferenceError("engine down")
+
+
+def test_the_cap_refuses_attempts_past_max_calls() -> None:
+    cap = CallCap(2)
+    tally = TallyAgent(CappedAgent(_Costly(), cap), cap=cap)
+    asyncio.run(tally.ask(_request("a")))
+    asyncio.run(tally.ask(_request("b")))
+    with pytest.raises(BudgetExhaustedError, match="cap of 2 model calls"):
+        asyncio.run(tally.ask(_request("c")))
+    snapshot = tally.snapshot()
+    assert snapshot["cap"] == {"max_calls": 2, "sent": 2, "refused": 1}
+    assert snapshot["live"]["calls"] == 2
+
+
+def test_failed_attempts_and_retries_count_against_the_cap() -> None:
+    """Under the call policy every retry is an attempt; a night that keeps failing still stops."""
+    from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent
+
+    async def no_sleep(_: float) -> None:
+        return None
+
+    down = _Down()
+    cap = CallCap(3)
+    policy = CallPolicyAgent(
+        CappedAgent(down, cap), clock=lambda: FIXED_TIME, policy=CallPolicy(), sleep=no_sleep
+    )
+    tally = TallyAgent(policy, cap=cap)
+    with pytest.raises(BudgetExhaustedError):
+        asyncio.run(tally.ask(_request("a")))
+    assert down.attempts == 3
+    assert cap.render() == {"max_calls": 3, "sent": 3, "refused": 1}
+    with pytest.raises(BudgetExhaustedError):
+        asyncio.run(tally.ask(_request("b")))
+    assert down.attempts == 3, "nothing is sent once the cap is spent"
+
+
+def test_a_missions_agent_is_under_the_same_cap() -> None:
+    cap = CallCap(1)
+    tally = TallyAgent(_Costly(), cap=cap)
+    mission = tally.over(_Costly())
+    asyncio.run(mission.ask(_request("a")))
+    with pytest.raises(BudgetExhaustedError):
+        asyncio.run(mission.ask(_request("b")))
+
+
+def test_no_cap_by_default() -> None:
+    assert TallyAgent(_Costly()).snapshot()["cap"] is None
+    with pytest.raises(ValueError, match="max_calls"):
+        CallCap(-1)
