@@ -212,9 +212,9 @@ releases. This amendment says how, and what each step replaces.
    (fail closed). The automatic route is closed to drafts, to a PR with the `hold` label, and to
    PRs that touch CI-sensitive paths, `docs/adr/` or AGENTS.md §4; those need a person's
    `ready`. This **replaces decision 9** for this repository: the OpenCode review stays outside
-   `make check`, but its verdict now gates the automatic route. It is not a test, so AGENTS.md
-   invariant 12 (no model calls in tests or PR CI test runs) is unchanged in what it forbids:
-   the review is the one model call in PR CI, and it already runs today.
+   `make check`, but its verdict now gates the automatic route. AGENTS.md invariant 12 is reworded
+   to match: no real model calls in tests or in PR CI's checks (`make check`, `hygiene`). The
+   OpenCode review is the one model call a PR gets, in its own workflow, as it already was.
 
 2. **Merging is automatic (#441).** A job in the gate workflow (main's code, on a `ppma-gate`
    runner) merges a PR whose head has a green `merge-gate` and contains the current `main`, one
