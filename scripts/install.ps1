@@ -34,7 +34,14 @@ function Stop-InstalledApp {
     Get-CimInstance Win32_Process -Filter "Name='PPMA.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.ExecutablePath -eq $exe } |
         ForEach-Object {
-            Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+            $shellPid = $_.ProcessId
+            # A forced Electron exit will not run its before-quit hook.
+            # Stop only this exact shell’s sidecar children, not other PPMA installations.
+            Get-CimInstance Win32_Process -Filter "ParentProcessId=$shellPid" -ErrorAction SilentlyContinue |
+                ForEach-Object {
+                    Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+                }
+            Stop-Process -Id $shellPid -Force -ErrorAction SilentlyContinue
         }
 }
 function Find-Uv {
