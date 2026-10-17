@@ -69,10 +69,10 @@ async def check(
     except Exception as exc:
         reason = f"exit check of {entry_id} failed: {exc}"
         return ExitVerdict(
-            "keep", now + RECHECK, reason, (*basis, Cost().basis()), Cost(), skipped=reason
+            "keep", now + RECHECK, reason, (*basis, *Cost().refs()), Cost(), skipped=reason
         )
     cost = Cost().plus(raw)
-    basis.append(cost.basis())
+    basis.extend(cost.refs())
     reason = answer.reason or answer.verdict
     until: datetime | None = None
     if answer.verdict == "keep":

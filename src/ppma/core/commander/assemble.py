@@ -211,7 +211,7 @@ def assemble(
     basis: list[BasisRef] = [BasisRef("memory", entry_id) for entry_id in work.about]
     basis.extend(BasisRef("plugin", ref) for ref in space_view.plugin_refs)
     basis.extend(work.unmet_refs)
-    basis.append(cost.basis())
+    basis.extend(cost.refs())
     return CommandProposal(
         review=review,
         commands=tuple(work.commands),

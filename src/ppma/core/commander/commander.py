@@ -73,7 +73,7 @@ class Commander:
         except Exception as exc:
             reason = f"could not decide on {', '.join(woke_by.kinds) or 'the wake'}: {exc}"
             logger.warning("Commander wake in %s skipped: %s", space, reason)
-            basis = (*(BasisRef("plugin", ref) for ref in space_view.plugin_refs), Cost().basis())
+            basis = (*(BasisRef("plugin", ref) for ref in space_view.plugin_refs), *Cost().refs())
             return CommandProposal(
                 review="",
                 basis=basis,

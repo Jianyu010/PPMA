@@ -57,7 +57,11 @@ def test_keep_with_a_new_until() -> None:
     assert shown["id"] == "s1"
     assert shown["open_work"][0]["answer"] == {"status": "executed"}
     assert "evidence" not in shown
-    assert [ref.kind for ref in verdict.basis] == ["memory", "cost"]
+    assert [(ref.kind, ref.ref) for ref in verdict.basis][1:] == [
+        ("cost", "calls=1 in=0 out=0"),
+        ("model", "fake"),
+    ]
+    assert verdict.basis[0].kind == "memory"
     assert verdict.cost.calls == 1
 
 

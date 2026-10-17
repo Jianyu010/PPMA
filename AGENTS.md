@@ -331,6 +331,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - 2026-10-17 — **No dollar cost (#367)**: a decision's `cost` basis ref reads `calls=… in=… out=…`;
   cassette records hold tokens only (older cassettes with `cost_usd` still load, the field is
   dropped). The ports' `Usage.cost_usd` stays for the `max_cost_usd` spending caps (open on #367).
+- 2026-10-17 — **Decisions name the answering agent (#368)**: after its `cost` ref, a decision's
+  basis has one `model` ref per agent that answered its asks (`record:claude_code/claude-sonnet-5-5`,
+  `replay:…`, `fake`), so `explain` and the ledger show whether a decision came from a live model,
+  a replayed take or the fake agent (invariant 9).
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).

@@ -81,7 +81,8 @@ async def test_plain_event_becomes_an_entry_with_nodes_timer_wake_and_basis() ->
     kinds = [(ref.kind, ref.ref) for ref in proposal.basis]
     assert ("event", EVENT) in kinds
     assert ("memory", "e0001") in kinds
-    assert kinds[-1][0] == "cost"
+    assert kinds[-2][0] == "cost"
+    assert kinds[-1] == ("model", "fake"), "three asks, one agent: named once"
     assert proposal.cost.calls == 3
     assert "observe (e0001): new" in proposal.rationale
 

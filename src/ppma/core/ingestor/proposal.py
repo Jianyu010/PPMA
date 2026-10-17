@@ -94,7 +94,7 @@ def skipped(reason: str, *, basis: Iterable[BasisRef], cost: Cost) -> SurfacePro
     return SurfaceProposal(
         deltas=(),
         rationale=f"skipped: {reason}",
-        basis=(*basis, cost.basis()),
+        basis=(*basis, *cost.refs()),
         cost=cost,
         changed=(),
         external_changed=False,
@@ -207,7 +207,7 @@ async def build(
         *(BasisRef("memory", entry_id) for entry_id in changed),
         *(BasisRef("plugin", ref) for ref in used),
         *(replay.extra_basis(surfaces) if replay.extra_basis is not None else ()),
-        replay.cost.basis(),
+        *replay.cost.refs(),
     )
     return SurfaceProposal(
         deltas=tuple(deltas),
