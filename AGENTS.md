@@ -633,6 +633,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   to a `ui.ask` counts one more in a row (`asks_in_row` on its work record); past
   `MAX_ASKS_IN_ROW` (3) it is withheld as unmet, so an answer that never settles the question
   cannot loop. The soak's stand-in answers a `ui.ask` with its first option.
+- 2026-10-17 — **Tier 1 fetches no git (#518, part of #342)**: hp-laptop often reaches
+  api.github.com and codeload while github.com times out, so `actions/checkout` stalled or failed
+  tier 1. `check` and `hygiene` take the API tarball at `github.sha`; `scripts/ci_api.py` gets
+  the rest by API: the `contracts-v*` tags merged into HEAD and the base `openapi.json`
+  (`make contracts-breaking BREAKING_ARGS=--tags-dir DIR`), hygiene's changed paths
+  (`pulls/N/files`; `ci_hygiene.py` stays byte-identical with the suite's), and each non-merge PR
+  commit's added lines from the PR patch, scanned by `gitleaks dir`. Locally nothing changes.
 
 ## 3. Read before working
 

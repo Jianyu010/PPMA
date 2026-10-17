@@ -1,0 +1,343 @@
+"""Tier 1's git data through the REST API, so no tier-1 job fetches git from github.com (#518).
+
+hp-laptop's ``ppma-ci`` runners often reach api.github.com and codeload.github.com while
+github.com itself times out (#342, #499). The tree comes from the API tarball (an inline step in
+``ci.yml`` and ``hygiene.yml``, before this script exists in the workspace); this script fetches
+the rest. Standard library only. Each request has a 30 s timeout and up to 5 attempts.
+
+Subcommands:
+- ``contract-tags --head SHA --out DIR``: the ``contracts-v*`` tags merged into ``SHA``
+  (``merged.txt``), those pointing at it (``points_at.txt``) and the chosen base tag's
+  ``contracts/generated/openapi.json`` (``<tag>.openapi.json``), for
+  ``contracts/scripts/breaking.py --tags-dir DIR``;
+- ``hygiene --pr N``: ``scripts/ci_hygiene.py`` on the PR's changed paths from
+  ``pulls/N/files`` instead of ``git diff`` (ci_hygiene.py stays byte-identical with the suite's
+  copy, so it is not changed);
+- ``pr-added --pr N --out DIR``: the lines each non-merge commit of the PR adds, as
+  ``DIR/<sha>/<path>``, for ``gitleaks dir`` (what ``gitleaks git --log-opts=--no-merges``
+  scans: added lines, per commit, with their paths).
+
+Environment: ``GH_TOKEN`` (the job's read-only token), ``GITHUB_REPOSITORY``, ``GITHUB_API_URL``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import http.client
+import importlib.util
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+TAG_PREFIX = "contracts-v"
+OPENAPI_PATH = "contracts/generated/openapi.json"
+ATTEMPTS = 5
+TIMEOUT_S = 30
+PER_PAGE = 100
+PATCH = "application/vnd.github.patch"
+MAX_COMMIT_FILES = 3000  # the most files GitHub lists for one commit
+TOO_LARGE = (406, 422)  # GitHub refuses a diff or patch it considers too large
+
+_COMMIT = re.compile(r"^From ([0-9a-f]{40}) ")
+_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_ESCAPES = {"a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
+_NEXT = re.compile(r'<([^>]+)>;\s*rel="next"')
+
+
+class ApiError(Exception):
+    """A request that failed for good; ``status`` is the HTTP status, 0 for a network failure."""
+
+    def __init__(self, message: str, status: int = 0) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+class Api:
+    """A small read-only REST client with bounded timeouts and retries."""
+
+    def __init__(self, token: str, repo: str, base: str = "https://api.github.com") -> None:
+        self.token = token
+        self.repo = repo
+        self.base = base.rstrip("/")
+
+    def get(self, path: str, accept: str = "application/vnd.github+json") -> tuple[bytes, str]:
+        """GET ``path`` (relative to the repo, or a full URL); body and the ``Link`` header."""
+        url = path if path.startswith("https://") else f"{self.base}/repos/{self.repo}{path}"
+        request = urllib.request.Request(url)
+        request.add_header("Accept", accept)
+        request.add_header("Authorization", f"Bearer {self.token}")
+        request.add_header("X-GitHub-Api-Version", "2022-11-28")
+        for attempt in range(1, ATTEMPTS + 1):
+            try:
+                with urllib.request.urlopen(request, timeout=TIMEOUT_S) as response:
+                    return response.read(), response.headers.get("Link") or ""
+            except urllib.error.HTTPError as exc:
+                if (exc.code < 500 and exc.code != 429) or attempt == ATTEMPTS:
+                    detail = exc.read().decode("utf-8", "replace")[:300]
+                    raise ApiError(f"GET {url}: HTTP {exc.code}: {detail}", exc.code) from exc
+            except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+                if attempt == ATTEMPTS:
+                    raise ApiError(f"GET {url}: {exc}") from exc
+            time.sleep(2**attempt)
+        raise AssertionError("unreachable")
+
+    def json(self, path: str) -> Any:
+        """GET a JSON document."""
+        return json.loads(self.get(path)[0])
+
+    def pages(self, path: str) -> list[Any]:
+        """GET every page of a JSON list."""
+        sep = "&" if "?" in path else "?"
+        url: str | None = f"{path}{sep}per_page={PER_PAGE}"
+        items: list[Any] = []
+        while url:
+            body, link = self.get(url)
+            items.extend(json.loads(body))
+            found = _NEXT.search(link)
+            url = found.group(1) if found else None
+        return items
+
+
+def _load(relative: str) -> Any:
+    """A repo script as its own module, under a name no ``import`` of it uses."""
+    path = Path(__file__).resolve().parent.parent / relative
+    name = f"_ci_api_{path.stem}"
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"ci_api: cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module  # dataclasses look their module up while the class is built
+    spec.loader.exec_module(module)
+    return module
+
+
+def contract_tags(api: Api, head: str, out: Path) -> None:
+    """Write what ``breaking.py --tags-dir`` reads, as ``git tag --merged/--points-at`` would.
+
+    Only the base tag ``breaking.py`` will choose gets its ``openapi.json``.
+    """
+    out.mkdir(parents=True, exist_ok=True)
+    refs = api.json(f"/git/matching-refs/tags/{TAG_PREFIX}")
+    merged: list[str] = []
+    points_at: list[str] = []
+    for ref in refs:
+        tag = ref["ref"].removeprefix("refs/tags/")
+        status = api.json(f"/compare/{urllib.parse.quote(tag, safe='')}...{head}")["status"]
+        if status in ("ahead", "identical"):  # reachable from head
+            merged.append(tag)
+        if status == "identical":
+            points_at.append(tag)
+    (out / "merged.txt").write_text("".join(f"{t}\n" for t in merged), encoding="utf-8")
+    (out / "points_at.txt").write_text("".join(f"{t}\n" for t in points_at), encoding="utf-8")
+    base = _load("contracts/scripts/breaking.py").select_previous_tag(merged, points_at)
+    if base is not None:
+        quoted = urllib.parse.quote(base, safe="")
+        body, _ = api.get(
+            f"/contents/{OPENAPI_PATH}?ref={quoted}", accept="application/vnd.github.raw"
+        )
+        (out / f"{base}.openapi.json").write_bytes(body)
+    print(f"ci_api: {TAG_PREFIX}* merged into {head}: {' '.join(merged) or 'none'}; base {base}")
+
+
+def git_unquote(name: str) -> str:
+    """Undo git's C-style quoting of a diff path (``"b/caf\\303\\251.py"`` -> ``b/café.py``).
+
+    git quotes a path with non-ASCII bytes, a tab, a quote or a backslash (``core.quotePath``);
+    an unquoted name is returned as is.
+    """
+    if len(name) < 2 or not (name.startswith('"') and name.endswith('"')):
+        return name
+    body = name[1:-1].encode("utf-8")
+    out = bytearray()
+    i = 0
+    while i < len(body):
+        char = body[i]
+        if char != 0x5C or i + 1 == len(body):  # not a backslash
+            out.append(char)
+            i += 1
+            continue
+        octal = body[i + 1 : i + 4]
+        if len(octal) == 3 and all(0x30 <= c <= 0x37 for c in octal):  # \ooo, one raw byte
+            out.append(int(octal, 8))
+            i += 4
+            continue
+        nxt = chr(body[i + 1])
+        out += _ESCAPES.get(nxt, nxt).encode("utf-8")
+        i += 2
+    return out.decode("utf-8", "replace")
+
+
+def added_lines(patch: str) -> dict[tuple[str, str], list[str]]:
+    """``(commit, path) -> added lines`` of a ``git format-patch`` series (a PR's ``.patch``).
+
+    Lines are split on ``\\n`` only, as git writes them. Hunks are read by their
+    ``@@ -a,b +c,d @@`` line counts, and file headers count only after a ``diff --git`` line, so
+    no added line is taken for a header. A hunk also ends at any line that cannot be a hunk
+    line (a ``diff --git`` or ``From <sha>``), so headers written into a commit message cannot
+    swallow the real diff that follows. Quoted paths are decoded. Removed and context lines are
+    left out, and a deletion (``+++ /dev/null``) or a binary file adds nothing, as in
+    ``git log -p``.
+    """
+    found: dict[tuple[str, str], list[str]] = {}
+    commit = ""
+    path: str | None = None
+    in_diff = False  # after a `diff --git` line, before the next commit
+    old = new = 0  # lines left in the current hunk
+    for line in patch.split("\n"):
+        if (old > 0 or new > 0) and (not line or line[0] in " +-\\"):
+            if line.startswith("+"):
+                new -= 1
+                if path is not None:
+                    found.setdefault((commit, path), []).append(line[1:])
+            elif line.startswith("-"):
+                old -= 1
+            elif not line.startswith("\\"):  # "\\ No newline at end of file" counts nothing
+                old, new = old - 1, new - 1
+            continue
+        old = new = 0
+        start = _COMMIT.match(line)
+        hunk = _HUNK.match(line)
+        if start:
+            commit, path, in_diff = start.group(1), None, False
+        elif line.startswith("diff --git "):
+            path, in_diff = None, True
+        elif in_diff and line.startswith("+++ "):
+            target = git_unquote(line[4:].rstrip("\t"))
+            path = target[2:] if target.startswith("b/") else None
+        elif in_diff and hunk:
+            old = int(hunk.group(2) or "1")
+            new = int(hunk.group(4) or "1")
+    return found
+
+
+def write_added(found: dict[tuple[str, str], list[str]], out: Path) -> int:
+    """Write each commit's added lines under ``out/<sha>/<path>``; the number of files."""
+    for (commit, path), lines in found.items():
+        parts = PurePosixPath(path).parts
+        if not parts or ".." in parts or PurePosixPath(path).is_absolute():
+            raise SystemExit(f"ci_api: refusing path {path!r} in {commit}")
+        target = out / commit / Path(*parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return len(found)
+
+
+def commit_added(api: Api, sha: str) -> dict[tuple[str, str], list[str]]:
+    """One commit's added lines: its patch, or per file when GitHub refuses that as too large.
+
+    Per file, a file the commit JSON carries a ``patch`` for gives its added lines; one without
+    (too large, or binary) is scanned whole at that commit, which covers every line it adds.
+    """
+    try:
+        body = api.get(f"/commits/{sha}", accept=PATCH)[0]
+        return added_lines(body.decode("utf-8", "replace"))
+    except ApiError as exc:
+        if exc.status not in TOO_LARGE:
+            raise
+    print(f"ci_api: commit {sha}'s patch is too large; scanning it file by file")
+    found: dict[tuple[str, str], list[str]] = {}
+    page = 1
+    while True:
+        files = api.json(f"/commits/{sha}?per_page={PER_PAGE}&page={page}")["files"]
+        for f in files:
+            if f["status"] == "removed":
+                continue
+            if "patch" in f:
+                header = f"From {sha} x\ndiff --git a/x b/x\n+++ b/{f['filename']}\n"
+                found.update(added_lines(header + f["patch"]))
+            else:
+                blob = api.get(f"/git/blobs/{f['sha']}", accept="application/vnd.github.raw")[0]
+                found[(sha, f["filename"])] = blob.decode("utf-8", "replace").split("\n")
+        if len(files) < PER_PAGE:
+            return found
+        if page * PER_PAGE >= MAX_COMMIT_FILES:
+            raise SystemExit(
+                f"ci_api: commit {sha} changes {MAX_COMMIT_FILES}+ files, more than the API "
+                "lists; its secrets cannot all be scanned this way: split the commit"
+            )
+        page += 1
+
+
+def pr_added(api: Api, pr: int, out: Path) -> None:
+    """Fetch the PR's non-merge commits' patches and write their added lines.
+
+    One request for the whole series; when GitHub refuses it as too large (406/422), one per
+    commit (see :func:`commit_added`). ``pulls/N/commits`` lists at most 250 commits, so a PR
+    with more fails closed rather than scan part of it.
+    """
+    total = api.json(f"/pulls/{pr}")["commits"]
+    commits = api.pages(f"/pulls/{pr}/commits")
+    if len(commits) < total:
+        raise SystemExit(
+            f"ci_api: PR #{pr} has {total} commits but the API lists {len(commits)}; "
+            "its secrets cannot all be scanned this way: split the PR"
+        )
+    wanted = [c["sha"] for c in commits if len(c["parents"]) < 2]
+    try:
+        found = added_lines(api.get(f"/pulls/{pr}", accept=PATCH)[0].decode("utf-8", "replace"))
+    except ApiError as exc:
+        if exc.status not in TOO_LARGE:
+            raise
+        print(f"ci_api: PR #{pr}'s patch is too large ({exc.status}); fetching per commit")
+        found = {}
+        for sha in wanted:
+            found.update(commit_added(api, sha))
+    # A commit that adds no text lines (only deletions, renames or binaries) is legitimately
+    # absent; a commit in the patch that is not in the PR means the parse went wrong.
+    stray = {commit for commit, _ in found} - set(wanted)
+    if stray:
+        raise SystemExit(f"ci_api: patch names commits outside PR #{pr}: {sorted(stray)}")
+    out.mkdir(parents=True, exist_ok=True)
+    files = write_added(found, out)
+    print(f"ci_api: PR #{pr}: {len(wanted)} non-merge commit(s), {files} file(s) with added lines")
+
+
+def hygiene(api: Api, pr: int) -> int:
+    """Run ``ci_hygiene.main`` with the PR's changed paths from the API."""
+    ci_hygiene = _load("scripts/ci_hygiene.py")
+    files = [f["filename"] for f in api.pages(f"/pulls/{pr}/files")]
+    ci_hygiene.changed_files = lambda _base: files  # its own copy; see the module docstring
+    return int(ci_hygiene.main([]))
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Dispatch a subcommand; 0 on success."""
+    parser = argparse.ArgumentParser(prog="ci_api", description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    tags = sub.add_parser("contract-tags")
+    tags.add_argument("--head", required=True)
+    tags.add_argument("--out", type=Path, required=True)
+    hyg = sub.add_parser("hygiene")
+    hyg.add_argument("--pr", type=int, required=True)
+    added = sub.add_parser("pr-added")
+    added.add_argument("--pr", type=int, required=True)
+    added.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args(argv)
+
+    api = Api(
+        os.environ["GH_TOKEN"],
+        os.environ["GITHUB_REPOSITORY"],
+        os.environ.get("GITHUB_API_URL", "https://api.github.com"),
+    )
+    try:
+        if args.cmd == "contract-tags":
+            contract_tags(api, args.head, args.out)
+        elif args.cmd == "hygiene":
+            return hygiene(api, args.pr)
+        else:
+            pr_added(api, args.pr, args.out)
+    except ApiError as exc:
+        print(f"ci_api: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
