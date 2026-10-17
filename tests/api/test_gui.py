@@ -357,7 +357,8 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
         closest() { return null; }
         matches(q) {
           const slot = q.match(/main|system1/)?.[0];
-          if (q.startsWith('[data-engine-message')) return this.attrs["data-engine-message"] === slot;
+          if (q.startsWith('[data-engine-message'))
+            return this.attrs["data-engine-message"] === slot;
           if (q.startsWith('[data-engine-detail')) return this.attrs["data-engine-detail"] === slot;
           return false;
         }
