@@ -73,6 +73,7 @@ from ppma.missions.sandbox import Sandbox
 from ppma.runtime.lanes import DEFAULT_RETRY, RetryPolicy
 from ppma.runtime.observe.activity import ActivityBoard
 from ppma.runtime.observe.owed import OwedAnswers
+from ppma.runtime.observe.flow import FlowHolds
 from ppma.runtime.observe.tap import CursorPool, LedgerTap
 from ppma.runtime.service import Runtime
 from ppma.runtime.timers.activation import ParkingSleep, Sleeper, default_sleep
@@ -175,6 +176,7 @@ class Wired:
     views: Views
     tap: LedgerTap
     activity: ActivityBoard
+    holds: FlowHolds
 
 
 def _wire(
@@ -212,6 +214,7 @@ def _wire(
         ledger = InMemoryEventLedger(clock=clock)
         state = InMemoryStateStore(clock=clock)
     tap = LedgerTap(CursorPool())
+    holds = FlowHolds()
     runtime: Runtime | None = None
 
     def listening() -> frozenset[tuple[str, str]]:
@@ -220,7 +223,7 @@ def _wire(
     owed = OwedAnswers(clock, listening)
 
     def observe(observation: Observation) -> None:
-        for observer in (tap.observe, owed.observe):
+        for observer in (tap.observe, owed.observe, holds.observe):
             try:
                 observer(observation)
             except Exception:
@@ -263,7 +266,7 @@ def _wire(
         owed=owed,
         retry=LLM_LANE_RETRY if live else DEFAULT_RETRY,
     )
-    return Wired(runtime, wired.core, wired.views, tap, activity)
+    return Wired(runtime, wired.core, wired.views, tap, activity, holds)
 
 
 def _app(
@@ -302,7 +305,9 @@ def _app(
         wired.core,
         auth=auth,
         lifespan=lifespan,
-        local=LocalState(tap=wired.tap, activity=wired.activity, inference=inference),
+        local=LocalState(
+            tap=wired.tap, activity=wired.activity, inference=inference, flow=wired.holds
+        ),
         engine_settings=engine_settings,
         setup_token=engine_settings.setup_token if engine_settings is not None else None,
         apps=BridgeService(

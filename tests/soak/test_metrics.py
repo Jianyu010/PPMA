@@ -30,7 +30,16 @@ def _observation() -> Observation:
                 "misses": 0,
                 "failures": {"transient": 2, "permanent": 1},
                 "tasks": {"ingest.gate": {"live": 2, "hits": 0, "calls": 2}},
-            }
+            },
+            "flow": {
+                "holds": {
+                    "total": 3,
+                    "ask": 2,
+                    "deny": 1,
+                    "pairs": [{"label": "health", "target": "calendar", "ask": 2, "deny": 1}],
+                },
+                "refused": {"total": 1, "tasks": {"ingest.extract": 1}},
+            },
         },
         phases={"history": 1.0, "operations": 2.5},
     )
@@ -46,6 +55,13 @@ def test_measure_counts_calls_reasks_retries_and_decisions() -> None:
         "failed_decisions": 1,
         "empty_decisions": 1,
         "asks_per_event": 2.0,
+        "flow_holds": 3,
+        "engine_refusals": 1,
+    }
+    assert (metrics["flow_holds_ask"], metrics["flow_holds_deny"]) == (2, 1)
+    assert metrics["flow"] == {
+        "holds": [{"label": "health", "target": "calendar", "ask": 2, "deny": 1}],
+        "refused": {"ingest.extract": 1},
     }
     assert metrics["reasks"] == 2, "of the answered asks"
     assert metrics["events"] == 3, "two app events and one outcome"

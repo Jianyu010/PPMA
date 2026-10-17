@@ -52,10 +52,13 @@ class FiredTimer:
 class _HeldAtCommit(Exception):
     """Rule 13 held a plan step inside its commit attempt; nothing was committed."""
 
-    def __init__(self, reason: str, pending: tuple[Delta, ...]) -> None:
+    def __init__(
+        self, reason: str, pending: tuple[Delta, ...], holds: tuple[BasisRef, ...]
+    ) -> None:
         super().__init__(reason)
         self.reason = reason
         self.pending = pending
+        self.holds = holds
 
 
 class Timers:
@@ -273,20 +276,23 @@ class Timers:
             else check_command(command.target, command.type, command.args, manifests)
         )
         pending: tuple[Delta, ...] = ()
+        holds: tuple[BasisRef, ...] = ()
         if problem is None and command is not None:
-            problem, pending = await self._flow_hold(space, plan, command)
+            problem, pending, holds = await self._flow_hold(space, plan, command)
 
-        async def not_issued(problem: str, pending: tuple[Delta, ...]) -> Handled:
+        async def not_issued(
+            problem: str, pending: tuple[Delta, ...], holds: tuple[BasisRef, ...]
+        ) -> Handled:
             return await self._commit_deltas(
                 space,
                 [*fired.deltas, *pending],
                 rationale=f"plan {plan_id} step {step_id} not issued: {problem}",
                 trigger=trigger_ref,
-                basis=(*basis, BasisRef("unmet", f"plan.{plan_id}.{step_id}", problem)),
+                basis=(*basis, BasisRef("unmet", f"plan.{plan_id}.{step_id}", problem), *holds),
             )
 
         if problem is not None or command is None:
-            return await not_issued(problem or "an effect step needs `command`", pending)
+            return await not_issued(problem or "an effect step needs `command`", pending, holds)
         draft = self._commander.effect_step(plan, step, at)
         issued = self._commit.issue((draft,))
         decision_id = self._ids()
@@ -319,9 +325,9 @@ class Timers:
             if issued.commands:
                 # Rule 13 again inside every attempt: a clearance, a label, a manifest or an
                 # entry may have changed since the check above, or since a stale attempt.
-                held, again = await self._flow_hold(space, plan, command)
+                held, again, refs = await self._flow_hold(space, plan, command)
                 if held is not None:
-                    raise _HeldAtCommit(held, again)
+                    raise _HeldAtCommit(held, again, refs)
             return decision(
                 decision_id,
                 rationale=rationale,
@@ -336,13 +342,13 @@ class Timers:
                 space, build, trigger=trigger_ref, confidences=issued.confidences
             )
         except _HeldAtCommit as held:
-            return await not_issued(held.reason, held.pending)
+            return await not_issued(held.reason, held.pending, held.holds)
 
     async def _flow_hold(
         self, space: str, plan: Plan, command: StepCommand
-    ) -> tuple[str | None, tuple[Delta, ...]]:
+    ) -> tuple[str | None, tuple[Delta, ...], tuple[BasisRef, ...]]:
         """Rule 13 for a firing effect step, read fresh: the reason it is held (``None`` when it
-        may go) and its pending records. The flow is the plan's entries as they are now, plus
+        may go), its pending records and its ``flow_hold`` basis refs. The flow is the plan's entries as they are now, plus
         what the decision that installed it carried (``Plan.flow_sources``)."""
         manifests = await load_manifests(self._commit.state)
         entries = await self._commit.entries(space)
@@ -361,10 +367,14 @@ class Timers:
         )
         found = flow_check.holds(command.target, flow, policy)
         if not found:
-            return None, ()
+            return None, (), ()
         pending = flow_check.pending(found, command.type)
         at = self._commit.clock()
-        return flow_check.reason(found), flow_state.pending_deltas(pending, policy, at=at)
+        return (
+            flow_check.reason(found),
+            flow_state.pending_deltas(pending, policy, at=at),
+            flow_check.hold_refs(found),
+        )
 
     async def plan_end(self, trigger: TimerTrigger) -> Handled:
         """The plan's ``ends`` passed: ended, pending timers discarded."""

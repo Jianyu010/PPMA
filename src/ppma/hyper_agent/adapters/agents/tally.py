@@ -6,7 +6,8 @@ that side's tally of asks, calls and tokens; a ``ReplayMiss`` is counted as a mi
 re-raised. Any other failed ask is counted by kind and re-raised: ``transient`` (the call policy
 gave up on it; the lane may retry the trigger) or ``permanent``. ``tasks`` counts each task's
 live answers, hits, calls and failures, which is what the nightly soak compares night to night
-(PPMA#330). ``snapshot`` renders the tally for
+(PPMA#330). An engine's refusal (``NotClearedError``, ADR-0033) is a permanent failure and is also
+counted as ``not_cleared``, per task and in total, so over-blocking is measurable (#437). ``snapshot`` renders the tally for
 ``/_demo/status``. The wrapper changes no request and no answer.
 """
 
@@ -14,9 +15,15 @@ from dataclasses import dataclass
 from typing import Any
 
 from ppma.hyper_agent.adapters.replay.cassette import REPLAY_MARK, CassetteStore, ReplayMiss
-from ppma.hyper_agent.ports import Agent, AskAnswer, AskRequest, TransientInferenceError
+from ppma.hyper_agent.ports import (
+    Agent,
+    AskAnswer,
+    AskRequest,
+    NotClearedError,
+    TransientInferenceError,
+)
 
-_TASK_COUNTS = ("live", "hits", "calls", "transient", "permanent")
+_TASK_COUNTS = ("live", "hits", "calls", "transient", "permanent", "not_cleared")
 
 
 @dataclass(slots=True)
@@ -58,7 +65,7 @@ class TallyAgent:
         self._live = _Side()
         self._hits = _Side()
         self._misses = 0
-        self._failures = {"transient": 0, "permanent": 0}
+        self._failures = {"transient": 0, "permanent": 0, "not_cleared": 0}
         self._tasks: dict[str, dict[str, int]] = {}
 
     @property
@@ -86,6 +93,9 @@ class TallyAgent:
             kind = "transient" if isinstance(exc, TransientInferenceError) else "permanent"
             self._failures[kind] += 1
             task[kind] += 1
+            if isinstance(exc, NotClearedError):
+                self._failures["not_cleared"] += 1
+                task["not_cleared"] += 1
             raise
         hit = answer.provenance.adapter.startswith(REPLAY_MARK)
         (self._hits if hit else self._live).add(answer)

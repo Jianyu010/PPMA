@@ -20,6 +20,11 @@ nothing acts on them yet. No dollar cost is measured, only counts.
 - ``decisions``, ``commands``, ``events`` (app events and outcomes recorded) and
   ``asks_per_event``: ``asks / events``.
 - ``input_tokens``, ``output_tokens`` and ``wall_seconds``, for context.
+- ``flow_holds``: commands core rule 13 withheld, one per held label (ADR-0033: the policy is
+  expected to over-block at first, #437); ``flow_holds_ask`` were undecided pairs,
+  ``flow_holds_deny`` denied ones, and ``flow`` has the per-pair rows and the refusals by task.
+- ``engine_refusals``: asks an engine was not cleared for (``NotClearedError``), refused unsent.
+  The soak clears every label for its engine, so a night should have none.
 """
 
 from dataclasses import dataclass
@@ -47,6 +52,8 @@ THRESHOLDS: dict[str, Threshold] = {
     "failed_decisions": Threshold("absolute", 0),
     "empty_decisions": Threshold("relative", 0.5),
     "asks_per_event": Threshold("relative", 0.25),
+    "flow_holds": Threshold("relative", 0.5),
+    "engine_refusals": Threshold("absolute", 0),
 }
 """First guesses, to be tuned on real nights: a rise past one of these is a breach."""
 
@@ -73,6 +80,9 @@ def measure(seen: Observation) -> dict[str, Any]:
         or (entry.get("kind") == "event" and entry.get("source_app") != "ppma")
     )
     decisions = [entry for entry in seen.ledger if entry.get("kind") == "decision"]
+    flow = seen.status.get("flow") or {}
+    holds = flow.get("holds") or {}
+    refused = flow.get("refused") or {}
     return {
         "model_calls": calls + failed,
         "asks": asks,
@@ -96,6 +106,14 @@ def measure(seen: Observation) -> dict[str, Any]:
         "output_tokens": int(live.get("output_tokens") or 0),
         "wall_seconds": round(sum(seen.phases.values()), 1),
         "tasks": dict(tally.get("tasks") or {}),
+        "flow_holds": int(holds.get("total") or 0),
+        "flow_holds_ask": int(holds.get("ask") or 0),
+        "flow_holds_deny": int(holds.get("deny") or 0),
+        "engine_refusals": int(refused.get("total") or 0),
+        "flow": {
+            "holds": list(holds.get("pairs") or []),
+            "refused": dict(refused.get("tasks") or {}),
+        },
     }
 
 

@@ -8,7 +8,8 @@ changes state.
 - ``GET /_local/ledger`` — the ledger tap: what this server committed since it started, as
   rendered entries with per-space ascending cursors (``after``/``limit`` page it).
 - ``GET /_local/status`` — idle / working / waiting, the running and recent activities, owed
-  commands and dispatches, failed dispatches and, when the agent keeps one, its call tally.
+  commands and dispatches, failed dispatches and, when the agent keeps one, its call tally;
+  ``flow`` counts the flow policy's rule-13 holds and the engine's refusals (ADR-0033, #437).
 - ``POST /_local/settle`` — wait until the work accepted so far has settled (lanes empty, no
   running task, no command a listening app still owes an answer to); ``504`` if it has not within
   ``timeout`` seconds. No clock moves: a timer due later is not waited for.
@@ -28,6 +29,7 @@ from fastapi.params import Depends
 from pydantic import BaseModel, ConfigDict, Field
 
 from ppma.runtime.observe.activity import ActivityBoard
+from ppma.runtime.observe.flow import FlowHolds
 from ppma.runtime.observe.tap import LedgerTap
 from ppma.runtime.service import Runtime
 
@@ -62,11 +64,32 @@ def loopback_only(request: Request) -> None:
 
 @dataclass(frozen=True, slots=True)
 class LocalState:
-    """What the local routes read: the tap, the activity board, the agent's tally (optional)."""
+    """What the local routes read: the tap, the activity board, the agent's tally (optional),
+    the rule-13 hold counts (optional)."""
 
     tap: LedgerTap
     activity: ActivityBoard
     inference: Callable[[], Any] | None = None
+    flow: FlowHolds | None = None
+
+
+def _flow(local: LocalState, space: str, inference: Any) -> dict[str, Any]:
+    """How often the flow policy blocked (ADR-0033, #437): rule-13 holds in ``space`` and the
+    engine's refusals by task (``None`` when there is no tally; refusals are not per space)."""
+    refused: dict[str, Any] | None = None
+    if isinstance(inference, dict):
+        tasks = inference.get("tasks") or {}
+        by_task = {
+            task: counts["not_cleared"]
+            for task, counts in sorted(tasks.items())
+            if isinstance(counts, dict) and counts.get("not_cleared")
+        }
+        total = (inference.get("failures") or {}).get("not_cleared", 0)
+        refused = {"total": total, "tasks": by_task}
+    return {
+        "holds": local.flow.snapshot(space) if local.flow is not None else None,
+        "refused": refused,
+    }
 
 
 def _local(request: Request) -> LocalState:
@@ -115,11 +138,13 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
     async def status(request: Request, space: str = LOCAL_SPACE) -> dict[str, Any]:
         """What PPMA is doing in ``space`` right now (idle/working/waiting; diagnostic only)."""
         local = _local(request)
+        inference = local.inference() if local.inference is not None else None
         return {
             "space": space,
             "now": _now(),
             **await local.activity.snapshot(space),
-            "inference": local.inference() if local.inference is not None else None,
+            "inference": inference,
+            "flow": _flow(local, space, inference),
         }
 
     @router.post("/_local/settle")
