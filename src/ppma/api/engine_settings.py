@@ -6,7 +6,9 @@ local PPMA desktop setup UI, not app integrations or externally bound servers.
 
 from __future__ import annotations
 
+import hashlib
 import hmac
+import re
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -31,6 +33,15 @@ def _local_only(request: Request, setup_token: str) -> None:
     )
     if not supplied or not valid:
         raise HTTPException(status_code=401, detail="Valid local setup token required")
+    _local_peer(request)
+    if request.method in {"PUT", "PATCH"}:
+        content_type = request.headers.get("content-type", "").split(";", 1)[0].strip()
+        if content_type != "application/json":
+            raise HTTPException(status_code=415, detail="JSON body required")
+
+
+def _local_peer(request: Request) -> None:
+    """Reject non-loopback requests and browser origins on unauthenticated proof."""
     client = request.client.host if request.client else None
     host = request.headers.get("host", "")
     parsed = urlsplit("http://" + host)
@@ -46,10 +57,28 @@ def _local_only(request: Request, setup_token: str) -> None:
         expected = f"{request.url.scheme}://{host}"
         if origin.rstrip("/") != expected:
             raise HTTPException(status_code=403, detail="Cross-origin settings are forbidden")
-    if request.method in {"PUT", "PATCH"}:
-        content_type = request.headers.get("content-type", "").split(";", 1)[0].strip()
-        if content_type != "application/json":
-            raise HTTPException(status_code=415, detail="JSON body required")
+
+
+def owner_proof_router(*, setup_token: str) -> APIRouter:
+    """Allow the desktop to verify an attached PPMA without sending it the token.
+
+    A random 256-bit challenge gets a keyed digest, never the raw owner token.
+    Only the local host may request proof; no endpoint writes configuration.
+    """
+    router = APIRouter()
+
+    @router.get("/_local/engines/owner-proof")
+    def owner_proof(challenge: str, request: Request, response: Response) -> dict[str, str]:
+        _local_peer(request)
+        if not re.fullmatch(r"[0-9a-f]{64}", challenge):
+            raise HTTPException(status_code=422, detail="Invalid owner challenge")
+        response.headers["Cache-Control"] = "no-store"
+        proof = hmac.new(
+            setup_token.encode("utf-8"), bytes.fromhex(challenge), hashlib.sha256
+        ).hexdigest()
+        return {"proof": proof}
+
+    return router
 
 
 def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
