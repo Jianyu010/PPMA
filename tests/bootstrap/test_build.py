@@ -208,7 +208,7 @@ def test_cli_record_passes_synthetic_and_no_cassette_to_build(
         return object()
 
     monkeypatch.setattr("ppma.cli.build", fake_build)
-    monkeypatch.setattr("ppma.cli.uvicorn.run", lambda *args, **kwargs: None)
+    monkeypatch.setattr("ppma.cli._run_server", lambda *args, **kwargs: None)
     main(["serve", "--data-dir", str(tmp_path), "--inference", "record", "--synthetic"])
     assert seen["cassette"] is None
     assert seen["synthetic"] is True

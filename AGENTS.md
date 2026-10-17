@@ -526,6 +526,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `PPMA_MERGE_TOKEN` (a push with the workflow token starts no workflows); without it a behind PR
   gets one comment per head, and so does a PR that conflicts with `main` (it runs no tier 1). After a
   merge of a `contracts/` change with the workflow token it dispatches the release.
+- 2026-10-17 — **Quitting never leaves the sidecar behind (#495)**: `ppma serve` ends the apps'
+  open `/stream` responses when shutdown starts (they reconnect with `Last-Event-ID`) and gives
+  stuck requests 5 s (`timeout_graceful_shutdown`), so a SIGTERM always exits and frees the data
+  directory's lock. The desktop shell waits for its sidecar on quit and SIGKILLs it after 8 s; when
+  an orphan still holds the lock, the start error names it (`DataDirInUse` now carries its pid).
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
