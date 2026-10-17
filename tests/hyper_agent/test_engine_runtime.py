@@ -625,13 +625,23 @@ async def test_unsaved_probe_does_not_forward_key_to_changed_endpoint(
         "main",
         EngineUpdate(kind="openai", base_url="https://first.example/v1", model="second"),
     )
+    blank = await manager.probe(
+        "main",
+        EngineUpdate(
+            kind="openai",
+            base_url="https://first.example/v1",
+            model="second",
+            api_key="",
+        ),
+    )
     changed = await manager.probe(
         "main",
         EngineUpdate(kind="openai", base_url="https://second.example/v1", model="second"),
     )
     assert same.has_api_key
+    assert blank.has_api_key
     assert not changed.has_api_key
-    assert seen == ["first-private", "first-private", None]
+    assert seen == ["first-private", "first-private", "first-private", None]
     assert secrets.data["main"] == "first-private"
     assert manager.views()[0].model == "first"
 
