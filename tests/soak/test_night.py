@@ -104,7 +104,8 @@ async def test_a_commander_that_always_fails_fails_the_night(tmp_path: Path) -> 
 
 
 def test_the_cli_writes_a_report_and_compares_the_next_night(tmp_path: Path) -> None:
-    args = ["--agent", "fake", "--out", str(tmp_path), "--stall-seconds", "5"]
+    (tmp_path / ".git").mkdir()  # as in the checkout: `make soak` marks its data synthetic
+    args = ["--agent", "fake", "--synthetic", "--out", str(tmp_path), "--stall-seconds", "5"]
     args += ["--phase-timeout", "60"]
     assert main(args) == 0
     assert main(args) == 0

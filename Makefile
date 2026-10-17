@@ -49,7 +49,7 @@ nightly: check ## Tier 5 locally: tier 1 on main (live-model tests join later, `
 # options, e.g. `make soak SOAK_ARGS="--agent-model claude-haiku-5-5"`; a failed night replays
 # locally with `SOAK_ARGS="--inference replay --cassette .ppma/soak/<night>.cassette.json"`.
 soak: ## Live soak by hand: history + parallel operations, recorded; report in .ppma/soak/
-	$(RUN) python -m tests.soak $(SOAK_ARGS)
+	$(RUN) python -m tests.soak --synthetic $(SOAK_ARGS)
 
 contracts: ## Re-export contracts/generated/ from the Pydantic models
 	$(RUN) python contracts/scripts/export.py

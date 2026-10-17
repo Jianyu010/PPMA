@@ -271,3 +271,23 @@ def test_the_cassette_keeps_which_attachments_the_agent_opened() -> None:
         assert back.opened == opened
     legacy = ProvenancePayload.model_validate({"adapter": "a", "at": at.isoformat()})
     assert provenance_from_payload(legacy).opened is None
+
+
+def test_the_header_says_synthetic_only_while_every_record_is(tmp_path: Path) -> None:
+    path = tmp_path / "c.json"
+    record = _ask_record("k1")
+    store = CassetteStore.open(path, mode="record", synthetic=True)
+    asyncio.run(store.put(record))
+    assert json.loads(path.read_text(encoding="utf-8"))["synthetic"] is True
+    assert CassetteStore.open(path, mode="replay").synthetic
+    # A real run reusing it makes it real, and a synthetic run reusing a real one keeps it real.
+    real = CassetteStore.open(path, mode="record")
+    asyncio.run(real.put(_ask_record("k2")))
+    assert not CassetteStore.open(path, mode="replay").synthetic
+    assert not CassetteStore.open(path, mode="record", synthetic=True).synthetic
+
+
+def test_a_cassette_without_the_header_is_real(tmp_path: Path) -> None:
+    path = tmp_path / "old.json"
+    path.write_text('{"version": 1, "records": []}', encoding="utf-8")
+    assert not CassetteStore.open(path, mode="replay").synthetic

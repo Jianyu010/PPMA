@@ -485,6 +485,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   before merge" is a convention: a private repo on a personal Free account has no rulesets (ADR-0021).
 
 - 2026-10-17 — **GUI engine wiring (#289)**: `ppma serve` selects saved main/S1 engines through a stable `Agent.ask` proxy on the durable default path. Local owner-only settings/test routes, native keychain credentials (including an explicit WSL-to-Windows vault transport), live hot switching and offline Core/import regression tests are wired. The fake profile remains offline. Details: `docs/specs/hyperagent-runtime-settings.md`.
+- 2026-10-17 — **Cassettes stay out of checkouts (#463, ADR-0035 copy rules)**: with no
+  `--cassette`, `--inference record` writes `<data dir>/cassettes/<UTC stamp>.json` (`0700`); a
+  `--cassette` inside a git work tree (a `.git` directory or file above it) is refused unless
+  `--synthetic` marks the run's data as made up, which the cassette's header records (`synthetic`;
+  a real run reusing it makes it real). `replay` still names its cassette; the fake profile still
+  needs one to record. `make soak` passes `--synthetic`.
 
 ## 3. Read before working
 
@@ -662,6 +668,7 @@ open http://127.0.0.1:8765/app/      # PPMA's GUI, served by that backend (?samp
 PPMA_SOURCE=. sh scripts/install.sh  # install this tree as the desktop app (macOS/Linux)
 make hygiene | secrets               # tier 1 PR rules (needs gh) / secrets scan (needs gitleaks)
 make nightly                         # tier 5 locally: tier 1 on main
+uv run ppma serve --agent claude-code --inference record  # cassette in <data dir>/cassettes/ (#463)
 make soak [SOAK_ARGS=...]            # live soak by hand (claude-code, spends tokens); report in .ppma/soak/
 uv run pytest -m live                # live-model system tests (needs an agent; never in PR CI)
 ```

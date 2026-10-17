@@ -90,7 +90,22 @@ def main(argv: list[str] | None = None) -> int:
         choices=INFERENCE_MODES,
         help="Live agent calls, or a live agent recorded into / replayed from --cassette.",
     )
-    serve.add_argument("--cassette", type=Path, help="Cassette file to record into or replay from.")
+    serve.add_argument(
+        "--cassette",
+        type=Path,
+        help=(
+            "Cassette file to record into or replay from. record defaults to "
+            "<data dir>/cassettes/<UTC stamp>.json; replay needs it."
+        ),
+    )
+    serve.add_argument(
+        "--synthetic",
+        action="store_true",
+        help=(
+            "With --inference record, the run's data is made up: the cassette may be inside a "
+            "git work tree, and its header says synthetic (default: refused there)."
+        ),
+    )
     serve.add_argument(
         "--cassette-reuse",
         action="store_true",
@@ -106,10 +121,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "serve":
         if args.data_dir is not None and args.profile == "fake":
             parser.error("--data-dir applies to the default path; the fake profile keeps nothing")
-        if args.inference in {"record", "replay"} and args.cassette is None:
-            parser.error("--cassette is required with --inference record or replay")
+        if args.inference == "replay" and args.cassette is None:
+            parser.error("--cassette is required with --inference replay")
+        if args.inference == "record" and args.cassette is None and args.profile == "fake":
+            parser.error("--cassette is required with --inference record on the fake profile")
         if args.cassette_reuse and args.inference != "record":
             parser.error("--cassette-reuse is only valid with --inference record")
+        if args.synthetic and args.inference != "record":
+            parser.error("--synthetic is only valid with --inference record")
         try:
             agent_clear = parse_cleared(args.agent_clear)
         except ValueError as exc:
@@ -122,6 +141,7 @@ def main(argv: list[str] | None = None) -> int:
             inference=args.inference,
             cassette=args.cassette,
             cassette_reuse=args.cassette_reuse,
+            synthetic=args.synthetic,
             calibration=args.calibration,
             agent=args.agent or ("fake" if args.profile == "fake" else "configured"),
             agent_model=args.agent_model,

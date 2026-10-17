@@ -1,7 +1,9 @@
 """``bootstrap.build`` and the ``ppma serve`` flags: validation, defaults, the calibration file."""
 
 import asyncio
+import json
 import logging
+import re
 from pathlib import Path
 
 import pytest
@@ -59,15 +61,64 @@ def test_build_replay_does_not_require_a_base_url(
     assert app is not None
 
 
-@pytest.mark.parametrize("inference", ["record", "replay"])
-def test_build_record_and_replay_require_a_cassette(tmp_path: Path, inference: str) -> None:
+def test_build_replay_requires_a_cassette(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="cassette"):
-        build("default", data_dir=tmp_path, inference=inference)
+        build("default", data_dir=tmp_path, inference="replay")
 
 
-def _cassette_with_one_record(path: Path) -> Path:
+def test_build_record_on_the_fake_profile_requires_a_cassette() -> None:
+    with pytest.raises(ValueError, match="cassette"):
+        build("fake", inference="record")
+
+
+def test_build_record_defaults_into_the_data_dirs_cassettes(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    (tmp_path / ".git").mkdir()  # the data dir's own default is never refused (#463)
+    data = tmp_path / "data"
+    with caplog.at_level(logging.INFO, logger="ppma.bootstrap"):
+        build("default", data_dir=data, inference="record")
+    cassettes = data / "cassettes"
+    assert cassettes.is_dir()
+    assert cassettes.stat().st_mode & 0o777 == 0o700
+    line = next(message for message in caplog.messages if message.startswith("inference:"))
+    recorded = Path(line.split("cassette=")[1].split()[0])
+    assert recorded.parent == cassettes
+    assert re.fullmatch(r"\d{8}T\d{12}Z\.json", recorded.name), recorded.name
+
+
+def test_build_record_refuses_a_cassette_inside_a_git_work_tree(tmp_path: Path) -> None:
+    (tmp_path / ".git").mkdir()
+    with pytest.raises(ValueError, match="git work tree"):
+        build("fake", inference="record", cassette=tmp_path / ".ppma" / "take.json")
+    assert not (tmp_path / ".ppma").exists(), "nothing is written before the refusal"
+
+
+def test_build_record_finds_a_linked_worktree_by_its_git_file(tmp_path: Path) -> None:
+    (tmp_path / ".git").write_text("gitdir: /elsewhere/.git/worktrees/x\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="git work tree"):
+        build("fake", inference="record", cassette=tmp_path / "take.json")
+
+
+def test_build_record_synthetic_may_record_inside_a_git_work_tree(tmp_path: Path) -> None:
+    (tmp_path / ".git").mkdir()
+    cassette = tmp_path / "soak" / "night.json"
+    build("fake", agent_instance=FakeAgent(), inference="record", cassette=cassette, synthetic=True)
+    _cassette_with_one_record(cassette, synthetic=True)
+    assert json.loads(cassette.read_text(encoding="utf-8"))["synthetic"] is True
+    assert CassetteStore.open(cassette, mode="replay").synthetic
+
+
+def test_build_replay_from_inside_a_git_work_tree_is_unchanged(tmp_path: Path) -> None:
+    (tmp_path / ".git").mkdir()
+    cassette = _cassette_with_one_record(tmp_path / "take.json")
+    assert build("fake", inference="replay", cassette=cassette) is not None
+
+
+def _cassette_with_one_record(path: Path, *, synthetic: bool = False) -> Path:
     request = AskRequest(task="t", instructions="i", question="q", shape=TextShape())
-    asyncio.run(ReplayAgent(CassetteStore.open(path, mode="record"), FakeAgent()).ask(request))
+    store = CassetteStore.open(path, mode="record", synthetic=synthetic)
+    asyncio.run(ReplayAgent(store, FakeAgent()).ask(request))
     return path
 
 
@@ -123,11 +174,35 @@ def test_build_rejects_unknown_inference_agent_and_profile(tmp_path: Path) -> No
 # ----------------------------------------------------------------- CLI
 
 
-@pytest.mark.parametrize("inference", ["record", "replay"])
-def test_cli_record_and_replay_require_a_cassette(inference: str) -> None:
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--inference", "replay"],
+        ["--profile", "fake", "--inference", "record"],
+        ["--synthetic"],
+        ["--inference", "replay", "--cassette", "x.json", "--synthetic"],
+    ],
+)
+def test_cli_rejects_a_cassette_flag_out_of_place(argv: list[str]) -> None:
     with pytest.raises(SystemExit) as info:
-        main(["serve", "--inference", inference])
+        main(["serve", *argv])
     assert info.value.code == 2
+
+
+def test_cli_record_passes_synthetic_and_no_cassette_to_build(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen: dict[str, object] = {}
+
+    def fake_build(profile: str, **kwargs: object) -> object:
+        seen.update(kwargs)
+        return object()
+
+    monkeypatch.setattr("ppma.cli.build", fake_build)
+    monkeypatch.setattr("ppma.cli.uvicorn.run", lambda *args, **kwargs: None)
+    main(["serve", "--data-dir", str(tmp_path), "--inference", "record", "--synthetic"])
+    assert seen["cassette"] is None
+    assert seen["synthetic"] is True
 
 
 def test_cli_cassette_reuse_needs_record(tmp_path: Path) -> None:

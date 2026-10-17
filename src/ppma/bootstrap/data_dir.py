@@ -10,6 +10,7 @@ It holds a person's memory, so it is private: the directories are ``0700`` and t
   ppma.sqlite    the ledger and authoritative state (Storage, SQLite adapter)
   files/         imported files, content-addressed (#354)
   sandbox/       dispatch workspaces (Missions)
+  cassettes/     ``--inference record`` cassettes when ``--cassette`` is unset (#463)
 ```
 """
 
