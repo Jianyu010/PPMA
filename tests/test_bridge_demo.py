@@ -54,6 +54,13 @@ def test_saved_setup_uses_environment_once_and_does_not_echo_key(
     assert "test-secret-value" not in capsys.readouterr().out
 
 
+def test_setup_rejects_non_object_settings(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text("[]", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="JSON object"):
+        demo.setup(path)
+
+
 def test_stop_reports_an_owned_service_that_did_not_exit(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("scripts.bridge_demo_process.alive", lambda _: True)
     monkeypatch.setattr("scripts.bridge_demo_process.subprocess.run", lambda *args, **kwargs: None)
@@ -83,10 +90,10 @@ def startup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             "api_key": "model-secret",
         },
     )
+    state: dict[str, Any] = {"path": path, "children": [], "requests": [], "stopped": []}
     monkeypatch.setattr(demo, "python_at", lambda _: "test-python")
     monkeypatch.setattr(demo, "check_ports", lambda _: None)
-    monkeypatch.setattr(demo, "alive", lambda _: True)
-    state: dict[str, Any] = {"path": path, "children": [], "requests": [], "stopped": []}
+    monkeypatch.setattr(demo, "alive", lambda record: record not in state["stopped"])
 
     def spawned(name: str, args: Any, cwd: Any, env: Any, root: Any) -> dict[str, Any]:
         state["children"].append((name, dict(env)))
@@ -148,7 +155,11 @@ def test_missing_suite_guide_fails_before_starting_services(startup: dict[str, A
 
 def test_setup_preserves_custom_suite_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "settings.json"
-    path.write_text(json.dumps({"suite": "/custom/suite", "model": "existing", "base_url": "http://model.test"}))
+    path.write_text(
+        json.dumps(
+            {"suite": "/custom/suite", "model": "existing", "base_url": "http://model.test"}
+        )
+    )
     monkeypatch.setattr("builtins.input", lambda _: "")
     monkeypatch.setattr("scripts.bridge_demo.getpass.getpass", lambda _: "")
     demo.setup(path)
@@ -174,6 +185,7 @@ def test_exited_child_is_not_alive(tmp_path: Path) -> None:
     (tmp_path / "logs").mkdir()
     record = spawn("short", [sys.executable, "-c", "pass"], tmp_path, dict(os.environ), tmp_path)
     import time
+
     for _ in range(100):
         if not alive(record):
             break

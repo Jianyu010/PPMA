@@ -30,6 +30,10 @@ def python_at(root: Path) -> str:
 def setup(path: Path) -> None:
     """Persist model configuration once, with the API key entered without echo."""
     old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if not isinstance(old, dict):
+        raise RuntimeError(
+            "Stored demo settings must be a JSON object; delete the file and re-run setup."
+        )
     endpoint = old.get("base_url") or os.environ.get("PPMA_LLM_BASE_URL", "")
     model = old.get("model") or os.environ.get("PPMA_LLM_MODEL", "")
     endpoint = input(f"Model base URL [{endpoint}]: ").strip() or endpoint
@@ -83,6 +87,7 @@ def start(path: Path, *, open_pages: bool) -> None:
         raise RuntimeError("Missing or invalid suite path; run setup first.")
     suite = Path(suite_value).resolve()
     ppma_python, suite_python = python_at(ROOT), python_at(suite)
+
     def valid_port(value: Any, name: str) -> int:
         try:
             if isinstance(value, bool):
@@ -187,7 +192,11 @@ def start(path: Path, *, open_pages: bool) -> None:
             )
             credential.raise_for_status()
             token_data = credential.json()
-            if not isinstance(token_data, dict) or not isinstance(token_data.get("token"), str) or not token_data["token"]:
+            if (
+                not isinstance(token_data, dict)
+                or not isinstance(token_data.get("token"), str)
+                or not token_data["token"]
+            ):
                 raise RuntimeError("Demo API returned no valid app token.")
             launch(
                 "megaentrance",
