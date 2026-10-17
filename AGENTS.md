@@ -339,7 +339,8 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   record keeps its envelope (goal, criteria, context, tools, budget, deadline, stop conditions,
   sources) and a run `attempt`. On start, one still queued/running/reviewing is re-queued as the
   next attempt and the Runtime runs it again in the same sandbox (`Sandbox.reopen`); after three
-  cut-off attempts, or for a record with no kept envelope, it is marked failed. An attempt counts
+  cut-off attempts, for a record with no kept envelope, or for an envelope with a cost or token cap
+  (the cut-off attempt's spend is not on record), it is marked failed. An attempt counts
   when its run starts; each has the whole wall-clock budget, but the deadline stays the Core's
   instant. Long-lived missions' lifetime and routing across a restart wait for #170.
 - 2026-10-17 — **Import resume pays owed hooks (#373)**: each chunk commit records `hooks_owed`

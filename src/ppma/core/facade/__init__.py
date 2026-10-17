@@ -151,6 +151,8 @@ class EpistemicCore:
         A dispatch a restart cut off is re-queued as its next run attempt; the Runtime collects
         it with ``resumed_dispatches`` and runs it again (#171). No model is asked.
         """
+        # A start that raised before the Runtime took its hand-over must not hand it out twice.
+        self._resumed = []
         spaces = [
             record.key.removeprefix(SPACES_PREFIX)
             for record in await self._state.list(SYSTEM_SPACE, prefix=SPACES_PREFIX)

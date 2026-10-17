@@ -11,8 +11,9 @@ came after.
 A dispatch in flight when PPMA stopped has no task any more. Its record keeps the envelope, so it
 is re-queued as a new run attempt in its sandbox and the Runtime runs it again (ADR-0029 point 1,
 #171); a mission proposes and never commits, so a second run has no effect the Core has not
-reviewed. A record that predates the kept envelope, or one a restart already cut off
-``MAX_ATTEMPTS`` times, is marked failed instead.
+reviewed. A record that predates the kept envelope, one whose envelope caps cost or tokens (the
+cut-off attempt's spend is not on record), or one a restart already cut off ``MAX_ATTEMPTS``
+times, is marked failed instead.
 """
 
 import logging
@@ -22,7 +23,7 @@ from typing import Any
 from ppma.core import records
 from ppma.core.commit import CONVERSE_TURN, Committer
 from ppma.core.core import ResumedDispatch
-from ppma.core.decisions import Delta
+from ppma.core.decisions import Delta, DispatchRequest
 from ppma.core.facade.imports import IMPORTS_PREFIX
 from ppma.storage.ports.read import EventLedgerReader, LedgerEntry, StateReader
 from ppma_contracts.dispatches import DispatchStatus
@@ -37,6 +38,7 @@ IN_FLIGHT = frozenset(
 )
 MAX_ATTEMPTS = 3
 """Run attempts a dispatch gets across restarts before it is marked failed."""
+REQUEUED = "interrupted by a restart; resumed"
 
 
 class Recovery:
@@ -76,42 +78,66 @@ class Recovery:
             after = page[-1].seq
 
     async def resume_dispatches(self, space: str) -> list[ResumedDispatch]:
-        """Re-queue each dispatch still in flight when PPMA stopped as its next run attempt."""
+        """Re-queue each dispatch still in flight when PPMA stopped as its next run attempt.
+
+        One bad record is logged and skipped, never stopping the scan. A dispatch whose re-queue
+        reached state is handed over even when its ``ppma.dispatch_updated`` append failed, so
+        it is never left ``queued`` with no run.
+        """
         resumed: list[ResumedDispatch] = []
         for record in await self._state.list(space, prefix="dispatches/"):
             if record.value.get("status") not in IN_FLIGHT:
                 continue
             dispatch_id = record.key.removeprefix("dispatches/")
-            request = records.dispatch_request(record.value)
-            attempt = int(record.value.get("attempt", 0)) + 1
             try:
-                if request is None:
-                    await self._fail(space, dispatch_id, "its record keeps no envelope to rerun")
-                elif attempt > MAX_ATTEMPTS:
-                    await self._fail(
-                        space, dispatch_id, f"a restart cut off all {MAX_ATTEMPTS} attempts"
-                    )
-                else:
-                    # The attempt is counted when its run starts (``dispatch_status``), so a
-                    # start that fails before the run does not use one up.
-                    await self._committer.update_dispatch(
-                        space,
-                        dispatch_id,
-                        status=DispatchStatus.QUEUED,
-                        summary=f"interrupted by a restart; resumed as attempt {attempt}",
-                    )
-                    resumed.append(
-                        ResumedDispatch(
-                            space=space,
-                            dispatch_id=dispatch_id,
-                            decision_id=str(record.value.get("decision_id", "")),
-                            request=request,
-                            attempt=attempt,
-                        )
-                    )
+                found = await self._resume(space, dispatch_id, record.value)
             except Exception:
                 logger.exception("recovery: could not resume dispatch %s", record.key)
+                found = await self._requeued(space, dispatch_id)
+            if found is not None:
+                resumed.append(found)
         return resumed
+
+    async def _resume(
+        self, space: str, dispatch_id: str, value: Mapping[str, Any]
+    ) -> ResumedDispatch | None:
+        request = records.dispatch_request(value)
+        attempt = int(value.get("attempt", 0)) + 1
+        if request is None:
+            await self._fail(space, dispatch_id, "its record keeps no envelope to rerun")
+            return None
+        if request.budget.max_cost_usd is not None or request.budget.max_tokens is not None:
+            # What the cut-off attempt spent is not on record; a rerun could exceed the cap.
+            await self._fail(space, dispatch_id, "its cost or token cap has unknown spend")
+            return None
+        if attempt > MAX_ATTEMPTS:
+            await self._fail(space, dispatch_id, f"a restart cut off all {MAX_ATTEMPTS} attempts")
+            return None
+        # The attempt is counted when its run starts (``dispatch_status``), so a start that
+        # fails before the run does not use one up.
+        await self._committer.update_dispatch(
+            space,
+            dispatch_id,
+            status=DispatchStatus.QUEUED,
+            summary=f"{REQUEUED} as attempt {attempt}",
+        )
+        return _resumed(space, dispatch_id, value, request, attempt)
+
+    async def _requeued(self, space: str, dispatch_id: str) -> ResumedDispatch | None:
+        """The hand-over for a re-queue that committed before its failure, or ``None``."""
+        try:
+            record = await self._state.get(space, records.dispatch_key(dispatch_id))
+            if record is None or not str(record.value.get("summary") or "").startswith(REQUEUED):
+                return None
+            request = records.dispatch_request(record.value)
+            if request is None or record.value.get("status") != DispatchStatus.QUEUED.value:
+                return None
+            return _resumed(
+                space, dispatch_id, record.value, request, int(record.value.get("attempt", 0)) + 1
+            )
+        except Exception:
+            logger.exception("recovery: could not re-read dispatch %s", dispatch_id)
+            return None
 
     async def _fail(self, space: str, dispatch_id: str, why: str) -> None:
         await self._committer.update_dispatch(
@@ -133,6 +159,22 @@ class Recovery:
             (Delta(key=marker.key, value={**marker.value, CURSOR: through}),),
             trigger=f"recovery:{space}",
         )
+
+
+def _resumed(
+    space: str,
+    dispatch_id: str,
+    value: Mapping[str, Any],
+    request: DispatchRequest,
+    attempt: int,
+) -> ResumedDispatch:
+    return ResumedDispatch(
+        space=space,
+        dispatch_id=dispatch_id,
+        decision_id=str(value.get("decision_id", "")),
+        request=request,
+        attempt=attempt,
+    )
 
 
 def _members(sessions: Iterable[Mapping[str, Any]]) -> set[str]:
