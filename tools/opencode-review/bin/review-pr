@@ -422,6 +422,7 @@ def extract_json(text: str) -> dict:
 # ---------------------------------------------------------------- validation
 
 HTML_TAG_RE = re.compile(r"<(?=[A-Za-z/!?])")
+LINK_DEF_RE = re.compile(r"^\s{0,3}\[(?=[^\]\n]*\]:)", re.M)
 MENTION_RE = re.compile(r"(?<![\w`])@(?=[A-Za-z0-9])")
 
 
@@ -432,6 +433,7 @@ def clean(value: object, limit: int = MAX_FIELD) -> str:
     # No links, images or HTML tags from model output: `[x](url)` / `![](url)` lose their
     # target and `<img ...>` renders as text. A bare URL still shows (GitHub autolinks it).
     text = HTML_TAG_RE.sub("&lt;", text.replace("](", "]\u200b("))
+    text = LINK_DEF_RE.sub("[\u200b", text)  # reference-style `[1]: https://…` definitions
     return text[:limit] + ("…" if len(text) > limit else "")
 
 
@@ -454,7 +456,7 @@ def validate(data: dict, valid_lines: dict[str, set[int]]) -> tuple[list[dict], 
         elif disposition not in DISPOSITIONS:
             disposition = "suggestion"
         finding = {
-            "path": str(item.get("path", "")).strip().lstrip("/"),
+            "path": clean(item.get("path"), 400).lstrip("/"),  # rendered in the body like any field
             "severity": severity,
             "disposition": disposition,
             "category": category if category in CATEGORIES else "bug",
