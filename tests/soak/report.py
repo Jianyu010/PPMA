@@ -2,8 +2,9 @@
 
 One file per night, ``<out>/soak-<UTC stamp>.json``, next to the night's cassette
 (``soak-<stamp>.cassette.json``). The previous night is the newest earlier report in the same
-directory unless one is named. ``passed`` is the AND of the checks; the comparison's breaches are
-reported beside it and never change it.
+directory from the same agent and model (a model change starts a new baseline, ADR-0021
+Amendment 3 point 3) unless one is named. ``passed`` is the AND of the checks; the comparison's
+breaches are reported beside it and never change it.
 """
 
 import json
@@ -29,14 +30,33 @@ def git_head() -> str | None:
     return done.stdout.strip() or None
 
 
-def previous_report(out: Path, *, before: Path | None = None) -> Path | None:
-    """The newest ``soak-*.json`` report in ``out`` (other than ``before``), or ``None``."""
+def previous_report(
+    out: Path,
+    *,
+    before: Path | None = None,
+    agent: str | None = None,
+    agent_model: str | None = None,
+) -> Path | None:
+    """The newest ``soak-*.json`` report in ``out`` (other than ``before``), or ``None``.
+
+    With ``agent``, only a report whose run had that agent and ``agent_model`` counts; a report
+    that cannot be read is skipped then.
+    """
     reports = sorted(
         path
         for path in out.glob(f"{PREFIX}*.json")
         if not path.name.endswith(".cassette.json") and path != before
     )
-    return reports[-1] if reports else None
+    if agent is None:
+        return reports[-1] if reports else None
+    for path in reversed(reports):
+        try:
+            run = json.loads(path.read_text(encoding="utf-8")).get("run") or {}
+        except (OSError, ValueError, AttributeError):
+            continue
+        if run.get("agent") == agent and run.get("agent_model") == agent_model:
+            return path
+    return None
 
 
 def build_report(
@@ -89,12 +109,16 @@ def summary(report: dict[str, Any]) -> str:
     metrics = report["metrics"]
     lines = [
         f"soak: {'PASS' if report['passed'] else 'FAIL'} "
-        f"(agent {report['run'].get('agent')}, {metrics['wall_seconds']}s)",
+        f"(agent {report['run'].get('agent')}, model {report['run'].get('agent_model')}, "
+        f"{metrics['wall_seconds']}s)",
         f"  calls={metrics['model_calls']} asks={metrics['asks']} hits={metrics['hits']} "
         f"misses={metrics['misses']} reasks={metrics['reasks']} "
         f"correction_rate={metrics['correction_rate']} retries={metrics['retries']} "
         f"failed_asks={metrics['failed_asks']} failed_decisions={metrics['failed_decisions']} "
         f"empty_decisions={metrics['empty_decisions']} asks_per_event={metrics['asks_per_event']}",
+        f"  flow_holds={metrics.get('flow_holds', 0)} (ask {metrics.get('flow_holds_ask', 0)}, "
+        f"deny {metrics.get('flow_holds_deny', 0)}) "
+        f"engine_refusals={metrics.get('engine_refusals', 0)}",
     ]
     for check in report["checks"]:
         if not check["ok"]:

@@ -224,7 +224,13 @@ The persistent, doorbell-triggered daemon.
   re-arms the timers, routes again any accepted event no decision names (`core/facade/recovery.py`),
   re-queues the wake records, and runs again each dispatch a restart cut off: its record keeps the
   envelope and a run `attempt`, the new attempt reuses its sandbox, and after three cut-off attempts
-  (or for a record with no kept envelope) it is marked failed (#171).
+  (or for a record with no kept envelope) it is marked failed (#171). Before any lane runs, it
+  removes every workspace under `sandbox/` whose dispatch is final or unknown (#455).
+
+The Runtime availability observer serializes polls separately from projection reads;
+recording a transition through the doorbell does not hold the projection lock.
+Local settle retries observation failures and cannot declare quiet while they persist.
+The observation cursor is process-local, so startup reconstructs it from ledger history.
 
 The Runtime availability observer serializes polls separately from projection reads;
 recording a transition through the doorbell does not hold the projection lock.
@@ -234,22 +240,27 @@ The observation cursor is process-local, so startup reconstructs it from ledger 
 Runtime executes routing and lifecycle. It never decides domain truth or commits state.
 
 **Profiles (ADR-0031).** `ppma serve` runs the **default path**: SQLite in the data directory
-(`~/.local/share/ppma`: `ppma.sqlite`, `files/`, `sandbox/`, a lock file; `--data-dir` for tests),
+(`~/.local/share/ppma`: `ppma.sqlite`, `files/`, `sandbox/`, `cassettes/`, a lock file; `--data-dir` for tests),
 the wall clock, ULIDs, every marked space recovered on start. `--profile fake` is the same Core on
 in-memory stores with fresh state per boot (CI, conformance, app development). `--agent` picks the
 agent behind every model question (`fake`, `claude-code`, `openai`) and `--inference
 record|replay` wraps it in a cassette keyed by the exact request (a replay miss logs ERROR).
 Every answer says where it came from: `record:<agent>` live, `replay:<agent>` from the cassette;
 `record` starts a fresh cassette unless `--cassette-reuse`, and `/_local/status` counts live calls
-against cassette hits (PPMA#324). The
+against cassette hits (PPMA#324). `record` defaults to `<data dir>/cassettes/` and refuses a
+path inside a git work tree unless `--synthetic` (PPMA#463). The
 Core calibrates every command's confidence (`--calibration` loads the suite's priors, ADR-0013).
 
 **Observation (`runtime/observe/`).** Read-only diagnostics behind `/_local/*`: the `LedgerTap`
 renders committed records (it observes the commit stream; bounded per space), the
 `ActivityBoard` (PPMA#116) records each trigger a lane hands to the Core and reads outstanding
-commands and dispatches from state, and `OwedAnswers` tracks commands a listening app has not
-answered. `Runtime.settle` waits until lanes, running tasks and owed answers are quiet; a task
-asleep on the `ParkingSleep` until a later deadline counts as parked. None of them writes state.
+commands and dispatches from state, `OwedAnswers` tracks commands a listening app has not
+answered, and `FlowHolds` counts the `flow_hold` refs of committed decisions (rule 13's holds,
+served with the tally's engine refusals as `/_local/status.flow`, #437). `Runtime.settle` waits until lanes, running tasks and owed answers are quiet; a task
+asleep on the `ParkingSleep` until a later deadline counts as parked. The `Exporter` (#462,
+ADR-0035) writes the owner's readable copy of a space (`GET /_local/export`, `ppma export`): a
+versioned zip of JSON and files read from one state snapshot, the ledger up to the head after it
+and the files its events name (`docs/specs/export-format.md`). None of them writes state.
 
 ### Epistemic Core — `src/ppma/core/` (built; `{surface,plugins,skeleton,ingestor,commander,v0}/`)
 
@@ -293,7 +304,9 @@ modules and their record shapes; its §12 lists where the code deviates from the
   entries, the wake's entries, or the whole surface when it binds nothing) carries a label its
   target is not cleared for, and records an undecided pair as a pending flow (rule 13); a `ui.*`
   command to the app the waking event came in is not checked (ADR-0033 Amendment 1). The
-  owner reads and pins clearances on `/v0/spaces/{space}/flow` (`core/facade/flow.py`).
+  owner reads and pins clearances on `/v0/spaces/{space}/flow` (`core/facade/flow.py`); pinning
+  a held pair to `full` commits a `flow_cleared` wake, which the Runtime queues
+  (`Runtime.wake_due`), so held work is decided again (#437).
 - **Facade** (`core/facade/`) ─ `EpistemicCore` behind the `Core` Protocol the Runtime holds: one
   commit per handle with an optimistic version, wakes as `surface/wake/*` records consumed by the
   Commander's commit (coalescing and restart recovery follow from state), fired timers completed
@@ -322,7 +335,10 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   wall-clock, deadline, cost and token limits; a crash becomes a failed result), `staging` (drops
   artifacts that are missing or outside the workspace). The Runtime's `dispatches` module runs the
   lifecycle: running → reviewing → result submitted to the `dispatches` lane. A dispatch's record
-  keeps its envelope, so a run a restart cut off runs again in the same sandbox (#171).
+  keeps its envelope, so a run a restart cut off runs again in the same sandbox (#171). A
+  workspace lives as long as its dispatch: once the Core has reviewed the result and the record
+  is final (completed, failed, cancelled) the Runtime removes it; a run left in flight keeps it
+  for its next attempt, and a start clears leftovers of final or unknown dispatches (#455).
 - **Isolation (#164, ADR-0029 decision 8):** with live `--agent claude-code` a mission runs in its
   own process, Claude Code with file tools only (`Read`, `Write`, `Edit`, `Glob`, `Grep`; no Bash,
   no web) in its workspace, under `_sandbox.confined`: it cannot read PPMA's config or data dir and
@@ -354,6 +370,21 @@ CI). The adapters live in `storage.adapters`.
 - **Index** — full-text/vector/caches. Derived and rebuildable; never a source of truth. External
   memory systems (Mem0 and similar) may sit here, and only here: as the main store they would become
   a second commit authority (invariant 3). Nothing builds the index yet.
+
+- **Backup** (`storage.ports.backup`, `storage.adapters.backup`; #461, ADR-0035 §2) — one copy of
+  the data directory in a backup root outside it (`<data dir>-backup` by default): the SQLite
+  online backup of `ppma.sqlite`, the file store (unchanged blobs hard-linked from the previous
+  copy, so only new ones are copied) and a manifest (PPMA version, schema, spaces, time, file
+  hashes). Each run writes a new copy beside the current one, checks it (`PRAGMA
+  integrity_check`, hashes against the manifest) and makes it current by atomically replacing the
+  root's `state.json`; a failed or cut-off run leaves the old copy current. After a version change
+  the previous version's copy is kept until the new one has run 7 days with a backup of its own.
+  A copy is a read: it changes no state. The Runtime's `runtime.timers.backup` runs it every 5
+  minutes when the store's fingerprint (summed space versions, ledger size) moved;
+  `/_local/status` shows the result. `ppma backup <path>` makes one copy elsewhere and
+  `ppma restore <path>` puts one into an empty data directory no server holds (ADR-0031's lock),
+  refusing one made by a newer PPMA; `Core.start`'s catch-up covers the time that passed. Agent
+  child processes cannot read the backup root, as for the data directory.
 
 The adapters (in-memory for tests, SQLite) provide only mechanical guarantees: per-space sequence
 numbers, idempotent append (a seen id is a duplicate, not an error), atomic commits with an optimistic
@@ -446,13 +477,13 @@ import only `common` and the component's own `_common`). Until then, CI enforces
 | Component | Built modules | Planned |
 |---|---|---|
 | API | `api.app`, `api.sse`, `api.auth`, `api.local` (`/_local` observation), `api.gui` | `recall` read route and MCP (ADR-0020, #94) |
-| Runtime | `runtime.service`, `lanes`, `delivery`, `dispatches`; `runtime.ingress.{doorbell, router}`; `runtime.timers.{activation, scheduler}`; `runtime.observe.{tap, activity, owed}` | command delivery/expiry recovery (#92) |
+| Runtime | `runtime.service`, `lanes`, `delivery`, `dispatches`; `runtime.ingress.{doorbell, router}`; `runtime.timers.{activation, scheduler, backup}`; `runtime.observe.{tap, activity, owed}` | command delivery/expiry recovery (#92) |
 | Epistemic Core | `core.core` (the `Core` seam), `triggers`, `decisions`, `records`, `observations`, `calibration`, `expiry`, `commit`, `credentials` (app tokens as committed records, ADR-0030), `flow` (labels, clearances, rule 13; ADR-0033), `dispatch_diagnostics`, `asking`, `views`; `core.facade` (facade: `commits`, `events`, `wake`, `timers`, `imports`, `flow`); `core.surface.*` (entry, primitives, verbs, categories, render, chunking, size); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, tools, wakes, work) | bridge re-check of flow policy (#137); media routing live; Codex/opencode agents |
 | Missions | `missions.sandbox`, `worker`, `staging` | scope (#169); long-lived missions (#170); durability (#171); isolation (#164) |
-| Storage | `storage.ports.read`, `write`; `storage.adapters.memory`, `sqlite` | other backends; a derived index builder |
+| Storage | `storage.ports.read`, `write`, `backup`; `storage.adapters.memory`, `sqlite`, `files`, `backup` | other backends; a derived index builder |
 | HyperAgent | `hyper_agent.ports.{types, harness, errors, ask, tasks}`; `hyper_agent.adapters.agents.{fake, claude_code, _sandbox, openai_compat, llm_client, replay, routing}`, `adapters.harnesses.ask`, `adapters.replay.cassette` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
 | Common | `common` (empty) | boundary types and Protocols (#152) |
-| Composition | `bootstrap.build(profile)`, `bootstrap.wiring` (agents, the object graph, plug-in dirs), `bootstrap.data_dir`, `bootstrap.suite_guide`, `cli` | the agent routing table as configuration |
+| Composition | `bootstrap.build(profile)`, `bootstrap.wiring` (agents, the object graph, plug-in dirs), `bootstrap.data_dir`, `bootstrap.backups`, `bootstrap.suite_guide`, `cli` (`serve`, `backup`, `restore`) | the agent routing table as configuration |
 
 ### Path translation (#186, ADR-0023)
 

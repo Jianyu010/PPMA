@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from ppma.core import records
+from ppma.core.commander.wakes import WAKE_PREFIX
 from ppma.core.commit import CONVERSE_TURN
 from ppma.core.core import Core, Handled
 from ppma.core.triggers import (
@@ -47,6 +48,7 @@ from ppma.runtime.observe.activity import ActivityBoard
 from ppma.runtime.observe.liveness import Liveness
 from ppma.runtime.observe.owed import OwedAnswers
 from ppma.runtime.timers.activation import Sleeper, default_sleep
+from ppma.runtime.timers.backup import BackupTimer
 from ppma.runtime.timers.scheduler import MAX_TRANSIENT_REFIRES, Scheduler
 from ppma.storage.ports.read import EventLedgerReader, StateReader
 from ppma_contracts.converse import (
@@ -101,7 +103,8 @@ class Runtime:
     ``retry_sleep`` waits out a lane's transient-failure backoff, deliberately separate from the
     domain ``sleep`` (PPMA#140). ``parked`` says whether a tracked task is asleep until a deadline
     (``ParkingSleep.parked``), which ``settle`` treats as idle. ``owed`` tracks commands a
-    listening app has not answered yet; ``settle`` waits for them too.
+    listening app has not answered yet; ``settle`` waits for them too. ``backups`` runs the
+    automatic backup once the Runtime has started (#461).
     """
 
     def __init__(
@@ -121,8 +124,10 @@ class Runtime:
         retry: RetryPolicy = DEFAULT_RETRY,
         activity: ActivityBoard | None = None,
         owed: OwedAnswers | None = None,
+        backups: BackupTimer | None = None,
     ) -> None:
         self._core = core
+        self.backups = backups
         self._router = router
         self._harness = harness
         self._sandbox = sandbox
@@ -174,7 +179,9 @@ class Runtime:
             ),
         }
         self._lanes: Lanes = lanes
-        self._dispatches = DispatchRunner(core, harness, sandbox, lanes, clock=clock, sleep=sleep)
+        self._dispatches = DispatchRunner(
+            core, harness, sandbox, lanes, clock=clock, sleep=sleep, state=state
+        )
         self.doorbell = Doorbell(core, router, lanes)
         self.delivery = Delivery(ledger)
         self.liveness = Liveness(ledger, self.delivery, self.doorbell, clock)
@@ -220,6 +227,9 @@ class Runtime:
         asks a model before the resumed run.
         """
         await self._core.start()
+        resumed_dispatches = self._core.resumed_dispatches()
+        # Before any lane runs: no dispatch can be starting, so a leftover is safe to remove.
+        await self._dispatches.sweep({resumed.dispatch_id for resumed in resumed_dispatches})
         self.delivery.open()
         for lane in self._lanes.values():
             await lane.start()
@@ -263,23 +273,41 @@ class Runtime:
                         {r.key.removeprefix("calibration/labels/") for r in labels},
                     )
                 # v0 wakes are state: a wake record left behind by a crash is re-queued here.
-                pending = await self._state.list(space, prefix="surface/wake/")
-                if pending:
-                    self._lanes[BACKGROUND.name].submit_detached(
-                        LaneItem(
-                            trigger=SurfaceChangedTrigger(
-                                space,
-                                tuple(record.key for record in pending),
-                                self._clock(),
-                                await self._state.version(space),
-                            )
-                        )
-                    )
+                await self.wake_due(space)
         # A dispatch a restart cut off runs again from the envelope its record kept (#171).
-        for resumed in self._core.resumed_dispatches():
+        for resumed in resumed_dispatches:
             task = asyncio.create_task(self._dispatches.resume_dispatch(resumed))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
+        if self.backups is not None:
+            self.backups.start()
+
+    async def wake_due(self, space: str, *, kind: str | None = None) -> bool:
+        """Queue a Commander wake for ``space``'s wake records, if it has any; ``True`` if queued.
+
+        For records committed outside ``handle``: one a crash left behind (``start``) or one an
+        owner route committed (a clearance to ``full`` on a held pair, #437). With ``kind``, only
+        when a record of that kind is among them (the route's own wake, not an unrelated one a
+        running wake will take).
+        """
+        if self._state is None:
+            return False
+        pending = await self._state.list(space, prefix=WAKE_PREFIX)
+        if kind is not None and not any(kind in (r.value.get("kinds") or ()) for r in pending):
+            return False
+        if not pending:
+            return False
+        self._lanes[BACKGROUND.name].submit_detached(
+            LaneItem(
+                trigger=SurfaceChangedTrigger(
+                    space,
+                    tuple(record.key for record in pending),
+                    self._clock(),
+                    await self._state.version(space),
+                )
+            )
+        )
+        return True
 
     def busy(self) -> bool:
         """Whether lane work, a running task or an owed answer is outstanding.
@@ -335,6 +363,8 @@ class Runtime:
         """Stop every lane's worker pool, then cancel and await any outstanding dispatch tasks."""
         await self.liveness.stop()
         self.delivery.close()
+        if self.backups is not None:
+            await self.backups.stop()  # a run in progress finishes before the stores close
         if self._scheduler is not None:
             await self._scheduler.stop()
         for lane in self._lanes.values():

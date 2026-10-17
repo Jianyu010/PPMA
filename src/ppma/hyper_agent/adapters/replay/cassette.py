@@ -226,11 +226,16 @@ Record = AskRecord
 
 
 class CassetteFile(BaseModel):
-    """The top-level cassette document: a version plus a list of records."""
+    """The top-level cassette document: a version, the header and a list of records.
+
+    ``synthetic`` (header, #463) says every record came from a run on made-up data
+    (``--synthetic``); a cassette without it holds real data.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     version: int
+    synthetic: bool = False
     records: list[Record] = Field(default_factory=list)
 
     @field_validator("version")
@@ -266,10 +271,16 @@ class CassetteStore:
     """
 
     def __init__(
-        self, path: Path, *, mode: Mode, records: Mapping[str, AnyRecord] | None = None
+        self,
+        path: Path,
+        *,
+        mode: Mode,
+        records: Mapping[str, AnyRecord] | None = None,
+        synthetic: bool = False,
     ) -> None:
         self._path = path
         self._mode = mode
+        self._synthetic = synthetic
         self._records: dict[str, AnyRecord] = dict(records) if records is not None else {}
         self._lock = asyncio.Lock()
 
@@ -283,14 +294,25 @@ class CassetteStore:
         """``record`` (append) or ``replay`` (lookup only)."""
         return self._mode
 
+    @property
+    def synthetic(self) -> bool:
+        """Whether every record came from a run on made-up data (the header, #463)."""
+        return self._synthetic
+
     def __len__(self) -> int:
         """How many records the cassette holds now."""
         return len(self._records)
 
     @classmethod
-    def open(cls, path: Path, *, mode: Mode) -> CassetteStore:
-        """Open the cassette at ``path``: missing starts empty, invalid is an error."""
+    def open(cls, path: Path, *, mode: Mode, synthetic: bool = False) -> CassetteStore:
+        """Open the cassette at ``path``: missing starts empty, invalid is an error.
+
+        In ``record`` mode ``synthetic`` marks this run's data as made up; the header stays
+        synthetic only while every record is (a synthetic run reusing a real cassette leaves it
+        real). In ``replay`` mode the header is read as recorded.
+        """
         records: dict[str, AnyRecord] = {}
+        recorded_synthetic = False
         if path.exists():
             try:
                 document = CassetteFile.model_validate_json(path.read_text(encoding="utf-8"))
@@ -303,7 +325,12 @@ class CassetteStore:
                         f"cassette {path} has conflicting records for key {record.key!r}"
                     )
                 records[record.key] = record
-        return cls(path, mode=mode, records=records)
+            recorded_synthetic = document.synthetic
+        if mode == "record":
+            synthetic = synthetic and (recorded_synthetic or not records)
+        else:
+            synthetic = recorded_synthetic
+        return cls(path, mode=mode, records=records, synthetic=synthetic)
 
     def get(self, port: str, key: str) -> AnyRecord | None:
         """Return the record for ``key`` if it belongs to ``port``, else ``None``."""
@@ -344,6 +371,7 @@ class CassetteStore:
         document = CassetteFile.model_validate(
             {
                 "version": CASSETTE_VERSION,
+                "synthetic": self._synthetic,
                 "records": [record.model_dump(mode="json") for record in records],
             }
         )

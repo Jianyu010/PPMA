@@ -22,6 +22,9 @@ function engineView(slot) {
     ...state,
     status: state.kind === null ? "not_configured" : "untested",
     detail: state.kind === null ? null : "Preview: saved in this window only. HyperAgent isn't connected, so nothing was tested.",
+    trust: "cloud",
+    cleared: [],
+    trust_source: "default",
   };
 }
 
@@ -296,4 +299,33 @@ export const imports = {
     jobs.push(job);
     return clone(job);
   },
+};
+
+// ------------------------------------------------------------------ flow policy (read-only)
+//
+// Privacy settings are never "saved" in preview (client.js refuses writes); these only show the
+// page's shape with ?sample=1.
+
+const FLOW = sample
+  ? {
+      space: "me",
+      clearances: [{ label: "health", target: "workout", level: "full", set_at: minutesAgo(600) }],
+      labels: [],
+      pending: [
+        { label: "health", target: "calendar", first_held_at: minutesAgo(90), last_held_at: minutesAgo(12), held: 2, example: "calendar.add_block" },
+      ],
+    }
+  : { space: "me", clearances: [], labels: [], pending: [] };
+
+const EVENT_TYPES = sample
+  ? [
+      { app: "calendar", app_name: "Calendar", type: "calendar.event_added", description: "An event was added.", declared: "personal" },
+      { app: "workout", app_name: "Workout", type: "workout.session_logged", description: "A workout was logged.", declared: "health" },
+      { app: "workout", app_name: "Workout", type: "workout.plan_set", description: "A training plan was set.", declared: null },
+    ]
+  : [];
+
+export const flow = {
+  get: async () => clone(FLOW),
+  eventTypes: async () => clone(EVENT_TYPES),
 };

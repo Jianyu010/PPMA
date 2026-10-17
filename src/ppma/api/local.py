@@ -8,31 +8,45 @@ changes state.
 - ``GET /_local/ledger`` — the ledger tap: what this server committed since it started, as
   rendered entries with per-space ascending cursors (``after``/``limit`` page it).
 - ``GET /_local/status`` — idle / working / waiting, the running and recent activities, owed
-  commands and dispatches, failed dispatches and, when the agent keeps one, its call tally.
+  commands and dispatches, failed dispatches, when the agent keeps one its call tally, and the
+  automatic backup's last run and last good copy (``null`` when backups are off; #461);
+  ``flow`` counts the flow policy's rule-13 holds and the engine's refusals (ADR-0033, #437).
 - ``POST /_local/settle`` — wait until the work accepted so far has settled (lanes empty, no
   running task, no command a listening app still owes an answer to); ``504`` if it has not within
   ``timeout`` seconds. No clock moves: a timer due later is not waited for.
+- ``GET /_local/export`` — the owner's readable copy of a space: a versioned zip of JSON and
+  files (``docs/specs/export-format.md``; ADR-0035, #462), plaintext.
+- ``GET /_local/flow/event-types`` — every event type the registered manifests declare, with its
+  declared sensitivity label: what the app's Privacy area offers to relabel (ADR-0033, #433).
 
 These replace the demo profile's ``/_demo/ledger``, ``/_demo/status`` and ``/_demo/drain``
 (ADR-0031).
 """
 
+import asyncio
 import ipaddress
-from collections.abc import Callable, Sequence
+import tempfile
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.params import Depends
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from ppma.core.views import Views
 from ppma.runtime.observe.activity import ActivityBoard
+from ppma.runtime.observe.export import EXPORT_VERSION, Exporter
+from ppma.runtime.observe.flow import FlowHolds
 from ppma.runtime.observe.tap import LedgerTap
 from ppma.runtime.service import Runtime
 
 LOCAL_SPACE = "me"
 """The space the PPMA app (the GUI) and its importer use: v0 keeps one living memory per user."""
+
+_CHUNK = 1024 * 1024
 
 DEFAULT_SETTLE_TIMEOUT = 600.0
 """Wall seconds ``POST /_local/settle`` waits unless the body says otherwise."""
@@ -62,11 +76,35 @@ def loopback_only(request: Request) -> None:
 
 @dataclass(frozen=True, slots=True)
 class LocalState:
-    """What the local routes read: the tap, the activity board, the agent's tally (optional)."""
+    """What the local routes read: the tap, the activity board, the agent's tally (optional),
+    the rule-13 hold counts (optional), the exporter (optional: no ``/_local/export`` without
+    one) and the automatic backup's last result (optional)."""
 
     tap: LedgerTap
     activity: ActivityBoard
     inference: Callable[[], Any] | None = None
+    flow: FlowHolds | None = None
+    exporter: Exporter | None = None
+    backup: Callable[[], Any] | None = None
+
+
+def _flow(local: LocalState, space: str, inference: Any) -> dict[str, Any]:
+    """How often the flow policy blocked (ADR-0033, #437): rule-13 holds in ``space`` and the
+    engine's refusals by task (``None`` when there is no tally; refusals are not per space)."""
+    refused: dict[str, Any] | None = None
+    if isinstance(inference, dict):
+        tasks = inference.get("tasks") or {}
+        by_task = {
+            task: counts["not_cleared"]
+            for task, counts in sorted(tasks.items())
+            if isinstance(counts, dict) and counts.get("not_cleared")
+        }
+        total = (inference.get("failures") or {}).get("not_cleared", 0)
+        refused = {"total": total, "tasks": by_task}
+    return {
+        "holds": (local.flow or FlowHolds()).snapshot(space),
+        "refused": refused,
+    }
 
 
 def _local(request: Request) -> LocalState:
@@ -115,11 +153,14 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
     async def status(request: Request, space: str = LOCAL_SPACE) -> dict[str, Any]:
         """What PPMA is doing in ``space`` right now (idle/working/waiting; diagnostic only)."""
         local = _local(request)
+        inference = local.inference() if local.inference is not None else None
         return {
             "space": space,
             "now": _now(),
             **await local.activity.snapshot(space),
-            "inference": local.inference() if local.inference is not None else None,
+            "inference": inference,
+            "flow": _flow(local, space, inference),
+            "backup": local.backup() if local.backup is not None else None,
         }
 
     @router.post("/_local/settle")
@@ -138,5 +179,47 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
         tap = _local(request).tap
         head, _ = tap.snapshot(space, after=10**12, limit=1)
         return {"space": space, "head": head, "issued": tap.issued(space), "now": _now()}
+
+    @router.get("/_local/export")
+    async def export(request: Request, space: str = LOCAL_SPACE) -> StreamingResponse:
+        """``space`` as a zip of JSON and files (plaintext; ``docs/specs/export-format.md``).
+
+        The zip is written to an anonymous temporary file first (a consistent snapshot, and a
+        failure is a 500 rather than a cut-off download), then streamed.
+        """
+        exporter = _local(request).exporter
+        if exporter is None:
+            raise HTTPException(status_code=404, detail="this server has no export")
+        spool = await asyncio.to_thread(tempfile.TemporaryFile)
+        try:
+            manifest = await exporter.write(space, spool)
+            await asyncio.to_thread(spool.seek, 0)
+        except BaseException:
+            spool.close()
+            raise
+
+        async def chunks() -> AsyncIterator[bytes]:
+            try:
+                while chunk := await asyncio.to_thread(spool.read, _CHUNK):
+                    yield chunk
+            finally:
+                spool.close()
+
+        stamp = str(manifest["exported_at"])[:19].replace(":", "").replace("-", "")
+        name = f"ppma-export-{stamp}.zip"
+        return StreamingResponse(
+            chunks(),
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="{name}"',
+                "Cache-Control": "no-store",
+                "X-PPMA-Export-Version": str(EXPORT_VERSION),
+            },
+        )
+
+    @router.get("/_local/flow/event-types")
+    async def event_types(request: Request) -> list[dict[str, Any]]:
+        """The event types of the registered manifests and their declared labels."""
+        return await cast(Views, request.app.state.views).event_types()
 
     return router

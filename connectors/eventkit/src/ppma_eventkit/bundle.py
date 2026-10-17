@@ -24,7 +24,10 @@ REMINDERS = "PPMA reads your reminders, and writes only to its own PPMA list."
 def make_bundle(
     path: Path, python: Path, args: Sequence[str], log: Path, *, sign: bool = True
 ) -> Path:
-    """Write the bundle at ``path`` that runs ``python -m ppma_eventkit.main *args``."""
+    """Write the bundle at ``path`` that runs ``python -m ppma_eventkit.main *args``.
+
+    Arguments given at launch (``open <bundle> --args --check``) follow ``args``.
+    """
     executable = path / "Contents" / "MacOS" / "run"
     executable.parent.mkdir(parents=True, exist_ok=True)
     info = {
@@ -43,7 +46,7 @@ def make_bundle(
         plistlib.dump(info, stream)
     command = shlex.join([str(python), "-m", "ppma_eventkit.main", *args])
     executable.write_text(
-        f"#!/bin/sh\nexec {command} >> {shlex.quote(str(log))} 2>&1\n", encoding="utf-8"
+        f'#!/bin/sh\nexec {command} "$@" >> {shlex.quote(str(log))} 2>&1\n', encoding="utf-8"
     )
     executable.chmod(0o755)
     if sign:
