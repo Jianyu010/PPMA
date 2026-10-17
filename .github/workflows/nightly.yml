@@ -2,16 +2,29 @@
 # with `make nightly`.
 #
 # - check: tier 1 (`make check`) on main, reusing ci.yml.
+# - soak: the live-model soak (`make soak`, #330) on main (ADR-0021 Amendment 3 point 3, #442).
+#   OFF until the owner turns it on: the repository variable SOAK_NIGHTLY=true runs it every night;
+#   a dispatch with `soak: true` runs it once. Off, the job only says so and succeeds. Settings
+#   (repository variables, defaults in brackets): SOAK_AGENT [claude-code], SOAK_MODEL
+#   [claude-sonnet-5-5], SOAK_MAX_CALLS [300] (the night's cap on model calls: past it asks are
+#   refused and the night fails on `call_cap`), SOAK_DIR [$HOME/ppma-soak] (reports and cassettes
+#   stay on the box, 30 days; each night is compared with the previous one of the same agent and
+#   model), SOAK_RUNNER (a JSON list of runner labels) [["self-hosted","ppma-gate"]], and for
+#   SOAK_AGENT=openai, SOAK_LLM_BASE_URL. A failed night's summary goes into the issue below.
 # - report: one `nightly-failure` issue, opened or updated on failure, closed on green
 #   (scripts/ci_nightly.py).
-# The fixture scenario takes were removed with the fixture backend (#278). Live-model system tests
-# (`@pytest.mark.live`) join here as their own job with a budget once a key is available to CI.
+# The fixture scenario takes were removed with the fixture backend (#278).
 name: Nightly
 
 on:
   schedule:
     - cron: "0 18 * * *" # every night, 02:00 Asia/Shanghai
   workflow_dispatch:
+    inputs:
+      soak:
+        description: Also run the live-model soak (spends model calls, up to SOAK_MAX_CALLS)
+        type: boolean
+        default: false
 
 concurrency:
   group: nightly
@@ -25,10 +38,74 @@ jobs:
     permissions:
       contents: read
 
+  soak:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ${{ fromJSON(vars.SOAK_RUNNER || '["self-hosted","ppma-gate"]') }}
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    outputs:
+      summary: ${{ steps.soak.outputs.summary }}
+    env:
+      SOAK_ON: >-
+        ${{ (github.event_name == 'schedule' && vars.SOAK_NIGHTLY == 'true')
+        || (github.event_name == 'workflow_dispatch' && inputs.soak) }}
+    steps:
+      - name: The soak is off
+        if: ${{ env.SOAK_ON != 'true' }}
+        run: echo "The live-model soak is off; the owner sets SOAK_NIGHTLY=true to run it (#442)."
+
+      - uses: actions/checkout@v7
+        if: ${{ env.SOAK_ON == 'true' }}
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v7
+        if: ${{ env.SOAK_ON == 'true' && runner.environment == 'github-hosted' }}
+
+      - name: Install (packages from uv.lock)
+        if: ${{ env.SOAK_ON == 'true' }}
+        run: uv sync ${PPMA_UV_LOCK:---locked}
+
+      - name: Soak night (make soak)
+        id: soak
+        if: ${{ env.SOAK_ON == 'true' }}
+        shell: bash
+        env:
+          SOAK_AGENT: ${{ vars.SOAK_AGENT || 'claude-code' }}
+          SOAK_MODEL: ${{ vars.SOAK_MODEL || 'claude-sonnet-5-5' }}
+          SOAK_MAX_CALLS: ${{ vars.SOAK_MAX_CALLS || '300' }}
+          SOAK_DIR_VAR: ${{ vars.SOAK_DIR }}
+          PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL }}
+        run: |
+          out="${SOAK_DIR_VAR:-$HOME/ppma-soak}"
+          mkdir -p "$out"
+          export PPMA_LLM_MODEL="$SOAK_MODEL"
+          set +e
+          make soak SOAK_ARGS="--agent $SOAK_AGENT --agent-model $SOAK_MODEL --max-calls $SOAK_MAX_CALLS --out $out" \
+            2>&1 | tee "$RUNNER_TEMP/soak.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          # The report's summary lines (the last ones the soak prints), for the nightly issue.
+          {
+            echo "summary<<SOAK_SUMMARY_END"
+            echo "agent \`$SOAK_AGENT\`, model \`$SOAK_MODEL\`, cap $SOAK_MAX_CALLS calls; exit $status"
+            echo '```'
+            if grep -q '^soak: ' "$RUNNER_TEMP/soak.log"; then
+              sed -n '/^soak: /,$p' "$RUNNER_TEMP/soak.log" | tail -n 40
+            else
+              tail -n 20 "$RUNNER_TEMP/soak.log"
+            fi
+            echo '```'
+            echo "SOAK_SUMMARY_END"
+          } >> "$GITHUB_OUTPUT"
+          find "$out" -maxdepth 1 -type f -name 'soak-*' -mtime +30 -delete || true
+          exit "$status"
+
   report:
-    needs: [check]
+    needs: [check, soak]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
-    runs-on: [self-hosted, ppma-ci] # hp-laptop bridge while hosted runners are blocked (#342)
+    runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
     timeout-minutes: 5
     permissions:
       actions: read
@@ -39,9 +116,19 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts/ci_nightly.py
+          # Its own directory: a sparse checkout left in the shared workspace breaks the next
+          # full checkout on a self-hosted runner.
+          path: .ci-sparse
           sparse-checkout-cone-mode: false
 
       - env:
           GITHUB_TOKEN: ${{ github.token }}
           NEEDS: ${{ toJSON(needs) }}
-        run: python3 scripts/ci_nightly.py --needs "$NEEDS"
+          SOAK_SUMMARY: ${{ needs.soak.outputs.summary }}
+        run: |
+          summaries="$RUNNER_TEMP/summaries"
+          rm -rf "$summaries" && mkdir -p "$summaries/soak"
+          if [ -n "$SOAK_SUMMARY" ]; then
+            printf '%s\n' "$SOAK_SUMMARY" > "$summaries/soak/summary.md"
+          fi
+          python3 .ci-sparse/scripts/ci_nightly.py --needs "$NEEDS" --summaries "$summaries"

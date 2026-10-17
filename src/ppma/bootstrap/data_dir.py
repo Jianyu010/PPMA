@@ -10,7 +10,10 @@ It holds a person's memory, so it is private: the directories are ``0700`` and t
   ppma.sqlite    the ledger and authoritative state (Storage, SQLite adapter)
   files/         imported files, content-addressed (#354)
   sandbox/       dispatch workspaces (Missions)
+  cassettes/     ``--inference record`` cassettes when ``--cassette`` is unset (#463)
 ```
+
+The automatic backup lives outside it, in ``<data dir>-backup`` (``bootstrap.backups``, #461).
 """
 
 import errno
@@ -51,6 +54,12 @@ class DataDir:
     def files(self) -> Path:
         """Imported files, content-addressed."""
         return self.path / "files"
+
+    @property
+    def restoring(self) -> Path:
+        """Present while ``ppma restore`` writes here (#461): what the directory holds is a
+        restore's, so no server may start on it and the next restore clears it."""
+        return self.path / "ppma.restoring"
 
     @property
     def sandbox(self) -> Path:

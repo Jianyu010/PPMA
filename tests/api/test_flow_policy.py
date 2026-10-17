@@ -103,6 +103,14 @@ async def _owner(app: Any, method: str, path: str, body: Any = None) -> Any:
     return json.loads(response.body)
 
 
+async def _status(app: Any) -> Any:
+    response = await helpers.request(
+        app, "GET", f"/_local/status?space={v0.SPACE}", headers=v0.AUTH
+    )
+    assert response.status == 200, response.body
+    return json.loads(response.body)
+
+
 async def _commands(app: Any) -> list[Message]:
     return [m for m in await v0.ledger_messages(app) if m.kind.value == "command"]
 
@@ -143,6 +151,17 @@ async def test_a_health_fact_is_held_from_the_calendar_until_the_owner_clears_it
         (pending,) = policy["pending"]
         assert (pending["label"], pending["target"], pending["held"]) == ("health", "calendar", 1)
         assert pending["example"] == BOOK
+        explanation = await v0.explain(app, notice.decision_id)
+        holds = [(b.ref, b.note) for b in explanation.basis if b.kind == "flow_hold"]
+        assert holds == [("health/calendar", "ask")]
+        status = await _status(app)
+        assert status["flow"]["holds"] == {
+            "total": 1,
+            "ask": 1,
+            "deny": 0,
+            "pairs": [{"label": "health", "target": "calendar", "ask": 1, "deny": 0}],
+        }
+        assert status["flow"]["refused"] == {"total": 0, "tasks": {}}
 
         cleared = await _owner(app, "PUT", "/clearances/health/calendar", {"level": "full"})
         assert (cleared["label"], cleared["level"]) == ("health", "full")
@@ -152,9 +171,87 @@ async def test_a_health_fact_is_held_from_the_calendar_until_the_owner_clears_it
             ("health", "calendar", "full")
         ]
 
-        await _meal(app)
+        # The clearance wakes the Commander (#437): the held booking issues with no new event.
         commands = await _wait_commands(app, 3)
-        assert (commands[-2].target, commands[-2].type) == ("calendar", BOOK)
+        assert ("calendar", BOOK) in [(m.target, m.type) for m in commands]
+
+
+def _decides(agent: FakeAgent) -> list[AskRequest]:
+    return v0.requests_for(agent, "command.decide")
+
+
+async def _settle(app: Any) -> None:
+    assert await app.state.runtime.settle(10.0)
+
+
+@pytest.mark.anyio
+async def test_clearing_a_held_pair_wakes_the_commander_with_the_pair(tmp_path: Path) -> None:
+    agent = _agent()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _setup(app)
+        await _meal(app)
+        await v0.stream_until(app, lambda m: m.type == UI_NOTIFY, app_id="diet")
+        await _settle(app)
+        before = len(_decides(agent))
+
+        await _owner(app, "PUT", "/clearances/health/calendar", {"level": "full"})
+        book = await v0.stream_until(app, lambda m: m.type == BOOK, app_id="calendar")
+        assert book[-1].target == "calendar"
+
+        woke = v0.block(_decides(agent)[before], "WOKE_BY")
+        assert woke["kinds"] == ["flow_cleared"]
+        assert woke["refs"] == ["flow:health/calendar"]
+        assert woke["text"].startswith("the owner cleared health for calendar (was undecided)")
+        assert f"1 command(s) were held for it, e.g. {BOOK}" in woke["text"]
+        await _settle(app)
+        assert await v0.records(app, "surface/wake/") == {}
+
+
+@pytest.mark.anyio
+async def test_clearing_a_denied_pair_wakes_the_commander(tmp_path: Path) -> None:
+    agent = _agent()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _setup(app)
+        await _owner(app, "PUT", "/clearances/health/calendar", {"level": "deny"})
+        await _meal(app)
+        await v0.stream_until(app, lambda m: m.type == UI_NOTIFY, app_id="diet")
+        await _settle(app)
+
+        await _owner(app, "PUT", "/clearances/health/calendar", {"level": "full"})
+        await v0.stream_until(app, lambda m: m.type == BOOK, app_id="calendar")
+        woke = v0.block(_decides(agent)[-1], "WOKE_BY")
+        assert "(was denied)" in woke["text"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("level", ["deny", "ask"])
+async def test_deny_or_ask_on_a_held_pair_does_not_wake(tmp_path: Path, level: str) -> None:
+    agent = _agent()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _setup(app)
+        await _meal(app)
+        await v0.stream_until(app, lambda m: m.type == UI_NOTIFY, app_id="diet")
+        await _settle(app)
+        before = len(_decides(agent))
+
+        await _owner(app, "PUT", "/clearances/health/calendar", {"level": level})
+        await _settle(app)
+        assert len(_decides(agent)) == before
+        assert await v0.records(app, "surface/wake/") == {}
+
+
+@pytest.mark.anyio
+async def test_clearing_a_pair_nothing_was_held_for_does_not_wake(tmp_path: Path) -> None:
+    agent = _agent()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _setup(app)
+        await _owner(app, "PUT", "/clearances/health/calendar", {"level": "full"})
+        await _settle(app)
+        assert _decides(agent) == []
+        # Already full: clearing again wakes nothing either.
+        await _owner(app, "PUT", "/clearances/health/calendar", {"level": "full"})
+        await _settle(app)
+        assert _decides(agent) == []
 
 
 @pytest.mark.anyio
@@ -194,6 +291,48 @@ async def test_an_unlabelled_event_counts_as_every_sensitive_label(tmp_path: Pat
             assert f"{label} from diet is not cleared for calendar" in note
         pending = (await _owner(app, "GET", ""))["pending"]
         assert sorted(p["label"] for p in pending) == ["financial", "health", "personal"]
+
+
+HEART = "watch.heart_logged"
+
+
+def _tell_everyone(request: AskRequest) -> dict[str, Any]:
+    """On the meal's wake: tell the diet app (the event's app) and the calendar about every entry
+    on the surface, the watch's heart reading included."""
+    texts = {str(e["text"]): str(e["id"]) for e in v0.surface_entries(request)}
+    if not any("kcal" in text for text in texts):
+        return v0.SILENT_DECIDE
+    ids = sorted(texts.values())
+    return v0.decide([v0.notify(ids, target="diet"), v0.notify(ids, target="calendar")])
+
+
+@pytest.mark.anyio
+async def test_telling_the_user_through_the_events_own_app_needs_no_clearance(
+    tmp_path: Path,
+) -> None:
+    """#428, ADR-0033 amendment 1: a ``ui.*`` command to the app the waking event came in is the
+    user being told where they are; rule 13 is not applied. To any other app it still is."""
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract_title,
+            "ingest.jurisdiction": v0.jurisdiction(v0.observe(0, confidence=0.9)),
+            "command.decide": _tell_everyone,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _setup(app)
+        await v0.register(app, _manifest("watch", HEART, "health"))
+        await v0.post(app, v0.event(HEART, app="watch", payload={"title": "Heart rate 150"}))
+        await v0.wait_for(lambda: v0.records(app, "surface/entries/"))
+        await v0.post(app, v0.event(MEAL, app="diet", payload={"title": "Dinner 1400 kcal"}))
+        notice = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY, app_id="diet"))[-1]
+
+        assert [(m.target, m.type) for m in await _commands(app)] == [("diet", UI_NOTIFY)]
+        assert notice.decision_id is not None
+        (note,) = await _unmet(app, notice.decision_id)
+        assert note.startswith("withheld by flow policy (core rule 13): health from diet, watch")
+        assert "not cleared for calendar" in note
 
 
 @pytest.mark.anyio
@@ -393,3 +532,6 @@ async def test_a_plan_step_is_rechecked_inside_its_commit(
         assert not handled.decision.commands
         assert "not issued" in handled.decision.rationale
         assert not await v0.ledger_of_type(app, BOOK)
+        assert ("flow_hold", "health/calendar", "deny") in [
+            (b.kind, b.ref, b.note) for b in handled.decision.basis
+        ]

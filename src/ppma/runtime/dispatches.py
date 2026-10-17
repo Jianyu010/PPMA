@@ -11,12 +11,22 @@ enforces the budget and stages a proposal; nothing here commits state (invariant
 same sandbox (ADR-0029 point 1, #171). Each run attempt has the envelope's whole wall-clock budget
 (the time PPMA was down was not spent by the run), but the deadline stays the instant the Core
 set: an attempt resumed after it returns ``timed_out`` for the Core to review (ADR-0029 point 5).
+
+A workspace lives as long as its dispatch (#455): once the Core has reviewed a run's result and
+the dispatch record is final (completed, failed, cancelled), the runner removes the workspace; a
+run the Core left in flight (a review that failed, a restart) keeps it for the next attempt.
+``sweep`` clears, on start, every workspace whose dispatch is final or unknown.
 """
 
-from collections.abc import Callable
+import asyncio
+import contextlib
+import logging
+import re
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ppma.core import records
 from ppma.core.core import Core, ResumedDispatch
 from ppma.core.decisions import ActivationDecision, DispatchRequest
 from ppma.core.triggers import DispatchResultTrigger
@@ -25,7 +35,18 @@ from ppma.missions.sandbox import Sandbox
 from ppma.missions.worker import run_dispatch
 from ppma.runtime.lanes import LaneItem, Lanes
 from ppma.runtime.timers.activation import Sleeper, default_sleep
+from ppma.storage.ports.read import StateReader
 from ppma_contracts.dispatches import DispatchStatus
+from ppma_contracts.ids import ULID_PATTERN
+
+logger = logging.getLogger(__name__)
+
+FINAL = frozenset(
+    {DispatchStatus.COMPLETED.value, DispatchStatus.FAILED.value, DispatchStatus.CANCELLED.value}
+)
+"""Dispatch statuses no run follows: the workspace can go (#455)."""
+
+_ULID = re.compile(ULID_PATTERN)
 
 
 def _utcnow() -> datetime:
@@ -44,8 +65,10 @@ class DispatchRunner:
         *,
         clock: Callable[[], datetime] = _utcnow,
         sleep: Sleeper = default_sleep,
+        state: StateReader | None = None,
     ) -> None:
         self._core = core
+        self._state = state
         self._harness = harness
         self._sandbox = sandbox
         self._dispatches = lanes["dispatches"]
@@ -103,7 +126,7 @@ class DispatchRunner:
         )
         result = await run_dispatch(self._harness, envelope, clock=self._clock, sleep=self._sleep)
         await self._core.dispatch_status(space, dispatch_id, DispatchStatus.REVIEWING)
-        self._dispatches.submit_detached(
+        review = self._dispatches.submit(
             LaneItem(
                 trigger=DispatchResultTrigger(
                     space=space,
@@ -113,3 +136,46 @@ class DispatchRunner:
                 )
             )
         )
+        # A failed review was logged and recorded by the lane; the record says what is left.
+        with contextlib.suppress(Exception):
+            await review
+        if await self._final(space, dispatch_id):
+            await asyncio.to_thread(self._sandbox.remove, dispatch_id)
+
+    async def sweep(self, keep: Collection[str]) -> None:
+        """Remove every workspace whose dispatch is final or unknown (leftovers, #455).
+
+        Runs on start before any lane: ``keep`` names the dispatches a restart re-queued, and a
+        dispatch any marked space still has in flight keeps its workspace too. Only ULID-named
+        workspaces are touched; with no state to read, nothing is.
+        """
+        if self._state is None:
+            return
+        names = [
+            name for name in await asyncio.to_thread(self._sandbox.workspaces) if _ULID.match(name)
+        ]
+        if not names:
+            return
+        in_flight = set(keep)
+        marked = await self._state.list(records.SYSTEM_SPACE, prefix=records.SPACES_PREFIX)
+        for space in marked:
+            for record in await self._state.list(
+                space.key.removeprefix(records.SPACES_PREFIX), prefix="dispatches/"
+            ):
+                if record.value.get("status") not in FINAL:
+                    in_flight.add(record.key.removeprefix("dispatches/"))
+        for name in names:
+            if name not in in_flight:
+                await asyncio.to_thread(self._sandbox.remove, name)
+                logger.info("removed the workspace of finished dispatch %s", name)
+
+    async def _final(self, space: str, dispatch_id: str) -> bool:
+        """Whether the dispatch's record is final, so no run needs its workspace again."""
+        if self._state is None:
+            return False
+        try:
+            record = await self._state.get(space, records.dispatch_key(dispatch_id))
+        except Exception:
+            logger.exception("could not read dispatch %s; its workspace stays", dispatch_id)
+            return False
+        return record is not None and record.value.get("status") in FINAL

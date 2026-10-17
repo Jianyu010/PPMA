@@ -1,5 +1,6 @@
 """``build()`` wiring: plug-in seeds across restarts, live retry, the agent, the defaults."""
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -246,3 +247,70 @@ def test_the_opt_out_skips_the_startup_probe(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setenv("PPMA_AGENT_SANDBOX", "off")
     monkeypatch.setattr(subprocess, "run", no_process)
     wiring.check_agent_sandbox()
+
+
+def test_claude_engine_state_windows_import_requires_no_unix_uid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Windows host can import the configured OpenAI API server without os.getuid."""
+    import ppma.bootstrap.wiring as wiring
+
+    def forbid_uid() -> int:
+        raise AssertionError("os.getuid must not be called for Windows")
+
+    monkeypatch.setattr(os, "getuid", forbid_uid, raising=False)
+    assert wiring._claude_engine_state("nt") == (Path.home() / ".claude",)
+
+
+def test_claude_engine_state_keeps_original_posix_temp_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ppma.bootstrap.wiring as wiring
+
+    monkeypatch.setattr(os, "getuid", lambda: 1234, raising=False)
+    assert wiring._claude_engine_state("posix") == (
+        Path.home() / ".claude",
+        Path("/tmp") / "claude-1234",
+    )
+
+
+def test_the_mission_probe_runs_in_the_real_sandbox_with_the_home_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The probe must run inside the mission's own sandbox, where the home is closed: PPMA's own
+    interpreter (under the home) cannot be the probe (found by a live run, 2026-10-17).
+
+    A host whose sandbox cannot run at all (no tool, or bubblewrap without user namespaces) is
+    skipped by running a plain system command through the same sandbox first; after that, any
+    failure of the probe is the bug this test is for.
+    """
+    import shutil
+    import subprocess
+
+    from ppma.bootstrap.wiring import (
+        check_mission_sandbox,
+        engine_reads,
+        mission_sandbox,
+        probe_shell,
+    )
+    from ppma.hyper_agent.adapters.agents._sandbox import SANDBOX_ENV, SandboxUnavailable
+
+    monkeypatch.delenv(SANDBOX_ENV, raising=False)  # the conftest turns it off for offline tests
+    monkeypatch.delenv("PPMA_OWNER_TOKEN", raising=False)
+    data = Path.home() / f".ppma-test-{os.getpid()}"
+    try:
+        workspace = data / "sandbox"
+        workspace.mkdir(parents=True)
+        try:
+            plain = mission_sandbox(workspace, engine_reads())(
+                (probe_shell(), "-c", "exit 0"), (data,), environ=os.environ
+            )
+        except SandboxUnavailable as exc:
+            pytest.skip(str(exc))
+        ran = subprocess.run(plain, capture_output=True, check=False, timeout=30)
+        if ran.returncode != 0:
+            pytest.skip(f"the sandbox does not run here: {ran.stderr.decode(errors='replace')}")
+        check_mission_sandbox(workspace, (data,))
+        assert not (workspace / ".ppma-sandbox-probe").exists()
+    finally:
+        shutil.rmtree(data, ignore_errors=True)

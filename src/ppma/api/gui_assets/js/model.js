@@ -38,6 +38,8 @@ export const MAIN_KINDS = [
   },
 ];
 
+const isHttpUrl = (value) => typeof value === "string" && value.trim().toLowerCase().startsWith("http://");
+
 const STATUS_TEXT = {
   not_configured: "Not configured",
   untested: "Checking…",
@@ -49,17 +51,25 @@ export function renderModel(root) {
   const state = { loaded: false, main: null, system1: null, s1Enabled: false, busy: null, message: null };
 
   const load = async () => {
+    let live = false;
     try {
       const views = await engines.list();
-      state.main = views.find((v) => v.slot === "main") ?? null;
-      state.system1 = views.find((v) => v.slot === "system1") ?? null;
-      state.s1Enabled = Boolean(state.system1?.kind);
+      live = sources.engines.mode === "live";
+      if (live) {
+        state.main = views.find((v) => v.slot === "main") ?? null;
+        state.system1 = views.find((v) => v.slot === "system1") ?? null;
+        state.s1Enabled = Boolean(state.system1?.kind);
+        state.message = null;
+      }
     } catch (error) {
       state.message = { slot: "main", tone: "error", text: describe(error) };
     }
-    // The form starts from what is saved, never from a default: Save must not change the kind.
-    form.main.kind = state.main?.kind ?? "claude-code";
+    // Re-authentication must not discard unsaved URL, model, key or kind.
+    if (!kindTouched && live) form.main.kind = state.main?.kind ?? "claude-code";
+    else if (!state.loaded) form.main.kind = "claude-code";
     state.loaded = true;
+    if (pollTimer !== null) window.clearInterval(pollTimer);
+    pollTimer = null;
     draw();
     // Refresh only the status light: never redraw or reset unsaved URL/key input.
     // Stop the timer as soon as the settings sheet is hidden or replaced.
@@ -79,12 +89,13 @@ export function renderModel(root) {
             const previous = state[slot];
             state[slot] = next;
             const pill = root.querySelector(`[data-engine-status="${slot}"]`);
-            if (pill) {
+            const matchesDraft = !isDirty(slot);
+            if (pill && matchesDraft) {
               pill.className = `status status-${next.status}`;
               const label = pill.querySelector(".engine-status-label");
               if (label) label.textContent = STATUS_TEXT[next.status] ?? next.status;
             }
-            if (previous?.status !== next.status && state.message?.slot === slot) {
+            if (matchesDraft && previous?.status !== next.status && state.message?.slot === slot && !state.message?.probe) {
               state.message = null;
               root.querySelector(`[data-engine-message="${slot}"]`)?.remove();
             }
@@ -95,7 +106,7 @@ export function renderModel(root) {
             if (!state[slot]?.kind) continue;
             state[slot] = { ...state[slot], status: "failing" };
             const pill = root.querySelector(`[data-engine-status="${slot}"]`);
-            if (pill) {
+            if (pill && !isDirty(slot)) {
               pill.className = "status status-failing";
               const label = pill.querySelector(".engine-status-label");
               if (label) label.textContent = "Disconnected";
@@ -107,6 +118,7 @@ export function renderModel(root) {
       };
       pollTimer = window.setInterval(tick, 1000);
     }
+    return live;
   };
 
   let pollTimer = null;
@@ -114,6 +126,7 @@ export function renderModel(root) {
 
   // Form values survive redraws: we read them back from the DOM before re-rendering.
   const form = { main: {}, system1: {} };
+  let kindTouched = false;
 
   const draw = () => {
     const main = state.main ?? { kind: null };
@@ -131,12 +144,9 @@ export function renderModel(root) {
 
   const previewNote = () =>
     h(
-      "div",
-      { class: "note" },
-      h("strong", {}, "Preview. "),
-      "HyperAgent isn't connected (",
-      sources.engines.reason,
-      "), so changes stay in this window and nothing is tested.",
+      "p",
+      { class: "hint", role: "status" },
+      "PPMA is not ready to save model settings. Open or restart the PPMA desktop app, then retry Save.",
     );
 
   const slotCard = (slot, title, subtitle, view) => {
@@ -154,6 +164,7 @@ export function renderModel(root) {
               id: `${slot}-kind`,
               onchange: (event) => {
                 values.kind = event.target.value || null;
+                kindTouched = true;
                 state.message = null;
                 draw();
               },
@@ -172,7 +183,10 @@ export function renderModel(root) {
           h("label", { class: "check" },
             h("input", {
               type: "checkbox",
-              checked: values.allow_insecure_http ?? view.allow_insecure_http ?? false,
+              checked: isHttpUrl(values.base_url ?? view.base_url ?? "")
+                && (values.allow_insecure_http ?? view.allow_insecure_http ?? false),
+              disabled: !isHttpUrl(values.base_url ?? view.base_url ?? ""),
+              "data-engine-http-toggle": slot,
               onchange: (event) => {
                 values.allow_insecure_http = event.target.checked;
                 refreshTestAvailability(slot);
@@ -200,7 +214,7 @@ export function renderModel(root) {
       select && h("p", { class: "hint" }, meta.hint),
       ...fields,
       !isApi && meta.cli && h("p", { class: "hint mono" }, `$ ${meta.cli}  ·  login checked when you test`),
-      view.detail && view.kind && h("p", { class: `detail status-${view.status}` }, view.detail),
+      view.detail && view.kind && !isDirty(slot) && h("p", { class: `detail status-${view.status}`, "data-engine-detail": slot }, view.detail),
       messageFor(slot),
       h(
         "div",
@@ -208,13 +222,13 @@ export function renderModel(root) {
         h("button", { class: "btn btn-primary", type: "button", disabled: state.busy !== null, onclick: () => save(slot) }, state.busy === `save-${slot}` ? "Saving…" : "Save"),
         h("button", {
           class: "btn", type: "button",
-          disabled: state.busy !== null || !view.kind || isDirty(slot),
+          disabled: state.busy !== null || !isTestable(slot),
           "data-engine-test": slot,
           onclick: () => test(slot),
         }, state.busy === `test-${slot}` ? "Testing…" : "Test connection"),
       ),
-      isDirty(slot) && view.kind
-        ? h("p", { class: "hint" }, "Save changes before testing the selected model.")
+      isDirty(slot) && isTestable(slot)
+        ? h("p", { class: "hint" }, "You can test these settings before saving them.")
         : null,
     );
   };
@@ -264,6 +278,29 @@ export function renderModel(root) {
       value: form[slot][name] ?? value ?? "",
       oninput: (event) => {
         form[slot][name] = event.target.value;
+        if (name === "base_url") {
+          const http = isHttpUrl(event.target.value);
+          const toggle = root.querySelector(`[data-engine-http-toggle="${slot}"]`);
+          if (toggle) {
+            toggle.disabled = !http;
+            if (!http) toggle.checked = false;
+          }
+          if (!http) form[slot].allow_insecure_http = false;
+        }
+        // Editing invalidates any prior probe result. Update the pill and
+        // message in-place rather than redrawing (which would lose focus).
+        if (state.message?.slot === slot) {
+          state.message = null;
+          root.querySelector(`[data-engine-message="${slot}"]`)?.remove();
+        }
+        const pill = root.querySelector(`[data-engine-status="${slot}"]`);
+        if (pill) {
+          const draft = isDirty(slot);
+          const status = draft ? "untested" : (state[slot]?.status ?? "not_configured");
+          pill.className = `status status-${status}`;
+          const label = pill.querySelector(".engine-status-label");
+          if (label) label.textContent = draft ? "Not saved" : (STATUS_TEXT[status] ?? status);
+        }
         refreshTestAvailability(slot);
       },
     });
@@ -271,8 +308,9 @@ export function renderModel(root) {
   };
 
   const statusPill = (view, slot) => {
-    const status = view?.status ?? "not_configured";
-    return h("span", { class: `status status-${status}`, "data-engine-status": slot }, h("span", { class: "light" }), h("span", { class: "engine-status-label" }, STATUS_TEXT[status] ?? status));
+    const draft = isDirty(slot);
+    const status = draft ? "untested" : (view?.status ?? "not_configured");
+    return h("span", { class: `status status-${status}`, "data-engine-status": slot }, h("span", { class: "light" }), h("span", { class: "engine-status-label" }, draft ? "Not saved" : (STATUS_TEXT[status] ?? status)));
   };
 
   const messageFor = (slot) =>
@@ -287,7 +325,8 @@ export function renderModel(root) {
       kind,
       base_url: (values.base_url ?? state[slot]?.base_url ?? "").trim() || null,
       model: (values.model ?? state[slot]?.model ?? "").trim() || null,
-      allow_insecure_http: values.allow_insecure_http ?? state[slot]?.allow_insecure_http ?? false,
+      allow_insecure_http: isHttpUrl(values.base_url ?? state[slot]?.base_url ?? "")
+        && (values.allow_insecure_http ?? state[slot]?.allow_insecure_http ?? false),
     };
     const key = (values.api_key ?? "").trim();
     if (key) change.api_key = key;
@@ -305,12 +344,36 @@ export function renderModel(root) {
       || Boolean(shown.api_key);
   };
 
+  const isTestable = (slot) => {
+    const draft = changeFor(slot);
+    if (!draft.kind) return false;
+    return draft.kind !== "openai" || Boolean(draft.base_url && draft.model);
+  };
+
   const refreshTestAvailability = (slot) => {
-    // Update only this button; redrawing on input would drop focus/caret.
+    // Update in place: redrawing while typing would lose focus and the caret.
     const button = root.querySelector(`[data-engine-test="${slot}"]`);
     if (button) {
-      button.disabled = state.busy !== null || !state[slot]?.kind || isDirty(slot);
-      button.title = isDirty(slot) ? "Save changes before testing." : "";
+      button.disabled = state.busy !== null || !isTestable(slot);
+      button.title = !isTestable(slot) ? "Enter a model URL and model name to test." : "";
+    }
+    const draft = isDirty(slot);
+    const view = state[slot] ?? { kind: null, status: "not_configured" };
+    const status = draft ? "untested" : view.status;
+    const pill = root.querySelector(`[data-engine-status="${slot}"]`);
+    if (pill) {
+      pill.className = `status status-${status}`;
+      const label = pill.querySelector(".engine-status-label");
+      if (label) label.textContent = draft ? "Not saved" : (STATUS_TEXT[status] ?? status);
+    }
+    // The old saved engine's diagnostic must not be presented as draft health.
+    const detail = root.querySelector(`[data-engine-detail="${slot}"]`);
+    if (detail?.matches?.(`[data-engine-detail="${slot}"]`)) detail.hidden = draft;
+    // An earlier probe tested a *different* form; discard its result on input.
+    if (state.message?.slot === slot) {
+      state.message = null;
+      const message = root.querySelector(`[data-engine-message="${slot}"]`);
+      if (message?.matches?.(`[data-engine-message="${slot}"]`)) message.remove();
     }
   };
 
@@ -340,12 +403,29 @@ export function renderModel(root) {
     return run(slot, "save", () => engines.update(slot, change), () => ({ slot, tone: "ok", text: "Saved. Test the connection to be sure it works." }));
   };
 
-  const test = (slot) => {
+  const test = async (slot) => {
+    if (state.busy !== null || !isTestable(slot)) return;
+    // A draft probe is deliberately read-only: do not replace the active
+    // engine, write to keychain, or clear the user's unsaved API key.
     if (isDirty(slot)) {
-      state.message = {
-        slot, tone: "error", text: "Save changes before testing the selected model.",
-      };
+      const change = changeFor(slot);
+      state.busy = `test-${slot}`;
+      state.message = null;
       draw();
+      try {
+        const result = await engines.probe(slot, change);
+        state.message = {
+          slot, probe: true, tone: result.status === "works" ? "ok" : "error",
+          text: result.status === "works"
+            ? "Connection works. Click Save to use these settings."
+            : (result.detail ?? "Connection test failed.") + " Settings were not saved.",
+        };
+      } catch (error) {
+        state.message = { slot, probe: true, tone: "error", text: describe(error, change.kind) };
+      } finally {
+        state.busy = null;
+        draw();
+      }
       return;
     }
     return run(slot, "test", () => engines.test(slot), (view) =>
@@ -366,11 +446,19 @@ export function renderModel(root) {
 
   draw();
   load();
+  return () => {
+    if (pollTimer !== null) window.clearInterval(pollTimer);
+  };
 }
 
 function describe(error, kind) {
   if (error instanceof PpmaError) {
-    if (error.status === 503) return "Couldn't save: your system keychain is locked or unavailable.";
+    if (error.status === 401 || error.status === 403) {
+      return "PPMA cannot access its model settings. Restart the PPMA desktop app and try again.";
+    }
+    if (error.status === 503 && error.message.includes("Unable to save engine settings or OS keychain")) {
+      return "PPMA couldn't save your model settings. Check your system credential store and retry.";
+    }
     return error.message;
   }
   return String(error?.message ?? error);

@@ -5,13 +5,19 @@ Each change is one ``UPDATE_STATE`` decision in the space, so ``explain`` and th
 who changed what (invariant 9); setting a clearance also answers that pair's pending flow. Only
 these methods write ``flow/clearances/`` and ``flow/labels/``: learning never does (invariant
 11's rule).
+
+Clearing a pair to ``full`` that PPMA held commands for (pending, or ``deny`` before) also
+commits a ``flow_cleared`` wake record in the same decision, so the Commander decides again on
+what it held (#437). The owner's route calls the Core outside ``handle``, so the Runtime queues
+that wake (``Runtime.wake_due``). ``deny`` and ``ask`` never wake.
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 from typing import Any
 
-from ppma.core.decisions import ActivationDecision, BasisRef
+from ppma.core.commander.wakes import FLOW_CLEARED, wake_key
+from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.facade.commits import Commit, decision
 from ppma.core.flow import state as flow_state
 from ppma_contracts.flow import (
@@ -25,6 +31,9 @@ from ppma_contracts.flow import (
 
 OWNER_TRIGGER = "flow:owner"
 """The trigger of a decision that records the owner's flow setting."""
+
+FLOW_REF_PREFIX = "flow:"
+"""Prefix of the wake ref naming the cleared pair (``flow:<label>/<target>``)."""
 
 
 def _time(value: Any, fallback: datetime) -> datetime:
@@ -66,14 +75,30 @@ class Flows:
     async def set_clearance(
         self, space: str, label: Sensitivity, target: str, level: ClearanceLevel
     ) -> Clearance:
-        """Pin ``(label, target)`` to ``level`` (``ask`` unpins); the pair is no longer pending."""
+        """Pin ``(label, target)`` to ``level`` (``ask`` unpins); the pair is no longer pending.
+
+        ``full`` on a pair that held commands (pending, or denied before) wakes the Commander.
+        """
         at = self._commit.clock()
         deltas = flow_state.clearance_deltas(label.value, target, level.value, at=at)
+
+        async def wake(decision_id: str) -> tuple[Delta, ...]:
+            if level.value != flow_state.FULL:
+                return ()
+            current = await flow_state.load(self._commit.state, space)
+            pair = (label.value, target)
+            before = current.level(*pair)
+            held = current.pending.get(pair)
+            if before == flow_state.FULL or (held is None and before != flow_state.DENY):
+                return ()
+            return (_wake_delta(decision_id, label.value, target, before, held, at=at),)
+
         await self._record(
             space,
             deltas,
             rationale=f"the owner set {label.value} → {target} to {level.value}",
             ref=f"{label.value}/{target}",
+            extra=wake,
         )
         return Clearance(label=label, target=target, level=level, set_at=at)
 
@@ -92,17 +117,55 @@ class Flows:
         return LabelSetting(type=event_type, sensitivity=sensitivity, set_at=at)
 
     async def _record(
-        self, space: str, deltas: tuple[Any, ...], *, rationale: str, ref: str
+        self,
+        space: str,
+        deltas: tuple[Any, ...],
+        *,
+        rationale: str,
+        ref: str,
+        extra: Callable[[str], Awaitable[tuple[Delta, ...]]] | None = None,
     ) -> None:
         decision_id = self._ids()
 
         async def build(version: int) -> ActivationDecision:
+            # Read inside the attempt: a concurrent hold may have added a pending record.
+            woke = await extra(decision_id) if extra is not None else ()
             return decision(
                 decision_id,
                 rationale=rationale,
                 basis=(BasisRef("owner", ref),),
-                deltas=deltas,
+                deltas=(*deltas, *woke),
                 expected_version=version,
             )
 
         await self._commit.apply(space, build, trigger=OWNER_TRIGGER)
+
+
+def _wake_delta(
+    decision_id: str,
+    label: str,
+    target: str,
+    before: str,
+    held: Mapping[str, Any] | None,
+    *,
+    at: datetime,
+) -> Delta:
+    """The ``flow_cleared`` wake record: the pair, what the owner answered before, and what was
+    held (the pending record's count and example command type, when there was one)."""
+    was = "denied" if before == flow_state.DENY else "undecided"
+    text = f"the owner cleared {label} for {target} (was {was})"
+    if held is not None:
+        count = held.get("held")
+        example = held.get("example")
+        if isinstance(count, int) and isinstance(example, str):
+            text = f"{text}; {count} command(s) were held for it, e.g. {example}"
+    text = f"{text}. Work withheld for this flow (core rule 13) may be issued now."
+    return Delta(
+        key=wake_key(decision_id),
+        value={
+            "kinds": [FLOW_CLEARED],
+            "refs": [f"{FLOW_REF_PREFIX}{label}/{target}"],
+            "at": at.isoformat(),
+            "text": text,
+        },
+    )

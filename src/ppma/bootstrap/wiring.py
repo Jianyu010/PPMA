@@ -14,7 +14,6 @@ import logging
 import os
 import shutil
 import subprocess
-import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -82,11 +81,20 @@ MISSION_TOOLS = ("Read", "Write", "Edit", "Glob", "Grep")
 """The Claude Code tools a mission gets: files in its workspace only. No Bash and no web tools;
 the network stays open only because the engine needs its API."""
 
-CLAUDE_ENGINE_STATE = (Path.home() / ".claude", Path("/tmp") / f"claude-{os.getuid()}")
-"""Directories the ``claude`` CLI writes to run at all, so a mission's sandbox leaves them
-writable: ``~/.claude`` (its session registry and per-project dirs, written even with
-``--no-session-persistence``) and ``/tmp/claude-<uid>`` (its temp dir). Found by one confined
-``claude -p`` run with every write outside the workspace reported (CLI 2.1.296, 2026-10-17)."""
+
+def _claude_engine_state(platform: str) -> tuple[Path, ...]:
+    """Allow Claude's Unix temp dir without calling unavailable os.getuid on Windows."""
+    paths = (Path.home() / ".claude",)
+    if platform == "posix":
+        return (*paths, Path("/tmp") / f"claude-{os.getuid()}")
+    return paths
+
+
+CLAUDE_ENGINE_STATE = _claude_engine_state(os.name)
+"""Directories the ``claude`` CLI writes to run: ``~/.claude`` on every platform and,
+on POSIX, ``/tmp/claude-<uid>``. The Unix temp path comes from a confined
+``claude -p`` probe (CLI 2.1.296, 2026-10-17); native Windows has no Unix UID.
+The Windows CLI sandbox remains fail-closed until a sandbox backend is supported."""
 
 CLAUDE_ENGINE_FILES = (Path.home() / ".claude.json",)
 """Files the ``claude`` CLI saves by a sibling ``.lock``/``.tmp.*`` and a rename (same probe):
@@ -127,6 +135,16 @@ def check_agent_sandbox() -> None:
     _run_probe(probe)
 
 
+def probe_shell() -> str:
+    """The POSIX shell the startup probe runs inside a mission's sandbox: a system one, outside
+    the home the sandbox closes (``/bin/sh``, else ``/usr/bin/sh``, else the one on PATH, as on
+    NixOS)."""
+    for candidate in ("/bin/sh", "/usr/bin/sh"):
+        if os.path.exists(candidate):
+            return candidate
+    return shutil.which("sh") or "/bin/sh"
+
+
 def check_mission_sandbox(workspace_root: Path, hidden: Sequence[Path]) -> None:
     """``check_agent_sandbox`` for a mission's sandbox, at startup: the same ``confined``
     arguments a mission gets (``mission_sandbox``), and the probe writes inside the workspace
@@ -135,12 +153,11 @@ def check_mission_sandbox(workspace_root: Path, hidden: Sequence[Path]) -> None:
         return
     workspace_root.mkdir(parents=True, exist_ok=True)
     probe_file = workspace_root / ".ppma-sandbox-probe"
-    # The write is Python's, with the path as an argument: no shell sees the data dir's name.
-    write = ("import sys; open(sys.argv[1], 'w').write('ok')", str(probe_file))
+    # A system shell, with the path as its argument, not in the script: no shell parses the data
+    # dir's name. Not PPMA's own Python: it lives under the home, which a mission may not read.
+    write = (probe_shell(), "-c", 'echo ok > "$1"', "probe", str(probe_file))
     try:
-        probe = mission_sandbox(workspace_root, engine_reads())(
-            (sys.executable, "-I", "-c", *write), hidden, environ=os.environ
-        )
+        probe = mission_sandbox(workspace_root, engine_reads())(write, hidden, environ=os.environ)
     except SandboxUnavailable as exc:
         raise ValueError(f"--agent claude-code: {exc}") from exc
     try:

@@ -9,6 +9,10 @@ import pytest
 
 from ppma.hyper_agent.adapters.agents._subprocess import Invocation, run_subprocess
 
+# These integration checks use sh/sleep and POSIX process groups. Native Windows
+# behavior is covered by test_windows_subprocess.py and a manual host smoke.
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX shell/process-group tests")
+
 
 def _gone(pid: int) -> bool:
     try:

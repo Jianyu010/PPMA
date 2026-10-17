@@ -24,12 +24,13 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ppma.api.apps import Apps, apps_router
 from ppma.api.auth import Authenticator, Principal, Role
-from ppma.api.engine_settings import router_for
+from ppma.api.engine_settings import owner_proof_router, router_for
 from ppma.api.feed import feed_router
 from ppma.api.gui import mount_gui
 from ppma.api.imports import imports_router
 from ppma.api.local import LocalState, local_router, loopback_only
 from ppma.api.sse import frame, with_heartbeats
+from ppma.core.commander.wakes import FLOW_CLEARED
 from ppma.core.core import Core
 from ppma.core.views import Views
 from ppma.hyper_agent.ports.settings import EngineSettings
@@ -49,6 +50,7 @@ from ppma_contracts.errors import (
 from ppma_contracts.explain import Explanation
 from ppma_contracts.flow import (
     Clearance,
+    ClearanceLevel,
     ClearanceRequest,
     FlowPolicy,
     LabelRequest,
@@ -356,9 +358,14 @@ async def set_clearance(
     target: str,
     body: ClearanceRequest,
     core: Annotated[Core, Depends(_get_core)],
+    runtime: Annotated[Runtime, Depends(_get_runtime)],
 ) -> Clearance:
     _check_app_id(target)
-    return await core.set_clearance(space, label, target, body.level)
+    clearance = await core.set_clearance(space, label, target, body.level)
+    if body.level is ClearanceLevel.FULL:
+        # A clearance to ``full`` on a held pair commits a wake record outside ``handle`` (#437).
+        await runtime.wake_due(space, kind=FLOW_CLEARED)
+    return clearance
 
 
 async def set_flow_label(
@@ -489,5 +496,6 @@ def create_app(
     if engine_settings is not None:
         if setup_token is None:
             raise ValueError("Engine settings require the install owner token")
+        app.include_router(owner_proof_router(setup_token=setup_token))
         app.include_router(router_for(engine_settings, setup_token=setup_token))
     return app

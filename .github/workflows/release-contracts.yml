@@ -1,31 +1,73 @@
-# Publishing the north contract (ADR-0001). Triggered only by a human pushing a
-# `contracts-vX.Y.Z` tag; nothing runs on a PR and nothing publishes without the tag.
+# Publishing the north contract (ADR-0001) from main (ADR-0021 Amendment 3 point 4, #443).
+#
+# No tag push starts this any more: a tag can point at a commit that is not on main, and this job
+# runs on a `ppma-gate` runner, which runs only main's code. Instead, main's head is released when
+# `contracts/pyproject.toml` names a version that has no `contracts-v*` tag yet, is newer than the
+# newest one, and has a dated CHANGELOG section (contracts/scripts/verify_release.py --plan). The
+# job then runs `make check`, builds the wheel + sdist and creates the tag and the GitHub Release
+# at that commit. A version that is already released does nothing, so every trigger is safe:
+# - push to main touching the version or the CHANGELOG (a merge by a person);
+# - workflow_dispatch (the merger dispatches it after its own merges, #441: a merge made with the
+#   workflow token starts no push workflow);
+# - a daily schedule, in case both were missed.
+# Not yet: the release PR that bumps the version itself, and suite pin bumps (#443).
 name: Release contracts
 
 on:
   push:
-    tags:
-      - "contracts-v*"
+    branches: [main]
+    paths:
+      - contracts/pyproject.toml
+      - contracts/CHANGELOG.md
+  workflow_dispatch:
+  schedule:
+    - cron: "40 17 * * *" # daily, 01:40 Asia/Shanghai (before the nightly)
 
-permissions:
-  contents: write
+concurrency:
+  group: release-contracts
+  cancel-in-progress: false
+
+permissions: {}
 
 jobs:
   release:
-    runs-on: [self-hosted, ppma-ci] # hp-laptop bridge while hosted runners are blocked (#342)
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
     timeout-minutes: 20
+    permissions:
+      contents: write
     steps:
+      # fetch-depth: 0 brings every `contracts-v*` tag: the plan and the breaking gate need them.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Plan (is main's version released yet?)
+        id: plan
+        run: python3 contracts/scripts/verify_release.py --plan
+
+      - name: Already published?
+        id: published
+        if: ${{ steps.plan.outputs.release == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::warning::$TAG already has a GitHub Release; nothing to publish"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: astral-sh/setup-uv@v7
-        if: ${{ runner.environment == 'github-hosted' }}
+        if: ${{ steps.published.outputs.skip == 'false' && runner.environment == 'github-hosted' }}
         with:
           enable-cache: true
 
       - name: Install oasdiff (breaking-change gate in make check)
-        if: ${{ runner.environment == 'github-hosted' }}
+        if: ${{ steps.published.outputs.skip == 'false' && runner.environment == 'github-hosted' }}
         env:
           OASDIFF_VERSION: 1.33.0
           OASDIFF_SHA256: 43a4e328e2d13ba1552d760aa68d2485c75c5621f309f6ff64ae895188345247
@@ -38,23 +80,27 @@ jobs:
           echo "/tmp/oasdiff" >> "$GITHUB_PATH"
 
       - name: Install Python dependencies
+        if: ${{ steps.published.outputs.skip == 'false' }}
         run: uv sync ${PPMA_UV_LOCK:---locked}
 
       - name: Full gate (make check)
+        if: ${{ steps.published.outputs.skip == 'false' }}
         run: make check
 
-      - name: Verify release (tag version matches package + CHANGELOG section)
-        run: python3 contracts/scripts/verify_release.py
-
       - name: Build wheel + sdist
+        if: ${{ steps.published.outputs.skip == 'false' }}
         run: uv build --package ppma-contracts --out-dir dist
 
-      - name: Publish GitHub Release (wheel + sdist)
+      # Creates the tag at the commit that was checked and built, then the Release.
+      - name: Tag and publish the GitHub Release (wheel + sdist)
+        if: ${{ steps.published.outputs.skip == 'false' }}
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.plan.outputs.tag }}
         run: |
           gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
             --title "$TAG" \
             --notes-file release-notes.md \
             dist/*.whl dist/*.tar.gz
