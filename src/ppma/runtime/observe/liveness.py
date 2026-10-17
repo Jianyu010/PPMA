@@ -22,6 +22,8 @@ class Liveness:
 
     The in-memory cursor avoids repeat scans within a run only. Startup reads the
     full history of each known space, so its cost grows with the ledger size.
+    ``last_seen_at`` is freshness, which only a running observer knows: a restarted
+    observer reports the recorded instant until a poll sees the stream itself.
     """
 
     def __init__(
@@ -46,6 +48,7 @@ class Liveness:
         self._stream: dict[tuple[str, str], StreamStatus] = {}
         self._upstream: dict[tuple[str, str], AppStatusPayload] = {}
         self._lost: dict[tuple[str, str], datetime] = {}
+        self._seen: dict[tuple[str, str], datetime] = {}
         self._lock = asyncio.Lock()
         self._poll_lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
@@ -99,6 +102,7 @@ class Liveness:
                     previous = self._stream.get(key)
                     if key in listening:
                         self._lost.pop(key, None)
+                        self._seen[key] = now
                         state = "ok"
                         since = now
                         reason = "Authenticated command stream connected."
@@ -128,9 +132,13 @@ class Liveness:
                     )
                 # Trusted observation enters the same record-and-route seam; HTTP ingress
                 # still rejects every PPMA-originated event submitted by an app.
-                await self.doorbell.record(space, message)
-                async with self._lock:
-                    await self._read(space)
+                try:
+                    await self.doorbell.record(space, message)
+                finally:
+                    # Reconcile even when recording fails: the projection must advance with the
+                    # ledger, or the next poll appends the same transition again under a new id.
+                    async with self._lock:
+                        await self._read(space)
 
     async def snapshot(self, space: str, app: str) -> dict[str, Any]:
         """Return the latest committed observations; an upstream failure survives reconnect."""
@@ -144,8 +152,13 @@ class Liveness:
                 reason = upstream.reason
             else:
                 reason = stream.reason if stream else "No recorded command stream connection."
+            # Freshness, not "since": a restarted observer knows only the instant the recorded
+            # state began until a poll sees the stream itself.
+            last_seen = None
+            if stream is not None and stream.state == "ok":
+                last_seen = self._seen.get((space, app), stream.since)
             return {
                 "status": "connected" if connected else "disconnected",
                 "status_detail": reason,
-                "last_seen_at": stream.since if stream and stream.state == "ok" else None,
+                "last_seen_at": last_seen,
             }

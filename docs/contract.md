@@ -263,8 +263,8 @@ reference implementation; empty list = acceptable:
 - `kind` must be `event`;
 - `source.app` must not be `ppma`;
 - a `type` in a reserved namespace (`ppma.*`, `command.*`, `user.*`, `policy.*`, `import.*`,
-  `ui.*`, `resources.*`, `converse.*`) must be a registered standard type with direction
-  app→PPMA;
+  `ui.*`, `resources.*`, `converse.*`, `app.*`) must be a registered standard type with
+  direction app→PPMA;
 - a registered type's payload must validate against its model;
 - `command.outcome` requires `causation_id`.
 
