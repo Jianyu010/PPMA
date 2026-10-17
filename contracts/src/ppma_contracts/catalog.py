@@ -26,6 +26,7 @@ from ppma_contracts.manifest import (
 )
 from ppma_contracts.memory import MemoryView, MemoryViewList, MemoryViewSummary, Statement
 from ppma_contracts.standard import (
+    AppStatusPayload,
     CommandOutcomePayload,
     DispatchUpdatedPayload,
     ImportFinishedPayload,
@@ -48,6 +49,7 @@ from ppma_contracts.standard import (
 from ppma_contracts.tokens import AppToken, AppTokenRequest, AppTokenRevocation
 
 SCHEMA_MODELS: tuple[type[BaseModel], ...] = (
+    AppStatusPayload,
     # envelope.py — envelope, source and resource ref (docs/contract.md §3)
     ResourceRef,
     Source,

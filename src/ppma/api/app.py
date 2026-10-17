@@ -436,6 +436,6 @@ def create_app(
         app.include_router(local_router(guards))
         app.include_router(imports_router(guards))
         if apps is not None:
-            app.include_router(apps_router(apps, guards))
+            app.include_router(apps_router(apps, guards, runtime.liveness))
     mount_gui(app)
     return app

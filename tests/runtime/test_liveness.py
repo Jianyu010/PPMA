@@ -1,0 +1,110 @@
+"""Availability transitions use the real Core/ledger and retain separate upstream evidence."""
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from ppma.core.liveness import STREAM_STATUS
+from ppma.runtime.ingress.doorbell import IngestRejected
+from ppma.runtime.observe.liveness import Liveness
+from ppma_contracts.ingest import MessageBatch
+from tests.runtime.helpers import build_runtime, event
+
+
+@pytest.mark.anyio
+async def test_grace_recovery_and_upstream_degradation(tmp_path: Path) -> None:
+    now = datetime(2026, 10, 17, tzinfo=UTC)
+    built = build_runtime(tmp_path, clock=lambda: now)
+    runtime = built.runtime
+    await runtime.start()
+    await runtime.liveness.stop()  # Drive the observer clock explicitly.
+    observer = runtime.liveness
+    try:
+        runtime.delivery._streams[("me", "notes")] = 2
+        await observer.poll()
+        assert await runtime.settle(5)
+        assert not built.agent.requests, "first connection is recorded without business inference"
+        assert (await observer.snapshot("me", "notes"))["status"] == "connected"
+        runtime.delivery._streams[("me", "notes")] = 1
+        await observer.poll()
+        del runtime.delivery._streams[("me", "notes")]
+        await observer.poll()
+        now += timedelta(seconds=29)
+        await observer.poll()
+        assert (
+            len([e for e in await built.ledger.read("me") if e.message.type == STREAM_STATUS]) == 1
+        )
+        runtime.delivery._streams[("me", "notes")] = 1
+        await observer.poll()
+        del runtime.delivery._streams[("me", "notes")]
+        await observer.poll()
+        now += timedelta(seconds=31)
+        await observer.poll()
+        await observer.poll()
+        assert (await observer.snapshot("me", "notes"))["status"] == "disconnected"
+        runtime.delivery._streams[("me", "notes")] = 1
+        await observer.poll()
+        upstream = event(
+            "me",
+            "app.status",
+            payload={
+                "state": "degraded",
+                "reason": "Upstream rate limited",
+                "since": now.isoformat(),
+            },
+        )
+        await runtime.doorbell.ingest("me", MessageBatch(messages=[upstream]), source_app="notes")
+        card = await observer.snapshot("me", "notes")
+        assert card["status"] == "disconnected"
+        assert card["status_detail"] == "Upstream rate limited"
+        transitions = [e for e in await built.ledger.read("me") if e.message.type == STREAM_STATUS]
+        assert [e.message.payload["state"] for e in transitions] == ["ok", "disconnected", "ok"]
+        # A new observer rebuilds the view from recorded facts without app probes.
+        restored = Liveness(built.ledger, runtime.delivery, runtime.doorbell, lambda: now)
+        assert await restored.snapshot("me", "notes") == card
+        assert await runtime.settle(5)
+        decisions = await built.state.list("me", prefix="decisions/")
+        assert all(
+            any(d.value.get("trigger") == e.message.id for d in decisions) for e in transitions
+        )
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_status_cannot_forge_another_app_or_transport(tmp_path: Path) -> None:
+    built = build_runtime(tmp_path)
+    payload = {"state": "ok", "reason": "Recovered", "since": datetime.now(UTC).isoformat()}
+    messages = [
+        event("me", "app.status", app="calendar", payload=payload),
+        event("me", STREAM_STATUS, payload={**payload, "app": "notes"}),
+        event("me", STREAM_STATUS, app="ppma", payload={**payload, "app": "notes"}),
+        event("me", "app.status", payload={**payload, "since": "2026-10-17T00:00:00"}),
+    ]
+    for message in messages:
+        with pytest.raises(IngestRejected):
+            await built.runtime.doorbell.ingest(
+                "me",
+                MessageBatch(messages=[message]),
+                source_app="notes",
+            )
+    assert await built.ledger.head("me") == 0
+
+
+@pytest.mark.anyio
+async def test_restart_recovers_owed_transport_observation(tmp_path: Path) -> None:
+    built = build_runtime(tmp_path)
+    message = event(
+        "me",
+        STREAM_STATUS,
+        app="ppma",
+        payload={
+            "app": "notes",
+            "state": "disconnected",
+            "reason": "Stream lost",
+            "since": datetime.now(UTC).isoformat(),
+        },
+    )
+    await built.core.ingest(message)
+    assert [entry.message.id for entry in await built.core.unhandled("me")] == [message.id]

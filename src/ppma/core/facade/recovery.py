@@ -25,6 +25,7 @@ from ppma.core.commit import CONVERSE_TURN, Committer
 from ppma.core.core import ResumedDispatch
 from ppma.core.decisions import Delta, DispatchRequest
 from ppma.core.facade.imports import IMPORTS_PREFIX
+from ppma.core.liveness import STREAM_STATUS
 from ppma.storage.ports.read import EventLedgerReader, LedgerEntry, StateReader
 from ppma_contracts.dispatches import DispatchStatus
 
@@ -68,7 +69,7 @@ class Recovery:
             for entry in page:
                 message = entry.message
                 if (
-                    message.source.app == "ppma"
+                    (message.source.app == "ppma" and message.type != STREAM_STATUS)
                     or message.type == CONVERSE_TURN
                     or message.id in decided
                     or message.id in members

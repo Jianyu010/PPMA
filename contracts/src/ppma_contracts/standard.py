@@ -28,6 +28,14 @@ from ppma_contracts.envelope import Kind, Message, ResourceRef
 from ppma_contracts.ids import Ulid
 
 
+class AppStatusPayload(ContractModel):
+    """An app's upstream availability, independent of its stream connection."""
+
+    state: Literal["ok", "degraded", "disconnected"]
+    reason: NonEmptyStr
+    since: UtcDatetime
+
+
 class OutcomeStatus(StrEnum):
     """How a command turned out (docs/contract.md §4)."""
 
@@ -231,6 +239,7 @@ class ResourcesReadResult(ContractModel):
         return self
 
 
+APP_STATUS = "app.status"
 COMMAND_OUTCOME = "command.outcome"
 USER_CORRECTION = "user.correction"
 USER_REQUEST = "user.request"
@@ -269,6 +278,7 @@ class StandardType:
 
 STANDARD_TYPES: Mapping[str, StandardType] = MappingProxyType(
     {
+        APP_STATUS: StandardType(APP_STATUS, Kind.EVENT, Direction.APP_TO_PPMA, AppStatusPayload),
         COMMAND_OUTCOME: StandardType(
             COMMAND_OUTCOME, Kind.EVENT, Direction.APP_TO_PPMA, CommandOutcomePayload
         ),

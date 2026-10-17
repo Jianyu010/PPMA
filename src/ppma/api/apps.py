@@ -8,6 +8,9 @@ from fastapi.params import Depends
 from ppma_bridge.local import BridgeError, local_url
 from ppma_bridge.models import AppCandidate, AppLink, LinkRequest
 
+from ppma.api.local import LOCAL_SPACE
+from ppma.runtime.observe.liveness import Liveness
+
 
 class Apps(Protocol):
     """Local connection manager, injected by bootstrap."""
@@ -18,7 +21,7 @@ class Apps(Protocol):
     async def unlink(self, app_id: str, ppma_url: str, owner: str) -> None: ...
 
 
-def apps_router(service: Apps, dependencies: Sequence[Depends]) -> APIRouter:
+def apps_router(service: Apps, dependencies: Sequence[Depends], liveness: Liveness) -> APIRouter:
     """Serve the GUI's existing four routes without changing the north contract."""
 
     def local_request(request: Request, response: Response) -> None:
@@ -38,7 +41,12 @@ def apps_router(service: Apps, dependencies: Sequence[Depends]) -> APIRouter:
 
     @router.get("/_local/apps")
     async def listed() -> list[AppLink]:
-        return await service.list_links()
+        links = await service.list_links()
+        for index, link in enumerate(links):
+            if link.status != "not_supported":
+                update = await liveness.snapshot(LOCAL_SPACE, link.app_id)
+                links[index] = link.model_copy(update=update)
+        return links
 
     @router.get("/_local/apps/available")
     async def available() -> list[AppCandidate]:

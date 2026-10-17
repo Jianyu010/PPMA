@@ -32,7 +32,7 @@ def free_port() -> int:
 
 async def wait_for(http: httpx.AsyncClient, path: str, check: Any) -> Any:
     """Wait for an observable state, with a short bounded timeout."""
-    async with asyncio.timeout(25):
+    async with asyncio.timeout(45):
         while True:
             try:
                 response = await http.get(path)

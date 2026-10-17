@@ -83,6 +83,7 @@ These are reserved and defined by the contract:
 | `command.outcome` | `{status, path, result?, detail?, modified_args?}` | `status`: `executed` \| `rejected` \| `modified` \| `expired` \| `failed` \| `dismissed`. `path`: `auto` \| `asked`; `dismissed` ⇒ `path: asked`. `causation_id` = the command id. `result` = the tool's return value (MCP-style). |
 | `user.correction` | `{text, statement_id?, structured?}` | User asserts something about themselves/project. **User authority: PPMA must accept**, then propagate. |
 | `user.request` | `{text, resources?}` | Explicit user ask. PPMA decides what it becomes (answer, command, dispatch). |
+| `app.status` | `{state, reason, since}` | Upstream availability: `ok`, `degraded` or `disconnected`; `since` is timezone-aware. The authenticated source identifies the app. |
 | `policy.changed` | `{tool, threshold, always_ask, pinned}` | User edited an execution-policy entry in the app. |
 | `import.started` | `{import_id, source, expected?}` | Opens an import session (below). `source` says what is imported, free text; `expected` is the item count if known. `correlation_id` = `import_id`. |
 | `import.item` | `{text?}` | Material with no app event type (an uploaded file, a note, an export). The material travels in the envelope's `resources` (`ResourceRef`: URI + media type); `text` is an optional inline note. Inside a session it is a member like an app event and is read by batch intake. |
@@ -402,3 +403,21 @@ counted as a hit). A live answer's adapter reads `record:<agent>`, a cassette an
 Commands include their decision ids for explanation; model provenance (`model`) and cost (`cost`)
 are in the decision basis (§7). The Core calibrates every emitted confidence (`--calibration` loads the suite's priors,
 ADR-0013), never a raw model number. App-side mail confirmation remains required.
+
+### App availability (0.5.0; #391)
+
+`app` is a reserved namespace. A connector reports upstream availability via `app.status`
+on the ordinary `/messages` route, with its own app token; it cannot report for another
+app. `reason` is a nonempty explanation without credentials; `since` is the UTC-normalized
+instant the condition began. Unknown fields are ignored. Recovery is another `ok` event.
+
+PPMA separately observes command streams. Loss of the last stream for 30 seconds records
+an internal `ppma.app_stream_status` event; recovery records `ok`. This event is produced
+only by PPMA, never accepted from HTTP ingress or delivered on the app stream. It uses
+the same record, intake and Core commit machinery. Multiple streams count as one app;
+a short reconnect does not produce a disconnection. After restart, previously observed
+streams receive a fresh grace period. The Apps page combines the recorded observations:
+a live stream cannot turn an upstream `degraded`/`disconnected` report green.
+The first connection is a model-free skeleton observation; it does not itself change a
+memory entry or wake the Commander. Confirmed outages and subsequent recoveries use
+normal memory intake.

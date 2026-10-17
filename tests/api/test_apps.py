@@ -1,11 +1,58 @@
 """The local apps seam uses the real owner guard and refuses cross-origin requests."""
 
+import asyncio
 from pathlib import Path
 
 import pytest
 
 from ppma.bootstrap import build
 from tests.api import helpers
+
+
+@pytest.mark.anyio
+async def test_stream_liveness_tracks_last_connection_and_records_grace_loss(
+    tmp_path: Path,
+) -> None:
+    built = helpers.build_app(tmp_path, heartbeat_interval=0.01)
+    runtime = built.runtime
+    await runtime.start()
+    await runtime.liveness.stop()
+    runtime.liveness.grace = 0.01
+    readers = []
+    try:
+        for _ in range(2):
+            status, _, reader = await helpers.open_stream(
+                built.app,
+                "GET",
+                "/v0/spaces/me/stream?app=notes",
+                headers=helpers.AUTH,
+            )
+            assert status == 200
+            readers.append(reader)
+            await anext(reader)  # First heartbeat confirms the response is being consumed.
+        await runtime.liveness.poll()
+        assert (await runtime.liveness.snapshot("me", "notes"))["status"] == "connected"
+        await readers.pop().aclose()
+        await runtime.liveness.poll()
+        assert (await runtime.liveness.snapshot("me", "notes"))["status"] == "connected"
+        # Internal transport events never echo out as app data.
+        assert b"ppma.app_stream_status" not in await anext(readers[0])
+        await readers.pop().aclose()
+        await runtime.liveness.poll()
+        await asyncio.sleep(0.02)
+        await runtime.liveness.poll()
+        assert (await runtime.liveness.snapshot("me", "notes"))["status"] == "disconnected"
+        events = [
+            entry.message
+            for entry in await built.ledger.read("me")
+            if entry.message.type == "ppma.app_stream_status"
+        ]
+        assert [message.payload["state"] for message in events] == ["ok", "disconnected"]
+        assert all(message.source.app == "ppma" for message in events)
+    finally:
+        for reader in readers:
+            await reader.aclose()
+        await runtime.stop()
 
 
 @pytest.mark.anyio

@@ -7,11 +7,29 @@ from typing import Any
 
 import pytest
 from ppma_bridge import service as module
+from ppma_bridge.compatibility import compatible
 from ppma_bridge.local import BridgeError, LinkStore, local_url
 from ppma_bridge.models import AppLink, LinkRequest, SavedLink
 from ppma_bridge.service import BridgeService
 
 KEY = "pairing-key-for-tests-" * 2
+
+
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [
+        ("0.2.0", False),
+        ("0.3.0", True),
+        ("0.4.0", True),
+        ("0.5.0", True),
+        ("1.0.0", False),
+        ("0.99.0", False),
+        ("invalid", False),
+    ],
+)
+def test_contract_compatibility_uses_installed_version(version: str, expected: bool) -> None:
+    assert compatible(1, version) is expected
+    assert not compatible(2, version)
 
 
 @pytest.fixture
@@ -100,7 +118,8 @@ async def test_link_restart_status_and_offline_revoke(
     assert "app-specific-test-token" not in path.read_text(encoding="utf-8")
     assert "owner-test" not in path.read_text(encoding="utf-8")
     restored = BridgeService(path, tmp_path / "discovery")
-    assert (await restored.list_links())[0].status == "connected"
+    assert (await restored.list_links())[0].status == "disconnected"
+    assert not any(call[0] == "GET" and call[1].endswith("/connection") for call in native["calls"])
     await restored.link(LinkRequest(candidate_id="demo"), "http://127.0.0.1:8765", "owner-test")
     assert sum(call[0] == "POST" for call in native["calls"]) == 1
     native["connected"] = False  # Reachable HTTP alone is insufficient for a green card.
