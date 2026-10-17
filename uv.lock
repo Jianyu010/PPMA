@@ -10,6 +10,7 @@ resolution-markers = [
 members = [
     "ppma",
     "ppma-conformance",
+    "ppma-connector-code",
     "ppma-connector-eventkit",
     "ppma-contracts",
 ]
@@ -633,6 +634,7 @@ dev = [
     { name = "import-linter" },
     { name = "mypy" },
     { name = "ppma-conformance" },
+    { name = "ppma-connector-code" },
     { name = "ppma-connector-eventkit" },
     { name = "pre-commit" },
     { name = "pytest" },
@@ -653,6 +655,7 @@ dev = [
     { name = "import-linter", specifier = ">=2.1" },
     { name = "mypy", specifier = ">=1.13" },
     { name = "ppma-conformance", editable = "conformance" },
+    { name = "ppma-connector-code", editable = "connectors/code" },
     { name = "ppma-connector-eventkit", editable = "connectors/eventkit" },
     { name = "pre-commit", specifier = ">=4" },
     { name = "pytest", specifier = ">=8" },
@@ -696,6 +699,23 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "ppma-contracts", editable = "contracts" },
     { name = "pytest", specifier = ">=8" },
+]
+
+[[package]]
+name = "ppma-connector-code"
+version = "0.1.0"
+source = { editable = "connectors/code" }
+dependencies = [
+    { name = "httpx" },
+    { name = "ppma-contracts" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "ppma-contracts", editable = "contracts" },
+    { name = "pydantic", specifier = ">=2.9" },
 ]
 
 [[package]]

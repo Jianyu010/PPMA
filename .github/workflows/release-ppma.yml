@@ -1,0 +1,81 @@
+# Stable PPMA releases (ADR-0021 Amendment 4, #527): `ppma-vX.Y.Z` tags every other Friday from
+# 2026-10-23, proved by a green Nightly (tier 1, the soak and the live tests), released by a
+# person's `ready` on the release PR this job opens. Main's code on a `ppma-gate` runner, REST API
+# only (scripts/ci_release.py; git to github.com stalls on hp-laptop, #518).
+#
+# - publish (every trigger): when main's pyproject.toml names an untagged, newer version with a
+#   dated CHANGELOG.md section, tag the merged release PR's head and publish the GitHub Release.
+# - prepare (schedule and dispatch): while a release is owed, open the release PR on the newest
+#   main commit whose Nightly ran the soak and the live tests and passed, or move the open one
+#   to a newer candidate (never one with `ready`); with no candidate, an issue says so and the next
+#   day tries again. The PR is opened with PPMA_MERGE_TOKEN: one opened with the workflow's token
+#   would start no workflows, so it could never get tier 1 or `ready`.
+# Triggers: daily at 09:00 Asia/Shanghai (after the 02:00 nightly), a push to main touching the
+# version or the CHANGELOG (a merge with the merge token), and a dispatch (the merger's, after a
+# release PR it merged with the workflow's token; or a person's, with `force` to owe one today).
+name: Release PPMA
+
+on:
+  schedule:
+    - cron: "0 1 * * *" # daily, 09:00 Asia/Shanghai
+  push:
+    branches: [main]
+    paths:
+      - pyproject.toml
+      - CHANGELOG.md
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Owe a release today (prepare a release PR now, whatever the date)
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-ppma
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  release:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
+    timeout-minutes: 10
+    permissions:
+      actions: read # the Nightly runs that prove a candidate
+      contents: write # the tag and the GitHub Release
+      issues: write # the "release owed" issue
+      pull-requests: write
+    steps:
+      - name: Fetch main's release scripts (contents API, not git)
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.event.repository.default_branch }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/release/scripts"
+          for f in ci_gate.py ci_release.py; do
+            curl -fsSL --connect-timeout 10 --max-time 30 --retry 5 --retry-delay 2 --retry-all-errors \
+              -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
+              -o "$RUNNER_TEMP/release/scripts/$f" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$f?ref=$REF"
+          done
+
+      - name: Publish a merged release
+        working-directory: ${{ runner.temp }}/release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.ci_release publish
+
+      - name: Prepare the release PR
+        if: ${{ github.event_name != 'push' }}
+        working-directory: ${{ runner.temp }}/release
+        env:
+          GITHUB_TOKEN: ${{ secrets.PPMA_MERGE_TOKEN }}
+          FORCE: ${{ inputs.force && '--force' || '' }}
+        run: |
+          if [ -z "$GITHUB_TOKEN" ]; then
+            echo "::error::PPMA_MERGE_TOKEN is not set: a release PR opened with the workflow's token starts no workflows"
+            exit 1
+          fi
+          python3 -m scripts.ci_release prepare $FORCE

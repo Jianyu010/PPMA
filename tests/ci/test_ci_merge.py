@@ -1,4 +1,4 @@
-"""The merger's queue (scripts/ci_merge.py, ADR-0021 Amendment 3 point 2, #441)."""
+"""The merger (scripts/ci_merge.py, ADR-0021 Amendment 5, #523)."""
 
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ def _pull(
     number: int,
     *,
     gate: str = "success",
-    behind: bool = False,
     labels: tuple[str, ...] = (),
     draft: bool = False,
     conflicts: bool = False,
@@ -32,65 +31,23 @@ def _pull(
         frozenset(labels),
         draft,
         gate,
-        behind,
         conflicts=conflicts,
         person=person,
     )
+
+
+def _sha(number: int) -> str:
+    return f"{number:040x}"
 
 
 def _actions(steps: list[Step]) -> list[tuple[str, int]]:
     return [(step.action, step.number) for step in steps]
 
 
-def test_green_and_up_to_date_is_merged() -> None:
-    assert _actions(plan([_pull(5)], can_update=True)) == [("merge", 5)]
-
-
-def test_only_the_oldest_merges_and_the_next_green_one_is_updated() -> None:
-    steps = plan([_pull(9), _pull(5), _pull(7)], can_update=True)
-    assert _actions(steps) == [("merge", 5), ("update", 7)]
-
-
-def test_behind_is_updated_not_merged() -> None:
-    assert _actions(plan([_pull(5, behind=True)], can_update=True)) == [("update", 5)]
-
-
-def test_one_update_at_a_time() -> None:
-    steps = plan([_pull(5, behind=True), _pull(6, behind=True)], can_update=True)
-    assert _actions(steps) == [("update", 5)]
-
-
-def test_the_front_of_the_queue_waits_and_nothing_else_moves() -> None:
-    front = _pull(8, gate="pending", labels=(QUEUE,))
-    assert plan([front, _pull(5, behind=True)], can_update=True) == []
-
-
-def test_the_front_is_merged_once_green() -> None:
-    front = _pull(8, labels=(QUEUE,))
-    assert _actions(plan([front, _pull(9, behind=True)], can_update=True)) == [
-        ("merge", 8),
-        ("update", 9),
-    ]
-
-
-def test_a_failed_front_leaves_the_queue_and_the_next_moves() -> None:
-    front = _pull(8, gate="failure", labels=(QUEUE,))
-    steps = plan([front, _pull(9, behind=True)], can_update=True)
-    assert _actions(steps) == [("unqueue", 8), ("update", 9)]
-
-
-def test_a_green_up_to_date_pr_merges_while_the_front_is_judged() -> None:
-    """Merges do not wait for the front, so a front that is never judged holds nothing back."""
-    front = _pull(8, gate="pending", labels=(QUEUE,))
-    assert _actions(plan([front, _pull(5), _pull(6, behind=True)], can_update=True)) == [
-        ("merge", 5)
-    ]
-
-
-def test_a_front_behind_again_is_updated_first() -> None:
-    front = _pull(8, behind=True, labels=(QUEUE,))
-    steps = plan([_pull(5, behind=True), front], can_update=True)
-    assert _actions(steps) == [("update", 8)]
+def test_every_green_pr_merges_oldest_first() -> None:
+    """No up-to-date rule: main moving does not make a green gate stale (Amendment 5)."""
+    steps = plan([_pull(9), _pull(5), _pull(7), _pull(6, gate="pending")])
+    assert _actions(steps) == [("merge", 5), ("merge", 7), ("merge", 9)]
 
 
 @pytest.mark.parametrize(
@@ -105,45 +62,37 @@ def test_a_front_behind_again_is_updated_first() -> None:
     ],
 )
 def test_nothing_happens_to_a_pr_that_may_not_merge(pull: Pull) -> None:
-    assert plan([pull], can_update=True) == []
+    assert plan([pull]) == []
 
 
 def test_a_conflicting_pr_is_reported_never_merged() -> None:
-    assert _actions(plan([_pull(5, conflicts=True)], can_update=True)) == [("conflict", 5)]
-    pending = _pull(6, gate="pending", conflicts=True)
-    assert _actions(plan([pending], can_update=True)) == [("conflict", 6)]
-    assert plan([_pull(7, conflicts=True, draft=True)], can_update=True) == []
+    assert _actions(plan([_pull(5, conflicts=True)])) == [("conflict", 5)]
+    assert _actions(plan([_pull(6, gate="pending", conflicts=True)])) == [("conflict", 6)]
+    assert plan([_pull(7, conflicts=True, draft=True)]) == []
 
 
 def test_a_pr_that_needs_a_person_merges_with_ready() -> None:
     pull = _pull(5, labels=(LABEL,), person="CI-sensitive or ADR files changed (.github/x)")
-    assert _actions(plan([pull], can_update=True)) == [("merge", 5)]
+    assert _actions(plan([pull])) == [("merge", 5)]
 
 
-def test_a_pr_that_needs_a_person_is_never_updated_only_told() -> None:
-    pull = _pull(5, behind=True, labels=(LABEL,), person="ADR")
-    assert _actions(plan([pull, _pull(6, behind=True)], can_update=True)) == [
-        ("notify", 5),
-        ("update", 6),
-    ]
-
-
-def test_without_a_merge_token_behind_prs_are_told_not_updated() -> None:
-    steps = plan([_pull(5), _pull(6), _pull(7, gate="pending")], can_update=False)
-    assert _actions(steps) == [("merge", 5), ("notify", 6)]
-
-
-def test_a_held_front_leaves_the_queue() -> None:
-    assert _actions(plan([_pull(5, labels=(QUEUE, HOLD))], can_update=True)) == [("unqueue", 5)]
+def test_the_old_queue_label_is_removed() -> None:
+    steps = plan([_pull(5, labels=(QUEUE,)), _pull(6, gate="pending", labels=(QUEUE,))])
+    assert _actions(steps) == [("unqueue", 5), ("unqueue", 6), ("merge", 5)]
 
 
 class FakeGitHub(GitHub):
     """Canned open PRs; records every write."""
 
-    def __init__(self, pulls: list[dict[str, Any]], *, refuse_merge: bool = False) -> None:
+    def __init__(
+        self,
+        pulls: list[dict[str, Any]],
+        *,
+        refuse_merge: bytes = b"",
+    ) -> None:
         super().__init__("o/r", "t")
         self.pulls = {int(p["number"]): p for p in pulls}
-        self.refuse_merge = refuse_merge
+        self.refuse_merge = refuse_merge  # the 405's body for every merge, when set
         self.comments: dict[int, list[str]] = {}
         self.writes: list[tuple[str, str, Any]] = []
 
@@ -151,7 +100,8 @@ class FakeGitHub(GitHub):
         if method != "GET":
             self.writes.append((method, path, body))
             if path.endswith("/merge") and self.refuse_merge:
-                raise urllib.error.HTTPError(path, 405, "no", Message(), io.BytesIO(b"workflows"))
+                body_ = io.BytesIO(self.refuse_merge)
+                raise urllib.error.HTTPError(path, 405, "no", Message(), body_)
             if path.endswith("/comments"):
                 number = int(path.split("/")[2])
                 self.comments.setdefault(number, []).append(body["body"])
@@ -170,14 +120,12 @@ class FakeGitHub(GitHub):
                     for name, state in checks.items()
                 ]
             }
-        if path.startswith("/commits/") and path.endswith("/status"):
+        if path.startswith("/commits/") and "/status?" in path:
             sha = path.split("/")[2]
             pull = next(p for p in self.pulls.values() if p["head"]["sha"] == sha)
-            return {"statuses": [{"context": "merge-gate", "state": pull["gate"]}]}
-        if path.startswith("/compare/"):
-            sha = path.rsplit("...", 1)[1]
-            pull = next(p for p in self.pulls.values() if p["head"]["sha"] == sha)
-            return {"behind_by": 2 if pull.get("behind") else 0}
+            default = [{"context": "merge-gate", "state": pull["gate"]}]
+            statuses = pull.get("statuses", default)
+            return {"statuses": statuses}
         if path.startswith("/pulls/") and path.endswith(("/files?per_page=100&page=1",)):
             number = int(path.split("/")[2])
             return [{"filename": f} for f in self.pulls[number].get("files", ["src/x.py"])]
@@ -204,21 +152,21 @@ def _api_pull(number: int, **extra: Any) -> dict[str, Any]:
     }
 
 
-def test_facts_read_gate_behind_and_the_person_rule() -> None:
+def test_facts_read_the_gate_and_the_person_rule() -> None:
     gh = FakeGitHub(
         [
             _api_pull(5),
-            _api_pull(6, behind=True, files=[".github/workflows/x.yml"]),
+            _api_pull(6, files=[".github/workflows/x.yml"]),
             _api_pull(7, gate="pending"),
             _api_pull(8, draft=True),
         ]
     )
     got = {p.number: p for p in facts(gh, REQUIRED)}
-    assert (got[5].gate, got[5].behind, got[5].person) == ("success", False, None)
-    assert got[6].behind
+    assert (got[5].gate, got[5].person) == ("success", None)
     assert got[6].person is not None
     assert got[7].gate == "pending"
     assert got[8].draft
+    assert gh.writes == []
 
 
 def test_a_green_gate_counts_only_while_tier1_still_passes() -> None:
@@ -235,72 +183,141 @@ def test_a_green_gate_counts_only_while_tier1_still_passes() -> None:
     reader = FakeGitHub([_api_pull(5), _api_pull(6), _api_pull(7)])
     got = {p.number: p.gate for p in facts(gh, REQUIRED, reader)}
     assert got == {5: "success", 6: "success", 7: "success"}  # check runs come from ``checks``
-    assert _actions(plan(facts(gh, REQUIRED), can_update=True)) == [("merge", 7)]
+    assert _actions(plan(facts(gh, REQUIRED))) == [("merge", 7)]
 
 
 def test_apply_merges_pinned_to_the_head_and_dispatches_the_release() -> None:
     gh = FakeGitHub([_api_pull(5, files=["contracts/pyproject.toml"])])
-    apply(gh, [Step("merge", 5, "a" * 40, "green")], "run")
+    apply(gh, [Step("merge", 5, _sha(5), "green")], "run")
     assert gh.writes == [
-        ("PUT", "/pulls/5/merge", {"merge_method": "merge", "sha": "a" * 40}),
+        ("PUT", "/pulls/5/merge", {"merge_method": "merge", "sha": _sha(5)}),
         ("POST", "/actions/workflows/release-contracts.yml/dispatches", {"ref": "main"}),
     ]
 
 
 def test_with_the_merge_token_the_push_starts_the_release_itself() -> None:
     gh = FakeGitHub([_api_pull(5, files=["contracts/pyproject.toml"])])
-    apply(gh, [Step("merge", 5, "a" * 40, "green")], "run", dispatch_release=False)
-    assert gh.writes == [("PUT", "/pulls/5/merge", {"merge_method": "merge", "sha": "a" * 40})]
-
-
-def test_apply_updates_and_queues() -> None:
-    gh = FakeGitHub([_api_pull(5)])
-    apply(gh, [Step("update", 5, "a" * 40, "behind")], "run")
-    assert gh.writes == [
-        ("PUT", "/pulls/5/update-branch", {"expected_head_sha": "a" * 40}),
-        ("POST", "/issues/5/labels", {"labels": [QUEUE]}),
-    ]
+    apply(gh, [Step("merge", 5, _sha(5), "green")], "run", dispatch_release=False)
+    assert gh.writes == [("PUT", "/pulls/5/merge", {"merge_method": "merge", "sha": _sha(5)})]
 
 
 def test_a_refused_merge_is_commented_once_per_head_not_raised() -> None:
-    gh = FakeGitHub([_api_pull(5)], refuse_merge=True)
-    apply(gh, [Step("merge", 5, "a" * 40, "green")], "run")
-    apply(gh, [Step("merge", 5, "a" * 40, "green")], "run")
+    gh = FakeGitHub([_api_pull(5)], refuse_merge=b"workflows")
+    apply(gh, [Step("merge", 5, _sha(5), "green")], "run")
+    apply(gh, [Step("merge", 5, _sha(5), "green")], "run")
     assert len(gh.comments[5]) == 1
     assert "could not merge" in gh.comments[5][0]
     assert "workflows" in gh.comments[5][0]
+
+
+def test_a_pr_an_earlier_merge_put_in_conflict_is_skipped_quietly() -> None:
+    """The next run reads the conflict and says so; one run never stops at a refused merge."""
+    gh = FakeGitHub([_api_pull(5), _api_pull(6)], refuse_merge=b"Pull Request is not mergeable")
+    apply(gh, [Step("merge", 5, _sha(5), "green"), Step("merge", 6, _sha(6), "green")], "run")
+    assert [w[1] for w in gh.writes] == ["/pulls/5/merge", "/pulls/6/merge"]
+    assert gh.comments == {}
 
 
 def test_facts_see_a_conflict_on_a_pending_pr_and_it_is_commented_once() -> None:
     gh = FakeGitHub([_api_pull(5, gate="pending", conflicts=True)])
     (pull,) = facts(gh, REQUIRED)
     assert pull.conflicts
-    steps = plan([pull], can_update=True)
+    steps = plan([pull])
     apply(gh, steps, "run")
     apply(gh, steps, "run")
     assert len(gh.comments[5]) == 1
     assert "conflicts with `main`" in gh.comments[5][0]
 
 
-def test_notify_comments_once_per_head() -> None:
-    gh = FakeGitHub([_api_pull(5)])
-    apply(gh, [Step("notify", 5, "a" * 40, "behind")], "run")
-    apply(gh, [Step("notify", 5, "a" * 40, "behind")], "run")
-    assert len(gh.comments[5]) == 1
-    apply(gh, [Step("notify", 5, "b" * 40, "behind")], "run")
-    assert len(gh.comments[5]) == 2
-
-
 def test_dry_run_prints_the_steps_and_writes_nothing(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    gh = FakeGitHub([_api_pull(5), _api_pull(6, behind=True)])
+    gh = FakeGitHub([_api_pull(5), _api_pull(6)])
     monkeypatch.setattr(ci_merge, "GitHub", lambda repo, token: gh)
     monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
     monkeypatch.setenv("GITHUB_TOKEN", "t")
-    monkeypatch.setenv("MERGE_CAN_UPDATE", "true")
     assert ci_merge.main(["--dry-run"]) == 0
     out = capsys.readouterr().out
     assert "would merge #5" in out
-    assert "would update #6" in out
+    assert "would merge #6" in out
     assert gh.writes == []
+
+
+def test_the_newest_gate_status_wins() -> None:
+    """F1 of #524's review: a stale success never outranks a later pending."""
+    statuses = [
+        {"context": "merge-gate", "state": "success", "updated_at": "2026-10-17T10:00:00Z"},
+        {"context": "merge-gate", "state": "pending", "updated_at": "2026-10-17T11:00:00Z"},
+    ]
+    gh = FakeGitHub([_api_pull(5, statuses=statuses)])
+    assert ci_merge.gate_state(gh, _sha(5)) == "pending"
+    assert ci_merge.gate_state(FakeGitHub([_api_pull(6, statuses=[])]), _sha(6)) == "missing"
+
+
+@pytest.mark.parametrize(
+    ("pull", "why"),
+    [
+        (_api_pull(5, labels=(HOLD,)), "`hold` added"),
+        (_api_pull(5, draft=True), "a draft now"),
+        (_api_pull(5, gate="pending"), "`merge-gate` is pending now"),
+        (_api_pull(5, state="closed"), "no longer open"),
+        (_api_pull(5, base={"sha": "f" * 40, "ref": "release"}), "its base is no longer `main`"),
+    ],
+)
+def test_each_merge_rereads_its_pr_first(pull: dict[str, Any], why: str) -> None:
+    """F4: one run merges several PRs, so a hold added meanwhile still stops a later one."""
+    gh = FakeGitHub([pull])
+    assert ci_merge.still_mergeable(gh, 5, _sha(5)) == why
+    apply(gh, [Step("merge", 5, _sha(5), "green")], "run")
+    assert gh.writes == []
+
+
+def test_a_pr_pushed_since_the_plan_is_not_merged() -> None:
+    gh = FakeGitHub([_api_pull(5)])
+    assert ci_merge.still_mergeable(gh, 5, "e" * 40) == "pushed since"
+
+
+def test_the_release_is_dispatched_once_per_run() -> None:
+    """F5: two contracts PRs merged in one run start one release."""
+    files = ["contracts/pyproject.toml"]
+    gh = FakeGitHub([_api_pull(5, files=files), _api_pull(6, files=files)])
+    apply(gh, [Step("merge", 5, _sha(5), "g"), Step("merge", 6, _sha(6), "g")], "run")
+    assert [w[1] for w in gh.writes] == [
+        "/pulls/5/merge",
+        "/pulls/6/merge",
+        "/actions/workflows/release-contracts.yml/dispatches",
+    ]
+
+
+def test_a_ready_removed_since_the_plan_stops_a_person_pr() -> None:
+    """F6: for a PR only a person may pass, ``ready`` is re-read before merging."""
+    gh = FakeGitHub([_api_pull(5)])
+    assert ci_merge.still_mergeable(gh, 5, _sha(5), needs_ready=True) == "`ready` removed"
+    assert ci_merge.still_mergeable(gh, 5, _sha(5)) is None
+    (step,) = plan([_pull(5, labels=(LABEL,), person="ADR")])
+    assert step.needs_ready
+
+
+def test_a_tier1_run_failing_since_the_plan_stops_the_merge() -> None:
+    """F7: the re-check reads the tier-1 runs, as facts does (#500)."""
+    gh = FakeGitHub([_api_pull(5, checks={"check": "failure", "hygiene": "success"})])
+    apply(gh, [Step("merge", 5, _sha(5), "green")], "run", required=REQUIRED)
+    assert gh.writes == []
+    assert ci_merge.still_mergeable(gh, 5, _sha(5), required=REQUIRED) == (
+        "`check` concluded failure"
+    )
+
+
+def test_a_merged_release_pr_dispatches_the_ppma_release() -> None:
+    """A stable release PR changes the CHANGELOG (ADR-0021 Amendment 4, #527)."""
+    gh = FakeGitHub(
+        [
+            _api_pull(5, files=["CHANGELOG.md", "pyproject.toml"]),
+            _api_pull(6, files=["contracts/pyproject.toml"]),
+        ]
+    )
+    apply(gh, [Step("merge", 5, _sha(5), "green"), Step("merge", 6, _sha(6), "green")], "run")
+    assert gh.writes[-2:] == [
+        ("POST", "/actions/workflows/release-contracts.yml/dispatches", {"ref": "main"}),
+        ("POST", "/actions/workflows/release-ppma.yml/dispatches", {"ref": "main"}),
+    ]

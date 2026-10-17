@@ -5,7 +5,9 @@ The block is built from the registered manifests (``apps/<app>/manifest`` in
 instructions (a plug-in), and the standard ``ui.*`` commands every app accepts. The check is
 **per command, never a whole-decision gate** (spec §8.3): an unknown ``(target, type)`` or a
 standard command whose arguments its payload model rejects is an unmet capability; a manifest
-tool passes as declared (arg shape is the app's concern).
+tool passes as declared (arg shape is the app's concern). Any command to an app no user sees
+(``records.NO_USER_APPS``: the importer, which reads no ``/stream``) is unmet too, and TOOLS
+marks that app (#508).
 """
 
 import json
@@ -30,6 +32,7 @@ from ppma_contracts.standard import (
 )
 
 logger = logging.getLogger(__name__)
+
 
 MANIFESTS_PREFIX = "apps/"
 """Prefix, in ``SYSTEM_SPACE``, of the manifest records (``apps/<app>/manifest``)."""
@@ -69,6 +72,7 @@ def render_tools(manifests: Mapping[str, AppManifest], usage: Mapping[str, str])
                 "app": app,
                 "display_name": manifest.display_name,
                 "usage": usage.get(app, ""),
+                **({"no_user": True} if app in records.NO_USER_APPS else {}),
                 "tools": [
                     {
                         "name": tool.name,
@@ -93,7 +97,8 @@ def render_tools(manifests: Mapping[str, AppManifest], usage: Mapping[str, str])
         "apps": apps,
         "standard_commands": standard,
         "note": (
-            "Every app listed accepts the standard commands; `target` is always the app id, "
+            "Every app listed accepts the standard commands, except an app marked `no_user` "
+            "(no user sees it; it takes no commands at all); `target` is always the app id, "
             "never a command name, and `type` the tool or standard command name."
         ),
     }
@@ -118,6 +123,12 @@ def check_command(
                 f"and '{target}' is {what}"
             )
         return f"no app '{target}' is registered"
+    if target in records.NO_USER_APPS:
+        # it reads no /stream: a command to it is never delivered, only expires (#508)
+        return (
+            f"app '{target}' has no user in front of it (it imports files) and takes no "
+            "commands; send `ui.*` to an app the user uses"
+        )
     standard = STANDARD_TYPES.get(type_)
     if (
         standard is not None

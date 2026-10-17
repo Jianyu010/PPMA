@@ -1,0 +1,423 @@
+"""Stable PPMA releases: ``ppma-vX.Y.Z`` tags every other Friday (ADR-0021 Amendment 4, #527).
+
+Runs as ``.github/workflows/release-ppma.yml`` (main's code, a ``ppma-gate`` runner) from the
+fetched scripts' root, through the REST API only (git to github.com stalls on hp-laptop, #518):
+
+- ``python3 -m scripts.ci_release publish`` tags a merged release. When ``main``'s
+  ``pyproject.toml`` names a version that has no ``ppma-v*`` tag, is newer than the newest one and
+  has a dated ``CHANGELOG.md`` section, it creates the tag and the GitHub Release. The tag goes on
+  the head of the merged release PR (the proved candidate plus the version bump, not whatever
+  else reached ``main`` meanwhile), or on ``main``'s head when no release PR made the version. An
+  already released version does nothing.
+- ``python3 -m scripts.ci_release prepare [--force]`` opens the release PR. A release is owed from
+  each release Friday (``ANCHOR`` and every ``PERIOD`` days after, in Asia/Shanghai) until
+  ``main``'s CHANGELOG has a section dated on or after it; ``--force`` (a dispatch) owes one today.
+  While a release is owed, the candidate is the newest ``main`` commit whose ``Nightly`` run
+  succeeded with the soak and the live tests actually run. The job then opens a PR from
+  ``release-pr/ppma-vX.Y.Z``: that candidate plus one commit, which sets the version and adds the
+  dated section listing the PRs merged since the last tag. If a release PR is already open, it is
+  moved to a newer candidate unless it carries ``ready``. With no candidate it opens or updates an
+  issue, and the next daily run tries again. The PR changes ``pyproject.toml``, so only a person's
+  ``ready`` passes it (``ci_gate.AUTO_CLOSED``). The merger merges it behind ``main`` or not
+  (ADR-0021 Amendment 5) and dispatches this workflow (``ci_merge.RELEASES``).
+
+Standard library only. The decisions are pure functions, tested without GitHub.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import os
+import re
+import sys
+import urllib.error
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta, timezone
+from typing import Any
+
+from scripts.ci_gate import LABEL, GitHub
+
+BASE = "main"
+TAG_PREFIX = "ppma-v"
+BRANCH_PREFIX = "release-pr/"
+ANCHOR = date(2026, 10, 23)
+PERIOD = timedelta(days=14)
+LOCAL = timezone(timedelta(hours=8), "Asia/Shanghai")
+NIGHTLY = "nightly.yml"
+PROOF_STEPS = ("Soak night (make soak)", "Live tests (make live)")
+OWED_MARK = "<!-- ci-release:owed -->"
+ISSUE = "#527"
+HEADER = (
+    "# Changelog — PPMA\n\n"
+    "Stable releases: `ppma-vX.Y.Z` tags, every other Friday (ADR-0021 Amendment 4).\n"
+    "Between releases `main` is the rolling version. The release job writes this file\n"
+    "(`scripts/ci_release.py`).\n"
+)
+SECTION = re.compile(r"^## (\d+\.\d+\.\d+) — (\d{4}-\d{2}-\d{2})\s*$", re.MULTILINE)
+VERSION_LINE = re.compile(r'^version\s*=\s*"([^"]*)"\s*$', re.MULTILINE)
+MERGE_SUBJECT = re.compile(r"^Merge pull request #(\d+) from ")
+SQUASH_SUBJECT = re.compile(r"^(.*) \(#(\d+)\)$")
+
+
+def parse_version(version: str) -> tuple[int, int, int]:
+    """``X.Y.Z`` as integers, raising ``ValueError`` for anything else."""
+    parts = version.split(".")
+    if len(parts) != 3 or not all(part.isdigit() for part in parts):
+        raise ValueError(f"version {version!r} is not X.Y.Z")
+    return int(parts[0]), int(parts[1]), int(parts[2])
+
+
+def _text(v: tuple[int, int, int]) -> str:
+    return ".".join(str(n) for n in v)
+
+
+def released(tags: list[str]) -> list[tuple[int, int, int]]:
+    """The versions of the ``ppma-v*`` tags (other names ignored), oldest first."""
+    found = []
+    for tag in tags:
+        try:
+            found.append(parse_version(tag.removeprefix(TAG_PREFIX)))
+        except ValueError:
+            continue
+    return sorted(found)
+
+
+def next_version(tags: list[str], current: str) -> str:
+    """The next stable version: a minor bump (0.x) of the newest tag, or of ``current``."""
+    versions = released(tags)
+    major, minor, _ = versions[-1] if versions else parse_version(current)
+    return _text((major, minor + 1, 0))
+
+
+def release_day(today: date) -> date | None:
+    """The latest release Friday on or before ``today`` (``None`` before the first)."""
+    if today < ANCHOR:
+        return None
+    return ANCHOR + PERIOD * ((today - ANCHOR) // PERIOD)
+
+
+def last_release_date(changelog: str) -> date | None:
+    """The newest dated section of ``CHANGELOG.md``."""
+    dates = [date.fromisoformat(m.group(2)) for m in SECTION.finditer(changelog)]
+    return max(dates) if dates else None
+
+
+def owed(today: date, changelog: str, *, force: bool = False) -> date | None:
+    """The release day a release is owed for, or ``None`` when nothing is owed."""
+    day = today if force else release_day(today)
+    if day is None:
+        return None
+    last = last_release_date(changelog)
+    return day if force or last is None or last < day else None
+
+
+def notes(changelog: str, version: str) -> str:
+    """The body of ``version``'s dated section, raising ``ValueError`` when there is none."""
+    for match in SECTION.finditer(changelog):
+        if match.group(1) == version:
+            rest = changelog[match.end() :]
+            following = re.search(r"^## ", rest, re.MULTILINE)
+            return (rest[: following.start()] if following else rest).strip() + "\n"
+    raise ValueError(f"CHANGELOG.md has no dated section for {version}")
+
+
+def pull_titles(commits: list[dict[str, Any]]) -> list[tuple[int, str]]:
+    """The PRs merged by ``commits`` (merge commits and squash merges), by number."""
+    found: dict[int, str] = {}
+    for commit in commits:
+        message = str((commit.get("commit") or {}).get("message") or "")
+        lines = message.splitlines() or [""]
+        merged = MERGE_SUBJECT.match(lines[0])
+        if merged:
+            title = next((line for line in lines[1:] if line.strip()), lines[0])
+            found[int(merged.group(1))] = title.strip()
+            continue
+        squashed = SQUASH_SUBJECT.match(lines[0])
+        if squashed and len(commit.get("parents") or []) <= 1:
+            found.setdefault(int(squashed.group(2)), squashed.group(1).strip())
+    return sorted(found.items())
+
+
+def section_body(pulls: list[tuple[int, str]], first: bool) -> str:
+    """The new CHANGELOG section's body."""
+    if first:
+        return "The first stable release: everything on `main` up to this commit.\n"
+    if not pulls:
+        return "No PRs merged since the last release.\n"
+    return "".join(f"- {title} (#{number})\n" for number, title in pulls)
+
+
+def add_section(changelog: str | None, version: str, day: date, body: str) -> str:
+    """``changelog`` with ``## version — day`` and ``body`` above the newest section."""
+    text = changelog if changelog else HEADER
+    section = f"## {version} — {day.isoformat()}\n{body}"
+    first = re.search(r"^## ", text, re.MULTILINE)
+    if first is None:
+        return text.rstrip("\n") + "\n\n" + section
+    return text[: first.start()] + section + "\n" + text[first.start() :]
+
+
+def set_version(pyproject: str, version: str) -> str:
+    """``pyproject.toml`` with ``[project] version`` set to ``version``."""
+    project = pyproject.find("[project]")
+    match = VERSION_LINE.search(pyproject, project if project >= 0 else 0)
+    if project < 0 or match is None:
+        raise ValueError("pyproject.toml has no [project] version")
+    return pyproject[: match.start(1)] + version + pyproject[match.end(1) :]
+
+
+def project_version(pyproject: str) -> str:
+    """``[project] version`` of ``pyproject.toml``."""
+    project = pyproject.find("[project]")
+    match = VERSION_LINE.search(pyproject, project if project >= 0 else 0)
+    if project < 0 or match is None:
+        raise ValueError("pyproject.toml has no [project] version")
+    return match.group(1)
+
+
+def proved(jobs: list[dict[str, Any]]) -> bool:
+    """Whether a Nightly run's jobs ran the soak and the live tests and both passed."""
+    steps = {
+        str(step.get("name")): step.get("conclusion")
+        for job in jobs
+        for step in job.get("steps") or []
+    }
+    return all(steps.get(name) == "success" for name in PROOF_STEPS)
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """A proved ``main`` commit and the Nightly run that proved it."""
+
+    sha: str
+    run_url: str
+    run_at: str
+    jobs: tuple[tuple[str, str], ...]
+
+
+class Release:
+    """The API calls of both commands, on one repository."""
+
+    def __init__(self, gh: GitHub) -> None:
+        self.gh = gh
+
+    def file(self, path: str, ref: str) -> str | None:
+        """``path`` at ``ref`` (``None`` when it does not exist there)."""
+        try:
+            data = self.gh.call("GET", f"/contents/{path}?ref={ref}")
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+            raise
+        return base64.b64decode(data["content"]).decode("utf-8")
+
+    def tags(self) -> dict[str, str]:
+        """Every ``ppma-v*`` tag and the commit it names."""
+        refs = self.gh.call("GET", f"/git/matching-refs/tags/{TAG_PREFIX}") or []
+        return {
+            str(ref["ref"]).removeprefix("refs/tags/"): str(ref["object"]["sha"]) for ref in refs
+        }
+
+    def candidate(self) -> Candidate | None:
+        """The newest ``main`` commit whose Nightly run succeeded with its proof steps run."""
+        path = f"/actions/workflows/{NIGHTLY}/runs?branch={BASE}&status=success"
+        for run in self.gh.pages(path, key="workflow_runs", limit=1):
+            jobs = self.gh.pages(f"/actions/runs/{run['id']}/jobs", key="jobs", limit=1)
+            if proved(jobs):
+                return Candidate(
+                    str(run["head_sha"]),
+                    str(run.get("html_url") or ""),
+                    str(run.get("created_at") or ""),
+                    tuple((str(j.get("name")), str(j.get("conclusion"))) for j in jobs),
+                )
+        return None
+
+    def commits_since(self, tag_sha: str | None, sha: str) -> list[dict[str, Any]] | None:
+        """The commits ``sha`` adds to ``tag_sha`` (``None`` when it adds nothing)."""
+        if tag_sha is None:
+            return []
+        data = self.gh.call("GET", f"/compare/{tag_sha}...{sha}") or {}
+        if data.get("status") not in ("ahead", "diverged"):
+            return None
+        return list(data.get("commits") or [])
+
+    def open_release_pull(self) -> dict[str, Any] | None:
+        """The open release PR, if any."""
+        for pull in self.gh.pages(f"/pulls?state=open&base={BASE}"):
+            if str(pull["head"]["ref"]).startswith(BRANCH_PREFIX):
+                return pull
+        return None
+
+    def commit(self, parent: str, files: dict[str, str], message: str) -> str:
+        """A commit on ``parent`` that sets ``files``; returns its sha."""
+        tree = self.gh.call("GET", f"/git/commits/{parent}")["tree"]["sha"]
+        entries = []
+        for path, content in files.items():
+            blob = self.gh.call("POST", "/git/blobs", {"content": content, "encoding": "utf-8"})
+            entries.append({"path": path, "mode": "100644", "type": "blob", "sha": blob["sha"]})
+        new_tree = self.gh.call("POST", "/git/trees", {"base_tree": tree, "tree": entries})
+        made = self.gh.call(
+            "POST",
+            "/git/commits",
+            {"message": message, "tree": new_tree["sha"], "parents": [parent]},
+        )
+        return str(made["sha"])
+
+    def point(self, branch: str, sha: str) -> None:
+        """Create ``branch`` at ``sha``, or move it there."""
+        try:
+            self.gh.call("PATCH", f"/git/refs/heads/{branch}", {"sha": sha, "force": True})
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (404, 422):
+                raise
+            self.gh.call("POST", "/git/refs", {"ref": f"refs/heads/{branch}", "sha": sha})
+
+    def owed_issue(self, text: str | None) -> None:
+        """Open or update the "release owed" issue with ``text``, or close it (``None``)."""
+        issues = [
+            i
+            for i in self.gh.pages("/issues?state=open")
+            if "pull_request" not in i and OWED_MARK in str(i.get("body") or "")
+        ]
+        if text is None:
+            for issue in issues:
+                self.gh.call("PATCH", f"/issues/{issue['number']}", {"state": "closed"})
+            return
+        body = f"{text}\n\nPart of {ISSUE}.\n\n{OWED_MARK}"
+        if issues:
+            self.gh.call("PATCH", f"/issues/{issues[0]['number']}", {"body": body})
+        else:
+            self.gh.call(
+                "POST",
+                "/issues",
+                {"title": "Stable release owed: no proved candidate", "body": body},
+            )
+
+
+def pr_body(candidate: Candidate, version: str, body: str) -> str:
+    """The release PR's description: what it releases and the evidence."""
+    jobs = "\n".join(f"- `{name}`: {conclusion}" for name, conclusion in candidate.jobs)
+    return (
+        f"Part of {ISSUE}\n\n"
+        f"Releases `{TAG_PREFIX}{version}` (ADR-0021 Amendment 4). The head is the candidate "
+        f"`{candidate.sha[:12]}` plus one commit that sets the version and dates the CHANGELOG.\n"
+        f"Adding `{LABEL}` is the release: the merger merges it, and the release job tags this "
+        f"head.\n\n### Evidence\n\nNightly run {candidate.run_url} ({candidate.run_at}), with "
+        f"the soak and the live tests run:\n\n{jobs}\n\n### Changes\n\n{body}"
+    )
+
+
+def prepare(rel: Release, today: date, *, force: bool, dry_run: bool) -> str:
+    """Open or move the release PR when a release is owed; returns what it did."""
+    changelog = rel.file("CHANGELOG.md", BASE) or ""
+    day = owed(today, changelog, force=force)
+    if day is None:
+        return f"prepare: nothing owed ({today.isoformat()})"
+    open_pull = rel.open_release_pull()
+    if open_pull is not None and LABEL in {label["name"] for label in open_pull["labels"]}:
+        return f"prepare: #{open_pull['number']} carries `{LABEL}`; left as it is"
+    found = rel.candidate()
+    if found is None:
+        if not dry_run:
+            rel.owed_issue(
+                f"A stable release is owed since {day.isoformat()}, but no `main` commit has a "
+                "successful Nightly run with the soak and the live tests. The release job tries "
+                "again every day."
+            )
+        return f"prepare: no proved candidate; {'would open' if dry_run else 'opened'} the issue"
+    if open_pull is not None:
+        head = rel.gh.call("GET", f"/git/commits/{open_pull['head']['sha']}")
+        if [p["sha"] for p in head.get("parents") or []] == [found.sha]:
+            return f"prepare: #{open_pull['number']} is already on {found.sha[:7]}"
+    tags = rel.tags()
+    newest = max(released(list(tags)), default=None)
+    newest_sha = tags.get(TAG_PREFIX + _text(newest)) if newest else None
+    commits = rel.commits_since(newest_sha, found.sha)
+    if commits is None:
+        return f"prepare: {found.sha[:7]} adds nothing to {TAG_PREFIX}{_text(newest or (0, 0, 0))}"
+    pyproject = rel.file("pyproject.toml", found.sha)
+    if pyproject is None:
+        raise ValueError(f"no pyproject.toml at {found.sha}")
+    version = next_version(list(tags), project_version(pyproject))
+    body = section_body(pull_titles(commits), first=newest is None)
+    files = {
+        "pyproject.toml": set_version(pyproject, version),
+        "CHANGELOG.md": add_section(rel.file("CHANGELOG.md", found.sha), version, today, body),
+    }
+    branch = f"{BRANCH_PREFIX}{TAG_PREFIX}{version}"
+    title = f"chore(release): {TAG_PREFIX}{version}"
+    if dry_run:
+        return f"prepare: would open {branch} on {found.sha[:7]}"
+    sha = rel.commit(found.sha, files, f"{title}\n\nThe stable release of {today.isoformat()}.")
+    if open_pull is not None and open_pull["head"]["ref"] != branch:
+        rel.gh.call("PATCH", f"/pulls/{open_pull['number']}", {"state": "closed"})
+        open_pull = None
+    rel.point(branch, sha)
+    description = pr_body(found, version, body)
+    if open_pull is None:
+        made = rel.gh.call(
+            "POST", "/pulls", {"title": title, "head": branch, "base": BASE, "body": description}
+        )
+        number = made["number"]
+    else:
+        number = open_pull["number"]
+        rel.gh.call("PATCH", f"/pulls/{number}", {"title": title, "body": description})
+    rel.owed_issue(None)
+    return f"prepare: #{number} releases {TAG_PREFIX}{version} on {found.sha[:7]}"
+
+
+def publish(rel: Release, *, dry_run: bool) -> str:
+    """Tag and release ``main``'s version when it is untagged; returns what it did."""
+    pyproject = rel.file("pyproject.toml", BASE) or ""
+    version = project_version(pyproject)
+    tag = TAG_PREFIX + version
+    tags = rel.tags()
+    if tag in tags or parse_version(version) == (0, 0, 0):
+        return f"publish: {tag} has nothing to release"
+    versions = released(list(tags))
+    if versions and parse_version(version) <= versions[-1]:
+        raise ValueError(f"{version} is not newer than {TAG_PREFIX}{_text(versions[-1])}")
+    body = notes(rel.file("CHANGELOG.md", BASE) or "", version)
+    target = None
+    branch = f"{BRANCH_PREFIX}{tag}"
+    owner = rel.gh.repo.split("/", 1)[0]
+    for pull in rel.gh.pages(f"/pulls?state=closed&base={BASE}&head={owner}:{branch}"):
+        if pull.get("merged_at"):
+            target = str(pull["head"]["sha"])
+            break
+    if target is None:
+        target = str(rel.gh.call("GET", f"/commits/{BASE}")["sha"])
+    if dry_run:
+        return f"publish: would tag {tag} at {target[:7]}"
+    rel.gh.call(
+        "POST",
+        "/releases",
+        {"tag_name": tag, "target_commitish": target, "name": tag, "body": body},
+    )
+    return f"publish: released {tag} at {target[:7]}"
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entry point for ``release-ppma.yml``."""
+    parser = argparse.ArgumentParser(prog="ci_release", description="stable PPMA releases")
+    parser.add_argument("command", choices=("prepare", "publish"))
+    parser.add_argument("--force", action="store_true", help="prepare: a release is owed today")
+    parser.add_argument("--dry-run", action="store_true", help="read only, write nothing")
+    args = parser.parse_args(argv)
+    gh = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
+    rel = Release(gh)
+    try:
+        if args.command == "publish":
+            print(publish(rel, dry_run=args.dry_run))
+        else:
+            today = datetime.now(UTC).astimezone(LOCAL).date()
+            print(prepare(rel, today, force=args.force, dry_run=args.dry_run))
+    except (ValueError, urllib.error.HTTPError) as exc:
+        print(f"::error::{args.command}: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

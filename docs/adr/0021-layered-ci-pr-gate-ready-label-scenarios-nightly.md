@@ -1,6 +1,6 @@
 # ADR-0021: Layered CI — PR gate, `ready` label, scenario gate, nightly
 
-- Status: Accepted (2026-10-16, owner), as amended below (#117, #318, #330)
+- Status: Accepted (2026-10-16, owner), as amended below (#117, #318, #330, #440–#443, #527)
 - Date: 2026-10-13
 - Amends: ADR-0010 ("CI runs `make check` and nothing else")
 - Amended 2026-10-16 (#318, owner): tier 3 (the scenario gate) and the nightly's takes are
@@ -11,6 +11,9 @@
 - Amended 2026-10-17 (#440–#443, owner): an automatic route to a green `merge-gate` (tier 1 +
   clean AI review), automatic merges, the soak nightly on hp-laptop, and automatic contracts
   releases. See "Amendment 3" at the end.
+- Amended 2026-10-18 (#527, owner): a stable version next to the rolling `main`: `ppma-v*` tags
+  every other Friday, proved by the nightly, the live tests and an upgrade test, released by
+  merging a bot-opened release PR. See "Amendment 4" at the end.
 
 ## Context
 
@@ -293,15 +296,20 @@ releases. This amendment says how, and what each step replaces.
   describes the start case; the script is shared with the suite and its `revoke` still handles
   it.)
 - **Point 3 (#442).** The `soak` job is in `nightly.yml` but runs only when the owner sets the
-  repository variable `SOAK_NIGHTLY=true` (or a dispatch asks for it). The owner's choice of
-  model was still open while it was built, so everything is a repository variable, with these
-  defaults: `claude-code` with `claude-sonnet-5-5` (not `openai` through the box's gateway;
-  `SOAK_AGENT=openai` with `SOAK_LLM_BASE_URL` selects that), a cap of 300 model calls a night,
-  and the `ppma-gate` pool (not a dedicated `ppma-soak` runner; `SOAK_RUNNER` names one once it
-  exists). Turning it on needs a `claude` login for the runner's user on hp-laptop. The cap
-  counts every attempt at the engine edge, under the call policy (failed attempts and retries
-  included): past it every attempt is refused as `BudgetExhaustedError`, the soak skips the phases
-  still to come, and its `call_cap` check fails the night.
+  repository variable `SOAK_NIGHTLY=true` (or a dispatch asks for it). As the amendment says, the
+  agent is `openai` through the box's model gateway (`SOAK_LLM_BASE_URL`, default
+  `http://127.0.0.1:18081/v1`, the csi-relay that also serves the OpenCode reviewer and adds the API
+  key), with no `claude` login. The owner may instead point it at the gateway and put
+  `PPMA_LLM_API_KEY` in the `ppma-gate` runner's environment; the workflow never sets the key, the
+  job inherits it. The model defaults to PPMA's `DEFAULT_LLM_MODEL`; unset, the step warns that the
+  night's meal photo then checks no picture path, and the owner sets `SOAK_MODEL` to one that can
+  see pictures; another `SOAK_AGENT` without `SOAK_MODEL` fails the step. The first build defaulted to
+  `claude-code`, corrected by the owner the same day. Not as the amendment says: the job runs on the
+  `ppma-gate` pool until a dedicated `ppma-soak` runner exists (`SOAK_RUNNER` names it then). The
+  cap is 300 model calls a night by default (`SOAK_MAX_CALLS`) and counts every attempt at the
+  engine edge, under the call policy (failed attempts and retries included): past it every attempt
+  is refused as `BudgetExhaustedError`, the soak skips the phases still to come, and its `call_cap`
+  check fails the night.
 - **Point 4 (#443), first step.** The release runs from `main` with no tag push, but nothing
   opens the release PR yet: a person bumps `contracts/pyproject.toml` and dates the CHANGELOG
   section in an ordinary PR. A PR opened or a branch pushed with the workflow's `GITHUB_TOKEN`
@@ -311,3 +319,138 @@ releases. This amendment says how, and what each step replaces.
   dated section (`verify_release.py --plan`); it runs on a push that touches the version or the
   CHANGELOG, on a dispatch (the merger's, after its own merges) and daily, and a released version
   does nothing.
+
+## Amendment 4 (Accepted 2026-10-18, owner, #527)
+
+Status: **Accepted** by the owner on 2026-10-18. Built in the issues listed on #527.
+
+**Why.** Every merge to `main` reaches every install: `scripts/install.sh` fetches `main` by
+default, and PPMA's version is `0.0.0`. Now that installs hold real personal data (ADR-0033,
+ADR-0035), the owner wants two versions: a **rolling** one that moves with `main`, and a
+**stable** one that is tested more and changes on a fixed cadence. Amendment 3 removed people from
+the chain, and this amendment keeps it that way. Nothing is run by hand. A person enters only at
+the end, to review the evidence and merge one PR. A release nobody merges blocks nothing, because
+`main` keeps moving and the next candidate replaces it.
+
+1. **One branch, stable is a tag.** Every PR still merges to `main` (decisions 2–4 and
+   Amendment 3 unchanged), so issues close on merge. There is no `develop` branch: GitHub closes
+   issues only on merges to the default branch, every change would merge twice, and every job
+   here assumes `main`. A stable version is the tag `ppma-vX.Y.Z` on a `main` commit,
+   namespaced apart from `contracts-v*`. In 0.x a stable release bumps the minor version and a
+   backport bumps the patch. `main` keeps the last released number between releases. A rolling
+   install is told apart by its commit, which the installer records. Version-keyed rules
+   (ADR-0035's backup across an upgrade, restore refusing a newer backup) therefore act on
+   stable versions, not on each commit.
+
+2. **Cadence: every other Friday.** The first release Friday is 2026-10-23, then one every 14
+   days. On a release Friday a `ppma-gate` job picks the **candidate**: the newest `main` commit
+   whose nightly passed. If no commit qualifies, the job opens a `nightly-failure`-style issue and
+   tries again each day until one does. The next release Friday is still 14 days after the scheduled one, not
+   after the late release.
+
+3. **Proof is automatic.** A candidate needs all of these, with nothing run by hand:
+   - **the nightly**: tier 1 and the soak (Amendment 2 points 2–3, Amendment 3 point 3);
+   - **the live system tests** (`tests/live`, `@pytest.mark.live`) in the nightly after the
+     soak, on the soak's agent and model and under its call cap. Today they only run on
+     `claude-code`, so they must run on the `openai` agent first. Invariant 12 is unchanged: this
+     is the nightly on `main`'s code, outside a PR's checks;
+   - **an upgrade test** on the release Friday: install the previous `ppma-v*` tag, seed its
+     data directory through its API, stop it, start the candidate on the same directory, then
+     check that every space recovers, a backup runs, and `ppma restore` of the old version's
+     backup works. The first release has no previous tag and skips it.
+
+4. **A bot opens the release PR, and merging it is the release.** With the candidate proved, the
+   job opens a PR from a branch at the candidate, or refreshes the open one. The PR sets
+   `pyproject.toml`'s version and adds a dated `CHANGELOG.md` section listing the PRs merged since
+   the last `ppma-v*` tag, with the night reports, live-test results and upgrade test as the
+   evidence. The PR touches only those two files, and its head is the candidate plus that one
+   commit. It is opened with `PPMA_MERGE_TOKEN`, because a PR opened with `GITHUB_TOKEN` starts no
+   workflows (Amendment 3 as built, point 4). The release PR never takes the automatic route: a
+   person's `ready` releases it, like a sensitive path, and the merger then merges it. Once it is
+   on `main`, a `ppma-gate` job tags `ppma-vX.Y.Z` at the merge commit and publishes the GitHub
+   Release, the same way `release-contracts.yml` releases an untagged version (#443).
+
+5. **Backports, only when needed.** A `release/X.Y` branch is created from `ppma-vX.Y.0` the
+   first time a stable version needs a patch. A fix always merges to `main` first, so its issue
+   closes there. A person adds the label `backport-X.Y` to the merged PR, and the bot cherry-picks
+   it onto `release/X.Y` and opens a backport PR with a version bump. That PR gets tier 1, the
+   live tests and the upgrade test from `ppma-vX.Y.(Z)` on its head. `ready` merges it, and the
+   tag `ppma-vX.Y.(Z+1)` follows. A cherry-pick that conflicts opens no PR; the bot comments on
+   the original PR instead.
+
+6. **Install channels.** `scripts/install.sh` and the desktop app install the newest `ppma-v*`
+   tag by default (`PPMA_CHANNEL=stable`). `PPMA_CHANNEL=main` installs the rolling version
+   (today's behaviour), and `PPMA_REF` still pins an exact branch or tag. The desktop app updates
+   within its channel.
+
+**Consequences.**
+- The person's work is one review every two weeks: read the release PR's evidence and add
+  `ready`. Everything before it runs without them, and the decision is theirs alone.
+- The live tests become part of the nightly and cost model calls every night. They share the
+  soak's cap and its comparison rule (same agent and model).
+- The upgrade test is the first check that one PPMA version can read another's data directory.
+  Schema changes now need a migration that passes it.
+- `install.sh`'s default changes from `main` to the newest stable tag once one exists. Until the
+  first tag, `stable` falls back to `main` with a warning.
+- Not decided here: automatic rollback (still its own ADR), a beta channel, publishing to a
+  package index, and signing the desktop app.
+
+### Amendment 4 as built
+
+- **Point 3, live tests (#527).** `tests/live` picks its agent from `PPMA_LIVE_AGENT`
+  (`claude-code`, the default by hand, or `openai` through the model gateway). The test names the
+  agent to `build()` next to the instance it hands in, so the instance gets what a served agent
+  gets: the call policy, the lane's live retry and a cap (`PPMA_LIVE_MAX_CALLS`, per test, every
+  attempt counted). The `live` job in `nightly.yml` runs after `soak`, whatever the soak's result,
+  on the same runner, agent and model and under the same switch. Its cap is `LIVE_MAX_CALLS` (60
+  per test), and its summary joins the night's issue.
+- **Points 1, 2 and 4, the release job (#527).** `release-ppma.yml` runs `scripts/ci_release.py`
+  through the REST API only (blobs, trees, commits and refs, not git: git to github.com stalls on
+  hp-laptop, #518). Not as the amendment says: (a) the candidate is the newest `main` commit with
+  one successful Nightly run that actually ran the soak and the live tests (the owner, 2026-10-18;
+  a run with the soak switched off proves nothing), not three nights in a row. (b) "A release is
+  owed" is read from `main`'s root `CHANGELOG.md`: from a release Friday until a section is dated
+  on or after it, so a late release keeps the cadence and a missed day is retried the next. (c)
+  The release PR merges like any PR with `ready`, behind `main` or not (Amendment 5). The tag goes
+  on the PR's head, the proved candidate plus the bump, so what is tagged is what the nightly ran,
+  not the merge commit with whatever else reached `main` meanwhile. (d) The first release
+  lists no PRs ("everything on `main`"); the version goes from `0.0.0` to `0.1.0`.
+
+## Amendment 5 (Proposed 2026-10-18, #523)
+
+Status: **Proposed** (chosen by the owner on 2026-10-17; accepted when the owner says so). Amends
+decision 4 (a green gate on a head behind `main` is stale) and Amendment 3 point 2 (the merger
+updates the oldest behind PR).
+
+**Why.** The merger merged only a head that contained the current `main`. After each merge every
+other green PR was behind, so it was updated and judged again, one at a time: N green PRs cost
+about N²/2 tier-1 runs on the hp-laptop runners, every PR branch was rewritten up to N times, and
+updating needed the owner's `PPMA_MERGE_TOKEN`. The rule guards against one thing only: two PRs
+that each pass, and that Git merges without a textual conflict, breaking `main` together (one
+renames a function, the other adds a call to the old name). A textual conflict needs no rule:
+GitHub refuses that merge.
+
+1. **`merge-gate` judges the PR's own change.** `main` moving does not make it stale. The merger
+   merges every eligible PR whose head has a green `merge-gate`, oldest first, each pinned to its
+   head, whether or not it is up to date with `main`; it never updates a branch. Merges stay
+   sequential (one merger run at a time). A PR that an earlier merge put in conflict is refused by
+   GitHub, skipped, and told on the next run.
+2. **A semantic break is a price the owner accepts for fast, parallel merging.** It is caught
+   after the merge, not before: the nightly runs tier 1 on `main` and opens a `nightly-failure`
+   issue, the contracts release runs `make check` on `main` before it tags, and a stable
+   `ppma-v*` release takes only a commit whose nightly passed (Amendment 4), so a broken `main`
+   is not released. A merge with the merge token also runs `check` on the push to `main`.
+3. Considered and rejected: a batched merge queue (test `main` + several PRs on a staging branch,
+   fast-forward on green, bisect on red; a first draft of #524). It keeps `main` always green, but
+   adds a staging branch, batch bookkeeping and bisection to the merger for a failure the owner
+   expects to be rare.
+
+**Consequences.**
+- One tier-1 run per PR head, never more; a PR's branch is never rewritten by CI, so its review
+  and `ready` stay on the head that was judged.
+- `main` can be red between a semantic break and its fix (at most until the next nightly reports
+  it). Whoever fixes it does so in an ordinary PR.
+- `PPMA_MERGE_TOKEN` is only needed for PRs that change `.github/workflows/` (the workflow token
+  may not merge those) and to start push workflows on `main`.
+- Decision 4's ruleset, when the repository goes public, requires `merge-gate` but not an
+  up-to-date branch.

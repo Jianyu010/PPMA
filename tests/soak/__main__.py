@@ -7,8 +7,9 @@ The exit code is 0 when every check passed, 1 when one failed; metric breaches n
 ``--max-calls`` caps the night's live model calls: past it asks are refused, the driver skips the
 phases still to come, and the ``call_cap`` check fails the night.
 
-It runs by hand during development, and nightly on hp-laptop when the owner turns it on
-(``nightly.yml``'s ``soak`` job, ADR-0021 Amendment 3 point 3); never in PR CI.
+It runs nightly on hp-laptop (``nightly.yml``'s ``soak`` job, ADR-0021 Amendment 3 point 3; on
+since 2026-10-17, repository variable ``SOAK_NIGHTLY=true``), and by hand during development;
+never in PR CI.
 The night's answers are recorded (``--inference record``), so they can be read later; a replay
 of a whole night no longer matches, since the default path's ids and times are fresh on every run
 (ADR-0031).

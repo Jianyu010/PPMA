@@ -7,9 +7,11 @@
 // - The choice is written to desktop.json's "backup_dir" (create-then-rename, the other keys
 //   kept), and the shell restarts its sidecar with `--backup-dir`.
 // - Same disk: a backup on the disk that holds PPMA's data does not survive that disk. Two paths
-//   are on the same disk when their nearest existing directories share a device number; when a
-//   path's own directory and its parent are both missing (an ejected volume's mount point), the
-//   answer is unknown, never a guess from a grandparent on another disk.
+//   are on the same disk when their nearest existing directories share a device number. The
+//   answer is unknown, never a guess from a folder on another disk, when a path's own directory
+//   and its parent are both missing (an ejected volume's mount point), or when the path itself is
+//   missing and sits right in a folder that holds mount points (`/Volumes/X`, `/mnt/X`,
+//   `/media/<user>/X`): that folder is the boot disk's, whatever disk X was.
 
 "use strict";
 
@@ -34,11 +36,18 @@ function nearestExisting(target, exists = fs.existsSync) {
   return current;
 }
 
+/** Folders whose entries are mount points (macOS, Linux, udisks): a missing entry is an ejected volume. */
+function holdsMounts(folder) {
+  const parent = path.dirname(folder);
+  return ["/Volumes", "/mnt", "/media", "/run/media"].includes(folder) || parent === "/media" || parent === "/run/media";
+}
+
 /** The directory whose disk `target` is on: itself or its parent, else null (unknown). */
 function diskOf(target, exists) {
   const resolved = path.resolve(target);
   const near = nearestExisting(resolved, exists);
-  return near === resolved || near === path.dirname(resolved) ? near : null;
+  if (near === resolved) return near;
+  return near === path.dirname(resolved) && !holdsMounts(near) ? near : null;
 }
 
 /** True/false when both paths' disks are known; null when either can't be read. */

@@ -100,7 +100,7 @@ def _flow(local: LocalState, space: str, inference: Any) -> dict[str, Any]:
             if isinstance(counts, dict) and counts.get("not_cleared")
         }
         total = (inference.get("failures") or {}).get("not_cleared", 0)
-        refused = {"total": total, "tasks": by_task}
+        refused = {"total": total, "tasks": by_task, "recent": inference.get("refused") or []}
     return {
         "holds": (local.flow or FlowHolds()).snapshot(space),
         "refused": refused,
