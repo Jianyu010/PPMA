@@ -141,12 +141,17 @@ def restore_into(source: Path, data_dir: Path) -> BackupReport:
                 f"{directory.path} already holds PPMA data; restore into an empty directory"
             )
         marker.touch(mode=0o600)
-        manifest = restore(
-            source.expanduser(),
-            store=directory.store,
-            files=directory.files,
-            ppma_version=ppma_version(),
-        )
+        try:
+            manifest = restore(
+                source.expanduser(),
+                store=directory.store,
+                files=directory.files,
+                ppma_version=ppma_version(),
+            )
+        except BaseException:
+            if _is_empty(directory):  # refused before writing anything: nothing to finish
+                marker.unlink(missing_ok=True)
+            raise
         directory.prepare()  # the restored files owner-only, as the server keeps them
         marker.unlink()
     finally:

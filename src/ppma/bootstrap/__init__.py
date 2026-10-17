@@ -284,6 +284,12 @@ def _app(
         if data_dir is not None:
             try:
                 data_dir.acquire()
+                try:
+                    # Again under the lock: a restore may have started after build() checked.
+                    refuse_interrupted_restore(data_dir)
+                except BaseException:
+                    data_dir.release()
+                    raise
             except BaseException:
                 await wired.runtime.close_storage()  # refused: release what build() opened
                 raise

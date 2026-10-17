@@ -213,3 +213,36 @@ async def test_a_restore_cut_off_in_the_database_copy_can_be_retried(
     monkeypatch.setattr(shutil, "copyfile", real_copy)
     assert restore_into(backups, target).outcome == "ok"
     assert not (target / ".ppma.sqlite.restoring").exists()
+
+
+@pytest.mark.anyio
+async def test_a_restore_refused_before_writing_leaves_no_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data, backups = tmp_path / "data", tmp_path / "backup"
+    app = build("default", data_dir=data)
+    async with app.router.lifespan_context(app):
+        await _post(app)
+        assert main(["backup", str(backups), "--data-dir", str(data)]) == 0
+    monkeypatch.setattr("ppma.bootstrap.backups.ppma_version", lambda: "0.0.0-old")
+    monkeypatch.setattr("ppma.storage.adapters.backup.newer_version", lambda a, b: True)
+    target = tmp_path / "target"
+    with pytest.raises(BackupError, match="newer than this PPMA"):
+        restore_into(backups, target)
+    assert not (target / "ppma.restoring").exists()
+    again = build("default", data_dir=target)  # a clean directory still serves
+    async with again.router.lifespan_context(again):
+        pass
+
+
+@pytest.mark.anyio
+async def test_the_server_rechecks_for_a_restore_once_it_holds_the_lock(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    app = build("default", data_dir=data)
+    (data / "ppma.restoring").touch()  # a restore started after build() and was cut off
+    with pytest.raises(BackupError, match="interrupted restore"):
+        async with app.router.lifespan_context(app):
+            pass
+    holder = DataDir(data)
+    holder.acquire()  # the refused server released the lock
+    holder.release()
