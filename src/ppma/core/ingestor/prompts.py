@@ -12,7 +12,13 @@ from pydantic import ValidationError
 
 from ppma.core.asking import json_block
 from ppma.core.surface.categories import Category, render_categories
-from ppma.core.surface.chunking import render_event
+from ppma.core.surface.chunking import (
+    data_media_type,
+    data_summary,
+    event_body,
+    is_data_uri,
+    render_event,
+)
 from ppma.core.surface.entry import Entry, JsonValue
 from ppma.core.surface.render import OpenWorkItem, render_surface
 from ppma.core.surface.verb_types import ExtractRecord, Verb
@@ -53,7 +59,11 @@ structured `data` that matters (including the category's identity hint fields wh
 gives them). Set `asserted` to true when the record is the source app's own record: something
 it logged, measured, set or holds (a meal it logged, a goal it stores). Set it to false for
 content the app merely carries, such as the body of a mail or a document. If the event clearly
-contains things of other categories than those offered, name them in `other_categories`."""
+contains things of other categories than those offered, name them in `other_categories`.
+
+If a picture is attached, say what is in it: name what you identify in the picture in the
+record's `text`, and list it in `data` under `seen`. Do not estimate numbers the event does not
+give (an amount, a size, a total): measuring is the source app's job, and its record says it."""
 
 EXTRACT_QUESTION = "What records of the offered categories does this event contain?"
 
@@ -109,15 +119,9 @@ TRIM_QUESTION = "Which verb applications bring the surface under its size limit?
 
 # ------------------------------------------------------------------ block builders
 def event_value(message: Message) -> dict[str, JsonValue]:
-    """The EVENT block's value: id, type, source app, time, payload, resources."""
-    return {
-        "id": message.id,
-        "type": message.type,
-        "source": message.source.app,
-        "occurred_at": message.occurred_at.isoformat(),
-        "payload": message.payload,
-        "resources": [resource.model_dump(mode="json") for resource in message.resources],
-    }
+    """The EVENT block's value: id, type, source app, time, payload, resources; an inline
+    ``data:`` resource is named by type and size, its bytes are the attachment (#370)."""
+    return event_body(message)
 
 
 def event_block(message: Message) -> ContextBlock:
@@ -183,18 +187,23 @@ DEFAULT_MIME_TYPE = "application/octet-stream"
 
 
 def attachments_of(resources: Iterable[ResourceRef]) -> tuple[Attachment, ...]:
-    """Every ``ResourceRef`` as an ``Attachment(name=title or uri, mime_type, uri=uri)``.
+    """Every ``ResourceRef`` as an ``Attachment(name=title or uri, mime_type, uri=uri)``; an
+    untitled ``data:`` resource is named by its type and size, never its bytes, and one with no
+    declared ``mime_type`` takes the type its URI declares (#370).
 
     The adapter layer resolves ``data:`` URIs to bytes and leaves other schemes as named
     references (plan §3, §7).
     """
-    return tuple(
-        Attachment(
-            name=resource.title or resource.uri,
-            mime_type=resource.mime_type or DEFAULT_MIME_TYPE,
-            uri=resource.uri,
-        )
-        for resource in resources
+    return tuple(_attachment(resource) for resource in resources)
+
+
+def _attachment(resource: ResourceRef) -> Attachment:
+    inline = is_data_uri(resource.uri)
+    return Attachment(
+        name=resource.title or (data_summary(resource.uri) if inline else resource.uri),
+        mime_type=resource.mime_type
+        or (data_media_type(resource.uri) if inline else DEFAULT_MIME_TYPE),
+        uri=resource.uri,
     )
 
 

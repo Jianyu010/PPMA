@@ -353,6 +353,17 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   issued it is still open (#252), so finished work no longer rides along in every call. An
   outcome's label, work record and timer discard, and the rule 2 app ref, are re-added after a
   re-applied commit (they were dropped).
+- 2026-10-17 — **Attached pictures are seen and described (#370)**: the first soak night's meal
+  photo produced no identification. Two causes: nothing asked the model to look, and the soak's
+  photo was three drawn circles. Every Ingestor prompt also carried the photo as base64 text: a
+  144 KB JPEG made each prompt ~196 KB, about 0.75 USD an ask. Now the `EVENT`/`CHUNK` blocks name
+  an inline `data:` resource by type and size, and the bytes travel once, as the attachment. An agent
+  that can see a picture gets a generic "say what is in it" instruction (`PICTURE_INSTRUCTION`,
+  ADR-0028). Extract records the identifications under `data.seen` and estimates no numbers: the app
+  digests the photo into its record. Claude Code runs with `stream-json`, so
+  `ModelProvenance.opened` names the attachments it opened (kept in the cassette), and an unopened
+  picture is logged as a warning. The OpenAI-compatible adapter sends pictures as `image_url`
+  parts. The soak's diet app logs `diet.meal_logged` (kcal, items) with a real CC0 photo attached.
 - 2026-10-17 — **An answer survives a failed intake (#385)**: when the model stage fails for good
   on a `command.outcome` or a mission report, the failure is recorded as before, and in the same
   commit the facade still keeps what needs no model: the calibration label, the answered work

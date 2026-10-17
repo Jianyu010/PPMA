@@ -71,8 +71,13 @@ async def test_the_meal_photo_reaches_the_model_as_an_image(tmp_path: Path) -> N
     gate_and_extract = [r for r in photo if r.task in ("ingest.gate", "ingest.extract")]
     assert {r.task for r in gate_and_extract} == {"ingest.gate", "ingest.extract"}
     for request in gate_and_extract:
-        assert [a.mime_type for a in request.attachments] == ["image/png"]
+        assert [a.mime_type for a in request.attachments] == ["image/jpeg"]
         assert request.attachments[0].uri == expected.resources[0].uri
+    event = v0.block(gate_and_extract[0], "EVENT") or {}
+    assert event["type"] == "diet.meal_logged"
+    assert event["payload"]["kcal"] == 620  # the app digested the photo; PPMA reads its record
+    for request in photo:  # #370: the photo is the attachment, never base64 in the prompt
+        assert all("base64," not in block.content for block in request.context)
 
 
 @pytest.mark.anyio
