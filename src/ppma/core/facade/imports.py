@@ -454,8 +454,8 @@ class Imports:
     ) -> Handled:
         """Commit one chunk's proposal with the session record; reapply on a newer version.
 
-        With ``owes_hooks`` the session record names the hooks this commit owes: its trigger and
-        the version it commits (one more than the version it is built on).
+        With ``owes_hooks`` and an entry change the session record names the hooks this commit
+        owes: its trigger and the version it commits (one more than the version it is built on).
         """
         current = proposal
 
@@ -465,7 +465,9 @@ class Imports:
                 current = await self._ingestor.reapply(
                     current, fresh=await self._commit.entries(space)
                 )
-            owed = {"trigger": trigger, "version": version + 1} if owes_hooks else None
+            # Only a commit that changes entries owes hooks, as in ``Events.after_entries``.
+            touched = any(delta.key.startswith("surface/entries/") for delta in current.deltas)
+            owed = {"trigger": trigger, "version": version + 1} if owes_hooks and touched else None
             record = Delta(key=session_key, value={**session, "hooks_owed": owed})
             return decision(
                 decision_id,
