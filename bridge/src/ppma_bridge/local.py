@@ -22,7 +22,10 @@ class BridgeError(Exception):
 
 def local_url(value: str) -> str:
     """Only fixed loopback hosts; no redirects, credentials, queries or base paths."""
-    parts = urlsplit(value)
+    try:
+        parts = urlsplit(value)
+    except ValueError as exc:
+        raise BridgeError("Use a local App address, such as http://127.0.0.1:8002.", 422) from exc
     if (
         parts.scheme != "http"
         or parts.hostname not in {"127.0.0.1", "localhost", "::1"}
@@ -81,8 +84,15 @@ class LinkStore:
         self.path = path
         self.links: dict[str, SavedLink] = {}
         if path is not None and path.exists():
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            self.links = {key: SavedLink.model_validate(value) for key, value in raw.items()}
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(raw, dict):
+                    raise ValueError("link store must be a JSON object")
+                self.links = {
+                    key: SavedLink.model_validate(value) for key, value in raw.items()
+                }
+            except (OSError, ValueError, ValidationError):
+                self.links = {}
 
     def save(self) -> None:
         if self.path is None:

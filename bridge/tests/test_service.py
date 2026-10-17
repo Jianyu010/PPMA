@@ -136,8 +136,21 @@ async def test_incompatible_app_is_visible_and_never_gets_token(
         "http://u:p@localhost:1234",
         "http://127.0.0.1/x",
         "http://localhost:1234?token=x",
+        "http://[::1",
     ],
 )
 def test_credentials_are_only_sent_to_fixed_loopback_hosts(address: str) -> None:
-    with pytest.raises(BridgeError):
+    with pytest.raises(BridgeError) as exc_info:
         local_url(address)
+    assert exc_info.value.status == 422
+
+
+def test_malformed_link_store_does_not_prevent_startup(tmp_path: Path) -> None:
+    path = tmp_path / "links.json"
+    path.write_text("{not valid json", encoding="utf-8")
+    service = BridgeService(path, tmp_path / "discovery")
+    assert service.store.links == {}
+
+    path.write_text(json.dumps({"demo": {"unexpected": True}}), encoding="utf-8")
+    service = BridgeService(path, tmp_path / "discovery")
+    assert service.store.links == {}
