@@ -180,7 +180,9 @@ async def test_cli_verified_result_is_not_overwritten_by_auth_status_poll(
 
     manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
     monkeypatch.setattr(
-        manager, "_build", lambda value, secret: ReplyAgent(value["kind"]) if value["kind"] else None
+        manager,
+        "_build",
+        lambda value, secret: ReplyAgent(value["kind"]) if value["kind"] else None,
     )
     calls: list[str] = []
 
