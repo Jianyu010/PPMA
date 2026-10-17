@@ -9,6 +9,7 @@ from ppma.core.commander.assemble import ACKNOWLEDGEMENT, RULE_2_RATIONALE
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.wakes import APP_REF_PREFIX
 from ppma.core.skeleton.nodes import NodeKind
+from ppma.core.surface.entry import EventSource
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.errors import AnswerShapeError, TransientInferenceError
 from ppma.storage.adapters.memory import InMemoryStateStore
@@ -33,6 +34,7 @@ from tests.core.commander.helpers import (
     seed_system,
     shell_manifest,
     woke,
+    work_delta,
 )
 
 
@@ -389,3 +391,29 @@ def test_nodes_for_the_facade() -> None:
     assert [link.to for link in cmd.links] == ["s1"]
     assert mission.summary == "Investigate"
     assert [link.to for link in mission.links] == ["s2"]
+
+
+def test_an_answer_the_commander_saw_flows_with_its_command() -> None:
+    """Review of #396: a query answered by the health app is shown in ``WOKE_BY``; a command to
+    the shell that binds nothing of it still carries the health app's information."""
+
+    async def run() -> CommandProposal:
+        state = InMemoryStateStore(clock=clock)
+        await seed_system(state, (health_manifest(), shell_manifest()))
+        general = entry("g1", "A calendar block").model_copy(
+            update={"shaped_by": (EventSource(app=SHELL, type="megaentrance.block_added"),)}
+        )
+        answered = work_delta(
+            "w1", about=(), status="answered", answer={"status": "executed", "result": {"bp": 150}}
+        )
+        await seed(state, SPACE, [entry_delta(general), answered])
+        tell = command(SHELL, "ui.notify", {"title": "BP", "body": "150"}, about=("g1",))
+        agent = FakeAgent({"command.decide": decide(commands=[tell])}, clock=clock)
+        return await commander(state, agent).wake(SPACE, woke(("answer",), ("w1",)))
+
+    proposal = asyncio.run(run())
+    assert proposal.commands == ()
+    ((ref, note),) = _unmet_refs(proposal)
+    assert ref == f"{SHELL}.ui.notify"
+    assert note is not None
+    assert "health from health is not cleared for megaentrance" in note

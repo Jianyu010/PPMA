@@ -41,12 +41,13 @@ from ppma.core.commander.plans import PlanOp
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.tools import awaits_answer, check_command
 from ppma.core.commander.wakes import WokeBy
+from ppma.core.commander.work import WorkRecord
 from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
 from ppma.core.flow import check as flow_check
 from ppma.core.flow.labels import Pair, entry_sources, flow_of
-from ppma.core.surface.entry import Unplaced
+from ppma.core.surface.entry import EventSource, Unplaced
 from ppma.hyper_agent.ports.harness import Budget, ContextItem
-from ppma_contracts.standard import UI_NOTIFY, USER_REQUEST
+from ppma_contracts.standard import COMMAND_OUTCOME, UI_NOTIFY, USER_REQUEST
 
 logger = logging.getLogger(__name__)
 
@@ -92,8 +93,15 @@ class _Assembly:
         }
         self.woken_unplaced = tuple(ref for ref in woke_by.plain_refs if ref in self.unplaced)
         self.flow_pending: list[tuple[str, str, str]] = []
-        self.woke_entries = self._entry_ids((*woke_by.plain_refs, *woke_by.newly_unplaced))
+        self.woke_entries = self._entry_ids(
+            (
+                *woke_by.plain_refs,
+                *woke_by.newly_unplaced,
+                *answered_missions(space_view.work.values()),
+            )
+        )
         self.external_ids = tuple(entry.entry_id for entry in space_view.external)
+        self.answers = answer_sources(space_view.work.values())
 
     def _entry_ids(self, refs: Iterable[str]) -> tuple[str, ...]:
         """The entries ``refs`` name: an entry id itself, a work record its ``about``."""
@@ -113,6 +121,7 @@ class _Assembly:
             bound=self._entry_ids(bound),
             woke=self.woke_entries,
             surface=self.external_ids,
+            also=self.answers,
         )
 
     def _flow_note(self, target: str, type_: str, bound: Iterable[str]) -> str | None:
@@ -249,7 +258,10 @@ class _Assembly:
             return None
         about = self.bind(answered.about)
         bound = self._entry_ids(about) or self.external_ids
-        sources = entry_sources(self._view.entries, (*bound, *self.woke_entries))
+        sources = {
+            *entry_sources(self._view.entries, (*bound, *self.woke_entries)),
+            *self.answers,
+        }
         return DispatchRequest(
             title=answered.goal[:60],
             goal=answered.goal,
@@ -259,9 +271,7 @@ class _Assembly:
             tool_scope=tuple(dict.fromkeys(answered.tools)),
             deadline=deadline,
             sources=about,
-            flow_sources=tuple(
-                sorted(sources, key=lambda source: (source.app or "", source.type or ""))
-            ),
+            flow_sources=sorted_sources(sources),
             sensitivity=self._view.labeller.sensitivity(sources),
         )
 
@@ -281,7 +291,13 @@ class _Assembly:
                 if held is not None:
                     self.miss(f"plan {op.plan_id}", held)
                     continue
-            ops.append(replace_about(op, self.bind(op.about)))
+            bound = replace_about(op, self.bind(op.about))
+            # The wake and the answers this plan was decided on travel with it: each later step
+            # is checked against them too, not only against its entries as they are then.
+            woke = entry_sources(self._view.entries, self.woke_entries) if self.woke_entries else ()
+            ops.append(
+                bound.model_copy(update={"flow_sources": sorted_sources((*woke, *self.answers))})
+            )
         return tuple(ops)
 
     def _plan_flow_note(self, op: PlanOp) -> str | None:
@@ -373,6 +389,34 @@ class _Assembly:
         )
         keys.extend(record.key for record in self._view.work.values())
         return tuple(dict.fromkeys(keys))
+
+
+def answer_sources(work: Iterable[WorkRecord]) -> tuple[EventSource, ...]:
+    """The apps whose answers the Commander sees (``WOKE_BY``, ``OPEN_WORK``): an answered
+    command's target replied with its own information (unlabelled, so sensitive). Rule 13 counts
+    them in every flow of the wake."""
+    found = [
+        EventSource(app=record.target, type=COMMAND_OUTCOME)
+        for record in work
+        if record.answer is not None and record.kind == "command" and record.target
+    ]
+    return tuple(dict.fromkeys(found))
+
+
+def answered_missions(work: Iterable[WorkRecord]) -> tuple[str, ...]:
+    """The entries of the dispatches whose reports the Commander sees: a report carries what its
+    dispatch was decided on, so it flows with those entries (their sources, never ``ppma``)."""
+    return tuple(
+        entry_id
+        for record in work
+        if record.answer is not None and record.kind == "dispatch"
+        for entry_id in record.about
+    )
+
+
+def sorted_sources(sources: Iterable[EventSource]) -> tuple[EventSource, ...]:
+    """``sources`` once each, in a stable order."""
+    return tuple(sorted(set(sources), key=lambda s: (s.app or "", s.type or "")))
 
 
 def replace_about(op: PlanOp, about: Sequence[str]) -> PlanOp:

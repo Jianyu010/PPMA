@@ -92,3 +92,9 @@ def test_flow_of_falls_back_to_the_surface_when_nothing_is_bound() -> None:
     assert unbound == {("calendar", "general"), ("diet", "health")}
     woke = flow_of(LABELLER, entries, bound=["block"], woke=["meal"])
     assert woke == {("calendar", "general"), ("diet", "health")}
+
+
+def test_an_empty_record_is_unknown_not_nothing() -> None:
+    entries = {"blank": _entry("blank")}
+    assert entries["blank"].shaped_by == ()
+    assert entry_sources(entries, ["blank"]) == {UNKNOWN_SOURCE}

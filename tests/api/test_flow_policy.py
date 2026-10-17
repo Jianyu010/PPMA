@@ -8,11 +8,16 @@ mission's report shapes entries with the sources its dispatch carried.
 """
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from ppma.core.commander.plan_timers import PLAN_STEP
+from ppma.core.triggers import BACKGROUND, TimerTrigger
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma_contracts.envelope import Message
@@ -265,3 +270,126 @@ async def test_a_mission_report_carries_its_dispatchs_sources(tmp_path: Path) ->
         (entry, *_) = await v0.wait_for(from_report)
         assert {"app": "diet", "type": MEAL} in entry["shaped_by"]
         assert all(source["app"] != "ppma" for source in entry["shaped_by"])
+
+
+# ---------------------------------------------------------------- plans (review of #396)
+
+BLOCK_ADDED = "calendar.block_added"
+
+
+def _planner(due: datetime) -> Any:
+    """Install a calendar plan bound to the calendar's own (general) entry, on the meal's wake."""
+
+    def decide(request: AskRequest) -> dict[str, Any]:
+        texts = {e["id"]: str(e["text"]) for e in v0.surface_entries(request)}
+        blocks = [i for i, text in texts.items() if "block" in text]
+        if not blocks or not any("kcal" in text for text in texts.values()):
+            return v0.SILENT_DECIDE
+        step = {
+            "step_id": "s1",
+            "kind": "effect",
+            "at": due.isoformat(),
+            "command": {"target": "calendar", "type": BOOK, "args": {"title": "Run"}},
+        }
+        plan = {"op": "install", "plan_id": "p1", "about": blocks, "ends": None, "steps": [step]}
+        return v0.decide(plans=[plan])
+
+    return decide
+
+
+def _title_extract(request: AskRequest) -> dict[str, Any]:
+    event = v0.block(request, "EVENT")
+    kind = event.get("type") if isinstance(event, dict) else ""
+    text = "Dinner 1400 kcal" if kind == MEAL else "A calendar block was added"
+    return v0.extract(v0.record(text))
+
+
+async def _fire(app: Any, due: datetime) -> Any:
+    plan = (await v0.records(app, "surface/plans/"))["surface/plans/p1"]
+    timers = await v0.records(app, "scheduler/timers/")
+    key = next(k for k in timers if k.startswith("scheduler/timers/plan:p1:s1:"))
+    timer = await v0.state_of(app).get(v0.SPACE, key)
+    assert timer is not None
+    fired = TimerTrigger(
+        space=v0.SPACE,
+        timer_id=key.removeprefix("scheduler/timers/"),
+        fired_at=datetime.now(UTC),
+        payload={
+            "kind": PLAN_STEP,
+            "plan_id": "p1",
+            "plan_version": plan["version"],
+            "step_id": "s1",
+            "at": due.isoformat(),
+            "timer_key": key,
+            "timer_version": timer.version,
+        },
+    )
+    return await app.state.core.handle(fired, BACKGROUND)
+
+
+@asynccontextmanager
+async def _installed(tmp_path: Path, due: datetime) -> AsyncIterator[Any]:
+    """A plan p1 installed while health may reach the calendar, on the meal's wake."""
+    agent = FakeAgent(
+        {
+            "ingest.extract": _title_extract,
+            "ingest.jurisdiction": v0.jurisdiction(v0.observe(0, confidence=0.9)),
+            "command.decide": _planner(due),
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _setup(app)
+        await _owner(app, "PUT", "/clearances/health/calendar", {"level": "full"})
+        await v0.post(app, v0.event(BLOCK_ADDED, app="calendar", payload={}))
+        await v0.wait_for(lambda: v0.records(app, "surface/entries/"))
+        await _meal(app)
+
+        async def installed() -> bool:
+            return "surface/plans/p1" in await v0.records(app, "surface/plans/")
+
+        await v0.wait_for(installed)
+        yield app
+
+
+@pytest.mark.anyio
+async def test_a_plan_keeps_the_flow_of_the_wake_it_was_installed_on(tmp_path: Path) -> None:
+    due = datetime.now(UTC) + timedelta(minutes=10)
+    async with _installed(tmp_path, due) as app:
+        plan = (await v0.records(app, "surface/plans/"))["surface/plans/p1"]
+        assert {"app": "diet", "type": MEAL} in plan["flow_sources"]
+
+        await _owner(app, "PUT", "/clearances/health/calendar", {"level": "deny"})
+        handled = await _fire(app, due)
+        assert not handled.decision.commands
+        (unmet,) = [b for b in handled.decision.basis if b.kind == "unmet"]
+        assert "health from diet is not cleared for calendar: the owner denied it" in (
+            unmet.note or ""
+        )
+
+
+@pytest.mark.anyio
+async def test_a_plan_step_is_rechecked_inside_its_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The step passes the check before its commit; the owner denies meanwhile, so the check
+    the commit attempt runs again holds it."""
+    due = datetime.now(UTC) + timedelta(minutes=10)
+    async with _installed(tmp_path, due) as app:
+        timers = app.state.core._timers
+        original = timers._flow_hold
+        calls = 0
+
+        async def deny_after_first(*args: Any) -> Any:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                await _owner(app, "PUT", "/clearances/health/calendar", {"level": "deny"})
+            return await original(*args)
+
+        monkeypatch.setattr(timers, "_flow_hold", deny_after_first)
+        handled = await _fire(app, due)
+        assert calls >= 2
+        assert not handled.decision.commands
+        assert "not issued" in handled.decision.rationale
+        assert not await v0.ledger_of_type(app, BOOK)

@@ -186,6 +186,7 @@ async def apply_ops(
                 about=op.about,
                 ends=op.ends,
                 steps=op.steps,
+                flow_sources=op.flow_sources,
                 installed_by=decision_id,
                 installed_at=now,
                 updated_at=now,

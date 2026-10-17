@@ -58,8 +58,8 @@ class Labeller:
 def entry_sources(entries: Mapping[str, Entry], ids: Iterable[str]) -> frozenset[EventSource]:
     """The sources of the entries ``ids`` name and of everything they link to, transitively.
 
-    An id naming no entry, or an entry with no ``shaped_by`` record, contributes the unknown
-    source: what PPMA cannot trace counts as sensitive.
+    An id naming no entry, or an entry with no or an empty ``shaped_by`` record, contributes the
+    unknown source: what PPMA cannot trace counts as sensitive.
     """
     found: set[EventSource] = set()
     seen: set[str] = set()
@@ -70,7 +70,8 @@ def entry_sources(entries: Mapping[str, Entry], ids: Iterable[str]) -> frozenset
             continue
         seen.add(entry_id)
         entry = entries.get(entry_id)
-        if entry is None or entry.shaped_by is None:
+        if entry is None or not entry.shaped_by:
+            # Nothing traced (no record, or an empty one) is not nothing carried: fail closed.
             found.add(UNKNOWN_SOURCE)
             continue
         found.update(entry.shaped_by)
@@ -94,14 +95,16 @@ def flow_of(
     bound: Iterable[str],
     woke: Iterable[str] = (),
     surface: Iterable[str] = (),
+    also: Iterable[EventSource] = (),
 ) -> frozenset[Pair]:
     """The flow of something PPMA sends (ADR-0033 decision 3).
 
     The entries it is ``bound`` to (its ``about`` and premises) and the entries that ``woke``
     the decision; when it binds nothing, the whole ``surface`` the decision saw stands in.
+    ``also`` adds sources no entry holds: the answers the decision saw, a plan's install-time flow.
     """
     ids = list(bound) or list(surface)
-    return labeller.pairs(entry_sources(entries, [*ids, *woke]))
+    return labeller.pairs((*entry_sources(entries, [*ids, *woke]), *also))
 
 
 def active_sources(entries: Mapping[str, Entry]) -> frozenset[EventSource]:

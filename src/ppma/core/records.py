@@ -195,9 +195,10 @@ def _sensitivity(value: Any) -> frozenset[str] | None:
 
 
 def flow_sources(value: Mapping[str, Any]) -> tuple[EventSource, ...]:
-    """The event sources a dispatch record carries; a record that predates them is unknown."""
+    """The event sources a dispatch record carries; none (or a record that predates them) is
+    unknown, so a report never shapes an entry that counts as carrying nothing."""
     kept = value.get("flow_sources")
-    if not isinstance(kept, list):
+    if not isinstance(kept, list) or not kept:
         return (UNKNOWN_SOURCE,)
     return tuple(EventSource.model_validate(item) for item in kept)
 
