@@ -248,6 +248,11 @@ class EpistemicCore:
         """Set the label ``event_type`` carries in ``space`` (owner only)."""
         return await self._flows.set_label(space, event_type, sensitivity)
 
+    async def label_import(
+        self, space: str, messages: Sequence[Message], sensitivity: Sensitivity
+    ) -> None:
+        await self._flows.label_import(space, messages, sensitivity)
+
     async def register_plugin(
         self, kind: str, name: str, body: Mapping[str, Any], *, registered_by: str
     ) -> StateRecord:

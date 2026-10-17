@@ -13,6 +13,7 @@ from typing import Any
 
 from ppma.core import records
 from ppma.core.commander.tools import load_manifests
+from ppma.core.flow.import_labels import import_label
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.skeleton.explain import explain
 from ppma.core.surface.entry import Entry, Origin
@@ -21,6 +22,7 @@ from ppma.storage.ports.read import EventLedgerReader, StateReader, StateRecord
 from ppma_contracts.dispatches import DispatchList, DispatchStatus, DispatchView
 from ppma_contracts.envelope import ResourceRef
 from ppma_contracts.explain import Explanation
+from ppma_contracts.flow import Sensitivity
 from ppma_contracts.manifest import AppManifest
 from ppma_contracts.memory import (
     ABOUT_ME,
@@ -137,6 +139,9 @@ class Views:
             (record.key.removeprefix("imports/"), dict(record.value))
             for record in await self._state.list(space, prefix="imports/")
         ]
+
+    async def import_label(self, space: str, import_id: str) -> Sensitivity | None:
+        return await import_label(self._state, space, import_id)
 
     async def import_items(self, space: str, import_id: str) -> list[ResourceRef] | None:
         """The files of an import session, in reading order (``import.item`` resources, #530).

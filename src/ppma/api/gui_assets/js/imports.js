@@ -14,7 +14,7 @@ const STATUS = {
 };
 
 export function renderImport(root) {
-  const state = { formats: [], jobs: [], busy: false, message: null };
+  const state = { formats: [], jobs: [], busy: false, message: null, sensitivity: "" };
   const picker = h("input", { type: "file", multiple: true, hidden: true, onchange: (event) => send(event.target.files) });
   let polling = null;
 
@@ -60,6 +60,14 @@ export function renderImport(root) {
       h("p", { class: "panel-intro" }, "Bring in what you already have, so PPMA starts with your history. Imported facts go through the same door as everything your apps report."),
       sources.imports.mode === "preview" &&
         h("div", { class: "note" }, h("strong", {}, "Preview. "), "The importer isn't connected (", sources.imports.reason, "), so files stay in this window."),
+      h("div", { class: "pick-group" },
+        h("label", { for: "import-sensitivity", class: "section-title" }, "What do these files contain?"),
+        h("select", { id: "import-sensitivity", disabled: state.busy, "aria-describedby": "import-sensitivity-help",
+          onchange: (event) => { state.sensitivity = event.target.value; } },
+          ...[["", "Not specified — treat as sensitive"], ["health", "Health"], ["financial", "Financial"],
+              ["personal", "Personal"], ["general", "General / non-sensitive"]].map(([value, text]) =>
+            h("option", { value, selected: value === state.sensitivity }, text))),
+        h("p", { id: "import-sensitivity-help", class: "muted" }, "Applies to all files in this upload. For mixed or unknown categories, leave this unspecified or import each category separately. Only choose General if every file is non-sensitive.")),
       dropZone(),
       picker,
       state.message && h("p", { class: "message error" }, state.message),
@@ -127,6 +135,7 @@ export function renderImport(root) {
           { class: "job-meta" },
           job.events != null ? `${job.events} facts · ` : "",
           ago(job.finished_at ?? job.created_at),
+          job.sensitivity ? ` · ${job.sensitivity}` : " · sensitivity not specified",
         ),
         job.detail && h("span", { class: "job-detail" }, job.detail),
         // #530: parts that couldn't be read (an engine refused them) can be read again.
@@ -163,7 +172,7 @@ export function renderImport(root) {
     state.message = null;
     draw();
     try {
-      await imports.upload(list);
+      await imports.upload(list, null, state.sensitivity || null);
     } catch (error) {
       state.message = describe(error);
     }
