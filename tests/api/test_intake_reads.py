@@ -289,3 +289,18 @@ async def test_a_late_answer_to_an_intake_read_never_reaches_the_model(tmp_path:
         assert await app.state.runtime.settle(10.0)
         assert len(v0.requests_for(agent, "ingest.extract")) == extracts
         assert len(v0.requests_for(agent, "ingest.gate")) == 1
+
+
+async def test_line_wrapped_base64_is_still_the_picture(tmp_path: Path) -> None:
+    """Review F6: an app that wraps its base64 (MIME style) still gets its picture through."""
+    agent = _agent()
+    async with serving(tmp_path / "data", agent) as app:
+        await v0.register(app, _manifest())
+        await v0.post(app, _meal(_photo()))
+        ((key, _),) = (await v0.wait_for(lambda: _reads(app))).items()
+        wrapped = base64.encodebytes(JPEG).decode("ascii")  # a newline every 76 characters
+        assert "\n" in wrapped
+        result = {"text": wrapped, "mime_type": "image/jpeg"}
+        await v0.post(app, _answer(key.removeprefix("commands/"), result=result))
+        gate = await _gated(agent)
+        assert gate.attachments[0].uri == _stored()

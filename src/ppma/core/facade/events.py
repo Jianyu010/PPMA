@@ -158,7 +158,7 @@ class Events:
         *,
         ids: Callable[[], str],
         trim_threshold: int,
-        ledger: EventLedgerReader | None = None,
+        ledger: EventLedgerReader,
         reads: IntakeReads | None = None,
     ) -> None:
         self._commit = commit
@@ -221,7 +221,7 @@ class Events:
             else ()
         )
         hold = await self._commit.state.get(space, held_key(event_id))
-        entry = await self._ledger.get(space, event_id) if self._ledger is not None else None
+        entry = await self._ledger.get(space, event_id)
         if hold is None or hold.value is None or entry is None:
             if hold is not None:
                 # The event is not on the ledger: nothing can resume it, so the hold must not

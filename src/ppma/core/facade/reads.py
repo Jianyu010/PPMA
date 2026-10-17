@@ -54,6 +54,11 @@ _TYPES_READ = ("application/pdf",)
 _EXPIRY_PREFIX = "scheduler/timers/expiry:"
 
 
+def _textual(media: str) -> bool:
+    """Whether ``resources.read`` carries ``media`` as itself, not base64 (docs/contract.md §8)."""
+    return media.startswith("text/") or media == "application/json" or media.endswith("+json")
+
+
 def held_key(event_id: str) -> str:
     """The state key of an event's intake hold."""
     return f"{HELD_PREFIX}{event_id}"
@@ -282,12 +287,17 @@ class IntakeReads:
         if not isinstance(text, str) or not text:
             return {"status": "failed", "detail": "no inline content (a url is not fetched)"}
         media = str(result.get("mime_type") or read.get("mime_type") or "")
-        if len(text) > (MAX_READ_BYTES * 4) // 3 + 4:  # bound before decoding (review F3)
+        if len(text) > (MAX_READ_BYTES * 4) // 3 + 4 + len(text) // 76 * 2:
+            # Bounded before decoding (review F3); line breaks of wrapped base64 allowed for.
             return {"status": "failed", "detail": "the content is over the inline limit"}
-        try:
-            data = base64.b64decode(text, validate=True)
-        except (binascii.Error, ValueError):
-            return {"status": "failed", "detail": "the content is not base64"}
+        if _textual(media):
+            data = text.encode("utf-8")  # text/* and JSON travel as themselves (contract §8)
+        else:
+            try:
+                # Line-wrapped (MIME) base64 is still base64 (review F6).
+                data = base64.b64decode("".join(text.split()), validate=True)
+            except (binascii.Error, ValueError):
+                return {"status": "failed", "detail": "the content is not base64"}
         if len(data) > MAX_READ_BYTES:
             return {"status": "failed", "detail": f"{len(data)} bytes is over the inline limit"}
         stored = await self._commit.committer.store_file(
