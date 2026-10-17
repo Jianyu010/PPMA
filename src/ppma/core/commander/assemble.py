@@ -452,7 +452,9 @@ def answered_missions(work: Iterable[WorkRecord]) -> tuple[str, ...]:
 
 def sorted_sources(sources: Iterable[EventSource]) -> tuple[EventSource, ...]:
     """``sources`` once each, in a stable order."""
-    return tuple(sorted(set(sources), key=lambda s: (s.app or "", s.type or "")))
+    return tuple(
+        sorted(set(sources), key=lambda s: (s.app or "", s.type or "", s.owner_label or ""))
+    )
 
 
 def replace_about(op: PlanOp, about: Sequence[str]) -> PlanOp:

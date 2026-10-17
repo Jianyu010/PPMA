@@ -11,7 +11,17 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
+
+from ppma_contracts.flow import Sensitivity
 
 
 def ensure_utc(value: datetime) -> datetime:
@@ -76,6 +86,16 @@ class EventSource(_Frozen):
 
     app: str | None = None
     type: str | None = None
+    owner_label: Sensitivity | None = None
+    """An exact-import owner pin, authenticated by the Core, never supplied by an extractor."""
+
+    @model_serializer(mode="wrap")
+    def serialize_source(self, handler: SerializerFunctionWrapHandler) -> dict[str, str | None]:
+        """Keep the old provenance shape when no owner pin exists (supports Pydantic 2.9)."""
+        value: dict[str, str | None] = handler(self)
+        if self.owner_label is None:
+            value.pop("owner_label", None)
+        return value
 
 
 UNKNOWN_SOURCE = EventSource()

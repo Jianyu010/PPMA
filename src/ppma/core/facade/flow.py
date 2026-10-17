@@ -12,7 +12,7 @@ what it held (#437). The owner's route calls the Core outside ``handle``, so the
 that wake (``Runtime.wake_due``). ``deny`` and ``ask`` never wake.
 """
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -20,6 +20,8 @@ from ppma.core.commander.wakes import FLOW_CLEARED, wake_key
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.facade.commits import Commit, decision
 from ppma.core.flow import state as flow_state
+from ppma.core.flow.import_labels import label_delta as import_label_delta
+from ppma_contracts.envelope import Message
 from ppma_contracts.flow import (
     Clearance,
     ClearanceLevel,
@@ -101,6 +103,26 @@ class Flows:
             extra=wake,
         )
         return Clearance(label=label, target=target, level=level, set_at=at)
+
+    async def label_import(
+        self, space: str, messages: Sequence[Message], sensitivity: Sensitivity
+    ) -> None:
+        """Commit the owner's label before the exact import items reach intake."""
+        delta = import_label_delta(space, messages, sensitivity)
+
+        async def verify(decision_id: str) -> tuple[Delta, ...]:
+            before = await self._commit.state.get(space, delta.key)
+            if before is not None and before.value != delta.value:
+                raise ValueError("an import owner label cannot be replaced")
+            return ()
+
+        await self._record(
+            space,
+            (delta,),
+            rationale=f"the owner labelled this import {sensitivity.value}",
+            ref=delta.key,
+            extra=verify,
+        )
 
     async def set_label(
         self, space: str, event_type: str, sensitivity: Sensitivity

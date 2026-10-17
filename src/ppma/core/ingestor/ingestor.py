@@ -14,6 +14,7 @@ from datetime import datetime
 
 from ppma.core.asking import Cost
 from ppma.core.decisions import BasisRef
+from ppma.core.flow.import_labels import source_for
 from ppma.core.ingestor import batch, prompts, trim
 from ppma.core.ingestor.applying import (
     USER_REQUEST,
@@ -21,7 +22,6 @@ from ppma.core.ingestor.applying import (
     UnplacedEvent,
     actor_for,
     core_actor,
-    event_source,
 )
 from ppma.core.ingestor.extract import run_extract
 from ppma.core.ingestor.gate import run_gate
@@ -91,7 +91,12 @@ class Ingestor:
         # What each ask carries (ADR-0033): the event, and the surfaces where they are shown. An
         # outcome's ``COMMAND`` was written over the whole surface, so its extract carries it too.
         labeller = await runner.labeller(space)
-        own = labeller.sensitivity(sources if sources is not None else (event_source(message),))
+        sources = (
+            tuple(sources)
+            if sources is not None
+            else (await source_for(runner.state, space, message),)
+        )
+        own = labeller.sensitivity(sources)
         seen = own | await runner.surface_labels(space, labeller, surfaces)
         with_surfaces = runner.asks.labelled(seen)
         event_only = runner.asks.labelled(own if command is None else seen)

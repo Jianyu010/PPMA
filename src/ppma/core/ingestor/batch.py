@@ -12,8 +12,9 @@ from collections.abc import Sequence
 
 from ppma.core.asking import Cost
 from ppma.core.decisions import BasisRef
+from ppma.core.flow.import_labels import source_for
 from ppma.core.ingestor import prompts
-from ppma.core.ingestor.applying import Pending, actor_for, event_source
+from ppma.core.ingestor.applying import Pending, actor_for
 from ppma.core.ingestor.extract import run_batch_extract
 from ppma.core.ingestor.jurisdiction import run_batch_jurisdiction
 from ppma.core.ingestor.proposal import SurfaceProposal, skipped
@@ -61,7 +62,8 @@ async def ingest_chunk(
     basis: list[BasisRef] = [BasisRef("import", import_id, f"chunk of {len(ordered)} events")]
     cost = Cost()
     labeller = await runner.labeller(space)
-    own = labeller.sensitivity(event_source(message) for message in ordered)
+    sources = {message.id: await source_for(runner.state, space, message) for message in ordered}
+    own = labeller.sensitivity(sources.values())
     seen = own | await runner.surface_labels(space, labeller, surfaces)
     stage = prompts.BATCH_EXTRACT
     try:
@@ -93,7 +95,7 @@ async def ingest_chunk(
         at=now,
         source_app=None,
         user=False,
-        sources=tuple(dict.fromkeys(event_source(message) for message in ordered)),
+        sources=tuple(dict.fromkeys(sources.values())),
     )
     pending: list[Pending] = []
     cited: list[str] = []
@@ -102,7 +104,7 @@ async def ingest_chunk(
         record = bound_record(verb, application, extracted.records)
         actor = chunk_actor
         if record is not None and record.event_id in by_id:
-            actor = actor_for(by_id[record.event_id], at=now)
+            actor = actor_for(by_id[record.event_id], at=now, sources=(sources[record.event_id],))
             if record.event_id not in cited:
                 cited.append(record.event_id)
         pending.append(Pending(actor, application, extracted.records))

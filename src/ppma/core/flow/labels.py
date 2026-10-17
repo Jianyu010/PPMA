@@ -32,6 +32,8 @@ class Labeller:
 
     def labels(self, source: EventSource) -> frozenset[str]:
         """The labels one source carries; unlabelled or unknown counts as ``SENSITIVE``."""
+        if source.owner_label is not None:
+            return frozenset({source.owner_label})
         if source.type is not None:
             owned = self.owner_labels.get(source.type)
             if owned is not None:
@@ -83,7 +85,8 @@ def sorted_sources(entries: Mapping[str, Entry], ids: Iterable[str]) -> tuple[Ev
     """``entry_sources`` in a stable order, for an actor that carries them onto entries."""
     return tuple(
         sorted(
-            entry_sources(entries, ids), key=lambda source: (source.app or "", source.type or "")
+            entry_sources(entries, ids),
+            key=lambda source: (source.app or "", source.type or "", source.owner_label or ""),
         )
     )
 

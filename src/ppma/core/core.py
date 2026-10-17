@@ -90,6 +90,10 @@ class Core(Protocol):
         self, space: str, event_type: str, sensitivity: Sensitivity
     ) -> LabelSetting: ...
 
+    async def label_import(
+        self, space: str, messages: Sequence[Message], sensitivity: Sensitivity
+    ) -> None: ...
+
     async def register_plugin(
         self, kind: str, name: str, body: Mapping[str, Any], *, registered_by: str
     ) -> StateRecord: ...
