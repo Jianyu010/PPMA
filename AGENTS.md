@@ -406,6 +406,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `/v0/spaces/{space}/flow` routes (contract, unreleased). Information back to its own app and
   `general` information need no clearance. Also fixed: a dispatch decided in an earlier wake
   round of one surface change was never started (`Handled.queued`).
+- 2026-10-17 — **Rule 12 after the live check (#262, ADR-0032 Amendment 1)**: a `ui.*` command
+  may name an unplaced entry in `premises` (the model's own ask issues; no Core notice); an
+  unplaced response changes no existing entry (the Core drops every verb that takes one); the Core
+  episode claims what the event says; `unplaced` is a short noun phrase. The Core notice stays one
+  per wake for now (owner); batching across events comes later.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
