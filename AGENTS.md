@@ -707,8 +707,9 @@ failure locally with the same target.
    - **automatic** (no label, #440): tier 1 passed on the head, main's OpenCode review of that
      head says "no blocking findings", and no unresolved Codex P0/P1 thread. Closed to drafts,
      the `hold` label, and PRs touching CI-sensitive files, `docs/adr/` or AGENTS.md §4.
-     Re-evaluated when tier 1 or the review finishes; re-run by hand with the Gate workflow's
-     dispatch (`gh workflow run gate.yml -f pr=<n>`).
+     Re-evaluated when tier 1 or the review finishes, on `hold` and draft changes, and every 15
+     minutes for the PRs it posted (late Codex threads); re-run by hand with the Gate workflow's
+     dispatch from `main` (`gh workflow run gate.yml -f pr=<n>`). A base change needs a new push.
    - **human**: a maintainer adds `ready`. Only admins/maintainers; only on a green, non-draft,
      conflict-free head; new commits and title/body/base edits remove it.
 3. **Tier 3** (the fixture scenario gate) was removed with the fixture backend (#278): PPMA is

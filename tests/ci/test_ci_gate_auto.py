@@ -14,6 +14,8 @@ from scripts.ci_gate import (
     auto_for_sha,
     guard,
     section,
+    sweep,
+    verdict,
 )
 
 SHA = "a" * 40
@@ -66,6 +68,8 @@ class FakeGitHub(GitHub):
         self.heads = [7]
         self.agents = {OLD: AGENTS, SHA: AGENTS}
         self.posted: list[tuple[str, str, str]] = []
+        self.base_changed = ""
+        self.gates: dict[str, str] = {}
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
         if path.startswith("/statuses/"):
@@ -100,6 +104,15 @@ class FakeGitHub(GitHub):
 
     def text(self, path: str, ref: str) -> str:
         return self.agents[ref]
+
+    def base_changed_at(self, number: int) -> str:
+        return self.base_changed
+
+    def open_pulls(self) -> list[dict[str, Any]]:
+        return [self.pr]
+
+    def gate_description(self, sha: str) -> str:
+        return self.gates.get(sha, "")
 
 
 def _state(gh: FakeGitHub) -> str:
@@ -237,3 +250,83 @@ def test_hold_label_changes_re_evaluate_the_route() -> None:
 def test_section_stops_at_the_next_heading() -> None:
     assert section(AGENTS, "## 4.") == "## 4. Invariants\n1. one\n"
     assert section(AGENTS, "## 9.") == ""
+
+
+def test_only_the_verdict_line_counts() -> None:
+    blocking = "### OpenCode review\n\n**Verdict: ⛔ 1 blocking finding(s):** F1.\n\n"
+    assert verdict(blocking + f"The summary quotes {REVIEW_CLEAN}") != REVIEW_CLEAN
+    assert verdict(f"### OpenCode review\n\n{REVIEW_CLEAN} Anything below...") == REVIEW_CLEAN
+    assert verdict(f"intro\n### OpenCode review\n{REVIEW_CLEAN}") == ""
+    gh = FakeGitHub()
+    gh.review_list = [
+        {
+            **_review(clean=False),
+            "body": blocking + REVIEW_CLEAN + f"\n<!-- opencode-review:sha={SHA} -->",
+        }
+    ]
+    assert "blocking findings" in _reason(gh)
+
+
+def test_a_base_change_makes_earlier_evidence_stale() -> None:
+    gh = FakeGitHub()
+    gh.base_changed = "2"  # after the check runs started ("1")
+    assert "before the PR's base changed" in _reason(gh)
+    gh = FakeGitHub()
+    gh.base_changed = "2026-10-17T08:06:00Z"
+    gh.runs = [{**run, "started_at": "2026-10-17T08:07:00Z"} for run in GREEN]
+    assert "predates the PR's base change" in _reason(gh)
+    gh = FakeGitHub()
+    gh.base_changed = "0"
+    assert _state(gh) == "success"
+
+
+def test_draft_conversions_re_evaluate_the_route() -> None:
+    gh = FakeGitHub()
+    gh.pr["draft"] = True
+    event = {
+        "action": "converted_to_draft",
+        "sender": {"login": "someone"},
+        "pull_request": {"number": 7, "head": {"sha": SHA}, "labels": []},
+    }
+    assert guard(gh, event, REQUIRED, "run") is False
+    assert gh.posted[-1][1:] == ("pending", "automatic route: the PR is a draft")
+
+
+def test_the_sweep_re_checks_only_what_the_automatic_route_posted() -> None:
+    finding = {"resolved": False, "author": "chatgpt-codex-connector", "body": "![P1 Badge](x)"}
+    gh = FakeGitHub()
+    gh.gates[SHA] = "tier 1 passed and the AI review is clean (automatic)"
+    gh.thread_list = [finding]  # a late Codex P1
+    sweep(gh, REQUIRED, "run")
+    assert gh.posted[-1][1] == "pending"
+    gh = FakeGitHub()
+    gh.gates[SHA] = "waiting for a maintainer"
+    sweep(gh, REQUIRED, "run")
+    assert gh.posted == []
+    gh = FakeGitHub()
+    gh.gates[SHA] = "automatic route: 1 unresolved Codex P0/P1 thread(s)"
+    sweep(gh, REQUIRED, "run")  # the thread was resolved since
+    assert gh.posted[-1][1] == "success"
+
+
+def test_review_threads_are_read_page_by_page() -> None:
+    def page(resolved: bool, more: bool, cursor: str) -> dict[str, Any]:
+        node = {
+            "isResolved": resolved,
+            "comments": {"nodes": [{"author": {"login": "chatgpt-codex-connector"}, "body": "b"}]},
+        }
+        threads = {"pageInfo": {"hasNextPage": more, "endCursor": cursor}, "nodes": [node]}
+        return {"data": {"repository": {"pullRequest": {"reviewThreads": threads}}}}
+
+    class Paged(GitHub):
+        def __init__(self) -> None:
+            super().__init__("o/r", "t")
+            self.afters: list[Any] = []
+
+        def call(self, method: str, path: str, body: Any = None) -> Any:
+            self.afters.append(body["variables"]["after"])
+            return page(True, True, "c1") if len(self.afters) == 1 else page(False, False, "")
+
+    gh = Paged()
+    assert [t["resolved"] for t in gh.threads(7)] == [True, False]
+    assert gh.afters == [None, "c1"]

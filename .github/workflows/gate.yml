@@ -16,12 +16,13 @@
 # - auto: the automatic route (ADR-0021 Amendment 3 point 1, #440). When a tier-1 run succeeds or
 #   the OpenCode review finishes, `merge-gate` goes green with no label if tier 1 passed and main's
 #   review of that head is clean (and no Codex P0/P1 is open); otherwise it stays pending. A `hold`
-#   label change re-evaluates it (guard), and so does a manual dispatch with the PR number.
+#   label change or a draft conversion re-evaluates it (guard), and so does a manual dispatch from
+#   main with the PR number; a 15-minute sweep re-checks the PRs it posted (late Codex threads).
 name: Gate
 
 on:
   pull_request_target:
-    types: [opened, reopened, synchronize, edited, labeled, unlabeled]
+    types: [opened, reopened, synchronize, edited, labeled, unlabeled, converted_to_draft, ready_for_review]
   workflow_run:
     workflows: [CI, PR hygiene, OpenCode Review]
     types: [in_progress, completed]
@@ -31,6 +32,8 @@ on:
         description: Pull request number to re-evaluate by the automatic route
         required: true
         type: number
+  schedule:
+    - cron: "*/15 * * * *" # the automatic route's sweep: Codex threads opened or resolved later
 
 permissions: {}
 
@@ -124,7 +127,10 @@ jobs:
 
   auto:
     if: >-
-      ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run'
+      ${{ github.event_name == 'schedule'
+      || (github.event_name == 'workflow_dispatch'
+          && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+      || (github.event_name == 'workflow_run'
       && github.event.action == 'completed'
       && contains(fromJSON('["pull_request","pull_request_target"]'), github.event.workflow_run.event)
       && (github.event.workflow_run.conclusion == 'success'
@@ -135,11 +141,13 @@ jobs:
       actions: read
       contents: read
       checks: read
+      issues: read # the PR's base_ref_changed events
       pull-requests: read
       statuses: write
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.repository.default_branch }} # main's rules, whatever was dispatched
           persist-credentials: false
           sparse-checkout: scripts/ci_gate.py
           path: .ci-sparse
@@ -150,8 +158,11 @@ jobs:
           REQUIRED_CHECKS: check,hygiene
           PR: ${{ inputs.pr }}
           SHA: ${{ github.event.workflow_run.head_sha }}
+          SWEEP: ${{ github.event_name == 'schedule' }}
         run: |
-          if [ -n "$PR" ]; then
+          if [ "$SWEEP" = "true" ]; then
+            python3 .ci-sparse/scripts/ci_gate.py auto --all
+          elif [ -n "$PR" ]; then
             python3 .ci-sparse/scripts/ci_gate.py auto --pr "$PR"
           else
             python3 .ci-sparse/scripts/ci_gate.py auto --sha "$SHA"
