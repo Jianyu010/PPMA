@@ -23,7 +23,7 @@ from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.dispatch_diagnostics import failure_fields
 from ppma.core.facade.commits import Commit, decision, label_delta
-from ppma.core.facade.reads import IntakeReads, held_key, repointed
+from ppma.core.facade.reads import IntakeReads, complete, held_key, repointed
 from ppma.core.flow.labels import SENSITIVE
 from ppma.core.ingestor.ingestor import Ingestor, event_summary
 from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote, event_app_refs
@@ -239,6 +239,30 @@ class Events:
             )
             return await self._commit.apply(
                 space, lambda version: _at(noop, version), trigger=trigger_ref
+            )
+        if not complete(hold.value):
+            # Fired before every read is in (a replay, review F8): wait. The read that completes
+            # the hold schedules the resume again.
+            discarded = (
+                (
+                    Delta(
+                        key=timer.key,
+                        value=self._commit.timer_done(
+                            dict(timer.value), status="discarded", at=self._commit.clock()
+                        ),
+                    ),
+                )
+                if timer is not None
+                else ()
+            )
+            wait = decision(
+                self._ids(),
+                rationale=f"held event {event_id} still waits for its reads",
+                basis=(BasisRef("timer", trigger.timer_id), BasisRef("hold", hold.key)),
+                deltas=discarded,
+            )
+            return await self._commit.apply(
+                space, lambda version: _at(wait, version), trigger=trigger_ref
             )
         message = entry.message
         proposal = await self._ingestor.ingest(

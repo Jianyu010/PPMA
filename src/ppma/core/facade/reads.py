@@ -55,8 +55,10 @@ _EXPIRY_PREFIX = "scheduler/timers/expiry:"
 
 
 def _textual(media: str) -> bool:
-    """Whether ``resources.read`` carries ``media`` as itself, not base64 (docs/contract.md §8)."""
-    return media.startswith("text/") or media == "application/json" or media.endswith("+json")
+    """Whether ``resources.read`` carries ``media`` as itself, not base64 (docs/contract.md §8).
+    Parameters (``; charset=utf-8``) and case do not matter (review F10)."""
+    base = media.split(";", 1)[0].strip().lower()
+    return base.startswith("text/") or base == "application/json" or base.endswith("+json")
 
 
 def held_key(event_id: str) -> str:
@@ -145,6 +147,12 @@ class IntakeReads:
         refs = readable(message, await load_manifests(self._commit.state))
         if not refs:
             return None
+        if await self._commit.state.get(space, held_key(message.id)) is not None:
+            # A replay of an event already held (recovery is at-least-once): its reads are out,
+            # and its hold, maybe complete, must not be replaced (review F8).
+            return await self._noop(
+                space, message, decision_id, f"{message.id} is already held for its reads"
+            )
         now = self._commit.clock()
         drafts = [
             CommandDraft(
@@ -208,6 +216,14 @@ class IntakeReads:
             correlation_id=message.correlation_id,
         )
 
+    async def _noop(self, space: str, message: Message, decision_id: str, why: str) -> Handled:
+        noop = decision(decision_id, rationale=why, basis=(BasisRef("event", message.id),))
+
+        async def build(version: int) -> Any:
+            return decision(decision_id, rationale=why, basis=noop.basis, expected_version=version)
+
+        return await self._commit.apply(space, build, trigger=message.id)
+
     # ------------------------------------------------------------------ answers
     async def holds(self, space: str) -> dict[str, tuple[str, dict[str, Any]]]:
         """Every open hold of ``space``, indexed by read id: its key and value (one scan)."""
@@ -235,6 +251,8 @@ class IntakeReads:
         its expiry and, when it was the last, schedule the resume. ``None`` for any other
         outcome. No model is asked (#297)."""
         read_id = message.causation_id or ""
+        if not await self.issued_read(space, read_id):  # most outcomes: no hold scan (F9)
+            return None
         found = await self.hold_of(space, read_id)
         if found is None:
             return None

@@ -18,6 +18,7 @@ import pytest
 from fastapi import FastAPI
 
 from ppma.bootstrap import build
+from ppma.core.facade.reads import _textual
 from ppma.core.triggers import TimerTrigger
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskRequest
@@ -304,3 +305,52 @@ async def test_line_wrapped_base64_is_still_the_picture(tmp_path: Path) -> None:
         await v0.post(app, _answer(key.removeprefix("commands/"), result=result))
         gate = await _gated(agent)
         assert gate.attachments[0].uri == _stored()
+
+
+async def test_a_replayed_event_keeps_its_hold_and_resume_waits_for_it(tmp_path: Path) -> None:
+    """Review F8: a replay of the held event (recovery is at-least-once) neither re-reads nor
+    replaces its hold, and a resume that fires before every read is in does nothing."""
+    agent = _agent()
+    async with serving(tmp_path / "data", agent) as app:
+        await v0.register(app, _manifest())
+        meal = _meal(_photo())
+        await v0.post(app, meal)
+        reads = await v0.wait_for(lambda: _reads(app))
+        assert await app.state.runtime.settle(10.0)
+        hold = await v0.state_of(app).get(v0.SPACE, f"intake/held/{meal.id}")
+        assert hold is not None
+
+        core = app.state.core
+        async with core._ingest_lock(v0.SPACE):
+            await core._events.ingest(v0.SPACE, meal)
+        assert await _reads(app) == reads, "no second read"
+        again = await v0.state_of(app).get(v0.SPACE, f"intake/held/{meal.id}")
+        assert again is not None
+        assert again.value == hold.value, "the hold is not replaced"
+
+        app.state.runtime._submit_timer_trigger(
+            TimerTrigger(
+                v0.SPACE,
+                timer_id=f"intake_resume:{meal.id}",
+                fired_at=v0.utcnow(),
+                payload={"kind": "intake_resume", "event_id": meal.id},
+            )
+        )
+        assert await app.state.runtime.settle(10.0)
+        assert not v0.requests_for(agent, "ingest.gate"), "an incomplete hold does not resume"
+        assert await v0.state_of(app).get(v0.SPACE, f"intake/held/{meal.id}") is not None
+
+
+@pytest.mark.parametrize(
+    ("media", "textual"),
+    [
+        ("text/plain", True),
+        ("application/json; charset=utf-8", True),
+        ("Application/Problem+JSON", True),
+        ("image/jpeg", False),
+        ("application/pdf", False),
+    ],
+)
+def test_textual_media_types_ignore_parameters_and_case(media: str, textual: bool) -> None:
+    """Review F10: ``; charset=…`` and case never turn JSON into base64."""
+    assert _textual(media) is textual
