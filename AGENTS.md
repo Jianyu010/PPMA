@@ -602,6 +602,8 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   that can change a gate: no `revoke` on a draft's skipped run, no `auto` or merger on a skipped or
   cancelled review or a branch push's review, the merger after a PR's successful tier-1 run or
   review, a Gate run or CI on `main`; a newer `auto` for the same head cancels the older one.
+  A draft takes no runner: tier 1 already skips it, and `guard` now skips a draft's pushes and
+  edits (labels, `converted_to_draft` and `ready_for_review` still run).
 
 ## 3. Read before working
 

@@ -3,8 +3,8 @@
 # pull_request_target runs this file and scripts/ci_gate.py from main, never from the PR, so a PR
 # cannot change the rules that judge it. No PR code runs here.
 #
-# This run is the only Gate run GitHub lists on a PR, so it holds one job that always runs on a PR
-# event: a job skipped by its `if` would sit on every PR as a skipped check. Everything that
+# This run is the only Gate run GitHub lists on a PR, so it holds one job that runs on every event
+# of a ready PR: a job skipped by its `if` would sit on every PR as a skipped check. Everything that
 # follows a tier-1 run, the review, the 15-minute sweep or a dispatch (`revoke`, `auto`, `merge`)
 # is in gate-queue.yml, whose runs belong to main's commit and so stay off the PR.
 #
@@ -28,6 +28,12 @@ permissions: {}
 
 jobs:
   guard:
+    # A draft's pushes and edits take no gate runner (#510): its gate is not green, and the events
+    # that matter on a draft (converted_to_draft, ready_for_review, a label) still run. A draft
+    # lists this check as skipped until it is ready for review.
+    if: >-
+      ${{ !github.event.pull_request.draft
+      || !contains(fromJSON('["opened","reopened","synchronize","edited"]'), github.event.action) }}
     runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
     timeout-minutes: 5
     permissions:

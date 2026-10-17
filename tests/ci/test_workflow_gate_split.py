@@ -20,7 +20,11 @@ def test_the_pr_gate_run_has_no_job_that_can_be_skipped() -> None:
     triggers, jobs = _parts("gate.yml")
     assert triggers == {"pull_request_target"}
     assert re.findall(r"(?m)^  (\w+):", jobs) == ["guard"]
-    assert not re.search(r"(?m)^    (if|needs):", jobs)
+    assert not re.search(r"(?m)^    needs:", jobs)
+    # the only `if`: a draft's pushes and edits take no gate runner (#510)
+    assert re.findall(r"(?m)^    if:", jobs) == ["    if:"]
+    assert "!github.event.pull_request.draft" in jobs
+    assert """'["opened","reopened","synchronize","edited"]'""" in jobs
 
 
 def test_the_queue_never_runs_on_a_pr_event_and_keeps_its_jobs() -> None:
