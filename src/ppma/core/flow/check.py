@@ -9,11 +9,17 @@ target)`` to ``full``. Every other pair holds the command: ``deny`` because the 
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from ppma.core.decisions import BasisRef
 from ppma.core.flow.labels import GENERAL, Pair
 from ppma.core.flow.state import ASK, FULL, FlowState
 
 RULE = "withheld by flow policy (core rule 13)"
 """How every flow hold's reason starts, so a reader can find them in the basis."""
+
+HOLD_KIND = "flow_hold"
+"""Basis kind of one held label: ref ``<label>/<target>``, note the owner's answer (``ask`` or
+``deny``). One per label of each held command, so over-blocking is counted without reading the
+reason's prose (#437)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,3 +67,8 @@ def reason(found: Iterable[Hold]) -> str:
 def pending(found: Iterable[Hold], example: str) -> tuple[tuple[str, str, str], ...]:
     """The ``(label, target, example type)`` triples of the undecided holds."""
     return tuple((hold.label, hold.target, example) for hold in found if hold.level == ASK)
+
+
+def hold_refs(found: Iterable[Hold]) -> tuple[BasisRef, ...]:
+    """One ``flow_hold`` basis ref per held label: ``<label>/<target>``, the owner's answer."""
+    return tuple(BasisRef(HOLD_KIND, f"{hold.label}/{hold.target}", hold.level) for hold in found)

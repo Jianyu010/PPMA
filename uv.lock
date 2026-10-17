@@ -959,7 +959,7 @@ requires-dist = [
 
 [[package]]
 name = "ppma-contracts"
-version = "0.5.0"
+version = "0.6.0"
 source = { editable = "contracts" }
 dependencies = [
     { name = "pydantic" },

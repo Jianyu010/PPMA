@@ -12,6 +12,7 @@ posts, streams and updates its manifest only as itself, and the doorbell checks 
 ``source.app`` against the token's app before anything is recorded.
 """
 
+import asyncio
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager
@@ -25,10 +26,12 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from ppma.api.apps import Apps, apps_router
 from ppma.api.auth import Authenticator, Principal, Role
 from ppma.api.engine_settings import owner_proof_router, router_for
+from ppma.api.feed import feed_router
 from ppma.api.gui import mount_gui
 from ppma.api.imports import imports_router
 from ppma.api.local import LocalState, local_router, loopback_only
 from ppma.api.sse import frame, with_heartbeats
+from ppma.core.commander.wakes import FLOW_CLEARED
 from ppma.core.core import Core
 from ppma.core.views import Views
 from ppma.hyper_agent.ports.settings import EngineSettings
@@ -48,6 +51,7 @@ from ppma_contracts.errors import (
 from ppma_contracts.explain import Explanation
 from ppma_contracts.flow import (
     Clearance,
+    ClearanceLevel,
     ClearanceRequest,
     FlowPolicy,
     LabelRequest,
@@ -110,6 +114,18 @@ def _get_core(request: Request) -> Core:
 
 def _get_views(request: Request) -> Views:
     return cast(Views, request.app.state.views)
+
+
+def stop_streams(app: FastAPI) -> None:
+    """End every open ``/stream`` response: the server is shutting down.
+
+    Without this a server waits for its linked apps to hang up, which they never do (#495).
+    """
+    cast(asyncio.Event, app.state.stopping).set()
+
+
+def _get_stopping(request: Request) -> asyncio.Event:
+    return cast(asyncio.Event, request.app.state.stopping)
 
 
 def _get_heartbeat(request: Request) -> float:
@@ -264,6 +280,7 @@ async def stream(
             ),
             interval=heartbeat_interval,
             is_disconnected=ended,
+            stop=_get_stopping(request),
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
@@ -355,9 +372,14 @@ async def set_clearance(
     target: str,
     body: ClearanceRequest,
     core: Annotated[Core, Depends(_get_core)],
+    runtime: Annotated[Runtime, Depends(_get_runtime)],
 ) -> Clearance:
     _check_app_id(target)
-    return await core.set_clearance(space, label, target, body.level)
+    clearance = await core.set_clearance(space, label, target, body.level)
+    if body.level is ClearanceLevel.FULL:
+        # A clearance to ``full`` on a held pair commits a wake record outside ``handle`` (#437).
+        await runtime.wake_due(space, kind=FLOW_CLEARED)
+    return clearance
 
 
 async def set_flow_label(
@@ -456,6 +478,7 @@ def create_app(
     app.state.views = views
     app.state.local = local
     app.state.heartbeat_interval = heartbeat_interval
+    app.state.stopping = asyncio.Event()
     app.state.auth = auth
 
     app.add_exception_handler(ApiError, _api_error_handler)
@@ -481,6 +504,7 @@ def create_app(
         guards = [Depends(loopback_only), Depends(_authenticate), Depends(_owner_only)]
         app.include_router(local_router(guards))
         app.include_router(imports_router(guards))
+        app.include_router(feed_router(views, guards))
         if apps is not None:
             app.include_router(apps_router(apps, guards, liveness=runtime.liveness))
     mount_gui(app)

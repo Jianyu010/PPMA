@@ -7,12 +7,20 @@ A thin Electron window around the GUI PPMA serves at `/app/` (ADR-0027). The GUI
 |---|---|
 | `main.js` | attach to PPMA or start it as a sidecar; window; hide on close; tray (Open, Open at login, Quit) |
 | `sidecar.js` | the sidecar's `ppma serve` arguments (`--auth strict` by default) and the owner-token lookup; plain node, tested by `tests/api/test_gui_auth.py` |
-| `preload.js` | exposes `window.ppmaShell` = `{ platform, setupToken() }` to the page; nothing else |
+| `logfile.js` | the sidecar's log, rotated at 5 MB with 5 files kept; plain node, tested by `tests/api/test_desktop_logfile.py` |
+| `backup.js` | moving the automatic backup (#464): the `ppma-backup` folder in the picked one, the checks, the `desktop.json` write, the same-disk test; plain node, tested by `tests/api/test_backup_page.py` |
+| `preload.js` | exposes `window.ppmaShell` = `{ platform, setupToken(), backupDisk(location), moveBackup() }` to the page; nothing else |
 | `icons.py` | draws `icon.png` and the tray template PNGs (stdlib only) |
 
 Config: `~/.config/ppma/desktop.json` (`ppma`, `port`, `auth`, `agent`, optional `agent_model`,
-`agent_trust` and `agent_clear`), written by the installer; `PPMA_BIN`, `PPMA_PORT`, `PPMA_AUTH`,
-`PPMA_AGENT`, `PPMA_AGENT_MODEL`, `PPMA_AGENT_TRUST`, `PPMA_AGENT_CLEAR` override it.
+`agent_trust`, `agent_clear` and `backup_dir`), written by the installer; `PPMA_BIN`, `PPMA_PORT`,
+`PPMA_AUTH`, `PPMA_AGENT`, `PPMA_AGENT_MODEL`, `PPMA_AGENT_TRUST`, `PPMA_AGENT_CLEAR`,
+`PPMA_BACKUP_DIR` override it. `backup_dir` is where PPMA's automatic backup goes (default
+`~/.local/share/ppma-backup`; `"none"` turns it off; #461). That default is on the disk that
+holds PPMA's data, so it does not survive that disk: gear → *Backup and export* → *Move to
+another disk…* opens a folder picker, puts the backup in a `ppma-backup` folder inside the chosen
+one, writes `backup_dir` and restarts the sidecar (#464). The old copy is left where it was. The
+move is offered only for the sidecar this shell started and while `PPMA_BACKUP_DIR` is unset.
 `agent_trust`/`agent_clear` say what the engine may see of your data (ADR-0033): a cloud agent
 such as `claude-code` sees only `general` information until you list the labels it may see, e.g.
 `"agent_clear": ["health", "personal"]`. The sidecar runs PPMA's default path, so what it learns is kept in
@@ -29,8 +37,13 @@ creates on its first strict start), and the page sends it as the bearer and as
 curl -X POST -H "Authorization: Bearer $(cat ~/.config/ppma/setup-token)" -H "Content-Type: application/json" -d '{}' http://127.0.0.1:8765/v0/apps/<app>/token
 ```
 
-Set `"auth": "dev"` (or `PPMA_AUTH=dev`) to let apps under development post with any token. Sidecar log: `~/Library/Logs/PPMA/ppma.log`
-(macOS).
+Set `"auth": "dev"` (or `PPMA_AUTH=dev`) to let apps under development post with any token.
+
+Sidecar log: `ppma.log` in Electron's logs directory (`~/Library/Logs/PPMA/ppma.log` on macOS,
+`%APPDATA%\PPMA\logs` on Windows, `~/.config/PPMA/logs` on Linux). It is capped at 5 files of
+5 MB (#456): the shell pipes the sidecar's output through `logfile.js`, which moves `ppma.log` to
+`ppma.log.1` before a write would take it past 5 MB, shifts older files up to `ppma.log.4` and
+deletes the oldest. It can hold personal data from errors, so it stays bounded.
 
 Run it during development, without installing (needs Node):
 
