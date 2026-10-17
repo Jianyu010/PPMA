@@ -154,6 +154,7 @@ export function renderModel(root) {
     const kind = values.kind;
     const meta = MAIN_KINDS.find((k) => k.kind === kind) ?? MAIN_KINDS[3];
     const isApi = kind === "openai";
+    const isHttp = (values.base_url ?? view.base_url ?? "").trim().toLowerCase().startsWith("http://");
 
     const select =
       slot === "main"
@@ -183,7 +184,9 @@ export function renderModel(root) {
           h("label", { class: "check" },
             h("input", {
               type: "checkbox",
-              checked: values.allow_insecure_http ?? view.allow_insecure_http ?? false,
+              checked: isHttp && (values.allow_insecure_http ?? view.allow_insecure_http ?? false),
+              disabled: !isHttp,
+              "data-engine-http-toggle": slot,
               onchange: (event) => {
                 values.allow_insecure_http = event.target.checked;
                 refreshTestAvailability(slot);
@@ -276,6 +279,15 @@ export function renderModel(root) {
       value: form[slot][name] ?? value ?? "",
       oninput: (event) => {
         form[slot][name] = event.target.value;
+        if (name === "base_url") {
+          const isHttp = event.target.value.trim().toLowerCase().startsWith("http://");
+          const toggle = root.querySelector(`[data-engine-http-toggle="${slot}"]`);
+          if (toggle) {
+            toggle.disabled = !isHttp;
+            if (!isHttp) toggle.checked = false;
+          }
+          if (!isHttp) form[slot].allow_insecure_http = false;
+        }
         refreshTestAvailability(slot);
       },
     });
@@ -301,7 +313,8 @@ export function renderModel(root) {
       kind,
       base_url: (values.base_url ?? state[slot]?.base_url ?? "").trim() || null,
       model: (values.model ?? state[slot]?.model ?? "").trim() || null,
-      allow_insecure_http: values.allow_insecure_http ?? state[slot]?.allow_insecure_http ?? false,
+      allow_insecure_http: (values.base_url ?? state[slot]?.base_url ?? "").trim().toLowerCase().startsWith("http://")
+        && (values.allow_insecure_http ?? state[slot]?.allow_insecure_http ?? false),
     };
     const key = (values.api_key ?? "").trim();
     if (key) change.api_key = key;
