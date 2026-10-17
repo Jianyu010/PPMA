@@ -441,6 +441,7 @@ def test_separate_bounded_health_timeouts() -> None:
     assert HEALTH_HTTP_TIMEOUT > HEALTH_INTERVAL
     assert HEALTH_CLI_TIMEOUT > HEALTH_HTTP_TIMEOUT
 
+
 def test_keychain_delete_uses_installation_namespace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

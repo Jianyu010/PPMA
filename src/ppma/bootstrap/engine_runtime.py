@@ -26,10 +26,10 @@ from urllib.parse import urlsplit
 
 from ppma.api.auth import owner_token
 from ppma.hyper_agent.adapters.agents._media import FileResolver
-from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
-from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent
 from ppma.hyper_agent.adapters.agents._sandbox import SandboxUnavailable, sandboxed
 from ppma.hyper_agent.adapters.agents._subprocess import scrub_env
+from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
+from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
@@ -429,7 +429,9 @@ class EngineManager:
                                 _model_ready, config["base_url"], config["model"], key
                             )
                     else:
-                        result = await asyncio.to_thread(_cli_ready, config["kind"], self.path.parent)
+                        result = await asyncio.to_thread(
+                            _cli_ready, config["kind"], self.path.parent
+                        )
                 except Exception:
                     result = (False, "Readiness probe failed")
                 with self._guard:

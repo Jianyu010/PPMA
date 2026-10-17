@@ -29,8 +29,10 @@ async def test_cli_agent_uses_stdin_not_argv_and_scrubs_owner_token(
     kind: Literal["codex", "opencode"], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     events = (
-        [{"type": "item.completed", "item": {"type": "agent_message", "text": "OK"}},
-         {"type": "turn.completed"}]
+        [
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "OK"}},
+            {"type": "turn.completed"},
+        ]
         if kind == "codex"
         else [{"type": "text", "part": {"type": "text", "text": "OK"}}]
     )
@@ -100,6 +102,7 @@ async def test_cli_prompt_uses_shared_text_attachment_cap() -> None:
 @pytest.mark.anyio
 async def test_cli_reask_uses_remaining_budget_not_the_original_timeout() -> None:
     from dataclasses import replace
+
     from ppma.hyper_agent.ports import JsonShape
 
     calls: list[Invocation] = []

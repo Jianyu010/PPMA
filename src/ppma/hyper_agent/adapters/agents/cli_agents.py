@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Literal
 
 from ppma.hyper_agent.adapters.agents._media import FileResolver, resolve_attachments
-from ppma.hyper_agent.adapters.agents.openai_compat import _within_text_budget
 from ppma.hyper_agent.adapters.agents._render import (
     RawAnswer,
     ReAsk,
@@ -23,11 +22,20 @@ from ppma.hyper_agent.adapters.agents._render import (
 )
 from ppma.hyper_agent.adapters.agents._sandbox import Sandboxer, SandboxUnavailable, sandboxed
 from ppma.hyper_agent.adapters.agents._subprocess import (
-    CompletedRun, Invocation, Runner, run_subprocess, scrub_env,
+    CompletedRun,
+    Invocation,
+    Runner,
+    run_subprocess,
+    scrub_env,
 )
+from ppma.hyper_agent.adapters.agents.openai_compat import _within_text_budget
 from ppma.hyper_agent.ports import (
-    AskAnswer, AskRequest, ModelProvenance, PermanentInferenceError,
-    TransientInferenceError, Usage,
+    AskAnswer,
+    AskRequest,
+    ModelProvenance,
+    PermanentInferenceError,
+    TransientInferenceError,
+    Usage,
 )
 
 CliKind = Literal["codex", "opencode"]
