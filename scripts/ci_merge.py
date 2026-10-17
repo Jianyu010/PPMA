@@ -30,7 +30,8 @@ One run looks at every open PR into ``main``; the job's concurrency group keeps 
 A merge with the workflow's token cannot change ``.github/workflows/`` (GitHub refuses it; the
 refusal is commented once per head and a person merges), and starts no push workflow, so after
 such a merge the merger dispatches ``release-contracts.yml`` when the PR touched ``contracts/``
-(#443) and ``release-ppma.yml`` when it touched ``CHANGELOG.md`` (a stable release PR, #527); a merge with the merge token (``PPMA_MERGE_TOKEN``, ``MERGE_WITH_TOKEN``) does both itself.
+(#443) and ``release-ppma.yml`` when it touched ``CHANGELOG.md`` (a stable release PR, #527); a
+merge with the merge token (``PPMA_MERGE_TOKEN``, ``MERGE_WITH_TOKEN``) does both itself.
 
 ``--dry-run`` reads everything and prints the steps it would take, writing nothing. ``plan`` is a
 pure function of the PRs' facts, so the rules are tested without GitHub.
@@ -266,8 +267,8 @@ def apply(
     earlier PRs still stops it.
 
     ``dispatch_release``: dispatch each release workflow once, after the run's merges, when one of
-    them touched its path (``RELEASES``). Only a merge made with the workflow's token needs it; a merge with
-    the merge token pushes to ``main`` and so starts the release's own push trigger (#443).
+    them touched its path (``RELEASES``). Only a merge made with the workflow's token needs it; a
+    merge with the merge token pushes to ``main`` and so starts the release's own push trigger.
     """
     release: set[str] = set()
     for step in steps:
