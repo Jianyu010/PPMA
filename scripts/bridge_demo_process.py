@@ -6,10 +6,14 @@ import os
 import signal
 import socket
 import subprocess
+import tempfile
 import sys
 import time
 from pathlib import Path
 from typing import Any
+
+
+_CHILDREN: dict[int, subprocess.Popen[Any]] = {}
 
 
 def identity(pid: int) -> str | None:
@@ -40,6 +44,10 @@ def identity(pid: int) -> str | None:
             return str((created.dwHighDateTime << 32) | created.dwLowDateTime)
         finally:
             kernel.CloseHandle(handle)
+    child = _CHILDREN.get(pid)
+    if child is not None and child.poll() is not None:
+        _CHILDREN.pop(pid, None)
+        return None
     result = subprocess.run(
         ["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, check=False
     )
@@ -66,11 +74,14 @@ def check_ports(ports: list[int]) -> None:
 def save(path: Path, value: Any) -> None:
     """Write private local settings/bookkeeping; callers never print credentials."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    temp = path.with_suffix(".tmp")
-    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as stream:
-        json.dump(value, stream, indent=2)
-    temp.replace(path)
+    fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(value, stream, indent=2)
+        os.replace(temp_name, path)
+    finally:
+        if os.path.exists(temp_name):
+            os.unlink(temp_name)
 
 
 def spawn(name: str, args: list[str], cwd: Path, env: dict[str, str], root: Path) -> dict[str, Any]:
@@ -85,10 +96,12 @@ def spawn(name: str, args: list[str], cwd: Path, env: dict[str, str], root: Path
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             start_new_session=sys.platform != "win32",
         )
+    _CHILDREN[process.pid] = process
     stamp = identity(process.pid)
     if stamp is None:
         process.terminate()
         process.wait(timeout=5)
+        _CHILDREN.pop(process.pid, None)
         raise RuntimeError(f"{name} did not start; check {root / 'logs' / (name + '.log')}")
     return {"name": name, "pid": process.pid, "identity": stamp}
 
@@ -105,7 +118,13 @@ def stop(records: list[dict[str, Any]]) -> None:
                 ["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False
             )
         else:
-            os.killpg(pid, signal.SIGTERM)
+            try:
+                os.killpg(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                continue
+            except PermissionError:
+                remaining.append(str(record["name"]))
+                continue
         for _ in range(30):
             if not alive(record):
                 break
