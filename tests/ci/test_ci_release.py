@@ -16,7 +16,9 @@ from scripts.ci_release import (
     Release,
     add_section,
     last_release_date,
+    lock_version,
     next_version,
+    set_lock_version,
     notes,
     owed,
     prepare,
@@ -30,6 +32,10 @@ from scripts.ci_release import (
 from scripts.ci_upgrade import Result
 
 PYPROJECT = '[project]\nname = "ppma"\nversion = "0.0.0"\n\n[tool.x]\nversion = "9.9.9"\n'
+LOCK = (
+    'version = 1\n\n[[package]]\nname = "other"\nversion = "3.0.0"\n\n'
+    '[[package]]\nname = "ppma"\nversion = "0.0.0"\nsource = { editable = "." }\n'
+)
 PROOF: list[dict[str, Any]] = [
     {"name": "check / check", "conclusion": "success", "steps": []},
     {
@@ -158,6 +164,7 @@ class FakeGitHub(GitHub):
         if path.startswith("/compare/"):
             return {
                 "status": "ahead",
+                "behind_by": 0,
                 "commits": [{"commit": {"message": "feat: x (#7)"}, "parents": [{}]}],
             }
         if path.startswith("/git/commits/"):
@@ -197,7 +204,10 @@ def FAIL(previous: str | None, sha: str, version: str) -> Result:
 
 
 def _files() -> dict[tuple[str, str], str]:
-    return {("pyproject.toml", "c" * 40): PYPROJECT}
+    return {
+        ("pyproject.toml", "c" * 40): PYPROJECT,
+        ("uv.lock", "c" * 40): LOCK,
+    }
 
 
 def test_prepare_opens_the_first_release_pr_on_the_newest_proved_commit() -> None:
@@ -210,7 +220,8 @@ def test_prepare_opens_the_first_release_pr_on_the_newest_proved_commit() -> Non
     assert ("POST", "/git/refs") in paths
     blobs = [body["content"] for m, p, body in gh.writes if p == "/git/blobs"]
     assert 'version = "0.1.0"' in blobs[0]
-    assert "## 0.1.0 — 2026-10-23\nThe first stable release" in blobs[1]
+    assert lock_version(blobs[1]) == "0.1.0"
+    assert "## 0.1.0 — 2026-10-23\nThe first stable release" in blobs[2]
     commit = next(body for _, p, body in gh.writes if p == "/git/commits")
     assert commit["parents"] == ["c" * 40]
     ref = next(body for _, p, body in gh.writes if p == "/git/refs")
@@ -254,7 +265,11 @@ def test_prepare_opens_an_issue_with_no_proved_candidate() -> None:
 def test_publish_tags_the_merged_release_prs_head() -> None:
     main_files = {
         ("pyproject.toml", "main"): set_version(PYPROJECT, "0.1.0"),
+        ("uv.lock", "main"): set_lock_version(LOCK, "0.1.0"),
         ("CHANGELOG.md", "main"): add_section(None, "0.1.0", FRIDAY, "- a (#1)\n"),
+        ("pyproject.toml", "h" * 40): set_version(PYPROJECT, "0.1.0"),
+        ("uv.lock", "h" * 40): set_lock_version(LOCK, "0.1.0"),
+        ("CHANGELOG.md", "h" * 40): add_section(None, "0.1.0", FRIDAY, "- a (#1)\n"),
     }
     merged = {"merged_at": "t", "head": {"sha": "h" * 40}}
     gh = FakeGitHub(files=main_files, closed=[merged])
@@ -288,6 +303,7 @@ def _second() -> FakeGitHub:
     """A release owed on 2026-11-06, with ppma-v0.1.0 tagged and a proved candidate."""
     files = {
         ("pyproject.toml", "c" * 40): set_version(PYPROJECT, "0.1.0"),
+        ("uv.lock", "c" * 40): set_lock_version(LOCK, "0.1.0"),
         ("CHANGELOG.md", "main"): "## 0.1.0 — 2026-10-23\n",
     }
     return FakeGitHub(runs=[("c" * 40, PROOF)], files=files, tags={"ppma-v0.1.0": "t" * 40})
@@ -326,3 +342,72 @@ def test_a_dry_run_runs_no_upgrade_test() -> None:
     done = _prepare(_second(), date(2026, 11, 6), dry_run=True)
     assert "would test the upgrade from ppma-v0.1.0" in done
     assert ASKED == []
+
+
+def test_lock_version_updates_only_ppma_and_rejects_ambiguous_lockfiles() -> None:
+    bumped = set_lock_version(LOCK, "0.1.0")
+    assert lock_version(bumped) == "0.1.0"
+    assert 'name = "other"\nversion = "3.0.0"' in bumped
+    with pytest.raises(ValueError, match="exactly one"):
+        set_lock_version('[[package]]\nname = "other"\nversion = "3.0.0"\n', "0.1.0")
+    with pytest.raises(ValueError, match="exactly one"):
+        set_lock_version(LOCK + LOCK, "0.1.0")
+
+
+def test_prepare_rejects_a_candidate_without_a_lockfile() -> None:
+    gh = FakeGitHub(
+        runs=[("c" * 40, PROOF)],
+        files={("pyproject.toml", "c" * 40): PYPROJECT},
+    )
+    with pytest.raises(ValueError, match="no uv.lock"):
+        _prepare(gh, FRIDAY)
+    assert gh.writes == []
+
+
+def test_publish_does_not_release_without_a_merged_release_pr() -> None:
+    version = "0.1.0"
+    files = {
+        ("pyproject.toml", "main"): set_version(PYPROJECT, version),
+        ("uv.lock", "main"): set_lock_version(LOCK, version),
+        ("CHANGELOG.md", "main"): add_section(None, version, FRIDAY, "- a (#1)\n"),
+    }
+    gh = FakeGitHub(files=files)
+    assert "no merged release PR; not tagging" in publish(Release(gh), dry_run=False)
+    assert gh.writes == []
+
+
+def test_publish_refuses_diverged_release_pr_head(monkeypatch: pytest.MonkeyPatch) -> None:
+    version = "0.1.0"
+    files = {
+        ("pyproject.toml", "main"): set_version(PYPROJECT, version),
+        ("uv.lock", "main"): set_lock_version(LOCK, version),
+        ("CHANGELOG.md", "main"): add_section(None, version, FRIDAY, "- a (#1)\n"),
+        ("pyproject.toml", "h" * 40): set_version(PYPROJECT, version),
+        ("uv.lock", "h" * 40): set_lock_version(LOCK, version),
+        ("CHANGELOG.md", "h" * 40): add_section(None, version, FRIDAY, "- a (#1)\n"),
+    }
+    gh = FakeGitHub(files=files, closed=[{"merged_at": "t", "head": {"sha": "h" * 40}}])
+    old = gh.call
+
+    def changed(method: str, path: str, body: Any = None) -> Any:
+        if path.startswith("/compare/"):
+            return {"status": "diverged", "behind_by": 1}
+        return old(method, path, body)
+
+    monkeypatch.setattr(gh, "call", changed)
+    with pytest.raises(ValueError, match="not an ancestor"):
+        publish(Release(gh), dry_run=False)
+    assert gh.writes == []
+
+
+def test_publish_refuses_an_inconsistent_lockfile() -> None:
+    version = "0.1.0"
+    files = {
+        ("pyproject.toml", "main"): set_version(PYPROJECT, version),
+        ("uv.lock", "main"): LOCK,
+        ("CHANGELOG.md", "main"): add_section(None, version, FRIDAY, "- a (#1)\n"),
+    }
+    gh = FakeGitHub(files=files)
+    with pytest.raises(ValueError, match="disagrees"):
+        publish(Release(gh), dry_run=False)
+    assert gh.writes == []
