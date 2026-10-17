@@ -294,7 +294,7 @@ def test_model_setup_recovers_from_bad_owner_token_and_saves_real_engine() -> No
         && field("base_url")?.attrs.value === unsaved.base_url
         && field("api_key")?.attrs.value === "provider-test-key";
       await button("Save").events.click();
-      const testEnabled = !button("Test connection").attrs.disabled;
+      const testEnabled = !("disabled" in button("Test connection").attrs);
       await button("Test connection").events.click();
       const success = root.flatten().some(n =>
         n.textContent === "Connected. PPMA can think with this model.");
