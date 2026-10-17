@@ -8,9 +8,9 @@
 - Amended 2026-10-16 (#330, owner): tier 5 becomes a live-model soak judged on errors, liveness
   and metrics, and CI moves to a dedicated machine that GitHub only triggers. See "Amendment 2"
   at the end.
-- Amendment 3 **Proposed** 2026-10-17 (#440–#443): an automatic route to a green `merge-gate`
-  (tier 1 + clean AI review), automatic merges, the soak nightly on hp-laptop, and automatic
-  contracts releases. See "Amendment 3" at the end.
+- Amended 2026-10-17 (#440–#443, owner): an automatic route to a green `merge-gate` (tier 1 +
+  clean AI review), automatic merges, the soak nightly on hp-laptop, and automatic contracts
+  releases. See "Amendment 3" at the end.
 
 ## Context
 
@@ -184,10 +184,10 @@ and its model use drifting.
   moves), and its call counts are reported every night.
 - Thresholds are first guesses and are tuned on real nights before any rollback reads them.
 
-## Amendment 3 (Proposed 2026-10-17, #440–#443)
+## Amendment 3 (Accepted 2026-10-17, owner, #440–#443)
 
-Status: **Proposed**. Nothing below is built. Each point is its own issue and can be accepted
-or rejected on its own.
+Status: **Accepted** by the owner on 2026-10-17, all four points; point 2 without rulesets
+until the repository is public (below). Each point is built in its own issue.
 
 **Why.** Since 2026-10-17 the chain runs on hp-laptop (#413, #419; #342 has the details). Tier 1
 and `merge-gate` now run on every PR, but the chain still stops at two people-steps: a
@@ -220,10 +220,12 @@ releases. This amendment says how, and what each step replaces.
    runner) merges a PR whose head has a green `merge-gate` and contains the current `main`, one
    merge at a time. When eligible PRs are behind `main`, only the oldest is updated
    (`update-branch`), which makes a new head that tier 1 and the review judge again. That is a
-   small merge queue. Merges by people cannot be stopped without a ruleset. The owner chooses
-   between (a) GitHub Pro for rulesets that require `merge-gate` and up-to-date branches
-   (recommended; decision 4 already assumes them), and (b) a watchdog that flags a red merge and
-   keeps a `main-broken` issue open while `main` is red. Automatic revert is not part of this.
+   small merge queue. Merges by people cannot be stopped without a ruleset, which this private
+   repository on a Free plan cannot have. **Owner's choice: no paid plan.** Until the repository
+   goes public, leaving merges to the merger is a convention the team follows (no merging by
+   hand on a red or missing `merge-gate`). Rulesets requiring `merge-gate` and up-to-date
+   branches (decision 4) are turned on when it goes public, where they are free. Automatic
+   revert is not part of this.
 
 3. **The soak runs every night on hp-laptop (#442).** This **replaces Amendment 2 point 6**
    (MacBook, by hand). `nightly.yml` runs `make soak` on `main` at 02:00 Asia/Shanghai on a
@@ -255,6 +257,5 @@ releases. This amendment says how, and what each step replaces.
   one-at-a-time queue keeps that to the PR at the front.
 - `scripts/ci_gate.py` stops being byte-identical with ppma-health-suite's copy unless the suite
   adopts the same amendment (ppma-health-suite#178).
-- Still open for the owner: (a) or (b) in point 2; the soak's model and its call cap; whether the
-  release PR or a direct push by the gate's identity lands the release commit (#342 question 3);
-  the suite credential.
+- Settled while building: the soak's model and its call cap (#442); the suite credential
+  (#443). The release commit lands through a release PR (point 4), not a direct push.

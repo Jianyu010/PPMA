@@ -466,6 +466,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   last reviewed commit, and block only on critical/high or must-fix findings in those lines.
   Resolving a finding's thread dismisses it; a base-branch merge that touches no PR file restates the
   verdict without a model call. Details: `tools/opencode-review/README.md`.
+- 2026-10-17 — **ADR-0021 Amendment 3 accepted (owner)**: the chain runs without a person.
+  `merge-gate` also goes green with no label on tier 1 + a clean OpenCode review of the same head
+  (#440; `ready` stays the human route), a gate job merges green PRs one at a time (#441), the
+  live-model soak runs nightly on hp-laptop (#442), and contracts release from `main` (#443). No
+  paid plan: until the repository is public, not merging by hand on a red or missing `merge-gate`
+  is a convention; rulesets come when it goes public. Being built, #440 first.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
