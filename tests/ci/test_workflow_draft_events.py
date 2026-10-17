@@ -21,7 +21,7 @@ def _events(workflow: str, trigger: str) -> set[str]:
 
 @pytest.mark.parametrize("workflow", ["ci.yml", "hygiene.yml"])
 def test_required_checks_recheck_ready_to_draft_transition(workflow: str) -> None:
-    assert EVENTS <= _events(workflow, "pull_request")
+    assert _events(workflow, "pull_request") >= EVENTS
 
 
 def test_hygiene_still_rechecks_metadata_edits() -> None:
