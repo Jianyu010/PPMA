@@ -1,36 +1,49 @@
 """Local GUI and native pairing shapes (not additions to the north contract)."""
 
 from datetime import datetime
-from typing import Literal, Self
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
-
-from ppma_contracts.base import AppId
+from ppma_contracts.base import AppId, ContractModel
 from ppma_contracts.manifest import AppManifest
 
 
-class LinkRequest(BaseModel):
+class BridgeModel(ContractModel):
+    """Mutable local model with the same tolerant parsing as public contract models."""
+
+    model_config = {**ContractModel.model_config, "frozen": False}
+
+
+class LinkRequest(BridgeModel):
     """Exactly one selection from the GUI."""
 
     candidate_id: AppId | None = None
     address: str | None = None
 
-    @model_validator(mode="after")
-    def one_selection(self) -> Self:
+    def model_post_init(self, __context: Any) -> None:
         if (self.candidate_id is None) == (self.address is None):
             raise ValueError("choose an app or enter its address")
-        return self
 
 
-class Discovery(BaseModel):
+class Discovery(BridgeModel):
     """Owner-readable discovery file; pairing key never reaches the browser."""
 
     app_id: AppId
     address: str
-    pairing_key: str = Field(min_length=32, repr=False)
+    pairing_key: str
+
+    def model_post_init(self, __context: Any) -> None:
+        if len(self.pairing_key) < 32:
+            raise ValueError("pairing key must be at least 32 characters")
+
+    def __repr_args__(self) -> Any:
+        return (
+            (name, value)
+            for name, value in super().__repr_args__()
+            if name != "pairing_key"
+        )
 
 
-class Descriptor(BaseModel):
+class Descriptor(BridgeModel):
     """Native app's pairing declaration."""
 
     protocol: int
@@ -38,7 +51,7 @@ class Descriptor(BaseModel):
     manifest: AppManifest
 
 
-class AppCandidate(BaseModel):
+class AppCandidate(BridgeModel):
     """An available native app, in the existing GUI shape."""
 
     candidate_id: str
@@ -51,7 +64,7 @@ class AppCandidate(BaseModel):
     reason: str | None = None
 
 
-class AppLink(BaseModel):
+class AppLink(BridgeModel):
     """A connection card, without credentials."""
 
     app_id: AppId
@@ -65,7 +78,7 @@ class AppLink(BaseModel):
     last_seen_at: datetime | None = None
 
 
-class SavedLink(BaseModel):
+class SavedLink(BridgeModel):
     """Bridge-owned metadata; PPMA keeps manifests and credential hashes itself."""
 
     link: AppLink
@@ -74,7 +87,7 @@ class SavedLink(BaseModel):
     space: str
 
 
-class NativeStatus(BaseModel):
+class NativeStatus(BridgeModel):
     """Observed live stream state from the app's client."""
 
     linked: bool

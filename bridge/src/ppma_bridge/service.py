@@ -5,8 +5,6 @@ from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from pydantic import ValidationError
-
 from ppma_bridge.local import BridgeError, LinkStore, discover, local_url, request
 from ppma_bridge.models import (
     AppCandidate,
@@ -34,7 +32,7 @@ class BridgeService:
                     "GET", record.address + "/_ppma/descriptor", record.pairing_key, pairing=True
                 )
             )
-        except ValidationError as exc:
+        except ValueError as exc:
             raise BridgeError("The App returned an invalid pairing descriptor.", 422) from exc
         if descriptor.manifest.app != record.app_id:
             raise BridgeError("The App identity does not match its discovery record.", 422)
@@ -104,7 +102,7 @@ class BridgeService:
                 ):
                     card.status = "connected"
                     card.status_detail = "App command stream is connected to PPMA."
-            except (BridgeError, ValidationError, TypeError):
+            except (BridgeError, ValueError, TypeError):
                 pass
             return card
 

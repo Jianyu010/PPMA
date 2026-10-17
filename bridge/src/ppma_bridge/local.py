@@ -7,7 +7,6 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import ValidationError
 
 from ppma_bridge.models import Discovery, SavedLink
 
@@ -57,7 +56,7 @@ def discover(root: Path) -> list[Discovery]:
             record = Discovery.model_validate_json(file.read_text(encoding="utf-8"))
             record.address = local_url(record.address)
             records.append(record)
-        except (OSError, ValueError, ValidationError, BridgeError):
+        except (OSError, ValueError, BridgeError):
             continue
     return records
 
@@ -91,7 +90,7 @@ class LinkStore:
                 self.links = {
                     key: SavedLink.model_validate(value) for key, value in raw.items()
                 }
-            except (OSError, ValueError, ValidationError):
+            except (OSError, ValueError):
                 self.links = {}
 
     def save(self) -> None:
