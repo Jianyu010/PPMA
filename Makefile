@@ -9,9 +9,9 @@ PPMA_UV_LOCK ?= --locked
 RUN := uv run $(PPMA_UV_LOCK)
 
 .DEFAULT_GOAL := check
-.PHONY: check lint fmt types arch test hygiene secrets nightly soak conformance-fake conformance-default contracts contracts-check contracts-breaking conformance contracts-ts
+.PHONY: check lint fmt types arch test hygiene secrets nightly soak conformance-fake conformance-default contracts contracts-check contracts-breaking conformance contracts-ts review-tool-test
 
-check: lint types arch test conformance-fake conformance-default contracts-check contracts-breaking ## Full gate = CI
+check: lint types arch test review-tool-test conformance-fake conformance-default contracts-check contracts-breaking ## Full gate = CI
 
 lint: ## Lint + formatting check (ruff)
 	$(RUN) ruff check .
@@ -29,6 +29,9 @@ arch: ## Import boundaries (AGENTS.md §4 invariants 3-7, layer order)
 
 test: ## Unit + integration tests, fake adapters only
 	$(RUN) pytest
+
+review-tool-test: ## Unit tests of the OpenCode PR reviewer (tools/opencode-review, stdlib only)
+	cd tools/opencode-review && python3 -m unittest discover -q tests
 
 # ---- Layered CI beyond `make check` (ADR-0021, amended 2026-10-16). Tier 1 also runs `hygiene`
 # and `secrets`; tier 5 (`nightly`) runs on main. The fixture scenario gate (tier 3) is gone (#278).

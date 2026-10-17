@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# install-runner <instance> <owner/repo>
+# Download the official GitHub Actions runner (checksum-verified), register it with ONE
+# repository using a registration token read from stdin, and enable it under runner-ctl.
+#
+# Get the token on the admin machine and pipe it in, so it never appears on screen:
+#   gh api -X POST repos/OWNER/REPO/actions/runners/registration-token --jq .token \
+#     | ssh jump@hp-laptop '~/opencode-review/runner/install-runner <instance> OWNER/REPO'
+set -euo pipefail
+export PATH=/usr/local/bin:/usr/bin:/bin
+inst=${1:?usage: install-runner <instance> <owner/repo>}
+repo=${2:?usage: install-runner <instance> <owner/repo>}
+[[ $inst =~ ^[a-z0-9-]+$ ]] || { echo "instance name: lowercase letters, digits, dash" >&2; exit 2; }
+[[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "bad repo: $repo" >&2; exit 2; }
+APP=/home/jump/opencode-review
+DIR=/home/jump/gh-runner/$inst
+IFS= read -r token
+[[ $token =~ ^[A-Z0-9]{20,64}$ ]] || {
+  echo "stdin is not a runner registration token (did the token API call fail? e.g. org policy" >&2
+  echo "'Repository level self-hosted runners are disabled')" >&2; exit 2; }
+
+if [[ ! -f $DIR/run.sh ]]; then
+  rel=$(curl -fsSL https://api.github.com/repos/actions/runner/releases/latest)
+  ver=$(jq -r .tag_name <<<"$rel"); ver=${ver#v}
+  pkg=actions-runner-linux-x64-$ver.tar.gz
+  # The release notes publish one SHA-256 per package: <!-- BEGIN SHA linux-x64 -->hash<!-- END SHA linux-x64 -->
+  want=$(jq -r .body <<<"$rel" | sed -n 's/.*<!-- BEGIN SHA linux-x64 -->\([0-9a-f]\{64\}\)<!-- END SHA linux-x64 -->.*/\1/p')
+  [[ ${#want} -eq 64 ]] || { echo "could not read the published checksum for $pkg" >&2; exit 1; }
+  cache=/home/jump/gh-runner/.cache; mkdir -p "$cache" "$DIR"
+  # Download through the API asset endpoint: it redirects to release-assets.githubusercontent.com,
+  # which works from the box even when github.com itself is blocked.
+  asset=$(jq -r --arg n "$pkg" '.assets[] | select(.name == $n) | .url' <<<"$rel")
+  # A leftover .part from an interrupted download must never replace a complete tarball.
+  if [[ ! -f $cache/$pkg ]]; then
+    curl -fsSL --http1.1 --retry 5 -C - -H "Accept: application/octet-stream" \
+      -o "$cache/$pkg.part" "$asset"
+    mv "$cache/$pkg.part" "$cache/$pkg"
+  fi
+  got=$(sha256sum "$cache/$pkg" | cut -d' ' -f1)
+  [[ $got == "$want" ]] || { echo "checksum mismatch for $pkg" >&2; rm -f "$cache/$pkg"; exit 1; }
+  tar -xzf "$cache/$pkg" -C "$DIR"
+  echo "runner $ver extracted to $DIR (sha256 verified)"
+fi
+
+# Environment for every job on this runner (read at startup). Review tuning (model,
+# deadline, budgets) lives in ~/opencode-review/settings.env instead, read on every run.
+cat >"$DIR/.env" <<EOF
+LANG=C.UTF-8
+OPENCODE_REVIEW_HOME=/home/jump/opencode-review
+REVIEW_LLM_BASE_URL=http://127.0.0.1:18081/v1
+EOF
+"$APP/runner/runner-ctl" stop "$inst" >/dev/null 2>&1 || true
+"$APP/runner/runner-sandbox" "$inst" ./config.sh --unattended --replace \
+  --url "https://github.com/$repo" --token "$token" \
+  --name "hp-laptop-$inst" --labels opencode-review --work _work
+"$APP/runner/runner-ctl" start "$inst"
+echo "registered hp-laptop-$inst for $repo and started it"
