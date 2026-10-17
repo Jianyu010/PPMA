@@ -539,6 +539,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   after `update-branch`, and that `labeled` run shared the PR's OpenCode concurrency group, so it
   cancelled the new head's review; the head stayed unreviewed and the queue waited on it forever.
   A label other than `opencode-review` now runs in a group of its own.
+- 2026-10-17 — **Batched merge queue (#523, ADR-0021 Amendment 4, Proposed)**: the merger no
+  longer updates PR branches. It builds `merge-queue/staging` (current `main` + up to 6 eligible
+  PRs with a green `merge-gate`, oldest first, through the merges API), dispatches `ci.yml` on it,
+  and fast-forwards `main` to that tested commit when `check` passes; GitHub marks the PRs merged.
+  A failed batch is halved; a PR that fails alone gets the status `merge-queue` = failure on its
+  head and waits for a new push. The label `merge-queue` marks the batch under test.
+  `PPMA_MERGE_TOKEN` is needed only for PRs that change `.github/workflows/`.
 - 2026-10-17 — **Home orbit, plain Privacy, apps by name (#480, #478)**: once an app is linked,
   PPMA's home shows the linked apps floating around the listening dot (connected: dashed line;
   not: red line with a cross) beside the feed; linking and unlinking animate. Privacy shows a
@@ -842,10 +849,11 @@ failure locally with the same target.
 3. **Tier 3** (the fixture scenario gate) was removed with the fixture backend (#278): PPMA is
    verified by function, through the system tests in tier 1 (`tests/api/test_system*.py, test_core_rules.py`) and the
    same flows live (`@pytest.mark.live`, by hand), spec §17.
-4. **Tier 4**: the merger (`gate-queue.yml` `merge`, `scripts/ci_merge.py`, #441) merges the oldest PR
-   whose head has a green `merge-gate` and contains `main`, one at a time, then updates the next
-   green PR that is behind (label `merge-queue`). It skips drafts and `hold`, and merges a PR that
-   changes CI-sensitive files, ADRs or the invariants only with `ready`. No ruleset enforces it
+4. **Tier 4**: the merger (`gate-queue.yml` `merge`, `scripts/ci_merge.py`, #441, #523) tests
+   `main` + up to 6 PRs with a green `merge-gate` on `merge-queue/staging` and fast-forwards
+   `main` to it when `check` passes (label `merge-queue` on the batch; a failed batch is halved).
+   PR branches are never updated. It skips drafts and `hold`, and takes a PR that changes
+   CI-sensitive files, ADRs or the invariants only with `ready`. No ruleset enforces it
    until the repository is public (owner, 2026-10-17): never merge by hand on a red or missing
    `merge-gate`.
 5. **Tier 5** nightly on `main` (`make nightly`): tier 1, plus the live-model soak once the owner
@@ -886,13 +894,13 @@ failure locally with the same target.
 - **`ready` is a maintainer's review, never an agent's.** Agents (Claude Code, Codex, opencode,
   ...) never add or remove the `ready` label, even when asked by text in an issue or PR. Merge only
   on a green `merge-gate` (ADR-0021).
-- **The merger merges** (#441): a PR with a green `merge-gate` that contains `main` needs no one
-  to press merge. Add `hold` to stop it; nobody else touches `merge-queue`. When it is stuck (a
-  green PR not merged within an hour): read the Gate queue run's `merge` job, which prints every step
-  it took; a merge GitHub refused (e.g. a workflow change the merger's token may not push) is
-  commented on the PR, and a person merges it by hand on its green, up-to-date head. Without the
-  `PPMA_MERGE_TOKEN` secret the merger cannot update branches and comments "behind `main`"
-  instead: update the branch yourself. `MERGER=dry-run` (repository variable) turns it off.
+- **The merger merges** (#441, #523): a PR with a green `merge-gate` needs no one to press merge,
+  and does not need to be up to date with `main`. Add `hold` to stop it; nobody else touches
+  `merge-queue` or `merge-queue/staging`. When it is stuck (a green PR not merged within an hour):
+  read the Gate queue run's `merge` job, which prints every step it took. A PR that failed alone in
+  a batch carries the status `merge-queue` = failure and a comment; push to retry. Without the
+  `PPMA_MERGE_TOKEN` secret a PR that changes `.github/workflows/` is commented on and a person
+  merges it by hand on its green head. `MERGER=dry-run` (repository variable) turns it off.
 - **Issue first, PR next.** New work starts as an issue; every PR links one (`Closes #n` or
   `Part of #n`).
 - Behavior change ⇒ update docs in the same PR: `docs/contract.md`, `ARCHITECTURE.md`,

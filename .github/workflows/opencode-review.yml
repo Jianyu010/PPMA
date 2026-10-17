@@ -19,7 +19,7 @@ on:
   push:
     # Every branch push. Pushes already covered by a PR (open-PR branches, merged PRs)
     # are skipped by the script, so each change is reviewed once.
-    branches: ['**', '!dependabot/**', '!gh-readonly-queue/**']
+    branches: ['**', '!dependabot/**', '!gh-readonly-queue/**', '!merge-queue/**']
   workflow_dispatch:
     inputs:
       pr:

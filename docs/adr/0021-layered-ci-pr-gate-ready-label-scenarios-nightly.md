@@ -316,3 +316,50 @@ releases. This amendment says how, and what each step replaces.
   dated section (`verify_release.py --plan`); it runs on a push that touches the version or the
   CHANGELOG, on a dispatch (the merger's, after its own merges) and daily, and a released version
   does nothing.
+
+## Amendment 4 (Proposed 2026-10-17, #523)
+
+Status: **Proposed**. Amends decision 4 (a green gate on a head behind `main` is stale) and
+Amendment 3 point 2 (the merger updates the oldest behind PR).
+
+**Why.** The merger merges only a head that contains the current `main`. After each merge every
+other green PR is behind, so it is updated and judged again, one at a time: N green PRs cost about
+N²/2 tier-1 runs on the hp-laptop runners, every PR branch is rewritten N times, and updating needs
+the owner's `PPMA_MERGE_TOKEN` (a push with the workflow token starts no workflows). The rule
+exists for one reason: two PRs that each pass can break `main` together. That reason needs the
+*combination* tested, not every PR branch rewritten.
+
+1. **`merge-gate` judges the PR's change.** It stays on the PR's head and says that this change
+   passed tier 1 and review. `main` moving no longer makes it stale, and the merger never updates
+   a PR branch.
+2. **What lands is tested as it lands.** The merger builds the branch `merge-queue/staging`:
+   the current `main`, then each eligible PR with a green `merge-gate` merged in (oldest first, at
+   most 6), through GitHub's merges API. It dispatches `ci.yml` on that branch (`check` on the
+   `ppma-ci` pool, the pool for PR code; a dispatch with the workflow token does start a run).
+   The merge commits name their PR and head, so the batch can be read back from the branch.
+3. **Green lands by fast-forward.** When `check` passes on the staging head and that head still
+   sits on the current `main` with every PR of the batch unchanged and eligible, `main` is moved
+   to that exact commit (no new merge commit). GitHub marks each PR merged because its head is now
+   in `main`. `main` only ever holds commits that tier 1 passed.
+4. **Red bisects.** A failed batch of more than one PR is rebuilt with its first half. A PR that
+   fails alone gets the commit status `merge-queue` = failure on its head and leaves the queue
+   until it is pushed again. A PR that conflicts with another PR of the batch is left out of that
+   batch; one that conflicts with `main` is told so, as before.
+5. **Stale batches are rebuilt.** If `main` moved (a person merged), a PR of the batch was
+   pushed, or it stopped being eligible, the next run rebuilds the branch; the running check is
+   cancelled by `ci.yml`'s concurrency group.
+
+**Consequences.**
+- One `check` run tests up to six PRs. A failure costs about log₂ of the batch size in extra runs.
+- `PPMA_MERGE_TOKEN` is needed only for PRs that change `.github/workflows/`: GitHub refuses a
+  commit that changes workflows from the workflow token, so without the merge token those PRs stay
+  out of batches and a person merges them. Everything else (staging branch, dispatch,
+  fast-forward, statuses) works with the workflow token. A fast-forward with that token starts no
+  push workflow on `main`, so CI does not re-run the tested commit and the merger dispatches the
+  contracts release itself, as before.
+- The dispatched run uses the staging branch's own `ci.yml`, as a `pull_request` run uses the PR's.
+  PRs that change workflows still need a person's `ready` before they enter a batch.
+- `main`'s history keeps a merge commit per PR (made by the merges API with the PR's title), as
+  the merge button did.
+- Decision 4's rule for the future ruleset changes: require `merge-gate` on the PR, not an
+  up-to-date branch (the merger guarantees that the combination was tested).
