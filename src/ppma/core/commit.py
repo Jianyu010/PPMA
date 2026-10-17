@@ -251,6 +251,7 @@ class Committer:
         timer_version: int | None = None,
         causation_id: str | None = None,
         correlation_id: str | None = None,
+        extra: Sequence[Delta] = (),
     ) -> Applied:
         """Record a trigger that could not be handled, so it is never a silent drop (PPMA#109).
 
@@ -258,21 +259,25 @@ class Committer:
         <reason>`` (readable through ``explain``) and appends a ``ppma.trigger_failed`` event
         (rendered by the ledger tap as ``failure``). When ``timer_key`` names a still-pending
         committed timer, that timer is marked ``failed`` in the same commit so it is never stuck
-        ``pending``.
+        ``pending``. ``extra`` is what the caller knows without the failed step (an outcome's
+        label, its answered work and its wake, #385): committed with the failure, the decision is
+        then ``update_state``.
         """
         at = self._clock()
         rationale = f"could not decide on {trigger} because {reason}"
+        kind = DecisionKind.UPDATE_STATE if extra else DecisionKind.NOOP
         changes: list[StateChange] = [
             StateChange(
                 key=records.decision_key(decision_id),
                 value={
-                    "kind": DecisionKind.NOOP.value,
+                    "kind": kind.value,
                     "rationale": rationale,
                     "basis": [{"kind": "failure", "ref": trigger, "note": reason}],
                     "trigger": trigger,
                 },
             )
         ]
+        changes.extend(_to_change(delta) for delta in extra)
         if timer_key is not None:
             timer = await self._state.get(space, timer_key)
             # Only the version that fired may be marked failed: a timer rescheduled meanwhile (same

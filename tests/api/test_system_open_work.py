@@ -3,7 +3,8 @@
 A command that gets no outcome by its deadline is ``silent``: the wake its silence causes shows
 the command's record in ``WOKE_BY`` and ``OPEN_WORK``, not a bare id. A finished record
 (``answered`` or ``silent``) is closed (``settled``) by the Commander decision that saw it, so it
-does not ride along in every later call.
+does not ride along in every later call. An outcome whose intake fails for good still records
+its label and answer and wakes the Commander (#385).
 """
 
 from datetime import UTC, datetime
@@ -15,6 +16,7 @@ import pytest
 from ppma.core.triggers import BACKGROUND, COMMAND_EXPIRY, SurfaceChangedTrigger, TimerTrigger
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskRequest
+from ppma.hyper_agent.ports.errors import PermanentInferenceError
 from ppma_contracts.envelope import Message
 from ppma_contracts.standard import UI_NOTIFY
 from tests.api import system_helpers as v0
@@ -130,3 +132,41 @@ async def test_an_answered_command_is_closed_by_the_decision_that_saw_the_answer
 
 async def _status_is(app: Any, command_id: str, status: str) -> bool:
     return await _status(app, command_id) == status
+
+
+def _extract_but_not_outcomes(request: AskRequest) -> dict[str, Any]:
+    """Extract answers for app events; the model fails for good on a ``command.outcome``."""
+    event = v0.block(request, "EVENT")
+    if isinstance(event, dict) and event.get("type") == "command.outcome":
+        raise PermanentInferenceError("the model returned garbage")
+    return v0.extract_title(request)
+
+
+@pytest.mark.anyio
+async def test_an_outcome_whose_intake_fails_keeps_its_label_answer_and_wake(
+    tmp_path: Path,
+) -> None:
+    agent = FakeAgent(
+        {"ingest.extract": _extract_but_not_outcomes, DECIDE: _nudge_once()}, clock=v0.utcnow
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
+        command = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
+
+        await v0.post(app, v0.outcome(command, status="rejected"))
+        # the failure stays on record ...
+        await v0.wait_for(lambda: v0.ledger_of_type(app, "ppma.trigger_failed"))
+        # ... and what the facade knows without a model is kept: the label, the timer, the wake
+        labels = await v0.records(app, "calibration/labels/")
+        assert labels[f"calibration/labels/{command.id}"]["status"] == "rejected"
+        timer = await v0.state_of(app).get(SPACE, f"scheduler/timers/expiry:{command.id}")
+        assert timer is not None
+        assert timer.value["status"] == "discarded"
+        await v0.wait_for(lambda: len(v0.requests_for(agent, DECIDE)) >= 2)
+        woke_by = v0.block(v0.requests_for(agent, DECIDE)[1], "WOKE_BY")
+        assert "answer" in woke_by["kinds"]
+        assert [(item["id"], item["status"]) for item in woke_by["work"]] == [
+            (command.id, "answered")
+        ]
+        assert woke_by["work"][0]["answer"]["status"] == "rejected"
