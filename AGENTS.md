@@ -968,6 +968,20 @@ failure locally with the same target.
   commented on the PR, and a person merges it by hand on its green head. A red `main` after a merge
   (a semantic break between two PRs) is fixed in an ordinary PR. `MERGER=dry-run` (repository
   variable) turns it off.
+- **CI protocol for agents: never skip CI** (#556). Every agent, on every PR:
+  1. Runs `make check` locally before pushing. Never `--no-verify`, never skip, xfail or delete a
+     failing test, never add an import-linter ignore or `# type: ignore` without a reason.
+  2. Marks the PR ready for review so tier 1 runs (drafts get no CI), then waits for it. A red
+     check is a real failure: reproduce it with its `make` target and fix it. A missing or pending
+     check is still queued or broken: find out which (the run's log, the runner), never read it
+     as "nothing ran". The billing-blocked Actions of early October are gone: CI runs on the
+     self-hosted runners (#342).
+  3. Answers every OpenCode review finding on the PR: fixes each must-fix finding and pushes (the
+     new head is reviewed again), replies to each suggestion with the fix or the reason not to.
+  4. Never merges by hand: no `gh pr merge`, no web merge button, no `--admin`, no merging on a
+     red or missing `merge-gate`. The merger merges a green PR on its own. When it is stuck, the
+     agent reads the Gate queue run's `merge` job and tells the owner; only a person merges by
+     hand (the refused-merge case above).
 - **Issue first, PR next.** New work starts as an issue; every PR links one (`Closes #n` or
   `Part of #n`).
 - Behavior change ⇒ update docs in the same PR: `docs/contract.md`, `ARCHITECTURE.md`,
