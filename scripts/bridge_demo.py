@@ -82,8 +82,8 @@ def start(path: Path, *, open_pages: bool) -> None:
     if not path.exists():
         raise RuntimeError("Run python -m scripts.bridge_demo setup once first.")
     root = path.parent
-    # Serialize starts only. stop() uses a cancellation marker plus a short state lock,
-    # so a stuck readiness probe can still be cancelled by the documented stop command.
+    # Serialize starts only. stop() can signal cancellation and then wait for this
+    # startup lock, so a stuck readiness probe remains cancellable.
     with launcher_lock(root / "startup.lock"):
         base, feed_port, app_ports, owner = _start_serialized(path, root)
 
@@ -283,16 +283,10 @@ def _start_serialized(
     return base, feed_port, app_ports, owner
 
 
-def stop_demo(path: Path) -> None:
-    """Request startup cancellation, stop the current owned snapshot, and reconcile state."""
-    root = path.parent
+def _stop_owned_snapshot(root: Path) -> None:
+    """Stop the currently tracked records while no new start can begin."""
     state = root / "processes.json"
     state_lock = root / "launcher.lock"
-    cancel = root / "stop-requested.json"
-    # Write cancellation before waiting for the state lock. A launch already inside its
-    # short critical section will save its record before we read the snapshot; later
-    # launches observe the marker and abort.
-    save(cancel, {"requested": True})
     with launcher_lock(state_lock, blocking=True):
         records = json.loads(state.read_text(encoding="utf-8")) if state.exists() else []
     try:
@@ -301,6 +295,34 @@ def stop_demo(path: Path) -> None:
         with launcher_lock(state_lock, blocking=True):
             current = json.loads(state.read_text(encoding="utf-8")) if state.exists() else []
             save(state, [record for record in current if alive(record)])
+
+
+def stop_demo(path: Path) -> None:
+    """Cancel an active startup if needed, then stop the owned stack under startup exclusion."""
+    root = path.parent
+    startup_lock = root / "startup.lock"
+    cancel = root / "stop-requested.json"
+
+    # Fast path: when no start is running, take the startup lock immediately so a new
+    # start cannot race this stop. No cancellation marker is needed in that case.
+    try:
+        with launcher_lock(startup_lock):
+            cancel.unlink(missing_ok=True)
+            _stop_owned_snapshot(root)
+            return
+    except RuntimeError as exc:
+        if str(exc) != "Another demo launcher command is already running.":
+            raise
+
+    # A start owns startup.lock. Ask it to abort; its readiness/launch checkpoints see
+    # this marker, clean up their partial records, and release startup.lock. Then wait
+    # for that release, take ownership of the lock, and reconcile any leftovers.
+    save(cancel, {"requested": True})
+    with launcher_lock(startup_lock, blocking=True):
+        try:
+            _stop_owned_snapshot(root)
+        finally:
+            cancel.unlink(missing_ok=True)
 
 
 def main() -> int:
