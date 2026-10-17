@@ -19,7 +19,7 @@ PRODUCTION_ROOTS = (
     "connectors/eventkit/src",
 )
 _NOSEC = re.compile(r"\bnosec\b", re.IGNORECASE)
-_QUALIFIED = re.compile(r"\bnosec\s+B\d{3}(?:\s*[, ]\s*B\d{3})*\b", re.IGNORECASE)
+_QUALIFIED = re.compile(r"^\s+B\d{3}\b", re.IGNORECASE)
 
 
 def scan(root: Path, roots: tuple[str, ...] = PRODUCTION_ROOTS) -> list[str]:
@@ -40,9 +40,12 @@ def scan(root: Path, roots: tuple[str, ...] = PRODUCTION_ROOTS) -> list[str]:
                     for token in tokenize.generate_tokens(stream.readline):
                         if token.type != tokenize.COMMENT:
                             continue
-                        if _NOSEC.search(token.string) and not _QUALIFIED.search(token.string):
-                            label = path.relative_to(root).as_posix()
-                            problems.append(f"{label}:{token.start[0]}: nosec needs explicit B-rule")
+                        for marker in _NOSEC.finditer(token.string):
+                            if not _QUALIFIED.match(token.string[marker.end():]):
+                                label = path.relative_to(root).as_posix()
+                                problems.append(
+                                    f"{label}:{token.start[0]}: nosec needs explicit B-rule"
+                                )
             except (OSError, SyntaxError, UnicodeError, tokenize.TokenError) as exc:
                 label = path.relative_to(root).as_posix()
                 problems.append(f"{label}: cannot inspect comments ({type(exc).__name__})")
