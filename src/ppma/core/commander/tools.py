@@ -111,10 +111,11 @@ def check_command(
     manifest = manifests.get(target)
     if manifest is None:
         if target in STANDARD_TYPES or target.partition(".")[0] in RESERVED_NAMESPACES:
-            # #428: the command went into `target`; say so, so the next wake can fix it
+            # #428: a message type went into `target`; say so, so the next wake can fix it
+            what = "a command (`type`)" if _is_command(target) else "a reserved message type"
             return (
                 f"no app '{target}' is registered: `target` is an app id from TOOLS, "
-                f"and '{target}' is a command (`type`)"
+                f"and '{target}' is {what}"
             )
         return f"no app '{target}' is registered"
     standard = STANDARD_TYPES.get(type_)
@@ -133,6 +134,11 @@ def check_command(
     if manifest.tool(type_) is None:
         return f"app '{target}' does not declare tool '{type_}'"
     return None
+
+
+def _is_command(type_: str) -> bool:
+    standard = STANDARD_TYPES.get(type_)
+    return standard is not None and standard.kind is Kind.COMMAND
 
 
 def _first_error(exc: ValidationError) -> str:

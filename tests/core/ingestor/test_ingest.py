@@ -905,3 +905,17 @@ def test_an_inline_resource_without_a_media_type_takes_the_uri_s() -> None:
     assert attachment.mime_type == "image/jpeg"
     (plain,) = prompts.attachments_of([ResourceRef(uri="notes://page/7")])
     assert plain.mime_type == "application/octet-stream"
+
+
+async def test_a_ppma_event_names_no_app_it_came_in() -> None:
+    # #434 review: a mission report is a `ppma.*` event; `ppma` is no app to tell the user in.
+    ingestor, _, _ = build(
+        {
+            "ingest.extract": extract(record("fact", "The plan has no gaps")),
+            "ingest.jurisdiction": jurisdiction(observe(0, 0.8)),
+        }
+    )
+    report = message(kind="ppma.mission_reported", app="ppma", payload={"report": "No gaps."})
+    proposal = await ingestor.ingest(SPACE, report, skip_gate=True, decision_id=DECISION)
+    wake = delta(proposal, f"surface/wake/{DECISION}")
+    assert not [ref for ref in wake["refs"] if ref.startswith("from:")]

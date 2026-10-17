@@ -84,3 +84,10 @@ def test_a_command_name_as_target_says_target_is_an_app() -> None:
         "no app 'ui.ask' is registered: `target` is an app id from TOOLS, "
         "and 'ui.ask' is a command (`type`)"
     )
+
+
+def test_an_event_type_as_target_is_not_called_a_command() -> None:
+    assert check_command("user.request", "ui.ask", {"question": "?"}, MANIFESTS) == (
+        "no app 'user.request' is registered: `target` is an app id from TOOLS, "
+        "and 'user.request' is a reserved message type"
+    )

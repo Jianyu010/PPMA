@@ -139,7 +139,8 @@ event of the waking commit came in is not checked by rule 13. Telling or asking 
 app where the thing happened is the user being told, as decision 4 already allows for that app's
 own information. Every wake record names those apps (`from:<app>` refs, rendered as `came_in`
 in `WOKE_BY`), and the decide framing tells the model to send `ui.*` there. A `ui.*` command to
-any other app is checked as before, and so is every effect command.
+any other app is checked as before, and so is every effect command. So is a plan's `ui.*`
+step: it fires later, on a timer, where no event came in.
 
 **Consequences.** The event's app may receive, in the model's wording, details from other
 sources (another app's information, an import) that it was not cleared for. That is the price of
