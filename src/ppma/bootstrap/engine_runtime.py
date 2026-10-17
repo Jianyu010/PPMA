@@ -345,7 +345,7 @@ class EngineManager:
                 self._config[slot] = config
                 if config["kind"] is not None:
                     try:
-                        secret = self._secrets.get(slot) if config["kind"] == "openai" else None
+                        secret = await asyncio.to_thread(self._secrets.get, slot) if config["kind"] == "openai" else None
                         self._has_key[slot] = bool(secret)
                         self.agent.replace(slot, self._guarded(config, self._build(config, secret)))
                         self._status[slot] = "untested"
