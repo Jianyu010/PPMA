@@ -272,3 +272,28 @@ async def test_invalid_event_is_retained_while_other_facts_and_cursor_advance(
     finally:
         runtime.close()
         await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_pending_record_retains_the_actual_provider_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    north, upstream = North(), FakeCalendar()
+    upstream.edit("bad", start={"dateTime": "invalid"})
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+
+    async def unavailable(identifier: str) -> dict[str, Any]:
+        raise ProviderError(503, "Synthetic provider outage")
+
+    try:
+        with pytest.raises(ProviderError, match="queued for retry"):
+            await connector.sync()
+        monkeypatch.setattr(connector.api, "get", unavailable)
+        with pytest.raises(ProviderError) as exc:
+            await connector.sync()
+        assert exc.value.status == 503
+        with runtime.transaction() as conn:
+            assert conn.execute("SELECT count(*) FROM gcal_pending").fetchone()[0] == 1
+    finally:
+        runtime.close()
+        await client.aclose()

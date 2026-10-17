@@ -14,7 +14,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response
 
 from ppma_bridge.client import ContractClient
-from ppma_bridge.connector_specs import ConnectorDefinition, ConnectorSpec
+from ppma_bridge.connector_specs import ConnectorDefinition, ConnectorSpec, IncompleteSync
 from ppma_bridge.google.auth import AuthorizationError
 from ppma_bridge.google.http import GoogleHTTP, ProviderError, Tokens
 from ppma_bridge.local import DEFAULT_SPACE
@@ -154,6 +154,9 @@ class HostedConnector:
                 try:
                     if await self.sensor.sync():
                         self._status("ok", "Upstream sync is current.")
+                    backoff = self.spec.poll_interval
+                except IncompleteSync as exc:
+                    self._status("degraded", str(exc))
                     backoff = self.spec.poll_interval
                 except AuthorizationError:
                     self._status("disconnected", "Upstream authorization needs renewed consent.")
