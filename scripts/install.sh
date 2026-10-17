@@ -145,7 +145,7 @@ unzip -q "$CACHE_DIR/$ZIP" -d "$WORK/electron"
 copy_shell() { # $1 = resources dir
   rm -rf "$1/app" "$1/default_app.asar"
   mkdir -p "$1/app"
-  cp "$SRC/desktop/package.json" "$SRC/desktop/main.js" "$SRC/desktop/preload.js" "$SRC/desktop/sidecar.js" \
+  cp "$SRC/desktop/package.json" "$SRC/desktop/main.js" "$SRC/desktop/preload.js" "$SRC/desktop/sidecar.js" "$SRC/desktop/logfile.js" \
     "$SRC/desktop/trayTemplate.png" "$SRC/desktop/trayTemplate@2x.png" "$1/app/"
 }
 
