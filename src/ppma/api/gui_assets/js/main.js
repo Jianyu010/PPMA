@@ -1,17 +1,21 @@
-// App frame: the feed fills the window; a gear in the bottom-left corner opens a two-item menu,
+// App frame: the feed fills the window; a gear in the bottom-left corner opens the settings menu,
 // and each item opens a settings sheet over the feed.
 
 import { onSourceChange, setSetupToken, sources } from "./client.js";
 import { renderApps } from "./apps.js";
+import { renderBackup } from "./backup.js";
 import { fill, h, icon } from "./dom.js";
 import { renderFeed } from "./feed.js";
 import { renderImport } from "./imports.js";
 import { renderModel } from "./model.js";
+import { renderPrivacy } from "./privacy.js";
 
 const PAGES = {
   model: { title: "Configure your model", render: renderModel },
   apps: { title: "Link your apps", render: renderApps },
+  privacy: { title: "Privacy", render: renderPrivacy },
   import: { title: "Import", render: renderImport },
+  backup: { title: "Backup and export", render: renderBackup },
 };
 
 async function boot() {
@@ -56,7 +60,9 @@ async function boot() {
   menu.append(
     menuItem("cpu", "Configure your model", "Main agent and System-1", () => openSheet("model")),
     menuItem("link", "Link your apps", "Connect apps through the bridge", () => openSheet("apps")),
+    menuItem("shield", "Privacy", "What apps and engines may see", () => openSheet("privacy")),
     menuItem("import", "Import", "Bring in what you already have", () => openSheet("import")),
+    menuItem("archive", "Backup and export", "Keep a copy, take your data out", () => openSheet("backup")),
   );
 
   function menuItem(iconName, label, sub, onclick) {

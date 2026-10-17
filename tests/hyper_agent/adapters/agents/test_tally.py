@@ -8,15 +8,20 @@ import pytest
 
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
-from ppma.hyper_agent.adapters.agents.tally import TallyAgent
+from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent, TallyAgent
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore, ReplayMiss
 from ppma.hyper_agent.ports import (
     AnswerShapeError,
     AskAnswer,
     AskRequest,
+    BudgetExhaustedError,
     ContextBlock,
+    EngineTrust,
     JsonShape,
+    NotClearedError,
     TransientInferenceError,
+    TrustLevel,
     Usage,
 )
 
@@ -70,9 +75,16 @@ def test_live_mode_counts_every_answer_as_live() -> None:
     }
     assert snapshot["hits"]["asks"] == 0
     assert snapshot["misses"] == 0
-    assert snapshot["failures"] == {"transient": 0, "permanent": 0}
+    assert snapshot["failures"] == {"transient": 0, "permanent": 0, "not_cleared": 0}
     assert snapshot["tasks"] == {
-        "ingest.gate": {"live": 2, "hits": 0, "calls": 2, "transient": 0, "permanent": 0}
+        "ingest.gate": {
+            "live": 2,
+            "hits": 0,
+            "calls": 2,
+            "transient": 0,
+            "permanent": 0,
+            "not_cleared": 0,
+        }
     }
     assert tally.name == "costly"
 
@@ -122,7 +134,7 @@ def test_failed_asks_are_counted_by_kind_and_re_raised() -> None:
         asyncio.run(tally.ask(_request()))
     asyncio.run(tally.ask(_request()))
     snapshot = tally.snapshot()
-    assert snapshot["failures"] == {"transient": 1, "permanent": 1}
+    assert snapshot["failures"] == {"transient": 1, "permanent": 1, "not_cleared": 0}
     assert snapshot["live"]["asks"] == 1
     assert snapshot["tasks"]["ingest.gate"] == {
         "live": 1,
@@ -130,7 +142,20 @@ def test_failed_asks_are_counted_by_kind_and_re_raised() -> None:
         "calls": 1,
         "transient": 1,
         "permanent": 1,
+        "not_cleared": 0,
     }
+
+
+def test_an_engine_refusal_counts_as_permanent_and_not_cleared() -> None:
+    """Over-blocking is measurable (ADR-0033, #437): a ``NotClearedError`` is counted apart."""
+    engine = FakeAgent({"ingest.gate": {"verdict": "noise"}}, clock=lambda: FIXED_TIME)
+    tally = TallyAgent(ClearedAgent(engine, EngineTrust.of(TrustLevel.CLOUD)))
+    with pytest.raises(NotClearedError):
+        asyncio.run(tally.ask(_request()))
+    snapshot = tally.snapshot()
+    assert snapshot["failures"] == {"transient": 0, "permanent": 1, "not_cleared": 1}
+    assert snapshot["tasks"]["ingest.gate"]["not_cleared"] == 1
+    assert engine.requests == []
 
 
 def test_an_agent_counted_over_the_tally_adds_to_it() -> None:
@@ -141,3 +166,65 @@ def test_an_agent_counted_over_the_tally_adds_to_it() -> None:
     asyncio.run(tally.ask(_request()))
     assert tally.snapshot()["live"]["asks"] == 2
     assert mission.name == "fake"
+
+
+class _Down:
+    """A live agent that fails every attempt transiently."""
+
+    name = "down"
+
+    def __init__(self) -> None:
+        self.attempts = 0
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        self.attempts += 1
+        raise TransientInferenceError("engine down")
+
+
+def test_the_cap_refuses_attempts_past_max_calls() -> None:
+    cap = CallCap(2)
+    tally = TallyAgent(CappedAgent(_Costly(), cap), cap=cap)
+    asyncio.run(tally.ask(_request("a")))
+    asyncio.run(tally.ask(_request("b")))
+    with pytest.raises(BudgetExhaustedError, match="cap of 2 model calls"):
+        asyncio.run(tally.ask(_request("c")))
+    snapshot = tally.snapshot()
+    assert snapshot["cap"] == {"max_calls": 2, "sent": 2, "refused": 1}
+    assert snapshot["live"]["calls"] == 2
+
+
+def test_failed_attempts_and_retries_count_against_the_cap() -> None:
+    """Under the call policy every retry is an attempt; a night that keeps failing still stops."""
+    from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent
+
+    async def no_sleep(_: float) -> None:
+        return None
+
+    down = _Down()
+    cap = CallCap(3)
+    policy = CallPolicyAgent(
+        CappedAgent(down, cap), clock=lambda: FIXED_TIME, policy=CallPolicy(), sleep=no_sleep
+    )
+    tally = TallyAgent(policy, cap=cap)
+    with pytest.raises(BudgetExhaustedError):
+        asyncio.run(tally.ask(_request("a")))
+    assert down.attempts == 3
+    assert cap.render() == {"max_calls": 3, "sent": 3, "refused": 1}
+    with pytest.raises(BudgetExhaustedError):
+        asyncio.run(tally.ask(_request("b")))
+    assert down.attempts == 3, "nothing is sent once the cap is spent"
+
+
+def test_a_missions_agent_is_under_the_same_cap() -> None:
+    cap = CallCap(1)
+    tally = TallyAgent(_Costly(), cap=cap)
+    mission = tally.over(_Costly())
+    asyncio.run(mission.ask(_request("a")))
+    with pytest.raises(BudgetExhaustedError):
+        asyncio.run(mission.ask(_request("b")))
+
+
+def test_no_cap_by_default() -> None:
+    assert TallyAgent(_Costly()).snapshot()["cap"] is None
+    with pytest.raises(ValueError, match="max_calls"):
+        CallCap(-1)

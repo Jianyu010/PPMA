@@ -259,3 +259,55 @@ releases. This amendment says how, and what each step replaces.
   adopts the same amendment (ppma-health-suite#178).
 - Settled while building: the soak's model and its call cap (#442); the suite credential
   (#443). The release commit lands through a release PR (point 4), not a direct push.
+
+### Amendment 3 as built
+
+- **Point 2 (#441).** The merger is the `merge` job of `gate-queue.yml`, in its own script
+  (`scripts/ci_merge.py`, which applies the automatic route's "needs a person" rule from
+  `ci_gate.py` without changing that shared script). The queue's front carries the label
+  `merge-queue`, so "one at a time" survives between runs: while the front is being judged again no
+  other PR is updated. Three things the amendment did not say: (a) a PR that only a person may pass
+  (CI-sensitive, ADR or invariant changes) merges with `ready` but is never updated by the merger,
+  because an update drops `ready`; it is told to update instead. (b) A branch update or a merge made
+  with the workflow's `GITHUB_TOKEN` starts no workflows, so an updated branch would never be judged
+  again. Updating therefore needs a token the owner provides (`PPMA_MERGE_TOKEN`, a fine-grained
+  token on this repository with read and write on contents, pull requests, issues, actions and
+  workflows, and read on commit statuses); without it the merger merges with the workflow token and
+  comments once per head on behind PRs. A merge with the workflow token also starts no push workflow
+  on `main`, so after such a merge the merger dispatches the contracts release itself (a merge with
+  the merge token starts the release's own push trigger). (c) GitHub starts no `pull_request`
+  workflow for a PR that conflicts with its base, so such a PR would sit with no tier 1 at all; the
+  merger comments once per head asking for `main` to be merged in.
+- **Two workflow files (#500).** GitHub lists every job of a PR's `pull_request_target` run on
+  the PR, so jobs that only run on other events showed there as skipped checks. `gate.yml` keeps
+  only that run (`guard`, with `finish` as its last step); `revoke`, the automatic route and the
+  merger are `gate-queue.yml`, whose `workflow_run`, schedule and dispatch runs belong to `main`'s
+  commit. The merger now wakes when a Gate run ends (it used to run on the `ready`, `hold` and
+  ready-for-review events of that same run). Decision 3 is unchanged: both files run `main`'s
+  scripts and no PR code. In the same change a tier-1 run that *starts* stopped waking the queue:
+  `revoke` setting the gate pending at every start was two runner jobs per push, nearly always on a
+  head whose gate was already pending. Only an unsuccessful end fails the gate now, and the merger
+  checks the tier-1 runs on the head itself (with the workflow's token, which can read checks; the
+  merge token is not given the Checks permission) before it trusts a green gate, so a re-run or a hygiene
+  re-check on a green head holds the merge until it passes. (`ci_gate.py`'s docstring still
+  describes the start case; the script is shared with the suite and its `revoke` still handles
+  it.)
+- **Point 3 (#442).** The `soak` job is in `nightly.yml` but runs only when the owner sets the
+  repository variable `SOAK_NIGHTLY=true` (or a dispatch asks for it). The owner's choice of
+  model was still open while it was built, so everything is a repository variable, with these
+  defaults: `claude-code` with `claude-sonnet-5-5` (not `openai` through the box's gateway;
+  `SOAK_AGENT=openai` with `SOAK_LLM_BASE_URL` selects that), a cap of 300 model calls a night,
+  and the `ppma-gate` pool (not a dedicated `ppma-soak` runner; `SOAK_RUNNER` names one once it
+  exists). Turning it on needs a `claude` login for the runner's user on hp-laptop. The cap
+  counts every attempt at the engine edge, under the call policy (failed attempts and retries
+  included): past it every attempt is refused as `BudgetExhaustedError`, the soak skips the phases
+  still to come, and its `call_cap` check fails the night.
+- **Point 4 (#443), first step.** The release runs from `main` with no tag push, but nothing
+  opens the release PR yet: a person bumps `contracts/pyproject.toml` and dates the CHANGELOG
+  section in an ordinary PR. A PR opened or a branch pushed with the workflow's `GITHUB_TOKEN`
+  starts no workflows, so a bot-opened release PR would get neither tier 1 nor the review until a
+  credential other than that token exists (the owner sets it, like the suite credential). The
+  job releases `main`'s head when its version has no tag, is newer than the newest tag and has a
+  dated section (`verify_release.py --plan`); it runs on a push that touches the version or the
+  CHANGELOG, on a dispatch (the merger's, after its own merges) and daily, and a released version
+  does nothing.

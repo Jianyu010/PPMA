@@ -1,7 +1,8 @@
 # PPMA app: the GUI shell and the seams it expects
 
-Status: shell built (feed, model setup, linked apps, import); import is live (#354), the other
-backends are pending. Tracker #283.
+Status: shell built (feed, model setup, linked apps, privacy, import, backup and export); import
+(#354), privacy (#433) and backup and export (#464) are live, the other backends are pending.
+Tracker #283.
 Screens: #286 feed, #287 model setup, #288 apps, #345 import. Backends: #289 HyperAgent v0 (PR #325),
 #290 bridge v0, #137 bridge inbox. Shell decision: ADR-0027. Install: #284 (`scripts/install.sh`).
 
@@ -15,10 +16,12 @@ these routes answer with these shapes, and the GUI works with no GUI change.**
 | **Feed** (home) | opening PPMA | PPMA's notices, questions and briefs, newest first, questions that need you on top. Answer, dismiss, "Why?". Empty state on day one: "PPMA is listening" + *Link your apps*. |
 | **Configure your model** | gear (bottom-left) → first item | Main agent: *Claude Code*, *Codex*, *opencode* (logged-in local CLIs) or *API: URL + API key* (+ model). Save, Test connection, status light. Checkbox *Include a System-1 model* → its own URL + key + model. |
 | **Link your apps** | gear → second item | Gray dashed `+` tile. `+` lists compatible apps (this computer, network, bridge connectors) or *Add by address*. Each linked app is a tile with a light: 🟢 connected, 🟠 disconnected, 🔴 not supported. Tile → details, Unlink. |
-| **Import** | gear → third item | A dashed drop zone (or *choose a file*) and the formats PPMA reads (calendar, spreadsheet, notes, PPMA backup), then past imports with status (queued / importing / done / failed) and how many facts came in. |
+| **Privacy** | gear → third item | *Questions for you*: each pending flow as an ask-once question ("Allow health details in Calendar?" *Allow fully* / *Never*). *What each app may receive*: the pinned clearances (Allowed / Never / Ask me) and *Add*. *How sensitive each event is*: every registered event type with its label (the app's, or the owner's choice). *What your AI engines may see*: per configured engine, its trust level and cleared labels. |
+| **Import** | gear → fourth item | A dashed drop zone (or *choose a file*) and the formats PPMA reads (calendar, spreadsheet, notes, PPMA backup), then past imports with status (queued / importing / done / failed) and how many facts came in. |
+| **Backup and export** | gear → fifth item | *Export*: *Export as zip* downloads the space, with a plain warning that the zip is not encrypted. *Automatic backup*: the last run (when, worked or failed and why, which copy stands), the location, and whether it is on the same disk as PPMA's data; in the desktop app, *Move to another disk…*. How to restore (`ppma restore`). |
 
 The title bar shows **Connected / Partly connected / Preview**: how many of the three areas below
-a live backend answered (hover for which): engines, apps, feed and imports.
+a live backend answered (hover for which): engines, apps, feed, imports, flow and backup.
 
 ## 2. How it is built
 
@@ -47,8 +50,9 @@ a live backend answered (hover for which): engines, apps, feed and imports.
 
 ## 3. The seams
 
-PPMA itself already serves three local observation reads under the same prefix (`/_local/ledger`,
-`/_local/status`, `POST /_local/settle`; docs/contract.md §11, ADR-0031); the GUI doesn't use them.
+PPMA itself already serves four local observation reads under the same prefix (`/_local/ledger`,
+`/_local/status`, `POST /_local/settle`, `/_local/export`; docs/contract.md §11, ADR-0031,
+ADR-0035); the GUI reads `/_local/status` and `/_local/export` on its Backup and export page (§3.6).
 
 All routes are PPMA's **local** API (`/_local/*`), not the north contract: loopback only, same
 origin, `X-PPMA-Setup-Token` required (PR #325's rules apply to all three areas). Responses are
@@ -173,11 +177,85 @@ ImportJob    { import_id, file_name, format_id, status: queued | importing | don
 - Refused before anything is posted: a file PPMA can't read (`415`), a file over 20 MB, more
   than 98 files or an upload over 100 MB (`413`). The `detail` names the file. Uploads to one
   space run one at a time, so two import sessions never interleave.
+### 3.5 Privacy — flow policy and engine trust (#433, ADR-0033)
+
+Until the ask-once inbox (#286) and the bridge's re-check (#137) exist, the owner sets flow policy
+here. The page is the owner (ADR-0030): it sends the owner token as the bearer, like every area.
+The space is `me` (`ppma.api.local.LOCAL_SPACE`).
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/v0/spaces/me/flow` | — | `FlowPolicy` (contract; the area's probe) |
+| PUT | `/v0/spaces/me/flow/clearances/{label}/{target}` | `{level}` | `Clearance` (contract) |
+| PUT | `/v0/spaces/me/flow/labels/{type}` | `{sensitivity}` | `LabelSetting` (contract) |
+| GET | `/_local/flow/event-types` | — | `EventType[]` (local, loopback, owner) |
+| PUT | `/_local/engines/{slot}/trust` | `TrustUpdate` | `EngineView` (local, setup token) |
+
+```text
+EventType    { app, app_name, type, description, declared: health|financial|personal|general|null }
+TrustUpdate  { trust: local | approved-cloud | cloud | null, cleared?: label[] }
+EngineView  += { trust, cleared, trust_source: owner | default }
+```
+
+- A pending flow's answer is `full` (*Allow fully*) or `deny` (*Never*); `ask` puts a pair back
+  to undecided. General information and information back to its own app need no clearance, so
+  the page never asks about them.
+- There is no "unset" for an owner's label (the contract has none); the select shows the
+  owner's label, else the manifest's, else *Unlabelled* (counts as every sensitive label).
+- Engine trust: `trust: null` drops the owner's pin, so the slot takes the install default
+  (cloud, or `--agent-trust`/`--agent-clear`). `cleared` omitted takes the level's defaults.
+  PPMA never infers `local` from an address (ADR-0033 decision 6). A pin is dropped when the
+  slot's kind, base URL or model changes (a gateway URL can front any vendor).
+- Like engine settings, a privacy choice is never "saved" to a preview: writes need the live Core.
+
+### 3.6 Backup and export — the Runtime's local reads (#464, ADR-0035)
+
+**Live.** The page is the owner; both routes are loopback, owner-only, with the owner token as the
+bearer and as `X-PPMA-Setup-Token`. The space is `me`.
+
+| Method | Path | Returns |
+|---|---|---|
+| GET | `/_local/status?space=me` | its `backup` field: `BackupStatus`, `null` when backups are off (the area's probe) |
+| GET | `/_local/export?space=me` | the space as a zip (`docs/specs/export-format.md`), `Content-Disposition` names it |
+
+```text
+BackupStatus { location, interval_s, last: {at, outcome: ok | failed, copy, ppma_version, error} | null,
+               last_ok_at }
+```
+
+- **Export** fetches the zip with the owner headers and hands it to the browser as a download (a
+  `blob:` link; the desktop shell shows its save dialog). The page says it is not encrypted before
+  and after. In preview there is nothing to export: the button is off and nothing is fetched.
+- **Backup** shows the last run (`ok`, or `failed` with its `error` and the `last_ok_at` copy that
+  stands), how often PPMA checks, and the location. `null` says the backup is off
+  (`--backup-dir none`, or the in-memory `fake` profile). No stand-in data in preview.
+- **Same disk.** A copy on the disk that holds the data directory does not survive that disk
+  (ADR-0035 §2 point 6). In the desktop app the page asks the shell
+  (`window.ppmaShell.backupDisk(location)`: `{same_disk, movable, reason}`; same disk = the
+  directories share a device number with `~/.local/share/ppma`, a folder not made yet counting
+  as its parent's) and warns when it is. `same_disk` is `null` (unknown) when the location's
+  folder and its parent are both missing (an ejected volume) or when the shell did not start the
+  PPMA it talks to (that one may run with another `--data-dir`); the page then shows the general
+  hint, as in a browser, where it says what a same-disk copy means and names `--backup-dir`.
+  When the backup can't be moved, the page shows the shell's `reason`.
+- **Move** (desktop only, `window.ppmaShell.moveBackup()`): a folder picker; the backup goes into
+  a `ppma-backup` folder inside the chosen one (PPMA makes its backup root owner-only, which must
+  not happen to a disk's root). The shell refuses a folder inside the data directory, one it
+  can't write (checked without creating anything), and any move while `PPMA_BACKUP_DIR` is set (it outranks `desktop.json`) or while
+  the PPMA it talks to is not its own sidecar; otherwise it writes `backup_dir` into
+  `desktop.json` (other keys kept; the sidecar's `auth` written if missing) and restarts the
+  sidecar with `--backup-dir`. If PPMA does not come back (a failed start, or the restart
+  throwing), the old folder is put back, PPMA restarted with it, and the new folder removed if
+  it is empty (`desktop/backup.js` `applyMove`). The old copy stays where it was; the first run at the new place makes a
+  fresh copy.
+- Restore is not a button: `ppma restore` needs the server stopped and an empty data directory
+  (ADR-0035 §2 point 7), so the page names the command.
+
 - Open (#345): import exports of other apps as their own events (the bridge, #137), progress
   within a big file, undo per import, a stable id per file so a re-import dedupes.
 
 ## 4. Not in v0
 
 Native OS notifications for urgent cards (#285 follow-up), "What PPMA knows" (memory views),
-engine trust levels / routing / budgets (#156, #157, #159), onboarding beyond the empty state,
+engine routing / budgets (#156, #157), onboarding beyond the empty state,
 Windows installer and a signed `.dmg` (#284 step 2).

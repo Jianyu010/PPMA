@@ -2,12 +2,12 @@
 # review and every push to them (drafts are skipped), and on pushes to main. The nightly reuses it
 # (workflow_call). One step per target so the failing check is obvious; every step runs even if an
 # earlier one failed, so you see all problems at once. PR hygiene is .github/workflows/hygiene.yml;
-# the `ready` label and `merge-gate` are .github/workflows/gate.yml.
+# the `ready` label and `merge-gate` are .github/workflows/gate.yml and gate-queue.yml.
 name: CI
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
   push:
     branches: [main]
   workflow_call:
