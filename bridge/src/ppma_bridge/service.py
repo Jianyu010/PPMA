@@ -77,6 +77,7 @@ class BridgeService:
             supported = compatible(descriptor.protocol, descriptor.contract_version)
             return AppCandidate(
                 candidate_id=record.app_id,
+                kind=descriptor.kind,
                 name=descriptor.manifest.display_name,
                 description=", ".join(event.type for event in descriptor.manifest.emits),
                 contract_version=descriptor.contract_version,
@@ -120,6 +121,7 @@ class BridgeService:
                 )
             card = AppLink(
                 app_id=record.app_id,
+                kind=descriptor.kind,
                 name=descriptor.manifest.display_name,
                 shares=[event.type for event in descriptor.manifest.emits],
                 contract_version=descriptor.contract_version,

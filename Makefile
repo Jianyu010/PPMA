@@ -7,7 +7,7 @@ RUN := uv run --locked
 .DEFAULT_GOAL := check
 .PHONY: check lint fmt types arch test hygiene secrets nightly soak conformance-fake conformance-default contracts contracts-check contracts-breaking conformance contracts-ts
 
-check: lint types arch test conformance-fake conformance-default contracts-check contracts-breaking ## Full gate = CI
+check: lint types arch test conformance-fake conformance-default conformance-linking contracts-check contracts-breaking ## Full gate = CI
 
 lint: ## Lint + formatting check (ruff)
 	$(RUN) ruff check .
@@ -65,6 +65,9 @@ conformance-fake: ## Phase 2: boot the fake backend and run the conformance suit
 conformance-default: ## The same suite against the default path (SQLite) on a temporary --data-dir
 	$(RUN) python scripts/conformance_serve.py --profile default --auth dev
 	$(RUN) python scripts/conformance_serve.py --profile default --auth strict
+
+conformance-linking: ## Offline connector link/status/unlink against isolated strict PPMA
+	$(RUN) python scripts/conformance_linking.py
 
 conformance: ## Phase 2: run the conformance suite against PPMA_BASE_URL
 	$(RUN) pytest --pyargs ppma_conformance.suite

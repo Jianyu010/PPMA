@@ -41,6 +41,7 @@ class Descriptor(BridgeModel):
     """Native app's pairing declaration."""
 
     protocol: int
+    kind: Literal["native", "connector"] = "native"
     contract_version: str
     manifest: AppManifest
 
@@ -50,7 +51,7 @@ class AppCandidate(BridgeModel):
 
     candidate_id: str
     name: str
-    kind: Literal["native"] = "native"
+    kind: Literal["native", "connector"] = "native"
     source: Literal["this_machine"] = "this_machine"
     description: str
     contract_version: str
@@ -63,7 +64,7 @@ class AppLink(BridgeModel):
 
     app_id: AppId
     name: str
-    kind: Literal["native"] = "native"
+    kind: Literal["native", "connector"] = "native"
     shares: list[str]
     status: Literal["connected", "disconnected", "not_supported"] = "disconnected"
     status_detail: str | None = None
