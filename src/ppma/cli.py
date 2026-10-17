@@ -8,12 +8,15 @@ an empty one (#461).
 import argparse
 import asyncio
 import logging
+import socket
 import sqlite3
 import sys
 from pathlib import Path
 
 import uvicorn
+from fastapi import FastAPI
 
+from ppma.api.app import stop_streams
 from ppma.bootstrap import AUTH_MODES, INFERENCE_MODES, PROFILES, build
 from ppma.bootstrap.backups import (
     BackupError,
@@ -267,8 +270,36 @@ def main(argv: list[str] | None = None) -> int:
             backup_dir=backup_dir,
             backup_interval=args.backup_interval,
         )
-        uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+        _run_server(app, host=args.host, port=args.port)
     return 0
+
+
+GRACEFUL_SHUTDOWN = 5
+"""Seconds a stopping server waits for open requests before it cancels them (#495)."""
+
+
+class _Server(uvicorn.Server):
+    """Uvicorn, ending the apps' open ``/stream`` responses as soon as shutdown starts."""
+
+    def __init__(self, config: uvicorn.Config, app: FastAPI) -> None:
+        super().__init__(config)
+        self._app = app
+
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        stop_streams(self._app)
+        await super().shutdown(sockets)
+
+
+def _run_server(app: FastAPI, *, host: str, port: int) -> None:
+    """Serve until SIGTERM/SIGINT; a stop never waits on clients for more than a few seconds.
+
+    Linked apps keep ``/stream`` open and never hang up; uvicorn would wait for them forever, and
+    the orphaned server would keep the data directory's lock.
+    """
+    config = uvicorn.Config(
+        app, host=host, port=port, log_level="info", timeout_graceful_shutdown=GRACEFUL_SHUTDOWN
+    )
+    _Server(config, app).run()
 
 
 def _export(args: argparse.Namespace) -> int:

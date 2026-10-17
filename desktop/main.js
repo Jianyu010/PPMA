@@ -34,7 +34,16 @@ const os = require("node:os");
 const path = require("node:path");
 const { backupFolder, checkMove, sameDisk, writeBackupDir } = require("./backup");
 const { rotatingLog } = require("./logfile");
-const { authMode, desktopAgent, ownerToken, serveArgs, sidecarPath, verifyAttachedOwner } = require("./sidecar");
+const {
+  authMode,
+  desktopAgent,
+  ownerToken,
+  serveArgs,
+  sidecarPath,
+  staleLockReason,
+  stopSidecar,
+  verifyAttachedOwner,
+} = require("./sidecar");
 
 const CONFIG_DIR = path.join(os.homedir(), ".config", "ppma");
 const config = readConfig();
@@ -56,6 +65,7 @@ let tray = null;
 let refreshTray = () => {}; // rebuilds the tray menu once it exists
 let sidecar = null; // the PPMA process we started, if any
 let quitting = false;
+let stopping = null; // the sidecar's stop, once quitting started it
 
 function readConfig() {
   try {
@@ -149,16 +159,27 @@ async function ensurePpma() {
     log?.close();
     return { ok: false, logPath, reason: String(error) };
   }
+  let output = ""; // the last few KB, to explain an early exit
   for (const stream of [sidecar.stdout, sidecar.stderr]) {
-    stream.on("data", (chunk) => log.write(chunk));
+    stream.on("data", (chunk) => {
+      log.write(chunk);
+      output = (output + chunk.toString("utf8")).slice(-4096);
+    });
     stream.on("error", () => {}); // a torn-down pipe loses output; it must not crash the shell
   }
-  sidecar.on("close", () => log.close());
   let exited = null;
   sidecar.on("exit", (code, signal) => {
-    exited = `PPMA exited (${signal ?? code})`;
     sidecar = null;
     refreshTray();
+    // Pipes a grandchild still holds would delay "close": don't wait the whole 30 s for it.
+    setTimeout(() => {
+      exited ??= `PPMA exited (${signal ?? code})`;
+    }, 1000);
+  });
+  // Explain the exit on "close", not "exit": only then is the child's output fully read.
+  sidecar.on("close", (code, signal) => {
+    log.close();
+    exited ??= staleLockReason(output, PORT) ?? `PPMA exited (${signal ?? code})`;
   });
   sidecar.on("error", (error) => {
     exited = `Couldn't start ${command}: ${error.message}`;
@@ -387,9 +408,17 @@ if (!app.requestSingleInstanceLock()) {
   app.setName("PPMA");
   app.on("second-instance", showWindow);
   app.on("activate", showWindow);
-  app.on("before-quit", () => {
+  // Quit waits for the sidecar to stop (SIGKILL after a grace period), then quits for real.
+  app.on("before-quit", (event) => {
     quitting = true;
-    if (sidecar) sidecar.kill("SIGTERM");
+    if (!sidecar) return;
+    event.preventDefault();
+    if (!stopping) {
+      stopping = stopSidecar(sidecar).then(() => {
+        sidecar = null;
+        app.quit();
+      });
+    }
   });
   app.on("window-all-closed", () => {
     /* keep running in the tray */
@@ -397,8 +426,8 @@ if (!app.requestSingleInstanceLock()) {
   // An uninstall or logout sends SIGTERM: stop the sidecar and exit.
   process.on("SIGTERM", () => {
     quitting = true;
-    if (sidecar) sidecar.kill("SIGTERM");
-    app.exit(0);
+    stopping = stopping ?? stopSidecar(sidecar);
+    stopping.then(() => app.exit(0));
   });
 
   app.whenReady().then(async () => {
