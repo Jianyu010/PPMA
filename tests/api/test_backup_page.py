@@ -236,6 +236,15 @@ def test_the_page_says_why_the_desktop_app_cannot_move_the_backup() -> None:
     )
     assert "On another disk than PPMA's data" in other["first"]
     assert reason in other["first"]
+    # Unknown disk (an attached PPMA): the hint does not offer a move the app can't make.
+    attached = "This PPMA wasn't started by the desktop app."
+    unknown = _page(
+        _fetch(STATUS_OK),
+        shell=_shell({"same_disk": None, "movable": False, "reason": attached}, None),
+    )
+    assert attached in unknown["first"]
+    assert "the desktop app can move it" not in unknown["first"]
+    assert "--backup-dir" in unknown["first"]
 
 
 # ------------------------------------------------------------------ the desktop shell

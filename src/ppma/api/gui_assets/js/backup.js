@@ -148,8 +148,11 @@ export function renderBackup(root) {
     if (disk?.same_disk === false) {
       return [h("p", { class: "hint", "data-same-disk": "no" }, "On another disk than PPMA's data, so it survives that disk."), move];
     }
+    // Unknown disk. Name the desktop app's move only where it is offered (a browser, or a shell
+    // that can move this backup); otherwise the shell's reason says why it can't.
+    const offer = disk === null || disk?.movable ? "the desktop app can move it, or " : "";
     return [
-      h("p", { class: "hint" }, "A backup on the same disk as PPMA's data does not survive that disk. Keep it on another one: the desktop app can move it, or start PPMA with ", h("span", { class: "mono" }, "--backup-dir"), "."),
+      h("p", { class: "hint" }, `A backup on the same disk as PPMA's data does not survive that disk. Keep it on another one: ${offer}start PPMA with `, h("span", { class: "mono" }, "--backup-dir"), "."),
       move,
     ];
   };
