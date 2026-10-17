@@ -56,7 +56,7 @@ class CalendarEvent(BaseModel):
     """Only business fields cross north; private provider metadata stays in Bridge."""
 
     id: str = Field(min_length=1, pattern=r"^[a-zA-Z0-9_-]+$")
-    etag: str | None = Field(default=None, min_length=1)
+    etag: str | None = None
     updated: AwareDatetime | None = None
     summary: str = ""
     status: str = "confirmed"

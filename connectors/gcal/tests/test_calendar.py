@@ -14,7 +14,7 @@ from ppma_bridge.sdk import AppRuntime, ManualClock
 from ppma_bridge.sync import write_value
 from ppma_gcal import CalendarConnector
 from ppma_gcal.api import CalendarAPI
-from ppma_gcal.models import manifest
+from ppma_gcal.models import CalendarEvent, manifest
 
 from ppma_conformance.fake_calendar import FAKE_TOKEN, FakeCalendar
 from ppma_contracts.envelope import Kind, Message, Source
@@ -87,6 +87,12 @@ def command() -> Message:
             "end": "2026-10-18T09:00:00Z",
         },
     )
+
+
+def test_minimal_calendar_tombstone_with_empty_etag_stays_readable() -> None:
+    event = CalendarEvent(id="a", status="cancelled", etag="")
+    assert event.revision
+    assert event.fact()["status"] == "cancelled"
 
 
 @pytest.mark.anyio
