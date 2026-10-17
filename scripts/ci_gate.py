@@ -518,6 +518,11 @@ def _post(
     gh.status(sha, state, description, run_url)
     try:
         after = gh.pull(number, wait=False)
+        # A second PR opened with this head meanwhile shares this commit's status; the gate never
+        # passes such a commit (auto_problems), so a success is checked against it too.
+        others = (
+            [n for n in gh.open_pulls_with_head(sha) if n != number] if state == "success" else []
+        )
     except Exception:
         # An unchecked success does not stand, whatever stopped the check (the deadline, GitHub);
         # this write is fail-closed, so it goes out even past the deadline.
@@ -540,6 +545,10 @@ def _post(
         return
     if state == "success" and _changed(after, pull):
         gh.status(sha, "pending", f"{AUTO_PENDING}{CHANGED}", run_url)
+    elif others:
+        gh.status(
+            sha, "pending", f"{AUTO_PENDING}head is also the head of open PR #{others[0]}", run_url
+        )
 
 
 AUTO_SUCCESS = "tier 1 passed and the AI review is clean (automatic)"
