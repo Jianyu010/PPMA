@@ -257,4 +257,3 @@ def test_claude_engine_state_keeps_original_posix_temp_path(
         Path.home() / ".claude",
         Path("/tmp") / "claude-1234",
     )
-
