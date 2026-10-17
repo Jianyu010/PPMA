@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from scripts import bridge_demo as demo
+from scripts import bridge_demo_process as process_demo
 from scripts.bridge_demo_process import alive, check_ports, save, spawn, stop
 
 
@@ -20,6 +21,11 @@ def test_ports_in_use_are_reported_before_another_app_is_started() -> None:
         listener.listen()
         with pytest.raises(RuntimeError, match="occupied"):
             check_ports([listener.getsockname()[1]])
+
+
+def test_duplicate_configured_ports_are_rejected_before_binding() -> None:
+    with pytest.raises(RuntimeError, match="must be unique"):
+        check_ports([8765, 8001, 8001, 8099])
 
 
 def test_stop_refuses_reused_pid_and_stops_its_own_child(tmp_path: Path) -> None:
@@ -38,6 +44,27 @@ def test_stop_refuses_reused_pid_and_stops_its_own_child(tmp_path: Path) -> None
     finally:
         stop([record])
     assert not alive(record)
+
+
+def test_windows_stop_tries_graceful_tree_shutdown_before_force(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[list[str]] = []
+    running = True
+
+    def run(args: list[str], **_: Any) -> None:
+        nonlocal running
+        calls.append(args)
+        if "/F" in args:
+            running = False
+
+    monkeypatch.setattr(process_demo.sys, "platform", "win32")
+    monkeypatch.setattr(process_demo, "alive", lambda _: running)
+    monkeypatch.setattr(process_demo.subprocess, "run", run)
+    monkeypatch.setattr(process_demo.time, "sleep", lambda _: None)
+    stop([{"pid": 123, "identity": "test", "name": "test"}])
+    assert calls[0] == ["taskkill", "/PID", "123", "/T"]
+    assert calls[1] == ["taskkill", "/PID", "123", "/T", "/F"]
 
 
 def test_saved_setup_uses_environment_once_and_does_not_echo_key(
@@ -124,6 +151,9 @@ def test_start_keeps_owner_and_model_secrets_out_of_apps(startup: dict[str, Any]
         assert "PPMA_OWNER_TOKEN" not in children[name]
         assert "PPMA_LLM_API_KEY" not in children[name]
     assert children["megaentrance"]["PPMA_TOKEN"] == "feed-only-token"
+    paths = [request.url.path for request in startup["requests"]]
+    assert paths[0] == "/app/"
+    assert "/_local/apps" not in paths
     for request in startup["requests"]:
         if request.url.port != 8765:
             assert "authorization" not in request.headers

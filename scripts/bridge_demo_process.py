@@ -60,7 +60,11 @@ def alive(record: dict[str, Any]) -> bool:
 
 
 def check_ports(ports: list[int]) -> None:
-    """Refuse occupied ports instead of silently launching apps which immediately exit."""
+    """Refuse duplicate or occupied ports before starting any service."""
+    duplicates = sorted({port for port in ports if ports.count(port) > 1})
+    if duplicates:
+        rendered = ", ".join(str(port) for port in duplicates)
+        raise RuntimeError(f"Configured demo ports must be unique; duplicate port(s): {rendered}.")
     for port in ports:
         with socket.socket() as sock:
             try:
@@ -114,9 +118,8 @@ def stop(records: list[dict[str, Any]]) -> None:
             continue
         pid = int(record["pid"])
         if sys.platform == "win32":
-            subprocess.run(
-                ["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False
-            )
+            # Give FastAPI/application lifespans a chance to close cleanly before forcing the tree.
+            subprocess.run(["taskkill", "/PID", str(pid), "/T"], capture_output=True, check=False)
         else:
             try:
                 os.killpg(pid, signal.SIGTERM)
@@ -129,6 +132,14 @@ def stop(records: list[dict[str, Any]]) -> None:
             if not alive(record):
                 break
             time.sleep(0.1)
+        if sys.platform == "win32" and alive(record):
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False
+            )
+            for _ in range(20):
+                if not alive(record):
+                    break
+                time.sleep(0.1)
         if alive(record):
             remaining.append(str(record["name"]))
     if remaining:

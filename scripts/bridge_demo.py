@@ -174,7 +174,8 @@ def start(path: Path, *, open_pages: bool) -> None:
         with httpx.Client(
             trust_env=False, timeout=4, headers={"Authorization": f"Bearer {owner}"}
         ) as client:
-            ready(client, base + "/_local/apps", records)
+            # Probe PPMA itself, not the Bridge app listing, which may contact stale linked apps.
+            ready(client, base + "/app/", records)
             for name, app_port in app_ports.items():
                 launch(
                     name,
