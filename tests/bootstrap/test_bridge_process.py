@@ -1,13 +1,14 @@
 """A Bridge is a separate, minimally privileged child and ends when its parent pipe closes."""
 
 import asyncio
+import json
 import os
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from ppma.api.bridge_proxy import BridgeProxy
+from ppma.api.bridge_proxy import BridgeError, BridgeProxy
 from ppma.bootstrap.bridge import BridgeProcess
 
 
@@ -41,6 +42,7 @@ async def test_bridge_process_migrates_safe_metadata_and_closes(
         assert "PPMA_OWNER_TOKEN" not in captured["env"]
         assert "ANTHROPIC_API_KEY" not in captured["env"]
         assert len(captured["env"]["PPMA_BRIDGE_TOKEN"]) >= 32
+        assert len(captured["env"]["PPMA_BRIDGE_ANNOUNCE"]) >= 16
         assert (tmp_path / "ppma-bridge" / "links.json").is_file()
         assert legacy.read_text(encoding="utf-8") == "malformed old registry"
     finally:
@@ -49,28 +51,29 @@ async def test_bridge_process_migrates_safe_metadata_and_closes(
 
 
 class _DeadChild:
-    """A child that exited before it could bind, as a lost port race leaves it."""
+    """A child that exited before it announced a port, as a failed start leaves it."""
 
     returncode = 1
     stdin = None
+    stdout = None
 
     async def wait(self, timeout: float | None = None) -> int:
         return 1
 
 
 @pytest.mark.anyio
-async def test_bridge_process_retries_a_child_that_died_before_it_bound(
+async def test_bridge_process_retries_a_child_that_died_before_it_announced(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("PPMA_NATIVE_DIR", str(tmp_path / "native"))
     monkeypatch.delenv("PPMA_BRIDGE_URL", raising=False)
     spawn = asyncio.create_subprocess_exec
-    ports: list[str] = []
+    tokens: list[str] = []
 
     async def start(*args: Any, **kwargs: Any) -> Any:
-        ports.append(args[args.index("--port") + 1])
-        if len(ports) == 1:
+        tokens.append(kwargs["env"]["PPMA_BRIDGE_ANNOUNCE"])
+        if len(tokens) == 1:
             return _DeadChild()
         return await spawn(*args, **kwargs)
 
@@ -81,5 +84,129 @@ async def test_bridge_process_retries_a_child_that_died_before_it_bound(
         assert await proxy.list_links() == []
     finally:
         await host.close()
-    assert len(ports) == 2, "a child that died at startup is started again"
-    assert ports[0] != ports[1], "the retry reserves a fresh port, not the one it lost"
+    assert len(tokens) == 2, "a child that died at startup is started again"
+    assert tokens[0] != tokens[1], "the retry announces a fresh token, not the lost one"
+
+
+class _Pipe:
+    """The read end of an announcement pipe: the line it was given, then EOF."""
+
+    def __init__(self, line: bytes) -> None:
+        self._line = line
+
+    async def readline(self) -> bytes:
+        line, self._line = self._line, b""
+        return line
+
+    async def read(self, size: int) -> bytes:
+        return b""
+
+
+class _PipedChild:
+    """A live child whose only output is the announcement line handed to it."""
+
+    returncode: int | None = None
+    stdin = None
+
+    def __init__(self, line: bytes) -> None:
+        self.stdout = _Pipe(line)
+
+    async def wait(self, timeout: float | None = None) -> int:
+        return 1
+
+
+async def _health_responder(port: int, seen: list[str]) -> asyncio.Server:
+    """Answer /health the way the Bridge does, recording every request sent to it."""
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        request = b""
+        while b"\r\n\r\n" not in request:
+            chunk = await reader.read(512)
+            if not chunk:
+                break
+            request += chunk
+        seen.append(request.decode("latin-1"))
+        body = b'{"protocol": 1}'
+        writer.write(
+            b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: "
+            + str(len(body)).encode()
+            + b"\r\nconnection: close\r\n\r\n"
+            + body
+        )
+        await writer.drain()
+        writer.close()
+
+    return await asyncio.start_server(handle, "127.0.0.1", port)
+
+
+@pytest.mark.anyio
+async def test_bridge_process_reaches_the_child_where_it_announced(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The address this parent trusts is the one its own child announced, token and all."""
+    monkeypatch.setenv("PPMA_NATIVE_DIR", str(tmp_path / "native"))
+    monkeypatch.delenv("PPMA_BRIDGE_URL", raising=False)
+    seen: list[str] = []
+    server = await _health_responder(0, seen)
+    sockets = server.sockets
+    assert sockets is not None
+    port = int(sockets[0].getsockname()[1])
+
+    async def start(*args: Any, **kwargs: Any) -> Any:
+        said = {"protocol": 1, "port": port, "announce": kwargs["env"]["PPMA_BRIDGE_ANNOUNCE"]}
+        return _PipedChild((json.dumps(said) + "\n").encode())
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
+    host = BridgeProcess(tmp_path / "ppma")
+    try:
+        url, _ = await host.endpoint()
+        assert url == f"http://127.0.0.1:{port}", "the announced port is the one used"
+        assert seen, "the announced port is the one the parent polls"
+        assert seen[0].startswith("GET /health")
+    finally:
+        await host.close()
+        server.close()
+        await server.wait_closed()
+
+
+class _SquattingChild:
+    """A live child that never announces, while something answers where the parent looked."""
+
+    returncode: int | None = None
+    stdin = None
+    stdout = None
+
+    async def wait(self, timeout: float | None = None) -> int:
+        return 1
+
+
+@pytest.mark.anyio
+async def test_bridge_process_never_adopts_a_process_that_is_not_its_child(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Whatever answers on the port this parent named is left alone, key and token included."""
+    monkeypatch.setenv("PPMA_NATIVE_DIR", str(tmp_path / "native"))
+    monkeypatch.delenv("PPMA_BRIDGE_URL", raising=False)
+    seen: list[str] = []
+    squatting: list[asyncio.Server] = []
+
+    async def start(*args: Any, **kwargs: Any) -> Any:
+        # A same-user process holding and answering on the very port this parent named, as one
+        # that won the window between the parent's probe and its child's bind would.
+        server = await _health_responder(int(args[args.index("--port") + 1]), seen)
+        squatting.append(server)
+        return _SquattingChild()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
+    host = BridgeProcess(tmp_path / "ppma")
+    try:
+        with pytest.raises(BridgeError):
+            await host.endpoint()
+        assert seen == [], "a port the child did not announce is never contacted"
+    finally:
+        await host.close()
+        for server in squatting:
+            server.close()
+            await server.wait_closed()
