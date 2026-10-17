@@ -9,7 +9,6 @@ resolution-markers = [
 [manifest]
 members = [
     "ppma",
-    "ppma-bridge",
     "ppma-conformance",
     "ppma-contracts",
 ]
@@ -675,7 +674,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "jsonschema", specifier = ">=4.23" },
-    { name = "ppma-contracts", editable = "contracts" },
+    { name = "ppma-contracts", specifier = ">=0.3.0" },
     { name = "pydantic", specifier = ">=2.9" },
 ]
 

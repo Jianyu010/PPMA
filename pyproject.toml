@@ -28,12 +28,15 @@ packages = ["src/ppma"]
 
 # ---------------------------------------------------------------- workspace
 [tool.uv.workspace]
-members = ["contracts", "conformance", "bridge"]
+members = ["contracts", "conformance"]
+# The SDK is independently installable: consumers choose their north-contract release.
+# Inheriting this workspace's contract source would force every App onto our HEAD.
+exclude = ["bridge"]
 
 [tool.uv.sources]
 ppma-contracts = { workspace = true }
 ppma-conformance = { workspace = true }
-ppma-bridge = { workspace = true }
+ppma-bridge = { path = "bridge", editable = true }
 
 [dependency-groups]
 dev = [
