@@ -5,16 +5,21 @@ implements it with one ``mission.run`` ask (prompts doc §8). The answer is a pr
 its evidence and the commands or plan the mission suggests travel back in ``proposed_delta`` for
 the Epistemic Core to review (invariant 4). A shape failure or any error is a ``FAILED`` result,
 never an exception (the worker guards too). Nothing here executes a tool or writes a file.
+
+``MissionHarness`` is the shared part (the request, the answer parsing, the result); a subclass
+names the agent for an envelope. ``WorkspaceHarness`` (``workspace``) is the other one: a fresh
+tool-using agent per dispatch, confined to the workspace (#164).
 """
 
 import json
 from collections.abc import Callable
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ppma.hyper_agent.ports import (
+    Artifact,
     DispatchEnvelope,
     DispatchOutcome,
     DispatchResult,
@@ -83,17 +88,26 @@ class MissionAnswer(BaseModel):
     proposed: Proposed = Field(default_factory=Proposed)
 
 
-class AskHarness:
-    """Runs one dispatch as one ``mission.run`` ask."""
+class MissionHarness:
+    """Runs one dispatch as one ``mission.run`` ask of the agent ``_agent_for`` names."""
 
-    def __init__(self, agent: Agent, *, clock: Callable[[], datetime]) -> None:
-        self._agent = agent
+    answer_shape: ClassVar[type[MissionAnswer]] = MissionAnswer
+    framing: ClassVar[str] = FRAMING
+
+    def __init__(self, *, clock: Callable[[], datetime]) -> None:
         self._clock = clock
 
     @property
     def name(self) -> str:
         """The harness id recorded in provenance."""
-        return "ask"
+        raise NotImplementedError
+
+    def _agent_for(self, envelope: DispatchEnvelope) -> Agent:
+        raise NotImplementedError
+
+    def _artifacts(self, parsed: MissionAnswer) -> tuple[Artifact, ...]:
+        """The files the answer names; a harness with no workspace tools produces none."""
+        return ()
 
     async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
         """Ask the agent for the mission's report; a failure becomes a ``FAILED`` proposal."""
@@ -101,13 +115,13 @@ class AskHarness:
             return self._failed(envelope, DispatchOutcome.TIMED_OUT, "dispatch budget is spent")
         request = self._request(envelope)
         try:
-            answer = await self._agent.ask(request)
+            answer = await self._agent_for(envelope).ask(request)
         except TransientInferenceError:
             raise
         except InferenceError as exc:
             return self._failed(envelope, DispatchOutcome.FAILED, f"{type(exc).__name__}: {exc}")
         try:
-            parsed = MissionAnswer.model_validate(answer.json)
+            parsed = self.answer_shape.model_validate(answer.json)
         except ValidationError as exc:
             return self._failed(
                 envelope, DispatchOutcome.FAILED, f"mission answer did not fit: {exc}", answer
@@ -117,7 +131,7 @@ class AskHarness:
             outcome=DispatchOutcome(parsed.outcome),
             report=parsed.report,
             evidence=tuple(parsed.evidence),
-            artifacts=(),
+            artifacts=self._artifacts(parsed),
             log="",
             proposed_delta=parsed.proposed.model_dump(mode="json"),
             usage=answer.usage,
@@ -146,9 +160,9 @@ class AskHarness:
         )
         return AskRequest(
             task=Task.MISSION_RUN,
-            instructions=FRAMING,
+            instructions=self.framing,
             question="Carry out the goal and report.",
-            shape=JsonShape(schema=MissionAnswer.model_json_schema()),
+            shape=JsonShape(schema=self.answer_shape.model_json_schema()),
             context=tuple(context),
             tools=tools,
             budget=AskBudget(
@@ -187,3 +201,19 @@ class AskHarness:
             usage=answer.usage if answer is not None else Usage(),
             provenance=self._provenance(answer),
         )
+
+
+class AskHarness(MissionHarness):
+    """Runs one dispatch as one ``mission.run`` ask of the shared agent (no tools of its own)."""
+
+    def __init__(self, agent: Agent, *, clock: Callable[[], datetime]) -> None:
+        super().__init__(clock=clock)
+        self._agent = agent
+
+    @property
+    def name(self) -> str:
+        """The harness id recorded in provenance."""
+        return "ask"
+
+    def _agent_for(self, envelope: DispatchEnvelope) -> Agent:
+        return self._agent

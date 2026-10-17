@@ -411,6 +411,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   unplaced response changes no existing entry (the Core drops every verb that takes one); the Core
   episode claims what the event says; `unplaced` is a short noun phrase. The Core notice stays one
   per wake for now (owner); batching across events comes later.
+- 2026-10-17 — **Missions run outside PPMA's process (#164, ADR-0029 decision 8)**: with live
+  `--agent claude-code` a mission is a Claude Code process with file tools only (`Read`, `Write`,
+  `Edit`, `Glob`, `Grep`) in its workspace (`WorkspaceHarness`), in an OS sandbox
+  (`_sandbox.confined`) that hides PPMA's config and data dirs and allows writes only to the
+  workspace and the CLI's own state; the user's home is closed except the CLI's binary and login
+  (no `~/.ssh`, no Documents). A timeout or a mission's deadline kills the agent's whole
+  process group. Every agent child now also cannot read the data dir. Record/replay and the other
+  agents keep `AskHarness`.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
