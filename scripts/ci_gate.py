@@ -518,12 +518,23 @@ def _post(
     gh.status(sha, state, description, run_url)
     try:
         after = gh.pull(number, wait=False)
+        # A second PR opened with this head meanwhile shares this commit's status; the gate never
+        # passes such a commit (auto_problems), so a success is checked against it too.
+        others = (
+            [n for n in gh.open_pulls_with_head(sha) if n != number] if state == "success" else []
+        )
     except Exception:
         # An unchecked success does not stand, whatever stopped the check (the deadline, GitHub);
         # this write is fail-closed, so it goes out even past the deadline.
         if state == "success":
             gh.status(sha, "pending", f"{AUTO_PENDING}{UNCHECKED}", run_url)
         raise
+    if others:
+        # Checked before anything else: the commit may still be the other PR's head even when
+        # this PR's head has moved on, so its status still matters there.
+        shared = f"head is also the head of open PR #{others[0]}"
+        gh.status(sha, "pending", f"{AUTO_PENDING}{shared}", run_url)
+        return
     if after["head"]["sha"] != sha:
         return  # a new head has its own gate; this commit's status no longer matters
     if LABEL in {label["name"] for label in after.get("labels", [])}:

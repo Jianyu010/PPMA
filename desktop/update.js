@@ -1,0 +1,73 @@
+// What is installed and how to update it within its channel (ADR-0021 Amendment 4 point 6).
+// Plain node, no Electron: tested by tests/api/test_install_channels.py.
+//
+// scripts/install.sh records desktop.json "install" = { channel, ref, commit, version, source,
+// installed_at } and copies itself next to this file. Updating re-runs that copy for the same
+// channel: `stable` (the newest ppma-v* tag), `main` (the rolling version), `ref` (the pinned
+// branch or tag again) or `source` (the same local checkout). An install made before channels
+// fetched `main`, so it keeps updating from `main`.
+
+"use strict";
+
+const CHANNELS = new Set(["stable", "main", "ref", "source"]);
+
+/** The recorded install, or the one an install before channels implies (`main`, unknown commit). */
+function installInfo(config) {
+  const recorded = config && typeof config.install === "object" && config.install !== null ? config.install : null;
+  if (!recorded || !CHANNELS.has(recorded.channel)) {
+    return { channel: "main", ref: "main", commit: null, version: null, source: null, recorded: false };
+  }
+  const text = (value) => (typeof value === "string" && value ? value : null);
+  return {
+    channel: recorded.channel,
+    ref: text(recorded.ref),
+    commit: text(recorded.commit),
+    version: text(recorded.version),
+    source: text(recorded.source),
+    recorded: true,
+  };
+}
+
+/** One line for the tray: the version, and the channel with the commit for anything not stable. */
+function versionLabel(info) {
+  const commit = info.commit ? info.commit.slice(0, 7) : null;
+  const version = info.version ? `PPMA ${info.version}` : "PPMA";
+  switch (info.channel) {
+    case "stable":
+      return info.ref === "main"
+        ? `${version} · stable (no release yet: main${commit ? ` @ ${commit}` : ""})`
+        : `${version} · stable`;
+    case "main":
+      return `${version} · main${commit ? ` @ ${commit}` : ""}`;
+    case "ref":
+      return `${version} · ${info.ref ?? "pinned"}${commit ? ` @ ${commit}` : ""}`;
+    default:
+      return `${version} · local checkout${commit ? ` @ ${commit}` : ""}`;
+  }
+}
+
+/** The installer's environment for an update within the channel, on top of `env`. */
+function updateEnv(info, env) {
+  const next = { ...env };
+  for (const name of ["PPMA_CHANNEL", "PPMA_REF", "PPMA_SOURCE", "PPMA_NO_OPEN"]) delete next[name];
+  if (info.channel === "ref" && info.ref) next.PPMA_REF = info.ref;
+  else if (info.channel === "source" && info.source) next.PPMA_SOURCE = info.source;
+  else next.PPMA_CHANNEL = info.channel === "stable" ? "stable" : "main";
+  return next;
+}
+
+/** What the update menu item says it will do. */
+function updateLabel(info) {
+  switch (info.channel) {
+    case "stable":
+      return "Update to the newest stable version…";
+    case "main":
+      return "Update to the newest main…";
+    case "ref":
+      return `Reinstall ${info.ref ?? "the pinned version"}…`;
+    default:
+      return "Reinstall from the local checkout…";
+  }
+}
+
+module.exports = { installInfo, updateEnv, updateLabel, versionLabel };
