@@ -32,6 +32,7 @@ from ppma.core.views import Views
 from ppma.hyper_agent.adapters.agents._media import FileResolver
 from ppma.hyper_agent.adapters.agents._sandbox import (
     SANDBOX_ENV,
+    Sandboxer,
     SandboxUnavailable,
     confined,
     sandboxed,
@@ -121,21 +122,48 @@ def check_agent_sandbox() -> None:
 
 
 def check_mission_sandbox(workspace_root: Path, hidden: Sequence[Path]) -> None:
-    """``check_agent_sandbox`` for a mission's stricter sandbox (``confined``), at startup."""
+    """``check_agent_sandbox`` for a mission's sandbox, at startup: the same ``confined``
+    arguments a mission gets (``mission_sandbox``), and the probe writes inside the workspace
+    root, so a host or a configuration where a mission's sandbox would not run fails now."""
     if os.environ.get(SANDBOX_ENV) == "off":
         return
+    workspace_root.mkdir(parents=True, exist_ok=True)
+    probe_file = workspace_root / ".ppma-sandbox-probe"
     try:
-        probe = confined(
-            ("true",),
-            hidden,
-            writable=(workspace_root,),
-            private=(Path.home(),),
-            readable=engine_reads(),
-            environ=os.environ,
+        probe = mission_sandbox(workspace_root, engine_reads())(
+            ("sh", "-c", f'echo ok > "{probe_file}"'), hidden, environ=os.environ
         )
     except SandboxUnavailable as exc:
         raise ValueError(f"--agent claude-code: {exc}") from exc
-    _run_probe(probe)
+    try:
+        _run_probe(probe)
+        if not probe_file.exists():
+            raise ValueError(
+                "--agent claude-code: the mission sandbox ran but could not write its workspace"
+            )
+    finally:
+        probe_file.unlink(missing_ok=True)
+
+
+def mission_sandbox(workspace: Path, reads: Sequence[Path]) -> Sandboxer:
+    """The ``Sandboxer`` of a mission's agent: ``confined`` to ``workspace`` and the engine's own
+    state, the home closed but ``reads`` (#164)."""
+
+    def sandbox(
+        argv: Sequence[str], hidden: Sequence[Path], *, environ: Mapping[str, str]
+    ) -> tuple[str, ...]:
+        return confined(
+            argv,
+            hidden,
+            writable=(workspace, *CLAUDE_ENGINE_STATE),
+            writable_prefixes=CLAUDE_ENGINE_FILES,
+            # The rest of the user's files are not the mission's: no ~/.ssh, no Documents.
+            private=(Path.home(),),
+            readable=reads,
+            environ=environ,
+        )
+
+    return sandbox
 
 
 def _run_probe(probe: Sequence[str]) -> None:
@@ -212,20 +240,6 @@ def mission_harness(
     reads = engine_reads()
 
     def agent_for(workspace: Path) -> Agent:
-        def sandbox(
-            argv: Sequence[str], hidden: Sequence[Path], *, environ: Mapping[str, str]
-        ) -> tuple[str, ...]:
-            return confined(
-                argv,
-                hidden,
-                writable=(workspace, *CLAUDE_ENGINE_STATE),
-                writable_prefixes=CLAUDE_ENGINE_FILES,
-                # The rest of the user's files are not the mission's: no ~/.ssh, no Documents.
-                private=(Path.home(),),
-                readable=reads,
-                environ=environ,
-            )
-
         agent = ClaudeCodeAgent(
             model=model or DEFAULT_CLAUDE_MODEL,
             clock=clock,
@@ -233,7 +247,7 @@ def mission_harness(
             files=files,
             cwd=workspace,
             tools=MISSION_TOOLS,
-            sandbox=sandbox,
+            sandbox=mission_sandbox(workspace, reads),
         )
         return CallPolicyAgent(agent, clock=clock)
 

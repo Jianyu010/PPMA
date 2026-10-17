@@ -129,7 +129,7 @@ def confined_profile(
 
     Seatbelt applies the last matching rule (checked with ``sandbox-exec`` on macOS 26), so the
     path rules go shallowest first: the deeper of two nested paths decides. Prefix rules come
-    last; ``confined`` refuses a prefix inside a hidden path, so one never uncovers it.
+    last; ``confined`` refuses a prefix that overlaps a hidden path, so one never uncovers it.
     """
     rules = ["(version 1)(allow default)(deny file-write*)"]
     rules.append(f"(allow file-write* {' '.join(DEVICE_WRITES)})")
@@ -165,8 +165,8 @@ def confined(
     and renaming it over the file (``~/.claude.json`` with its ``.lock`` and ``.tmp.*``): every
     path that starts with one is readable and writable on macOS. bubblewrap has no prefix, so on
     Linux only the existing file is bound; such an engine may then fail to save its own state.
-    Raises ``SandboxUnavailable`` like ``sandboxed``, ``ValueError`` for a prefix inside a hidden
-    path; ``PPMA_AGENT_SANDBOX=off`` returns ``argv``.
+    Raises ``SandboxUnavailable`` like ``sandboxed``, and for a prefix that overlaps a hidden path;
+    ``PPMA_AGENT_SANDBOX=off`` returns ``argv``.
     """
     command = tuple(argv)
     if environ.get(SANDBOX_ENV) == "off":
@@ -178,8 +178,10 @@ def confined(
     # The parent is resolved, not the file: a prefix need not exist yet.
     prefixes = [os.path.join(os.path.realpath(p.parent), p.name) for p in writable_prefixes]
     for prefix in prefixes:
-        if any(Path(prefix).is_relative_to(path) for path in hide):
-            raise ValueError(f"writable prefix {prefix} lies inside a hidden path")
+        # Prefix rules come last on macOS: one inside a hidden path, or one that a hidden path
+        # starts with, would reopen it. Refused as an unusable sandbox, so the ask fails closed.
+        if any(_overlaps(prefix, path) for path in hide):
+            raise SandboxUnavailable(f"writable prefix {prefix} overlaps a hidden path")
     if platform == "darwin":
         _refuse_exposed_secrets(environ)
         tool = which("sandbox-exec")
@@ -215,6 +217,11 @@ def confined(
                     wrapper += ["--bind", path, path]
             return (*wrapper, "--", *command)
     raise _unavailable(platform)
+
+
+def _overlaps(prefix: str, hidden: str) -> bool:
+    """Whether a path-prefix rule for ``prefix`` would match anything under ``hidden``."""
+    return Path(prefix).is_relative_to(hidden) or hidden.startswith(prefix)
 
 
 def _by_depth(paths: Mapping[str, Sequence[str]]) -> list[tuple[str, str]]:

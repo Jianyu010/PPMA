@@ -242,17 +242,20 @@ def test_linux_empties_a_private_tree_and_binds_back_what_the_engine_reads(
     assert pairs.index(("--tmpfs", _real(home))) < pairs.index(("--ro-bind", _real(engine)))
 
 
-def test_a_prefix_inside_a_hidden_path_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="inside a hidden path"):
-        confined(
-            _CMD,
-            (tmp_path,),
-            writable=(),
-            writable_prefixes=(tmp_path / "x.json",),
-            platform="darwin",
-            which=_which("sandbox-exec"),
-            environ={},
-        )
+def test_a_prefix_overlapping_a_hidden_path_is_refused(tmp_path: Path) -> None:
+    """Prefix rules come last on macOS: inside a hidden path, or an ancestor of one, they would
+    reopen it (review of #400)."""
+    for prefix in (tmp_path / "data" / "x.json", tmp_path / "da"):
+        with pytest.raises(SandboxUnavailable, match="overlaps a hidden path"):
+            confined(
+                _CMD,
+                (tmp_path / "data",),
+                writable=(),
+                writable_prefixes=(prefix,),
+                platform="darwin",
+                which=_which("sandbox-exec"),
+                environ={},
+            )
 
 
 _READER = """
