@@ -534,6 +534,9 @@ These hold whatever the model answers. They are the guarantee tests (§17).
   one engine call is retried there, bounded by its deadline and `AskBudget`; adapters stop
   retrying on their own, and the lane keeps a trigger-level retry with two attempts for live
   agents, only for outages longer than one call's budget.
+  *Done 2026-10-17 (#331, part of #157):* `CallPolicyAgent` retries a transient failure of one
+  call up to five attempts (waits of 2, 4, 8, 16 s, never past the request's deadline);
+  `LLMClient` no longer retries; `LLM_LANE_RETRY` is two attempts, 60 s apart.
 - No failure inside one stage, event, chunk or wake may stop the lanes, the scheduler or the server.
 - **Cost:** each decision records its calls and tokens in its basis (#225).
 

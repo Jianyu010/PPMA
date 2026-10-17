@@ -26,6 +26,7 @@ from ppma.hyper_agent.ports import (
     AskAnswer,
     AskRequest,
     Attachment,
+    InferenceError,
     JsonShape,
     ModelProvenance,
     OptionsShape,
@@ -279,13 +280,18 @@ async def answer_with_reask(request: AskRequest, call: Call) -> AskAnswer:
 
     ``call(None)`` is the first model call; ``call(ReAsk(...))`` the second, which the adapter
     turns into "the same request plus the previous answer and the §9 text". Usage is summed over
-    both calls and the provenance is the last call's.
+    both calls and the provenance is the last call's. A re-ask that fails raises with
+    ``calls = 2`` on the error.
     """
     first = await call(None)
     try:
         parsed = parse_shape(request, first.text, structured=first.structured)
     except AnswerShapeError as exc:
-        second = await call(ReAsk(previous=first.text, text=reask_text(str(exc))))
+        try:
+            second = await call(ReAsk(previous=first.text, text=reask_text(str(exc))))
+        except InferenceError as failed:
+            failed.calls = 2  # the first call was made too (the call policy counts both)
+            raise
         try:
             parsed = parse_shape(request, second.text, structured=second.structured)
         except AnswerShapeError as retry_exc:

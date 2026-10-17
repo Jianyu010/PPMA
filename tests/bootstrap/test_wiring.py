@@ -56,6 +56,8 @@ def test_a_live_agent_gets_the_long_lane_retry(tmp_path: Path) -> None:
 
     assert retry(fake) == DEFAULT_RETRY
     assert retry(live) == bootstrap.LLM_LANE_RETRY
+    # Two lane attempts: the call policy retries each engine call (ADR-0028 §6).
+    assert bootstrap.LLM_LANE_RETRY.max_attempts == 2
     assert retry(replayed) == DEFAULT_RETRY
 
 
@@ -119,6 +121,22 @@ def test_the_claude_code_agent_hides_ppmas_config_dir() -> None:
     inner = agent._default  # type: ignore[attr-defined]
     assert isinstance(inner, ClaudeCodeAgent)
     assert OWNER_TOKEN_PATH.expanduser().parent in inner.hidden
+
+
+def test_only_a_live_agent_sits_behind_the_call_policy(tmp_path: Path) -> None:
+    from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
+    from ppma.hyper_agent.adapters.agents.tally import TallyAgent
+
+    def agent_under_tally(app: Any) -> object:
+        tally = app.state.local.inference.__self__
+        assert isinstance(tally, TallyAgent)
+        return tally._inner
+
+    live = agent_under_tally(build("fake", agent="claude-code"))
+    assert isinstance(live, CallPolicyAgent)
+    assert not isinstance(agent_under_tally(build("fake", agent="fake")), CallPolicyAgent)
+    replayed = build("fake", agent="claude-code", inference="replay", cassette=_cassette(tmp_path))
+    assert not isinstance(agent_under_tally(replayed), CallPolicyAgent)
 
 
 def test_a_missing_sandbox_stops_the_claude_code_agent_at_startup(

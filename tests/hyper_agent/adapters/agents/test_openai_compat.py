@@ -73,9 +73,7 @@ class FakeTransport:
 
 
 def _agent(transport: FakeTransport) -> OpenAIAgent:
-    client = LLMClient(
-        base_url="http://127.0.0.1:18081/v1", model="test-model", post=transport, retry_delay=0.0
-    )
+    client = LLMClient(base_url="http://127.0.0.1:18081/v1", model="test-model", post=transport)
     return OpenAIAgent(client, clock=_fixed_clock)
 
 

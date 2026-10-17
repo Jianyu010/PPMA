@@ -51,7 +51,6 @@ def _client(transport: FakeTransport, *, api_key: str | None = None) -> LLMClien
         model="test-model",
         api_key=api_key,
         post=transport,
-        retry_delay=0.0,
     )
 
 
@@ -81,28 +80,22 @@ def test_json_mode_sets_the_response_format() -> None:
     assert transport.calls[0][2]["response_format"] == {"type": "json_object"}
 
 
-def test_retry_on_429_then_success() -> None:
-    transport = FakeTransport([_http_error(429), _response("ok")])
-    assert _complete(_client(transport)).text == "ok"
-    assert len(transport.calls) == 2
-
-
 @pytest.mark.parametrize("code", [429, 500, 503])
-def test_service_and_rate_limit_errors_on_both_attempts_are_transient(code: int) -> None:
-    transport = FakeTransport([_http_error(code), _http_error(code)])
+def test_service_and_rate_limit_errors_are_transient_after_one_post(code: int) -> None:
+    # The client never retries on its own; the call policy does (ADR-0028 §6).
+    transport = FakeTransport([_http_error(code), _response("unused")])
     with pytest.raises(LLMTransientError) as info:
         _complete(_client(transport))
     assert isinstance(info.value, TransientInferenceError)
-    assert len(transport.calls) == 2
+    assert len(transport.calls) == 1
 
 
-def test_timeout_and_connection_errors_on_both_attempts_are_transient() -> None:
-    transport = FakeTransport([TimeoutError(), TimeoutError()])
+@pytest.mark.parametrize("error", [TimeoutError(), ConnectionError("down")])
+def test_timeout_and_connection_errors_are_transient_after_one_post(error: Exception) -> None:
+    transport = FakeTransport([error, _response("unused")])
     with pytest.raises(LLMTransientError):
         _complete(_client(transport))
-    transport = FakeTransport([ConnectionError("down"), ConnectionError("down")])
-    with pytest.raises(LLMTransientError):
-        _complete(_client(transport))
+    assert len(transport.calls) == 1
 
 
 def test_http_400_is_permanent_and_not_retried() -> None:

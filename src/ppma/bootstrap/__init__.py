@@ -15,7 +15,8 @@ Profiles (ADR-0031):
 
 Both serve the loopback ``/_local`` observation routes (``ppma.api.local``). Every agent is
 wrapped in a ``TallyAgent``, so ``/_local/status`` reports live calls against cassette hits;
-startup logs the inference mode and the cassette's record count (PPMA#324).
+startup logs the inference mode and the cassette's record count (PPMA#324). A live agent sits
+behind the call policy, just inside the tally (``CallPolicyAgent``; ADR-0028 §6).
 """
 
 import logging
@@ -49,6 +50,7 @@ from ppma.core.core import Core
 from ppma.core.facade import PluginSeed
 from ppma.core.observations import Observation
 from ppma.core.views import Views
+from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.agents.tally import TallyAgent
@@ -85,11 +87,14 @@ DEFAULT_LLM_MODEL = "DeepSeek-V4.1-Flash"
 DEFAULT_LLM_TIMEOUT = 300.0
 """Seconds before a chat-completions request is abandoned (``PPMA_LLM_TIMEOUT``)."""
 
-LLM_LANE_RETRY = RetryPolicy(max_attempts=6, base_delay=4.0)
-"""Lane backoff with a live agent: waits of 4, 8, 16, 32 and 64 s (about two minutes).
+LLM_LANE_RETRY = RetryPolicy(max_attempts=2, base_delay=60.0)
+"""Lane retry with a live agent: one more try of the whole trigger, 60 s after the first fails.
 
-A short network drop (the ssh tunnel to the model needs 5-30 s to reconnect) must not exhaust a
-lane's retries, so the live modes retry well past the default three attempts (PPMA#200).
+A short network drop (the ssh tunnel to the model needs 5-30 s to reconnect) is covered by the
+call policy around each engine call (``agents.call_policy``: five attempts, 30 s of waits;
+ADR-0028 §6). The lane only covers an outage longer than that, so the worst case for one ask is
+two lane attempts of five policy attempts each, an attempt being one engine call or two (the one
+re-ask), with about 90 s of waiting (PPMA#200, #331).
 """
 
 
@@ -408,6 +413,10 @@ def build(
             files=files.resolve,
         )
     )
+    if live:
+        # One retry level per engine call (ADR-0028 §6): the call policy, never the adapter.
+        # Outermost but the tally, so every live agent goes through it, however it was built.
+        inner = CallPolicyAgent(inner, clock=_utcnow)
     built_agent = TallyAgent(inner, mode=inference, cassette=store)
     calibrator = load_calibration(calibration) if calibration is not None else None
     wired = _wire(
