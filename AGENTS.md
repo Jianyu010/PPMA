@@ -531,6 +531,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   stuck requests 5 s (`timeout_graceful_shutdown`), so a SIGTERM always exits and frees the data
   directory's lock. The desktop shell waits for its sidecar on quit and SIGKILLs it after 8 s; when
   an orphan still holds the lock, the start error names it (`DataDirInUse` now carries its pid).
+- 2026-10-17 — **A queue update keeps its review (#515)**: the merger labels `merge-queue` right
+  after `update-branch`, and that `labeled` run shared the PR's OpenCode concurrency group, so it
+  cancelled the new head's review; the head stayed unreviewed and the queue waited on it forever.
+  A label other than `opencode-review` now runs in a group of its own.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
