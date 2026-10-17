@@ -117,10 +117,12 @@ class GitHub:
         request.add_header("Accept", "application/vnd.github+json")
         request.add_header("X-GitHub-Api-Version", "2022-11-28")
         timeout = 30.0
-        # A status write is never held back by the deadline: a fail-closed verdict must land.
+        # A fail-closed status write is never held back by the deadline: the verdict must land.
         # Under a deadline its own short timeout keeps the sweep inside the job (150 + 10 < 180 s).
-        # Every other call, GraphQL reads (POST) included, is bounded by the deadline.
-        deadline = None if path.startswith("/statuses/") else self.deadline
+        # Every other call is bounded by it: GraphQL reads (POST) and a success write too, which
+        # must not land without the read that checks it afterwards.
+        fail_closed = path.startswith("/statuses/") and (body or {}).get("state") != "success"
+        deadline = None if fail_closed else self.deadline
         if self.deadline is not None and deadline is None:
             timeout = WRITE_TIMEOUT_S
         elif deadline is not None:

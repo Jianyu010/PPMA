@@ -466,6 +466,9 @@ def test_a_status_write_lands_after_the_deadline(monkeypatch: pytest.MonkeyPatch
         SHA, "pending", "automatic route: a blocking finding"
     )  # ... a fail-closed write is not
     assert sent == [("POST", 10.0)]
+    with pytest.raises(BudgetSpent):  # success is held: it would land unverified
+        gh.status(SHA, "success", "tier 1 passed and the AI review is clean (automatic)")
+    assert sent == [("POST", 10.0)]
 
 
 def test_a_clipped_call_that_times_out_is_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
