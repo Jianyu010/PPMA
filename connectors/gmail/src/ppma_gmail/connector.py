@@ -73,19 +73,37 @@ class GmailConnector:
                     ).fetchall()
                 )
         result, failed, finished = [], {}, list(seen)
-        for identifier in dict.fromkeys(identifiers):
-            if identifier in seen:
-                continue
-            try:
-                result.append(await self._mail(identifier))
-                finished.append(identifier)
-            except ProviderError as exc:
-                if exc.status == 429:  # Back off the whole mailbox on rate limiting.
+        unread = [identifier for identifier in dict.fromkeys(identifiers) if identifier not in seen]
+        limit = asyncio.Semaphore(8)
+        throttled = asyncio.Event()
+
+        async def read(identifier: str) -> Mail:
+            async with limit:
+                if throttled.is_set():
+                    raise ProviderError(429, "Gmail rate limit requires mailbox backoff.")
+                try:
+                    return await self._mail(identifier)
+                except ProviderError as exc:
+                    if exc.status == 429:
+                        throttled.set()
                     raise
-                if exc.status == 404:  # Deleted between list and get, including pending retries.
+
+        # Wait for the bounded page reads to finish before returning or raising, so no
+        # background request survives a failed page. Preserve provider order at commit.
+        answers = await asyncio.gather(*(read(id_) for id_ in unread), return_exceptions=True)
+        for identifier, answer in zip(unread, answers, strict=True):
+            if isinstance(answer, ProviderError):
+                if answer.status == 429:
+                    raise answer
+                if answer.status == 404:
                     finished.append(identifier)
                 else:
-                    failed[identifier] = exc.status
+                    failed[identifier] = answer.status
+            elif isinstance(answer, BaseException):
+                raise answer
+            else:
+                result.append(answer)
+                finished.append(identifier)
         return result, failed, finished
 
     def _commit(
