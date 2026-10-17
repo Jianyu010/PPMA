@@ -170,3 +170,17 @@ def test_dirty_field_immediately_disables_test_without_redrawing_gui() -> None:
     assert "refreshTestAvailability(slot);" in model
     assert "button.disabled = " in model
     assert "if (isDirty(slot)) {" in model  # click handler also fails closed
+
+
+def test_engine_preview_cannot_claim_successful_save_or_test() -> None:
+    """A missing owner token/backend must never silently persist a fake model."""
+    client = (ASSETS / "js" / "client.js").read_text(encoding="utf-8")
+    model = (ASSETS / "js" / "model.js").read_text(encoding="utf-8")
+    assert 'if (sources.engines.mode === "preview") await engines.list();' in client
+    assert 'if (sources.engines.mode !== "live") {' in client
+    assert 'return call("PUT", `/_local/engines/${slot}`, change);' in client
+    assert 'return call("POST", `/_local/engines/${slot}/test`);' in client
+    assert "preview.engines.update(slot, change)" not in client
+    assert "preview.engines.test(slot)" not in client
+    assert "settings cannot be saved or tested" in model
+    assert 'error.message.includes("Unable to save engine settings or OS keychain")' in model

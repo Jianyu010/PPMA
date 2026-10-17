@@ -136,7 +136,7 @@ export function renderModel(root) {
       h("strong", {}, "Preview. "),
       "HyperAgent isn't connected (",
       sources.engines.reason,
-      "), so changes stay in this window and nothing is tested.",
+      "), so settings cannot be saved or tested. Open PPMA from its desktop app, then retry Save.",
     );
 
   const slotCard = (slot, title, subtitle, view) => {
@@ -370,7 +370,7 @@ export function renderModel(root) {
 
 function describe(error, kind) {
   if (error instanceof PpmaError) {
-    if (error.status === 503) return "Couldn't save: your system keychain is locked or unavailable.";
+    if (error.status === 503 && error.message.includes("Unable to save engine settings or OS keychain")) return "Couldn't save: your system keychain is locked or unavailable.";
     return error.message;
   }
   return String(error?.message ?? error);
