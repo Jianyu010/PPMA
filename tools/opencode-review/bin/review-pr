@@ -1110,7 +1110,7 @@ def review_pr(gh: GitHub, pr_num: int, force: bool, home: Path, model: str, base
     if current["head"]["sha"] != sha and not os.environ.get("REVIEW_DRY_RUN"):
         notice(f"PR head moved to {current['head']['sha'][:12]} during review; not publishing a stale review")
         return 0
-    if not force and already_reviewed(gh, pr_num, sha):
+    if not force and not os.environ.get("REVIEW_DRY_RUN") and already_reviewed(gh, pr_num, sha):
         notice("Another run already published a review for this commit; not posting a duplicate")
         return 0
 
