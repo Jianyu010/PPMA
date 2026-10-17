@@ -45,6 +45,7 @@ export const sources = {
   flow: { mode: "preview", reason: "not checked yet" },
   backup: { mode: "preview", reason: "not checked yet" },
   memory: { mode: "preview", reason: "not checked yet" },
+  work: { mode: "preview", reason: "not checked yet" },
 };
 
 const listeners = new Set();
@@ -439,7 +440,8 @@ export const memory = {
     );
   },
   dispatches: () =>
-    live("memory", () => call("GET", `/v0/spaces/${MEMORY_SPACE}/dispatches`), preview.memory.dispatches, PROBE).then(
+    // Its own area: a backend without the dispatch route must not turn about_me into preview.
+    live("work", () => call("GET", `/v0/spaces/${MEMORY_SPACE}/dispatches`), preview.memory.dispatches, PROBE).then(
       (list) => list.dispatches,
     ),
 };

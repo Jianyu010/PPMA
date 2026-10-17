@@ -34,7 +34,7 @@ export function renderOrbit(root, { onCount, openApps }) {
     svg.setAttribute("aria-hidden", "true");
     field = h(
       "div",
-      { class: "orbit", role: "img" },
+      { class: "orbit", role: "group" },
       svg,
       h(
         "div",
@@ -82,6 +82,7 @@ export function renderOrbit(root, { onCount, openApps }) {
       node.line.setAttribute("class", node.ok ? "orbit-line ok" : "orbit-line bad");
       node.cross.style.display = node.ok ? "none" : "";
       node.el.title = `${link.name}: ${node.ok ? "connected" : link.status_detail ?? link.status.replace("_", " ")}`;
+      node.el.setAttribute("aria-label", `${link.name}, ${node.ok ? "connected" : "not connected"}. Open Link your apps.`);
       fill(node.name, link.name);
     });
     for (const [id, node] of nodes) if (!seen.has(id)) node.leaving = true;
@@ -90,7 +91,7 @@ export function renderOrbit(root, { onCount, openApps }) {
     if (field) {
       field.setAttribute(
         "aria-label",
-        `Linked apps: ${links.map((l) => `${l.name} (${l.status === "connected" ? "connected" : "not connected"})`).join(", ")}`,
+        "Linked apps",
       );
       fill(caption, summary(links));
     }

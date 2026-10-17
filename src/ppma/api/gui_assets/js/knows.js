@@ -48,6 +48,9 @@ export function renderKnows(root) {
       h("p", { class: "panel-intro" }, "Everything PPMA holds about you, and what it is doing with it. It only keeps what your apps and you told it."),
       sources.memory.mode === "preview" &&
         h("div", { class: "note" }, h("strong", {}, "Preview. "), "PPMA isn't connected (", sources.memory.reason, "), so this is sample content."),
+      sources.memory.mode === "live" &&
+        sources.work.mode === "preview" &&
+        h("div", { class: "note" }, h("strong", {}, "Work isn't shown. "), "This PPMA doesn't list its work yet (", sources.work.reason, ")."),
       state.error && h("p", { class: "message error" }, state.error),
       section(
         "What you told PPMA",
