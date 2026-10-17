@@ -8,7 +8,7 @@ basis records the size before and after (``BasisRef("size", ...)``).
 
 from ppma.core.asking import Cost
 from ppma.core.decisions import BasisRef
-from ppma.core.flow.labels import active_sources, sorted_sources
+from ppma.core.flow.labels import sorted_sources
 from ppma.core.ingestor import prompts
 from ppma.core.ingestor.applying import Pending, core_actor
 from ppma.core.ingestor.jurisdiction import run_trim
@@ -41,7 +41,7 @@ async def trim(
     labeller = await runner.labeller(space)
     try:
         answer, spent = await run_trim(
-            runner.asks.labelled(labeller.sensitivity(active_sources(surfaces.entries))),
+            runner.asks.labelled(await runner.surface_labels(space, labeller, surfaces)),
             now=now,
             measured=measured,
             threshold=threshold,

@@ -10,6 +10,7 @@ from ppma.core.commander.exit_check import RECHECK, ExitVerdict
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.errors import AnswerShapeError, TransientInferenceError
 from ppma.storage.adapters.memory import InMemoryStateStore
+from ppma_contracts.manifest import EventTypeDecl
 from tests.core.commander.helpers import (
     NOW,
     SPACE,
@@ -95,3 +96,29 @@ def test_failed_check_keeps_the_entry_with_skipped_set() -> None:
 def test_unknown_entry_is_an_error_before_any_ask() -> None:
     with pytest.raises(ValueError, match="no entry"):
         asyncio.run(_check({"verdict": "act"}, entry_id="ghost"))
+
+
+def test_the_exit_check_is_stamped_with_the_answers_its_open_work_shows() -> None:
+    """Review of #398: the entries are general, but ``c1``'s answer came from the health app
+    (unlabelled ``command.outcome``, so sensitive) and the ENTRY block shows it."""
+
+    async def run(answered: bool) -> frozenset[str] | None:
+        state = InMemoryStateStore(clock=clock)
+        reading = EventTypeDecl(
+            type="health.reading", description="r", payload_schema={}, sensitivity="general"
+        )
+        await seed_system(state, (health_manifest().model_copy(update={"emits": (reading,)}),))
+        status = {"status": "answered", "answer": {"bp": 150}} if answered else {}
+        await seed(
+            state,
+            SPACE,
+            [entry_delta(entry("s1", until=at(-1))), work_delta("c1", about=("s1",), **status)],
+        )
+        agent = FakeAgent({"command.exit_check": {"verdict": "let_go", "reason": "x"}}, clock=clock)
+        await commander(state, agent).exit_check(SPACE, "s1")
+        return agent.requests[0].sensitivity
+
+    assert asyncio.run(run(answered=False)) == {"general"}
+    stamped = asyncio.run(run(answered=True))
+    assert stamped is not None
+    assert stamped >= {"health", "financial", "personal"}

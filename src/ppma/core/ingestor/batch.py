@@ -12,7 +12,6 @@ from collections.abc import Sequence
 
 from ppma.core.asking import Cost
 from ppma.core.decisions import BasisRef
-from ppma.core.flow.labels import active_sources
 from ppma.core.ingestor import prompts
 from ppma.core.ingestor.applying import Pending, actor_for, event_source
 from ppma.core.ingestor.extract import run_batch_extract
@@ -63,7 +62,7 @@ async def ingest_chunk(
     cost = Cost()
     labeller = await runner.labeller(space)
     own = labeller.sensitivity(event_source(message) for message in ordered)
-    seen = own | labeller.sensitivity(active_sources(surfaces.entries))
+    seen = own | await runner.surface_labels(space, labeller, surfaces)
     stage = prompts.BATCH_EXTRACT
     try:
         extracted, spent = await run_batch_extract(
