@@ -6,11 +6,12 @@ import os
 import signal
 import socket
 import subprocess
-import tempfile
 import sys
+import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 
 _CHILDREN: dict[int, subprocess.Popen[Any]] = {}
@@ -113,6 +114,48 @@ def save(path: Path, value: Any) -> None:
             os.unlink(temp_name)
 
 
+@contextmanager
+def launcher_lock(path: Path) -> Iterator[None]:
+    """Serialize launcher lifecycle commands with an OS lock released on process exit."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    stream = os.fdopen(fd, "r+b", buffering=0)
+    locked = False
+    try:
+        stream.seek(0, os.SEEK_END)
+        if stream.tell() == 0:
+            stream.write(b"\0")
+        stream.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise RuntimeError("Another demo launcher command is already running.") from exc
+        locked = True
+        yield
+    finally:
+        if locked:
+            stream.seek(0)
+            if os.name == "nt":
+                import msvcrt
+
+                try:
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+            else:
+                import fcntl
+
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+        stream.close()
+
+
 def spawn(name: str, args: list[str], cwd: Path, env: dict[str, str], root: Path) -> dict[str, Any]:
     """Launch with logs and a verifiable process identity."""
     creationflags = (
@@ -185,6 +228,18 @@ def stop(records: list[dict[str, Any]]) -> None:
                 if not alive(record):
                     break
                 time.sleep(0.1)
+            if alive(record):
+                try:
+                    os.killpg(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    continue
+                except PermissionError:
+                    remaining.append(str(record["name"]))
+                    continue
+                for _ in range(20):
+                    if not alive(record):
+                        break
+                    time.sleep(0.1)
         if alive(record):
             remaining.append(str(record["name"]))
     if remaining:
