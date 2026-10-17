@@ -1,5 +1,7 @@
 """The default path (#113, ADR-0031): kept in the data directory, one server per directory."""
 
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -62,8 +64,10 @@ async def test_a_second_server_on_the_same_data_dir_refuses_to_start(tmp_path: P
 def test_the_lock_is_released_and_retaken(tmp_path: Path) -> None:
     directory = DataDir(tmp_path / "d")
     directory.acquire()
-    with pytest.raises(DataDirInUse):
+    with pytest.raises(DataDirInUse) as refused:
         DataDir(tmp_path / "d").acquire()
+    if sys.platform != "win32":  # Windows locks the byte that holds the pid
+        assert f"(pid {os.getpid()})" in str(refused.value)
     directory.release()
     other = DataDir(tmp_path / "d")
     other.acquire()

@@ -91,10 +91,13 @@ class DataDir:
             else:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
+            holder = _holder(handle)
             handle.close()
             if exc.errno in (errno.EAGAIN, errno.EACCES):
+                # The desktop shell reads "(pid N)" to name a server that stopped answering.
+                who = f" (pid {holder})" if holder else ""
                 raise DataDirInUse(
-                    f"another PPMA server is using {self.path}; stop it first"
+                    f"another PPMA server{who} is using {self.path}; stop it first"
                 ) from exc
             raise
         handle.seek(0)
@@ -113,3 +116,13 @@ class DataDir:
                 fcntl.flock(self._lock.fileno(), fcntl.LOCK_UN)
             self._lock.close()
             self._lock = None
+
+
+def _holder(handle: IO[str]) -> int | None:
+    """The pid the lock's holder wrote into the lock file, if it reads as one."""
+    try:
+        handle.seek(0)
+        text = handle.read(32).strip()
+    except OSError:
+        return None
+    return int(text) if text.isdigit() else None
