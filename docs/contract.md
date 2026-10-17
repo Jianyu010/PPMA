@@ -428,7 +428,11 @@ agent's answers or replays them with no model call (a miss fails the trigger lou
 starts a fresh cassette, so every answer is live; an existing cassette with records is refused
 unless `--cassette-reuse` (then a repeated question is answered from it, marked `replay:` and
 counted as a hit). A live answer's adapter reads `record:<agent>`, a cassette answer's
-`replay:<agent>`; startup logs the mode and the cassette's record count (PPMA#324).
+`replay:<agent>`; startup logs the mode and the cassette's record count (PPMA#324). A cassette
+holds everything the model saw, so with no `--cassette` `record` writes
+`<data dir>/cassettes/<UTC stamp>.json`, and a `--cassette` inside a git work tree is refused
+unless `--synthetic` says the run's data is made up (written in the cassette's `synthetic`
+header; PPMA#463, ADR-0035). `replay` always names its cassette.
 
 Commands include their decision ids for explanation; model provenance (`model`) and cost (`cost`)
 are in the decision basis (§7). The Core calibrates every emitted confidence (`--calibration` loads the suite's priors,

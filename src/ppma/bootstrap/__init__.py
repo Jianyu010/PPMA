@@ -43,6 +43,7 @@ from ppma.api.app import create_app
 from ppma.api.auth import Authenticator, DevTokenAuth, StrictAuth, owner_token
 from ppma.api.local import LocalState
 from ppma.bootstrap.backups import backup_root, refuse_interrupted_restore
+from ppma.bootstrap.cassettes import check_record_path, default_cassette
 from ppma.bootstrap.data_dir import DataDir, default_data_dir
 from ppma.bootstrap.engine_runtime import EngineManager, SecretStore
 from ppma.bootstrap.suite_guide import load_guide
@@ -327,12 +328,21 @@ def _app(
     )
 
 
-def _open_cassette(inference: str, path: Path | None, *, reuse: bool) -> CassetteStore | None:
+def _open_cassette(
+    inference: str,
+    path: Path | None,
+    *,
+    reuse: bool,
+    synthetic: bool = False,
+    in_data_dir: bool = False,
+) -> CassetteStore | None:
     """Open the cassette ``inference`` needs: none for ``live``, a fresh one for ``record``.
 
     A guaranteed-live run is the default (PPMA#324): ``record`` refuses a cassette that already
-    holds records unless ``reuse`` says to answer repeated questions from it. ``replay`` refuses a
-    missing cassette, which would only miss.
+    holds records unless ``reuse`` says to answer repeated questions from it, and a path inside a
+    git work tree unless the run is ``synthetic`` (#463); the data directory's own default
+    cassette (``in_data_dir``) sits with the database, so no git check adds anything there.
+    ``replay`` refuses a missing cassette, which would only miss.
     """
     if inference == "live":
         return None
@@ -342,7 +352,9 @@ def _open_cassette(inference: str, path: Path | None, *, reuse: bool) -> Cassett
         if not path.is_file():
             raise ValueError(f"replay cassette {path} does not exist")
         return CassetteStore.open(path, mode="replay")
-    store = CassetteStore.open(path, mode="record")
+    if not in_data_dir:
+        check_record_path(path, synthetic=synthetic)
+    store = CassetteStore.open(path, mode="record", synthetic=synthetic)
     if len(store) and not reuse:
         raise ValueError(
             f"record cassette {path} already holds {len(store)} records, which a run would "
@@ -374,6 +386,7 @@ def build(
     backup_dir: Path | None = None,
     backup_interval: float = DEFAULT_INTERVAL,
     max_calls: int | None = None,
+    synthetic: bool = False,
 ) -> FastAPI:
     """Wire the requested profile into a ready-to-serve FastAPI app (ADR-0031).
 
@@ -387,7 +400,9 @@ def build(
     ``inference`` ``record``/``replay`` wrap the agent in the ``cassette``: ``record`` starts a
     fresh cassette, so every answer is live (a cassette that already holds records is refused
     unless ``cassette_reuse``, whose hits are then marked and counted); ``replay`` needs an
-    existing cassette. ``plugins`` is a
+    existing cassette. With no ``cassette``, ``record`` on the default path writes
+    ``<data dir>/cassettes/<UTC stamp>.json``; a cassette inside a git work tree is refused
+    unless ``synthetic`` (made-up data, recorded in the cassette's header; #463). ``plugins`` is a
     directory of suite plug-ins registered at startup and ``suite_guide`` seeds the guide
     plug-in. ``calibration`` loads a per-command-type calibrated confidence TOML. ``auth`` is
     ``dev`` (any token) or ``strict`` (ADR-0030: the owner token from
@@ -420,8 +435,15 @@ def build(
         raise ValueError(f"unknown inference {inference!r}; known: {', '.join(INFERENCE_MODES)}")
     if profile == "fake" and data_dir is not None:
         raise ValueError("the fake profile keeps nothing; data_dir applies to the default path")
-    if inference in {"record", "replay"} and cassette is None:
-        raise ValueError("record/replay inference requires a cassette path")
+    if inference == "replay" and cassette is None:
+        raise ValueError("replay inference requires a cassette path")
+    defaulted = inference == "record" and cassette is None
+    if defaulted:
+        if profile == "fake":
+            raise ValueError(
+                "the fake profile keeps nothing; record inference there requires a cassette path"
+            )
+        cassette = default_cassette((data_dir or default_data_dir()).expanduser())
     if profile == "fake" and backup_dir is not None:
         raise ValueError("the fake profile keeps nothing to back up")
     if agent == "configured" and (profile != "default" or agent_instance is not None):
@@ -441,7 +463,9 @@ def build(
                     registered_by="config",
                 )
             )
-    store = _open_cassette(inference, cassette, reuse=cassette_reuse)
+    store = _open_cassette(
+        inference, cassette, reuse=cassette_reuse, synthetic=synthetic, in_data_dir=defaulted
+    )
     logger.info(
         "inference: mode=%s agent=%s cassette=%s records=%s",
         inference,
