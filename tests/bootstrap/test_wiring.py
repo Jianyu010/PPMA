@@ -86,7 +86,7 @@ def test_build_wires_the_core_on_the_fake_agent(tmp_path: Path) -> None:
     assert isinstance(agent._default, FakeAgent)
 
 
-def test_cli_serve_defaults_to_the_default_path_on_the_fake_agent(
+def test_cli_serve_defaults_to_the_default_path_on_configured_engines(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import uvicorn
@@ -103,7 +103,7 @@ def test_cli_serve_defaults_to_the_default_path_on_the_fake_agent(
     monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
     assert cli.main(["serve"]) == 0
     assert seen["profile"] == "default"
-    assert seen["agent"] == "fake"
+    assert seen["agent"] == "configured"
     assert seen["inference"] == "live"
     assert "core" not in seen
 
