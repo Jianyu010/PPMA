@@ -64,7 +64,7 @@ from ppma.core.views import Views
 from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
-from ppma.hyper_agent.adapters.agents.tally import TallyAgent
+from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent, TallyAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import Agent
@@ -376,8 +376,8 @@ def build(
     ``ppma.api.auth.owner_token`` and minted app tokens). ``sleep`` replaces the wall-clock
     sleeper (tests). ``agent_trust`` and ``agent_clear`` are the engine's trust level and the
     sensitive labels it may see (ADR-0033; defaults per agent kind, ``bootstrap.trust``); a
-    handed-in agent is ``local`` unless told otherwise. ``max_calls`` caps the live model calls
-    of this process (the nightly soak, #442): past it every ask is refused (``TallyAgent``).
+    handed-in agent is ``local`` unless told otherwise. ``max_calls`` caps the engine calls of
+    this process, every attempt counted (the nightly soak, #442; ``CallCap``).
     """
     if auth not in AUTH_MODES:
         raise ValueError(f"unknown auth {auth!r}; known: {', '.join(AUTH_MODES)}")
@@ -487,11 +487,15 @@ def build(
     sandbox_root = (
         directory.sandbox if directory is not None else Path(tempfile.mkdtemp(prefix="ppma-"))
     )
+    cap = CallCap(max_calls) if max_calls is not None else None
+    if cap is not None:
+        # Under the call policy, so every attempt counts, a failed one or a retry included.
+        inner = CappedAgent(inner, cap)
     if live:
         # One retry level per engine call (ADR-0028 §6): the call policy, never the adapter.
         # Outermost but the tally, so every live agent goes through it, however it was built.
         inner = CallPolicyAgent(inner, clock=_utcnow)
-    built_agent = TallyAgent(inner, mode=inference, cassette=store, max_calls=max_calls)
+    built_agent = TallyAgent(inner, mode=inference, cassette=store, cap=cap)
     missions: Harness | None = None
     if agent == "claude-code" and inference == "live" and agent_instance is None:
         missions = mission_harness(

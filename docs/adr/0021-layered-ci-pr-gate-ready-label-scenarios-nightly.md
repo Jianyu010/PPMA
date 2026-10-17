@@ -268,6 +268,7 @@ releases. This amendment says how, and what each step replaces.
   defaults: `claude-code` with `claude-sonnet-5-5` (not `openai` through the box's gateway;
   `SOAK_AGENT=openai` with `SOAK_LLM_BASE_URL` selects that), a cap of 300 model calls a night,
   and the `ppma-gate` pool (not a dedicated `ppma-soak` runner; `SOAK_RUNNER` names one once it
-  exists). Turning it on needs a `claude` login for the runner's user on hp-laptop. The cap is
-  the tally's: past it every ask is refused as `BudgetExhaustedError`, the soak skips the phases
+  exists). Turning it on needs a `claude` login for the runner's user on hp-laptop. The cap
+  counts every attempt at the engine edge, under the call policy (failed attempts and retries
+  included): past it every attempt is refused as `BudgetExhaustedError`, the soak skips the phases
   still to come, and its `call_cap` check fails the night.

@@ -9,10 +9,12 @@ live answers, hits, calls and failures, which is what the nightly soak compares 
 (PPMA#330). ``snapshot`` renders the tally for
 ``/_demo/status``. The wrapper changes no request and no answer.
 
-``max_calls`` caps a take's live calls (the nightly soak, #442): once the live calls answered
-plus the asks still running reach it, every further ask is refused with ``BudgetExhaustedError``
-(permanent, nothing sent) and counted under ``cap.refused``. Asks already running finish, so an
-ask that re-asks can overshoot the cap by its extra calls.
+``CallCap`` caps a take's engine calls (the nightly soak, #442). ``CappedAgent`` sits at the engine
+edge, under the call policy, so every attempt counts when it is sent: a failed attempt and each of
+the policy's retries included (a cassette hit too, which only ``replay`` has). Once ``max_calls``
+attempts were sent, every further attempt is refused with ``BudgetExhaustedError`` (permanent:
+nothing sent, no retry) and counted under ``cap.refused``. A ``TallyAgent`` given the cap reports
+it and puts a mission's own agent (``over``) under it too.
 """
 
 from dataclasses import dataclass
@@ -28,6 +30,48 @@ from ppma.hyper_agent.ports import (
 )
 
 _TASK_COUNTS = ("live", "hits", "calls", "transient", "permanent")
+
+
+class CallCap:
+    """A take's budget of engine calls: ``admit`` counts one sent attempt, or refuses it."""
+
+    def __init__(self, max_calls: int) -> None:
+        if max_calls < 0:
+            raise ValueError(f"max_calls must be >= 0, got {max_calls}")
+        self.max_calls = max_calls
+        self.sent = 0
+        self.refused = 0
+
+    def admit(self) -> None:
+        """Count one attempt about to be sent; raise ``BudgetExhaustedError`` once spent."""
+        if self.sent >= self.max_calls:
+            self.refused += 1
+            raise BudgetExhaustedError(
+                f"the take's cap of {self.max_calls} model calls is spent; nothing was sent"
+            )
+        self.sent += 1
+
+    def render(self) -> dict[str, int]:
+        """JSON-ready: the cap, the attempts sent and the attempts refused."""
+        return {"max_calls": self.max_calls, "sent": self.sent, "refused": self.refused}
+
+
+class CappedAgent:
+    """An agent whose every attempt is admitted by a ``CallCap`` before it is sent."""
+
+    def __init__(self, inner: Agent, cap: CallCap) -> None:
+        self._inner = inner
+        self._cap = cap
+
+    @property
+    def name(self) -> str:
+        """The wrapped agent's id."""
+        return self._inner.name
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        """Admit the attempt, then ask the wrapped agent."""
+        self._cap.admit()
+        return await self._inner.ask(request)
 
 
 @dataclass(slots=True)
@@ -66,14 +110,10 @@ class TallyAgent:
         *,
         mode: str = "live",
         cassette: CassetteStore | None = None,
-        max_calls: int | None = None,
+        cap: CallCap | None = None,
     ) -> None:
-        if max_calls is not None and max_calls < 0:
-            raise ValueError(f"max_calls must be >= 0, got {max_calls}")
         self._inner = inner
-        self._max_calls = max_calls
-        self._running = 0
-        self._refused = 0
+        self._cap = cap
         self._mode = mode
         self._cassette = cassette
         self._live = _Side()
@@ -93,17 +133,11 @@ class TallyAgent:
 
     def over(self, other: Agent) -> Agent:
         """``other`` with its asks counted in this tally (a mission's own agent, #164)."""
-        return _Counted(self, other)
+        return _Counted(self, CappedAgent(other, self._cap) if self._cap else other)
 
     async def counted(self, agent: Agent, request: AskRequest) -> AskAnswer:
         """Ask ``agent`` and count the answer in this tally."""
         task = self._tasks.setdefault(request.task, dict.fromkeys(_TASK_COUNTS, 0))
-        if self._max_calls is not None and self._live.calls + self._running >= self._max_calls:
-            self._refused += 1
-            raise BudgetExhaustedError(
-                f"the take's cap of {self._max_calls} model calls is spent; nothing was sent"
-            )
-        self._running += 1
         try:
             answer = await agent.ask(request)
         except ReplayMiss:
@@ -114,8 +148,6 @@ class TallyAgent:
             self._failures[kind] += 1
             task[kind] += 1
             raise
-        finally:
-            self._running -= 1
         hit = answer.provenance.adapter.startswith(REPLAY_MARK)
         (self._hits if hit else self._live).add(answer)
         task["hits" if hit else "live"] += 1
@@ -124,7 +156,7 @@ class TallyAgent:
 
     def snapshot(self) -> dict[str, Any]:
         """The tally, JSON-ready: mode, cassette, live, hits, misses, failures, per-task counts,
-        and the cap (``None`` without ``max_calls``)."""
+        and the cap (``None`` without one)."""
         cassette = (
             {"path": str(self._cassette.path), "records": len(self._cassette)}
             if self._cassette is not None
@@ -138,11 +170,7 @@ class TallyAgent:
             "misses": self._misses,
             "failures": dict(self._failures),
             "tasks": {task: dict(counts) for task, counts in sorted(self._tasks.items())},
-            "cap": (
-                {"max_calls": self._max_calls, "refused": self._refused}
-                if self._max_calls is not None
-                else None
-            ),
+            "cap": self._cap.render() if self._cap is not None else None,
         }
 
 

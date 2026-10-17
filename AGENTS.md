@@ -489,9 +489,9 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   overrides) that runs `make soak` when the repository variable `SOAK_NIGHTLY` is `true` (or a
   dispatch says `soak: true`); off, it only says so. Defaults: `claude-code`,
   `claude-sonnet-5-5`, 300 model calls a night (`SOAK_AGENT`, `SOAK_MODEL`, `SOAK_MAX_CALLS`).
-  The cap is `TallyAgent(max_calls)` (`build(max_calls=…)`, `--max-calls`): past it asks are
-  refused with `BudgetExhaustedError`, the driver skips the operations and `call_cap` fails the
-  night. Reports stay on the box (`SOAK_DIR`, 30 days) and a night is compared only with the
+  The cap is a `CallCap` (`build(max_calls=…)`, `--max-calls`) under the call policy, so every
+  attempt counts, failed ones and retries included: past it attempts are refused with
+  `BudgetExhaustedError`, the driver skips the operations and `call_cap` fails the night. Reports stay on the box (`SOAK_DIR`, 30 days) and a night is compared only with the
   previous night of the same agent and model; a failed night's summary goes into the
   `nightly-failure` issue.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos

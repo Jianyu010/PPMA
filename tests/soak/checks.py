@@ -132,13 +132,12 @@ def failed_asks(seen: Observation) -> Check:
 
 def call_cap(seen: Observation) -> Check:
     """(a) The night stayed under its cap on live model calls (``inference.cap``, #442)."""
-    inference = seen.status.get("inference") or {}
-    cap = inference.get("cap") or {}
+    cap = (seen.status.get("inference") or {}).get("cap") or {}
     refused = int(cap.get("refused") or 0)
     failures = (
         [
-            f"the cap of {cap.get('max_calls')} model calls was hit: {refused} asks refused, "
-            f"{(inference.get('live') or {}).get('calls')} calls made"
+            f"the cap of {cap.get('max_calls')} model calls was hit: {cap.get('sent')} sent, "
+            f"{refused} refused"
         ]
         if refused
         else []

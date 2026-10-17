@@ -99,7 +99,7 @@ jobs:
             echo '```'
             echo "SOAK_SUMMARY_END"
           } >> "$GITHUB_OUTPUT"
-          find "$out" -maxdepth 1 -name 'soak-*' -mtime +30 -delete
+          find "$out" -maxdepth 1 -type f -name 'soak-*' -mtime +30 -delete || true
           exit "$status"
 
   report:
