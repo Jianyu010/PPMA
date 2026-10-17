@@ -71,6 +71,7 @@ class DispatchRunner:
             resumed.decision_id,
             resumed.request,
             workspace=self._sandbox.reopen(resumed.dispatch_id),
+            attempt=resumed.attempt,
         )
 
     async def _run(
@@ -81,8 +82,11 @@ class DispatchRunner:
         dispatch: DispatchRequest,
         *,
         workspace: Path,
+        attempt: int | None = None,
     ) -> None:
-        await self._core.dispatch_status(space, dispatch_id, DispatchStatus.RUNNING)
+        await self._core.dispatch_status(
+            space, dispatch_id, DispatchStatus.RUNNING, attempt=attempt
+        )
         envelope = DispatchEnvelope(
             dispatch_id=dispatch_id,
             goal=dispatch.goal,

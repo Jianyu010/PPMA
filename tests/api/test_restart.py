@@ -422,6 +422,33 @@ async def test_a_dispatch_cut_off_on_every_attempt_fails(tmp_path: Path) -> None
         assert quiet.requests == []
 
 
+@pytest.mark.anyio
+async def test_a_start_that_never_runs_the_dispatch_uses_no_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Codex on #375: an attempt counts only when its run starts."""
+    from ppma.runtime.dispatches import DispatchRunner
+
+    data = tmp_path / "data"
+    dispatch_id = await _cut_off_dispatch(data)
+
+    async def never(self: DispatchRunner, resumed: Any) -> None:
+        return None
+
+    with monkeypatch.context() as patch:
+        patch.setattr(DispatchRunner, "resume_dispatch", never)
+        for _ in range(3):
+            async with serving(data, NoModel()) as app:
+                record = (await v0.records(app, "dispatches/"))[f"dispatches/{dispatch_id}"]
+                assert record["status"] == "queued"
+                assert record["attempt"] == 1
+    hangs = MissionHangs(clock=v0.utcnow)
+    async with serving(data, hangs) as app:
+        await asyncio.wait_for(hangs.running.wait(), 10.0)
+        record = (await v0.records(app, "dispatches/"))[f"dispatches/{dispatch_id}"]
+        assert record["attempt"] == 2
+
+
 def test_a_missed_recurring_step_keeps_its_phase_after_now() -> None:
     from ppma.core.commander.plans import Step
     from ppma.core.facade.catch_up import _after

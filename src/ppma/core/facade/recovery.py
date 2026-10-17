@@ -92,12 +92,13 @@ class Recovery:
                         space, dispatch_id, f"a restart cut off all {MAX_ATTEMPTS} attempts"
                     )
                 else:
+                    # The attempt is counted when its run starts (``dispatch_status``), so a
+                    # start that fails before the run does not use one up.
                     await self._committer.update_dispatch(
                         space,
                         dispatch_id,
                         status=DispatchStatus.QUEUED,
                         summary=f"interrupted by a restart; resumed as attempt {attempt}",
-                        attempt=attempt,
                     )
                     resumed.append(
                         ResumedDispatch(

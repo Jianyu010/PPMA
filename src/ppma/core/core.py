@@ -40,7 +40,8 @@ class Handled:
 class ResumedDispatch:
     """A dispatch a restart cut off, re-queued by ``start`` for the Runtime to run again (#171).
 
-    ``request`` is the envelope its record kept; ``attempt`` is the new run attempt's number.
+    ``request`` is the envelope its record kept; ``attempt`` is the new run attempt's number,
+    written to the record when that run starts.
     """
 
     space: str
@@ -108,4 +109,5 @@ class Core(Protocol):
         *,
         progress: float | None = None,
         summary: str | None = None,
+        attempt: int | None = None,
     ) -> Applied: ...
