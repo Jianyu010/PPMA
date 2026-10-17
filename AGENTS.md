@@ -444,7 +444,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   engine trust are decided; #178 (green light for real personal data) is closed. Left for later:
   the bridge's outbound re-check (#137), ask-once in the inbox (#286), `limited` clearances.
 - 2026-10-17 — **CI runs on hp-laptop for now (part of #342)**: GitHub-hosted runners are
-  billing-blocked, so `ci.yml`, `hygiene.yml`, `gate.yml`, `nightly.yml` and
+  billing-blocked, so `ci.yml`, `hygiene.yml`, `gate.yml`, `gate-queue.yml`, `nightly.yml` and
   `release-contracts.yml` run on sandboxed self-hosted runners on hp-laptop (installed by
   `~/ppma-ci/install-ci-runner` there; the opencode-review runners are separate). Two pools:
   `ppma-ci` runs PR code (`check`, `hygiene`); `ppma-gate` runs only `main`'s code (the gate,
@@ -517,7 +517,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   (`<label>/<target>`, `ask|deny`), `/_local/status.flow` counts holds per pair and the engine's
   `NotClearedError` refusals per task (`TallyAgent` `not_cleared`), and the soak report carries
   `flow_holds` and `engine_refusals`. North contract unchanged.
-- 2026-10-17 — **The merger (#441, ADR-0021 Amendment 3 point 2)**: `gate.yml`'s `merge` job
+- 2026-10-17 — **The merger (#441, ADR-0021 Amendment 3 point 2)**: `gate-queue.yml`'s `merge` job
   (`scripts/ci_merge.py`, main's code on `ppma-gate`) runs after gate events and every 15 minutes and takes
   one step of a small queue: merge the oldest eligible PR whose `merge-gate` is green and that
   contains `main` (pinned to its head), then `update-branch` the next green PR that is behind and
@@ -585,6 +585,16 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   lock; polls stay serialized. Local settle retries observation errors and times out on
   persistent failure. The Apps router's observer is optional. Projection cursors remain
   process-local: each restart rebuilds from the ledger history.
+- 2026-10-17 — **No skipped Gate checks on PRs (#500)**: `gate.yml` runs only on
+  `pull_request_target` and holds one job, `guard` (finish is its last step), so a PR lists no
+  skipped Gate jobs. `revoke`, `auto` and `merge` moved to `gate-queue.yml` ("Gate queue":
+  `workflow_run` of CI, PR hygiene, OpenCode Review and Gate, the 15-minute sweep, the dispatch),
+  whose runs belong to `main`'s commit. A Gate run ending wakes the merger, as the
+  label events did. Less load on the two `ppma-gate` runners (they were the bottleneck: 13–26 min
+  waits, half their time in checkouts hung on an unreachable github.com): a tier-1 run that
+  starts wakes nothing any more (`revoke` only fails the gate after an unsuccessful run, and the
+  merger counts a green gate only while `check` and `hygiene` still pass on the head), and every
+  Gate checkout gives up after 2 minutes instead of the job's 5.
 
 ## 3. Read before working
 
@@ -787,14 +797,14 @@ failure locally with the same target.
      head says "no blocking findings", and no unresolved Codex P0/P1 thread. Closed to drafts,
      the `hold` label, and PRs touching CI-sensitive files, `docs/adr/` or AGENTS.md §4.
      Re-evaluated when tier 1 or the review finishes, on `hold` and draft changes, and every 15
-     minutes for the PRs it posted (late Codex threads); re-run by hand with the Gate workflow's
-     dispatch from `main` (`gh workflow run gate.yml -f pr=<n>`). A base change needs a new push.
+     minutes for the PRs it posted (late Codex threads); re-run by hand with the Gate queue
+     workflow's dispatch from `main` (`gh workflow run gate-queue.yml -f pr=<n>`). A base change needs a new push.
    - **human**: a maintainer adds `ready`. Only admins/maintainers; only on a green, non-draft,
      conflict-free head; new commits and title/body/base edits remove it.
 3. **Tier 3** (the fixture scenario gate) was removed with the fixture backend (#278): PPMA is
    verified by function, through the system tests in tier 1 (`tests/api/test_system*.py, test_core_rules.py`) and the
    same flows live (`@pytest.mark.live`, by hand), spec §17.
-4. **Tier 4**: the merger (`gate.yml` `merge`, `scripts/ci_merge.py`, #441) merges the oldest PR
+4. **Tier 4**: the merger (`gate-queue.yml` `merge`, `scripts/ci_merge.py`, #441) merges the oldest PR
    whose head has a green `merge-gate` and contains `main`, one at a time, then updates the next
    green PR that is behind (label `merge-queue`). It skips drafts and `hold`, and merges a PR that
    changes CI-sensitive files, ADRs or the invariants only with `ready`. No ruleset enforces it
@@ -839,7 +849,7 @@ failure locally with the same target.
   on a green `merge-gate` (ADR-0021).
 - **The merger merges** (#441): a PR with a green `merge-gate` that contains `main` needs no one
   to press merge. Add `hold` to stop it; nobody else touches `merge-queue`. When it is stuck (a
-  green PR not merged within an hour): read the Gate run's `merge` job, which prints every step
+  green PR not merged within an hour): read the Gate queue run's `merge` job, which prints every step
   it took; a merge GitHub refused (e.g. a workflow change the merger's token may not push) is
   commented on the PR, and a person merges it by hand on its green, up-to-date head. Without the
   `PPMA_MERGE_TOKEN` secret the merger cannot update branches and comments "behind `main`"
