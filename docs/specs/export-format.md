@@ -14,7 +14,7 @@ does not read it (ADR-0035 point 2). A later import, or another tool, reads it b
 
 | Way | Notes |
 |---|---|
-| `ppma export <path> [--space me] [--data-dir DIR] [--force]` | Reads the data directory (default `~/.local/share/ppma`) directly, through the read ports; takes no lock and writes nothing there, so it works while `ppma serve` runs. Refuses an existing `<path>` unless `--force`; writes the zip `0600` through a temporary file beside it, so a failed export leaves no file. Exit 1 when the directory holds no PPMA database. |
+| `ppma export <path> [--space me] [--data-dir DIR] [--force]` | Reads the data directory (default `~/.local/share/ppma`) directly, through the read ports; takes no lock and writes nothing there, so it works while `ppma serve` runs. Refuses an existing `<path>` unless `--force`; writes the zip `0600` through a temporary file beside it, so a failed export leaves no file. Exit 1, with the reason on stderr, when the directory holds no PPMA database, the database cannot be read, the target is a directory, or the file cannot be written. |
 | `GET /_local/export?space=me` | Loopback clients only and the owner only (ADR-0030; any bearer under `--auth dev`), like every `/_local` route. `200 application/zip`, `Content-Disposition: attachment; filename="ppma-export-<UTC stamp>.zip"`, `Cache-Control: no-store`, `X-PPMA-Export-Version`. Served on both profiles; on `fake` it exports the in-memory state. |
 
 The space defaults to `me`, the PPMA app's space. An unknown space exports an empty zip (every

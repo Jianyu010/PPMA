@@ -8,6 +8,7 @@ an empty one (#461).
 import argparse
 import asyncio
 import logging
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -23,7 +24,7 @@ from ppma.bootstrap.backups import (
     restore_into,
 )
 from ppma.bootstrap.data_dir import DataDir, DataDirInUse, default_data_dir
-from ppma.bootstrap.export import NoDataDir, export_space
+from ppma.bootstrap.export import export_space
 from ppma.bootstrap.trust import TRUST_LEVELS, parse_cleared
 from ppma.bootstrap.wiring import AGENTS
 from ppma.runtime.observe.export import PLAINTEXT_NOTICE
@@ -276,7 +277,8 @@ def _export(args: argparse.Namespace) -> int:
         manifest = asyncio.run(
             export_space(args.path, space=args.space, data_dir=args.data_dir, overwrite=args.force)
         )
-    except (NoDataDir, FileExistsError) as exc:
+    # No data, an existing or directory target, unwritable, disk full; a corrupt database.
+    except (OSError, sqlite3.Error) as exc:
         print(f"ppma export: {exc}", file=sys.stderr)
         return 1
     counts = manifest["counts"]
