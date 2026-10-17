@@ -67,9 +67,9 @@ def windows_cli_argv(argv: tuple[str, ...]) -> tuple[str, ...]:
 
     Windows may dispatch even shell=False batch wrappers through cmd.exe without
     escaping individual arguments (JSON schema/model strings can include shell
-    metacharacters). Resolve the two official npm CLI entrypoints via node
-    directly. Native .exe installs are unchanged. Unknown batch wrappers fail
-    closed rather than silently interpreting model arguments as shell code.
+    metacharacters). Resolve the Claude Code bundled native executable or known legacy
+    Node entrypoints directly. Native .exe installs are unchanged. Unknown
+    batch wrappers fail closed rather than interpreting model arguments as shell code.
     """
     if not _windows() or not argv:
         return argv
@@ -79,6 +79,14 @@ def windows_cli_argv(argv: tuple[str, ...]) -> tuple[str, ...]:
     if Path(resolved).suffix.lower() not in {".bat", ".cmd"}:
         return (resolved, *argv[1:])
     name = Path(resolved).stem.lower()
+    # Recent Claude Code npm installs wrap a native executable, not cli.js.
+    # Call it directly: the cmd.exe shim would parse prompt/JSON arguments.
+    if name == "claude":
+        native = Path(resolved).parent.joinpath(
+            "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe"
+        )
+        if native.is_file():
+            return (str(native), *argv[1:])
     entry = _WINDOWS_NODE_ENTRYPOINTS.get(name)
     if entry is not None:
         script = Path(resolved).parent.joinpath("node_modules", *entry)
