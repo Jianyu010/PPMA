@@ -177,7 +177,9 @@ class Ingestor:
             Pending(actor, application, extracted.records) for application in answer.apply
         )
         notes.extend(f"deviation: {line}" for line in answer.deviations)
+        notes.extend(f"unplaced: {line}" for line in answer.unplaced)
         fallback = (message, actor) if message.type == USER_REQUEST else None
+        unplaced = (message, actor, tuple(answer.unplaced)) if answer.unplaced else None
         return await runner.finish(
             surfaces,
             registered,
@@ -192,6 +194,7 @@ class Ingestor:
             basis=basis,
             cost=cost,
             notes=notes,
+            unplaced=unplaced,
         )
 
     async def record(

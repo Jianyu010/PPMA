@@ -10,6 +10,15 @@ ops are validated step by step. The rule 2 fallback adds a core ``ui.notify`` ac
 app a ``user_request`` came from when no ``ui.*`` command targets it. ``about`` ids that name no
 entry of the space are dropped from the binding (nothing dangles); the kept ones are cited as
 ``memory`` basis refs.
+
+Rule 12 (#262): an entry marked ``unplaced`` responds to something PPMA has no record of, so
+only the user may be told or asked about it. A non-``ui.*`` command, a dispatch or an effect plan
+bound to one is withheld as unmet; on a wake about one, an effect that names no entry it serves
+is withheld too; and on the wake of the commit that marked it, when no ``ui.*`` command names the
+entry, the Core adds a ``ui.notify`` to the app the event came in (once; an unregistered app is
+recorded as unmet, never replaced by another app). A command's ``premises`` must each name a
+live, placed entry or a work record in view; one that does not is withheld with the premise
+named.
 """
 
 import logging
@@ -26,6 +35,7 @@ from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.tools import awaits_answer, check_command
 from ppma.core.commander.wakes import WokeBy
 from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
+from ppma.core.surface.entry import Unplaced
 from ppma.hyper_agent.ports.harness import Budget, ContextItem
 from ppma_contracts.standard import UI_NOTIFY, USER_REQUEST
 
@@ -36,6 +46,11 @@ USER_REQUEST_KIND = "user_request"
 
 RULE_2_RATIONALE = "core rule 2: a user request always gets a user-facing answer"
 """Rationale of the acknowledgement the Core adds for an unanswered user request."""
+
+RULE_12_RATIONALE = "core rule 12: a response PPMA cannot place is told to the user"
+"""Rationale of the notice the Core adds for an unplaced entry no ``ui.*`` command names."""
+
+UI_PREFIX = "ui."
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +73,12 @@ class _Assembly:
         self.unmet_refs: list[BasisRef] = []
         self.about: list[str] = []
         self.notes: list[str] = []
+        self.unplaced: dict[str, Unplaced] = {
+            entry_id: entry.unplaced
+            for entry_id, entry in space_view.entries.items()
+            if entry.active and entry.unplaced is not None
+        }
+        self.woken_unplaced = tuple(ref for ref in woke_by.plain_refs if ref in self.unplaced)
 
     def bind(self, ids: Iterable[str]) -> tuple[str, ...]:
         """The ``about`` ids that name an entry of the space, recorded for the basis."""
@@ -76,10 +97,60 @@ class _Assembly:
         self.unmet.append(f"{ref}: {reason}")
         self.unmet_refs.append(BasisRef("unmet", ref, reason))
 
+    def _placed(self, entry_id: str) -> bool:
+        entry = self._view.entries.get(entry_id)
+        return entry is not None and entry.active and not entry.is_unplaced
+
+    def _unplaced_note(self, ids: Iterable[str]) -> str | None:
+        """Rule 12's reason when ``ids`` name an unplaced entry, else ``None``."""
+        named = [entry_id for entry_id in dict.fromkeys(ids) if entry_id in self.unplaced]
+        if not named:
+            return None
+        what = "; ".join(
+            f"{entry_id} presupposes {self.unplaced[entry_id].presupposes!r}" for entry_id in named
+        )
+        return (
+            f"withheld by core rule 12: {what}, which PPMA has no record of; "
+            "only the user may be told or asked"
+        )
+
+    def _effect_note(self, about: Sequence[str]) -> str | None:
+        """Rule 12 for any effect (non-``ui.*`` command, dispatch, effect plan)."""
+        note = self._unplaced_note(about)
+        if note is not None:
+            return note
+        if self.woken_unplaced and not about:
+            return (
+                "withheld by core rule 12: on a wake about an unplaced response "
+                f"({', '.join(self.woken_unplaced)}), an effect must name the entries it serves"
+            )
+        return None
+
+    def _premise_note(self, premises: Sequence[str]) -> str | None:
+        """Why a command's declared premises do not hold, or ``None`` when they all resolve."""
+        unplaced = self._unplaced_note(premises)
+        if unplaced is not None:
+            return unplaced
+        missing = [
+            premise
+            for premise in dict.fromkeys(premises)
+            if not self._placed(premise) and premise not in self._view.work
+        ]
+        if missing:
+            return (
+                f"withheld: premise {', '.join(repr(p) for p in missing)} names no live entry "
+                "or PPMA work on record"
+            )
+        return None
+
     def command(self, answered: CommandAnswer, *, rationale: str | None = None) -> bool:
         """Validate one command; ``True`` when it became a draft."""
         reason = check_command(answered.target, answered.type, answered.args, self._view.manifests)
         ref = f"{answered.target}.{answered.type}"
+        if reason is None:
+            reason = self._premise_note(answered.premises)
+        if reason is None and not answered.type.startswith(UI_PREFIX):
+            reason = self._effect_note(answered.about)
         if reason is not None:
             self.miss(ref, reason)
             return False
@@ -119,6 +190,10 @@ class _Assembly:
                 f"held until the answers to {', '.join(pending)} are in; dispatch on that wake",
             )
             return None
+        held = self._effect_note(answered.about)
+        if held is not None:
+            self.miss("dispatch", held)
+            return None
         about = self.bind(answered.about)
         return DispatchRequest(
             title=answered.goal[:60],
@@ -140,8 +215,14 @@ class _Assembly:
             for ref in unmet:
                 self.unmet.append(f"{ref.ref}: {ref.note}")
                 self.unmet_refs.append(ref)
-            if op is not None:
-                ops.append(replace_about(op, self.bind(op.about)))
+            if op is None:
+                continue
+            if any(step.kind == "effect" for step in op.steps):
+                held = self._effect_note(op.about)
+                if held is not None:
+                    self.miss(f"plan {op.plan_id}", held)
+                    continue
+            ops.append(replace_about(op, self.bind(op.about)))
         return tuple(ops)
 
     def fallback(self, review: str) -> None:
@@ -164,6 +245,49 @@ class _Assembly:
                     confidence=1.0,
                 ),
                 rationale=RULE_2_RATIONALE,
+            )
+
+    def tell_unplaced(self) -> None:
+        """Rule 12: a ``ui.notify`` for each entry that became unplaced in the commit that woke us
+        (never again on a later wake) and that no ``ui.*`` command names."""
+        told = {
+            entry_id
+            for draft in self.commands
+            if draft.type.startswith(UI_PREFIX)
+            for entry_id in draft.about
+        }
+        by_app: dict[str, list[str]] = {}
+        for entry_id in self._woke_by.newly_unplaced:
+            if entry_id not in self.unplaced or entry_id in told:
+                continue
+            app = self.unplaced[entry_id].app
+            if app is None or app not in self._view.manifests:
+                # never another app: the notice carries the user's world (#393 review)
+                self.miss(UI_NOTIFY, f"rule 12: app {app!r} the event came in is not registered")
+                continue
+            by_app.setdefault(app, []).append(entry_id)
+        for app, entry_ids in by_app.items():
+            lines = []
+            for entry_id in entry_ids:
+                text = self._view.entries[entry_id].claim.text
+                presupposes = self.unplaced[entry_id].presupposes
+                lines.append(
+                    f"{text}. It presupposes {presupposes}, which PPMA has no record of. "
+                    "Did you do this yourself?"
+                )
+            self.command(
+                CommandAnswer(
+                    target=app,
+                    type=UI_NOTIFY,
+                    args={
+                        "title": "Something PPMA cannot place",
+                        "body": " ".join(lines),
+                        "severity": "info",
+                    },
+                    about=entry_ids,
+                    confidence=1.0,
+                ),
+                rationale=RULE_12_RATIONALE,
             )
 
     def relied_on(self, review: str) -> tuple[str, ...]:
@@ -197,6 +321,7 @@ def assemble(
     dispatch = work.dispatch(answer.dispatch)
     plans = work.plans(answer)
     work.fallback(answer.review)
+    work.tell_unplaced()
     for wanted in answer.unmet:
         if wanted.strip():
             work.miss("wanted", wanted.strip())
@@ -228,4 +353,4 @@ def assemble(
     )
 
 
-__all__ = ["RULE_2_RATIONALE", "USER_REQUEST_KIND", "Settings", "assemble"]
+__all__ = ["RULE_2_RATIONALE", "RULE_12_RATIONALE", "USER_REQUEST_KIND", "Settings", "assemble"]

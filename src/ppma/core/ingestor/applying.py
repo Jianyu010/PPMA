@@ -6,6 +6,8 @@ report) as nobody in particular, and the Core itself (an ``until`` timer, a trim
 actor. Each verb application is applied atomically with ``apply_verb``; a dropped one is named
 in the rationale and the rest still apply. The fixed rule 2 fallback (spec §14) runs after the
 verbs: a ``user.request`` that left no entry with evidence from its event gets an ``episode``.
+Rule 12 (#262) runs there too: an app event jurisdiction found responding to something PPMA has
+no record of marks the entries it created ``unplaced``, or gets an ``episode`` that carries it.
 The pending applications are kept so the facade can replay them on fresh entries after a stale
 commit, without a new model call (``Ingestor.reapply``).
 """
@@ -15,8 +17,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from ppma.core.surface.categories import Category
-from ppma.core.surface.entry import Claim, Entries, Entry, Origin, Tier
-from ppma.core.surface.primitives import Actor, add_evidence, create_entry
+from ppma.core.surface.entry import Claim, Entries, Entry, Origin, Tier, Unplaced
+from ppma.core.surface.primitives import Actor, add_evidence, create_entry, derive_origin
 from ppma.core.surface.verb_types import (
     Applied,
     ArgSpec,
@@ -35,6 +37,10 @@ PPMA_APP = "ppma"
 USER_REQUEST = "user.request"
 USER_REQUEST_TTL = timedelta(hours=24)
 """How long the rule 2 fallback episode of a ``user.request`` stays a situation (plan §7)."""
+
+COMMAND_OUTCOME = "command.outcome"
+UNPLACED_TTL = timedelta(days=3)
+"""How long the rule 12 episode of an unplaced response stays a situation (#262)."""
 
 
 _ENTRY = ArgSpec(name="entry", type="entry_id", description="The entry's id.")
@@ -192,3 +198,61 @@ def user_request_fallback(
         source_app=None,
     )
     return add_evidence(entries, actor, entry.entry_id, text)
+
+
+def may_be_unplaced(message: Message) -> bool:
+    """Rule 12 applies to app events only: an outcome or a mission report answers PPMA's own
+    work by construction, and the user's own words are never a response PPMA must place."""
+    return not (
+        is_user_event(message) or message.type == COMMAND_OUTCOME or message.source.app == PPMA_APP
+    )
+
+
+def mark_unplaced(
+    entries: Entries,
+    before: Mapping[str, Entry],
+    message: Message,
+    actor: Actor,
+    presupposes: Sequence[str],
+    *,
+    ids: Callable[[], str],
+    now: datetime,
+) -> tuple[Entry, ...]:
+    """Rule 12: the entries ``message`` created carry ``unplaced``; with none, an ``episode`` does.
+
+    Only entries created in this run are marked (the Core's own judgment on its own new entry,
+    so no other actor's entry is touched). Returns the marked entries.
+    """
+    lines = [line.strip() for line in presupposes if line.strip()]
+    if not lines or not may_be_unplaced(message):
+        return ()
+    marker = Unplaced(presupposes="; ".join(lines), app=message.source.app)
+    created = [
+        entry_id
+        for entry_id, entry in entries.items()
+        if entry_id not in before
+        and entry.active
+        and any(replica.event_id == message.id for replica in entry.evidence)
+    ]
+    if not created:
+        origin, source_app = derive_origin(actor, from_record=True, asserted=False)
+        text = (
+            f"{message.type} from {message.source.app} responds to something PPMA has no record of"
+        )
+        entry = create_entry(
+            entries,
+            actor,
+            entry_id=ids(),
+            category="episode",
+            claim=Claim(text=text, data={"presupposes": marker.presupposes}),
+            confidence=0.9,
+            tier=Tier.SITUATION,
+            until=now + UNPLACED_TTL,
+            origin=origin,
+            source_app=source_app,
+        )
+        add_evidence(entries, actor, entry.entry_id, marker.presupposes)
+        created = [entry.entry_id]
+    for entry_id in created:
+        entries[entry_id] = entries[entry_id].model_copy(update={"unplaced": marker})
+    return tuple(entries[entry_id] for entry_id in created)
