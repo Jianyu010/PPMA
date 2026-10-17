@@ -83,7 +83,6 @@ class Cost:
     calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
-    cost_usd: float = 0.0
 
     def plus(self, answer: AskAnswer) -> "Cost":
         """This cost plus one answer's calls and usage."""
@@ -91,7 +90,6 @@ class Cost:
             calls=self.calls + answer.calls,
             input_tokens=self.input_tokens + answer.usage.input_tokens,
             output_tokens=self.output_tokens + answer.usage.output_tokens,
-            cost_usd=self.cost_usd + answer.usage.cost_usd,
         )
 
     def add(self, other: "Cost") -> "Cost":
@@ -100,15 +98,12 @@ class Cost:
             calls=self.calls + other.calls,
             input_tokens=self.input_tokens + other.input_tokens,
             output_tokens=self.output_tokens + other.output_tokens,
-            cost_usd=self.cost_usd + other.cost_usd,
         )
 
     def basis(self) -> BasisRef:
-        """The ``cost`` basis ref a decision records."""
+        """The ``cost`` basis ref a decision records: calls and tokens, no dollar figure (#367)."""
         return BasisRef(
-            "cost",
-            f"calls={self.calls} in={self.input_tokens} out={self.output_tokens} "
-            f"usd={self.cost_usd:.4f}",
+            "cost", f"calls={self.calls} in={self.input_tokens} out={self.output_tokens}"
         )
 
 

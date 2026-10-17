@@ -328,6 +328,9 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   times and settles with `POST /_local/settle`; no clock moves, no `/_demo` routes. The call tally
   (`TallyAgent`, PPMA#324) wraps every agent and is reported by `/_local/status`. A recorded night
   can no longer be replayed byte for byte (ids and times are fresh per run).
+- 2026-10-17 — **No dollar cost (#367)**: a decision's `cost` basis ref reads `calls=… in=… out=…`;
+  cassette records hold tokens only (older cassettes with `cost_usd` still load, the field is
+  dropped). The ports' `Usage.cost_usd` stays for the `max_cost_usd` spending caps (open on #367).
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
