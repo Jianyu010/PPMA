@@ -125,6 +125,11 @@ Alternatives considered:
   live tests) clear all labels explicitly.
 - Fixed Core rule 13 (spec §14): a command, dispatch or plan step never carries a label its
   target is not cleared for.
+- The owner also sets engine trust in PPMA's app (#433): each configured engine slot (main,
+  System-1) has its own level and cleared labels, saved with the non-secret engine settings and
+  checked by its own `ClearedAgent`; the flags of decision 6 are the default of a slot with no
+  pin. The app's Privacy area answers pending flows and edits clearances and labels on the
+  owner routes until the inbox (#286) asks them.
 
 ## Amendment 1 (Accepted 2026-10-17, owner, #428)
 

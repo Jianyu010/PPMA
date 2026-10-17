@@ -1,14 +1,21 @@
-"""The ``ppma`` command: ``ppma serve`` runs PPMA; ``--profile fake`` runs the mock (ADR-0031)."""
+"""The ``ppma`` command: ``ppma serve`` runs PPMA; ``--profile fake`` runs the mock (ADR-0031).
+
+``ppma export`` writes the owner's readable copy of a space (#462, ADR-0035).
+"""
 
 import argparse
+import asyncio
 import logging
+import sys
 from pathlib import Path
 
 import uvicorn
 
 from ppma.bootstrap import AUTH_MODES, INFERENCE_MODES, PROFILES, build
+from ppma.bootstrap.export import NoDataDir, export_space
 from ppma.bootstrap.trust import TRUST_LEVELS, parse_cleared
 from ppma.bootstrap.wiring import AGENTS
+from ppma.runtime.observe.export import PLAINTEXT_NOTICE
 
 
 def _log_to_stderr() -> None:
@@ -59,7 +66,8 @@ def main(argv: list[str] | None = None) -> int:
         help=(
             "How far the agent's engine is trusted with your data (ADR-0033): local, "
             "approved-cloud (a no-retention agreement) or cloud. Default: fake is local, "
-            "everything else cloud (a model on this machine too, until you say local)."
+            "everything else cloud (a model on this machine too, until you say local). For the "
+            "app's configured engines: the default of a slot not pinned in Settings > Privacy."
         ),
     )
     serve.add_argument(
@@ -102,7 +110,23 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument(
         "--calibration", type=Path, help="Per-command-type calibrated confidence TOML."
     )
+    export = commands.add_parser(
+        "export",
+        help="Write a readable copy of a space (a zip of JSON and files; not encrypted).",
+        description=(
+            "Write everything PPMA holds about a space to a zip of JSON and files "
+            "(docs/specs/export-format.md). Works while the server runs. " + PLAINTEXT_NOTICE
+        ),
+    )
+    export.add_argument("path", type=Path, help="Where to write the zip.")
+    export.add_argument("--space", default="me", help="The space to export (default: me).")
+    export.add_argument(
+        "--data-dir", type=Path, help="Read this data directory instead of ~/.local/share/ppma."
+    )
+    export.add_argument("--force", action="store_true", help="Replace an existing file.")
     args = parser.parse_args(argv)
+    if args.command == "export":
+        return _export(args)
     if args.command == "serve":
         if args.data_dir is not None and args.profile == "fake":
             parser.error("--data-dir applies to the default path; the fake profile keeps nothing")
@@ -132,6 +156,24 @@ def main(argv: list[str] | None = None) -> int:
             engine_settings_path=args.engine_settings,
         )
         uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+    return 0
+
+
+def _export(args: argparse.Namespace) -> int:
+    print(f"ppma export: {PLAINTEXT_NOTICE}", file=sys.stderr)
+    try:
+        manifest = asyncio.run(
+            export_space(args.path, space=args.space, data_dir=args.data_dir, overwrite=args.force)
+        )
+    except (NoDataDir, FileExistsError) as exc:
+        print(f"ppma export: {exc}", file=sys.stderr)
+        return 1
+    counts = manifest["counts"]
+    print(
+        f"Exported space {args.space!r} to {args.path}: {counts['entries']} entries, "
+        f"{counts['events']} events, {counts['files']} files "
+        f"(export_version {manifest['export_version']})."
+    )
     return 0
 
 
