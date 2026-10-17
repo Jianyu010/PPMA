@@ -93,7 +93,21 @@ function portAnswers() {
 }
 
 async function ensurePpma() {
-  if (await ppmaIsUp()) return { ok: true };
+  if (await ppmaIsUp()) {
+    // An HTTP 200 on /app/ is not evidence that an attached process is PPMA.
+    // Fail at startup rather than presenting a GUI that can never Save/Test.
+    const token = ownerToken(CONFIG_DIR, process.env);
+    if (
+      process.env.PPMA_TRUST_ATTACHED !== "1"
+      && !(await verifyAttachedOwner(ORIGIN, token))
+    ) {
+      return {
+        ok: false,
+        reason: `A server on 127.0.0.1:${PORT} is serving the PPMA app, but its owner could not be verified. Stop the old PPMA server and reopen this app so the updated sidecar can start. No credentials were sent to the existing server.`,
+      };
+    }
+    return { ok: true };
+  }
   const logDir = app.getPath("logs");
   fs.mkdirSync(logDir, { recursive: true });
   const logPath = path.join(logDir, "ppma.log");
