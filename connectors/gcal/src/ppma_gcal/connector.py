@@ -208,7 +208,8 @@ class CalendarConnector:
                 try:
                     raw = await self.api.get(upstream_id)
                 except ProviderError as exc:
-                    if exc.status == 404:
+                    if exc.status in {404, 410}:
+                        # This is an individual event GET, not a sync-token request.
                         with self.runtime.transaction() as conn:
                             conn.execute("DELETE FROM gcal_pending WHERE id=?", (identifier,))
                         continue
