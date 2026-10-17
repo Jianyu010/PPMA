@@ -87,12 +87,15 @@ export function renderModel(root) {
             const previous = state[slot];
             state[slot] = next;
             const pill = root.querySelector(`[data-engine-status="${slot}"]`);
-            if (pill) {
+            // The health probe describes the *saved* engine. Do not label an
+            // unsaved API selection with the previous CLI engine's status.
+            const matchesSelection = (form[slot]?.kind ?? null) === (next.kind ?? null);
+            if (pill && matchesSelection) {
               pill.className = `status status-${next.status}`;
               const label = pill.querySelector(".engine-status-label");
               if (label) label.textContent = STATUS_TEXT[next.status] ?? next.status;
             }
-            if (previous?.status !== next.status && state.message?.slot === slot) {
+            if (matchesSelection && !isDirty(slot) && previous?.status !== next.status && state.message?.slot === slot) {
               state.message = null;
               root.querySelector(`[data-engine-message="${slot}"]`)?.remove();
             }
@@ -103,7 +106,7 @@ export function renderModel(root) {
             if (!state[slot]?.kind) continue;
             state[slot] = { ...state[slot], status: "failing" };
             const pill = root.querySelector(`[data-engine-status="${slot}"]`);
-            if (pill) {
+            if (pill && (form[slot]?.kind ?? null) === (state[slot]?.kind ?? null)) {
               pill.className = "status status-failing";
               const label = pill.querySelector(".engine-status-label");
               if (label) label.textContent = "Disconnected";
@@ -208,7 +211,8 @@ export function renderModel(root) {
       select && h("p", { class: "hint" }, meta.hint),
       ...fields,
       !isApi && meta.cli && h("p", { class: "hint mono" }, `$ ${meta.cli}  ·  login checked when you test`),
-      view.detail && view.kind && h("p", { class: `detail status-${view.status}` }, view.detail),
+      // A stale CLI diagnostic is not an API connection error while editing.
+      view.detail && view.kind === kind && h("p", { class: `detail status-${view.status}` }, view.detail),
       messageFor(slot),
       h(
         "div",
@@ -279,8 +283,10 @@ export function renderModel(root) {
   };
 
   const statusPill = (view, slot) => {
-    const status = view?.status ?? "not_configured";
-    return h("span", { class: `status status-${status}`, "data-engine-status": slot }, h("span", { class: "light" }), h("span", { class: "engine-status-label" }, STATUS_TEXT[status] ?? status));
+    const kindChanged = (form[slot]?.kind ?? null) !== (view?.kind ?? null);
+    const status = kindChanged ? "untested" : (view?.status ?? "not_configured");
+    const label = kindChanged ? "Not saved" : (STATUS_TEXT[status] ?? status);
+    return h("span", { class: `status status-${status}`, "data-engine-status": slot }, h("span", { class: "light" }), h("span", { class: "engine-status-label" }, label));
   };
 
   const messageFor = (slot) =>
