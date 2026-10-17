@@ -144,18 +144,21 @@ const PROBE = { probe: true };
 export const engines = {
   list: () => live("engines", () => call("GET", "/_local/engines"), preview.engines.list, PROBE),
   health: () => live("engines", () => call("GET", "/_local/engines/health"), preview.engines.list),
-  update: (slot, change) =>
-    live(
-      "engines",
-      () => call("PUT", `/_local/engines/${slot}`, change),
-      () => preview.engines.update(slot, change),
-    ),
-  test: (slot) =>
-    live(
-      "engines",
-      () => call("POST", `/_local/engines/${slot}/test`),
-      () => preview.engines.test(slot),
-    ),
+  // Engine settings are security-sensitive and must never claim to save or test
+  // against an in-memory preview. Retry discovery when the backend comes online.
+  update: async (slot, change) => {
+    if (sources.engines.mode === "preview") await engines.list();
+    if (sources.engines.mode !== "live") {
+      throw new PpmaError(503, "HyperAgent is not connected. Open PPMA from its desktop app and retry Save.");
+    }
+    return call("PUT", `/_local/engines/${slot}`, change);
+  },
+  test: async (slot) => {
+    if (sources.engines.mode !== "live") {
+      throw new PpmaError(503, "HyperAgent is not connected. Save to the live backend before testing.");
+    }
+    return call("POST", `/_local/engines/${slot}/test`);
+  },
 };
 
 // ------------------------------------------------------------------ apps (bridge, #290)
