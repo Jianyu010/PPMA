@@ -15,7 +15,8 @@ Profiles (ADR-0031):
 
 Both serve the loopback ``/_local`` observation routes (``ppma.api.local``). Every agent is
 wrapped in a ``TallyAgent``, so ``/_local/status`` reports live calls against cassette hits;
-startup logs the inference mode and the cassette's record count (PPMA#324).
+startup logs the inference mode and the cassette's record count (PPMA#324). A live agent sits
+behind the call policy, just inside the tally (``CallPolicyAgent``; ADR-0028 §6).
 """
 
 import logging
@@ -49,6 +50,7 @@ from ppma.core.core import Core
 from ppma.core.facade import PluginSeed
 from ppma.core.observations import Observation
 from ppma.core.views import Views
+from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.agents.tally import TallyAgent
@@ -410,6 +412,10 @@ def build(
             files=files.resolve,
         )
     )
+    if live:
+        # One retry level per engine call (ADR-0028 §6): the call policy, never the adapter.
+        # Outermost but the tally, so every live agent goes through it, however it was built.
+        inner = CallPolicyAgent(inner, clock=_utcnow)
     built_agent = TallyAgent(inner, mode=inference, cassette=store)
     calibrator = load_calibration(calibration) if calibration is not None else None
     wired = _wire(

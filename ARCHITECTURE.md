@@ -382,8 +382,8 @@ with a Core-side review and an updated conformance kit; adapters change freely i
 `BudgetExhaustedError`) and never retry on their own; one call is retried at one level, by the call
 policy (#157). An adapter renders the Core's framing for its engine and adds no domain text.
 
-**The call policy** (`adapters/agents/call_policy.py`, #157, #331). `bootstrap` puts every live
-agent (Claude Code, OpenAI-compatible) behind `CallPolicyAgent`: a `TransientInferenceError` is
+**The call policy** (`adapters/agents/call_policy.py`, #157, #331). `bootstrap.build` puts every live
+agent behind `CallPolicyAgent`, just inside the tally, however the agent was built: a `TransientInferenceError` is
 retried up to five attempts with waits of 2, 4, 8 and 16 s, and no retry starts if its wait would
 end at or past the request's `deadline`; each attempt stays inside the `AskBudget` the adapter
 enforces. Permanent failures, `AnswerShapeError` and `BudgetExhaustedError` (the Claude Code CLI's

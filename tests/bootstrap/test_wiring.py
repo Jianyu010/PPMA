@@ -115,35 +115,28 @@ def test_the_claude_code_agent_hides_ppmas_config_dir() -> None:
 
     from ppma.api.auth import OWNER_TOKEN_PATH
     from ppma.bootstrap.wiring import build_agent
-    from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
     from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 
     agent = build_agent("claude-code", clock=lambda: datetime.now(UTC))
-    policy = agent._default  # type: ignore[attr-defined]
-    assert isinstance(policy, CallPolicyAgent)
-    inner = policy._inner
+    inner = agent._default  # type: ignore[attr-defined]
     assert isinstance(inner, ClaudeCodeAgent)
     assert OWNER_TOKEN_PATH.expanduser().parent in inner.hidden
 
 
-def test_only_a_live_agent_sits_behind_the_call_policy() -> None:
-    from datetime import UTC, datetime
-
-    from ppma.bootstrap.wiring import build_agent
+def test_only_a_live_agent_sits_behind_the_call_policy(tmp_path: Path) -> None:
     from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
-    from ppma.hyper_agent.adapters.agents.fake import FakeAgent
-    from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
-    from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
+    from ppma.hyper_agent.adapters.agents.tally import TallyAgent
 
-    def clock() -> datetime:
-        return datetime.now(UTC)
+    def agent_under_tally(app: Any) -> object:
+        tally = app.state.local.inference.__self__
+        assert isinstance(tally, TallyAgent)
+        return tally._inner
 
-    client = LLMClient(base_url="http://127.0.0.1:9/v1", model="m")
-    live = build_agent("openai", clock=clock, client=client)._default  # type: ignore[attr-defined]
+    live = agent_under_tally(build("fake", agent="claude-code"))
     assert isinstance(live, CallPolicyAgent)
-    assert isinstance(live._inner, OpenAIAgent)
-    fake = build_agent("fake", clock=clock)._default  # type: ignore[attr-defined]
-    assert isinstance(fake, FakeAgent)
+    assert not isinstance(agent_under_tally(build("fake", agent="fake")), CallPolicyAgent)
+    replayed = build("fake", agent="claude-code", inference="replay", cassette=_cassette(tmp_path))
+    assert not isinstance(agent_under_tally(replayed), CallPolicyAgent)
 
 
 def test_a_missing_sandbox_stops_the_claude_code_agent_at_startup(

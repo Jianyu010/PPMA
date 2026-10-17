@@ -28,7 +28,6 @@ from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD
 from ppma.core.views import Views
 from ppma.hyper_agent.adapters.agents._media import FileResolver
 from ppma.hyper_agent.adapters.agents._sandbox import SANDBOX_ENV, SandboxUnavailable, sandboxed
-from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
@@ -99,10 +98,6 @@ def build_agent(
 ) -> Agent:
     """One agent per ``--agent`` kind, wrapped for record/replay when a cassette is given.
 
-    A live agent (``claude-code``, ``openai``) sits behind the call policy, so a transient failure
-    of one engine call is retried there (ADR-0028 §6); a recorded answer is the one that finally
-    came back, and a replayed one never reaches the engine.
-
     ``files`` reads the ``files://`` URIs of imported files (the data directory's file store).
     """
     if kind not in AGENTS:
@@ -127,9 +122,6 @@ def build_agent(
                 "--agent openai needs PPMA_LLM_BASE_URL (an OpenAI-compatible endpoint)"
             )
         inner = OpenAIAgent(client, clock=clock, files=files)
-    if kind != "fake":
-        # One retry level per engine call (ADR-0028 §6): the policy, never the adapter.
-        inner = CallPolicyAgent(inner, clock=clock)
     if cassette is not None:
         return ReplayAgent(cassette, inner=inner, clock=clock)
     # One routing table (spec §13.2): every task on the same agent until a second one is configured.
