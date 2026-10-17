@@ -389,7 +389,8 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   permanent one is raised at once. `LLMClient` no longer retries on its own; the lane's live retry
   (`LLM_LANE_RETRY`) is two attempts, 60 s apart. `BudgetExhaustedError` (permanent) is on the
   ports; the Claude Code CLI's `error_max_budget_usd` raises it. Kit rules R6 (spent) and R7 (no
-  own retry). Rate limits and money budgets per space are still open on #157.
+  own retry). No rate limits on engine calls (ADR-0028 Amendment 1); money budgets per space are
+  still open on #157.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`

@@ -369,7 +369,7 @@ all tests and by `ppma serve --profile fake`, the mock backend app repos develop
 ports are internal and unversioned until they need to be published.
 
 **In HyperAgent** (planned, #162): routing and fallback chains (#156), vendor translation, strict
-answer validation and honest provenance (#155), timeouts, retries, rate limits and budgets (#157),
+answer validation and honest provenance (#155), timeouts, retries and budgets (#157; no rate limits, ADR-0028 Amendment 1),
 record/replay per service class (#158), engine trust levels (#159), shadow runs (#160), and a
 conformance kit every adapter must pass (#161). **Never in HyperAgent:** the System-1 → System-2
 escalation decision, calibration (invariant 10), context selection, deciding what is true, committing.
@@ -390,8 +390,8 @@ enforces. Permanent failures, `AnswerShapeError` and `BudgetExhaustedError` (the
 `error_max_budget_usd`) are raised at once. The failed attempts count in the answer's `calls`.
 `LLMClient` makes one POST per call. The conformance kit checks that an adapter raises the first
 transient failure instead of calling again (R7) and that a reached cap is `BudgetExhaustedError`
-(R6). Still to come under #157: rate limits, per-space and per-dispatch money budgets, and cost
-accounting per space.
+(R6). Still to come under #157: per-space and per-dispatch money budgets, and cost accounting per
+space. PPMA imposes no rate limits on engine calls (ADR-0028 Amendment 1).
 
 **System 1 and System 2** (#154). S1 calls are fast, typed choices (closed-option asks); S2 calls
 are slow, open work (JSON and text asks, missions). Every request carries a
