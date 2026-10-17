@@ -32,6 +32,10 @@ a live backend answered (hover for which): engines, apps, feed and imports.
   card or app) is shown as an error, never replaced by preview data. Preview is an in-memory stand-in (`js/preview.js`), clearly labelled,
   that never claims a test passed or an app is alive. `?sample=1` starts preview with sample cards
   and tiles for design review.
+- Windows install (#336): `scripts/install.ps1` installs the same PPMA package and
+  Electron v44.4.5 shell, with a checked upstream checksum, Start-menu shortcut
+  and existing settings preserved; Windows 11 clean-machine verification remains
+  required before closing #336 or the parent #283.
 - `desktop/`: the Electron shell (ADR-0027). It starts or attaches to PPMA (a sidecar runs the default
   path, so what PPMA learns is kept in `~/.local/share/ppma`, ADR-0031), opens `/app/`, hides on
   close, quits from the tray, and hands the page the setup token over IPC (`window.ppmaShell`) —
