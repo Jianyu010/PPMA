@@ -308,3 +308,17 @@ def test_link_store_save_does_not_follow_predictable_temp_symlink(tmp_path: Path
     store.save()
     assert target.read_text(encoding="utf-8") == "untouched"
     assert json.loads(path.read_text(encoding="utf-8")) == {}
+
+
+def test_supported_contracts_run_from_the_oldest_to_the_shipped_one() -> None:
+    from ppma_bridge.service import supported_contract
+
+    import ppma_contracts
+
+    assert supported_contract("0.3.0")
+    assert supported_contract(ppma_contracts.__version__)
+    assert not supported_contract("0.2.0")
+    assert not supported_contract("99.0.0")
+    assert not supported_contract("not-a-version")
+    assert supported_contract("0.3"), "a short version is padded"
+    assert supported_contract("0.4.0rc1"), "a suffix is ignored"
