@@ -341,3 +341,29 @@ async def test_old_health_result_cannot_overwrite_a_new_model(
     assert current.kind == "codex"
     assert current.status == "untested"
     assert current.detail is None
+
+
+def test_runtime_agent_system1_snapshot_survives_replacement() -> None:
+    """An OptionsShape ask must not read a slot again after deciding it exists."""
+    switch = RuntimeAgent()
+    switch.replace("main", ReplyAgent("main"))
+    switch.replace("system1", ReplyAgent("s1"))
+    assert asyncio.run(switch.ask(_ask(s1=True))).provenance.adapter == "s1"
+    switch.replace("system1", None)
+    assert asyncio.run(switch.ask(_ask(s1=True))).provenance.adapter == "main"
+
+
+def test_local_guard_handles_non_ascii_token_as_unauthorized(tmp_path: Path) -> None:
+    from ppma.api.engine_settings import _local_only
+    from fastapi import HTTPException, Request
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    request = Request({
+        "type": "http", "method": "GET", "scheme": "http",
+        "headers": [(b"host", b"127.0.0.1:8765"), (b"x-ppma-setup-token", b"\xe9")],
+        "client": ("127.0.0.1", 12345), "server": ("127.0.0.1", 8765),
+        "path": "/_local/engines", "root_path": "",
+    })
+    with pytest.raises(HTTPException) as exc:
+        _local_only(request, manager.setup_token)
+    assert exc.value.status_code == 401

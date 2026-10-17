@@ -48,9 +48,13 @@ class RuntimeAgent:
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         """Route closed-option System-1 questions to S1, otherwise to main."""
-        use_s1 = isinstance(request.shape, OptionsShape) and self._system1 is not None
+        # Snapshot each adapter once: a concurrent S1 disable must not
+        # change the selected slot between the presence test and its use.
+        system1 = self._system1
+        main = self._main
+        use_s1 = isinstance(request.shape, OptionsShape) and system1 is not None
         slot = "system1" if use_s1 else "main"
-        agent = self._system1 if use_s1 else self._main
+        agent = system1 if use_s1 else main
         if agent is None:
             raise PermanentInferenceError(
                 "No AI engine is configured. Connect a main agent in PPMA Settings."

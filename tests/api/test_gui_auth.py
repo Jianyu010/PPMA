@@ -85,7 +85,15 @@ def test_the_sidecar_runs_the_default_path_with_the_configured_agent() -> None:
     )
     assert isinstance(args, list)
     assert "--profile" not in args, "the sidecar runs the default path (ADR-0031)"
-    assert args[-4:] == ["--agent", "claude-code", "--agent-model", "m"]
+    assert "--agent" not in args  # legacy desktop defaults migrate to configured engines
+    assert "--agent-model" not in args
+    assert _sidecar('s.serveArgs({ port: 8765, auth: "strict", agent: "fake" })') == (
+        _sidecar('s.serveArgs({ port: 8765, auth: "strict" })')
+    )
+    explicit = _sidecar(
+        's.serveArgs({ port: 8765, auth: "strict", agent: "openai", agentModel: "m" })'
+    )
+    assert explicit[-4:] == ["--agent", "openai", "--agent-model", "m"]
     assert _sidecar('s.sidecarPath("/h", "/usr/bin:/h/.local/bin")') == (
         "/h/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin"
     )
@@ -112,3 +120,13 @@ def test_the_installer_copies_every_module_the_shell_requires() -> None:
             name = target if target.endswith(".js") else f"{target}.js"
             assert f'"$SRC/desktop/{name}"' in install, f"install.sh does not copy {name}"
     assert '"$SRC/desktop/sidecar.js"' in install
+
+
+def test_installed_desktop_uses_hot_swappable_settings_and_keyring() -> None:
+    repo = DESKTOP.parent
+    install = (repo / "scripts" / "install.sh").read_text(encoding="utf-8")
+    project = (repo / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'AGENT="configured"' in install
+    assert '"agent": "$AGENT"' in install
+    assert 'old_agent=' not in install
+    assert '"keyring' in project  # uv tool install must include the OS vault driver

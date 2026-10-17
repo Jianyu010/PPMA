@@ -24,7 +24,12 @@ def _local_only(request: Request, setup_token: str) -> None:
     boundary against an untrusted process already running under that user.
     """
     supplied = request.headers.get("X-PPMA-Setup-Token", "")
-    if not supplied or not hmac.compare_digest(supplied, setup_token):
+    # str compare_digest rejects non-ASCII characters with TypeError.
+    # Reject malformed byte headers as unauthorized, never HTTP 500.
+    valid = supplied.isascii() and hmac.compare_digest(
+        supplied.encode("ascii"), setup_token.encode("ascii")
+    )
+    if not supplied or not valid:
         raise HTTPException(status_code=401, detail="Valid local setup token required")
     client = request.client.host if request.client else None
     host = request.headers.get("host", "")

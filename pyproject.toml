@@ -7,6 +7,7 @@ requires-python = ">=3.12"
 # FastAPI + uvicorn serve the north contract (ADR-0002); SSE uses Starlette's StreamingResponse.
 dependencies = [
     "fastapi>=0.115",
+    "keyring>=25.0",
     "ppma-contracts",
     "uvicorn>=0.30",
 ]
