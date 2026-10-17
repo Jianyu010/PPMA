@@ -196,6 +196,48 @@ async def test_an_unlabelled_event_counts_as_every_sensitive_label(tmp_path: Pat
         assert sorted(p["label"] for p in pending) == ["financial", "health", "personal"]
 
 
+HEART = "watch.heart_logged"
+
+
+def _tell_everyone(request: AskRequest) -> dict[str, Any]:
+    """On the meal's wake: tell the diet app (the event's app) and the calendar about every entry
+    on the surface, the watch's heart reading included."""
+    texts = {str(e["text"]): str(e["id"]) for e in v0.surface_entries(request)}
+    if not any("kcal" in text for text in texts):
+        return v0.SILENT_DECIDE
+    ids = sorted(texts.values())
+    return v0.decide([v0.notify(ids, target="diet"), v0.notify(ids, target="calendar")])
+
+
+@pytest.mark.anyio
+async def test_telling_the_user_through_the_events_own_app_needs_no_clearance(
+    tmp_path: Path,
+) -> None:
+    """#428, ADR-0033 amendment 1: a ``ui.*`` command to the app the waking event came in is the
+    user being told where they are; rule 13 is not applied. To any other app it still is."""
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract_title,
+            "ingest.jurisdiction": v0.jurisdiction(v0.observe(0, confidence=0.9)),
+            "command.decide": _tell_everyone,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _setup(app)
+        await v0.register(app, _manifest("watch", HEART, "health"))
+        await v0.post(app, v0.event(HEART, app="watch", payload={"title": "Heart rate 150"}))
+        await v0.wait_for(lambda: v0.records(app, "surface/entries/"))
+        await v0.post(app, v0.event(MEAL, app="diet", payload={"title": "Dinner 1400 kcal"}))
+        notice = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY, app_id="diet"))[-1]
+
+        assert [(m.target, m.type) for m in await _commands(app)] == [("diet", UI_NOTIFY)]
+        assert notice.decision_id is not None
+        (note,) = await _unmet(app, notice.decision_id)
+        assert note.startswith("withheld by flow policy (core rule 13): health from diet, watch")
+        assert "not cleared for calendar" in note
+
+
 @pytest.mark.anyio
 async def test_the_owners_label_wins_over_the_manifest(tmp_path: Path) -> None:
     async with v0.v0_backend(tmp_path, _agent()) as app:

@@ -78,7 +78,7 @@ async def test_plain_event_becomes_an_entry_with_nodes_timer_wake_and_basis() ->
     }
     wake = delta(proposal, f"surface/wake/{DECISION}")
     assert wake["kinds"] == ["surface_change"]
-    assert set(wake["refs"]) == {"e0001", EVENT}
+    assert set(wake["refs"]) == {"e0001", EVENT, "from:diet"}  # the app it came in (#428)
     assert proposal.wake is not None
     assert proposal.wake.kinds == ("surface_change",)
 
@@ -743,8 +743,10 @@ async def test_an_extracted_record_of_an_inferred_relation_reinforces_it() -> No
     assert len(entries["r1"].evidence) == 1
 
 
-async def test_an_unplaced_response_is_not_redirected_onto_a_held_entry() -> None:
-    """Rule 12 keeps an unplaced response off existing entries: its observe stays a new entry."""
+async def test_an_unplaced_response_is_redirected_onto_a_held_entry_too() -> None:
+    """An unplaced response still teaches existing entries (ADR-0032 Amendment 1 point 2 deferred):
+    its duplicate observe reinforces the held entry, which stays placed; the Core's episode carries
+    the mark, since the response created no entry of its own."""
     ingestor, _, state = build(
         {
             "ingest.gate": gate("digest", ["relation"]),
@@ -779,8 +781,10 @@ async def test_an_unplaced_response_is_not_redirected_onto_a_held_entry() -> Non
         SPACE, message(app="mail", kind="mail.received"), skip_gate=False, decision_id=DECISION
     )
     entries = entries_of(proposal)
-    assert entries["e0001"].unplaced is not None
-    assert "r1" not in entries
+    assert "r1" in entries, "the reinforce changed the held entry"
+    assert entries["r1"].unplaced is None
+    (marked,) = [e for e in entries.values() if e.unplaced is not None]
+    assert marked.category == "episode"
 
 
 async def test_an_observe_raises_an_inferred_entry_confidence() -> None:
@@ -901,3 +905,17 @@ def test_an_inline_resource_without_a_media_type_takes_the_uri_s() -> None:
     assert attachment.mime_type == "image/jpeg"
     (plain,) = prompts.attachments_of([ResourceRef(uri="notes://page/7")])
     assert plain.mime_type == "application/octet-stream"
+
+
+async def test_a_ppma_event_names_no_app_it_came_in() -> None:
+    # #434 review: a mission report is a `ppma.*` event; `ppma` is no app to tell the user in.
+    ingestor, _, _ = build(
+        {
+            "ingest.extract": extract(record("fact", "The plan has no gaps")),
+            "ingest.jurisdiction": jurisdiction(observe(0, 0.8)),
+        }
+    )
+    report = message(kind="ppma.mission_reported", app="ppma", payload={"report": "No gaps."})
+    proposal = await ingestor.ingest(SPACE, report, skip_gate=True, decision_id=DECISION)
+    wake = delta(proposal, f"surface/wake/{DECISION}")
+    assert not [ref for ref in wake["refs"] if ref.startswith("from:")]

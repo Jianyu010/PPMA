@@ -3,7 +3,7 @@
 - Status: Accepted (owner, 2026-10-17)
 - Date: 2026-10-17
 - Amended: 2026-10-17 (Amendment 1, accepted by the owner, #262 live check: a `ui.*` premise,
-  existing entries, the episode text, one Core notice per wake)
+  the episode text, one Core notice per wake; the existing-entries point is deferred)
 
 ## Context
 
@@ -72,11 +72,12 @@ decide answers did), so the user got the Core fallback instead of the model's qu
 1. **Point 2, for `ui.*` commands:** an unplaced entry is a resolved premise. Telling or asking
    the user about it is what point 3 allows. A premise that resolves to nothing still withholds
    the command, `ui.*` or not.
-2. **Point 1, existing entries:** an unplaced response changes no existing entry. The Core drops
-   every verb application that takes an existing entry (an `entry_id` argument: `reinforce`,
-   `replace`, `resolve`, …) with the reason; `observe` still applies, and what it creates is
-   marked. The prompt asked for this, and the model did not comply (it reinforced a relation,
-   replaced an entry and resolved an episode on the same intake).
+2. **Point 1, existing entries: deferred (owner).** The live check saw an unplaced response
+   reinforce a relation, replace an entry and resolve an episode on the same intake, although the
+   prompt says not to apply verbs as if the earlier action had happened. A Core rule dropping every
+   verb that touches an existing entry was built in PR #395 and taken out again: PPMA starts by
+   learning from every event, and a constraint is added only if real use shows this going wrong.
+   Only the entries an unplaced response creates are marked; an existing entry it changes is not.
 3. **Point 1, the episode:** the episode the Core creates when the event left no entry claims what
    the event says (its records, else its summary), not a generic line. `unplaced` holds a short
    noun phrase of what the event takes for granted; the reasoning goes in the rationale. The

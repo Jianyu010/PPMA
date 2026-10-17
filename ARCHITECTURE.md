@@ -68,8 +68,11 @@ door will be the second. The south and east ports stay internal and unversioned.
 | **Common** | Types that cross a component boundary, Protocols, domain-free utilities; does no work | `common/` (empty until #152) | Planned (#152) |
 
 Also in this repo, outside `src/ppma`: `contracts/` (the published north contract), `conformance/`
-(black-box contract tests against any backend URL), and the planned `bridge/` package
-(`ppma-bridge`: connectors, the inbox, the vault; imports only `ppma_contracts`, #137).
+(black-box contract tests against any backend URL), the `bridge/` package
+(`ppma-bridge`: linking today; the inbox and the vault planned; imports only `ppma_contracts`,
+#137), and `connectors/`: one package per existing app (`connectors/eventkit`: macOS Calendar and
+Reminders, #402), each importing only `ppma_contracts`; nothing in `ppma` or the bridge imports a
+connector (layout proposed on #391).
 
 **Composition root.** `bootstrap/` is not a component box. It is the one place that chooses which
 concrete parts run (fake, SQLite, an LLM adapter; selected by `--profile`) and connects them. The
@@ -288,7 +291,8 @@ modules and their record shapes; its §12 lists where the code deviates from the
   that shaped it; labels come from the manifests' `sensitivity` and the owner's labels (unknown
   counts as every sensitive label); the Commander withholds a command whose flow (its bound
   entries, the wake's entries, or the whole surface when it binds nothing) carries a label its
-  target is not cleared for, and records an undecided pair as a pending flow (rule 13). The
+  target is not cleared for, and records an undecided pair as a pending flow (rule 13); a `ui.*`
+  command to the app the waking event came in is not checked (ADR-0033 Amendment 1). The
   owner reads and pins clearances on `/v0/spaces/{space}/flow` (`core/facade/flow.py`).
 - **Facade** (`core/facade/`) ─ `EpistemicCore` behind the `Core` Protocol the Runtime holds: one
   commit per handle with an optimistic version, wakes as `surface/wake/*` records consumed by the
@@ -551,7 +555,7 @@ call with an optimistic version (plan §9.1).
   `user.request` always reaches the external surface: if the model created nothing for it, the
   Core adds an `episode` situation itself (rule 2). An app event that responds to something PPMA
   has no record of (jurisdiction's `unplaced`) marks what it created `unplaced`, or an `episode`
-  that holds it, changes no existing entry, and wakes the Commander (rule 12). **Batch
+  that holds it, and wakes the Commander (rule 12). **Batch
   intake**: an import session (`import.started` … `import.finished`) is held record-only by the
   router and ingested on close in chunks of whole days, extract and jurisdiction per chunk, each
   chunk a resumable commit.

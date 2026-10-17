@@ -82,13 +82,20 @@ MISSION_TOOLS = ("Read", "Write", "Edit", "Glob", "Grep")
 """The Claude Code tools a mission gets: files in its workspace only. No Bash and no web tools;
 the network stays open only because the engine needs its API."""
 
-CLAUDE_ENGINE_STATE = (Path.home() / ".claude",) + (
-    (Path("/tmp") / f"claude-{os.getuid()}",) if sys.platform != "win32" else ()
-)
-"""Directories the ``claude`` CLI writes to run at all, so a mission's sandbox leaves them
-writable: ``~/.claude`` (its session registry and per-project dirs, written even with
-``--no-session-persistence``) and ``/tmp/claude-<uid>`` (its temp dir). Found by one confined
-``claude -p`` run with every write outside the workspace reported (CLI 2.1.296, 2026-10-17)."""
+
+def _claude_engine_state(platform: str) -> tuple[Path, ...]:
+    """Allow Claude's Unix temp dir without calling unavailable os.getuid on Windows."""
+    paths = (Path.home() / ".claude",)
+    if platform == "posix":
+        return (*paths, Path("/tmp") / f"claude-{os.getuid()}")
+    return paths
+
+
+CLAUDE_ENGINE_STATE = _claude_engine_state(os.name)
+"""Directories the ``claude`` CLI writes to run: ``~/.claude`` on every platform and,
+on POSIX, ``/tmp/claude-<uid>``. The Unix temp path comes from a confined
+``claude -p`` probe (CLI 2.1.296, 2026-10-17); native Windows has no Unix UID.
+The Windows CLI sandbox remains fail-closed until a sandbox backend is supported."""
 
 CLAUDE_ENGINE_FILES = (Path.home() / ".claude.json",)
 """Files the ``claude`` CLI saves by a sibling ``.lock``/``.tmp.*`` and a rename (same probe):

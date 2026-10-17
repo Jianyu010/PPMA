@@ -12,6 +12,9 @@ import httpx
 
 from ppma_bridge.models import Discovery, SavedLink
 
+DEFAULT_SPACE = "me"
+"""The space a newly paired App is told to talk to; local PPMA exposes only the owner's."""
+
 
 class BridgeError(Exception):
     """An error safe to show in the GUI (never includes request credentials)."""
