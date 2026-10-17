@@ -163,7 +163,9 @@ class Views:
                 "status": "delivered",
                 "severity": severity,
                 "decision_id": decision if isinstance(decision, str) else None,
-                "created_at": created if isinstance(created, str) else record.updated_at.isoformat(),
+                "created_at": (
+                    created if isinstance(created, str) else record.updated_at.isoformat()
+                ),
                 "options": None,
                 "allow_free_text": False,
                 "link": link if isinstance(link, str) else None,
