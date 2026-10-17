@@ -121,8 +121,14 @@ class GitHub:
             timeout = min(timeout, self.deadline - time.monotonic())
             if timeout <= 0:
                 raise BudgetSpent(f"{method} {path}")
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = response.read()
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                raw = response.read()
+        except (TimeoutError, urllib.error.URLError) as exc:
+            # A call clipped to the time left that runs out is the budget, not a GitHub failure.
+            if self.deadline is not None and time.monotonic() >= self.deadline - 1:
+                raise BudgetSpent(f"{method} {path}") from exc
+            raise
         return json.loads(raw) if raw else None
 
     def role(self, user: str) -> str:
@@ -435,8 +441,9 @@ def auto(gh: GitHub, number: int, required: list[str], run_url: str, wait: bool 
     With ``wait`` off (the sweep), a PR whose ``mergeable`` GitHub has not computed yet does not
     wait up to 30 s for it: every other check still runs and any problem sets the gate pending
     (fail closed), but success is not posted until ``mergeable`` is known. Success is posted only
-    when a fresh read shows the same head and base, so a run that started before a retarget
-    cannot restore the gate ``guard`` reset.
+    when a fresh read shows the same head and base, still open, no draft, and no ``ready`` or
+    ``hold``, so a run that started before a retarget or a label cannot overwrite what ``guard``
+    posted since.
     """
     pull = gh.pull(number, wait=wait)
     sha = pull["head"]["sha"]
@@ -450,8 +457,15 @@ def auto(gh: GitHub, number: int, required: list[str], run_url: str, wait: bool 
             print(f"auto: #{number}: mergeable not computed yet; left for the next sweep")
             return
         fresh = gh.pull(number, wait=False)
-        if fresh["head"]["sha"] != sha or fresh["base"].get("ref") != pull["base"].get("ref"):
-            print(f"auto: #{number}: head or base changed while it was judged; nothing posted")
+        fresh_labels = {label["name"] for label in fresh.get("labels", [])}
+        if (
+            fresh["head"]["sha"] != sha
+            or fresh["base"].get("ref") != pull["base"].get("ref")
+            or fresh.get("state", "open") != "open"
+            or fresh.get("draft")
+            or {LABEL, HOLD} & fresh_labels
+        ):
+            print(f"auto: #{number}: the PR changed while it was judged; nothing posted")
             return
         gh.status(sha, "success", AUTO_SUCCESS, run_url)
         return

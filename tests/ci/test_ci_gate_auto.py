@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+import urllib.request
 from typing import Any
 
 import pytest
@@ -80,6 +81,7 @@ class FakeGitHub(GitHub):
         self.waited: bool | None = None
         self.reads = 0
         self.retarget_to = ""
+        self.later: dict[str, Any] = {}
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
         if path.startswith("/statuses/"):
@@ -93,6 +95,8 @@ class FakeGitHub(GitHub):
         self.reads += 1
         if self.retarget_to and self.reads > 1:  # retargeted after the first read
             return {**self.pr, "base": {**self.pr["base"], "ref": self.retarget_to}}
+        if self.later and self.reads > 1:  # changed after the first read
+            return {**self.pr, **self.later}
         return self.pr
 
     def files(self, number: int) -> list[str]:
@@ -353,6 +357,33 @@ def test_a_retarget_while_auto_runs_posts_no_success() -> None:
     gh.retarget_to = "release"
     auto(gh, 7, REQUIRED, "run")
     assert gh.posted == []  # guard's reset stands; the next event or sweep judges the new base
+
+
+def test_a_label_or_draft_while_auto_runs_posts_no_success() -> None:
+    for later in (
+        {"labels": [{"name": LABEL}]},
+        {"labels": [{"name": HOLD}]},
+        {"draft": True},
+        {"state": "closed"},
+    ):
+        gh = FakeGitHub()
+        gh.later = later
+        auto(gh, 7, REQUIRED, "run")
+        assert gh.posted == [], later
+
+
+def test_a_clipped_call_that_times_out_is_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    def slow(*args: Any, **kwargs: Any) -> Any:
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(urllib.request, "urlopen", slow)
+    gh = GitHub("o/r", "t")
+    gh.deadline = time.monotonic() + 0.5  # the call is clipped and runs out
+    with pytest.raises(BudgetSpent):
+        gh.call("GET", "/pulls/7")
+    gh.deadline = time.monotonic() + 60  # time left: a real failure stays one
+    with pytest.raises(TimeoutError):
+        gh.call("GET", "/pulls/7")
 
 
 def test_the_sweep_stops_when_its_budget_is_spent() -> None:
