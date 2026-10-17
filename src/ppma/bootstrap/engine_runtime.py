@@ -546,7 +546,7 @@ class EngineManager:
                         if verified is not None and not result[0] and not missing:
                             self._last_health[slot] = time.monotonic()
                             continue
-                        if verified is False and result[0] or missing:
+                        if (verified is False and result[0]) or missing:
                             self._cli_verified[slot] = None
                     self._status[slot] = "works" if result[0] else "failing"
                     self._detail[slot] = result[1]
