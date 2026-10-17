@@ -103,7 +103,9 @@ Alternatives considered:
 9. **Not in v0.** The `limited` clearance (a reduced command instead of a held one) is a later
    additive enum value (ADR-0024). Retrying an engine-refused ask with less context is a later
    Core feature. A held command is not re-sent when the owner clears its flow; the next wake
-   decides again.
+   decides again. *(Note, #437: clearing a held pair to `full` is itself that wake: the
+   clearance's decision commits a `flow_cleared` wake record, so the Commander decides again
+   on the held work at once.)*
 
 ## Consequences
 
@@ -117,7 +119,9 @@ Alternatives considered:
   entries (decision 3) and the empty-binding rule narrow that, they do not close it; a content
   check is a later step. The provenance is also conservative (anything with a health ancestor
   counts as health), so the policy will over-block at first. Holds are recorded per pair, so how
-  often it blocks is measurable from the ledger and the pending list.
+  often it blocks is measurable from the ledger and the pending list. *(#437: each hold is a
+  `flow_hold` basis ref; `/_local/status.flow` and the soak report count holds and engine
+  refusals.)*
 - Every live engine starts cleared for `general` only, and unlabelled apps carry every
   sensitive label, so a live install refuses most asks until the owner chooses. That is the
   gate working: the owner decides once, per engine, what it may see. Synthetic runs (`make soak`,

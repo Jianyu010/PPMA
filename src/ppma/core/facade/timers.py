@@ -348,8 +348,9 @@ class Timers:
         self, space: str, plan: Plan, command: StepCommand
     ) -> tuple[str | None, tuple[Delta, ...], tuple[BasisRef, ...]]:
         """Rule 13 for a firing effect step, read fresh: the reason it is held (``None`` when it
-        may go), its pending records and its ``flow_hold`` basis refs. The flow is the plan's entries as they are now, plus
-        what the decision that installed it carried (``Plan.flow_sources``)."""
+        may go), its pending records and its ``flow_hold`` basis refs. The flow is the plan's
+        entries as they are now, plus what the decision that installed it carried
+        (``Plan.flow_sources``)."""
         manifests = await load_manifests(self._commit.state)
         entries = await self._commit.entries(space)
         policy = await flow_state.load(self._commit.state, space)

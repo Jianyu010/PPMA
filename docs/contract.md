@@ -369,7 +369,7 @@ space defaults to `me`, the PPMA app's space.
   `first` the oldest one still kept (a space keeps its newest 10 000 entries); `limit` is
   `1..10000`, `after` `>= 0`.
 - `GET /_local/status?space=me` → `{space, now, state, current, waiting_for, failed_dispatches,
-  head, recent, inference}`. `state` is `working` while a lane activity runs, else `waiting` while
+  head, recent, inference, flow}`. `state` is `working` while a lane activity runs, else `waiting` while
   a command has no outcome yet (and is unexpired), a dispatch is still in flight, or a lane is
   backing off a transient model-call failure, else `idle`; `current` is the newest running activity
   (or `null`); `recent` is the last 20 activities oldest-first and `head` their newest `seq`. A
@@ -381,8 +381,12 @@ space defaults to `me`, the PPMA app's space.
   marked). `inference` reports the server's model calls (PPMA#324): `mode`
   (`live`/`record`/`replay`), `cassette` (`{path, records}` or `null`), `live` and `hits` (each
   `{asks, calls, input_tokens, output_tokens}`; a hit's calls and tokens are what the recorded call
-  used, i.e. what the cassette saved; no dollar cost) and `misses` (replay misses), since the
-  server started.
+  used, i.e. what the cassette saved; no dollar cost), `misses` (replay misses) and `failures`
+  (`transient`, `permanent`, and `not_cleared`: the permanent ones an engine refused, ADR-0033),
+  since the server started. `flow` measures the flow policy's over-blocking (ADR-0033, #437):
+  `holds` (`{total, ask, deny, pairs: [{label, target, ask, deny}]}`, commands core rule 13
+  withheld in the space, one per held label) and `refused` (`{total, tasks: {task: n}}`, asks an
+  engine was not cleared for, server-wide; `null` without a tally).
 - `POST /_local/settle?space=me` (optional body `{timeout}` wall seconds, default 600) →
   `{space, head, issued, now}`. The acknowledge-then-settle barrier: the caller first makes its apps
   deliver what they hold (everything sent is accepted, `202`), then calls this. It returns once the

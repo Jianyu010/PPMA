@@ -7,8 +7,8 @@ re-raised. Any other failed ask is counted by kind and re-raised: ``transient`` 
 gave up on it; the lane may retry the trigger) or ``permanent``. ``tasks`` counts each task's
 live answers, hits, calls and failures, which is what the nightly soak compares night to night
 (PPMA#330). An engine's refusal (``NotClearedError``, ADR-0033) is a permanent failure and is also
-counted as ``not_cleared``, per task and in total, so over-blocking is measurable (#437). ``snapshot`` renders the tally for
-``/_demo/status``. The wrapper changes no request and no answer.
+counted as ``not_cleared``, per task and in total, so over-blocking is measurable (#437).
+``snapshot`` renders the tally for ``/_local/status``. The wrapper changes no request and no answer.
 """
 
 from dataclasses import dataclass

@@ -466,6 +466,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   last reviewed commit, and block only on critical/high or must-fix findings in those lines.
   Resolving a finding's thread dismisses it; a base-branch merge that touches no PR file restates the
   verdict without a model call. Details: `tools/opencode-review/README.md`.
+- 2026-10-17 — **Flow policy follow-ups (#437, ADR-0033)**: pinning a pair to `full` that PPMA
+  held commands for (pending, or `deny` before) commits a `flow_cleared` wake record in the same
+  decision (text names the pair and what was held); the owner route asks the Runtime to queue it
+  (`Runtime.wake_due`, also used on restart), so the Commander decides again on held work. `deny`
+  and `ask` never wake. Over-blocking is measured: every rule-13 hold is a `flow_hold` basis ref
+  (`<label>/<target>`, `ask|deny`), `/_local/status.flow` counts holds per pair and the engine's
+  `NotClearedError` refusals per task (`TallyAgent` `not_cleared`), and the soak report carries
+  `flow_holds` and `engine_refusals`. North contract unchanged.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
