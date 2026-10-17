@@ -3,9 +3,10 @@
 // - Attaches to a PPMA already listening on the configured port, or starts one as a sidecar.
 // - Closing the window hides it; PPMA keeps running. Quit is explicit (tray / menu bar / Cmd-Q).
 // - Starts its sidecar with `--auth strict` (ADR-0030) unless told otherwise (PPMA_AUTH / "auth").
-// - Hands the owner token (PPMA_OWNER_TOKEN, else ~/.config/ppma/setup-token) to the page over IPC, only
-//   while the server on the port is the sidecar this shell started (a 200 on /app/ proves nothing
-//   about who is listening). An attached PPMA gets no token unless PPMA_TRUST_ATTACHED=1 (dev).
+// - Hands the owner token (PPMA_OWNER_TOKEN, else ~/.config/ppma/setup-token) to the page over IPC
+//   only after a loopback server proves knowledge of that token with a fresh HMAC challenge.
+//   A 200 on /app/ alone proves nothing. Old/unverified servers fail closed; PPMA_TRUST_ATTACHED=1
+//   is an explicit development override, not a production default.
 //   No Node in the page: contextIsolation + sandbox.
 //
 // Config: ~/.config/ppma/desktop.json (written by scripts/install.sh), overridden by env:
