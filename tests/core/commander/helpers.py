@@ -12,9 +12,19 @@ from ppma.core.commander.wakes import WokeBy, wake_key
 from ppma.core.commander.work import work_key
 from ppma.core.decisions import Delta
 from ppma.core.expiry import ExpiryPolicy
+from ppma.core.flow.state import clearance_deltas
 from ppma.core.plugins.records import PluginKind, PluginRecord, PluginVersion, plugin_key
 from ppma.core.plugins.registry import PluginRegistry
-from ppma.core.surface.entry import Claim, Entry, Evidence, Lifecycle, Origin, Tier, Times
+from ppma.core.surface.entry import (
+    Claim,
+    Entry,
+    EventSource,
+    Evidence,
+    Lifecycle,
+    Origin,
+    Tier,
+    Times,
+)
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.storage.adapters.memory import InMemoryStateStore
 from ppma.storage.ports.read import CommitProvenance
@@ -86,7 +96,20 @@ def entry(
         lifecycle=Lifecycle(state="retired", reason="let go") if retired else Lifecycle(),
         times=Times(first_seen=at(-1), last_seen=at(-1), last_changed=at(-1)),
         evidence=(Evidence(event_id="ev1", at=at(-1), summary="hr 92"),),
+        shaped_by=(EventSource(app=HEALTH, type="health.reading"),),
     )
+
+
+def cleared(
+    target: str, labels: Iterable[str] = ("health", "financial", "personal")
+) -> list[Delta]:
+    """The owner's ``full`` clearance of ``labels`` for ``target`` (ADR-0033), as seed deltas."""
+    return [
+        delta
+        for label in labels
+        for delta in clearance_deltas(label, target, "full", at=NOW)
+        if delta.value is not None
+    ]
 
 
 def entry_delta(item: Entry) -> Delta:

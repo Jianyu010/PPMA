@@ -8,14 +8,14 @@ call; a review step and an ``until`` that needs action leave a wake record for t
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from ppma.core.commander.commander import Commander
 from ppma.core.commander.plan_ops import load_plans, pending_timers
 from ppma.core.commander.plan_timers import discard
-from ppma.core.commander.plans import fire
+from ppma.core.commander.plans import StepCommand, fire
 from ppma.core.commander.tools import check_command, load_manifests
 from ppma.core.commander.work import WorkRecord
 from ppma.core.commit import PPMA_TRIGGER_FAILED, command_id
@@ -23,9 +23,13 @@ from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.facade.commits import Commit, decision, label_delta
 from ppma.core.facade.wake import Wake, WakeInput
+from ppma.core.flow import check as flow_check
+from ppma.core.flow import state as flow_state
+from ppma.core.flow.labels import Labeller, flow_of
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.ingestor.proposal import WakeNote
 from ppma.core.triggers import TimerTrigger
+from ppma_contracts.manifest import AppManifest
 
 logger = logging.getLogger(__name__)
 
@@ -249,22 +253,22 @@ class Timers:
             )
             assert handled is not None
             return handled
-        # The tool was checked when the plan was installed; the manifest may have changed since.
+        # The tool and the flow were checked when the plan was installed; the manifest, the
+        # entries or the owner's clearances may have changed since (rule 13, ADR-0033).
         command = step.command
+        manifests = await load_manifests(self._commit.state)
         problem = (
             "an effect step needs `command`"
             if command is None
-            else check_command(
-                command.target,
-                command.type,
-                command.args,
-                await load_manifests(self._commit.state),
-            )
+            else check_command(command.target, command.type, command.args, manifests)
         )
+        pending: tuple[Delta, ...] = ()
+        if problem is None and command is not None:
+            problem, pending = await self._flow_hold(space, plan.about, command, manifests)
         if problem is not None:
             return await self._commit_deltas(
                 space,
-                list(fired.deltas),
+                [*fired.deltas, *pending],
                 rationale=f"plan {plan_id} step {step_id} not issued: {problem}",
                 trigger=trigger_ref,
                 basis=(*basis, BasisRef("unmet", f"plan.{plan_id}.{step_id}", problem)),
@@ -310,6 +314,27 @@ class Timers:
         return await self._commit.apply(
             space, build, trigger=trigger_ref, confidences=issued.confidences
         )
+
+    async def _flow_hold(
+        self,
+        space: str,
+        about: Sequence[str],
+        command: StepCommand,
+        manifests: Mapping[str, AppManifest],
+    ) -> tuple[str | None, tuple[Delta, ...]]:
+        """Rule 13 for a firing effect step: the reason it is held and its pending records."""
+        entries = await self._commit.entries(space)
+        policy = await flow_state.load(self._commit.state, space)
+        surface = [entry.entry_id for entry in entries.values() if entry.active]
+        flow = flow_of(
+            Labeller(manifests, policy.owner_labels()), entries, bound=about, surface=surface
+        )
+        found = flow_check.holds(command.target, flow, policy)
+        if not found:
+            return None, ()
+        pending = flow_check.pending(found, command.type)
+        at = self._commit.clock()
+        return flow_check.reason(found), flow_state.pending_deltas(pending, policy, at=at)
 
     async def plan_end(self, trigger: TimerTrigger) -> Handled:
         """The plan's ``ends`` passed: ended, pending timers discarded."""

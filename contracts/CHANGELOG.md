@@ -4,6 +4,14 @@ Semver. While on 0.x, a breaking change bumps the minor version. Consumers must 
 fields and message types (tolerant reader), so additive changes are non-breaking.
 
 ## Unreleased
+Flow policy (ADR-0033, PPMA#178). Additive for a tolerant reader.
+- `EventTypeDecl.sensitivity` (optional `Sensitivity`: `health`, `financial`, `personal`,
+  `general`). Absent means unlabelled, which PPMA treats as every sensitive label.
+- Owner-only routes: `GET /v0/spaces/{space}/flow` → `FlowPolicy{space, clearances, labels,
+  pending}`; `PUT /v0/spaces/{space}/flow/clearances/{label}/{target}` (`ClearanceRequest{level:
+  ask|full|deny}` → `Clearance`); `PUT /v0/spaces/{space}/flow/labels/{type}` (`LabelRequest` →
+  `LabelSetting`). New models: `Sensitivity`, `ClearanceLevel`, `ClearanceRequest`, `Clearance`,
+  `LabelRequest`, `LabelSetting`, `PendingFlow`, `FlowPolicy`. An app token gets 403.
 
 ## 0.4.0 — 2026-10-17
 Minor bump (0.x): auth v0 (ADR-0030, PPMA#332). Every addition is additive for a tolerant reader;

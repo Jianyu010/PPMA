@@ -8,7 +8,7 @@ loaders serve the exit check. Reads only, through ``StateReader``.
 
 import logging
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from pydantic import ValidationError
@@ -20,6 +20,8 @@ from ppma.core.commander.plans import Plan
 from ppma.core.commander.tools import load_manifests, render_tools
 from ppma.core.commander.wakes import WokeBy
 from ppma.core.commander.work import WorkRecord, load_work, open_work_items
+from ppma.core.flow import state as flow_state
+from ppma.core.flow.labels import Labeller
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.entry import Entry
 from ppma.core.surface.render import OpenWorkItem, split
@@ -69,6 +71,13 @@ class SpaceView:
     usage: dict[str, str]
     guide: str
     plugin_refs: tuple[str, ...]
+    flow: flow_state.FlowState = field(default_factory=flow_state.FlowState)
+    """The space's clearances, the owner's labels and the pending flows (ADR-0033)."""
+
+    @property
+    def labeller(self) -> Labeller:
+        """Resolves event sources to labels from the manifests and the owner's labels."""
+        return Labeller(self.manifests, self.flow.owner_labels())
 
     def active_plans(self) -> dict[str, Plan]:
         """The plans whose steps may still run."""
@@ -110,6 +119,7 @@ async def view(state: StateReader, registry: PluginRegistry, space: str) -> Spac
         usage=await registry.usage(),
         guide=await registry.guide(),
         plugin_refs=await registry.versions(),
+        flow=await flow_state.load(state, space),
     )
 
 

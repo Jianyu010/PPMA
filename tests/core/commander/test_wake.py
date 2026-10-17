@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from ppma.core.commander.assemble import RULE_2_RATIONALE
+from ppma.core.commander.assemble import ACKNOWLEDGEMENT, RULE_2_RATIONALE
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.wakes import APP_REF_PREFIX
 from ppma.core.skeleton.nodes import NodeKind
@@ -21,6 +21,7 @@ from tests.core.commander.helpers import (
     SHELL,
     SPACE,
     at,
+    cleared,
     clock,
     command,
     commander,
@@ -36,11 +37,17 @@ from tests.core.commander.helpers import (
 
 
 async def _wake(
-    answer: Any, *, kinds: tuple[str, ...] = ("surface_change",), refs: tuple[str, ...] = ("s1",)
+    answer: Any,
+    *,
+    kinds: tuple[str, ...] = ("surface_change",),
+    refs: tuple[str, ...] = ("s1",),
+    clear_shell: bool = False,
 ) -> tuple[CommandProposal, FakeAgent]:
     state = InMemoryStateStore(clock=clock)
     await seed_system(state, (health_manifest(), shell_manifest()), usage={HEALTH: "Health app."})
-    await seed(state, SPACE, [entry_delta(entry("s1")), entry_delta(entry("s2", "Sleeps badly"))])
+    clearances = cleared(SHELL) if clear_shell else []
+    entries = [entry_delta(entry("s1")), entry_delta(entry("s2", "Sleeps badly"))]
+    await seed(state, SPACE, [*entries, *clearances])
     agent = FakeAgent({"command.decide": answer}, clock=clock)
     proposal = await commander(state, agent).wake(SPACE, woke(kinds, refs))
     return proposal, agent
@@ -173,7 +180,7 @@ def _with_query_tool() -> AppManifest:
 async def _wake_with_query(answer: Any) -> CommandProposal:
     state = InMemoryStateStore(clock=clock)
     await seed_system(state, (_with_query_tool(), shell_manifest()))
-    await seed(state, SPACE, [entry_delta(entry("s1"))])
+    await seed(state, SPACE, [entry_delta(entry("s1")), *cleared(SHELL)])
     agent = FakeAgent({"command.decide": answer}, clock=clock)
     return await commander(state, agent).wake(SPACE, woke())
 
@@ -243,7 +250,12 @@ def test_models_own_unmet_is_cited() -> None:
 def test_rule_2_fallback_notifies_the_requesting_app() -> None:
     refs = ("s1", f"{APP_REF_PREFIX}{SHELL}")
     proposal, _ = asyncio.run(
-        _wake(decide(review="Noted.", silence="nothing to do"), kinds=("user_request",), refs=refs)
+        _wake(
+            decide(review="Noted.", silence="nothing to do"),
+            kinds=("user_request",),
+            refs=refs,
+            clear_shell=True,
+        )
     )
     assert len(proposal.commands) == 1
     draft = proposal.commands[0]
@@ -258,8 +270,33 @@ def test_rule_2_fallback_notifies_the_requesting_app() -> None:
 def test_rule_2_fallback_is_not_added_when_a_ui_command_answers() -> None:
     refs = ("s1", f"{APP_REF_PREFIX}{SHELL}")
     ask = command(SHELL, "ui.ask", {"question": "Which day?"})
-    proposal, _ = asyncio.run(_wake(decide(commands=[ask]), kinds=("user_request",), refs=refs))
+    proposal, _ = asyncio.run(
+        _wake(decide(commands=[ask]), kinds=("user_request",), refs=refs, clear_shell=True)
+    )
     assert [draft.type for draft in proposal.commands] == ["ui.ask"]
+
+
+def test_rule_2_holds_when_the_surface_may_not_reach_the_app() -> None:
+    """Rule 13 holds the model's own answer to the shell, which carries the health app's data; the
+    rule 2 acknowledgement still goes out, with the Core's own words instead of the review."""
+    refs = ("s1", f"{APP_REF_PREFIX}{SHELL}")
+    ask = command(SHELL, "ui.ask", {"question": "Your heart rate is 92, rest today?"})
+    proposal, _ = asyncio.run(
+        _wake(decide(review="HR 92 bpm.", commands=[ask]), kinds=("user_request",), refs=refs)
+    )
+    (draft,) = proposal.commands
+    assert (draft.target, draft.type) == (SHELL, "ui.notify")
+    assert draft.args["body"] == ACKNOWLEDGEMENT
+    ((ref, note),) = _unmet_refs(proposal)
+    assert ref == f"{SHELL}.ui.ask"
+    assert note is not None
+    assert note.startswith("withheld by flow policy (core rule 13)")
+    assert "health from health is not cleared for megaentrance" in note
+    assert proposal.flow_pending == (
+        ("financial", SHELL, "ui.ask"),
+        ("health", SHELL, "ui.ask"),
+        ("personal", SHELL, "ui.ask"),
+    )
 
 
 def test_rule_2_fallback_without_a_requesting_app_is_unmet() -> None:

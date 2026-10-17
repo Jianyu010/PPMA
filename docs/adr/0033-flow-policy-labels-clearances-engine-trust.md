@@ -1,0 +1,122 @@
+# ADR-0033: Flow policy: sensitivity labels, clearances and engine trust
+
+- Status: Proposed
+- Date: 2026-10-17
+- Issues: #178 (green light for real personal data), #137 phase 3 (flow policy), #159 (engine
+  trust levels), #164 (missions outside PPMA's process)
+- Related: ADR-0007 (provenance), ADR-0011 (silence), ADR-0025/0026 (entries, the Commander),
+  ADR-0028 decision 8 (labels on the ports), ADR-0029 decisions 5 and 8, ADR-0030 (owner-only
+  routes), ADR-0032 (withheld commands are recorded as unmet)
+
+## Context
+
+PPMA is the one place that sees every app, and every command it writes can carry information
+from any app. That is the point of PPMA, and it is also a leak path (#137): a run booked as
+"Run: weight up 2 kg" in a calendar shared with colleagues; a mail to a trainer that mentions a
+blood pressure the user never chose to share. Relevance can't catch these, because the
+information *is* relevant. The same holds toward engines: health context sent to a cloud model
+vendor, or a dispatch envelope sent to a third-party harness, is egress too (#159). And a
+tool-using harness must not run where it can read PPMA's database (#164).
+
+Before a real person's data flows through a real connector or to a model vendor, PPMA must know
+what may leave it and to whom (#178). Nothing on `main` knows that today: manifests carry no
+sensitivity, entries do not record which apps shaped them, and every model question goes to the
+configured agent whatever it holds.
+
+Alternatives considered:
+
+- **Taint every command with the whole surface the Commander saw.** Sound, but every command
+  would carry every label on the surface, so the user would clear everything on day one and the
+  policy would mean nothing.
+- **Filter what the Commander sees per target app.** One Commander call decides for every app;
+  per-target calls multiply the cost of every wake.
+- **Reduce a command to a `limited` form** (times and generic titles, no values) instead of
+  holding it. Needs a per-tool understanding of which arguments carry values; deferred (below).
+
+## Decision
+
+1. **Labels.** Four sensitivity labels: `health`, `financial`, `personal`, `general`. An app
+   declares one per emitted event type in its manifest (`EventTypeDecl.sensitivity`, additive).
+   The owner may set the label of any event type per space; that setting wins over the manifest.
+   **Unknown is sensitive:** an event type with neither (an undeclared type, a standard type such
+   as `user.*`, `command.outcome` or `import.item`, an unregistered app) counts as `health`,
+   `financial` and `personal` at once. `general` never needs a clearance.
+
+2. **Entries record what shaped them.** Every entry keeps the `(app, type)` of each event that
+   created it, changed it or added evidence to it (`shaped_by`, Core-written, never rendered).
+   Labels are resolved from it at check time, so a later manifest or owner label applies to
+   entries already held. An entry's labels are its own sources' labels plus those of every entry
+   it links to, transitively. The trimming pass, which saw both surfaces, records all their
+   sources on what it changes; a mission report's entries record the sources its dispatch
+   carried. An entry stored before this ADR (no record) counts as unknown.
+
+3. **A command's flow.** The `(source app, label)` pairs of the entries it binds (`about`,
+   `premises`), of the entries and answered work that woke the Commander (the wake is the Core's
+   fact, not the model's claim), and, when the command binds no entry, of the whole external
+   surface. A plan's effect step carries its plan's `about` and is checked when the plan is
+   installed and again each time a step fires.
+
+4. **Clearances.** Per space, per `(label, target app)`: `full`, `deny` or `ask`. `ask` is the
+   default and means "not decided". A clearance is user-pinned state: set only by the owner
+   through owner-only routes (ADR-0030), committed by the Core, never written by learning
+   (invariant 11's rule). Defaults that need no setting: information from an app back to that
+   same app, and `general` information to any app.
+
+5. **The check.** Before a command is issued, every pair of its flow must be allowed: the pair's
+   app is the target, its label is `general`, or the `(label, target)` clearance is `full`. A
+   command with any other pair is **withheld as unmet** (ADR-0032's record), with a reason naming
+   the label, the source app, the target and whether the owner denied it or has not decided. The
+   other commands of the decision still issue. A pair held for `ask` is recorded as a **pending
+   flow** per `(label, target)` (first and last time held, count, an example command type) and
+   listed on the owner's flow route; the owner's answer (`full` or `deny`) is pinned and clears
+   the pending record. The ask-once question in the shared inbox ("Allow health details in
+   Calendar? Full / Never") renders that list once the inbox exists (#286); until then the
+   owner answers on the route or in PPMA's app.
+
+6. **Engines (#159).** Every ask and every dispatch envelope carries the union of the labels of
+   everything that informed it (ADR-0028 decision 8); the Core stamps it. Each engine has a
+   trust level, `local`, `approved-cloud` (a data-processing agreement, no retention) or
+   `cloud`, which seeds the labels it is cleared for: all, `general` + `personal`, and `general`
+   only. The owner sets an engine's level and its cleared labels in the install's configuration
+   (`ppma serve --agent-trust`, `--agent-clear`); they are pinned config, never learned. The
+   default level of a built-in agent: `fake` is `local`; `claude-code` and `openai` are `cloud`,
+   except an `openai` endpoint on a loopback address, which is `local`. HyperAgent checks each
+   request against the engine that would answer it and refuses with `NotClearedError`
+   (permanent) before anything is sent. The refusal is visible to the Core: it is recorded like
+   any failed ask (spec §14 rule 11), naming the labels and the engine. The Core does not retry
+   with less context in v0. Engine clearance lives in HyperAgent's configuration, not Core
+   state, because HyperAgent is the layer that knows which engine answers a request.
+
+7. **Missions are fenced (#164).** A tool-using mission runs in its own process, confined by the
+   OS: it can read neither PPMA's config directory nor its data directory, it writes only inside
+   its workspace (and the engine's own state), and the whole process group is killed at its
+   deadline. Its envelope passes the engine check of decision 6 before the run starts.
+
+8. **The bridge repeats the check** (#137 phase 3) on everything it sends to an app, from the
+   same manifest labels; that lands with the bridge. Memory views, `explain` and converse stay
+   owner-only (ADR-0030) until reads are filtered by flow policy.
+
+9. **Not in v0.** The `limited` clearance (a reduced command instead of a held one) is a later
+   additive enum value (ADR-0024). Retrying an engine-refused ask with less context is a later
+   Core feature. A held command is not re-sent when the owner clears its flow; the next wake
+   decides again.
+
+## Consequences
+
+- The north contract gains, additively: `Sensitivity`, `EventTypeDecl.sensitivity`, and
+  owner-only `GET /v0/spaces/{space}/flow`, `PUT /v0/spaces/{space}/flow/clearances/{label}/
+  {target}` and `PUT /v0/spaces/{space}/flow/labels/{type}` (docs/contract.md).
+- The ports change under ADR-0028 decision 2: `sensitivity` on `ContextBlock`, `Attachment`,
+  `AskRequest`, `ContextItem` and `DispatchEnvelope`, and `NotClearedError` in `ports/errors`.
+- **Known weakness: binding is the model's claim.** The Commander saw the whole external
+  surface and could write an unrelated fact into a command bound elsewhere. The wake's own
+  entries (decision 3) and the empty-binding rule narrow that, they do not close it; a content
+  check is a later step. The provenance is also conservative (anything with a health ancestor
+  counts as health), so the policy will over-block at first. Holds are recorded per pair, so how
+  often it blocks is measurable from the ledger and the pending list.
+- Every live engine starts cleared for `general` only, and unlabelled apps carry every
+  sensitive label, so a live install refuses most asks until the owner chooses. That is the
+  gate working: the owner decides once, per engine, what it may see. Synthetic runs (`make soak`,
+  live tests) clear all labels explicitly.
+- Fixed Core rule 13 (spec §14): a command, dispatch or plan step never carries a label its
+  target is not cleared for.

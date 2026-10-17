@@ -389,6 +389,15 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   Commander. Core rule 12: an effect bound to an unplaced entry is withheld as unmet and the user
   is told (`ui.notify` to the event's app) unless a `ui.*` command names it; commands may declare
   `premises`, withheld when one resolves to nothing on record. No contract change.
+- 2026-10-17 — **Flow policy (ADR-0033 Proposed, #178, #137 phase 3)**: sensing is open, egress is
+  cleared. Manifests label event types (`sensitivity`: `health`, `financial`, `personal`,
+  `general`; unlabelled counts as all three sensitive ones); every entry records the `(app, type)`
+  of the events that shaped it (`shaped_by`, Core-only). Fixed Core rule 13: a command, or a plan
+  step, whose flow carries a label its target app is not cleared for is withheld as unmet, and an
+  undecided pair is listed as pending; the owner pins clearances and labels on owner-only
+  `/v0/spaces/{space}/flow` routes (contract, unreleased). Information back to its own app and
+  `general` information need no clearance. Also fixed: a dispatch decided in an earlier wake
+  round of one surface change was never started (`Handled.queued`).
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
