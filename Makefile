@@ -9,9 +9,12 @@ PPMA_UV_LOCK ?= --locked
 RUN := uv run $(PPMA_UV_LOCK)
 
 .DEFAULT_GOAL := check
-.PHONY: check lint fmt types arch test hygiene secrets nightly soak conformance-fake conformance-default contracts contracts-check contracts-breaking conformance contracts-ts review-tool-test
+.PHONY: check lint fmt types arch test hygiene secrets nightly soak conformance-fake conformance-default contracts contracts-check contracts-breaking conformance contracts-ts review-tool-test security-suppressions
 
-check: lint types arch test review-tool-test conformance-fake conformance-default contracts-check contracts-breaking ## Full gate = CI
+check: lint types arch test review-tool-test conformance-fake conformance-default contracts-check contracts-breaking security-suppressions ## Full gate = CI
+
+security-suppressions: ## Reject blanket nosec escapes using only the Python standard library
+	python3 scripts/ci_suppression_gate.py
 
 lint: ## Lint + formatting check (ruff)
 	$(RUN) ruff check .
