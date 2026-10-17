@@ -319,47 +319,38 @@ releases. This amendment says how, and what each step replaces.
 
 ## Amendment 4 (Proposed 2026-10-17, #523)
 
-Status: **Proposed**. Amends decision 4 (a green gate on a head behind `main` is stale) and
-Amendment 3 point 2 (the merger updates the oldest behind PR).
+Status: **Proposed** (chosen by the owner on 2026-10-17; accepted when the owner says so). Amends
+decision 4 (a green gate on a head behind `main` is stale) and Amendment 3 point 2 (the merger
+updates the oldest behind PR).
 
-**Why.** The merger merges only a head that contains the current `main`. After each merge every
-other green PR is behind, so it is updated and judged again, one at a time: N green PRs cost about
-N²/2 tier-1 runs on the hp-laptop runners, every PR branch is rewritten N times, and updating needs
-the owner's `PPMA_MERGE_TOKEN` (a push with the workflow token starts no workflows). The rule
-exists for one reason: two PRs that each pass can break `main` together. That reason needs the
-*combination* tested, not every PR branch rewritten.
+**Why.** The merger merged only a head that contained the current `main`. After each merge every
+other green PR was behind, so it was updated and judged again, one at a time: N green PRs cost
+about N²/2 tier-1 runs on the hp-laptop runners, every PR branch was rewritten up to N times, and
+updating needed the owner's `PPMA_MERGE_TOKEN`. The rule guards against one thing only: two PRs
+that each pass, and that Git merges without a textual conflict, breaking `main` together (one
+renames a function, the other adds a call to the old name). A textual conflict needs no rule:
+GitHub refuses that merge.
 
-1. **`merge-gate` judges the PR's change.** It stays on the PR's head and says that this change
-   passed tier 1 and review. `main` moving no longer makes it stale, and the merger never updates
-   a PR branch.
-2. **What lands is tested as it lands.** The merger builds the branch `merge-queue/staging`:
-   the current `main`, then each eligible PR with a green `merge-gate` merged in (oldest first, at
-   most 6), through GitHub's merges API. It dispatches `ci.yml` on that branch (`check` on the
-   `ppma-ci` pool, the pool for PR code; a dispatch with the workflow token does start a run).
-   The merge commits name their PR and head, so the batch can be read back from the branch.
-3. **Green lands by fast-forward.** When `check` passes on the staging head and that head still
-   sits on the current `main` with every PR of the batch unchanged and eligible, `main` is moved
-   to that exact commit (no new merge commit). GitHub marks each PR merged because its head is now
-   in `main`. `main` only ever holds commits that tier 1 passed.
-4. **Red bisects.** A failed batch of more than one PR is rebuilt with its first half. A PR that
-   fails alone gets the commit status `merge-queue` = failure on its head and leaves the queue
-   until it is pushed again. A PR that conflicts with another PR of the batch is left out of that
-   batch; one that conflicts with `main` is told so, as before.
-5. **Stale batches are rebuilt.** If `main` moved (a person merged), a PR of the batch was
-   pushed, or it stopped being eligible, the next run rebuilds the branch; the running check is
-   cancelled by `ci.yml`'s concurrency group.
+1. **`merge-gate` judges the PR's own change.** `main` moving does not make it stale. The merger
+   merges every eligible PR whose head has a green `merge-gate`, oldest first, each pinned to its
+   head, whether or not it is up to date with `main`; it never updates a branch. Merges stay
+   sequential (one merger run at a time). A PR that an earlier merge put in conflict is refused by
+   GitHub, skipped, and told on the next run.
+2. **A semantic break is a price the owner accepts for fast, parallel merging.** It is caught
+   after the merge, not before: the nightly runs tier 1 on `main` and opens a `nightly-failure`
+   issue, and the contracts release runs `make check` on `main` before it tags, so a broken
+   `main` is not released. A merge with the merge token also runs `check` on the push to `main`.
+3. Considered and rejected: a batched merge queue (test `main` + several PRs on a staging branch,
+   fast-forward on green, bisect on red; a first draft of #524). It keeps `main` always green, but
+   adds a staging branch, batch bookkeeping and bisection to the merger for a failure the owner
+   expects to be rare.
 
 **Consequences.**
-- One `check` run tests up to six PRs. A failure costs about log₂ of the batch size in extra runs.
-- `PPMA_MERGE_TOKEN` is needed only for PRs that change `.github/workflows/`: GitHub refuses a
-  commit that changes workflows from the workflow token, so without the merge token those PRs stay
-  out of batches and a person merges them. Everything else (staging branch, dispatch,
-  fast-forward, statuses) works with the workflow token. A fast-forward with that token starts no
-  push workflow on `main`, so CI does not re-run the tested commit and the merger dispatches the
-  contracts release itself, as before.
-- The dispatched run uses the staging branch's own `ci.yml`, as a `pull_request` run uses the PR's.
-  PRs that change workflows still need a person's `ready` before they enter a batch.
-- `main`'s history keeps a merge commit per PR (made by the merges API with the PR's title), as
-  the merge button did.
-- Decision 4's rule for the future ruleset changes: require `merge-gate` on the PR, not an
-  up-to-date branch (the merger guarantees that the combination was tested).
+- One tier-1 run per PR head, never more; a PR's branch is never rewritten by CI, so its review
+  and `ready` stay on the head that was judged.
+- `main` can be red between a semantic break and its fix (at most until the next nightly reports
+  it). Whoever fixes it does so in an ordinary PR.
+- `PPMA_MERGE_TOKEN` is only needed for PRs that change `.github/workflows/` (the workflow token
+  may not merge those) and to start push workflows on `main`.
+- Decision 4's ruleset, when the repository goes public, requires `merge-gate` but not an
+  up-to-date branch.

@@ -16,16 +16,15 @@
 #   re-evaluates it on a `hold` change or a draft conversion; a manual dispatch from main with the
 #   PR number does too, and a 15-minute sweep re-checks the PRs it posted (late Codex threads). A
 #   newer auto run for the same head replaces an older one.
-# - merge: the merger (ADR-0021 Amendment 3 point 2, #441; scripts/ci_merge.py). After any run that
-#   can turn a gate green (a successful tier-1 run or a finished review of a PR, a Gate run such as
-#   a `ready` label), after CI on a push to main (main moved), and on the 15-minute sweep, it merges
-#   the oldest open PR whose `merge-gate` is green and that contains main, then updates the next
-#   green PR that is behind main (one at a time, label `merge-queue`). Drafts and `hold` are
-#   skipped; a PR that changes CI-sensitive files, ADRs or the invariants merges only with `ready`;
-#   a PR that conflicts with main is told so once per head. Updating a branch needs the
-#   PPMA_MERGE_TOKEN secret (a push made with the workflow token starts no workflows); without it
-#   the merger asks the PR's author to update instead. The repository variable MERGER=dry-run makes
-#   it only print its steps.
+# - merge: the merger (ADR-0021 Amendment 4, #523; scripts/ci_merge.py). After any run that can
+#   turn a gate green (a successful tier-1 run or a finished review of a PR, a Gate run such as a
+#   `ready` label), after CI on a push to main, and on the 15-minute sweep, it merges every open PR
+#   whose `merge-gate` is green, oldest first, whether or not it is up to date with main (a branch is
+#   never updated; a semantic break shows up in the nightly). Drafts and `hold` are skipped; a PR
+#   that changes CI-sensitive files, ADRs or the invariants merges only with `ready`; a PR that
+#   conflicts with main is told so once per head. With the PPMA_MERGE_TOKEN secret it merges as the
+#   owner (workflow changes allowed, push workflows start); without it, with the workflow token. The
+#   repository variable MERGER=dry-run makes it only print its steps.
 name: Gate queue
 
 on:
@@ -156,7 +155,7 @@ jobs:
                           && !contains(fromJSON('["skipped","cancelled"]'), github.event.workflow_run.conclusion))))))) }}
     runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
     timeout-minutes: 10
-    # One merger at a time, so two PRs never merge against the same main.
+    # One merger at a time, so merges into main stay sequential.
     concurrency:
       group: merge-queue
       cancel-in-progress: false
@@ -187,7 +186,7 @@ jobs:
       - working-directory: ${{ runner.temp }}/gate
         env:
           GITHUB_TOKEN: ${{ secrets.PPMA_MERGE_TOKEN || github.token }}
-          MERGE_CAN_UPDATE: ${{ secrets.PPMA_MERGE_TOKEN != '' }}
+          MERGE_WITH_TOKEN: ${{ secrets.PPMA_MERGE_TOKEN != '' }}
           REQUIRED_CHECKS: check,hygiene
           CHECKS_TOKEN: ${{ github.token }} # check runs: the merge token has no Checks permission
           DRY_RUN: ${{ (inputs.merge_dry_run || vars.MERGER == 'dry-run') && 'true' || 'false' }}
