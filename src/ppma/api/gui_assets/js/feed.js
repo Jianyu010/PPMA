@@ -5,7 +5,7 @@ import { ago, fill, h, icon } from "./dom.js";
 
 const KIND_ICON = { notification: "bell", question: "ask", brief: "brief" };
 
-export function renderFeed(root, { openApps, linked = () => 0 }) {
+export function renderFeed(root, { openApps, linked = () => 0, notice = null }) {
   // linked() is null until the app list first answers: the feed then shows no empty state yet,
   // so a returning user never sees "Link your apps" flash before their apps are known.
   let items = [];
@@ -18,7 +18,7 @@ export function renderFeed(root, { openApps, linked = () => 0 }) {
   const draw = () => {
     // Keep the caret in a free-text answer across a redraw.
     const focused = document.activeElement?.dataset?.draft ?? null;
-    fill(root, header(), body());
+    fill(root, header(), notice, body()); // notice: what PPMA set aside (#530), kept across redraws
     if (focused) {
       const input = root.querySelector(`input[data-draft="${CSS.escape(focused)}"]`);
       input?.focus();

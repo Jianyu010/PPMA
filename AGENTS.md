@@ -557,6 +557,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   away for developers. ☰ opens *What PPMA knows*: what you told PPMA, what it worked out (from
   `about_me`), work at hand and done (dispatches). GUI only (`api/gui_assets/`); no route or
   contract change.
+- 2026-10-18 — **Privacy blocks show on the home (#530)**: `NotClearedError` carries `engine`,
+  `level` and `missing`; the tally keeps the last 50 refusals, served as `/_local/status`
+  `flow.refused.recent`. The home shows *PPMA set some things aside* while an engine is still not
+  cleared for what it refused, and afterwards offers *Read again*: `POST
+  /_local/imports/{id}/again` re-reads an import's kept files as a new session (`ImportJob`
+  gains `can_read_again`). No north-contract change.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`

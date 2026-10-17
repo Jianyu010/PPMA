@@ -8,7 +8,12 @@ import pytest
 
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
-from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent, TallyAgent
+from ppma.hyper_agent.adapters.agents.tally import (
+    RECENT_REFUSALS,
+    CallCap,
+    CappedAgent,
+    TallyAgent,
+)
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore, ReplayMiss
 from ppma.hyper_agent.ports import (
@@ -156,6 +161,26 @@ def test_an_engine_refusal_counts_as_permanent_and_not_cleared() -> None:
     assert snapshot["failures"] == {"transient": 0, "permanent": 1, "not_cleared": 1}
     assert snapshot["tasks"]["ingest.gate"]["not_cleared"] == 1
     assert engine.requests == []
+
+
+def test_the_tally_keeps_the_latest_refusals_with_their_missing_labels() -> None:
+    """#530: the home screen shows a refusal while its engine is still not cleared for it."""
+    engine = FakeAgent({"ingest.gate": {"verdict": "noise"}}, clock=lambda: FIXED_TIME)
+    tally = TallyAgent(
+        ClearedAgent(engine, EngineTrust.of(TrustLevel.CLOUD)), clock=lambda: FIXED_TIME
+    )
+    for _ in range(RECENT_REFUSALS + 3):
+        with pytest.raises(NotClearedError):
+            asyncio.run(tally.ask(_request()))
+    refused = tally.snapshot()["refused"]
+    assert len(refused) == RECENT_REFUSALS
+    assert refused[-1] == {
+        "at": FIXED_TIME.isoformat(),
+        "task": "ingest.gate",
+        "engine": "fake",
+        "level": "cloud",
+        "missing": ["financial", "health", "personal"],  # unstamped: every sensitive label
+    }
 
 
 def test_an_agent_counted_over_the_tally_adds_to_it() -> None:
