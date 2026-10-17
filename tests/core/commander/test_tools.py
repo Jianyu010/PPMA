@@ -5,6 +5,7 @@ import json
 
 from ppma.core.commander.tools import check_command, load_manifests, render_tools
 from ppma.storage.adapters.memory import InMemoryStateStore
+from ppma_contracts.manifest import AppManifest
 from tests.core.commander.helpers import (
     HEALTH,
     RECORD_ECG,
@@ -91,3 +92,16 @@ def test_an_event_type_as_target_is_not_called_a_command() -> None:
         "no app 'user.request' is registered: `target` is an app id from TOOLS, "
         "and 'user.request' is a reserved message type"
     )
+
+
+def test_an_app_no_user_sees_takes_no_command_at_all() -> None:
+    """#508: the importer reads no ``/stream``; any command to it would only expire."""
+    files = AppManifest(app="files", version="1", display_name="Files you import")
+    manifests = {**MANIFESTS, "files": files}
+    for type_, args in (
+        ("ui.ask", {"question": "Which Saturday?"}),
+        ("resources.read", {"uri": "files://sha256/ab"}),
+    ):
+        reason = check_command("files", type_, args, manifests)
+        assert reason is not None
+        assert "no user in front of it" in reason

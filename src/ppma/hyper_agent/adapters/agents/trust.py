@@ -48,7 +48,10 @@ class ClearedAgent:
         if missing:
             raise NotClearedError(
                 f"task={request.task}: {self._inner.name} ({self._trust.level.value}) is not "
-                f"cleared for {', '.join(sorted(missing))}; nothing was sent"
+                f"cleared for {', '.join(sorted(missing))}; nothing was sent",
+                engine=self._inner.name,
+                level=self._trust.level.value,
+                missing=frozenset(missing),
             )
         return await self._inner.ask(request)
 

@@ -1,0 +1,160 @@
+"""What the connector senses: local reflogs and GitHub, as one list of changes per report.
+
+``observe(first)`` returns the changes and an ``adopt`` callback; the runtime saves the outbox and
+calls ``adopt`` in the same step, so a change is reported once (the App SDK's contract, #409).
+The first report is history: the last 30 days of each reflog and of the GitHub items involving
+the user. After that, new reflog lines (a new worktree's log is read from its start) and the items
+GitHub says were updated, plus a check refresh of the user's own open pull requests, whose CI
+results change without touching ``updated_at``.
+"""
+
+import asyncio
+import logging
+from collections.abc import Callable
+from dataclasses import asdict
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from ppma_code import reflog
+from ppma_code.changes import Change, compare
+from ppma_code.github import GitHub, GitHubError, Item
+
+logger = logging.getLogger(__name__)
+
+HISTORY = timedelta(days=30)
+CLOSED_HISTORY = timedelta(days=7)
+"""History keeps every open item, but closed ones only if closed this recently; a closed item
+not updated for this long is also dropped from the saved state."""
+MARGIN = timedelta(minutes=2)
+"""Search overlap between polls, so an update landing during a poll is not missed."""
+
+
+def item_from_json(raw: dict[str, Any]) -> Item:
+    return Item(
+        **{
+            **raw,
+            "failing": tuple(raw.get("failing", ())),
+            "reviews": tuple(tuple(r) for r in raw.get("reviews", ())),
+        }
+    )
+
+
+class Sensor:
+    """Local repos and (optionally) GitHub; its state is JSON for the runtime to save."""
+
+    def __init__(self, repos: list[Path], github: GitHub | None, clock: Callable[[], datetime]):
+        self.repos = repos
+        self.github = github
+        self.clock = clock
+        self.cursors: dict[str, dict[str, Any]] = {}
+        self.items: dict[str, Item] = {}
+        self.since: datetime | None = None
+
+    def load(self, raw: dict[str, Any]) -> None:
+        self.cursors = dict(raw.get("cursors", {}))
+        self.items = {k: item_from_json(v) for k, v in raw.get("items", {}).items()}
+        since = raw.get("since")
+        self.since = datetime.fromisoformat(since) if since else None
+
+    def dump(self) -> dict[str, Any]:
+        return {
+            "cursors": self.cursors,
+            "items": {k: asdict(v) for k, v in self.items.items()},
+            "since": self.since.isoformat() if self.since else None,
+        }
+
+    async def observe(self, first: bool) -> tuple[list[Change], Callable[[], None]]:
+        now = self.clock()
+        local, cursors = await asyncio.to_thread(self._local, first, now)
+        remote, items = await self._github(first, now)
+        changes = sorted(local + remote, key=lambda change: change.occurred_at)
+
+        def adopt() -> None:
+            self.cursors = cursors
+            self.items = items
+            if self.github is not None:
+                self.since = now
+
+        return changes, adopt
+
+    def _local(self, first: bool, now: datetime) -> tuple[list[Change], dict[str, dict[str, Any]]]:
+        """New reflog events and the cursors after them. A log missing this poll keeps its
+        cursor, so it is not read again from its start when it comes back."""
+        changes: list[Change] = []
+        cursors = {} if first else dict(self.cursors)
+        read: set[str] = set()
+        for root in self.repos:
+            for log in reflog.logs(root):
+                key = str(log.path)
+                if key in read:  # two configured roots of one repo
+                    continue
+                read.add(key)
+                try:
+                    if first:
+                        found, cursors[key] = reflog.history(log, now - HISTORY)
+                    else:
+                        current = reflog.branch(log.head)
+                        known = self.cursors.get(key) or {
+                            "inode": log.path.stat().st_ino,
+                            "offset": 0,
+                        }
+                        lines, cursors[key] = reflog.read_new(log, known)
+                        found = reflog.entries(log, lines, current)
+                except OSError as exc:  # removed between listing and reading
+                    logger.info("Skipped reflog %s this poll (%s).", key, type(exc).__name__)
+                    continue
+                changes += [Change(e.type, e.payload, e.occurred_at) for e in found]
+        return changes, cursors
+
+    async def _github(self, first: bool, now: datetime) -> tuple[list[Change], dict[str, Item]]:
+        items = dict(self.items)
+        if self.github is None:
+            return [], items
+        login = await self.github.me()
+        since = now - HISTORY if first or self.since is None else self.since - MARGIN
+        changes: list[Change] = []
+        try:
+            hits = await self.github.involved(since)
+            if first:
+                recent = _iso(now - CLOSED_HISTORY)
+                hits = [
+                    h for h in hits if h["state"] == "open" or (h.get("closed_at") or "") >= recent
+                ]
+                # open items untouched for longer than the window are still current
+                hits += await self.github.involved(None, open_only=True)
+            fresh = {}
+            for hit in hits:
+                key = f"{'/'.join(hit['repository_url'].split('/')[-2:])}#{hit['number']}"
+                known = items.get(key)
+                if key in fresh or (known is not None and known.updated_at == hit["updated_at"]):
+                    continue
+                fresh[key] = await self.github.item(hit)
+            for key, known in items.items():
+                if (
+                    key not in fresh
+                    and known.kind == "pr"
+                    and known.state == "open"
+                    and (known.author == login and known.head)
+                ):
+                    checks, failing = await self.github.checks(known.repo, known.head)
+                    if (checks, failing) != (known.checks, known.failing):
+                        fresh[key] = Item(**{**asdict(known), "checks": checks, "failing": failing})
+        except GitHubError as exc:
+            logger.warning("GitHub poll failed (%s); trying again next time.", exc)
+            raise
+        new_since = None if first else _iso(since)
+        for key, item in fresh.items():
+            changes += compare(
+                None if first else items.get(key), item, login, now, new_since=new_since
+            )
+            items[key] = item
+        # a closed item is kept a while (to see a reopen as one) and then forgotten
+        gone = _iso(now - CLOSED_HISTORY)
+        items = {k: v for k, v in items.items() if v.state == "open" or v.updated_at >= gone}
+        return changes, items
+
+
+def _iso(moment: datetime) -> str:
+    """GitHub's timestamp format, so times compare as strings."""
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")

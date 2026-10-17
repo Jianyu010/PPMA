@@ -192,6 +192,7 @@ class Wake:
                             issued_at=now,
                             decision_id=decision_id,
                             expires_at=draft.expires_at,
+                            asks_in_row=draft.asks_in_row,
                         )
                     )
                 )
