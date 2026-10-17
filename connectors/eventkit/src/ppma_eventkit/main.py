@@ -62,6 +62,8 @@ def main() -> None:
         help=f"write {DEFAULT_APP} (needed for macOS's access prompt) and open it",
     )
     args = parser.parse_args()
+    if args.check and args.fake:
+        parser.error("--check reports what macOS lets this app see; it cannot run with --fake")
     if args.install_app:
         from ppma_eventkit.bundle import make_bundle
 
