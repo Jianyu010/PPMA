@@ -114,7 +114,10 @@ def save(path: Path, value: Any) -> None:
 
 
 def spawn(name: str, args: list[str], cwd: Path, env: dict[str, str], root: Path) -> dict[str, Any]:
-    """Launch without a visible console, retaining logs and a verifiable process identity."""
+    """Launch with logs and a verifiable process identity."""
+    creationflags = (
+        getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if sys.platform == "win32" else 0
+    )
     with (root / "logs" / f"{name}.log").open("ab") as log:
         process = subprocess.Popen(
             args,
@@ -122,7 +125,7 @@ def spawn(name: str, args: list[str], cwd: Path, env: dict[str, str], root: Path
             env=env,
             stdout=log,
             stderr=log,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            creationflags=creationflags,
             start_new_session=sys.platform != "win32",
         )
     _CHILDREN[process.pid] = process
@@ -136,6 +139,15 @@ def spawn(name: str, args: list[str], cwd: Path, env: dict[str, str], root: Path
     return {"name": name, "pid": process.pid, "identity": stamp}
 
 
+def _graceful_windows_stop(pid: int) -> bool:
+    """Ask a Windows process group to stop via CTRL_BREAK_EVENT."""
+    try:
+        os.kill(pid, signal.CTRL_BREAK_EVENT)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def stop(records: list[dict[str, Any]]) -> None:
     """Stop only owned instances (and their children, including Windows venv launchers)."""
     remaining = []
@@ -144,8 +156,20 @@ def stop(records: list[dict[str, Any]]) -> None:
             continue
         pid = int(record["pid"])
         if sys.platform == "win32":
-            # Give FastAPI/application lifespans a chance to close cleanly before forcing the tree.
-            subprocess.run(["taskkill", "/PID", str(pid), "/T"], capture_output=True, check=False)
+            graceful_sent = _graceful_windows_stop(pid)
+            if graceful_sent:
+                for _ in range(30):
+                    if not alive(record):
+                        break
+                    time.sleep(0.1)
+            if alive(record):
+                subprocess.run(
+                    ["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False
+                )
+                for _ in range(20):
+                    if not alive(record):
+                        break
+                    time.sleep(0.1)
         else:
             try:
                 os.killpg(pid, signal.SIGTERM)
@@ -154,15 +178,7 @@ def stop(records: list[dict[str, Any]]) -> None:
             except PermissionError:
                 remaining.append(str(record["name"]))
                 continue
-        for _ in range(30):
-            if not alive(record):
-                break
-            time.sleep(0.1)
-        if sys.platform == "win32" and alive(record):
-            subprocess.run(
-                ["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False
-            )
-            for _ in range(20):
+            for _ in range(30):
                 if not alive(record):
                     break
                 time.sleep(0.1)
