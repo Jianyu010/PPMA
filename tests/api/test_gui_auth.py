@@ -191,8 +191,48 @@ def test_attached_server_proof_is_bounded_and_never_sends_owner_token() -> None:
 
 
 def test_desktop_authenticates_attached_server_before_loading_gui() -> None:
+    source = json.dumps(str(DESKTOP / "main.js"))
+    outcome = _node(
+        f"""
+        const main = require('node:fs').readFileSync({source}, 'utf8');
+        const start = main.indexOf('async function ensurePpma()');
+        const end = main.indexOf('\\nfunction createWindow()', start);
+        if (start < 0 || end < 0) throw new Error('Missing desktop startup function');
+        const build = new Function(
+          'ppmaIsUp', 'ownerToken', 'verifyAttachedOwner',
+          'process', 'CONFIG_DIR', 'ORIGIN', 'PORT',
+          main.slice(start, end) + '; return ensurePpma;'
+        );
+        const checks = [];
+        async function attached(valid) {{
+          const ensure = build(
+            async () => true,
+            () => 'test-owner',
+            async (origin, token) => {{
+              checks.push({{origin, token}});
+              return valid;
+            }},
+            {{env: {{}}}}, '/test-config', 'http://127.0.0.1:8765', 8765
+          );
+          const result = await ensure();
+          return {{ok: result.ok, explainsFailure: Boolean(result.reason)}};
+        }}
+        (async () => {{
+          const trusted = await attached(true);
+          const untrusted = await attached(false);
+          console.log(JSON.stringify({{trusted, untrusted, checks}}));
+        }})().catch(error => {{console.error(error); process.exitCode = 1;}});
+        """,
+        module=False,
+    )
+    assert outcome == {
+        "trusted": {"ok": True, "explainsFailure": False},
+        "untrusted": {"ok": False, "explainsFailure": True},
+        "checks": [{"origin": "http://127.0.0.1:8765", "token": "test-owner"}] * 2,
+    }
+
+
+def test_desktop_only_releases_the_setup_token_after_authentication() -> None:
     main = (DESKTOP / "main.js").read_text(encoding="utf-8")
-    assert "await verifyAttachedOwner(ORIGIN, token)" in main
-    assert "PPMA is already running on port ${PORT}" in main
     assert 'ipcMain.handle("ppma:setup-token", async (event) =>' in main
     assert "return (await verifyAttachedOwner(ORIGIN, token)) ? token : null;" in main
