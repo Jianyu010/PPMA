@@ -21,6 +21,14 @@ const labelText = (label) => LABEL_TEXT[label] ?? String(label);
 
 const LEVEL_TEXT = { full: "Allowed", deny: "Never", ask: "Ask me" };
 
+// The options of an event's kind: what PPMA learns from it is this kind of detail.
+const KIND_TEXT = {
+  health: "Health details",
+  financial: "Financial details",
+  personal: "Personal details",
+  general: "Nothing sensitive",
+};
+
 const TRUST_TEXT = {
   local: "Local: runs on this computer, nothing leaves it",
   "approved-cloud": "Approved cloud: a vendor with a no-retention agreement",
@@ -80,11 +88,12 @@ export function renderPrivacy(root) {
       h(
         "p",
         { class: "panel-intro" },
-        "PPMA learns from every app you link. What it passes on is up to you: no app gets your health, financial or personal details until you allow it.",
+        "PPMA learns from every app you link. What it learns from an event is a kind of detail: health, financial or personal. No other app, and no AI engine, gets those details until you allow it.",
       ),
       messageFor("flow"),
       sources.flow.mode === "preview" &&
         h("div", { class: "note" }, h("strong", {}, "Preview. "), "PPMA isn't connected (", sources.flow.reason, "), so nothing here can be changed."),
+      warningsSection(),
       pendingSection(),
       clearancesSection(),
       labelsSection(),
@@ -135,67 +144,120 @@ export function renderPrivacy(root) {
         : `${appName(item.target)} will never receive ${labelText(item.label)}.`,
     );
 
-  // --------------------------------------------------------------- clearances
+  // --------------------------------------------------------------- warnings
+
+  // What the linked apps' events carry: an event type's owner label, else the app's, else every
+  // sensitive label (ADR-0033 decision 1). general carries nothing.
+  const carried = () => {
+    const owner = new Map(state.policy.labels.map((row) => [row.type, row.sensitivity]));
+    const byLabel = new Map();
+    for (const row of state.types) {
+      const label = owner.get(row.type) ?? row.declared;
+      for (const each of label === null || label === undefined ? LABELS : label === "general" ? [] : [label]) {
+        if (!byLabel.has(each)) byLabel.set(each, new Set());
+        byLabel.get(each).add(row.app_name);
+      }
+    }
+    return byLabel;
+  };
+
+  const warningsSection = () => {
+    const byLabel = carried();
+    const lines = [];
+    for (const view of state.engines) {
+      const blocked = [...byLabel.keys()].filter((label) => !view.cleared.includes(label));
+      if (blocked.length === 0) continue;
+      const apps = new Set(blocked.flatMap((label) => [...byLabel.get(label)]));
+      const sees = view.cleared.length === 0 ? "may see only general information" : `may not see ${list(blocked.map(labelText), "or")}`;
+      lines.push(
+        h(
+          "p",
+          {},
+          h("strong", {}, `${SLOT_TEXT[view.slot] ?? view.slot} ${sees}, `),
+          `so PPMA can't think about what ${list([...apps].sort(), "and")} ${apps.size === 1 ? "tells" : "tell"} it. Allow more under What your AI engines may see, or mark those events as nothing sensitive.`,
+        ),
+      );
+    }
+    // An event type is unsaid when neither its app nor the owner labelled it. An app is named as
+    // a whole only when none of its types is labelled; otherwise "some events of" it.
+    const owned = new Set(state.policy.labels.map((l) => l.type));
+    const byApp = new Map();
+    for (const row of state.types) {
+      const tally = byApp.get(row.app_name) ?? { all: 0, unsaid: 0 };
+      tally.all += 1;
+      if (!row.declared && !owned.has(row.type)) tally.unsaid += 1;
+      byApp.set(row.app_name, tally);
+    }
+    const whole = [...byApp].filter(([, t]) => t.unsaid > 0 && t.unsaid === t.all).map(([name]) => name).sort();
+    const partly = [...byApp].filter(([, t]) => t.unsaid > 0 && t.unsaid < t.all).map(([name]) => `some events of ${name}`).sort();
+    const named = [...whole, ...partly];
+    if (named.length > 0)
+      lines.push(
+        h(
+          "p",
+          {},
+          capital(`${list(named, "and")} ${named.length === 1 && partly.length === 0 ? "doesn't" : "don't"} say how sensitive ${named.length === 1 && partly.length === 0 ? "its events are" : "they are"}, so PPMA treats those events as health, financial and personal details at once.`),
+        ),
+      );
+    return lines.length === 0 ? null : h("div", { class: "note warning", "data-privacy": "warnings" }, lines);
+  };
+
+  // --------------------------------------------------------------- clearances (the app grid)
 
   const targets = () => {
     const ids = new Set([...appNames().keys()]);
     for (const row of state.policy.clearances) ids.add(row.target);
     for (const row of state.policy.pending) ids.add(row.target);
-    return [...ids].sort();
+    return [...ids].sort((a, b) => appName(a).localeCompare(appName(b)));
+  };
+
+  // The grid's columns: the three sensitive labels, plus any this page does not know yet.
+  const columns = () => {
+    const seen = new Set(LABELS);
+    for (const row of [...state.policy.clearances, ...state.policy.pending]) if (row.label !== "general") seen.add(row.label);
+    return [...seen];
   };
 
   const levelSelect = (current, onchange, label) =>
     h(
       "select",
-      { class: "input compact", "aria-label": label, disabled: state.busy !== null, onchange: (event) => onchange(event.target.value) },
-      ["full", "deny", "ask"].map((level) => h("option", { value: level, selected: level === current }, LEVEL_TEXT[level])),
+      { class: `input compact level-${current}`, "aria-label": label, disabled: state.busy !== null, onchange: (event) => onchange(event.target.value) },
+      ["ask", "full", "deny"].map((level) => h("option", { value: level, selected: level === current }, LEVEL_TEXT[level])),
     );
 
   const clearancesSection = () => {
-    const rows = state.policy.clearances;
-    const draft = state.draft;
-    const choices = targets();
-    if (!draft.target && choices.length) draft.target = choices[0];
+    const level = new Map(state.policy.clearances.map((row) => [`${row.label}/${row.target}`, row.level]));
+    const held = new Map(state.policy.pending.map((row) => [`${row.label}/${row.target}`, row.held]));
+    const apps = targets();
+    const labels = columns();
     return h(
       "section",
       { class: "slot", "data-privacy": "clearances" },
       h("h3", { class: "slot-title" }, "What each app may receive"),
-      h("p", { class: "slot-sub" }, "General information goes to every app, and what came from an app may always go back to it."),
-      rows.length === 0
-        ? h("p", { class: "hint" }, "No choices yet.")
-        : h(
-            "div",
-            { class: "rule-list" },
-            rows.map((row) =>
-              h(
-                "div",
-                { class: "rule", "data-clearance": `${row.label}/${row.target}` },
-                h("span", {}, capital(labelText(row.label)), " → ", h("strong", {}, appName(row.target))),
-                levelSelect(row.level, (level) => setClearance(row.label, row.target, level), `${row.label} to ${row.target}`),
-              ),
-            ),
+      h(
+        "p",
+        { class: "slot-sub" },
+        "May PPMA pass this kind of detail to this app? General information, and anything an app told PPMA itself, always go back to that app.",
+      ),
+      apps.length === 0
+        ? h("p", { class: "hint grid-empty" }, "No app is linked yet.")
+        : grid(
+            labels.length,
+            h("span", { class: "grid-head" }),
+            labels.map((label) => h("span", { class: "grid-head" }, capital(LABEL_TEXT[label] ? label : labelText(label)))),
+            apps.map((app) => [
+              h("strong", { class: "grid-app" }, appName(app)),
+              labels.map((label) => {
+                const key = `${label}/${app}`;
+                return h(
+                  "span",
+                  { class: "grid-cell", "data-clearance": key },
+                  levelSelect(level.get(key) ?? "ask", (next) => setClearance(label, app, next), `${labelText(label)} to ${appName(app)}`),
+                  held.has(key) && h("span", { class: "held" }, `${held.get(key)} held`),
+                );
+              }),
+            ]),
           ),
-      choices.length > 0 &&
-        h(
-          "div",
-          { class: "rule add-rule" },
-          h(
-            "select",
-            { class: "input compact", "aria-label": "Information", onchange: (event) => { draft.label = event.target.value; } },
-            LABELS.map((label) => h("option", { value: label, selected: label === draft.label }, capital(labelText(label)))),
-          ),
-          h(
-            "select",
-            { class: "input compact", "aria-label": "App", onchange: (event) => { draft.target = event.target.value; } },
-            choices.map((app) => h("option", { value: app, selected: app === draft.target }, appName(app))),
-          ),
-          h(
-            "select",
-            { class: "input compact", "aria-label": "Choice", onchange: (event) => { draft.level = event.target.value; } },
-            ["full", "deny"].map((level) => h("option", { value: level, selected: level === draft.level }, LEVEL_TEXT[level])),
-          ),
-          h("button", { class: "btn", type: "button", disabled: state.busy !== null, onclick: () => setClearance(draft.label, draft.target, draft.level) }, "Add"),
-        ),
       messageFor("clearances"),
     );
   };
@@ -213,49 +275,57 @@ export function renderPrivacy(root) {
 
   const labelsSection = () => {
     const owner = new Map(state.policy.labels.map((row) => [row.type, row.sensitivity]));
+    const byApp = new Map();
+    for (const row of state.types) {
+      if (!byApp.has(row.app_name)) byApp.set(row.app_name, []);
+      byApp.get(row.app_name).push(row);
+    }
     return h(
       "section",
       { class: "slot", "data-privacy": "labels" },
-      h("h3", { class: "slot-title" }, "How sensitive each event is"),
-      h("p", { class: "slot-sub" }, "Each app says how sensitive its events are. Change one if you see it differently; an unlabelled event counts as health, financial and personal at once."),
+      h("h3", { class: "slot-title" }, "What kind of information each event is"),
+      h(
+        "p",
+        { class: "slot-sub" },
+        "What PPMA learns from an event is that kind of detail, wherever it goes next. Each app says what its events are; change one if you see it differently.",
+      ),
       state.types.length === 0
         ? h("p", { class: "hint" }, "No linked app has declared its events yet.")
-        : h(
-            "div",
-            { class: "rule-list" },
-            state.types.map((row) => {
-              const current = owner.get(row.type) ?? row.declared;
-              return h(
-                "div",
-                { class: "rule", "data-label": row.type },
-                h(
-                  "span",
-                  {},
-                  h("strong", {}, row.app_name),
-                  " · ",
-                  h("span", { class: "mono" }, row.type),
-                  h("span", { class: "rule-sub" }, row.description, owner.has(row.type) ? " (your choice)" : row.declared ? " (as the app says)" : " (unlabelled)"),
-                ),
-                h(
-                  "select",
-                  {
-                    class: "input compact",
-                    "aria-label": `Sensitivity of ${row.type}`,
-                    disabled: state.busy !== null,
-                    onchange: (event) => setLabel(row.type, event.target.value),
-                  },
-                  current === null && h("option", { value: "", selected: true, disabled: true }, "Unlabelled"),
-                  ALL_LABELS.map((label) => h("option", { value: label, selected: label === current }, capital(label))),
-                ),
-              );
-            }),
+        : [...byApp].map(([name, rows]) =>
+            h(
+              "div",
+              { class: "rule-group" },
+              h("h4", { class: "rule-group-title" }, name),
+              rows.map((row) => {
+                const current = owner.get(row.type) ?? row.declared;
+                const why = owner.has(row.type) ? "your choice" : row.declared ? `as ${name} says` : `${name} didn't say, so PPMA is careful`;
+                return h(
+                  "div",
+                  { class: "rule", "data-label": row.type },
+                  h("span", {}, row.description, h("span", { class: "rule-sub" }, h("span", { class: "mono" }, row.type), ` · ${why}`)),
+                  h(
+                    "select",
+                    {
+                      class: "input compact",
+                      "aria-label": `Sensitivity of ${row.type}`,
+                      disabled: state.busy !== null,
+                      onchange: (event) => setLabel(row.type, event.target.value),
+                    },
+                    current === null && h("option", { value: "", selected: true, disabled: true }, "Not said: all three"),
+                    ALL_LABELS.map((label) => h("option", { value: label, selected: label === current }, KIND_TEXT[label])),
+                  ),
+                );
+              }),
+            ),
           ),
       messageFor("labels"),
     );
   };
 
   const setLabel = (type, sensitivity) =>
-    run("labels", () => flow.setLabel(type, sensitivity), () => `${type} now counts as ${sensitivity}.`);
+    run("labels", () => flow.setLabel(type, sensitivity), () =>
+      `PPMA now treats ${type} as ${sensitivity === "general" ? "nothing sensitive" : labelText(sensitivity)}.`,
+    );
 
   // --------------------------------------------------------------- engine trust
 
@@ -376,6 +446,18 @@ function defaultsFor(level, view) {
   if (level === "approved-cloud") return ["personal"];
   if (level === "cloud") return [];
   return view.trust_source === "default" ? view.cleared : [];
+}
+
+/** The app grid; its columns go through the CSSOM, since the page's CSP refuses style attributes. */
+function grid(count, ...children) {
+  const element = h("div", { class: "grid" }, ...children);
+  if (element.style) element.style.gridTemplateColumns = `minmax(0, 1fr) repeat(${count}, auto)`;
+  return element;
+}
+
+/** "Calendar, Diet and Mail". */
+function list(items, word) {
+  return items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} ${word} ${items.at(-1)}`;
 }
 
 function capital(text) {
