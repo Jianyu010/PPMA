@@ -24,6 +24,7 @@ from tests.hyper_agent.conformance.kit import (
     EngineBehaviour,
     EngineScript,
     ScriptedAgentFactory,
+    UnsupportedScript,
 )
 
 FIXED_TIME = datetime(2026, 10, 16, 8, 0, 0, tzinfo=UTC)
@@ -81,6 +82,10 @@ class ScriptedTransport:
             raise _http_error(status)
         if behaviour is EngineBehaviour.CONNECTION_DROPPED:
             raise ConnectionResetError("conformance: connection reset")
+        if behaviour is EngineBehaviour.TRANSIENT_THEN_VALID:
+            if self._calls == 1:
+                raise _http_error(503)
+            return _response(json.dumps(self._script.good))
         if behaviour is EngineBehaviour.BAD_CONFIG:
             return _response(
                 json.dumps(VALID_JSON)
@@ -89,11 +94,12 @@ class ScriptedTransport:
 
 
 def _openai_factory(script: EngineScript) -> OpenAIAgent:
+    if script.behaviour is EngineBehaviour.BUDGET_EXHAUSTED:
+        raise UnsupportedScript("a chat-completions endpoint enforces no spending cap of its own")
     client = LLMClient(
         base_url="http://127.0.0.1:9/v1",
         model="conformance-model",
         post=ScriptedTransport(script),
-        retry_delay=0.0,
     )
     return OpenAIAgent(client, clock=_fixed_clock)
 

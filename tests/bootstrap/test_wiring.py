@@ -56,6 +56,8 @@ def test_a_live_agent_gets_the_long_lane_retry(tmp_path: Path) -> None:
 
     assert retry(fake) == DEFAULT_RETRY
     assert retry(live) == bootstrap.LLM_LANE_RETRY
+    # Two lane attempts: the call policy retries each engine call (ADR-0028 §6).
+    assert bootstrap.LLM_LANE_RETRY.max_attempts == 2
     assert retry(replayed) == DEFAULT_RETRY
 
 
@@ -113,12 +115,35 @@ def test_the_claude_code_agent_hides_ppmas_config_dir() -> None:
 
     from ppma.api.auth import OWNER_TOKEN_PATH
     from ppma.bootstrap.wiring import build_agent
+    from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
     from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 
     agent = build_agent("claude-code", clock=lambda: datetime.now(UTC))
-    inner = agent._default  # type: ignore[attr-defined]
+    policy = agent._default  # type: ignore[attr-defined]
+    assert isinstance(policy, CallPolicyAgent)
+    inner = policy._inner
     assert isinstance(inner, ClaudeCodeAgent)
     assert OWNER_TOKEN_PATH.expanduser().parent in inner.hidden
+
+
+def test_only_a_live_agent_sits_behind_the_call_policy() -> None:
+    from datetime import UTC, datetime
+
+    from ppma.bootstrap.wiring import build_agent
+    from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
+    from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+    from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
+    from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
+
+    def clock() -> datetime:
+        return datetime.now(UTC)
+
+    client = LLMClient(base_url="http://127.0.0.1:9/v1", model="m")
+    live = build_agent("openai", clock=clock, client=client)._default  # type: ignore[attr-defined]
+    assert isinstance(live, CallPolicyAgent)
+    assert isinstance(live._inner, OpenAIAgent)
+    fake = build_agent("fake", clock=clock)._default  # type: ignore[attr-defined]
+    assert isinstance(fake, FakeAgent)
 
 
 def test_a_missing_sandbox_stops_the_claude_code_agent_at_startup(

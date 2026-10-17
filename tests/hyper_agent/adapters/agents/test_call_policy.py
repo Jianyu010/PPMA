@@ -1,0 +1,156 @@
+"""Tests for ``CallPolicyAgent``: the one retry level for an engine call (ADR-0028 §6, #157)."""
+
+import asyncio
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.ports import (
+    AnswerShapeError,
+    AskAnswer,
+    AskRequest,
+    BudgetExhaustedError,
+    ContextBlock,
+    JsonShape,
+    PermanentInferenceError,
+    TransientInferenceError,
+    is_transient,
+)
+
+NOW = datetime(2026, 10, 17, 8, 0, 0, tzinfo=UTC)
+
+
+def _request(deadline: datetime | None = None) -> AskRequest:
+    return AskRequest(
+        task="ingest.gate",
+        instructions="SECRET-PREAMBLE",
+        question="q",
+        shape=JsonShape({"type": "object"}),
+        context=(ContextBlock("NOW", '"t"'),),
+        deadline=deadline,
+    )
+
+
+class _Flaky:
+    """Fails with each scripted error in turn, then answers like a fake agent."""
+
+    def __init__(self, *errors: Exception) -> None:
+        self._errors = list(errors)
+        self._inner = FakeAgent({"ingest.gate": {"verdict": "noise"}}, clock=lambda: NOW)
+        self.calls = 0
+
+    @property
+    def name(self) -> str:
+        return "flaky"
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        self.calls += 1
+        if self._errors:
+            raise self._errors.pop(0)
+        return await self._inner.ask(request)
+
+
+class _Clock:
+    """A clock the recorded sleeps move forward."""
+
+    def __init__(self) -> None:
+        self.now = NOW
+        self.slept: list[float] = []
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += timedelta(seconds=seconds)
+
+
+def _policy_agent(inner: _Flaky, clock: _Clock) -> CallPolicyAgent:
+    return CallPolicyAgent(inner, clock=clock, policy=CallPolicy(), sleep=clock.sleep)
+
+
+def test_a_transient_failure_is_retried_with_backoff_and_counted() -> None:
+    clock = _Clock()
+    inner = _Flaky(TransientInferenceError("503"), TransientInferenceError("timeout"))
+    answer = asyncio.run(_policy_agent(inner, clock).ask(_request()))
+    assert answer.json == {"verdict": "noise"}
+    assert inner.calls == 3
+    assert clock.slept == [2.0, 4.0]
+    # The two failed calls count toward the answer's calls (the cost basis).
+    assert answer.calls == 3
+    assert answer.provenance.adapter == "fake"
+
+
+def test_an_answer_on_the_first_try_is_returned_unchanged() -> None:
+    clock = _Clock()
+    inner = _Flaky()
+    agent = _policy_agent(inner, clock)
+    answer = asyncio.run(agent.ask(_request()))
+    assert answer.calls == 1
+    assert clock.slept == []
+    assert agent.name == "flaky"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        PermanentInferenceError("HTTP 400"),
+        AnswerShapeError("broke its shape twice"),
+        BudgetExhaustedError("cap reached"),
+        TimeoutError("bare: an adapter forgot to classify it"),
+    ],
+)
+def test_a_permanent_failure_is_raised_at_once(error: Exception) -> None:
+    clock = _Clock()
+    inner = _Flaky(error)
+    with pytest.raises(type(error)):
+        asyncio.run(_policy_agent(inner, clock).ask(_request()))
+    assert inner.calls == 1
+    assert clock.slept == []
+
+
+def test_the_attempts_are_bounded_and_the_last_error_is_raised() -> None:
+    clock = _Clock()
+    errors = [TransientInferenceError(f"503 #{n}") for n in range(1, 7)]
+    inner = _Flaky(*errors)
+    with pytest.raises(TransientInferenceError, match="503 #5") as info:
+        asyncio.run(_policy_agent(inner, clock).ask(_request()))
+    assert is_transient(info.value)
+    assert inner.calls == 5
+    assert clock.slept == [2.0, 4.0, 8.0, 16.0]
+
+
+def test_the_wait_is_capped() -> None:
+    policy = CallPolicy(max_attempts=6, base_delay=2.0, max_delay=10.0)
+    assert [policy.delay(n) for n in range(1, 6)] == [2.0, 4.0, 8.0, 10.0, 10.0]
+
+
+def test_no_retry_starts_at_or_past_the_deadline() -> None:
+    clock = _Clock()
+    inner = _Flaky(*[TransientInferenceError(f"503 #{n}") for n in range(1, 6)])
+    # 2 s + 4 s of waits fit before the deadline; the next 8 s wait would end past it.
+    deadline = NOW + timedelta(seconds=10)
+    with pytest.raises(TransientInferenceError, match="503 #3"):
+        asyncio.run(_policy_agent(inner, clock).ask(_request(deadline)))
+    assert inner.calls == 3
+    assert clock.slept == [2.0, 4.0]
+
+
+def test_a_policy_needs_at_least_one_attempt_and_no_negative_wait() -> None:
+    with pytest.raises(ValueError, match="at least 1"):
+        CallPolicy(max_attempts=0)
+    with pytest.raises(ValueError, match="must not be negative"):
+        CallPolicy(base_delay=-1.0)
+
+
+def test_the_answer_keeps_the_inner_provenance_and_usage() -> None:
+    clock = _Clock()
+    inner = _Flaky(TransientInferenceError("503"))
+    answer = asyncio.run(_policy_agent(inner, clock).ask(_request()))
+    direct = asyncio.run(
+        FakeAgent({"ingest.gate": {"verdict": "noise"}}, clock=lambda: NOW).ask(_request())
+    )
+    assert answer == replace(direct, calls=2)

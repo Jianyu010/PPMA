@@ -1,0 +1,121 @@
+"""``CallPolicyAgent``: HyperAgent's one retry level for an engine call (ADR-0028 §6, #157).
+
+A pass-through wrapper over a live agent. A ``TransientInferenceError`` (timeout, 429, 5xx, a
+dropped connection) is retried with exponential backoff, up to ``CallPolicy.max_attempts``; any
+other failure, ``BudgetExhaustedError`` included, is raised at once (``is_transient``). Adapters do
+not retry on their own, so this is the only place one engine call is tried again.
+
+Bounds: each attempt is bounded by the request's ``AskBudget`` (the adapter enforces
+``max_seconds``, ``max_tokens`` and ``max_cost_usd`` per call), and all attempts by its
+``deadline``: no retry starts if its backoff would end at or past the deadline, and the last
+transient error is raised instead. ``ask`` forwards no reply deltas, so a retry never repeats
+output a caller already saw. The lane's trigger-level retry (two attempts for a live agent) is
+only for outages longer than this policy's waits.
+
+An answer after a retry counts the failed attempts in ``calls`` (one call each), so a decision's
+cost basis shows the calls that were made, not only the one that answered.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
+
+from ppma.hyper_agent.ports import AskAnswer, AskRequest, is_transient
+
+if TYPE_CHECKING:
+    from ppma.hyper_agent.ports import Agent
+
+_LOG = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class CallPolicy:
+    """How often and how patiently one engine call is retried.
+
+    ``max_attempts`` counts the first try; the wait before attempt ``n + 1`` is
+    ``min(max_delay, base_delay * 2**(n - 1))``. The default waits 2, 4, 8 and 16 s (30 s in
+    all), long enough for the ssh tunnel to a model to reconnect (5-30 s, PPMA#200).
+    """
+
+    max_attempts: int = 5
+    base_delay: float = 2.0
+    max_delay: float = 16.0
+
+    def __post_init__(self) -> None:
+        if self.max_attempts < 1:
+            raise ValueError("CallPolicy.max_attempts must be at least 1")
+        if self.base_delay < 0 or self.max_delay < 0:
+            raise ValueError("CallPolicy delays must not be negative")
+
+    def delay(self, attempt: int) -> float:
+        """Seconds to wait after failed attempt ``attempt`` before the next one."""
+        return float(min(self.max_delay, self.base_delay * (2.0 ** (attempt - 1))))
+
+
+DEFAULT_CALL_POLICY = CallPolicy()
+
+
+class CallPolicyAgent:
+    """Retries the inner agent's transient failures; see the module docstring."""
+
+    def __init__(
+        self,
+        inner: Agent,
+        *,
+        clock: Callable[[], datetime],
+        policy: CallPolicy = DEFAULT_CALL_POLICY,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self._inner = inner
+        self._clock = clock
+        self._policy = policy
+        self._sleep = sleep
+
+    @property
+    def name(self) -> str:
+        """The wrapped agent's id (provenance names the agent that answered)."""
+        return self._inner.name
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        """Ask the inner agent, retrying a transient failure within the policy and deadline."""
+        attempt = 1
+        while True:
+            try:
+                answer = await self._inner.ask(request)
+            except Exception as exc:
+                if not is_transient(exc) or attempt >= self._policy.max_attempts:
+                    raise
+                delay = self._policy.delay(attempt)
+                if not self._fits(request, delay):
+                    raise
+                _LOG.warning(
+                    "ask task=%s transient failure (attempt %d/%d), retrying in %.2fs: %s",
+                    request.task,
+                    attempt,
+                    self._policy.max_attempts,
+                    delay,
+                    exc,
+                )
+                await self._sleep(delay)
+                attempt += 1
+                continue
+            if attempt == 1:
+                return answer
+            return replace(answer, calls=answer.calls + attempt - 1)
+
+    def _fits(self, request: AskRequest, delay: float) -> bool:
+        """Whether a retry after ``delay`` seconds still starts before the request's deadline."""
+        if request.deadline is None:
+            return True
+        return self._clock() + timedelta(seconds=delay) < request.deadline
+
+
+if TYPE_CHECKING:
+    from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+
+    _check_agent: Agent = CallPolicyAgent(FakeAgent(clock=datetime.now), clock=datetime.now)

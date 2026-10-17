@@ -28,6 +28,10 @@ R3 failures a timeout, HTTP 429/5xx and a dropped connection are ``TransientInfe
 R4 honesty  ``calibrated is False``; a non-empty, stable ``provenance.adapter`` (the adapter's
             ``name``); a timezone-aware ``provenance.at``; a ``usage`` with non-negative numbers.
 R5 budget   ``AskBudget.max_seconds`` bounds the call: an engine slower than it fails transiently.
+R6 spent    an engine that reports its money or token cap reached raises ``BudgetExhaustedError``
+            (permanent; ADR-0028 §5), never a plain permanent error.
+R7 no retry an adapter tries one engine call: a transient failure is raised even when a second
+            call would have answered (the call policy retries, never the adapter; ADR-0028 §6).
 
 Every check raises ``AssertionError`` with a clear message on a violation.
 """
@@ -51,6 +55,7 @@ from ppma.hyper_agent.ports import (
     AskBudget,
     AskRequest,
     Attachment,
+    BudgetExhaustedError,
     ContextBlock,
     InferenceError,
     JsonShape,
@@ -96,6 +101,8 @@ class EngineBehaviour(StrEnum):
     CONNECTION_DROPPED = "connection_dropped"
     SLOW = "slow"
     BAD_CONFIG = "bad_config"
+    BUDGET_EXHAUSTED = "budget_exhausted"
+    TRANSIENT_THEN_VALID = "transient_then_valid"
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,6 +175,16 @@ class EngineScript:
         returns an answer and fails the check, instead of passing on a malformed reply.
         """
         return cls(EngineBehaviour.BAD_CONFIG)
+
+    @classmethod
+    def budget_exhausted(cls) -> EngineScript:
+        """The engine stops because the ask's money or token cap was reached."""
+        return cls(EngineBehaviour.BUDGET_EXHAUSTED)
+
+    @classmethod
+    def transient_then_valid(cls, good: Any) -> EngineScript:
+        """The first engine call fails transiently (a timeout, a 503); a second answers ``good``."""
+        return cls(EngineBehaviour.TRANSIENT_THEN_VALID, good=good)
 
 
 class UnsupportedScript(Exception):
@@ -392,6 +409,34 @@ def check_budget(agent_factory: ScriptedAgentFactory) -> None:
     _expect_failure(agent, request, transient=True, label="budget")
 
 
+def check_budget_exhausted(agent_factory: ScriptedAgentFactory) -> None:
+    """R6: a reached money or token cap raises ``BudgetExhaustedError``."""
+    try:
+        agent = agent_factory(EngineScript.budget_exhausted())
+    except UnsupportedScript as exc:
+        pytest.skip(f"a spending cap cannot be expressed by this adapter: {exc.reason}")
+    try:
+        answer = _ask(agent, _request(JsonShape(SCHEMA)))
+    except BudgetExhaustedError as exc:
+        if PROMPT_TEXT in str(exc):
+            raise AssertionError("spent: the error message leaks the prompt text") from None
+        return
+    except BaseException as exc:
+        raise AssertionError(
+            f"spent: expected BudgetExhaustedError, got {type(exc).__name__}: {exc}"
+        ) from exc
+    raise AssertionError(f"spent: expected BudgetExhaustedError, but got an answer: {answer!r}")
+
+
+def check_no_own_retry(agent_factory: ScriptedAgentFactory) -> None:
+    """R7: the adapter raises the first transient failure instead of calling the engine again."""
+    try:
+        agent = agent_factory(EngineScript.transient_then_valid(VALID_JSON))
+    except UnsupportedScript as exc:
+        pytest.skip(f"a transient engine failure cannot be expressed by this adapter: {exc.reason}")
+    _expect_failure(agent, _request(JsonShape(SCHEMA)), transient=True, label="no retry")
+
+
 class AgentConformance:
     """The ``ask``-port conformance suite; subclass it and override ``agent_factory``.
 
@@ -435,6 +480,14 @@ class AgentConformance:
     def test_budget(self, agent_factory: ScriptedAgentFactory) -> None:
         """R5: ``AskBudget.max_seconds`` bounds the call."""
         check_budget(agent_factory)
+
+    def test_budget_exhausted(self, agent_factory: ScriptedAgentFactory) -> None:
+        """R6: a reached spending cap is ``BudgetExhaustedError``."""
+        check_budget_exhausted(agent_factory)
+
+    def test_no_own_retry(self, agent_factory: ScriptedAgentFactory) -> None:
+        """R7: one engine call per ask attempt; the call policy retries, not the adapter."""
+        check_no_own_retry(agent_factory)
 
 
 __all__ = [

@@ -24,9 +24,11 @@ from tests.hyper_agent.conformance.kit import (
     EngineScript,
     ScriptedAgentFactory,
     check_budget,
+    check_budget_exhausted,
     check_failure_classes,
     check_honesty,
     check_json_shape,
+    check_no_own_retry,
     check_one_reask,
     check_options_shape,
     check_text_shape,
@@ -79,6 +81,8 @@ def test_broken_factory_satisfies_the_protocol() -> None:
         check_failure_classes,
         check_honesty,
         check_budget,
+        check_budget_exhausted,
+        check_no_own_retry,
     ],
     ids=[
         "json_shape",
@@ -88,6 +92,8 @@ def test_broken_factory_satisfies_the_protocol() -> None:
         "failure_classes",
         "honesty",
         "budget",
+        "budget_exhausted",
+        "no_own_retry",
     ],
 )
 def test_broken_agent_fails_the_check(check: Callable[[ScriptedAgentFactory], None]) -> None:

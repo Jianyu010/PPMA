@@ -26,6 +26,13 @@ class AnswerShapeError(PermanentInferenceError):
     """An ``ask`` answer still broke its shape after the one re-ask (spec §15); permanent."""
 
 
+class BudgetExhaustedError(PermanentInferenceError):
+    """The ask ran out of its money or token budget (ADR-0028 §5); permanent, never retried.
+
+    Its own class so the Core can tell "out of budget" from "engine down" and decide what to do.
+    """
+
+
 def is_transient(exc: BaseException) -> bool:
     """Whether ``exc`` is a transient south-port failure worth retrying.
 

@@ -85,11 +85,13 @@ DEFAULT_LLM_MODEL = "DeepSeek-V4.1-Flash"
 DEFAULT_LLM_TIMEOUT = 300.0
 """Seconds before a chat-completions request is abandoned (``PPMA_LLM_TIMEOUT``)."""
 
-LLM_LANE_RETRY = RetryPolicy(max_attempts=6, base_delay=4.0)
-"""Lane backoff with a live agent: waits of 4, 8, 16, 32 and 64 s (about two minutes).
+LLM_LANE_RETRY = RetryPolicy(max_attempts=2, base_delay=60.0)
+"""Lane retry with a live agent: one more try of the whole trigger, 60 s after the first fails.
 
-A short network drop (the ssh tunnel to the model needs 5-30 s to reconnect) must not exhaust a
-lane's retries, so the live modes retry well past the default three attempts (PPMA#200).
+A short network drop (the ssh tunnel to the model needs 5-30 s to reconnect) is covered by the
+call policy around each engine call (``agents.call_policy``: five attempts, 30 s of waits;
+ADR-0028 §6). The lane only covers an outage longer than that, so the worst case for one ask is
+two lane attempts of five engine calls each, with about 90 s of waiting (PPMA#200, #331).
 """
 
 
