@@ -16,7 +16,7 @@ check: lint types arch test review-tool-test conformance-fake conformance-defaul
 security-suppressions: ## Reject blanket nosec escapes using the Python standard library
 	python3 scripts/ci_suppression_gate.py
 
-lint: ## Lint + formatting check (ruff)
+lint: security-suppressions ## Lint + audited suppression check + formatting (ruff)
 	$(RUN) ruff check .
 	$(RUN) ruff format --check .
 
