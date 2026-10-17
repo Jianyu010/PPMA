@@ -134,11 +134,27 @@ class Cost:
 
 
 class Asks:
-    """Typed asks over one ``Agent``: build the request, parse the answer, account the cost."""
+    """Typed asks over one ``Agent``: build the request, parse the answer, account the cost.
 
-    def __init__(self, agent: Agent, *, clock: Callable[[], datetime]) -> None:
+    ``labelled(sensitivity)`` stamps every request with the labels of what informed it
+    (ADR-0033); an ``Asks`` nobody labelled sends unstamped requests, which an engine check
+    counts as every sensitive label (fail closed).
+    """
+
+    def __init__(
+        self,
+        agent: Agent,
+        *,
+        clock: Callable[[], datetime],
+        sensitivity: frozenset[str] | None = None,
+    ) -> None:
         self._agent = agent
         self._clock = clock
+        self._sensitivity = sensitivity
+
+    def labelled(self, sensitivity: Iterable[str]) -> "Asks":
+        """The same asks, each request stamped with ``sensitivity``."""
+        return Asks(self._agent, clock=self._clock, sensitivity=frozenset(sensitivity))
 
     async def json[T: BaseModel](
         self,
@@ -169,6 +185,7 @@ class Asks:
             tools=tuple(tools),
             budget=budget,
             deadline=deadline,
+            sensitivity=self._sensitivity,
         )
         answer = await self._agent.ask(request)
         try:
@@ -194,6 +211,7 @@ class Asks:
             shape=TextShape(),
             context=tuple(context),
             budget=budget,
+            sensitivity=self._sensitivity,
         )
         answer = await self._agent.ask(request)
         return answer.text or "", answer

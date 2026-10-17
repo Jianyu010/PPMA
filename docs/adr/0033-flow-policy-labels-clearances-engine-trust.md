@@ -1,6 +1,6 @@
 # ADR-0033: Flow policy: sensitivity labels, clearances and engine trust
 
-- Status: Proposed
+- Status: Accepted (owner, 2026-10-17)
 - Date: 2026-10-17
 - Issues: #178 (green light for real personal data), #137 phase 3 (flow policy), #159 (engine
   trust levels), #164 (missions outside PPMA's process)
@@ -82,8 +82,9 @@ Alternatives considered:
    `cloud`, which seeds the labels it is cleared for: all, `general` + `personal`, and `general`
    only. The owner sets an engine's level and its cleared labels in the install's configuration
    (`ppma serve --agent-trust`, `--agent-clear`); they are pinned config, never learned. The
-   default level of a built-in agent: `fake` is `local`; `claude-code` and `openai` are `cloud`,
-   except an `openai` endpoint on a loopback address, which is `local`. HyperAgent checks each
+   default level of a built-in agent: `fake` is `local`; every other engine is `cloud`, one on
+   this machine too until the owner says `local` (a loopback address may be a tunnel to a
+   vendor), and so is an engine configured in PPMA's app. HyperAgent checks each
    request against the engine that would answer it and refuses with `NotClearedError`
    (permanent) before anything is sent. The refusal is visible to the Core: it is recorded like
    any failed ask (spec §14 rule 11), naming the labels and the engine. The Core does not retry

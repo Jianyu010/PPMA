@@ -430,6 +430,19 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   entry (the observe's links are dropped). The jurisdiction framing and spec §6.3 carry the same
   rule; no contract change. An unplaced response (rule 12, `new_only`)
   is never redirected onto a held entry.
+- 2026-10-17 — **Engine trust levels (#159, ADR-0033)**: every ask and dispatch envelope carries
+  the sensitivity labels of what informed it (`AskRequest.sensitivity`, also on blocks,
+  attachments, `ContextItem` and `DispatchEnvelope`; unstamped counts as every sensitive label).
+  Each engine sits behind `ClearedAgent`, which refuses with `NotClearedError` (permanent, nothing
+  sent) a request its trust level is not cleared for; the Core records it like any failed ask.
+  `ppma serve --agent-trust {local,approved-cloud,cloud} --agent-clear LABELS` (desktop:
+  `agent_trust`/`agent_clear`); defaults: `fake` is local (all labels), every other engine cloud
+  (`general` only; a local model too, until the owner says `--agent-trust local`), so a live
+  install refuses health context until the owner clears it. `make soak` clears all labels (synthetic data). An ingest commit now retries
+  as often as any model-free handler (8, was 3: a user's event could be recorded as failed).
+- 2026-10-17 — **ADR-0033 accepted (owner)**: flow policy, sensitivity labels, clearances and
+  engine trust are decided; #178 (green light for real personal data) is closed. Left for later:
+  the bridge's outbound re-check (#137), ask-once in the inbox (#286), `limited` clearances.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
@@ -604,6 +617,7 @@ make lint | types | arch | test      # individual steps of the gate
 make fmt                             # auto-fix formatting and lint
 make contracts                       # re-export contracts/generated/ (contracts-check verifies)
 uv run ppma serve                    # the real path: SQLite in ~/.local/share/ppma (--data-dir DIR)
+uv run ppma serve --agent claude-code --agent-clear health,personal  # what the engine may see (ADR-0033)
 uv run ppma serve --profile fake     # local backend: v0 Core on the fake agent (app-dev mock)
 open http://127.0.0.1:8765/app/      # PPMA's GUI, served by that backend (?sample=1 for samples)
 PPMA_SOURCE=. sh scripts/install.sh  # install this tree as the desktop app (macOS/Linux)

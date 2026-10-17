@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import cast
 
 from ppma.api.auth import OWNER_TOKEN_PATH
+from ppma.bootstrap.trust import engine_trust
 from ppma.core.calibration import Calibrator
 from ppma.core.commander.commander import Commander
 from ppma.core.commit import Committer
@@ -47,11 +48,13 @@ from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.agents.routing import RoutingAgent
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
 from ppma.hyper_agent.adapters.harnesses.workspace import WorkspaceHarness
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.harness import Harness
+from ppma.hyper_agent.ports.trust import EngineTrust
 from ppma.runtime.ingress.router import Router
 from ppma.storage.ports.read import EventLedgerReader, StateReader
 
@@ -195,12 +198,15 @@ def build_agent(
     cassette: CassetteStore | None = None,
     inference_mode: str = "live",
     files: FileResolver | None = None,
+    trust: EngineTrust | None = None,
     hidden: Sequence[Path] = AGENT_HIDDEN_PATHS,
 ) -> Agent:
     """One agent per ``--agent`` kind, wrapped for record/replay when a cassette is given.
 
     ``files`` reads the ``files://`` URIs of imported files (the data directory's file store);
-    ``hidden`` is what an agent's child process may not read.
+    ``hidden`` is what an agent's child process may not read. The engine sits behind the trust
+    check (``trust``, else its kind's default level): a request it is not cleared for is refused
+    before it is sent, recorded too (ADR-0033). Replay sends nothing, so it has no check.
     """
     if kind not in AGENTS:
         raise ValueError(f"unknown agent {kind!r}; known: {', '.join(AGENTS)}")
@@ -229,6 +235,9 @@ def build_agent(
                 "--agent openai needs PPMA_LLM_BASE_URL (an OpenAI-compatible endpoint)"
             )
         inner = OpenAIAgent(client, clock=clock, files=files)
+    if trust is None:
+        trust = engine_trust(kind)
+    inner = ClearedAgent(inner, trust)
     if cassette is not None:
         return ReplayAgent(cassette, inner=inner, clock=clock)
     # One routing table (spec §13.2): every task on the same agent until a second one is configured.
@@ -243,12 +252,14 @@ def mission_harness(
     model: str | None = None,
     files: FileResolver | None = None,
     wrap: Callable[[Agent], Agent] = lambda agent: agent,
+    trust: EngineTrust | None = None,
 ) -> WorkspaceHarness:
     """The live ``--agent claude-code`` mission harness: per dispatch, Claude Code with
     ``MISSION_TOOLS`` in the workspace, in a sandbox that hides ``hidden`` and lets it write only
     to the workspace and the engine's own state, behind the call policy (ADR-0028 §6). The
     sandbox is tried once now (``workspace_root`` holds the workspaces), so a host where it does
-    not run fails at startup. ``wrap`` adds what every agent gets (the call tally)."""
+    not run fails at startup. ``wrap`` adds what every agent gets (the call tally); ``trust`` is
+    the engine's (ADR-0033), else ``claude-code``'s default."""
     check_mission_sandbox(workspace_root, hidden)
     reads = engine_reads()
 
@@ -262,7 +273,9 @@ def mission_harness(
             tools=MISSION_TOOLS,
             sandbox=mission_sandbox(workspace, reads),
         )
-        return wrap(CallPolicyAgent(agent, clock=clock))
+        # The mission's engine is the same engine: the same trust check, before anything is sent.
+        cleared = ClearedAgent(agent, engine_trust("claude-code") if trust is None else trust)
+        return wrap(CallPolicyAgent(cleared, clock=clock))
 
     return WorkspaceHarness(agent_for, clock=clock)
 

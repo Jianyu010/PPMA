@@ -21,6 +21,7 @@ from ppma.core.ingestor.applying import (
     UnplacedEvent,
     actor_for,
     core_actor,
+    event_source,
 )
 from ppma.core.ingestor.extract import run_extract
 from ppma.core.ingestor.gate import run_gate
@@ -87,6 +88,13 @@ class Ingestor:
         basis = (BasisRef("event", message.id),)
         cost = Cost()
         notes: list[str] = []
+        # What each ask carries (ADR-0033): the event, and the surfaces where they are shown. An
+        # outcome's ``COMMAND`` was written over the whole surface, so its extract carries it too.
+        labeller = await runner.labeller(space)
+        own = labeller.sensitivity(sources if sources is not None else (event_source(message),))
+        seen = own | await runner.surface_labels(space, labeller, surfaces)
+        with_surfaces = runner.asks.labelled(seen)
+        event_only = runner.asks.labelled(own if command is None else seen)
         stage = prompts.GATE
         try:
             if skip_gate:
@@ -94,7 +102,7 @@ class Ingestor:
                 summary = event_summary(message)
             else:
                 gated, spent = await run_gate(
-                    runner.asks,
+                    with_surfaces,
                     now=now,
                     message=message,
                     attachments=attachments,
@@ -123,7 +131,7 @@ class Ingestor:
                 summary = gated.reason
             stage = prompts.EXTRACT
             extracted, spent = await run_extract(
-                runner.asks,
+                event_only,
                 now=now,
                 message=message,
                 attachments=attachments,
@@ -150,7 +158,7 @@ class Ingestor:
                 )
             stage = prompts.JURISDICTION
             answer, spent = await run_jurisdiction(
-                runner.asks,
+                with_surfaces,
                 now=now,
                 message=message,
                 summary=summary,

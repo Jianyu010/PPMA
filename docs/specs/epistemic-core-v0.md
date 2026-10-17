@@ -508,6 +508,12 @@ Routing, retries and timeouts, media fetching, answer validation and repair, rec
 accounting: all behind `ask`. The Core never depends on prompt formats, CLI flags or model names.
 This is what keeps the later HyperAgent layer (#162) a swap of `bootstrap` wiring, not a Core change.
 
+The one thing the Core adds to every request is its **sensitivity**: the labels of what informed
+it (ADR-0033). The Ingestor stamps the event's labels, plus the surfaces' where a stage shows
+them; the Commander and the exit check the entries they show; converse every sensitive label (the
+turn is the user's own words); a dispatch its flow's labels, which the mission ask carries.
+HyperAgent refuses a request its engine is not cleared for, and the stage records the failure.
+
 ## 14. Fixed Core rules
 
 These hold whatever the model answers. They are the guarantee tests (§17).
