@@ -14,6 +14,8 @@ import asyncio
 import contextlib
 import os
 import signal
+import subprocess
+import sys
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,10 +50,56 @@ class CompletedRun:
 Runner = Callable[[Invocation], Awaitable[CompletedRun]]
 
 
+def _windows() -> bool:
+    """The branch is injectable in offline tests on non-Windows hosts."""
+    return sys.platform == "win32"
+
+
+async def _stop_tree(process: asyncio.subprocess.Process) -> None:
+    """Best-effort child-tree termination on Windows; process group on POSIX.
+
+    Windows does not have os.killpg. taskkill /T traverses descendants, including the
+    cmd.exe wrapper created by npm-installed .cmd launchers. Never use shell=True.
+    A bounded fallback still kills/reaps the immediate child if taskkill is absent.
+    """
+    if _windows():
+        try:
+            killer = await asyncio.create_subprocess_exec(
+                "taskkill",
+                "/F",
+                "/T",
+                "/PID",
+                str(process.pid),
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            try:
+                await asyncio.wait_for(killer.wait(), timeout=3)
+            except TimeoutError:
+                killer.kill()
+                await killer.wait()
+        except OSError:
+            pass
+    else:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGKILL)
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        process.kill()
+    with contextlib.suppress(Exception):
+        await asyncio.wait_for(process.wait(), timeout=3)
+
+
 async def run_subprocess(call: Invocation) -> CompletedRun:
-    """The default runner: ``asyncio.create_subprocess_exec``; a timeout or a cancelled caller
-    (shutdown, a mission's deadline) kills the child's whole process group so no headless agent,
-    nor anything it started, outlives its generation."""
+    """Run a headless CLI with stdin, not a shell, and reap children on exit.
+
+    POSIX children get their own session/process group. Windows children get their
+    own process group and on timeout/cancellation taskkill terminates descendants.
+    """
+    creation = (
+        {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        if _windows()
+        else {"start_new_session": True}
+    )
     process = await asyncio.create_subprocess_exec(
         *call.argv,
         stdin=asyncio.subprocess.PIPE,
@@ -59,21 +107,16 @@ async def run_subprocess(call: Invocation) -> CompletedRun:
         stderr=asyncio.subprocess.PIPE,
         env=dict(call.env),
         cwd=str(call.cwd),
-        start_new_session=True,
+        **creation,
     )
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(call.stdin), call.timeout)
     except (TimeoutError, asyncio.CancelledError):
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(process.pid, signal.SIGKILL)  # the group id is the leader's pid
-        with contextlib.suppress(ProcessLookupError):
-            process.kill()
-        with contextlib.suppress(Exception):
-            await process.wait()
+        await _stop_tree(process)
         raise
     return CompletedRun(process.returncode or 0, stdout, stderr)
 
-
 def scrub_env(environ: Mapping[str, str]) -> dict[str, str]:
     """A copy of ``environ`` without ``SCRUBBED_ENV`` (session markers and the owner token)."""
-    return {key: value for key, value in environ.items() if key not in SCRUBBED_ENV}
+    blocked = {key.casefold() for key in SCRUBBED_ENV}
+    return {key: value for key, value in environ.items() if key.casefold() not in blocked}
