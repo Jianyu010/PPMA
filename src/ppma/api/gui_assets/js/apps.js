@@ -124,12 +124,14 @@ export function renderApps(root) {
   const openPicker = async () => {
     state.view = "pick";
     state.candidates = null;
+    state.candidatesFailed = false;
     state.message = null;
     draw();
     try {
       state.candidates = await apps.available();
     } catch (error) {
       state.candidates = [];
+      state.candidatesFailed = true;
       state.message = describe(error);
     }
     draw();
@@ -145,7 +147,15 @@ export function renderApps(root) {
       backLink(),
       h("h3", { class: "sub-title" }, "Compatible apps"),
       state.candidates === null && h("p", { class: "muted" }, "Looking for apps…"),
-      state.candidates?.length === 0 && h("p", { class: "muted" }, "No apps found. Add one by its address below."),
+      state.candidates?.length === 0 &&
+        !state.candidatesFailed &&
+        h(
+          "p",
+          { class: "muted" },
+          (state.links ?? []).length > 0
+            ? "Every app PPMA found on this computer is already linked."
+            : "No apps found yet. Open an app you want PPMA to know about; it shows up here while it runs.",
+        ),
       Object.entries(groups).map(([source, list]) =>
         h(
           "div",
@@ -165,25 +175,30 @@ export function renderApps(root) {
                 "span",
                 { class: "pick-text" },
                 h("span", { class: "pick-name" }, candidate.name),
-                h("span", { class: "pick-desc" }, candidate.compatible ? candidate.description : candidate.reason),
+                h("span", { class: "pick-desc" }, candidate.compatible ? plainDescription(candidate.description) : candidate.reason),
               ),
               candidate.compatible ? icon("plus", 18) : h("span", { class: "status-chip red" }, "Not supported"),
             ),
           ),
         ),
       ),
+      // Linking by address is for app developers (#478): a daily user picks an app by name above.
       h(
-        "form",
-        {
-          class: "pick-group",
-          onsubmit: (event) => {
-            event.preventDefault();
-            const value = address.value.trim();
-            if (value) link({ address: value });
+        "details",
+        { class: "pick-group by-address" },
+        h("summary", {}, "Can't find your app? Link it by address (for developers)"),
+        h(
+          "form",
+          {
+            onsubmit: (event) => {
+              event.preventDefault();
+              const value = address.value.trim();
+              if (value) link({ address: value });
+            },
           },
-        },
-        h("p", { class: "section-title" }, "Add by address"),
-        h("div", { class: "row tight" }, address, h("button", { class: "btn", type: "submit", disabled: state.busy }, "Link")),
+          h("p", { class: "hint" }, "The address an app in development prints when it starts."),
+          h("div", { class: "row tight" }, address, h("button", { class: "btn", type: "submit", disabled: state.busy }, "Link")),
+        ),
       ),
       state.message && h("p", { class: "message error" }, state.message),
     );
@@ -322,4 +337,12 @@ function initials(name) {
 
 function describe(error) {
   return error instanceof PpmaError ? error.message : String(error?.message ?? error);
+}
+
+/** A description that is only a list of event types ("calendar.event_added, …") reads as words. */
+export function plainDescription(text) {
+  const parts = String(text ?? "").split(/,\s*/).filter(Boolean);
+  if (parts.length === 0 || !parts.every((part) => /^[a-z0-9_-]+\.[a-z0-9_.]+$/.test(part))) return text;
+  const words = parts.map((part) => part.slice(part.indexOf(".") + 1).replaceAll(/[._]/g, " "));
+  return `Tells PPMA when: ${words.join(", ")}.`;
 }
