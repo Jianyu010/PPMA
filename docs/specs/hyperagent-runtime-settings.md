@@ -68,13 +68,28 @@ nothing, so it never marks an engine as failing.
 | GET | `/_local/engines` | Main/S1 settings and connection state |
 | PUT | `/_local/engines/{slot}` | Save, replace or disconnect an engine |
 | PUT | `/_local/engines/{slot}/trust` | Pin what the slot's engine may see (#433) |
-| POST | `/_local/engines/{slot}/test` | Make a real bounded model probe |
+| POST | `/_local/engines/{slot}/test` | Test the *saved* model and update its health |
+| POST | `/_local/engines/{slot}/probe` | Test an *unsaved* `EngineUpdate` without saving or swapping |
 
 All require the install owner token in `X-PPMA-Setup-Token`, loopback peer/Host
 and matching browser Origin. They are outside the versioned North Contract.
 Responses are not cached. Status is `not_configured`, `untested`, `works` or
 `failing`. A connection probe proves basic access; full structured-output and
 business-path verification remain separate.
+
+**Test before Save (#476):** The form enables Test connection when a draft API has
+a URL and model, or a CLI kind has been selected. A new `POST /probe` uses the
+current form's URL, model, supplied API key and explicit remote-HTTP consent to
+make one **billable** bounded synthetic `OK` request. The response says whether
+the draft connected, not whether it is saved. The current runtime agent, status,
+trust pins, settings JSON and OS keychain are unchanged: only **Save** persists a
+model and makes it active for Core/Missions. If the form leaves the key blank,
+the stored key can be used only for the *same saved API base URL*; never carry it
+to another URL. Invalid or insecure remote HTTP configurations fail before a
+model call. The owner token, loopback + origin checks and no-store response
+requirements match the regular settings APIs. Preview mode must never simulate
+a successful connection or send a prompt. The probe sends no user content.
+The existing `POST /test` still tests the active saved model.
 
 ## Verification
 

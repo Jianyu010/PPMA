@@ -161,15 +161,16 @@ def test_model_clear_is_an_explicit_select_and_save_not_disconnect() -> None:
     assert "if (kind === null) return { kind: null };" in model
     assert '"Disconnect"' not in model
     assert "isDirty(slot)" in model
-    assert "Save changes before testing" in model
+    assert "You can test these settings before saving them." in model
 
 
-def test_dirty_field_immediately_disables_test_without_redrawing_gui() -> None:
+def test_dirty_field_allows_unsaved_probe_without_redrawing_gui() -> None:
     model = (ASSETS / "js" / "model.js").read_text(encoding="utf-8")
     assert '"data-engine-test": slot' in model
     assert "refreshTestAvailability(slot);" in model
-    assert "button.disabled = " in model
-    assert "if (isDirty(slot)) {" in model  # click handler also fails closed
+    assert "button.disabled = state.busy !== null || !isTestable(slot);" in model
+    assert "if (isDirty(slot)) {" in model
+    assert "engines.probe(slot, change)" in model
 
 
 def test_engine_preview_cannot_claim_successful_save_or_test() -> None:
@@ -180,6 +181,7 @@ def test_engine_preview_cannot_claim_successful_save_or_test() -> None:
     assert 'if (sources.engines.mode !== "live") {' in client
     assert 'return call("PUT", `/_local/engines/${slot}`, change);' in client
     assert 'return call("POST", `/_local/engines/${slot}/test`);' in client
+    assert 'return call("POST", `/_local/engines/${slot}/probe`, change);' in client
     assert "preview.engines.update(slot, change)" not in client
     assert "preview.engines.test(slot)" not in client
     assert "PPMA is not ready to save model settings" in model
@@ -329,4 +331,166 @@ def test_model_setup_recovers_automatically_and_saves_real_engine() -> None:
         "intervals": 1,
         "clears": 1,
         "methods": ["PUT", "POST"],
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> None:
+    """#476: Test connection is available before Save with a complete draft."""
+    model = (ASSETS / "js" / "model.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = """
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = []; this.attrs = {};
+          this.events = {}; this.isConnected = true;
+        }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        set disabled(v) { if (v) this.attrs.disabled = ""; else delete this.attrs.disabled; }
+        get disabled() { return "disabled" in this.attrs; }
+        addEventListener(k, fn) { this.events[k] = fn; }
+        append(c) { c.parent = this; this.children.push(c); }
+        replaceChildren() { this.children = []; }
+        remove() {
+          if (this.parent) this.parent.children = this.parent.children.filter(c => c !== this);
+        }
+        closest() { return null; }
+        matches(q) {
+          const slot = q.match(/main|system1/)?.[0];
+          if (q.startsWith('[data-engine-message')) return this.attrs["data-engine-message"] === slot;
+          if (q.startsWith('[data-engine-detail')) return this.attrs["data-engine-detail"] === slot;
+          return false;
+        }
+        querySelector(q) {
+          if (q === ".engine-status-label")
+            return this.flatten().find(n => n.className === "engine-status-label") ?? null;
+          const slot = q.match(/main|system1/)?.[0];
+          const field = q.startsWith('[data-engine-test') ? "data-engine-test" :
+            q.startsWith('[data-engine-message') ? "data-engine-message" :
+            q.startsWith('[data-engine-detail') ? "data-engine-detail" :
+            "data-engine-status";
+          return this.flatten().find(n => n.attrs[field] === slot) ?? null;
+        }
+        flatten() { return [this, ...this.children.flatMap(n =>
+          typeof n.flatten === "function" ? n.flatten() : [])]; }
+        set textContent(value) { this.text = value; this.children = []; }
+        get textContent() {
+          return this.text ?? this.children.map(c => c.textContent).join("");
+        }
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = {
+        createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text),
+      };
+      let tick;
+      globalThis.window = {
+        location: {search:""},
+        setInterval: fn => { tick = fn; return 1; },
+        clearInterval: () => {},
+      };
+      const initial = [
+        {slot:"main",kind:"claude-code",status:"failing",
+         detail:"CLI login check unavailable or timed out"},
+        {slot:"system1",kind:null,status:"not_configured"},
+      ];
+      const calls = [];
+      globalThis.fetch = async (url, options = {}) => {
+        const method = options.method ?? "GET";
+        const body = options.body ? JSON.parse(options.body) : null;
+        calls.push({url, method, body});
+        if (url === "/_local/engines" || url === "/_local/engines/health")
+          return new Response(JSON.stringify(initial), {status:200});
+        if (url === "/_local/engines/main/probe")
+          return new Response(JSON.stringify({
+            slot:"main",kind:"openai",status:"works",model:body.model,
+            base_url:body.base_url,has_api_key:true,
+          }), {status:200});
+        throw new Error("Unexpected endpoint: " + url);
+      };
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("test-owner-token");
+      const {renderModel} = await import(__MODEL__);
+      const root = new TestNode("root");
+      renderModel(root);
+      await new Promise(r => setImmediate(r));
+      const find = (tag, cond = () => true) =>
+        root.flatten().find(n => n.tag === tag && cond(n));
+      find("select").events.change({target:{value:"openai"}});
+      const button = () => root.querySelector('[data-engine-test="main"]');
+      const disabledBefore = "disabled" in button().attrs;
+      const values = [
+        ["base_url","https://gateway.example/v1"],
+        ["api_key","synthetic-test-value"],
+        ["model","draft-model"],
+      ];
+      for (const [name,value] of values) {
+        find("input", n => n.attrs.name === name).events.input({target:{value}});
+      }
+      const enabledAfter = !("disabled" in button().attrs);
+      await button().events.click();
+      const previewMessage = root.textContent.includes("Connection works. Click Save");
+      await tick();
+      const retainedMessage = root.textContent.includes("Connection works. Click Save");
+      const keyRetained = find("input", n => n.attrs.name === "api_key").attrs.value
+        === "synthetic-test-value";
+      // Editing after a successful preview must invalidate the previous result.
+      find("input", n => n.attrs.name === "model").events.input({
+        target:{value:"different-draft-model"}
+      });
+      const messageAfterEdit = root.textContent.includes("Connection works. Click Save");
+      const badgeAfterEdit = root.querySelector('[data-engine-status="main"]').textContent;
+      const writes = calls.filter(c => c.method === "PUT").length;
+      const probe = calls.find(c => c.url.endsWith("/probe"));
+      // F1: editing a *saved*, green API without selecting another kind must
+      // immediately mark it Not saved, without redrawing or losing focus.
+      initial[0] = {
+        slot:"main",kind:"openai",status:"works",base_url:"https://saved.example/v1",
+        model:"saved-model",has_api_key:true,detail:"Old saved diagnostic",
+      };
+      const another = new TestNode("root");
+      renderModel(another);
+      await new Promise(r => setImmediate(r));
+      const savedBadge = another.querySelector('[data-engine-status="main"]').textContent;
+      const savedInput = another.flatten().find(n => n.tag === "input"
+        && n.attrs.name === "model");
+      savedInput.events.input({target:{value:"edited-model"}});
+      const editedBadge = another.querySelector('[data-engine-status="main"]').textContent;
+      const preservedInput = another.flatten().includes(savedInput);
+      const hiddenOldDetail = another.querySelector('[data-engine-detail="main"]').hidden;
+      console.log(JSON.stringify({
+        disabledBefore, enabledAfter, previewMessage, retainedMessage,
+        keyRetained, messageAfterEdit, badgeAfterEdit, writes,
+        savedBadge, editedBadge, preservedInput, hiddenOldDetail,
+        probe:probe?.body, requests:calls.length,
+      }));
+    """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    found = json.loads(result.stdout)
+    assert found["disabledBefore"]
+    assert found["enabledAfter"]
+    assert found["previewMessage"]
+    assert found["retainedMessage"]
+    assert found["keyRetained"]
+    assert not found["messageAfterEdit"]
+    assert found["badgeAfterEdit"] == "Not saved"
+    assert found["savedBadge"] == "Connected"
+    assert found["editedBadge"] == "Not saved"
+    assert found["preservedInput"]
+    assert found["hiddenOldDetail"]
+    assert found["writes"] == 0
+    assert found["probe"] == {
+        "kind": "openai",
+        "base_url": "https://gateway.example/v1",
+        "model": "draft-model",
+        "allow_insecure_http": False,
+        "api_key": "synthetic-test-value",
     }
