@@ -133,6 +133,47 @@ def test_the_claude_code_agent_hides_ppmas_config_dir() -> None:
     assert OWNER_TOKEN_PATH.expanduser().parent in inner.hidden
 
 
+def test_live_claude_code_runs_each_mission_in_a_confined_process(tmp_path: Path) -> None:
+    """#164: no agent process reads the data dir; a mission gets file tools in its workspace."""
+    from ppma.api.auth import OWNER_TOKEN_PATH
+    from ppma.bootstrap.wiring import MISSION_TOOLS
+    from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
+    from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
+    from ppma.hyper_agent.adapters.harnesses import AskHarness, WorkspaceHarness
+
+    data = tmp_path / "data"
+    app = build("default", data_dir=data, agent="claude-code")
+    hidden = {OWNER_TOKEN_PATH.expanduser().parent, data}
+    cleared = app.state.local.inference.__self__._inner._inner._default
+    assert isinstance(cleared, ClearedAgent)
+    assert cleared.trust.level is TrustLevel.CLOUD
+    asker = cleared.inner
+    assert isinstance(asker, ClaudeCodeAgent)
+    assert set(asker.hidden) == hidden
+
+    harness = app.state.runtime._harness
+    assert isinstance(harness, WorkspaceHarness)
+    workspace = data / "sandbox" / "d-1"
+    counted: Any = harness._agent_for(type("Envelope", (), {"workspace": workspace})())
+    assert counted._tally is app.state.local.inference.__self__, "counted in the shared tally"
+    mission = counted._inner
+    assert isinstance(mission, CallPolicyAgent)
+    gate = mission._inner
+    assert isinstance(gate, ClearedAgent), "the mission's engine is behind the trust check"
+    assert gate.trust.level is TrustLevel.CLOUD
+    inner = gate.inner
+    assert isinstance(inner, ClaudeCodeAgent)
+    assert set(inner.hidden) == hidden
+    assert inner._cwd == workspace
+    assert inner._tools == MISSION_TOOLS
+    assert "Bash" not in MISSION_TOOLS
+
+    # Record and replay keep the one-ask harness, so the cassette sees the mission's ask.
+    recorded = build("fake", agent="claude-code", inference="record", cassette=tmp_path / "c.json")
+    assert isinstance(recorded.state.runtime._harness, AskHarness)
+    assert isinstance(build("fake", agent="fake").state.runtime._harness, AskHarness)
+
+
 def test_only_a_live_agent_sits_behind_the_call_policy(tmp_path: Path) -> None:
     from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
     from ppma.hyper_agent.adapters.agents.tally import TallyAgent

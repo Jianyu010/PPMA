@@ -133,13 +133,15 @@ Context: `NOW`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, `EVENT` (summary), `RECO
 >
 > Last, ask whether this event **responds to** something PPMA did: a reply to a message or an
 > invitation, an answer to a question, a confirmation of a booking. If it does, and neither surface
-> nor the open work shows PPMA doing that, say what it takes for granted in `unplaced`, one line
-> each ("an invitation sent on the user's behalf"). Do not apply verbs as if the earlier action
-> had happened.
+> nor the open work shows PPMA doing that, list in `unplaced` what it takes for granted, each as a
+> short noun phrase ("an invitation sent on the user's behalf"); give your reasoning in the
+> rationale, not there. When you list anything in `unplaced`, apply no verb to existing entries
+> because of this event: only `observe` what it says.
 
 The last paragraph is single-event only (`RESPONDS_ADDITION`); batch intake (§4) keeps the
 paragraphs above it. A non-empty `unplaced` on an app event marks the entries the event created,
-or an `episode` the Core creates (spec §14 rule 12, #262).
+or an `episode` the Core creates, and the Core drops any verb that takes an existing entry
+(spec §14 rule 12, #262).
 
 ```json
 {"apply": [{"verb": "...", "args": {}, "reason": "..."}],
@@ -261,6 +263,17 @@ surface), `NOW`, the allowed `tools` with their schemas, the deadline.
 
 The report returns to PPMA as an event and goes through the Ingestor; proposed commands and plans
 reach the Commander through it.
+
+A mission whose agent has file tools (`WorkspaceHarness`, #164) gets one more paragraph and one
+more answer field:
+
+> You work in the current directory, which is this task's private workspace. You may read and
+> write files there and must not write anywhere else. Name every file you produced under
+> `artifacts`, with its path relative to the current directory.
+
+```json
+{"artifacts": [{"path": "relative/path", "description": "..."}]}
+```
 
 ## 9. Re-ask after a schema failure
 

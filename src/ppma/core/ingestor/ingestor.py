@@ -18,6 +18,7 @@ from ppma.core.ingestor import batch, prompts, trim
 from ppma.core.ingestor.applying import (
     USER_REQUEST,
     Pending,
+    UnplacedEvent,
     actor_for,
     core_actor,
     event_source,
@@ -194,7 +195,11 @@ class Ingestor:
         notes.extend(f"deviation: {line}" for line in answer.deviations)
         notes.extend(f"unplaced: {line}" for line in answer.unplaced)
         fallback = (message, actor) if message.type == USER_REQUEST else None
-        unplaced = (message, actor, tuple(answer.unplaced)) if answer.unplaced else None
+        said = "; ".join(record.text for record in extracted.records if record.text.strip())
+        presupposes = tuple(line.strip() for line in answer.unplaced if line.strip())
+        unplaced = (
+            UnplacedEvent(message, actor, presupposes, said or summary) if presupposes else None
+        )
         return await runner.finish(
             surfaces,
             registered,

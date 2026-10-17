@@ -18,8 +18,10 @@ from ppma.core.flow.labels import Labeller, active_sources
 from ppma.core.flow.load import load_labeller
 from ppma.core.ingestor.applying import (
     Pending,
+    UnplacedEvent,
     apply_all,
     mark_unplaced,
+    may_be_unplaced,
     user_request_fallback,
 )
 from ppma.core.ingestor.proposal import Replay, SurfaceProposal, build
@@ -117,7 +119,7 @@ class Runner:
         notes: Sequence[str] = (),
         extra_basis: Callable[[Surfaces], tuple[BasisRef, ...]] | None = None,
         may_wake: bool = True,
-        unplaced: tuple[Message, Actor, tuple[str, ...]] | None = None,
+        unplaced: UnplacedEvent | None = None,
     ) -> SurfaceProposal:
         """Apply the pending applications and the fallback, then build the proposal."""
         replay = Replay(
@@ -149,6 +151,7 @@ class Runner:
             verbs=registered.verbs,
             categories=registered.categories,
             ids=self.ids,
+            new_only=replay.unplaced is not None and may_be_unplaced(replay.unplaced.message),
         )
         lines = [*replay.notes, *applications.lines()]
         if replay.fallback is not None:
@@ -157,15 +160,8 @@ class Runner:
             if entry is not None:
                 lines.append(f"rule 2: episode {entry.entry_id} holds the user's request")
         if replay.unplaced is not None:
-            message, actor, presupposes = replay.unplaced
             marked = mark_unplaced(
-                surfaces.entries,
-                surfaces.before,
-                message,
-                actor,
-                presupposes,
-                ids=self.ids,
-                now=now,
+                surfaces.entries, surfaces.before, replay.unplaced, ids=self.ids, now=now
             )
             if marked:
                 held = ", ".join(entry.entry_id for entry in marked)

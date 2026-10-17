@@ -17,6 +17,11 @@ Both serve the loopback ``/_local`` observation routes (``ppma.api.local``). Eve
 wrapped in a ``TallyAgent``, so ``/_local/status`` reports live calls against cassette hits;
 startup logs the inference mode and the cassette's record count (PPMA#324). A live agent sits
 behind the call policy, just inside the tally (``CallPolicyAgent``; ADR-0028 §6).
+
+No agent child process may read the config dir or the data dir. With live ``--agent
+claude-code`` a mission runs in its own confined Claude Code process with file tools
+(``wiring.mission_harness``, #164); record and replay keep ``AskHarness`` so the cassette sees the
+mission's ask.
 """
 
 import logging
@@ -42,10 +47,12 @@ from ppma.bootstrap.engine_runtime import EngineManager, SecretStore
 from ppma.bootstrap.suite_guide import load_guide
 from ppma.bootstrap.trust import engine_trust
 from ppma.bootstrap.wiring import (
+    AGENT_HIDDEN_PATHS,
     AGENTS,
     build_agent,
     is_live,
     load_plugin_dir,
+    mission_harness,
     wire_core,
 )
 from ppma.core.calibration import FixedCalibrator
@@ -61,6 +68,7 @@ from ppma.hyper_agent.adapters.agents.tally import TallyAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import Agent
+from ppma.hyper_agent.ports.harness import Harness
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.lanes import DEFAULT_RETRY, RetryPolicy
 from ppma.runtime.observe.activity import ActivityBoard
@@ -180,6 +188,7 @@ def _wire(
     calibrator: FixedCalibrator | None = None,
     plugins: Sequence[PluginSeed] = (),
     live: bool = False,
+    harness: Harness | None = None,
 ) -> Wired:
     """Wire one server: the Core, its views and harness, a Runtime over the stores, observers.
 
@@ -189,7 +198,7 @@ def _wire(
     ``agent`` answers every model question (plan 2026-10-16 §9.2); a missing one is the fake
     agent. The plug-in seeds are the Core's: it registers them on every start (``Core.start``).
     The tap, the activity board and the owed answers observe every commit and serve the
-    loopback ``/_local`` routes.
+    loopback ``/_local`` routes. ``harness`` runs missions (default: ``AskHarness`` over the agent).
     """
     ledger: InMemoryEventLedger | SqliteEventLedger
     state: InMemoryStateStore | SqliteStateStore
@@ -234,6 +243,7 @@ def _wire(
         clock=clock,
         ids=new_ulid,
         plugins=plugins,
+        harness=harness,
     )
     parking = sleep if isinstance(sleep, ParkingSleep) else ParkingSleep(sleep or default_sleep)
     activity = ActivityBoard(clock=clock, state=state)
@@ -434,6 +444,8 @@ def build(
     )
     if manager is not None:
         agent_instance = manager.agent
+    # No agent process reads PPMA's config dir (the owner token) or its data dir (the database).
+    hidden = AGENT_HIDDEN_PATHS + ((directory.path,) if directory is not None else ())
     inner = (
         _with_cassette(
             ClearedAgent(
@@ -458,6 +470,7 @@ def build(
             cassette=store,
             inference_mode=inference,
             files=files.resolve,
+            hidden=hidden,
             trust=(
                 engine_trust(
                     agent,
@@ -470,14 +483,29 @@ def build(
             ),
         )
     )
+    sandbox_root = (
+        directory.sandbox if directory is not None else Path(tempfile.mkdtemp(prefix="ppma-"))
+    )
     if live:
         # One retry level per engine call (ADR-0028 §6): the call policy, never the adapter.
         # Outermost but the tally, so every live agent goes through it, however it was built.
         inner = CallPolicyAgent(inner, clock=_utcnow)
     built_agent = TallyAgent(inner, mode=inference, cassette=store)
+    missions: Harness | None = None
+    if agent == "claude-code" and inference == "live" and agent_instance is None:
+        missions = mission_harness(
+            clock=_utcnow,
+            hidden=hidden,
+            workspace_root=sandbox_root,
+            model=agent_model,
+            files=files.resolve,
+            # A mission's own agent is counted in the same tally as every other ask.
+            wrap=built_agent.over,
+            trust=engine_trust(agent, level=agent_trust, cleared=agent_clear),
+        )
     calibrator = load_calibration(calibration) if calibration is not None else None
     wired = _wire(
-        directory.sandbox if directory is not None else Path(tempfile.mkdtemp(prefix="ppma-")),
+        sandbox_root,
         store=directory.store if directory is not None else None,
         files=files,
         sleep=sleep,
@@ -485,6 +513,7 @@ def build(
         calibrator=calibrator,
         plugins=plugin_files,
         live=live,
+        harness=missions,
     )
     return _app(
         wired,

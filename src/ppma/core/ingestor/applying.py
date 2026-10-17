@@ -7,7 +7,8 @@ actor. Each verb application is applied atomically with ``apply_verb``; a droppe
 in the rationale and the rest still apply. The fixed rule 2 fallback (spec §14) runs after the
 verbs: a ``user.request`` that left no entry with evidence from its event gets an ``episode``.
 Rule 12 (#262) runs there too: an app event jurisdiction found responding to something PPMA has
-no record of marks the entries it created ``unplaced``, or gets an ``episode`` that carries it.
+no record of marks the entries it created ``unplaced``, or gets an ``episode`` that carries it,
+and changes no existing entry: a verb that takes one is dropped (``new_only``).
 The pending applications are kept so the facade can replay them on fresh entries after a stale
 commit, without a new model call (``Ingestor.reapply``).
 """
@@ -41,6 +42,9 @@ USER_REQUEST_TTL = timedelta(hours=24)
 COMMAND_OUTCOME = "command.outcome"
 UNPLACED_TTL = timedelta(days=3)
 """How long the rule 12 episode of an unplaced response stays a situation (#262)."""
+
+RULE_12_DROP = "core rule 12: a response PPMA cannot place changes no existing entry"
+"""Why a verb that takes an existing entry is dropped for an unplaced event (#262)."""
 
 
 _ENTRY = ArgSpec(name="entry", type="entry_id", description="The entry's id.")
@@ -114,6 +118,18 @@ class Pending:
 
 
 @dataclass(frozen=True)
+class UnplacedEvent:
+    """An app event jurisdiction found responding to something PPMA has no record of (rule 12)."""
+
+    message: Message
+    actor: Actor
+    presupposes: tuple[str, ...]
+    """What the event takes for granted that PPMA has no record of, one line each."""
+    said: str
+    """What the event says (its records, else its summary): the claim of the rule 12 episode."""
+
+
+@dataclass(frozen=True)
 class Applications:
     """What applying a set of pending applications did."""
 
@@ -143,6 +159,16 @@ class Applications:
         return found
 
 
+def touches_existing(verb: Verb) -> bool:
+    """Whether ``verb`` may change an entry other than the one it creates: it takes an entry, or
+    one of its effects targets anything but ``$new`` (rule 12 keeps only verbs that do neither)."""
+    if any(spec.type == "entry_id" for spec in verb.args):
+        return True
+    return any(
+        "entry_id" in effect.args and effect.args["entry_id"] != "$new" for effect in verb.effects
+    )
+
+
 def apply_all(
     entries: Entries,
     pending: Sequence[Pending],
@@ -150,8 +176,12 @@ def apply_all(
     verbs: Mapping[str, Verb],
     categories: Mapping[str, Category],
     ids: Callable[[], str],
+    new_only: bool = False,
 ) -> Applications:
-    """Apply every pending application in order; an unknown verb is dropped like a bad one."""
+    """Apply every pending application in order; an unknown verb is dropped like a bad one.
+
+    With ``new_only`` (rule 12) a verb that takes an existing entry is dropped too.
+    """
     before = dict(entries)
     results: list[Applied | Dropped] = []
     relied: list[str] = []
@@ -161,6 +191,9 @@ def apply_all(
             verb = CORE_VERBS.get(item.application.verb)
         if verb is None:
             results.append(Dropped(item.application.verb, "not a registered verb"))
+            continue
+        if new_only and touches_existing(verb):
+            results.append(Dropped(item.application.verb, RULE_12_DROP))
             continue
         for spec in verb.args:
             if spec.type != "entry_id":
@@ -228,9 +261,7 @@ def may_be_unplaced(message: Message) -> bool:
 def mark_unplaced(
     entries: Entries,
     before: Mapping[str, Entry],
-    message: Message,
-    actor: Actor,
-    presupposes: Sequence[str],
+    event: UnplacedEvent,
     *,
     ids: Callable[[], str],
     now: datetime,
@@ -240,7 +271,8 @@ def mark_unplaced(
     Only entries created in this run are marked (the Core's own judgment on its own new entry,
     so no other actor's entry is touched). Returns the marked entries.
     """
-    lines = [line.strip() for line in presupposes if line.strip()]
+    message, actor = event.message, event.actor
+    lines = [line.strip() for line in event.presupposes if line.strip()]
     if not lines or not may_be_unplaced(message):
         return ()
     marker = Unplaced(presupposes="; ".join(lines), app=message.source.app)
@@ -253,9 +285,7 @@ def mark_unplaced(
     ]
     if not created:
         origin, source_app = derive_origin(actor, from_record=True, asserted=False)
-        text = (
-            f"{message.type} from {message.source.app} responds to something PPMA has no record of"
-        )
+        text = event.said.strip() or f"{message.type} from {message.source.app}"
         entry = create_entry(
             entries,
             actor,
