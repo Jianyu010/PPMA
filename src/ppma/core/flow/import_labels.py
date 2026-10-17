@@ -53,11 +53,11 @@ async def source_for(state: StateReader, space: str, message: Message) -> EventS
         return source
     try:
         label = Sensitivity(record.value["sensitivity"])
+        return EventSource.model_validate(
+            {"app": source.app, "type": source.type, "owner_label": label}
+        )
     except (ValueError, KeyError, TypeError):
         return source
-    return EventSource.model_validate(
-        {"app": source.app, "type": source.type, "owner_label": label.value}
-    )
 
 
 async def import_label(state: StateReader, space: str, import_id: str) -> Sensitivity | None:

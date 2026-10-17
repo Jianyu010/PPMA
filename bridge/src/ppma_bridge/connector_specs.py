@@ -7,9 +7,16 @@ from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ppma_bridge.google.http import GoogleHTTP
+from ppma_bridge.google.http import GoogleHTTP, ProviderError
 from ppma_bridge.sdk import AppRuntime
 from ppma_contracts.manifest import AppManifest
+
+
+class IncompleteSync(ProviderError):
+    """Healthy page progress with retained bad records; keep polling at the normal interval."""
+
+    def __init__(self, reason: str, *, status: int = 502) -> None:
+        super().__init__(status, reason)
 
 
 class Sensor(Protocol):

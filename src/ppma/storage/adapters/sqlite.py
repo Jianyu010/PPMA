@@ -214,6 +214,17 @@ class SqliteEventLedger(SqliteStoreBase):
         return AppendResult(entry=entry, duplicate=False)
 
 
+def _prefix_upper(prefix: str) -> str | None:
+    """Exclusive upper bound of a literal Unicode prefix (no LIKE wildcards)."""
+    for index in range(len(prefix) - 1, -1, -1):
+        point = ord(prefix[index])
+        if point < 0x10FFFF:
+            # Surrogate code points cannot be stored as UTF-8 SQLite TEXT.
+            successor = 0xE000 if point == 0xD7FF else point + 1
+            return prefix[:index] + chr(successor)
+    return None
+
+
 class SqliteStateStore(SqliteStoreBase):
     """SQLite-backed authoritative current-state store (``StateStore``).
 
@@ -277,10 +288,14 @@ class SqliteStateStore(SqliteStoreBase):
     ) -> Sequence[StateRecord]:
         columns = "key, value_json, version, updated_at, provenance_json"
         if prefix:
+            # A literal prefix is a BINARY-key range; substr(key, ...) scans the space's
+            # entire history. The existing (space, key) primary key can seek both bounds.
+            upper = _prefix_upper(prefix)
+            bound = " AND key < ?" if upper is not None else ""
+            params = (space, prefix, upper) if upper is not None else (space, prefix)
             rows = conn.execute(
-                f"SELECT {columns} FROM state WHERE space = ? AND substr(key, 1, ?) = ? "
-                "ORDER BY key",
-                (space, len(prefix), prefix),
+                f"SELECT {columns} FROM state WHERE space = ? AND key >= ?{bound} ORDER BY key",
+                params,
             ).fetchall()
         else:
             rows = conn.execute(

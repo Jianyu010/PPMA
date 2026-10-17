@@ -22,6 +22,7 @@ from datetime import datetime
 from typing import IO, Any
 
 from ppma.core.commit import PPMA_VERSION
+from ppma.core.history import inline_history
 from ppma.core.surface.entry import Entry
 from ppma.core.surface.render import split
 from ppma.core.views import ENTRIES_PREFIX, Views
@@ -187,7 +188,7 @@ class Exporter:
         other: list[dict[str, Any]] = []
         entries: list[Entry] = []
         left_out = 0
-        for record in snapshot.records:
+        for record in inline_history(snapshot.records):
             if record.key.startswith(_LEFT_OUT):
                 left_out += 1
                 continue

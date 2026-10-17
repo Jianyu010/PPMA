@@ -65,3 +65,31 @@ def test_mixed_sessions_and_duplicate_ids_are_not_pinnable() -> None:
         label_delta(SPACE, [first, second], Sensitivity.GENERAL)
     with pytest.raises(ValueError, match="distinct ids"):
         label_delta(SPACE, [first, first], Sensitivity.GENERAL)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("label", list(Sensitivity))
+async def test_every_contract_sensitivity_round_trips(label: Sensitivity) -> None:
+    state = InMemoryStateStore()
+    original = item()
+    pin = label_delta(SPACE, [original], label)
+    await state.commit(
+        SPACE, [StateChange(pin.key, pin.value)], CommitProvenance("test", "owner", None, (), NOW)
+    )
+    source = await source_for(state, SPACE, original)
+    assert source.owner_label is label
+    assert Labeller({}, {}).labels(source) == {label.value}
+
+
+@pytest.mark.anyio
+async def test_invalid_stored_label_fails_closed() -> None:
+    state = InMemoryStateStore()
+    original = item()
+    pin = label_delta(SPACE, [original], Sensitivity.GENERAL)
+    assert pin.value is not None
+    value = dict(pin.value)
+    value["sensitivity"] = "unknown-future-label"
+    await state.commit(
+        SPACE, [StateChange(pin.key, value)], CommitProvenance("test", "owner", None, (), NOW)
+    )
+    assert Labeller({}, {}).labels(await source_for(state, SPACE, original)) == SENSITIVE

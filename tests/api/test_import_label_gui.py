@@ -11,8 +11,10 @@ ASSETS = Path(__file__).resolve().parents[2] / "src/ppma/api/gui_assets/js"
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
-def test_import_label_selection_is_visible_and_sent_with_upload() -> None:
-    script = r"""
+@pytest.mark.parametrize("first_fails", [False, True])
+def test_import_label_selection_is_visible_and_sent_with_upload(first_fails: bool) -> None:
+    script = (
+        r"""
 class TestNode {
   constructor(tag, text = null) {
     this.tag=tag; this.text=text; this.children=[]; this.attrs={};
@@ -30,11 +32,13 @@ globalThis.document={createElement:tag=>new TestNode(tag),
   createElementNS:(ns,tag)=>new TestNode(tag),
   createTextNode:text=>new TestNode("text",text)};
 globalThis.window={location:{search:""}};
-let sent=null;
+const sent=[];
 globalThis.fetch=async (url, options)=>{
   if (url.includes("/formats")) return new Response(JSON.stringify([]),{status:200});
   if (options.method==="POST") {
-    sent=url; return new Response(JSON.stringify({status:"done"}),{status:202});
+    sent.push(url);
+    if (__FIRST_FAILS__ && sent.length===1) throw new Error("network failure");
+    return new Response(JSON.stringify({status:"done"}),{status:202});
   }
   return new Response(JSON.stringify([]),{status:200});
 };
@@ -50,10 +54,17 @@ const defaults=select.children.filter(n=>n.attrs.selected!==undefined).map(n=>n.
 select.events.change({target:{value:"general"}});
 const picker=find(n=>n.tag==="input" && n.attrs.type==="file");
 await picker.events.change({target:{files:[new File(["public"],"note.txt",{type:"text/plain"})]}});
-console.log(JSON.stringify({label:label.textContent, defaults, sent,
+const nextSelect=find(n=>n.tag==="select" && n.attrs.id==="import-sensitivity");
+const nextDefaults=nextSelect.children
+  .filter(n=>n.attrs.selected!==undefined).map(n=>n.attrs.value);
+const nextPicker=find(n=>n.tag==="input" && n.attrs.type==="file");
+const privateFile=new File(["private"],"medical.txt",{type:"text/plain"});
+await nextPicker.events.change({target:{files:[privateFile]}});
+console.log(JSON.stringify({label:label.textContent, defaults, nextDefaults, sent,
   help:select.attrs["aria-describedby"], options:select.children.length}));
-""".replace("__CLIENT__", json.dumps((ASSETS / "client.js").as_uri())).replace(
-        "__IMPORT__", json.dumps((ASSETS / "imports.js").as_uri())
+""".replace("__FIRST_FAILS__", json.dumps(first_fails))
+        .replace("__CLIENT__", json.dumps((ASSETS / "client.js").as_uri()))
+        .replace("__IMPORT__", json.dumps((ASSETS / "imports.js").as_uri()))
     )
     result = subprocess.run(
         ["node", "--input-type=module"],
@@ -69,7 +80,8 @@ console.log(JSON.stringify({label:label.textContent, defaults, sent,
     assert observed == {
         "label": "What do these files contain?",
         "defaults": [""],
-        "sent": "/_local/imports?sensitivity=general",
+        "sent": ["/_local/imports?sensitivity=general", "/_local/imports"],
+        "nextDefaults": [""],
         "help": "import-sensitivity-help",
         "options": 5,
     }

@@ -168,11 +168,13 @@ export function renderImport(root) {
   const send = async (files) => {
     const list = [...(files ?? [])];
     if (list.length === 0) return;
+    const sensitivity = state.sensitivity || null;
+    state.sensitivity = "";
     state.busy = true;
     state.message = null;
     draw();
     try {
-      await imports.upload(list, null, state.sensitivity || null);
+      await imports.upload(list, null, sensitivity);
     } catch (error) {
       state.message = describe(error);
     }
