@@ -44,7 +44,7 @@ def setup(path: Path) -> None:
         "base_url": endpoint,
         "model": model,
         "api_key": key,
-        "suite": str(ROOT.parent / "ppma-health-suite"),
+        "suite": old.get("suite") or str(ROOT.parent / "ppma-health-suite"),
         "port": old.get("port", 8765),
     }
     save(path, config)
@@ -76,13 +76,32 @@ def start(path: Path, *, open_pages: bool) -> None:
     previous = json.loads(state.read_text(encoding="utf-8")) if state.exists() else []
     if any(alive(record) for record in previous):
         raise RuntimeError("This demo is already running. Use status or stop first.")
-    suite = Path(config["suite"]).resolve()
+    if not isinstance(config, dict):
+        raise RuntimeError("Demo settings must be a JSON object.")
+    suite_value = config.get("suite")
+    if not isinstance(suite_value, str) or not suite_value.strip():
+        raise RuntimeError("Missing or invalid suite path; run setup first.")
+    suite = Path(suite_value).resolve()
     ppma_python, suite_python = python_at(ROOT), python_at(suite)
-    port = int(config.get("port", 8765))
+    def valid_port(value: Any, name: str) -> int:
+        try:
+            if isinstance(value, bool):
+                raise ValueError
+            port_number = int(value)
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError(f"Invalid {name} port in demo settings.") from exc
+        if not 1 <= port_number <= 65535:
+            raise RuntimeError(f"Invalid {name} port in demo settings.")
+        return port_number
+
+    port = valid_port(config.get("port", 8765), "PPMA")
+    configured_apps = config.get("app_ports", {})
+    if not isinstance(configured_apps, dict):
+        raise RuntimeError("app_ports must be a JSON object.")
     app_ports = {
-        name: int(config.get("app_ports", {}).get(name, default)) for name, default in APPS.items()
+        name: valid_port(configured_apps.get(name, default), name) for name, default in APPS.items()
     }
-    feed_port = int(config.get("feed_port", 8099))
+    feed_port = valid_port(config.get("feed_port", 8099), "feed")
     check_ports([port, *app_ports.values(), feed_port])
     for name in (*APPS, "megaentrance"):
         if not (suite / "apps" / name / "ui" / "dist" / "index.html").is_file():
@@ -167,13 +186,16 @@ def start(path: Path, *, open_pages: bool) -> None:
                 base + "/v0/apps/megaentrance/token", json={"revoke_previous": True}
             )
             credential.raise_for_status()
+            token_data = credential.json()
+            if not isinstance(token_data, dict) or not isinstance(token_data.get("token"), str) or not token_data["token"]:
+                raise RuntimeError("Demo API returned no valid app token.")
             launch(
                 "megaentrance",
                 [suite_python, "-m", "megaentrance_app.app"],
                 suite,
                 {
                     **app_env,
-                    "PPMA_TOKEN": credential.json()["token"],
+                    "PPMA_TOKEN": token_data["token"],
                     "MEGAENTRANCE_PORT": str(feed_port),
                 },
             )
@@ -190,8 +212,12 @@ def start(path: Path, *, open_pages: bool) -> None:
             for app_port in (app_ports["diet"], app_ports["calendar"], feed_port):
                 webbrowser.open(f"http://127.0.0.1:{app_port}/")
     except BaseException:
-        stop(records)
-        save(state, [])
+        try:
+            stop(records)
+        except Exception as exc:
+            print(f"Demo cleanup warning: {exc}", file=sys.stderr)
+        finally:
+            save(state, [record for record in records if alive(record)])
         raise
 
 
@@ -223,7 +249,7 @@ def main() -> int:
                 for record in records:
                     print(f"{record['name']}: {'running' if alive(record) else 'stopped'}")
         return 0
-    except (OSError, ValueError, RuntimeError, httpx.HTTPError) as exc:
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, httpx.HTTPError) as exc:
         # Do not print model URLs/keys or response bodies from configuration.
         print(
             f"Demo error: {exc}"
