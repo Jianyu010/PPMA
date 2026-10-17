@@ -28,6 +28,7 @@ from ppma_contracts.memory import (
     Statement,
     StatementOrigin,
 )
+from ppma_contracts.standard import UI_DELIVER_BRIEF, UI_NOTIFY
 
 ENTRIES_PREFIX = "surface/entries/"
 _DISPATCHES_PREFIX = "dispatches/"
@@ -116,6 +117,59 @@ class Views:
             (record.key.removeprefix("imports/"), dict(record.value))
             for record in await self._state.list(space, prefix="imports/")
         ]
+
+    async def feed_items(self, space: str) -> list[dict[str, Any]]:
+        """Project successful UI commands onto the owner's notification feed.
+
+        Issued is not delivered. A matching executed outcome proves that the
+        destination accepted the command, without trusting unauthenticated
+        remote App feed contents or manufacturing user-visible messages.
+        """
+        commands = await self._state.list(space, prefix="commands/")
+        labels = {
+            row.key.removeprefix("calibration/labels/"): row.value
+            for row in await self._state.list(space, prefix="calibration/labels/")
+        }
+        items: list[dict[str, Any]] = []
+        for record in commands:
+            value = record.value
+            kind = value.get("type")
+            command_id = value.get("command_id")
+            if (
+                kind not in (UI_NOTIFY, UI_DELIVER_BRIEF)
+                or value.get("target") != "megaentrance"
+                or not isinstance(command_id, str)
+                or labels.get(command_id, {}).get("status") != "executed"
+            ):
+                continue
+            args = value.get("args")
+            if not isinstance(args, Mapping):
+                continue
+            title = args.get("title")
+            body = args.get("body") if kind == UI_NOTIFY else args.get("body_markdown")
+            if not isinstance(title, str) or not isinstance(body, str):
+                continue
+            severity = args.get("severity", "info") if kind == UI_NOTIFY else "info"
+            if severity not in ("info", "warning", "critical"):
+                severity = "info"
+            created = value.get("issued_at")
+            decision = value.get("decision_id")
+            link = args.get("link")
+            items.append({
+                "id": command_id,
+                "kind": "notification" if kind == UI_NOTIFY else "brief",
+                "title": title,
+                "body": body,
+                "status": "delivered",
+                "severity": severity,
+                "decision_id": decision if isinstance(decision, str) else None,
+                "created_at": created if isinstance(created, str) else record.updated_at.isoformat(),
+                "options": None,
+                "allow_free_text": False,
+                "link": link if isinstance(link, str) else None,
+                "answer": None,
+            })
+        return sorted(items, key=lambda item: (item["created_at"], item["id"]))[-200:]
 
     async def manifest(self, app: str) -> AppManifest | None:
         """An app's manifest from the reserved ``SYSTEM_SPACE``, or ``None`` if unregistered."""

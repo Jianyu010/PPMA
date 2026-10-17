@@ -25,6 +25,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from ppma.api.apps import Apps, apps_router
 from ppma.api.auth import Authenticator, Principal, Role
 from ppma.api.engine_settings import router_for
+from ppma.api.feed import feed_router
 from ppma.api.gui import mount_gui
 from ppma.api.imports import imports_router
 from ppma.api.local import LocalState, local_router, loopback_only
@@ -481,6 +482,7 @@ def create_app(
         guards = [Depends(loopback_only), Depends(_authenticate), Depends(_owner_only)]
         app.include_router(local_router(guards))
         app.include_router(imports_router(guards))
+        app.include_router(feed_router(views, guards))
         if apps is not None:
             app.include_router(apps_router(apps, guards))
     mount_gui(app)
