@@ -224,6 +224,7 @@ def assemble(
         relied_on=work.relied_on(answer.review),
         plugin_refs=space_view.plugin_refs,
         about=tuple(work.about),
+        work=tuple(space_view.work.values()),
     )
 
 

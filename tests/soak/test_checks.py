@@ -50,7 +50,7 @@ def _outcome(cursor: int, command_id: str) -> dict[str, Any]:
 def _healthy() -> Observation:
     return Observation(
         ledger=[
-            _event(1, "e1", "diet.photo_uploaded"),
+            _event(1, "e1", "diet.meal_logged"),
             _decision(2, "e1", "c1"),
             _command(3, "c1"),
             _outcome(4, "c1"),

@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 import pytest
 
 from ppma.hyper_agent.adapters.agents._render import (
+    PICTURE_INSTRUCTION,
     RawAnswer,
     ReAsk,
     add_usage,
@@ -247,3 +248,24 @@ def test_answer_with_reask_gives_up_after_two_failures() -> None:
 
     with pytest.raises(AnswerShapeError, match=r"task=ingest\.gate: answer broke its shape twice"):
         asyncio.run(answer_with_reask(_request(JsonShape(SCHEMA)), call))
+
+
+def test_a_readable_picture_comes_with_the_generic_picture_instruction() -> None:
+    """#370: a picture the agent can open or see is not just named; the agent is asked what is
+    in it, in words that know no domain (ADR-0028)."""
+    request = _request(attachments=(Attachment("lunch.jpg", "image/jpeg", data=b"\xff\xd8"),))
+    with_file = render_body(request, files={0: "/work/0-lunch.jpg"})
+    assert PICTURE_INSTRUCTION in with_file
+    assert "what is in" in PICTURE_INSTRUCTION
+    shown = render_body(request, shown=frozenset({0}))
+    assert "- lunch.jpg (image/jpeg), 2 bytes: shown with this message" in shown
+    assert PICTURE_INSTRUCTION in shown
+
+
+def test_no_picture_instruction_without_a_picture_the_agent_can_see() -> None:
+    text_only = _request(attachments=(Attachment("note.txt", "text/plain", data=b"hi"),))
+    assert PICTURE_INSTRUCTION not in render_body(text_only)
+    unreadable = _request(attachments=(Attachment("scan.png", "image/png", data=b"\x89PNG"),))
+    assert PICTURE_INSTRUCTION not in render_body(unreadable)
+    pdf = _request(attachments=(Attachment("doc.pdf", "application/pdf", data=b"%PDF"),))
+    assert PICTURE_INSTRUCTION not in render_body(pdf, files={0: "/work/0-doc.pdf"})

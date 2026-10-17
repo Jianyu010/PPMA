@@ -21,8 +21,11 @@ from ppma.hyper_agent.adapters.replay.cassette import (
     ReplayMiss,
     UsagePayload,
     canonical_json,
+    provenance_from_payload,
+    provenance_payload,
     request_key,
 )
+from ppma.hyper_agent.ports import ModelProvenance
 
 FIXED_TIME = datetime(2026, 10, 13, 6, 0, 0, tzinfo=UTC)
 
@@ -257,3 +260,14 @@ async def test_cancelled_write_keeps_lock_until_disk_worker_finishes(
     recovered = CassetteStore.open(tmp_path / "record.json", mode="replay")
     assert recovered.get("ask", "first") is not None
     assert recovered.get("ask", "second") is not None
+
+
+def test_the_cassette_keeps_which_attachments_the_agent_opened() -> None:
+    """#370: a recorded night says whether the model opened the picture."""
+    at = datetime(2026, 10, 17, tzinfo=UTC)
+    for opened in (("lunch.jpg",), (), None):
+        provenance = ModelProvenance("claude_code", "m", at, "s", opened=opened)
+        back = provenance_from_payload(provenance_payload(provenance))
+        assert back.opened == opened
+    legacy = ProvenancePayload.model_validate({"adapter": "a", "at": at.isoformat()})
+    assert provenance_from_payload(legacy).opened is None

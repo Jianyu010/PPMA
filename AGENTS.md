@@ -346,6 +346,24 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - 2026-10-17 — **Import resume pays owed hooks (#373)**: each chunk commit records `hooks_owed`
   (its trigger and version) on the import session; a close resumed after a restart first sends that
   chunk's `ppma.memory_updated` (same id, so never twice) and runs the size check.
+- 2026-10-17 — **Silence is visible to the Commander (#377)**: a command whose deadline passes
+  with no outcome is `silent` (was `settled`, which hid it), so the wake its silence causes shows
+  the record in `WOKE_BY`; an outcome's or report's wake names the answered work too. The decision
+  that saw a finished record (`answered` or `silent`) settles it, unless work of the decision that
+  issued it is still open (#252), so finished work no longer rides along in every call. An
+  outcome's label, work record and timer discard, and the rule 2 app ref, are re-added after a
+  re-applied commit (they were dropped).
+- 2026-10-17 — **Attached pictures are seen and described (#370)**: the first soak night's meal
+  photo produced no identification. Two causes: nothing asked the model to look, and the soak's
+  photo was three drawn circles. Every Ingestor prompt also carried the photo as base64 text: a
+  144 KB JPEG made each prompt ~196 KB, about 0.75 USD an ask. Now the `EVENT`/`CHUNK` blocks name
+  an inline `data:` resource by type and size, and the bytes travel once, as the attachment. An agent
+  that can see a picture gets a generic "say what is in it" instruction (`PICTURE_INSTRUCTION`,
+  ADR-0028). Extract records the identifications under `data.seen` and estimates no numbers: the app
+  digests the photo into its record. Claude Code runs with `stream-json`, so
+  `ModelProvenance.opened` names the attachments it opened (kept in the cassette), and an unopened
+  picture is logged as a warning. The OpenAI-compatible adapter sends pictures as `image_url`
+  parts. The soak's diet app logs `diet.meal_logged` (kcal, items) with a real CC0 photo attached.
 - 2026-10-17 — **Import open/finish ordering (#384)**: `import.started` now takes the space's ingest
   lock like every other event. A finish handled first opens its session from what the Core noted when
   the start was recorded (no ledger scan), and a recorded finish keeps a late start from marking

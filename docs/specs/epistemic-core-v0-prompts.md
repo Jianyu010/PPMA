@@ -26,7 +26,7 @@ then the answer shape. Context blocks are JSON unless noted.
 | `WOKE_BY` | what woke the Commander: the changed entries, the outcome or answer, the due plan step, the entry whose `until` passed; after a restart, kind `missed` names the plans and entries whose timers fell due while PPMA was down (ADR-0031) |
 | `TOOLS` | per app: its tools with their argument schemas and the app's usage instructions; plus the standard `ui.*` commands |
 | `GUIDE` | the suite guide (plain text) |
-| `OPEN_WORK` | open commands (with answers so far) and active plans of the entries in view |
+| `OPEN_WORK` | commands and dispatches not yet settled (`open`, `answered` or `silent`, with answers so far) and active plans |
 
 ## Shared preamble
 
@@ -76,6 +76,10 @@ gate picked). No surface.
 > it logged, measured, set or holds (a meal it logged, a goal it stores). Set it to false for
 > content the app merely carries, such as the body of a mail or a document. If the event clearly
 > contains things of other categories than those offered, name them in `other_categories`.
+>
+> If a picture is attached, say what is in it: name what you identify in the picture in the
+> record's `text`, and list it in `data` under `seen`. Do not estimate numbers the event does not
+> give (an amount, a size, a total): measuring is the source app's job, and its record says it.
 
 ```json
 {"records": [{"category": "...", "text": "...", "data": {}, "asserted": false}],

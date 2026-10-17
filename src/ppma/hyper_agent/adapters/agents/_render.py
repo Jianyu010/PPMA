@@ -2,6 +2,9 @@
 
 ``render_prompt`` turns an ``AskRequest`` into one text: the instructions, one ``### LABEL``
 section per context block, the attachments, the tools, the question and the shape instruction.
+When the agent can see an attached picture (a file it opens, or an image part sent with the
+message), the attachments section ends with ``PICTURE_INSTRUCTION``: a generic request to look
+at it and say what is in it (#370; no domain text, ADR-0028).
 ``parse_shape`` reads a raw answer back into the requested shape (JSON extraction tolerant of a
 fenced block or surrounding prose, schema validation, option matching) and raises
 ``AnswerShapeError`` when it does not fit. ``answer_with_reask`` is the one re-ask rule of spec
@@ -13,7 +16,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -32,6 +35,7 @@ from ppma.hyper_agent.ports import (
 
 _TEXT_MIME_PREFIXES = ("text/",)
 _TEXT_MIME_TYPES = frozenset({"application/json", "application/xml", "application/x-yaml"})
+_IMAGE_MIME_PREFIX = "image/"
 _FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
 
 
@@ -41,25 +45,48 @@ def is_text_attachment(attachment: Attachment) -> bool:
     return mime.startswith(_TEXT_MIME_PREFIXES) or mime in _TEXT_MIME_TYPES
 
 
+PICTURE_INSTRUCTION = (
+    "Look at every attached picture before you answer, and say what is in it: the things, "
+    "people, text and setting you can identify. What a picture shows is part of the content "
+    "you were given."
+)
+"""Asked whenever the agent can see an attached picture (#370): identifications come back."""
+
+
+def is_picture(attachment: Attachment) -> bool:
+    """Whether an attachment is an image (``image/*``)."""
+    return attachment.mime_type.strip().lower().startswith(_IMAGE_MIME_PREFIX)
+
+
 def render_prompt(request: AskRequest, *, files: Mapping[int, str] | None = None) -> str:
     """The whole prompt: instructions, then the body (``render_body``)."""
     return f"{request.instructions.rstrip()}\n\n{render_body(request, files=files)}"
 
 
-def render_body(request: AskRequest, *, files: Mapping[int, str] | None = None) -> str:
+def render_body(
+    request: AskRequest,
+    *,
+    files: Mapping[int, str] | None = None,
+    shown: Collection[int] = frozenset(),
+) -> str:
     """Everything after the instructions: context sections, attachments, tools, question, shape.
 
     ``files`` maps an attachment's position to the path an agent with file access can read it
-    from (positions, not names: two attachments may share a name); a binary attachment with no
-    path is described, never dumped.
+    from (positions, not names: two attachments may share a name); ``shown`` holds the positions
+    of pictures sent with the message itself (an image part). A binary attachment with neither is
+    described, never dumped.
     """
     parts: list[str] = []
     for block in request.context:
         parts.append(f"### {block.label}\n{block.content.rstrip()}")
     if request.attachments:
         lines = [
-            _render_attachment(index, item, files) for index, item in enumerate(request.attachments)
+            _render_attachment(index, item, files, shown)
+            for index, item in enumerate(request.attachments)
         ]
+        visible = {*(files or {}), *shown}
+        if any(is_picture(item) and i in visible for i, item in enumerate(request.attachments)):
+            lines.append(PICTURE_INSTRUCTION)
         parts.append("### ATTACHMENTS\n" + "\n".join(lines))
     if request.tools:
         tools = [
@@ -72,11 +99,15 @@ def render_body(request: AskRequest, *, files: Mapping[int, str] | None = None) 
     return "\n\n".join(parts)
 
 
-def _render_attachment(index: int, attachment: Attachment, files: Mapping[int, str] | None) -> str:
+def _render_attachment(
+    index: int, attachment: Attachment, files: Mapping[int, str] | None, shown: Collection[int]
+) -> str:
     head = f"- {attachment.name} ({attachment.mime_type})"
     if attachment.uri is not None:
         return f"{head}: {attachment.uri}"
     data = attachment.data if attachment.data is not None else b""
+    if index in shown:
+        return f"{head}, {len(data)} bytes: shown with this message"
     path = files.get(index) if files else None
     if is_text_attachment(attachment) and path is None:
         text = data.decode("utf-8", errors="replace")

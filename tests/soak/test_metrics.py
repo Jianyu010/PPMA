@@ -14,7 +14,7 @@ from tests.soak.report import build_report, previous_report, write_report
 def _observation() -> Observation:
     return Observation(
         ledger=[
-            {"kind": "event", "type": "diet.photo_uploaded", "source_app": "diet"},
+            {"kind": "event", "type": "diet.meal_logged", "source_app": "diet"},
             {"kind": "event", "type": "mail.message_sent", "source_app": "mail"},
             {"kind": "decision", "activation": "update_state"},
             {"kind": "decision", "activation": "noop"},
