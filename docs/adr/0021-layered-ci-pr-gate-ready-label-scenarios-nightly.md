@@ -262,7 +262,7 @@ releases. This amendment says how, and what each step replaces.
 
 ### Amendment 3 as built
 
-- **Point 2 (#441).** The merger is the `merge` job of `gate.yml`, in its own script
+- **Point 2 (#441).** The merger is the `merge` job of `gate-queue.yml`, in its own script
   (`scripts/ci_merge.py`, which applies the automatic route's "needs a person" rule from
   `ci_gate.py` without changing that shared script). The queue's front carries the label
   `merge-queue`, so "one at a time" survives between runs: while the front is being judged again no
@@ -278,6 +278,20 @@ releases. This amendment says how, and what each step replaces.
   the merge token starts the release's own push trigger). (c) GitHub starts no `pull_request`
   workflow for a PR that conflicts with its base, so such a PR would sit with no tier 1 at all; the
   merger comments once per head asking for `main` to be merged in.
+- **Two workflow files (#500).** GitHub lists every job of a PR's `pull_request_target` run on
+  the PR, so jobs that only run on other events showed there as skipped checks. `gate.yml` keeps
+  only that run (`guard`, with `finish` as its last step); `revoke`, the automatic route and the
+  merger are `gate-queue.yml`, whose `workflow_run`, schedule and dispatch runs belong to `main`'s
+  commit. The merger now wakes when a Gate run ends (it used to run on the `ready`, `hold` and
+  ready-for-review events of that same run). Decision 3 is unchanged: both files run `main`'s
+  scripts and no PR code. In the same change a tier-1 run that *starts* stopped waking the queue:
+  `revoke` setting the gate pending at every start was two runner jobs per push, nearly always on a
+  head whose gate was already pending. Only an unsuccessful end fails the gate now, and the merger
+  checks the tier-1 runs on the head itself (with the workflow's token, which can read checks; the
+  merge token is not given the Checks permission) before it trusts a green gate, so a re-run or a hygiene
+  re-check on a green head holds the merge until it passes. (`ci_gate.py`'s docstring still
+  describes the start case; the script is shared with the suite and its `revoke` still handles
+  it.)
 - **Point 3 (#442).** The `soak` job is in `nightly.yml` but runs only when the owner sets the
   repository variable `SOAK_NIGHTLY=true` (or a dispatch asks for it). The owner's choice of
   model was still open while it was built, so everything is a repository variable, with these
