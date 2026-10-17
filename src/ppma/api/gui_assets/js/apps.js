@@ -2,7 +2,7 @@
 // green connected, orange disconnected, red not supported. Linking and liveness are the bridge's
 // job (#290); this page only shows them.
 
-import { apps, PpmaError, sources } from "./client.js";
+import { apps, connectors, PpmaError, sources } from "./client.js";
 import { ago, fill, h, icon } from "./dom.js";
 
 const STATUS = {
@@ -10,6 +10,9 @@ const STATUS = {
   disconnected: { label: "Disconnected", tone: "orange" },
   not_supported: { label: "Not supported", tone: "red" },
 };
+
+// Display names for the connectors PPMA ships; another one shows its app id.
+const CONNECTOR_NAMES = { gcal: "Google Calendar", gmail: "Gmail" };
 
 const SOURCE_LABEL = { this_machine: "On this computer", network: "On your network", bridge: "Bridge connector" };
 
@@ -28,7 +31,7 @@ const stableLinks = (links) =>
   );
 
 export function renderApps(root) {
-  const state = { links: [], view: "grid", candidates: null, selected: null, message: null, busy: false };
+  const state = { links: [], view: "grid", candidates: null, offers: [], selected: null, message: null, busy: false };
   let disposed = false;
   let pollBusy = false;
   let mutationRevision = 0;
@@ -134,8 +137,12 @@ export function renderApps(root) {
       state.candidatesFailed = true;
       state.message = describe(error);
     }
+    state.offers = await loadOffers();
     draw();
   };
+
+  // A PPMA whose bridge predates connector installs (#543) lists none; the picker still works.
+  const loadOffers = () => connectors.list().catch(() => []);
 
   const picker = () => {
     const address = h("input", { class: "input", type: "url", placeholder: "http://127.0.0.1:8801", spellcheck: "false", "aria-label": "App address" });
@@ -182,6 +189,7 @@ export function renderApps(root) {
           ),
         ),
       ),
+      offerList(),
       // Linking by address is for app developers (#478): a daily user picks an app by name above.
       h(
         "details",
@@ -202,6 +210,89 @@ export function renderApps(root) {
       ),
       state.message && h("p", { class: "message error" }, state.message),
     );
+  };
+
+  // Connectors this install ships (#543): Add installs one in the bridge. It appears among the
+  // apps above once its account is connected; until then it can be removed again.
+  const offerList = () => {
+    const linked = new Set(state.links.map((l) => l.app_id));
+    // The bridge's candidate id is the app id; the preview's carries a source prefix.
+    const listed = new Set((state.candidates ?? []).map((c) => c.candidate_id.split(":").pop()));
+    const toAdd = state.offers.filter((o) => !o.installed);
+    const waiting = state.offers.filter((o) => o.installed && !linked.has(o.app) && !listed.has(o.app));
+    if (toAdd.length === 0 && waiting.length === 0) return null;
+    return h(
+      "div",
+      { class: "pick-group" },
+      h("p", { class: "section-title" }, "Add a connector"),
+      toAdd.map((offer) =>
+        h(
+          "button",
+          {
+            class: `pick${offer.compatible ? "" : " incompatible"}`,
+            type: "button",
+            disabled: state.busy || !offer.compatible,
+            onclick: () => changeOffer(() => connectors.add(offer.app)),
+          },
+          h("span", { class: "tile-mark small", "aria-hidden": "true" }, initials(offerName(offer))),
+          h(
+            "span",
+            { class: "pick-text" },
+            h("span", { class: "pick-name" }, offerName(offer)),
+            h("span", { class: "pick-desc" }, offer.compatible ? offer.description : offer.reason),
+          ),
+          offer.compatible ? icon("plus", 18) : h("span", { class: "status-chip red" }, "Not supported"),
+        ),
+      ),
+      waiting.map((offer) =>
+        h(
+          "div",
+          { class: "pick added", "data-connector": offer.app },
+          h("span", { class: "tile-mark small", "aria-hidden": "true" }, initials(offerName(offer))),
+          h(
+            "span",
+            { class: "pick-text" },
+            h("span", { class: "pick-name" }, `${offerName(offer)} added`),
+            h(
+              "span",
+              { class: "pick-desc" },
+              "Signing in from here comes next; for now its account is connected with ",
+              h("code", {}, `ppma-bridge connect ${offer.app}`),
+              ". Then it shows up above to link.",
+            ),
+          ),
+          h(
+            "button",
+            {
+              class: "link-btn",
+              type: "button",
+              disabled: state.busy,
+              onclick: () => changeOffer(() => connectors.remove(offer.app)),
+            },
+            "Remove",
+          ),
+        ),
+      ),
+    );
+  };
+
+  const changeOffer = async (change) => {
+    state.busy = true;
+    state.message = null;
+    draw();
+    try {
+      await change();
+    } catch (error) {
+      state.message = describe(error);
+    }
+    state.offers = await loadOffers();
+    try {
+      state.candidates = await apps.available();
+    } catch {
+      // The picker keeps the candidates it had.
+    }
+    state.busy = false;
+    draw();
   };
 
   const link = async (request) => {
@@ -324,6 +415,10 @@ export function renderApps(root) {
     }
   }, 3000);
   return () => { disposed = true; clearInterval(timer); };
+}
+
+function offerName(offer) {
+  return CONNECTOR_NAMES[offer.app] ?? offer.app;
 }
 
 function initials(name) {

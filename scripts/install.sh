@@ -206,6 +206,17 @@ uv tool install --force --quiet --python 3.12 --with "keyring>=25.0" \
 PPMA_BIN="$(uv tool dir --bin)/ppma"
 [ -x "$PPMA_BIN" ] || die "ppma was not installed where expected ($PPMA_BIN)"
 
+# Connectors are offered, not installed (#543): their wheels go into the tool environment, and the
+# owner adds one from Link your apps, which installs it in the bridge. Core ppma depends on none.
+OFFER="$(uv tool dir)/ppma/share/ppma/connectors"
+rm -rf "$OFFER"
+mkdir -p "$OFFER"
+for pyproject in "$SRC"/connectors/*/pyproject.toml; do
+  [ -f "$pyproject" ] || continue
+  grep -q '^\[project.entry-points."ppma.connectors"\]' "$pyproject" || continue
+  uv build --quiet --wheel --python 3.12 --out-dir "$OFFER" "$(dirname "$pyproject")"
+done
+
 # ------------------------------------------------------------------ 3. desktop app
 
 ZIP="electron-v$ELECTRON_VERSION-$PLATFORM-$EARCH.zip"

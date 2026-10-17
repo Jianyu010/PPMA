@@ -110,7 +110,8 @@ class Catalog:
                     logger.warning("Connector %s could not start (%s).", *warning)
                     self._warned.add(warning)
         for name in list(self.hosts):
-            if name not in configs:
+            # A removed connector (#543) stops too; its configuration and vault entries stay.
+            if name not in configs or name not in installed:
                 await self.hosts.pop(name).stop()
 
     async def run(self) -> None:

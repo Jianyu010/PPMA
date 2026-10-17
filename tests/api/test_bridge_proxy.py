@@ -56,3 +56,42 @@ async def test_invalid_host_response_is_a_safe_proxy_error() -> None:
         with pytest.raises(BridgeError) as caught:
             await proxy.list_links()
         assert "secret" not in str(caught.value)
+
+
+@pytest.mark.anyio
+async def test_connector_operations_reach_the_bridge_and_name_known_refusals() -> None:
+    calls: list[tuple[str, str]] = []
+    offer = {
+        "app": "gcal",
+        "distribution": "ppma-gcal",
+        "version": "0.1.0",
+        "installed": False,
+        "compatible": True,
+        "secret": "must-not-cross",
+    }
+
+    async def endpoint() -> tuple[str, str]:
+        return "http://127.0.0.1:8787", "host-key"
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        assert "X-PPMA-Owner-Token" not in request.headers
+        if request.method == "GET":
+            return httpx.Response(200, json=[offer])
+        if request.method == "POST":
+            return httpx.Response(201, json={**offer, "installed": True})
+        return httpx.Response(409, json={"detail": "daemon text"})
+
+    proxy = BridgeProxy(endpoint, transport=httpx.MockTransport(respond))
+    [listed] = await proxy.connectors()
+    assert "must-not-cross" not in listed.model_dump_json()
+    assert (await proxy.add_connector("gcal")).installed
+    with pytest.raises(BridgeError) as refused:
+        await proxy.remove_connector("gcal")
+    assert refused.value.status == 409
+    assert str(refused.value) == "Unlink this connector before removing it."
+    assert calls == [
+        ("GET", "/connectors"),
+        ("POST", "/connectors/gcal"),
+        ("DELETE", "/connectors/gcal"),
+    ]
