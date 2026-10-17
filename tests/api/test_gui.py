@@ -198,3 +198,11 @@ def test_browser_can_supply_local_owner_token_without_persisting_it() -> None:
     assert "setupToken = token || null" in client
     assert "localStorage" not in model
     assert "sessionStorage" not in model
+
+
+def test_manual_owner_token_is_advanced_fallback() -> None:
+    model = (ASSETS / "js" / "model.js").read_text(encoding="utf-8")
+    assert "let showTokenEntry = false;" in model
+    assert "Connect using a local setup token (advanced)" in model
+    assert "!hasSetupToken() && showTokenEntry" in model
+    assert "showTokenEntry = true; draw();" in model
