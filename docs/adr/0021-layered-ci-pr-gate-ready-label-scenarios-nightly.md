@@ -404,6 +404,17 @@ the end, to review the evidence and merge one PR. A release nobody merges blocks
   attempt counted). The `live` job in `nightly.yml` runs after `soak`, whatever the soak's result,
   on the same runner, agent and model and under the same switch. Its cap is `LIVE_MAX_CALLS` (60
   per test), and its summary joins the night's issue.
+- **Points 1, 2 and 4, the release job (#527).** `release-ppma.yml` runs `scripts/ci_release.py`
+  through the REST API only (blobs, trees, commits and refs, not git: git to github.com stalls on
+  hp-laptop, #518). Not as the amendment says: (a) the candidate is the newest `main` commit with
+  one successful Nightly run that actually ran the soak and the live tests (the owner, 2026-10-18;
+  a run with the soak switched off proves nothing), not three nights in a row. (b) "A release is
+  owed" is read from `main`'s root `CHANGELOG.md`: from a release Friday until a section is dated
+  on or after it, so a late release keeps the cadence and a missed day is retried the next. (c)
+  The release PR merges like any PR with `ready`, behind `main` or not (Amendment 5). The tag goes
+  on the PR's head, the proved candidate plus the bump, so what is tagged is what the nightly ran,
+  not the merge commit with whatever else reached `main` meanwhile. (d) The first release
+  lists no PRs ("everything on `main`"); the version goes from `0.0.0` to `0.1.0`.
 
 ## Amendment 5 (Proposed 2026-10-18, #523)
 

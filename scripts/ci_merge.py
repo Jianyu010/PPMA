@@ -30,7 +30,8 @@ One run looks at every open PR into ``main``; the job's concurrency group keeps 
 A merge with the workflow's token cannot change ``.github/workflows/`` (GitHub refuses it; the
 refusal is commented once per head and a person merges), and starts no push workflow, so after
 such a merge the merger dispatches ``release-contracts.yml`` when the PR touched ``contracts/``
-(#443); a merge with the merge token (``PPMA_MERGE_TOKEN``, ``MERGE_WITH_TOKEN``) does both itself.
+(#443) and ``release-ppma.yml`` when it touched ``CHANGELOG.md`` (a stable release PR, #527); a
+merge with the merge token (``PPMA_MERGE_TOKEN``, ``MERGE_WITH_TOKEN``) does both itself.
 
 ``--dry-run`` reads everything and prints the steps it would take, writing nothing. ``plan`` is a
 pure function of the PRs' facts, so the rules are tested without GitHub.
@@ -59,8 +60,7 @@ from scripts.ci_gate import (
 
 QUEUE = "merge-queue"
 BASE = "main"
-RELEASE_WORKFLOW = "release-contracts.yml"
-RELEASE_PATHS = ("contracts/",)
+RELEASES = (("contracts/", "release-contracts.yml"), ("CHANGELOG.md", "release-ppma.yml"))
 CONFLICT_MARK = "<!-- ci-merge:conflict sha={sha} -->"
 REFUSED_MARK = "<!-- ci-merge:refused-{action} sha={sha} -->"
 
@@ -266,11 +266,11 @@ def apply(
     Each merge first re-reads its PR (``still_mergeable``), so a ``hold`` added while the run merges
     earlier PRs still stops it.
 
-    ``dispatch_release``: dispatch the contracts release once, after the run's merges, when one of
-    them touched ``contracts/``. Only a merge made with the workflow's token needs it; a merge with
-    the merge token pushes to ``main`` and so starts the release's own push trigger (#443).
+    ``dispatch_release``: dispatch each release workflow once, after the run's merges, when one of
+    them touched its path (``RELEASES``). Only a merge made with the workflow's token needs it; a
+    merge with the merge token pushes to ``main`` and so starts the release's own push trigger.
     """
-    release = False
+    release: set[str] = set()
     for step in steps:
         n = step.number
         if step.action == "unqueue":
@@ -301,8 +301,13 @@ def apply(
                     f"A person merges it by hand while `{CONTEXT}` is green. [Run]({run_url})",
                 )
                 continue
-            if dispatch_release and not release:
-                release = any(path.startswith(RELEASE_PATHS) for path in gh.files(n))
+            if dispatch_release and len(release) < len(RELEASES):
+                changed = gh.files(n)
+                release |= {
+                    workflow
+                    for prefix, workflow in RELEASES
+                    if any(path.startswith(prefix) for path in changed)
+                }
         elif step.action == "conflict":
             _comment_once(
                 gh,
@@ -312,11 +317,13 @@ def apply(
                 f"checks (tier 1) and nothing can pass it. Merge `{BASE}` into the branch and "
                 f"resolve the conflict. [Run]({run_url})",
             )
-    if release:
+    for _, workflow in RELEASES:
+        if workflow not in release:
+            continue
         try:
-            gh.call("POST", f"/actions/workflows/{RELEASE_WORKFLOW}/dispatches", {"ref": BASE})
+            gh.call("POST", f"/actions/workflows/{workflow}/dispatches", {"ref": BASE})
         except urllib.error.HTTPError as exc:  # the daily schedule releases it anyway
-            print(f"merge: could not dispatch {RELEASE_WORKFLOW} ({exc.code})")
+            print(f"merge: could not dispatch {workflow} ({exc.code})")
 
 
 def _reason(exc: urllib.error.HTTPError) -> str:

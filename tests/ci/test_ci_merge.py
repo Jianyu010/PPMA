@@ -306,3 +306,18 @@ def test_a_tier1_run_failing_since_the_plan_stops_the_merge() -> None:
     assert ci_merge.still_mergeable(gh, 5, _sha(5), required=REQUIRED) == (
         "`check` concluded failure"
     )
+
+
+def test_a_merged_release_pr_dispatches_the_ppma_release() -> None:
+    """A stable release PR changes the CHANGELOG (ADR-0021 Amendment 4, #527)."""
+    gh = FakeGitHub(
+        [
+            _api_pull(5, files=["CHANGELOG.md", "pyproject.toml"]),
+            _api_pull(6, files=["contracts/pyproject.toml"]),
+        ]
+    )
+    apply(gh, [Step("merge", 5, _sha(5), "green"), Step("merge", 6, _sha(6), "green")], "run")
+    assert gh.writes[-2:] == [
+        ("POST", "/actions/workflows/release-contracts.yml/dispatches", {"ref": "main"}),
+        ("POST", "/actions/workflows/release-ppma.yml/dispatches", {"ref": "main"}),
+    ]
