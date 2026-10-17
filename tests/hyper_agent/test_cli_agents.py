@@ -72,8 +72,9 @@ def test_cli_empty_or_invalid_events_fail_closed(
 
 @pytest.mark.anyio
 async def test_cli_prompt_uses_shared_text_attachment_cap() -> None:
-    from ppma.hyper_agent.ports import Attachment
     from dataclasses import replace
+
+    from ppma.hyper_agent.ports import Attachment
 
     calls: list[Invocation] = []
 
@@ -99,7 +100,6 @@ async def test_cli_prompt_uses_shared_text_attachment_cap() -> None:
 async def test_cli_reask_uses_remaining_budget_not_the_original_timeout() -> None:
     from dataclasses import replace
     from ppma.hyper_agent.ports import JsonShape
-    from ppma.hyper_agent.ports.errors import TransientInferenceError
 
     calls: list[Invocation] = []
 

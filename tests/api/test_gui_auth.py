@@ -85,10 +85,12 @@ def test_the_sidecar_runs_the_default_path_with_the_configured_agent() -> None:
     )
     assert isinstance(args, list)
     assert "--profile" not in args, "the sidecar runs the default path (ADR-0031)"
-    assert "--agent" not in args  # legacy desktop defaults migrate to configured engines
-    assert "--agent-model" not in args
-    assert _sidecar('s.serveArgs({ port: 8765, auth: "strict", agent: "fake" })') == (
-        _sidecar('s.serveArgs({ port: 8765, auth: "strict" })')
+    assert args[-4:] == ["--agent", "claude-code", "--agent-model", "m"]
+    assert _sidecar('s.desktopAgent({agent: "claude-code"}, {})') is None
+    assert _sidecar('s.desktopAgent({agent: "fake"}, {})') is None
+    assert _sidecar('s.desktopAgent({agent: "configured"}, {})') is None
+    assert _sidecar('s.desktopAgent({agent: "claude-code"}, {PPMA_AGENT: "claude-code"})') == (
+        "claude-code"
     )
     explicit = _sidecar(
         's.serveArgs({ port: 8765, auth: "strict", agent: "openai", agentModel: "m" })'
