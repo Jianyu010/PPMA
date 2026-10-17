@@ -33,7 +33,7 @@ def test_a_pr_without_an_issue_link_fails(tmp_path: Path, body: str) -> None:
 
 @pytest.mark.parametrize(
     "body",
-    ["Closes #1", "fixes ThinkFlowLab/ppma-health-suite#60", "Part of #117", "Resolves #3."],
+    ["Closes #1", "fixes Jianyu010/ppma-health-suite#60", "Part of #117", "Resolves #3."],
 )
 def test_issue_links_are_recognised(tmp_path: Path, body: str) -> None:
     assert check(GOOD_TITLE, body, [], tmp_path).errors == []
