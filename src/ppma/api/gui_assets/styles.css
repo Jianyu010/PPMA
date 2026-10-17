@@ -236,6 +236,37 @@ button, input, select { font: inherit; color: inherit; }
 .by-address summary { cursor: pointer; font-size: 13px; color: var(--muted); padding: 4px 0; }
 .by-address[open] summary { margin-bottom: 8px; }
 
+/* ---------------------------------------------------------------- what PPMA knows (#480) */
+
+.knows-btn {
+  position: absolute;
+  left: 12px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+.knows-btn:hover { background: var(--surface-2); color: var(--ink); }
+.in-shell.os-darwin .knows-btn { left: 80px; }
+.knows-list { list-style: none; margin: 10px 0 0; padding: 0; }
+.knows-item { padding: 10px 0; border-top: 1px solid var(--line); }
+.knows-text { margin: 0; font-size: 14px; }
+.knows-sub { margin: 3px 0 0; font-size: 13px; color: var(--muted); }
+.knows-meta { display: flex; align-items: center; gap: 8px; margin: 5px 0 0; font-size: 12px; color: var(--faint); }
+.knows-tag { font-weight: 600; color: var(--muted); }
+.knows-tag.origin-app { color: var(--accent); }
+.knows-tag.work-running, .knows-tag.work-queued, .knows-tag.work-reviewing { color: var(--orange); }
+.knows-tag.work-completed { color: var(--green); }
+.knows-tag.work-failed { color: var(--red); }
+.confidence { width: 48px; height: 4px; border-radius: 2px; background: var(--surface-2); overflow: hidden; }
+.confidence-fill { display: block; height: 100%; background: var(--accent); }
+
 /* ---------------------------------------------------------------- controls */
 
 .btn {

@@ -337,3 +337,29 @@ export const flow = {
   get: async () => clone(FLOW),
   eventTypes: async () => clone(EVENT_TYPES),
 };
+
+// ------------------------------------------------------------------ what PPMA knows (read-only)
+
+const ABOUT_ME = sample
+  ? [
+      { id: "s1", text: "Prefers to train in the morning, before 9:00.", confidence: 1, origin: "user", editable: false, updated_at: minutesAgo(4000) },
+      { id: "s2", text: "Vegetarian.", confidence: 1, origin: "user", editable: false, updated_at: minutesAgo(9000) },
+      { id: "s3", text: "Half-marathon on Saturday 24 October.", confidence: 0.97, origin: "app", editable: false, updated_at: minutesAgo(2000) },
+      { id: "s4", text: "Daily target of 2,100 kcal.", confidence: 0.95, origin: "app", editable: false, updated_at: minutesAgo(3000) },
+      { id: "s5", text: "Sleeps badly on nights after late meetings.", confidence: 0.72, origin: "inferred", editable: false, updated_at: minutesAgo(300) },
+      { id: "s6", text: "Usually skips logging dinner on weekdays.", confidence: 0.64, origin: "inferred", editable: false, updated_at: minutesAgo(800) },
+    ]
+  : [];
+
+const DISPATCHES = sample
+  ? [
+      { dispatch_id: "01J0000000000000000000000A", status: "running", title: "Find a 30-minute slot for an easy run before Saturday", created_at: minutesAgo(20), updated_at: minutesAgo(3), progress: 0.4, summary: null },
+      { dispatch_id: "01J0000000000000000000000B", status: "completed", title: "Draft a taper week for the race", created_at: minutesAgo(1500), updated_at: minutesAgo(1400), progress: 1, summary: "Three easy runs and one short tempo; sent to Workout." },
+    ]
+  : [];
+
+export const memory = {
+  views: async () => ({ views: ABOUT_ME.length ? [{ view: "about_me", version: 1, title: "About me" }] : [] }),
+  aboutMe: async () => clone({ view: "about_me", version: 1, statements: ABOUT_ME, updated_at: now() }),
+  dispatches: async () => clone({ dispatches: DISPATCHES }),
+};

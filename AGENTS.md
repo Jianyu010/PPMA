@@ -531,7 +531,9 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   not: red line with a cross) beside the feed; linking and unlinking animate. Privacy shows a
   warning when an engine or unlabelled events silently block PPMA, clearances as an app × label
   grid and event kinds in plain words. The app picker names apps; linking by address is folded
-  away for developers. GUI only (`api/gui_assets/`); no route or contract change.
+  away for developers. ☰ opens *What PPMA knows*: what you told PPMA, what it worked out (from
+  `about_me`), work at hand and done (dispatches). GUI only (`api/gui_assets/`); no route or
+  contract change.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`

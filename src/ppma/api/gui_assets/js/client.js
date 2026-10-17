@@ -44,6 +44,7 @@ export const sources = {
   imports: { mode: "preview", reason: "not checked yet" },
   flow: { mode: "preview", reason: "not checked yet" },
   backup: { mode: "preview", reason: "not checked yet" },
+  memory: { mode: "preview", reason: "not checked yet" },
 };
 
 const listeners = new Set();
@@ -418,3 +419,27 @@ async function readEvents(path, onData, signal) {
     }
   }
 }
+
+// ------------------------------------------------------------------ what PPMA knows (Core, #480)
+//
+// The owner's read of the space: the about_me memory view (statements with their origin) and the
+// dispatches (work at hand, work done). Both are owner-only routes of the north contract.
+
+const MEMORY_SPACE = "me";
+
+export const memory = {
+  /** The about_me statements, or [] while the space holds nothing yet. */
+  aboutMe: async () => {
+    const list = await live("memory", () => call("GET", `/v0/spaces/${MEMORY_SPACE}/memory/views`), preview.memory.views, PROBE);
+    if (!list.views.some((view) => view.view === "about_me")) return { statements: [], updated_at: null };
+    return live(
+      "memory",
+      () => call("GET", `/v0/spaces/${MEMORY_SPACE}/memory/views/about_me`),
+      preview.memory.aboutMe,
+    );
+  },
+  dispatches: () =>
+    live("memory", () => call("GET", `/v0/spaces/${MEMORY_SPACE}/dispatches`), preview.memory.dispatches, PROBE).then(
+      (list) => list.dispatches,
+    ),
+};

@@ -7,11 +7,13 @@ import { renderBackup } from "./backup.js";
 import { fill, h, icon } from "./dom.js";
 import { renderFeed } from "./feed.js";
 import { renderImport } from "./imports.js";
+import { renderKnows } from "./knows.js";
 import { renderModel } from "./model.js";
 import { renderOrbit } from "./orbit.js";
 import { renderPrivacy } from "./privacy.js";
 
 const PAGES = {
+  knows: { title: "What PPMA knows", eyebrow: "About you", render: renderKnows },
   model: { title: "Configure your model", render: renderModel },
   apps: { title: "Link your apps", render: renderApps },
   privacy: { title: "Privacy", render: renderPrivacy },
@@ -42,10 +44,15 @@ async function boot() {
   const menu = h("div", { class: "menu", role: "menu", hidden: true });
   const gear = h("button", { class: "gear", type: "button", "aria-label": "Settings", "aria-haspopup": "menu", "aria-expanded": "false" }, icon("gear", 20));
   const scrim = h("div", { class: "scrim", hidden: true });
+  const knowsButton = h(
+    "button",
+    { class: "knows-btn", type: "button", "aria-label": "What PPMA knows", title: "What PPMA knows", onclick: () => openSheet("knows") },
+    icon("menu", 20),
+  );
   const sheet = h("aside", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-labelledby": "sheet-title", hidden: true });
 
   fill(app, 
-    h("div", { class: "titlebar" }, h("span", { class: "wordmark" }, "PPMA"), status),
+    h("div", { class: "titlebar" }, knowsButton, h("span", { class: "wordmark" }, "PPMA"), status),
     home,
     gear,
     menu,
@@ -97,7 +104,7 @@ async function boot() {
       h(
         "header",
         { class: "sheet-head" },
-        h("div", {}, h("p", { class: "eyebrow" }, "Settings"), h("h2", { id: "sheet-title" }, PAGES[page].title)),
+        h("div", {}, h("p", { class: "eyebrow" }, PAGES[page].eyebrow ?? "Settings"), h("h2", { id: "sheet-title" }, PAGES[page].title)),
         h("button", { class: "icon-btn", type: "button", "aria-label": "Close settings", onclick: closeSheet }, icon("close", 18)),
       ),
       body,
