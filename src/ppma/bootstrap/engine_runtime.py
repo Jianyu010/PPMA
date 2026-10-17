@@ -274,6 +274,11 @@ class EngineManager:
         self._update_lock = threading.Lock()
         self._health_lock = asyncio.Lock()
         self._last_health: dict[str, float] = {slot: 0.0 for slot in SLOTS}
+        # A completed CLI model call is stronger evidence than a non-generating
+        # CLI login probe. Keep it until the configured engine changes.
+        self._cli_verified: dict[str, bool | None] = {slot: None for slot in SLOTS}
+        # Reject a readiness response started before a newer model call/test.
+        self._cli_observation_id: dict[str, int] = {slot: 0 for slot in SLOTS}
         self.agent = RuntimeAgent()
         self.agent.bind_status(self._record)
         self._config: dict[str, dict[str, Any]] = {slot: {"kind": None} for slot in SLOTS}
@@ -444,6 +449,8 @@ class EngineManager:
                 self._status[slot] = "untested" if replacement is not None else "not_configured"
                 self._detail[slot] = None
                 self._last_health[slot] = 0.0
+                self._cli_verified[slot] = None
+                self._cli_observation_id[slot] += 1
                 self.agent.replace(slot, replacement)
                 return self._view(slot)
 
@@ -477,6 +484,9 @@ class EngineManager:
         with self._guard:
             self._status[slot] = "works" if ok else "failing"
             self._detail[slot] = None if ok else "The last model request failed"
+            if self._config[slot]["kind"] in {"claude-code", "codex", "opencode"}:
+                self._cli_verified[slot] = ok
+                self._cli_observation_id[slot] += 1
 
     async def refresh_health(self) -> list[EngineView]:
         """Refresh per-slot readiness, at most once a second without inference calls.
@@ -492,13 +502,14 @@ class EngineManager:
                     config = dict(self._config[slot])
                     chosen = self.agent.selected(slot)
                     old = self._last_health[slot]
+                    observed_id = self._cli_observation_id[slot]
                 if config["kind"] is None or chosen is None:
                     continue
                 now = time.monotonic()
                 if old and now - old < HEALTH_INTERVAL:
                     continue
                 with self._guard:
-                    if self.agent.selected(slot) is chosen:
+                    if self.agent.selected(slot) is chosen and self._cli_verified[slot] is None:
                         self._status[slot] = "untested"
                 result: tuple[bool, str | None]
                 try:
@@ -518,15 +529,37 @@ class EngineManager:
                 except Exception:
                     result = (False, "Readiness probe failed")
                 with self._guard:
-                    if self.agent.selected(slot) is chosen:
-                        self._status[slot] = "works" if result[0] else "failing"
-                        self._detail[slot] = result[1]
-                        self._last_health[slot] = time.monotonic()
+                    if self.agent.selected(slot) is not chosen:
+                        continue
+                    if config["kind"] != "openai":
+                        # A newer real result always wins over an old in-flight poll.
+                        if observed_id != self._cli_observation_id[slot]:
+                            continue
+                        verified = self._cli_verified[slot]
+                        # A successful login probe can recover a previous failed
+                        # ask; a missing executable can invalidate previous success.
+                        # Other auth probes are not equivalent to model inference
+                        # and must not override that stronger evidence.
+                        missing = result[1] is not None and result[1].endswith(
+                            " CLI is not installed"
+                        )
+                        if verified is not None and not result[0] and not missing:
+                            self._last_health[slot] = time.monotonic()
+                            continue
+                        if (verified is False and result[0]) or missing:
+                            self._cli_verified[slot] = None
+                    self._status[slot] = "works" if result[0] else "failing"
+                    self._detail[slot] = result[1]
+                    self._last_health[slot] = time.monotonic()
             return self.views()
 
     @staticmethod
     async def _connection_probe(selected: Agent) -> bool:
-        """One bounded synthetic ask, never the user's data or a saved state update."""
+        """Check that a bounded synthetic ask returns usable text, not a literal token.
+
+        Real providers may prefix/format an OK reply, even when inference works.
+        The adapter already rejects CLI exit errors and malformed responses.
+        """
         request = AskRequest(
             task="hyper_agent.connection_test",
             instructions="You are a connection test. Reply with exactly OK.",
@@ -537,7 +570,7 @@ class EngineManager:
         )
         try:
             answer = await asyncio.wait_for(selected.ask(request), timeout=30)
-            return (answer.text or "").strip().strip(".").upper() == "OK"
+            return isinstance(answer.text, str) and bool(answer.text.strip())
         except Exception:
             return False
 
@@ -595,4 +628,7 @@ class EngineManager:
                 self._detail[slot] = (
                     None if valid else "Connection test failed; check login, URL, key and model"
                 )
+                if self._config[slot]["kind"] in {"claude-code", "codex", "opencode"}:
+                    self._cli_verified[slot] = valid
+                    self._cli_observation_id[slot] += 1
             return self._view(slot)
