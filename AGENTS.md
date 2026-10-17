@@ -466,6 +466,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   last reviewed commit, and block only on critical/high or must-fix findings in those lines.
   Resolving a finding's thread dismisses it; a base-branch merge that touches no PR file restates the
   verdict without a model call. Details: `tools/opencode-review/README.md`.
+- 2026-10-17 — **Personal data at rest (ADR-0035 Proposed, #435, answers #114)**: envelope
+  encryption with a master key in the OS keychain (a space key for state, a key per source for raw
+  payloads and files); forget an app, an import, a fact or the space through a `Forget` trigger and
+  a `redact` write port (tombstones keep the skeleton; invariant 9 keeps who, when and links, not
+  content); cassettes of a real space stay encrypted in the data dir; raw payloads expire after 30
+  days unpointed; export and a recovery code. Nothing implemented until the owner accepts.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
