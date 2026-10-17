@@ -645,6 +645,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   (`make contracts-breaking BREAKING_ARGS=--tags-dir DIR`), hygiene's changed paths
   (`pulls/N/files`; `ci_hygiene.py` stays byte-identical with the suite's), and each non-merge PR
   commit's added lines from the PR patch, scanned by `gitleaks dir`. Locally nothing changes.
+- 2026-10-17 — **Nightly soak is on (#442)**: the owner set `SOAK_NIGHTLY=true`, so the
+  scheduled nightly runs `make soak` on `ppma-soak` (`openai`, `DeepSeek-V4.1-Flash`, 300 calls)
+  from 2026-10-18. The trial after #512 passed: history 59 s, operations 989 s, 61 calls, no
+  failed asks, dead ends or re-asks. Unset the variable to turn it off.
 
 ## 3. Read before working
 
@@ -860,8 +864,8 @@ failure locally with the same target.
    changes CI-sensitive files, ADRs or the invariants only with `ready`. No ruleset enforces it
    until the repository is public (owner, 2026-10-17): never merge by hand on a red or missing
    `merge-gate`.
-5. **Tier 5** nightly on `main` (`make nightly`): tier 1, plus the live-model soak once the owner
-   sets `SOAK_NIGHTLY=true` (`nightly.yml` `soak`, #442; `openai` through the box's model gateway,
+5. **Tier 5** nightly on `main` (`make nightly`): tier 1, plus the live-model soak (on since
+   2026-10-17: `SOAK_NIGHTLY=true`; `nightly.yml` `soak`, #442; `openai` through the box's model gateway,
    capped at `SOAK_MAX_CALLS` model calls);
    failures open a `nightly-failure` issue with the soak's summary.
 
