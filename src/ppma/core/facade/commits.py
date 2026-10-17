@@ -12,6 +12,7 @@ import logging
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
+from weakref import WeakValueDictionary
 
 from ppma.core import records
 from ppma.core.calibration import Calibrator
@@ -124,7 +125,7 @@ class Commit:
         self.clock = clock
         self.horizon = horizon
         self.threshold = threshold
-        self._locks: dict[str, asyncio.Lock] = {}
+        self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     # ------------------------------------------------------------------ commands
     def issue(self, drafts: Sequence[CommandDraft]) -> Issued:
@@ -194,6 +195,7 @@ class Commit:
         # Keep the initial build optimistic. On contention, serialize the fresh
         # rebuild and commit so other facade writers cannot exhaust its retries.
         # Model proposal calls happen in the handlers, outside this section.
+        # Holders and waiters retain the lock; idle spaces leave no cached lock.
         async with self._locks.setdefault(space, asyncio.Lock()):
             for attempt in range(attempts):
                 fresh = await self.state.version(space)
