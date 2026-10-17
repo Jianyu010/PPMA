@@ -268,8 +268,7 @@ def _transcript(stdout: bytes) -> tuple[Mapping[str, Any] | None, frozenset[str]
             continue
         if not isinstance(event, Mapping):
             continue
-        kind = event.get("type")
-        if kind == "result" or (kind is None and "result" in event):
+        if _is_result(event):
             result = event
             continue
         for block in _content_blocks(event):
@@ -280,8 +279,20 @@ def _transcript(stdout: bytes) -> tuple[Mapping[str, Any] | None, frozenset[str]
                     reads[block["id"]] = path
             elif block.get("type") == "tool_result" and block.get("is_error"):
                 failed.add(str(block.get("tool_use_id")))
+    if result is None:  # one result document over several lines (pretty-printed)
+        try:
+            whole = json.loads(stdout)
+        except ValueError:
+            whole = None
+        if isinstance(whole, Mapping) and _is_result(whole):
+            result = whole
     opened = frozenset(path for tool_id, path in reads.items() if tool_id not in failed)
     return result, opened
+
+
+def _is_result(event: Mapping[str, Any]) -> bool:
+    kind = event.get("type")
+    return kind == "result" or (kind is None and "result" in event)
 
 
 def _content_blocks(event: Mapping[str, Any]) -> list[Mapping[str, Any]]:

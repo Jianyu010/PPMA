@@ -626,3 +626,14 @@ def test_the_transcript_keeps_no_tool_result_content() -> None:
     assert result is not None
     assert result["result"] == "ok"
     assert opened == frozenset({"/w/0-x.jpg"})
+
+
+def test_a_single_result_object_over_several_lines_is_still_read() -> None:
+    """#372 review: a pretty-printed result (one JSON document over several lines) is read."""
+    from ppma.hyper_agent.adapters.agents import claude_code
+
+    document = json.loads(_result(text="ok"))
+    result, opened = claude_code._transcript(json.dumps(document, indent=2).encode())
+    assert result is not None
+    assert result["result"] == "ok"
+    assert opened == frozenset()
