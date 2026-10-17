@@ -375,9 +375,10 @@ async def test_a_ui_command_may_name_the_unplaced_entry_as_its_premise(tmp_path:
 
 
 @pytest.mark.anyio
-async def test_an_unplaced_response_changes_no_existing_entry(tmp_path: Path) -> None:
-    """Jurisdiction finds the reply unplaced yet reinforces an existing entry with it: the Core
-    applies only what creates a new entry (#262 live check). The existing entry is untouched."""
+async def test_an_unplaced_response_still_teaches_existing_entries(tmp_path: Path) -> None:
+    """Jurisdiction finds the reply unplaced and reinforces an existing entry with it: the
+    reinforce applies (owner, ADR-0032 Amendment 1 point 2 deferred: learn from every event), and
+    only the entry the reply created is marked."""
 
     def jurisdiction(request: AskRequest) -> dict[str, Any]:
         existing = [e["id"] for e in v0.surface_entries(request)]
@@ -409,13 +410,11 @@ async def test_an_unplaced_response_changes_no_existing_entry(tmp_path: Path) ->
         notice = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
 
         after = (await v0.records(app, "surface/entries/"))[key]
-        assert after["evidence"] == before["evidence"]
+        assert len(after["evidence"]) == len(before["evidence"]) + 1
         assert not after.get("unplaced")
         (marked,) = await _unplaced_entries(app)
         assert marked["entry_id"] != before["entry_id"]
         assert notice.decision_id is not None
-        decisions = await v0.records(app, "decisions/")
-        assert "dropped reinforce: core rule 12" in json.dumps(decisions)
 
 
 @pytest.mark.anyio

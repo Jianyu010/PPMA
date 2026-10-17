@@ -541,7 +541,7 @@ call with an optimistic version (plan §9.1).
   `user.request` always reaches the external surface: if the model created nothing for it, the
   Core adds an `episode` situation itself (rule 2). An app event that responds to something PPMA
   has no record of (jurisdiction's `unplaced`) marks what it created `unplaced`, or an `episode`
-  that holds it, changes no existing entry, and wakes the Commander (rule 12). **Batch
+  that holds it, and wakes the Commander (rule 12). **Batch
   intake**: an import session (`import.started` … `import.finished`) is held record-only by the
   router and ingested on close in chunks of whole days, extract and jurisdiction per chunk, each
   chunk a resumable commit.

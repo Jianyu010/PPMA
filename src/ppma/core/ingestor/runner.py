@@ -18,7 +18,6 @@ from ppma.core.ingestor.applying import (
     UnplacedEvent,
     apply_all,
     mark_unplaced,
-    may_be_unplaced,
     user_request_fallback,
 )
 from ppma.core.ingestor.proposal import Replay, SurfaceProposal, build
@@ -136,7 +135,6 @@ class Runner:
             verbs=registered.verbs,
             categories=registered.categories,
             ids=self.ids,
-            new_only=replay.unplaced is not None and may_be_unplaced(replay.unplaced.message),
         )
         lines = [*replay.notes, *applications.lines()]
         if replay.fallback is not None:

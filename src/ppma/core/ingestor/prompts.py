@@ -122,8 +122,7 @@ Last, ask whether this event **responds to** something PPMA did: a reply to a me
 invitation, an answer to a question, a confirmation of a booking. If it does, and neither surface
 nor the open work shows PPMA doing that, list in `unplaced` what it takes for granted, each as a
 short noun phrase ("an invitation sent on the user's behalf"); give your reasoning in the
-rationale, not there. When you list anything in `unplaced`, apply no verb to existing entries
-because of this event: only `observe` what it says."""
+rationale, not there. Do not apply verbs as if the earlier action had happened."""
 """The single-event addition to the jurisdiction framing (prompts doc §3, rule 12, #262)."""
 
 JURISDICTION_QUESTION = "Which verb applications do these records call for, and what deviates?"

@@ -408,8 +408,8 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   round of one surface change was never started (`Handled.queued`).
 - 2026-10-17 — **Rule 12 after the live check (#262, ADR-0032 Amendment 1, accepted)**: a `ui.*` command
   may name an unplaced entry in `premises` (the model's own ask issues; no Core notice); an
-  unplaced response changes no existing entry (the Core drops every verb that takes one); the Core
-  episode claims what the event says; `unplaced` is a short noun phrase. The Core notice stays one
+  unplaced response may still change existing entries (owner: learn from every event first; a
+  constraint only if real use needs one); the Core episode claims what the event says; `unplaced` is a short noun phrase. The Core notice stays one
   per wake for now (owner); batching across events comes later.
 - 2026-10-17 — **Missions run outside PPMA's process (#164, ADR-0029 decision 8)**: with live
   `--agent claude-code` a mission is a Claude Code process with file tools only (`Read`, `Write`,
