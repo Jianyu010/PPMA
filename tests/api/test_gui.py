@@ -442,9 +442,26 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
       const badgeAfterEdit = root.querySelector('[data-engine-status="main"]').textContent;
       const writes = calls.filter(c => c.method === "PUT").length;
       const probe = calls.find(c => c.url.endsWith("/probe"));
+      // F1: editing a *saved*, green API without selecting another kind must
+      // immediately mark it Not saved, without redrawing or losing focus.
+      initial[0] = {
+        slot:"main",kind:"openai",status:"works",base_url:"https://saved.example/v1",
+        model:"saved-model",has_api_key:true,detail:"Old saved diagnostic",
+      };
+      const another = new TestNode("root");
+      renderModel(another);
+      await new Promise(r => setImmediate(r));
+      const savedBadge = another.querySelector('[data-engine-status="main"]').textContent;
+      const savedInput = another.flatten().find(n => n.tag === "input"
+        && n.attrs.name === "model");
+      savedInput.events.input({target:{value:"edited-model"}});
+      const editedBadge = another.querySelector('[data-engine-status="main"]').textContent;
+      const preservedInput = another.flatten().includes(savedInput);
+      const hiddenOldDetail = another.querySelector('[data-engine-detail="main"]').hidden;
       console.log(JSON.stringify({
         disabledBefore, enabledAfter, previewMessage, retainedMessage,
         keyRetained, messageAfterEdit, badgeAfterEdit, writes,
+        savedBadge, editedBadge, preservedInput, hiddenOldDetail,
         probe:probe?.body, requests:calls.length,
       }));
     """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
@@ -465,6 +482,10 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
     assert found["keyRetained"]
     assert not found["messageAfterEdit"]
     assert found["badgeAfterEdit"] == "Not saved"
+    assert found["savedBadge"] == "Connected"
+    assert found["editedBadge"] == "Not saved"
+    assert found["preservedInput"]
+    assert found["hiddenOldDetail"]
     assert found["writes"] == 0
     assert found["probe"] == {
         "kind": "openai",
