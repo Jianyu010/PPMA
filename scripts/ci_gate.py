@@ -39,7 +39,9 @@ missing keeps the gate pending (fail closed); ``ready`` stays the route a person
 It runs when a tier-1 run or the review finishes (``workflow_run``), when ``hold`` changes or the
 PR becomes or stops being a draft, on a manual dispatch from ``main``, and every 15 minutes over
 the PRs it posted (``--all``), which is how a Codex thread opened or resolved later is seen. A base
-change makes the earlier tier 1 and review stale until a new push.
+change makes the earlier tier 1 and review stale until a new push, so ``guard`` sets the gate of a
+retargeted PR without ``ready`` to pending at once. The sweep skips a PR whose ``mergeable`` is not
+computed yet and stops after ``SWEEP_BUDGET_S``, so it ends inside its job's timeout.
 
 ``merge-gate`` is a commit status. Because a status belongs to one commit, a new push leaves the
 new head without a green ``merge-gate``, which is what makes it safe to require. For the same
@@ -117,12 +119,12 @@ class GitHub:
         data = self.call("GET", f"/collaborators/{quoted}/permission")
         return str(data.get("role_name") or data.get("permission") or "none")
 
-    def pull(self, number: int) -> dict[str, Any]:
-        """The PR, waiting briefly for GitHub to compute ``mergeable``."""
+    def pull(self, number: int, wait: bool = True) -> dict[str, Any]:
+        """The PR, waiting briefly for GitHub to compute ``mergeable`` (unless ``wait`` is off)."""
         data: dict[str, Any] = {}
-        for _ in range(6):
+        for _ in range(6 if wait else 1):
             data = self.call("GET", f"/pulls/{number}")
-            if data.get("mergeable") is not None:
+            if data.get("mergeable") is not None or not wait:
                 break
             time.sleep(5)
         return data
@@ -415,12 +417,19 @@ def auto_problems(gh: GitHub, pull: dict[str, Any], required: list[str]) -> list
     return problems
 
 
-def auto(gh: GitHub, number: int, required: list[str], run_url: str) -> None:
-    """Post ``merge-gate`` on the PR's head by the automatic route (no label)."""
-    pull = gh.pull(number)
+def auto(gh: GitHub, number: int, required: list[str], run_url: str, wait: bool = True) -> None:
+    """Post ``merge-gate`` on the PR's head by the automatic route (no label).
+
+    With ``wait`` off (the sweep), a PR whose ``mergeable`` GitHub has not computed yet is left
+    as it is for the next sweep instead of waiting up to 30 s for it.
+    """
+    pull = gh.pull(number, wait=wait)
     sha = pull["head"]["sha"]
     if LABEL in {label["name"] for label in pull.get("labels", [])}:
         print(f"auto: #{number} has `{LABEL}`; the human route posts the gate")
+        return
+    if not wait and pull.get("mergeable") is None and pull.get("state", "open") == "open":
+        print(f"auto: #{number}: mergeable not computed yet; left for the next sweep")
         return
     problems = auto_problems(gh, pull, required)
     if not problems:
@@ -434,20 +443,30 @@ def auto(gh: GitHub, number: int, required: list[str], run_url: str) -> None:
 
 AUTO_SUCCESS = "tier 1 passed and the AI review is clean (automatic)"
 AUTO_PENDING = "automatic route: "
+BASE_CHANGED = "the PR's base changed; push to run tier 1 again"
+# The sweep's job has 5 minutes; this leaves room for fetching the script and one slow PR.
+SWEEP_BUDGET_S = 180.0
 
 
-def sweep(gh: GitHub, required: list[str], run_url: str) -> None:
+def sweep(gh: GitHub, required: list[str], run_url: str, budget_s: float = SWEEP_BUDGET_S) -> None:
     """Re-evaluate every open PR whose ``merge-gate`` the automatic route posted.
 
     A Codex thread opened or resolved after the gate was posted wakes no trusted workflow (review
-    events run the PR's own workflow file), so a scheduled sweep on main's code catches it.
+    events run the PR's own workflow file), so a scheduled sweep on main's code catches it. The
+    sweep never waits for ``mergeable`` and stops after ``budget_s`` seconds, so it ends inside
+    its job's timeout; the PRs left over (oldest first next time too) wait 15 minutes.
     """
-    for pull in gh.open_pulls():
+    deadline = time.monotonic() + budget_s
+    pulls = sorted(gh.open_pulls(), key=lambda p: int(p["number"]))
+    for index, pull in enumerate(pulls):
+        if time.monotonic() >= deadline:
+            print(f"auto: sweep budget spent; {len(pulls) - index} PR(s) left for the next sweep")
+            return
         if LABEL in {label["name"] for label in pull.get("labels", [])}:
             continue
         description = gh.gate_description(pull["head"]["sha"])
         if description == AUTO_SUCCESS or description.startswith(AUTO_PENDING):
-            auto(gh, int(pull["number"]), required, run_url)
+            auto(gh, int(pull["number"]), required, run_url, wait=False)
 
 
 def auto_for_sha(gh: GitHub, sha: str, required: list[str], run_url: str) -> None:
@@ -476,7 +495,11 @@ def guard(gh: GitHub, event: dict[str, Any], required: list[str], run_url: str) 
         gh.status(sha, "pending", WAITING)
         return False
     if action == "edited" and LABEL not in labels:
-        return False  # without `ready` the gate is not green, so there is nothing to undo
+        # Without `ready` only the automatic route can have made the gate green, and only a base
+        # change makes its evidence stale (CI and the review do not re-run on `edited`).
+        if "base" in (event.get("changes") or {}):
+            gh.status(sha, "pending", f"{AUTO_PENDING}{BASE_CHANGED}", run_url)
+        return False
     if action in ("synchronize", "reopened", "edited"):
         gh.status(sha, "pending", WAITING)
         if LABEL in labels:
