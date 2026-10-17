@@ -41,9 +41,13 @@ OPENAPI_PATH = "contracts/generated/openapi.json"
 ATTEMPTS = 5
 TIMEOUT_S = 30
 PER_PAGE = 100
+PATCH = "application/vnd.github.patch"
+MAX_COMMIT_FILES = 3000  # the most files GitHub lists for one commit
+TOO_LARGE = (406, 422)  # GitHub refuses a diff or patch it considers too large
 
 _COMMIT = re.compile(r"^From ([0-9a-f]{40}) ")
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_ESCAPES = {"a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
 _NEXT = re.compile(r'<([^>]+)>;\s*rel="next"')
 
 
@@ -142,40 +146,72 @@ def contract_tags(api: Api, head: str, out: Path) -> None:
     print(f"ci_api: {TAG_PREFIX}* merged into {head}: {' '.join(merged) or 'none'}; base {base}")
 
 
+def git_unquote(name: str) -> str:
+    """Undo git's C-style quoting of a diff path (``"b/caf\\303\\251.py"`` -> ``b/café.py``).
+
+    git quotes a path with non-ASCII bytes, a tab, a quote or a backslash (``core.quotePath``);
+    an unquoted name is returned as is.
+    """
+    if len(name) < 2 or not (name.startswith('"') and name.endswith('"')):
+        return name
+    body = name[1:-1].encode("utf-8")
+    out = bytearray()
+    i = 0
+    while i < len(body):
+        char = body[i]
+        if char != 0x5C or i + 1 == len(body):  # not a backslash
+            out.append(char)
+            i += 1
+            continue
+        octal = body[i + 1 : i + 4]
+        if len(octal) == 3 and all(0x30 <= c <= 0x37 for c in octal):  # \ooo, one raw byte
+            out.append(int(octal, 8))
+            i += 4
+            continue
+        nxt = chr(body[i + 1])
+        out += _ESCAPES.get(nxt, nxt).encode("utf-8")
+        i += 2
+    return out.decode("utf-8", "replace")
+
+
 def added_lines(patch: str) -> dict[tuple[str, str], list[str]]:
     """``(commit, path) -> added lines`` of a ``git format-patch`` series (a PR's ``.patch``).
 
-    Hunks are read by their ``@@ -a,b +c,d @@`` line counts, so no added line is mistaken for
-    a header. Removed and context lines are left out, and a deletion (``+++ /dev/null``) or a
-    binary file adds nothing, as in ``git log -p``.
+    Lines are split on ``\\n`` only, as git writes them. Hunks are read by their
+    ``@@ -a,b +c,d @@`` line counts, and file headers count only after a ``diff --git`` line, so
+    no added line is taken for a header. A hunk also ends at any line that cannot be a hunk
+    line (a ``diff --git`` or ``From <sha>``), so headers written into a commit message cannot
+    swallow the real diff that follows. Quoted paths are decoded. Removed and context lines are
+    left out, and a deletion (``+++ /dev/null``) or a binary file adds nothing, as in
+    ``git log -p``.
     """
     found: dict[tuple[str, str], list[str]] = {}
     commit = ""
     path: str | None = None
+    in_diff = False  # after a `diff --git` line, before the next commit
     old = new = 0  # lines left in the current hunk
-    for line in patch.splitlines():
-        if old > 0 or new > 0:
+    for line in patch.split("\n"):
+        if (old > 0 or new > 0) and (not line or line[0] in " +-\\"):
             if line.startswith("+"):
                 new -= 1
                 if path is not None:
                     found.setdefault((commit, path), []).append(line[1:])
             elif line.startswith("-"):
                 old -= 1
-            elif line.startswith("\\"):
-                pass  # "\ No newline at end of file"
-            else:
+            elif not line.startswith("\\"):  # "\\ No newline at end of file" counts nothing
                 old, new = old - 1, new - 1
             continue
+        old = new = 0
         start = _COMMIT.match(line)
         hunk = _HUNK.match(line)
         if start:
-            commit, path = start.group(1), None
+            commit, path, in_diff = start.group(1), None, False
         elif line.startswith("diff --git "):
-            path = None
-        elif line.startswith("+++ "):
-            target = line[4:].rstrip("\t")
+            path, in_diff = None, True
+        elif in_diff and line.startswith("+++ "):
+            target = git_unquote(line[4:].rstrip("\t"))
             path = target[2:] if target.startswith("b/") else None
-        elif hunk:
+        elif in_diff and hunk:
             old = int(hunk.group(2) or "1")
             new = int(hunk.group(4) or "1")
     return found
@@ -193,25 +229,66 @@ def write_added(found: dict[tuple[str, str], list[str]], out: Path) -> int:
     return len(found)
 
 
+def commit_added(api: Api, sha: str) -> dict[tuple[str, str], list[str]]:
+    """One commit's added lines: its patch, or per file when GitHub refuses that as too large.
+
+    Per file, a file the commit JSON carries a ``patch`` for gives its added lines; one without
+    (too large, or binary) is scanned whole at that commit, which covers every line it adds.
+    """
+    try:
+        body = api.get(f"/commits/{sha}", accept=PATCH)[0]
+        return added_lines(body.decode("utf-8", "replace"))
+    except ApiError as exc:
+        if exc.status not in TOO_LARGE:
+            raise
+    print(f"ci_api: commit {sha}'s patch is too large; scanning it file by file")
+    found: dict[tuple[str, str], list[str]] = {}
+    page = 1
+    while True:
+        files = api.json(f"/commits/{sha}?per_page={PER_PAGE}&page={page}")["files"]
+        for f in files:
+            if f["status"] == "removed":
+                continue
+            if "patch" in f:
+                header = f"From {sha} x\ndiff --git a/x b/x\n+++ b/{f['filename']}\n"
+                found.update(added_lines(header + f["patch"]))
+            else:
+                blob = api.get(f"/git/blobs/{f['sha']}", accept="application/vnd.github.raw")[0]
+                found[(sha, f["filename"])] = blob.decode("utf-8", "replace").split("\n")
+        if len(files) < PER_PAGE:
+            return found
+        if page * PER_PAGE >= MAX_COMMIT_FILES:
+            raise SystemExit(
+                f"ci_api: commit {sha} changes {MAX_COMMIT_FILES}+ files, more than the API "
+                "lists; its secrets cannot all be scanned this way: split the commit"
+            )
+        page += 1
+
+
 def pr_added(api: Api, pr: int, out: Path) -> None:
     """Fetch the PR's non-merge commits' patches and write their added lines.
 
-    One request for the whole series; when GitHub refuses it as too large (406/422), one
-    request per commit.
+    One request for the whole series; when GitHub refuses it as too large (406/422), one per
+    commit (see :func:`commit_added`). ``pulls/N/commits`` lists at most 250 commits, so a PR
+    with more fails closed rather than scan part of it.
     """
+    total = api.json(f"/pulls/{pr}")["commits"]
     commits = api.pages(f"/pulls/{pr}/commits")
+    if len(commits) < total:
+        raise SystemExit(
+            f"ci_api: PR #{pr} has {total} commits but the API lists {len(commits)}; "
+            "its secrets cannot all be scanned this way: split the PR"
+        )
     wanted = [c["sha"] for c in commits if len(c["parents"]) < 2]
-    patch = "application/vnd.github.patch"
     try:
-        found = added_lines(api.get(f"/pulls/{pr}", accept=patch)[0].decode("utf-8", "replace"))
+        found = added_lines(api.get(f"/pulls/{pr}", accept=PATCH)[0].decode("utf-8", "replace"))
     except ApiError as exc:
-        if exc.status not in (406, 422):
+        if exc.status not in TOO_LARGE:
             raise
         print(f"ci_api: PR #{pr}'s patch is too large ({exc.status}); fetching per commit")
         found = {}
         for sha in wanted:
-            body = api.get(f"/commits/{sha}", accept=patch)[0].decode("utf-8", "replace")
-            found.update(added_lines(body))
+            found.update(commit_added(api, sha))
     # A commit that adds no text lines (only deletions, renames or binaries) is legitimately
     # absent; a commit in the patch that is not in the PR means the parse went wrong.
     stray = {commit for commit, _ in found} - set(wanted)

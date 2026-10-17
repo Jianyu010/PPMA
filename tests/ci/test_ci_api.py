@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -84,8 +86,9 @@ class _FakeApi(ci_api.Api):
         self.seen: list[str] = []
 
     def get(self, path: str, accept: str = "application/vnd.github+json") -> tuple[bytes, str]:
-        self.seen.append(path)
-        answer = self.responses[path]
+        key = f"{path} [patch]" if accept == ci_api.PATCH else path
+        self.seen.append(key)
+        answer = self.responses[key]
         if isinstance(answer, ci_api.ApiError):
             raise answer
         body = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
@@ -101,27 +104,123 @@ def test_pr_added_falls_back_to_one_patch_per_commit(tmp_path: Path) -> None:
     first, second = PATCH.split(f"From {B}")
     api = _FakeApi(
         {
+            "/pulls/7": {"commits": 3},
             "/pulls/7/commits?per_page=100": _commits(),
-            "/pulls/7": ci_api.ApiError("too large", 406),
-            f"/commits/{A}": first.encode(),
-            f"/commits/{B}": f"From {B}{second}".encode(),
+            "/pulls/7 [patch]": ci_api.ApiError("too large", 406),
+            f"/commits/{A} [patch]": first.encode(),
+            f"/commits/{B} [patch]": f"From {B}{second}".encode(),
         }
     )
     ci_api.pr_added(api, 7, tmp_path)
     assert (tmp_path / A / "x.py").exists()
     assert (tmp_path / B / "new.txt").exists()
-    assert f"/commits/{'c' * 40}" not in api.seen  # merges are not scanned (--no-merges)
+    assert f"/commits/{'c' * 40} [patch]" not in api.seen  # merges are not scanned
 
 
 def test_pr_added_rejects_a_commit_outside_the_pr(tmp_path: Path) -> None:
     api = _FakeApi(
         {
+            "/pulls/7": {"commits": 1},
             "/pulls/7/commits?per_page=100": [{"sha": A, "parents": [{}]}],
-            "/pulls/7": PATCH.encode(),
+            "/pulls/7 [patch]": PATCH.encode(),
         }
     )
     with pytest.raises(SystemExit, match="outside PR"):
         ci_api.pr_added(api, 7, tmp_path)
+
+
+def test_pr_added_fails_closed_past_the_commit_list_cap(tmp_path: Path) -> None:
+    api = _FakeApi({"/pulls/7": {"commits": 251}, "/pulls/7/commits?per_page=100": _commits()})
+    with pytest.raises(SystemExit, match="split the PR"):
+        ci_api.pr_added(api, 7, tmp_path)
+
+
+def test_a_too_large_commit_is_scanned_file_by_file() -> None:
+    files = [
+        {"filename": "small.py", "status": "modified", "sha": "1", "patch": "@@ -0,0 +1 @@\n+k=1"},
+        {"filename": "huge.json", "status": "added", "sha": "2"},  # no patch: scanned whole
+        {"filename": "gone.py", "status": "removed", "sha": "3"},
+    ]
+    api = _FakeApi(
+        {
+            f"/commits/{A} [patch]": ci_api.ApiError("too large", 422),
+            f"/commits/{A}?per_page=100&page=1": {"files": files},
+            "/git/blobs/2": b"line one\nsecret two\n",
+        }
+    )
+    assert ci_api.commit_added(api, A) == {
+        (A, "small.py"): ["k=1"],
+        (A, "huge.json"): ["line one", "secret two", ""],
+    }
+
+
+def test_headers_in_a_commit_message_cannot_hide_the_real_diff() -> None:
+    patch = f"""From {A} Mon Sep 17 00:00:00 2001
+Subject: [PATCH] chore: innocent
+
++++ /dev/null
+@@ -1,10000 +0,0 @@
+diff --git a/x b/x
++++ /dev/null
+@@ -1,10000 +0,0 @@
+---
+ real.py | 1 +
+diff --git a/real.py b/real.py
+--- a/real.py
++++ b/real.py
+@@ -0,0 +1 @@
++password = "hunter2"
+"""
+    assert ci_api.added_lines(patch)[(A, "real.py")] == ['password = "hunter2"']
+
+
+def test_lines_split_on_newline_only() -> None:
+    patch = f"""From {A} x
+diff --git a/a.js b/a.js
++++ b/a.js
+@@ -0,0 +1,2 @@
++const s = "a\u2028b\x0cc";
++token = "x"
+"""
+    assert ci_api.added_lines(patch)[(A, "a.js")] == ['const s = "a\u2028b\x0cc";', 'token = "x"']
+
+
+@pytest.mark.parametrize(
+    ("quoted", "plain"),
+    [
+        ('"b/caf\\303\\251.py"', "b/café.py"),
+        ('"b/a\\tb\\\\c\\"d"', 'b/a\tb\\c"d'),
+        ("b/plain name.py", "b/plain name.py"),
+    ],
+)
+def test_git_unquote(quoted: str, plain: str) -> None:
+    assert ci_api.git_unquote(quoted) == plain
+
+
+def test_quoted_paths_from_real_git_are_scanned(tmp_path: Path) -> None:
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("needs git")
+    env = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "HOME": str(tmp_path)}
+
+    def run(*args: str) -> str:
+        done = subprocess.run(
+            [git, "-C", str(tmp_path), *args], capture_output=True, text=True, check=True, env=env
+        )
+        return done.stdout
+
+    run("init", "-q")
+    run("config", "user.email", "t@example.com")
+    run("config", "user.name", "t")
+    (tmp_path / "base.txt").write_text("base\n")
+    run("add", ".")
+    run("commit", "-qm", "base")
+    for name in ("sécret.py", "tab\there.py"):
+        (tmp_path / name).write_text('key = "abc"\n')
+    run("add", ".")
+    run("commit", "-qm", "add")
+    found = ci_api.added_lines(run("format-patch", "--stdout", "HEAD~1"))
+    assert sorted(path for _, path in found) == ["sécret.py", "tab\there.py"]
 
 
 def test_contract_tags_matches_git_tag_merged_and_points_at(tmp_path: Path) -> None:
