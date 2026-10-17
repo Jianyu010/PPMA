@@ -61,22 +61,84 @@ sys.stdout.buffer.write(b'x' * 200000 + b'\\nlast')
 
 
 @pytest.mark.anyio
-async def test_event_limit_fails_without_waiting_for_child_exit(
+async def test_an_event_past_the_cap_is_dropped_and_the_stream_carries_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """#514 review: an event past the cap is one the stream skips, not one that ends the ask.
+    The child is not killed over it, and the events on either side still arrive (#372)."""
     monkeypatch.setattr(process, "MAX_STDOUT_LINE", 1024)
+    lines: list[bytes] = []
     call = _call(
         tmp_path,
         """
-import sys, time
-sys.stdout.buffer.write(b'x' * 2000)
-sys.stdout.flush()
-time.sleep(30)
+import sys
+sys.stdout.buffer.write(b'first\\n')
+sys.stdout.buffer.write(b'x' * 2000 + b'\\n')
+sys.stdout.buffer.flush()
+sys.stdout.buffer.write(b'after\\n')
 """,
-        lambda line: None,
+        lines.append,
     )
-    with pytest.raises(process.OutputLimitError, match="event exceeds"):
-        await asyncio.wait_for(process.run_subprocess(call), timeout=8)
+    result = await asyncio.wait_for(process.run_subprocess(call), timeout=8)
+    assert lines == [b"first", b"after"], (
+        result.returncode,
+        result.stdout[:100],
+        result.stderr[:500],
+    )
+    assert result.dropped_events == 1
+    assert len(result.stdout) <= process.OUTPUT_TAIL
+
+
+@pytest.mark.anyio
+async def test_an_oversized_event_that_ends_the_stream_is_dropped_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An event past the cap with no newline after it is dropped at exit, not delivered."""
+    monkeypatch.setattr(process, "MAX_STDOUT_LINE", 1024)
+    lines: list[bytes] = []
+    call = _call(
+        tmp_path,
+        """
+import sys
+sys.stdout.buffer.write(b'first\\n')
+sys.stdout.buffer.write(b'y' * 2000)
+sys.stdout.buffer.flush()
+""",
+        lines.append,
+    )
+    result = await asyncio.wait_for(process.run_subprocess(call), timeout=8)
+    assert lines == [b"first"]
+    assert result.dropped_events == 1
+
+
+@pytest.mark.anyio
+async def test_a_dropped_event_is_never_buffered_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cap is what bounds the stream, so a dropped event must pass through, not accumulate:
+    a 4 MiB event under a 64 KiB cap cannot show a peak that a retained copy would."""
+    monkeypatch.setattr(process, "MAX_STDOUT_LINE", 64 * 1024)
+    lines: list[bytes] = []
+    call = _call(
+        tmp_path,
+        """
+import sys
+sys.stdout.buffer.write(b'first\\n')
+sys.stdout.buffer.write(b'x' * (4 * 1024 * 1024) + b'\\n')
+sys.stdout.buffer.flush()
+sys.stdout.buffer.write(b'after\\n')
+""",
+        lines.append,
+    )
+    tracemalloc.start()
+    try:
+        result = await asyncio.wait_for(process.run_subprocess(call), timeout=15)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert lines == [b"first", b"after"]
+    assert result.dropped_events == 1
+    assert peak < 2 * 1024 * 1024, f"the dropped 4 MiB event was held: peak {peak}"
 
 
 @pytest.mark.anyio

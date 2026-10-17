@@ -91,7 +91,8 @@ class StubRunner:
         if invocation.stdout_line is not None:
             for line in item.stdout.splitlines():
                 invocation.stdout_line(line)
-            return CompletedRun(item.returncode, b"", item.stderr)
+            # A real stream keeps a diagnostic tail and counts the events it dropped.
+            return CompletedRun(item.returncode, b"", item.stderr, item.dropped_events)
         return item
 
 
@@ -533,12 +534,32 @@ def test_streamed_events_supply_the_answer_not_the_diagnostic_tail() -> None:
     assert answer.usage.input_tokens == 1110
 
 
-def test_oversized_stream_event_is_a_permanent_failure() -> None:
-    from ppma.hyper_agent.adapters.agents._subprocess import OutputLimitError
+def test_an_event_past_the_stdout_cap_does_not_fail_the_ask(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """#514 review: a dropped oversized event is a warning, not the end of an answer — the
+    #372 rule the other adapters keep (an oversized body never fails the whole ask)."""
+    runner = StubRunner([CompletedRun(0, _stream(result=_result(text="seen")), b"", 1)])
+    with caplog.at_level("WARNING", logger="ppma.hyper_agent.adapters.agents.claude_code"):
+        answer = asyncio.run(_agent(runner).ask(_request(TextShape())))
+    assert answer.text == "seen"
+    assert "dropped 1 event(s) past the 32 MiB stdout cap" in caplog.text
 
-    runner = StubRunner([OutputLimitError("CLI stdout event exceeds 32 MiB")])
-    with pytest.raises(PermanentInferenceError, match="event exceeds 32 MiB"):
-        asyncio.run(_agent(runner).ask(_request(TextShape())))
+
+def test_a_streamed_pretty_printed_result_is_still_read() -> None:
+    """#514 review: a runner whose result is one JSON document over several lines still
+    answers, as the buffered path always did. Only the retained tail holds it."""
+    document = json.dumps(json.loads(_result(text="ok")), indent=2).encode("utf-8")
+
+    class _Pretty(StubRunner):
+        async def __call__(self, invocation: Invocation) -> CompletedRun:
+            assert invocation.stdout_line is not None
+            for line in document.splitlines():
+                invocation.stdout_line(line)
+            return CompletedRun(0, document, b"")
+
+    answer = asyncio.run(_agent(_Pretty([])).ask(_request(TextShape())))
+    assert answer.text == "ok"
 
 
 def test_the_provenance_names_the_attachments_the_agent_opened() -> None:

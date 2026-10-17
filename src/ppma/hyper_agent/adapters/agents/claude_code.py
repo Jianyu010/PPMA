@@ -61,10 +61,10 @@ from ppma.hyper_agent.adapters.agents._render import (
 )
 from ppma.hyper_agent.adapters.agents._sandbox import Sandboxer, SandboxUnavailable, sandboxed
 from ppma.hyper_agent.adapters.agents._subprocess import (
+    MAX_STDOUT_LINE,
     SCRUBBED_ENV,
     CompletedRun,
     Invocation,
-    OutputLimitError,
     Runner,
     run_subprocess,
     scrub_env,
@@ -228,9 +228,7 @@ class ClaudeCodeAgent:
 
     async def _invoke(self, invocation: Invocation, task: str) -> CompletedRun:
         try:
-            return await self._run(invocation)
-        except OutputLimitError as exc:
-            raise PermanentInferenceError(f"claude code task={task}: {exc}") from exc
+            run = await self._run(invocation)
         except TimeoutError as exc:
             raise TransientInferenceError(
                 f"claude code task={task} timed out after {invocation.timeout:g}s"
@@ -239,6 +237,14 @@ class ClaudeCodeAgent:
             raise PermanentInferenceError(
                 f"claude code task={task} could not start {self._command!r}: {type(exc).__name__}"
             ) from exc
+        if run.dropped_events:
+            _LOG.warning(
+                "claude code task=%s dropped %d event(s) past the %d MiB stdout cap",
+                task,
+                run.dropped_events,
+                MAX_STDOUT_LINE // (1024 * 1024),
+            )
+        return run
 
     def _parse(
         self, run: CompletedRun, transcript: _Transcript | None = None
@@ -249,6 +255,12 @@ class ClaudeCodeAgent:
             if transcript is None
             else (transcript.result, transcript.opened)
         )
+        if result is None:
+            # A stream can still carry the result as one pretty-printed document, which no
+            # single line parses as; the buffered path has always tolerated that, so this one
+            # must too (#372). The retained tail is where such a document survives, and if it
+            # is too long to have survived, nothing here parsed it anyway.
+            result = _whole_document(run.stdout)
         if result is None:
             tail = run.stderr.decode("utf-8", errors="replace").strip()[-_STDERR_TAIL:]
             raise PermanentInferenceError(
@@ -293,13 +305,17 @@ def _transcript(stdout: bytes) -> tuple[Mapping[str, Any] | None, frozenset[str]
         transcript.feed(line)
     result = transcript.result
     if result is None:  # one result document over several lines (pretty-printed)
-        try:
-            whole = json.loads(stdout)
-        except ValueError:
-            whole = None
-        if isinstance(whole, Mapping) and _is_result(whole):
-            result = whole
+        result = _whole_document(stdout)
     return result, transcript.opened
+
+
+def _whole_document(stdout: bytes) -> Mapping[str, Any] | None:
+    """The result of a transcript that is one JSON document over several lines, not events."""
+    try:
+        whole = json.loads(stdout)
+    except ValueError:
+        return None
+    return whole if isinstance(whole, Mapping) and _is_result(whole) else None
 
 
 class _Transcript:

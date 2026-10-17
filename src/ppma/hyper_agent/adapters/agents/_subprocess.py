@@ -6,6 +6,9 @@ child and re-raises ``TimeoutError`` for the agent to classify as transient.
 
 The child leads its own session and process group, so a kill reaches everything it started (a
 tool-using agent's grandchildren, the sandbox wrapper's child), not only the direct child (#164).
+
+A streamed event longer than ``MAX_STDOUT_LINE`` is dropped, not fatal: the stream is bounded, and
+the ask keeps its answer (see the constant).
 """
 
 from __future__ import annotations
@@ -42,27 +45,33 @@ class Invocation:
 
 @dataclass(frozen=True, slots=True)
 class CompletedRun:
-    """Exit code and output bytes (bounded diagnostic tails when streaming)."""
+    """Exit code and output bytes (bounded diagnostic tails when streaming).
+
+    ``dropped_events`` counts the events past ``MAX_STDOUT_LINE`` the stream skipped. No answer
+    is built from their payloads, but a drop is worth saying out loud, so the agent logs it.
+    """
 
     returncode: int
     stdout: bytes
     stderr: bytes
+    dropped_events: int = 0
 
 
 Runner = Callable[[Invocation], Awaitable[CompletedRun]]
 
 OUTPUT_TAIL = 64 * 1024
 MAX_STDOUT_LINE = 32 * 1024 * 1024
-"""Streaming retains a diagnostic tail and at most one bounded JSON event, never a transcript."""
-
-
-class OutputLimitError(ValueError):
-    """A CLI event exceeds the bounded streaming parser's capacity."""
+"""The longest event the stream buffers before it gives up on that event; past it the event is
+dropped and the stream carries on. Nothing in an answer is built from an event's payload: the
+result and the Read metadata are small, so an event this long is a tool result echoing a file,
+and failing the ask over one of those would throw the whole answer away — the #372 rule the
+other adapters keep (an oversized body never fails the ask).
+"""
 
 
 async def _stream_output(
     process: asyncio.subprocess.Process, call: Invocation
-) -> tuple[bytes, bytes]:
+) -> tuple[bytes, bytes, int]:
     assert process.stdin is not None
     assert process.stdout is not None
     assert process.stderr is not None
@@ -78,9 +87,13 @@ async def _stream_output(
         finally:
             process.stdin.close()
 
+    dropped = 0
+
     async def read(reader: asyncio.StreamReader, *, lines: bool) -> bytes:
+        nonlocal dropped
         tail = bytearray()
         pending = bytearray()
+        over = False  # this event is past the cap: its payload stays out of memory
         while chunk := await reader.read(64 * 1024):
             tail.extend(chunk)
             del tail[:-OUTPUT_TAIL]
@@ -89,14 +102,19 @@ async def _stream_output(
             parts = chunk.split(b"\n")
             for index, part in enumerate(parts):
                 # Bound the line before copying it; readline's default 64 KiB limit is too small.
-                if len(pending) + len(part) > MAX_STDOUT_LINE:
-                    raise OutputLimitError("CLI stdout event exceeds 32 MiB")
-                pending.extend(part)
-                if index < len(parts) - 1:
-                    assert call.stdout_line is not None
-                    call.stdout_line(bytes(pending))
+                if over or len(pending) + len(part) > MAX_STDOUT_LINE:
+                    if not over:
+                        dropped += 1
+                    over = True
+                else:
+                    pending.extend(part)
+                if index < len(parts) - 1:  # the event ended
+                    if not over:
+                        assert call.stdout_line is not None
+                        call.stdout_line(bytes(pending))
                     pending.clear()
-        if lines and pending:
+                    over = False
+        if lines and pending and not over:
             assert call.stdout_line is not None
             call.stdout_line(bytes(pending))
         return bytes(tail)
@@ -108,7 +126,7 @@ async def _stream_output(
     tasks = (writer, stdout, stderr, waiter)
     try:
         await asyncio.gather(*tasks)
-        return stdout.result(), stderr.result()
+        return stdout.result(), stderr.result(), dropped
     finally:
         for task in tasks:
             task.cancel()
@@ -218,16 +236,17 @@ async def run_subprocess(call: Invocation) -> CompletedRun:
         **creation,
     )
     try:
-        operation = (
-            process.communicate(call.stdin)
-            if call.stdout_line is None
-            else _stream_output(process, call)
-        )
-        stdout, stderr = await asyncio.wait_for(operation, call.timeout)
+        if call.stdout_line is None:
+            stdout, stderr = await asyncio.wait_for(process.communicate(call.stdin), call.timeout)
+            dropped = 0
+        else:
+            stdout, stderr, dropped = await asyncio.wait_for(
+                _stream_output(process, call), call.timeout
+            )
     except BaseException:
         await _stop_tree(process)
         raise
-    return CompletedRun(process.returncode or 0, stdout, stderr)
+    return CompletedRun(process.returncode or 0, stdout, stderr, dropped)
 
 
 def scrub_env(environ: Mapping[str, str]) -> dict[str, str]:
