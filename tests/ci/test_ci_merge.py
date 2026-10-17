@@ -77,6 +77,14 @@ def test_a_failed_front_leaves_the_queue_and_the_next_moves() -> None:
     assert _actions(steps) == [("unqueue", 8), ("update", 9)]
 
 
+def test_a_green_up_to_date_pr_merges_while_the_front_is_judged() -> None:
+    """Merges do not wait for the front, so a front that is never judged holds nothing back."""
+    front = _pull(8, gate="pending", labels=(QUEUE,))
+    assert _actions(plan([front, _pull(5), _pull(6, behind=True)], can_update=True)) == [
+        ("merge", 5)
+    ]
+
+
 def test_a_front_behind_again_is_updated_first() -> None:
     front = _pull(8, behind=True, labels=(QUEUE,))
     steps = plan([_pull(5, behind=True), front], can_update=True)
@@ -208,6 +216,12 @@ def test_apply_merges_pinned_to_the_head_and_dispatches_the_release() -> None:
     ]
 
 
+def test_with_the_merge_token_the_push_starts_the_release_itself() -> None:
+    gh = FakeGitHub([_api_pull(5, files=["contracts/pyproject.toml"])])
+    apply(gh, [Step("merge", 5, "a" * 40, "green")], "run", dispatch_release=False)
+    assert gh.writes == [("PUT", "/pulls/5/merge", {"merge_method": "merge", "sha": "a" * 40})]
+
+
 def test_apply_updates_and_queues() -> None:
     gh = FakeGitHub([_api_pull(5)])
     apply(gh, [Step("update", 5, "a" * 40, "behind")], "run")
@@ -217,9 +231,11 @@ def test_apply_updates_and_queues() -> None:
     ]
 
 
-def test_a_refused_merge_is_commented_not_raised() -> None:
+def test_a_refused_merge_is_commented_once_per_head_not_raised() -> None:
     gh = FakeGitHub([_api_pull(5)], refuse_merge=True)
     apply(gh, [Step("merge", 5, "a" * 40, "green")], "run")
+    apply(gh, [Step("merge", 5, "a" * 40, "green")], "run")
+    assert len(gh.comments[5]) == 1
     assert "could not merge" in gh.comments[5][0]
     assert "workflows" in gh.comments[5][0]
 

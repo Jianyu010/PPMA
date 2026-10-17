@@ -15,7 +15,9 @@ One run looks at every open PR into ``main`` and takes at most one step of a sma
 - **update**: then (or when nothing could merge) the oldest eligible PR with a green
   ``merge-gate`` that is behind ``main`` gets ``update-branch``, the label ``merge-queue``, and is
   the front of the queue: its new head is judged again by tier 1 and the review (or a person's
-  ``ready``), and no other PR is updated while the front is waiting. A front that is no longer
+  ``ready``), and no other PR is updated while the front is waiting. Merges do not wait for the
+  front: a PR that is already green and up to date merges at once (the front is then updated
+  again), so a front that is never judged cannot hold green PRs back. A front that is no longer
   eligible, or whose gate failed, leaves the queue;
 - **conflict**: a PR (not a draft, no ``hold``) that conflicts with ``main`` runs no tier 1 at
   all (GitHub starts no ``pull_request`` workflow for it), so it gets one comment per head asking
@@ -25,8 +27,9 @@ One run looks at every open PR into ``main`` and takes at most one step of a sma
   asking its author to update the branch. A PR that needs a person's ``ready`` is never updated by
   the merger (an update drops ``ready``); it gets the same comment.
 
-After a merge it dispatches ``release-contracts.yml`` when the PR touched ``contracts/``, because a
-merge made with the workflow's token starts no push workflow (#443).
+After a merge with the workflow's token it dispatches ``release-contracts.yml`` when the PR touched
+``contracts/``, because such a merge starts no push workflow (#443); a merge with the merge token
+pushes to ``main`` and starts the release's own push trigger.
 
 ``--dry-run`` reads everything and prints the steps it would take, writing nothing. ``plan`` is a
 pure function of the PRs' facts, so the queue's rules are tested without GitHub.
@@ -58,6 +61,7 @@ RELEASE_WORKFLOW = "release-contracts.yml"
 RELEASE_PATHS = ("contracts/",)
 BEHIND_MARK = "<!-- ci-merge:behind sha={sha} -->"
 CONFLICT_MARK = "<!-- ci-merge:conflict sha={sha} -->"
+REFUSED_MARK = "<!-- ci-merge:refused-{action} sha={sha} -->"
 
 
 @dataclass(frozen=True)
@@ -215,8 +219,19 @@ def _commented(gh: GitHub, number: int, mark: str) -> bool:
     return any(mark in str(c.get("body") or "") for c in gh.pages(f"/issues/{number}/comments"))
 
 
-def apply(gh: GitHub, steps: list[Step], run_url: str) -> None:
-    """Take the planned steps; a refused merge or update is commented, not raised."""
+def _comment_once(gh: GitHub, number: int, mark: str, text: str) -> None:
+    """Comment ``text`` with ``mark`` unless a comment with ``mark`` is already there."""
+    if not _commented(gh, number, mark):
+        gh.comment(number, f"{text}\n\n{mark}")
+
+
+def apply(gh: GitHub, steps: list[Step], run_url: str, *, dispatch_release: bool = True) -> None:
+    """Take the planned steps; a refused merge or update is commented once per head, not raised.
+
+    ``dispatch_release``: dispatch the contracts release after a merge that touched
+    ``contracts/``. Only a merge made with the workflow's token needs it; a merge with the merge
+    token pushes to ``main`` and so starts the release's own push trigger (#443).
+    """
     for step in steps:
         n = step.number
         if step.action == "unqueue":
@@ -229,46 +244,52 @@ def apply(gh: GitHub, steps: list[Step], run_url: str) -> None:
             try:
                 gh.call("PUT", f"/pulls/{n}/merge", {"merge_method": "merge", "sha": step.sha})
             except urllib.error.HTTPError as exc:
-                gh.comment(
+                _comment_once(
+                    gh,
                     n,
+                    REFUSED_MARK.format(action="merge", sha=step.sha),
                     f"The merger could not merge `{step.sha[:7]}` ({exc.code}: {_reason(exc)}). "
                     f"A person merges it by hand while `{CONTEXT}` is green. [Run]({run_url})",
                 )
                 continue
-            files = gh.files(n)
-            if any(path.startswith(RELEASE_PATHS) for path in files):
-                gh.call(
-                    "POST",
-                    f"/actions/workflows/{RELEASE_WORKFLOW}/dispatches",
-                    {"ref": BASE},
-                )
+            if dispatch_release and any(path.startswith(RELEASE_PATHS) for path in gh.files(n)):
+                try:
+                    gh.call(
+                        "POST",
+                        f"/actions/workflows/{RELEASE_WORKFLOW}/dispatches",
+                        {"ref": BASE},
+                    )
+                except urllib.error.HTTPError as exc:  # the daily schedule releases it anyway
+                    print(f"merge: could not dispatch {RELEASE_WORKFLOW} ({exc.code})")
         elif step.action == "update":
             try:
                 gh.call("PUT", f"/pulls/{n}/update-branch", {"expected_head_sha": step.sha})
             except urllib.error.HTTPError as exc:
-                gh.comment(
-                    n, f"The merger could not update the branch ({exc.code}). [Run]({run_url})"
+                _comment_once(
+                    gh,
+                    n,
+                    REFUSED_MARK.format(action="update", sha=step.sha),
+                    f"The merger could not update the branch ({exc.code}). [Run]({run_url})",
                 )
                 continue
             gh.call("POST", f"/issues/{n}/labels", {"labels": [QUEUE]})
         elif step.action == "conflict":
-            mark = CONFLICT_MARK.format(sha=step.sha)
-            if not _commented(gh, n, mark):
-                gh.comment(
-                    n,
-                    f"This PR conflicts with `{BASE}`, so GitHub runs none of its `pull_request` "
-                    f"checks (tier 1) and nothing can pass it. Merge `{BASE}` into the branch and "
-                    f"resolve the conflict. [Run]({run_url})\n\n{mark}",
-                )
-        elif step.action == "notify":
-            mark = BEHIND_MARK.format(sha=step.sha)
-            if _commented(gh, n, mark):
-                continue
-            gh.comment(
+            _comment_once(
+                gh,
                 n,
+                CONFLICT_MARK.format(sha=step.sha),
+                f"This PR conflicts with `{BASE}`, so GitHub runs none of its `pull_request` "
+                f"checks (tier 1) and nothing can pass it. Merge `{BASE}` into the branch and "
+                f"resolve the conflict. [Run]({run_url})",
+            )
+        elif step.action == "notify":
+            _comment_once(
+                gh,
+                n,
+                BEHIND_MARK.format(sha=step.sha),
                 f"`{CONTEXT}` is green but the branch is behind `{BASE}`, so the merger waits. "
                 f"Update the branch (merge `{BASE}` into it); the new head is judged again "
-                f"(a PR that needs `{LABEL}` needs it again). [Run]({run_url})\n\n{mark}",
+                f"(a PR that needs `{LABEL}` needs it again). [Run]({run_url})",
             )
 
 
@@ -297,7 +318,7 @@ def main(argv: list[str] | None = None) -> int:
     if not steps:
         print("merge: nothing to do")
     if not args.dry_run:
-        apply(gh, steps, run_url)
+        apply(gh, steps, run_url, dispatch_release=not can_update)
     return 0
 
 

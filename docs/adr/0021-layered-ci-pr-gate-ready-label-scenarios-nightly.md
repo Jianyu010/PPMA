@@ -271,12 +271,13 @@ releases. This amendment says how, and what each step replaces.
   because an update drops `ready`; it is told to update instead. (b) A branch update or a merge made
   with the workflow's `GITHUB_TOKEN` starts no workflows, so an updated branch would never be judged
   again. Updating therefore needs a token the owner provides (`PPMA_MERGE_TOKEN`, a fine-grained
-  token with contents, pull requests, issues and workflows write on this repository); without it the
-  merger merges with the workflow token and comments once per head on behind PRs. A merge with the
-  workflow token also starts no push workflow on `main`, so the merger dispatches the contracts
-  release itself. (c) GitHub starts no `pull_request` workflow for a PR that conflicts with its
-  base, so such a PR would sit with no tier 1 at all; the merger comments once per head asking for
-  `main` to be merged in.
+  token on this repository with read and write on contents, pull requests, issues, actions and
+  workflows, and read on commit statuses); without it the merger merges with the workflow token and
+  comments once per head on behind PRs. A merge with the workflow token also starts no push workflow
+  on `main`, so after such a merge the merger dispatches the contracts release itself (a merge with
+  the merge token starts the release's own push trigger). (c) GitHub starts no `pull_request`
+  workflow for a PR that conflicts with its base, so such a PR would sit with no tier 1 at all; the
+  merger comments once per head asking for `main` to be merged in.
 - **Point 3 (#442).** The `soak` job is in `nightly.yml` but runs only when the owner sets the
   repository variable `SOAK_NIGHTLY=true` (or a dispatch asks for it). The owner's choice of
   model was still open while it was built, so everything is a repository variable, with these

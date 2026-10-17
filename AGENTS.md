@@ -516,8 +516,8 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   label it `merge-queue` (nothing else moves while it is re-judged). Drafts and `hold` are
   skipped; CI-sensitive, ADR or invariant changes need `ready`. Updating needs the owner's
   `PPMA_MERGE_TOKEN` (a push with the workflow token starts no workflows); without it a behind PR
-  gets one comment per head, and so does a PR that conflicts with `main` (it runs no tier 1). After
-  merging a `contracts/` change it dispatches the release.
+  gets one comment per head, and so does a PR that conflicts with `main` (it runs no tier 1). After a
+  merge of a `contracts/` change with the workflow token it dispatches the release.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
