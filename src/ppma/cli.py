@@ -1,10 +1,12 @@
 """The ``ppma`` command: ``ppma serve`` runs PPMA; ``--profile fake`` runs the mock (ADR-0031).
 
+``ppma export`` writes the owner's readable copy of a space (#462, ADR-0035).
 ``ppma backup <path>`` copies the data directory, ``ppma restore <path>`` puts a copy back into
 an empty one (#461).
 """
 
 import argparse
+import asyncio
 import logging
 import sys
 from pathlib import Path
@@ -21,8 +23,10 @@ from ppma.bootstrap.backups import (
     restore_into,
 )
 from ppma.bootstrap.data_dir import DataDir, DataDirInUse, default_data_dir
+from ppma.bootstrap.export import NoDataDir, export_space
 from ppma.bootstrap.trust import TRUST_LEVELS, parse_cleared
 from ppma.bootstrap.wiring import AGENTS
+from ppma.runtime.observe.export import PLAINTEXT_NOTICE
 from ppma.runtime.timers.backup import DEFAULT_INTERVAL
 
 
@@ -176,7 +180,23 @@ def main(argv: list[str] | None = None) -> int:
         help=f"Seconds between automatic backups (default {DEFAULT_INTERVAL:g}).",
     )
     _backup_commands(commands)
+    export = commands.add_parser(
+        "export",
+        help="Write a readable copy of a space (a zip of JSON and files; not encrypted).",
+        description=(
+            "Write everything PPMA holds about a space to a zip of JSON and files "
+            "(docs/specs/export-format.md). Works while the server runs. " + PLAINTEXT_NOTICE
+        ),
+    )
+    export.add_argument("path", type=Path, help="Where to write the zip.")
+    export.add_argument("--space", default="me", help="The space to export (default: me).")
+    export.add_argument(
+        "--data-dir", type=Path, help="Read this data directory instead of ~/.local/share/ppma."
+    )
+    export.add_argument("--force", action="store_true", help="Replace an existing file.")
     args = parser.parse_args(argv)
+    if args.command == "export":
+        return _export(args)
     if args.command in {"backup", "restore"}:
         return _run_backup_command(args)
     if args.command == "serve":
@@ -227,6 +247,24 @@ def main(argv: list[str] | None = None) -> int:
             backup_interval=args.backup_interval,
         )
         uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+    return 0
+
+
+def _export(args: argparse.Namespace) -> int:
+    print(f"ppma export: {PLAINTEXT_NOTICE}", file=sys.stderr)
+    try:
+        manifest = asyncio.run(
+            export_space(args.path, space=args.space, data_dir=args.data_dir, overwrite=args.force)
+        )
+    except (NoDataDir, FileExistsError) as exc:
+        print(f"ppma export: {exc}", file=sys.stderr)
+        return 1
+    counts = manifest["counts"]
+    print(
+        f"Exported space {args.space!r} to {args.path}: {counts['entries']} entries, "
+        f"{counts['events']} events, {counts['files']} files "
+        f"(export_version {manifest['export_version']})."
+    )
     return 0
 
 

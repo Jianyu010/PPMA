@@ -73,6 +73,7 @@ from ppma.hyper_agent.ports.harness import Harness
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.lanes import DEFAULT_RETRY, RetryPolicy
 from ppma.runtime.observe.activity import ActivityBoard
+from ppma.runtime.observe.export import Exporter
 from ppma.runtime.observe.owed import OwedAnswers
 from ppma.runtime.observe.tap import CursorPool, LedgerTap
 from ppma.runtime.service import Runtime
@@ -177,6 +178,7 @@ class Wired:
     views: Views
     tap: LedgerTap
     activity: ActivityBoard
+    exporter: Exporter
 
 
 def _wire(
@@ -230,13 +232,9 @@ def _wire(
             except Exception:
                 logger.warning("a commit observer failed; the commit stands", exc_info=True)
 
+    file_store = files if files is not None else InMemoryFileStore(clock=clock)
     committer = Committer(
-        ledger,
-        state,
-        clock=clock,
-        observe=observe,
-        ids=new_ulid,
-        files=files if files is not None else InMemoryFileStore(clock=clock),
+        ledger, state, clock=clock, observe=observe, ids=new_ulid, files=file_store
     )
     wired = wire_core(
         committer,
@@ -268,7 +266,8 @@ def _wire(
         retry=LLM_LANE_RETRY if live else DEFAULT_RETRY,
         backups=backups,
     )
-    return Wired(runtime, wired.core, wired.views, tap, activity)
+    exporter = Exporter(state, ledger, file_store, wired.views, clock=clock)
+    return Wired(runtime, wired.core, wired.views, tap, activity, exporter)
 
 
 def _app(
@@ -317,6 +316,7 @@ def _app(
             tap=wired.tap,
             activity=wired.activity,
             inference=inference,
+            exporter=wired.exporter,
             backup=wired.runtime.backups.snapshot if wired.runtime.backups else None,
         ),
         engine_settings=engine_settings,
