@@ -370,17 +370,28 @@ def test_no_api_call_is_made_after_the_deadline() -> None:
 
 
 class _SlowGitHub(FakeGitHub):
-    """A sweep whose time runs out in the middle of a PR."""
+    """A sweep whose time runs out in the middle of a PR (or while listing them)."""
+
+    def __init__(self, listing: bool = False) -> None:
+        super().__init__()
+        self.listing = listing
+
+    def open_pulls(self) -> list[dict[str, Any]]:
+        assert self.deadline is not None  # the listing runs under the deadline
+        if self.listing:
+            raise BudgetSpent("GET /pulls")
+        return super().open_pulls()
 
     def gate_description(self, sha: str) -> str:
         raise BudgetSpent("GET /commits/x/status")
 
 
-def test_a_sweep_that_runs_out_mid_pr_stops_cleanly() -> None:
-    gh = _SlowGitHub()
-    sweep(gh, REQUIRED, "run")
-    assert gh.posted == []
-    assert gh.deadline is None
+def test_a_sweep_that_runs_out_stops_cleanly() -> None:
+    for listing in (False, True):
+        gh = _SlowGitHub(listing)
+        sweep(gh, REQUIRED, "run")
+        assert gh.posted == []
+        assert gh.deadline is None
 
 
 class _ManyPulls(FakeGitHub):
@@ -419,6 +430,11 @@ def test_a_base_change_without_ready_resets_only_an_auto_green_gate() -> None:
     }
     assert guard(gh, event, REQUIRED, "run") is False
     assert gh.posted == [(SHA, "pending", "automatic route: " + BASE_CHANGED)]
+    gh = FakeGitHub()
+    gh.gates[SHA] = AUTO_SUCCESS  # read just before revoke failed the gate
+    gh.runs = [{**GREEN[0], "conclusion": "failure"}, GREEN[1]]
+    assert guard(gh, event, REQUIRED, "run") is False
+    assert [state for _, state, _ in gh.posted] == ["pending", "failure"]
     gh = FakeGitHub()
     gh.gates[SHA] = "`check` failed on this commit"  # revoke's failure is not hidden by pending
     assert guard(gh, event, REQUIRED, "run") is False

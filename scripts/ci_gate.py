@@ -482,12 +482,13 @@ def sweep(gh: GitHub, required: list[str], run_url: str, budget_s: float = SWEEP
     left over every time.
     """
     start = time.monotonic()
-    pulls = sorted(gh.open_pulls(), key=lambda p: int(p["number"]))
-    if pulls:
-        first = int(time.time() // SWEEP_SLOT_S) % len(pulls)
-        pulls = pulls[first:] + pulls[:first]
-    gh.deadline = start + budget_s + SWEEP_GRACE_S
+    gh.deadline = start + budget_s + SWEEP_GRACE_S  # listing the PRs counts too
+    pull: dict[str, Any] = {"number": "none"}
     try:
+        pulls = sorted(gh.open_pulls(), key=lambda p: int(p["number"]))
+        if pulls:
+            first = int(time.time() // SWEEP_SLOT_S) % len(pulls)
+            pulls = pulls[first:] + pulls[:first]
         for index, pull in enumerate(pulls):
             if time.monotonic() >= start + budget_s:
                 print(f"auto: sweep budget spent; {len(pulls) - index} PR(s) left over")
@@ -534,6 +535,11 @@ def guard(gh: GitHub, event: dict[str, Any], required: list[str], run_url: str) 
         # other state (a failure from revoke, a pending gate) already blocks the merge and stays.
         if "base" in (event.get("changes") or {}) and gh.gate_description(sha) == AUTO_SUCCESS:
             gh.status(sha, "pending", f"{AUTO_PENDING}{BASE_CHANGED}", run_url)
+            # revoke may have failed the gate between the read and this write; a failed tier-1
+            # check is complete before revoke runs, so reading it now puts the failure back on top.
+            failed = [p for p in tier1_problems(gh.check_runs(sha), required) if "concluded" in p]
+            if failed:
+                gh.status(sha, "failure", f"{failed[0]}; fix it and push", run_url)
         return False
     if action in ("synchronize", "reopened", "edited"):
         gh.status(sha, "pending", WAITING)
