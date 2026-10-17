@@ -141,7 +141,7 @@ def test_installed_desktop_uses_hot_swappable_settings_and_keyring() -> None:
     install = (repo / "scripts" / "install.sh").read_text(encoding="utf-8")
     project = (repo / "pyproject.toml").read_text(encoding="utf-8")
     assert 'AGENT="configured"' in install
-    assert '"agent": "$AGENT"' in install
+    assert '"$AUTH" "$AGENT"' in install  # always written into desktop.json's "agent"
     assert "old_agent=" not in install
     assert '--with "keyring>=25.0"' in install
     assert '"keyring>=25.0"' not in project  # uv --locked stays reproducible

@@ -684,6 +684,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   newer candidate; no candidate opens a "release owed" issue. `ready` on it is the release: the
   merger merges it and dispatches the job, and `publish` tags the PR's head `ppma-vX.Y.Z` and
   publishes the GitHub Release.
+- 2026-10-18 — **Install channels (#527, ADR-0021 Amendment 4 point 6)**: `scripts/install.sh`
+  installs the newest `ppma-v*` tag by default (`PPMA_CHANNEL=stable`; `main` with a warning until
+  the first tag), `PPMA_CHANNEL=main` the rolling version, `PPMA_REF` an exact ref. Tags are listed
+  with the clone's own access (gh, then git over https, then ssh); `--print-ref` only resolves.
+  `desktop.json` records `install` (channel, ref, version, commit), merged so the app's own
+  settings (`backup_dir`, trust) survive an upgrade. The installer ships itself into the app; the
+  tray shows the version and channel and *Update* re-runs it, detached, for that channel
+  (`desktop/update.js`). An install from before channels updates from `main`.
 
 ## 3. Read before working
 
@@ -861,6 +869,7 @@ uv run ppma serve --profile fake     # local backend: v0 Core on the fake agent 
 uv run ppma backup DIR | restore DIR  # copy the data dir / restore into an empty one (#461)
 open http://127.0.0.1:8765/app/      # PPMA's GUI, served by that backend (?sample=1 for samples)
 PPMA_SOURCE=. sh scripts/install.sh  # install this tree as the desktop app (macOS/Linux)
+sh scripts/install.sh                # the newest ppma-v* tag (PPMA_CHANNEL=main: rolling; PPMA_REF pins)
 make hygiene | secrets               # tier 1 PR rules (needs gh) / secrets scan (needs gitleaks)
 make nightly                         # tier 5 locally: tier 1 on main
 uv run ppma export me.zip            # the owner's readable copy of space `me` (plaintext zip)

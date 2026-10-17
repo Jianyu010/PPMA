@@ -415,6 +415,15 @@ the end, to review the evidence and merge one PR. A release nobody merges blocks
   on the PR's head, the proved candidate plus the bump, so what is tagged is what the nightly ran,
   not the merge commit with whatever else reached `main` meanwhile. (d) The first release
   lists no PRs ("everything on `main`"); the version goes from `0.0.0` to `0.1.0`.
+- **Point 6, install channels (#527).** `scripts/install.sh` resolves `PPMA_CHANNEL` (`stable`, the
+  default, or `main`) before it fetches; `PPMA_REF` and `PPMA_SOURCE` outrank it. `stable` is the
+  highest `ppma-vX.Y.Z` (pre-release names ignored), listed with the access the clone uses: `gh
+  api` when gh is logged in, else `git ls-remote` over https, then ssh (the repo is private). No
+  listing fails the install; an empty one installs `main` with a warning. `desktop.json` records
+  `install`: channel, ref, version, commit and time. The installer copies itself into the desktop
+  app; the tray shows the version and channel (with the commit off stable) and *Update* re-runs
+  that copy, detached, for the same channel. The app does not poll for newer versions; updating is
+  the person's click. An install made before channels updates from `main`, which it was on.
 
 ## Amendment 5 (Proposed 2026-10-18, #523)
 
