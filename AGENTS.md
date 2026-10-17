@@ -364,6 +364,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `ModelProvenance.opened` names the attachments it opened (kept in the cassette), and an unopened
   picture is logged as a warning. The OpenAI-compatible adapter sends pictures as `image_url`
   parts. The soak's diet app logs `diet.meal_logged` (kcal, items) with a real CC0 photo attached.
+- 2026-10-17 — **An answer survives a failed intake (#385)**: when the model stage fails for good
+  on a `command.outcome` or a mission report, the failure is recorded as before, and in the same
+  commit the facade still keeps what needs no model: the calibration label, the answered work
+  record, the expiry-timer discard (the dispatch record for a report) and a wake on the answered
+  work. The expiry no longer records `no_outcome` for a command the app answered.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
