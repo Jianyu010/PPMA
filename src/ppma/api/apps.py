@@ -1,5 +1,6 @@
 """Thin owner-only GUI routes; the bridge manages native connections over HTTP."""
 
+import logging
 from collections.abc import Sequence
 from typing import Protocol
 
@@ -10,6 +11,8 @@ from ppma_bridge.models import AppCandidate, AppLink, LinkRequest
 
 from ppma.api.local import LOCAL_SPACE
 from ppma.runtime.observe.liveness import Liveness
+
+logger = logging.getLogger(__name__)
 
 
 class Apps(Protocol):
@@ -45,11 +48,18 @@ def apps_router(
         """The bridge reports a link's metadata only, so the ledger's projection is its status.
 
         Every card the owner sees goes through here, whether it was just linked or listed, so the
-        POST response cannot disagree with the GET the Apps page reads next.
+        POST response cannot disagree with the GET the Apps page reads next. The overlay is
+        best-effort: a ledger read that fails costs the card its freshness only, because a route
+        that failed instead would report a link that did happen as an error to retry.
         """
         if liveness is None or card.status == "not_supported":
             return card
-        return card.model_copy(update=await liveness.snapshot(LOCAL_SPACE, card.app_id))
+        try:
+            update = await liveness.snapshot(LOCAL_SPACE, card.app_id)
+        except Exception:
+            logger.warning("Could not read the status of %s", card.app_id, exc_info=True)
+            return card
+        return card.model_copy(update=update)
 
     @router.get("/_local/apps")
     async def listed() -> list[AppLink]:
