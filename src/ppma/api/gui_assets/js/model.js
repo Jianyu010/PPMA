@@ -49,17 +49,24 @@ export function renderModel(root) {
   const state = { loaded: false, main: null, system1: null, s1Enabled: false, busy: null, message: null };
 
   const load = async () => {
+    let live = false;
     try {
       const views = await engines.list();
-      state.main = views.find((v) => v.slot === "main") ?? null;
-      state.system1 = views.find((v) => v.slot === "system1") ?? null;
-      state.s1Enabled = Boolean(state.system1?.kind);
+      live = sources.engines.mode === "live";
+      if (live) {
+        state.main = views.find((v) => v.slot === "main") ?? null;
+        state.system1 = views.find((v) => v.slot === "system1") ?? null;
+        state.s1Enabled = Boolean(state.system1?.kind);
+        state.message = null;
+      }
     } catch (error) {
       state.message = { slot: "main", tone: "error", text: describe(error) };
     }
-    // The form starts from what is saved, never from a default: Save must not change the kind.
-    form.main.kind = state.main?.kind ?? "claude-code";
+    // Re-authentication must not discard unsaved URL, model, key or kind.
+    if (!state.loaded) form.main.kind = state.main?.kind ?? "claude-code";
     state.loaded = true;
+    if (pollTimer !== null) window.clearInterval(pollTimer);
+    pollTimer = null;
     draw();
     // Refresh only the status light: never redraw or reset unsaved URL/key input.
     // Stop the timer as soon as the settings sheet is hidden or replaced.
@@ -107,6 +114,7 @@ export function renderModel(root) {
       };
       pollTimer = window.setInterval(tick, 1000);
     }
+    return live;
   };
 
   let tokenDraft = "";
@@ -135,10 +143,12 @@ export function renderModel(root) {
     h(
       "div",
       { class: "note" },
-      h("strong", {}, "Preview. "),
-      "HyperAgent isn't connected (",
-      sources.engines.reason,
-      "), so settings cannot be saved or tested. Open PPMA from its desktop app, then retry Save.",
+      h("strong", {}, sources.engines.reason?.includes("no setup token")
+        ? "Local authorization required. " : "Preview. "),
+      sources.engines.reason?.includes("no setup token")
+        ? "This browser has no PPMA owner credential. Use the PPMA desktop app, or connect with a local setup token (advanced)."
+        : "HyperAgent settings are unavailable (" + sources.engines.reason
+          + "). Save and Test connection require the running configured PPMA service.",
       !hasSetupToken() && !showTokenEntry && h("button", {
         class: "btn", type: "button",
         onclick: () => { showTokenEntry = true; draw(); },
@@ -155,7 +165,13 @@ export function renderModel(root) {
           if (!tokenDraft.trim()) return;
           setSetupToken(tokenDraft.trim());
           tokenDraft = "";
-          await load();
+          if (!(await load())) {
+            // Wrong credentials or an unavailable server must not trap the
+            // user with a hidden token input and no way to retry.
+            setSetupToken(null);
+            showTokenEntry = true;
+            draw();
+          }
         } }, "Connect to local PPMA"),
       ),
     );
@@ -387,6 +403,9 @@ export function renderModel(root) {
 
   draw();
   load();
+  return () => {
+    if (pollTimer !== null) window.clearInterval(pollTimer);
+  };
 }
 
 function describe(error, kind) {
