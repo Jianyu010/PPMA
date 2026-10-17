@@ -6,6 +6,8 @@ import { ago, fill, h, icon } from "./dom.js";
 const KIND_ICON = { notification: "bell", question: "ask", brief: "brief" };
 
 export function renderFeed(root, { openApps, linked = () => 0 }) {
+  // linked() is null until the app list first answers: the feed then shows no empty state yet,
+  // so a returning user never sees "Link your apps" flash before their apps are known.
   let items = [];
   const openWhy = new Set();
   const reasons = new Map(); // id -> Promise<Explanation>, so redraws don't refetch
@@ -63,7 +65,9 @@ export function renderFeed(root, { openApps, linked = () => 0 }) {
     h("section", { class: "feed-section" }, h("h2", { class: "section-title" }, title), list.map(card));
 
   const emptyState = () =>
-    linked() > 0
+    linked() === null
+      ? h("div", { class: "empty quiet", "aria-busy": "true" })
+      : linked() > 0
       ? h(
           "div",
           { class: "empty quiet" },

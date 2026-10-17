@@ -159,7 +159,7 @@ async function boot() {
   drawStatus();
 
   // With an app linked, the home screen splits: the orbit of linked apps left, the feed right.
-  let linked = 0;
+  let linked = null; // unknown until the orbit's first app list
   const feedView = renderFeed(feedRoot, { openApps: () => openSheet("apps"), linked: () => linked });
   renderOrbit(orbitRoot, {
     openApps: () => openSheet("apps"),

@@ -25,7 +25,7 @@ export function renderOrbit(root, { onCount, openApps }) {
   let svg = null;
   let field = null;
   let caption = null;
-  let count = 0;
+  let count = null; // null until the first app list
 
   const mount = () => {
     svg = document.createElementNS(SVG, "svg");
@@ -86,8 +86,9 @@ export function renderOrbit(root, { onCount, openApps }) {
       fill(node.name, link.name);
     });
     for (const [id, node] of nodes) if (!seen.has(id)) node.leaving = true;
+    const first = count === null;
     count = links.length;
-    if (count > 0) onCount(count);
+    if (count > 0 || (first && nodes.size === 0)) onCount(count);
     if (field) {
       field.setAttribute(
         "aria-label",
@@ -185,6 +186,11 @@ export function renderOrbit(root, { onCount, openApps }) {
     try {
       next = await apps.list();
     } catch {
+      // The first read failed: say "no apps" so the home shows its empty state, not a blank.
+      if (shown === null) {
+        shown = "[]";
+        onCount(0);
+      }
       return;
     }
     const json = JSON.stringify(next.map((l) => [l.app_id, l.name, l.status, l.status_detail]));
