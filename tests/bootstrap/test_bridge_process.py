@@ -46,3 +46,40 @@ async def test_bridge_process_migrates_safe_metadata_and_closes(
     finally:
         await host.close()
     assert child.returncode == 0
+
+
+class _DeadChild:
+    """A child that exited before it could bind, as a lost port race leaves it."""
+
+    returncode = 1
+    stdin = None
+
+    async def wait(self, timeout: float | None = None) -> int:
+        return 1
+
+
+@pytest.mark.anyio
+async def test_bridge_process_retries_a_child_that_died_before_it_bound(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PPMA_NATIVE_DIR", str(tmp_path / "native"))
+    monkeypatch.delenv("PPMA_BRIDGE_URL", raising=False)
+    spawn = asyncio.create_subprocess_exec
+    ports: list[str] = []
+
+    async def start(*args: Any, **kwargs: Any) -> Any:
+        ports.append(args[args.index("--port") + 1])
+        if len(ports) == 1:
+            return _DeadChild()
+        return await spawn(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
+    host = BridgeProcess(tmp_path / "ppma")
+    try:
+        proxy = BridgeProxy(host.endpoint)
+        assert await proxy.list_links() == []
+    finally:
+        await host.close()
+    assert len(ports) == 2, "a child that died at startup is started again"
+    assert ports[0] != ports[1], "the retry reserves a fresh port, not the one it lost"
