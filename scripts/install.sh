@@ -223,10 +223,12 @@ unzip -q "$CACHE_DIR/$ZIP" -d "$WORK/electron"
 copy_shell() { # $1 = resources dir
   rm -rf "$1/app" "$1/default_app.asar"
   mkdir -p "$1/app"
-  cp "$SRC/desktop/package.json" "$SRC/desktop/main.js" "$SRC/desktop/preload.js" "$SRC/desktop/sidecar.js" "$SRC/desktop/logfile.js" "$SRC/desktop/backup.js" \
-    "$SRC/desktop/update.js" "$SRC/desktop/trayTemplate.png" "$SRC/desktop/trayTemplate@2x.png" "$1/app/"
+  # Every module by glob, not by name: the tray's update runs the installer of the version being
+  # replaced, which must still copy a module the fetched main.js requires (and a pinned older ref
+  # lacks the newer ones).
+  cp "$SRC/desktop/package.json" "$SRC/desktop"/*.js "$SRC/desktop"/trayTemplate*.png "$1/app/"
   # The installer itself, so the app can update within its channel (tray -> Update PPMA).
-  cp "$SRC/scripts/install.sh" "$1/app/install.sh"
+  if [ -f "$SRC/scripts/install.sh" ]; then cp "$SRC/scripts/install.sh" "$1/app/install.sh"; fi
 }
 
 if [ "$PLATFORM" = darwin ]; then

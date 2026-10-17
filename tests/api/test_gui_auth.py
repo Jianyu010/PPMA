@@ -129,11 +129,13 @@ def test_the_shell_reads_the_token_the_server_reads(tmp_path: Path) -> None:
 
 def test_the_installer_copies_every_module_the_shell_requires() -> None:
     install = (DESKTOP.parent / "scripts" / "install.sh").read_text(encoding="utf-8")
+    # By glob, so an older installer (the tray's update runs the one being replaced) still copies
+    # a module a newer main.js requires.
+    assert '"$SRC/desktop"/*.js' in install
     for source in ("main.js", "preload.js", "sidecar.js"):
         for target in re.findall(r'require\("\./([^"]+)"\)', (DESKTOP / source).read_text()):
             name = target if target.endswith(".js") else f"{target}.js"
-            assert f'"$SRC/desktop/{name}"' in install, f"install.sh does not copy {name}"
-    assert '"$SRC/desktop/sidecar.js"' in install
+            assert (DESKTOP / name).is_file(), f"{source} requires {name}, which is not in desktop/"
 
 
 def test_installed_desktop_uses_hot_swappable_settings_and_keyring() -> None:
