@@ -23,6 +23,7 @@ from ppma.core.commit import PPMA_TRIGGER_FAILED, command_id
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, DecisionKind, Delta
 from ppma.core.facade.commits import Commit, decision, decision_kind
+from ppma.core.flow import state as flow_state
 from ppma.core.records import SYSTEM_SPACE
 from ppma.storage.ports.read import StateRecord
 
@@ -76,6 +77,7 @@ class Wake:
             # while the model is thinking must rerun the ask, not pass the pre-commit check.
             before = await self._surface_versions(space)
             manifests = await self._manifest_versions()
+            flows = await flow_state.versions(self._commit.state, space)
             proposal = await self._commander.wake(space, woke_by)
             snapshot: dict[str, int | None] = {}
             for key in proposal.relied_on:
@@ -93,6 +95,7 @@ class Wake:
                     wakes,
                     snapshot,
                     manifests=manifests,
+                    flows=flows,
                     trigger=trigger,
                     extra=extra,
                 )
@@ -125,6 +128,7 @@ class Wake:
         snapshot: dict[str, int | None],
         *,
         manifests: dict[str, int],
+        flows: dict[str, int],
         trigger: str,
         extra: WakeInput,
     ) -> Handled:
@@ -162,7 +166,15 @@ class Wake:
             if (issued.commands or proposal.plans) and await self._manifest_versions() != manifests:
                 # An app re-registered while the model was thinking: its tools may have changed.
                 raise ReliedOnChanged
+            if (
+                issued.commands or proposal.plans or proposal.dispatch or proposal.flow_pending
+            ) and await flow_state.versions(self._commit.state, space) != flows:
+                # The owner changed a clearance or a label: rule 13 must see the new answer.
+                raise ReliedOnChanged
             deltas: list[Delta] = [*extra.deltas, *consumed, *plan_result.deltas]
+            if proposal.flow_pending:
+                current = await flow_state.load(self._commit.state, space)
+                deltas.extend(flow_state.pending_deltas(proposal.flow_pending, current, at=now))
             seen = {record.id: record for record in proposal.work}
             deltas.extend(
                 self._commit.work_delta(record) for record in closed(seen.values(), seen, at=now)

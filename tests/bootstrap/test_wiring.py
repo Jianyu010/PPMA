@@ -10,6 +10,8 @@ from ppma.bootstrap import build
 from ppma.core.plugins.records import PluginKind, plugin_key
 from ppma.core.records import SYSTEM_SPACE
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
+from ppma.hyper_agent.ports.trust import TrustLevel
 from ppma.runtime.lanes import DEFAULT_RETRY, RetryPolicy
 
 GUIDE_KEY = plugin_key(PluginKind("guide"), "guide")
@@ -71,7 +73,10 @@ def test_a_handed_in_agent_answers_every_question(tmp_path: Path) -> None:
     agent = FakeAgent()
     app = build("default", data_dir=tmp_path / "data", agent_instance=agent)
     tally = app.state.core._events._asks._agent
-    assert tally._inner is agent, "the handed-in agent, behind the call tally (PPMA#324)"
+    cleared = tally._inner
+    assert isinstance(cleared, ClearedAgent), "behind the engine trust check (ADR-0033)"
+    assert cleared.inner is agent, "the handed-in agent, behind the call tally (PPMA#324)"
+    assert cleared.trust.level is TrustLevel.LOCAL
 
 
 def test_build_wires_the_core_on_the_fake_agent(tmp_path: Path) -> None:
@@ -85,10 +90,12 @@ def test_build_wires_the_core_on_the_fake_agent(tmp_path: Path) -> None:
     assert isinstance(core, EpistemicCore)
     agent = core._events._asks._agent
     assert isinstance(agent, RoutingAgent)
-    assert isinstance(agent._default, FakeAgent)
+    assert isinstance(agent._default, ClearedAgent)
+    assert isinstance(agent._default.inner, FakeAgent)
+    assert agent._default.trust.cleared == {"health", "financial", "personal"}
 
 
-def test_cli_serve_defaults_to_the_default_path_on_the_fake_agent(
+def test_cli_serve_defaults_to_the_default_path_on_configured_engines(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import uvicorn
@@ -105,7 +112,7 @@ def test_cli_serve_defaults_to_the_default_path_on_the_fake_agent(
     monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
     assert cli.main(["serve"]) == 0
     assert seen["profile"] == "default"
-    assert seen["agent"] == "fake"
+    assert seen["agent"] == "configured"
     assert seen["inference"] == "live"
     assert "core" not in seen
 
@@ -118,9 +125,53 @@ def test_the_claude_code_agent_hides_ppmas_config_dir() -> None:
     from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 
     agent = build_agent("claude-code", clock=lambda: datetime.now(UTC))
-    inner = agent._default  # type: ignore[attr-defined]
+    cleared = agent._default  # type: ignore[attr-defined]
+    assert isinstance(cleared, ClearedAgent)
+    assert (cleared.trust.level, cleared.trust.cleared) == (TrustLevel.CLOUD, frozenset())
+    inner = cleared.inner
     assert isinstance(inner, ClaudeCodeAgent)
     assert OWNER_TOKEN_PATH.expanduser().parent in inner.hidden
+
+
+def test_live_claude_code_runs_each_mission_in_a_confined_process(tmp_path: Path) -> None:
+    """#164: no agent process reads the data dir; a mission gets file tools in its workspace."""
+    from ppma.api.auth import OWNER_TOKEN_PATH
+    from ppma.bootstrap.wiring import MISSION_TOOLS
+    from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
+    from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
+    from ppma.hyper_agent.adapters.harnesses import AskHarness, WorkspaceHarness
+
+    data = tmp_path / "data"
+    app = build("default", data_dir=data, agent="claude-code")
+    hidden = {OWNER_TOKEN_PATH.expanduser().parent, data}
+    cleared = app.state.local.inference.__self__._inner._inner._default
+    assert isinstance(cleared, ClearedAgent)
+    assert cleared.trust.level is TrustLevel.CLOUD
+    asker = cleared.inner
+    assert isinstance(asker, ClaudeCodeAgent)
+    assert set(asker.hidden) == hidden
+
+    harness = app.state.runtime._harness
+    assert isinstance(harness, WorkspaceHarness)
+    workspace = data / "sandbox" / "d-1"
+    counted: Any = harness._agent_for(type("Envelope", (), {"workspace": workspace})())
+    assert counted._tally is app.state.local.inference.__self__, "counted in the shared tally"
+    mission = counted._inner
+    assert isinstance(mission, CallPolicyAgent)
+    gate = mission._inner
+    assert isinstance(gate, ClearedAgent), "the mission's engine is behind the trust check"
+    assert gate.trust.level is TrustLevel.CLOUD
+    inner = gate.inner
+    assert isinstance(inner, ClaudeCodeAgent)
+    assert set(inner.hidden) == hidden
+    assert inner._cwd == workspace
+    assert inner._tools == MISSION_TOOLS
+    assert "Bash" not in MISSION_TOOLS
+
+    # Record and replay keep the one-ask harness, so the cassette sees the mission's ask.
+    recorded = build("fake", agent="claude-code", inference="record", cassette=tmp_path / "c.json")
+    assert isinstance(recorded.state.runtime._harness, AskHarness)
+    assert isinstance(build("fake", agent="fake").state.runtime._harness, AskHarness)
 
 
 def test_only_a_live_agent_sits_behind_the_call_policy(tmp_path: Path) -> None:

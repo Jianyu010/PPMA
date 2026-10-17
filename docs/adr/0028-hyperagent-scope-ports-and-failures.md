@@ -98,7 +98,7 @@ redesign than this ADR; it would need its own).
    also carries the **union** of the labels of everything that informed it. An engine must be
    cleared for every label in that union (mixed context is never reduced to one label). This
    is a port change under decision 2, made with #159. Until it lands, the Core's gate is the only
-   check.
+   check. *(Landed 2026-10-17 with ADR-0033: `ports/trust.py`, `ClearedAgent`.)*
 
 9. **The conformance kit is the admission test.** An adapter is part of PPMA when it passes the
    kit (#161) in `make check`: answer shapes, the one re-ask, failure classes, honesty, budget.

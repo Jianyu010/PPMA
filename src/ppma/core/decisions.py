@@ -13,6 +13,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
+from ppma.core.surface.entry import EventSource
 from ppma.hyper_agent.ports.harness import Budget, ContextItem
 
 
@@ -83,6 +84,12 @@ class DispatchRequest:
     deadline: datetime | None = None
     sources: tuple[str, ...] = ()
     """The surface entries the dispatch serves (its ``about``, spec §8.6)."""
+    flow_sources: tuple[EventSource, ...] = ()
+    """The events whose information the dispatch carries (ADR-0033): its entries' and its wake's.
+    The mission's report shapes entries as these, not as a PPMA event."""
+    sensitivity: frozenset[str] | None = None
+    """The labels of ``flow_sources``: what the mission's engine must be cleared for (#159).
+    ``None`` (a record that predates it) counts as every sensitive label."""
 
 
 @dataclass(frozen=True, slots=True)

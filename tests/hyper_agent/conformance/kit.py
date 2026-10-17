@@ -32,6 +32,8 @@ R6 spent    an engine that reports its money or token cap reached raises ``Budge
             (permanent; ADR-0028 §5), never a plain permanent error.
 R7 no retry an adapter tries one engine call: a transient failure is raised even when a second
             call would have answered (the call policy retries, never the adapter; ADR-0028 §6).
+R8 trust    sensitivity labels never change an adapter's answer; behind ``ClearedAgent`` a request
+            the engine is not cleared for is refused with ``NotClearedError`` (ADR-0033).
 
 Every check raises ``AssertionError`` with a clear message on a violation.
 """
@@ -40,13 +42,14 @@ from __future__ import annotations
 
 import asyncio
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from enum import StrEnum
 from typing import Any, Protocol
 
 import pytest
 
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.ports import (
     Agent,
     AnswerShape,
@@ -57,12 +60,15 @@ from ppma.hyper_agent.ports import (
     Attachment,
     BudgetExhaustedError,
     ContextBlock,
+    EngineTrust,
     InferenceError,
     JsonShape,
+    NotClearedError,
     OptionsShape,
     PermanentInferenceError,
     Task,
     TextShape,
+    TrustLevel,
     is_transient,
 )
 
@@ -437,6 +443,24 @@ def check_no_own_retry(agent_factory: ScriptedAgentFactory) -> None:
     _expect_failure(agent, _request(JsonShape(SCHEMA)), transient=True, label="no retry")
 
 
+def check_trust(agent_factory: ScriptedAgentFactory) -> None:
+    """R8 (ADR-0033): sensitivity labels never change an adapter's answer, and behind the trust
+    check a request the engine is not cleared for is refused, permanently, before it is sent."""
+    stamped = replace(_request(JsonShape(SCHEMA)), sensitivity=frozenset({"health"}))
+    answer = _ask(agent_factory(EngineScript.ok_json(VALID_JSON)), stamped)
+    assert answer.json == VALID_JSON, "trust: a stamped request answers like any other"
+    cloud = ClearedAgent(
+        agent_factory(EngineScript.ok_json(VALID_JSON)), EngineTrust.of(TrustLevel.CLOUD)
+    )
+    with pytest.raises(NotClearedError, match="health"):
+        _ask(cloud, stamped)
+    cleared = ClearedAgent(
+        agent_factory(EngineScript.ok_json(VALID_JSON)),
+        EngineTrust.of(TrustLevel.CLOUD, ["health"]),
+    )
+    assert _ask(cleared, stamped).json == VALID_JSON, "trust: a cleared request goes through"
+
+
 class AgentConformance:
     """The ``ask``-port conformance suite; subclass it and override ``agent_factory``.
 
@@ -489,6 +513,10 @@ class AgentConformance:
         """R7: one engine call per ask attempt; the call policy retries, not the adapter."""
         check_no_own_retry(agent_factory)
 
+    def test_trust(self, agent_factory: ScriptedAgentFactory) -> None:
+        """R8: labels are inert to the adapter; the trust check refuses what is not cleared."""
+        check_trust(agent_factory)
+
 
 __all__ = [
     "CHOSEN_OPTION",
@@ -514,4 +542,5 @@ __all__ = [
     "check_one_reask",
     "check_options_shape",
     "check_text_shape",
+    "check_trust",
 ]

@@ -397,10 +397,63 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   ports; the Claude Code CLI's `error_max_budget_usd` raises it. Kit rules R6 (spent) and R7 (no
   own retry). No rate limits on engine calls (ADR-0028 Amendment 1); money budgets per space are
   still open on #157.
+- 2026-10-17 — **Flow policy (ADR-0033 Proposed, #178, #137 phase 3)**: sensing is open, egress is
+  cleared. Manifests label event types (`sensitivity`: `health`, `financial`, `personal`,
+  `general`; unlabelled counts as all three sensitive ones); every entry records the `(app, type)`
+  of the events that shaped it (`shaped_by`, Core-only). Fixed Core rule 13: a command, or a plan
+  step, whose flow carries a label its target app is not cleared for is withheld as unmet, and an
+  undecided pair is listed as pending; the owner pins clearances and labels on owner-only
+  `/v0/spaces/{space}/flow` routes (contract, unreleased). Information back to its own app and
+  `general` information need no clearance. Also fixed: a dispatch decided in an earlier wake
+  round of one surface change was never started (`Handled.queued`).
+- 2026-10-17 — **Rule 12 after the live check (#262, ADR-0032 Amendment 1, accepted)**: a `ui.*` command
+  may name an unplaced entry in `premises` (the model's own ask issues; no Core notice); an
+  unplaced response changes no existing entry (the Core drops every verb that takes one); the Core
+  episode claims what the event says; `unplaced` is a short noun phrase. The Core notice stays one
+  per wake for now (owner); batching across events comes later.
+- 2026-10-17 — **Missions run outside PPMA's process (#164, ADR-0029 decision 8)**: with live
+  `--agent claude-code` a mission is a Claude Code process with file tools only (`Read`, `Write`,
+  `Edit`, `Glob`, `Grep`) in its workspace (`WorkspaceHarness`), in an OS sandbox
+  (`_sandbox.confined`) that hides PPMA's config and data dirs and allows writes only to the
+  workspace and the CLI's own state; the user's home is closed except the CLI's binary and login
+  (no `~/.ssh`, no Documents). A timeout or a mission's deadline kills the agent's whole
+  process group. Every agent child now also cannot read the data dir. Record/replay and the other
+  agents keep `AskHarness`.
+- 2026-10-17 — **Same identity reinforces (#389)**: before applying an `observe`, the Core compares
+  the record's normalised `identity_hint` fields with the active entries of its category and, on a
+  match with no other shared field that differs, reinforces that entry instead of observing a
+  duplicate — another app's or the user's record included, since adding evidence is open to every
+  actor. Profile categories only (two lunches share an `episode` hint), and never when the record
+  would make an app or user entry stronger than the held one (an app's own record of an
+  inference). `core.surface.identity` holds the pure key and match; `ingestor.applying` does the
+  redirect against the working entries, so two observes of one identity in one answer make one
+  entry (the observe's links are dropped). The jurisdiction framing and spec §6.3 carry the same
+  rule; no contract change. An unplaced response (rule 12, `new_only`)
+  is never redirected onto a held entry.
+- 2026-10-17 — **Engine trust levels (#159, ADR-0033)**: every ask and dispatch envelope carries
+  the sensitivity labels of what informed it (`AskRequest.sensitivity`, also on blocks,
+  attachments, `ContextItem` and `DispatchEnvelope`; unstamped counts as every sensitive label).
+  Each engine sits behind `ClearedAgent`, which refuses with `NotClearedError` (permanent, nothing
+  sent) a request its trust level is not cleared for; the Core records it like any failed ask.
+  `ppma serve --agent-trust {local,approved-cloud,cloud} --agent-clear LABELS` (desktop:
+  `agent_trust`/`agent_clear`); defaults: `fake` is local (all labels), every other engine cloud
+  (`general` only; a local model too, until the owner says `--agent-trust local`), so a live
+  install refuses health context until the owner clears it. `make soak` clears all labels (synthetic data). An ingest commit now retries
+  as often as any model-free handler (8, was 3: a user's event could be recorded as failed).
+- 2026-10-17 — **ADR-0033 accepted (owner)**: flow policy, sensitivity labels, clearances and
+  engine trust are decided; #178 (green light for real personal data) is closed. Left for later:
+  the bridge's outbound re-check (#137), ask-once in the inbox (#286), `limited` clearances.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
   before merge" is a convention: a private repo on a personal Free account has no rulesets (ADR-0021).
+
+- 2026-10-17 — **GUI engine wiring (#289)**: `ppma serve` selects saved main/S1 engines through a stable `Agent.ask` proxy on the durable default path. Local owner-only settings/test routes, native keychain credentials (including an explicit WSL-to-Windows vault transport), live hot switching and offline Core/import regression tests are wired. The fake profile remains offline. Details: `docs/specs/hyperagent-runtime-settings.md`.
+
+- 2026-10-17 — **Availability review fixes (#404)**: transition writes release the projection
+  lock; polls stay serialized. Local settle retries observation errors and times out on
+  persistent failure. The Apps router's observer is optional. Projection cursors remain
+  process-local: each restart rebuilds from the ledger history.
 
 ## 3. Read before working
 
@@ -564,6 +617,7 @@ make lint | types | arch | test      # individual steps of the gate
 make fmt                             # auto-fix formatting and lint
 make contracts                       # re-export contracts/generated/ (contracts-check verifies)
 uv run ppma serve                    # the real path: SQLite in ~/.local/share/ppma (--data-dir DIR)
+uv run ppma serve --agent claude-code --agent-clear health,personal  # what the engine may see (ADR-0033)
 uv run ppma serve --profile fake     # local backend: v0 Core on the fake agent (app-dev mock)
 open http://127.0.0.1:8765/app/      # PPMA's GUI, served by that backend (?sample=1 for samples)
 PPMA_SOURCE=. sh scripts/install.sh  # install this tree as the desktop app (macOS/Linux)

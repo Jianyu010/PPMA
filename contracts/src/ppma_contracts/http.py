@@ -17,6 +17,13 @@ from ppma_contracts.converse import CONVERSE_FRAME_ADAPTER, ConverseRequest
 from ppma_contracts.dispatches import DispatchList, DispatchView
 from ppma_contracts.envelope import Message
 from ppma_contracts.explain import Explanation
+from ppma_contracts.flow import (
+    Clearance,
+    ClearanceRequest,
+    FlowPolicy,
+    LabelRequest,
+    LabelSetting,
+)
 from ppma_contracts.ingest import IngestResult, MessageBatch
 from ppma_contracts.manifest import AppManifest, ManifestReceipt
 from ppma_contracts.memory import MemoryView, MemoryViewList
@@ -169,6 +176,35 @@ ROUTES: tuple[Route, ...] = (
         response_model=Explanation,
         status_code=200,
         errors=(401, 403, 404),
+    ),
+    Route(
+        method="GET",
+        path="/v0/spaces/{space}/flow",
+        operation_id="get_flow_policy",
+        summary="Read the space's flow policy: clearances, labels, pending flows; owner only.",
+        response_model=FlowPolicy,
+        status_code=200,
+        errors=(401, 403),
+    ),
+    Route(
+        method="PUT",
+        path="/v0/spaces/{space}/flow/clearances/{label}/{target}",
+        operation_id="set_clearance",
+        summary="Pin whether a sensitivity label may reach a target app; owner only.",
+        request_model=ClearanceRequest,
+        response_model=Clearance,
+        status_code=200,
+        errors=(401, 403, 422),
+    ),
+    Route(
+        method="PUT",
+        path="/v0/spaces/{space}/flow/labels/{type}",
+        operation_id="set_flow_label",
+        summary="Set the sensitivity label of an event type in this space; owner only.",
+        request_model=LabelRequest,
+        response_model=LabelSetting,
+        status_code=200,
+        errors=(401, 403, 422),
     ),
 )
 

@@ -101,8 +101,10 @@ Decide what these records do to PPMA's memory, using the verbs offered.
 
 For each record, work out whether it is new, more evidence for an existing entry, a change to
 one, in conflict with one, or not worth keeping. Match records to existing entries by meaning,
-not wording ("Alex" may be an entry about a tennis partner). Keep detail only where it will
-matter; often the topic is worth an entry and the details are not.
+not wording ("Alex" may be an entry about a tennis partner). An entry with the same category,
+the same identity fields and no detail that differs is the same thing: reinforce it, even when
+it is another app's record or the user's (anyone may add evidence), and never observe it again.
+Keep detail only where it will matter; often the topic is worth an entry and the details are not.
 
 Then ask what in this **deviates** from what PPMA holds: a goal being missed, a pattern broken, a
 preference contradicted, something unusual or urgent. A deviation is worth a situation entry of
@@ -120,9 +122,10 @@ Apply only verbs that are listed, with their arguments. Give each a short reason
 RESPONDS_ADDITION = """\
 Last, ask whether this event **responds to** something PPMA did: a reply to a message or an
 invitation, an answer to a question, a confirmation of a booking. If it does, and neither surface
-nor the open work shows PPMA doing that, say what it takes for granted in `unplaced`, one line
-each ("an invitation sent on the user's behalf"). Do not apply verbs as if the earlier action
-had happened."""
+nor the open work shows PPMA doing that, list in `unplaced` what it takes for granted, each as a
+short noun phrase ("an invitation sent on the user's behalf"); give your reasoning in the
+rationale, not there. When you list anything in `unplaced`, apply no verb to existing entries
+because of this event: only `observe` what it says."""
 """The single-event addition to the jurisdiction framing (prompts doc §3, rule 12, #262)."""
 
 JURISDICTION_QUESTION = "Which verb applications do these records call for, and what deviates?"

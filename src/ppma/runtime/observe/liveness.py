@@ -18,7 +18,11 @@ logger = logging.getLogger(__name__)
 
 
 class Liveness:
-    """One observer per Runtime; a projection cursor avoids rescanning ledger history."""
+    """One observer per Runtime, rebuilding its projection from the ledger on restart.
+
+    The in-memory cursor avoids repeat scans within a run only. Startup reads the
+    full history of each known space, so its cost grows with the ledger size.
+    """
 
     def __init__(
         self,
@@ -43,6 +47,7 @@ class Liveness:
         self._upstream: dict[tuple[str, str], AppStatusPayload] = {}
         self._lost: dict[tuple[str, str], datetime] = {}
         self._lock = asyncio.Lock()
+        self._poll_lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
 
     async def _read(self, space: str) -> None:
@@ -84,45 +89,48 @@ class Liveness:
 
     async def poll(self) -> None:
         """Record transitions only, including loss of streams remembered across a restart."""
-        async with self._lock:
-            listening = self.delivery.listening
-            now = self.clock()
-            for space, app in set(self._stream) | set(listening):
-                key = (space, app)
-                previous = self._stream.get(key)
-                if key in listening:
-                    self._lost.pop(key, None)
-                    state = "ok"
-                    since = now
-                    reason = "Authenticated command stream connected."
-                else:
-                    since = self._lost.setdefault(key, now)
-                    if (now - since).total_seconds() < self.grace:
+        async with self._poll_lock:
+            keys = set(self._stream) | set(self.delivery.listening)
+            for space, app in keys:
+                async with self._lock:
+                    listening = self.delivery.listening
+                    now = self.clock()
+                    key = (space, app)
+                    previous = self._stream.get(key)
+                    if key in listening:
+                        self._lost.pop(key, None)
+                        state = "ok"
+                        since = now
+                        reason = "Authenticated command stream connected."
+                    else:
+                        since = self._lost.setdefault(key, now)
+                        if (now - since).total_seconds() < self.grace:
+                            continue
+                        state = "disconnected"
+                        reason = "No command stream after the disconnect grace period."
+                    if previous is not None and previous.state == state:
                         continue
-                    state = "disconnected"
-                    reason = "No command stream after the disconnect grace period."
-                if previous is not None and previous.state == state:
-                    continue
-                status = StreamStatus(
-                    app=app,
-                    state=state,
-                    reason=reason,
-                    since=since,
-                    initial=previous is None and state == "ok",
-                )
-                message = Message(
-                    id=new_ulid(),
-                    kind=Kind.EVENT,
-                    type=STREAM_STATUS,
-                    space=space,
-                    source=Source(app="ppma", app_version="0.0.0"),
-                    occurred_at=now,
-                    payload=status.model_dump(mode="json"),
-                )
+                    status = StreamStatus(
+                        app=app,
+                        state=state,
+                        reason=reason,
+                        since=since,
+                        initial=previous is None and state == "ok",
+                    )
+                    message = Message(
+                        id=new_ulid(),
+                        kind=Kind.EVENT,
+                        type=STREAM_STATUS,
+                        space=space,
+                        source=Source(app="ppma", app_version="0.0.0"),
+                        occurred_at=now,
+                        payload=status.model_dump(mode="json"),
+                    )
                 # Trusted observation enters the same record-and-route seam; HTTP ingress
                 # still rejects every PPMA-originated event submitted by an app.
                 await self.doorbell.record(space, message)
-                self._stream[key] = status
+                async with self._lock:
+                    await self._read(space)
 
     async def snapshot(self, space: str, app: str) -> dict[str, Any]:
         """Return the latest committed observations; an upstream failure survives reconnect."""

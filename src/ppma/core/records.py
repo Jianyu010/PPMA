@@ -11,7 +11,10 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
+from pydantic import ValidationError
+
 from ppma.core.decisions import BasisRef, DecisionKind, Delta, DispatchRequest
+from ppma.core.surface.entry import UNKNOWN_SOURCE, EventSource
 from ppma.hyper_agent.ports.harness import Budget, ContextItem
 from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.explain import BasisItem
@@ -150,6 +153,8 @@ def dispatch_request_fields(request: DispatchRequest) -> dict[str, Any]:
         "stop_conditions": list(request.stop_conditions),
         "deadline": request.deadline.isoformat() if request.deadline is not None else None,
         "sources": list(request.sources),
+        "flow_sources": [source.model_dump() for source in request.flow_sources],
+        "sensitivity": (sorted(request.sensitivity) if request.sensitivity is not None else None),
     }
 
 
@@ -178,9 +183,24 @@ def dispatch_request(value: Mapping[str, Any]) -> DispatchRequest | None:
             stop_conditions=tuple(str(c) for c in value.get("stop_conditions", ())),
             deadline=datetime.fromisoformat(deadline) if isinstance(deadline, str) else None,
             sources=tuple(str(s) for s in value.get("sources", ())),
+            flow_sources=flow_sources(value),
+            sensitivity=_sensitivity(value.get("sensitivity")),
         )
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, ValidationError):
         return None
+
+
+def _sensitivity(value: Any) -> frozenset[str] | None:
+    return frozenset(str(label) for label in value) if isinstance(value, list) else None
+
+
+def flow_sources(value: Mapping[str, Any]) -> tuple[EventSource, ...]:
+    """The event sources a dispatch record carries; none (or a record that predates them) is
+    unknown, so a report never shapes an entry that counts as carrying nothing."""
+    kept = value.get("flow_sources")
+    if not isinstance(kept, list) or not kept:
+        return (UNKNOWN_SOURCE,)
+    return tuple(EventSource.model_validate(item) for item in kept)
 
 
 def decision_delta(

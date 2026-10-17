@@ -17,6 +17,11 @@ Both serve the loopback ``/_local`` observation routes (``ppma.api.local``). Eve
 wrapped in a ``TallyAgent``, so ``/_local/status`` reports live calls against cassette hits;
 startup logs the inference mode and the cassette's record count (PPMA#324). A live agent sits
 behind the call policy, just inside the tally (``CallPolicyAgent``; ADR-0028 §6).
+
+No agent child process may read the config dir or the data dir. With live ``--agent
+claude-code`` a mission runs in its own confined Claude Code process with file tools
+(``wiring.mission_harness``, #164); record and replay keep ``AskHarness`` so the cassette sees the
+mission's ask.
 """
 
 import logging
@@ -38,12 +43,16 @@ from ppma.api.app import create_app
 from ppma.api.auth import Authenticator, DevTokenAuth, StrictAuth, owner_token
 from ppma.api.local import LocalState
 from ppma.bootstrap.data_dir import DataDir, default_data_dir
+from ppma.bootstrap.engine_runtime import EngineManager, SecretStore
 from ppma.bootstrap.suite_guide import load_guide
+from ppma.bootstrap.trust import engine_trust
 from ppma.bootstrap.wiring import (
+    AGENT_HIDDEN_PATHS,
     AGENTS,
     build_agent,
     is_live,
     load_plugin_dir,
+    mission_harness,
     wire_core,
 )
 from ppma.core.calibration import FixedCalibrator
@@ -56,8 +65,10 @@ from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.agents.tally import TallyAgent
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import Agent
+from ppma.hyper_agent.ports.harness import Harness
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.lanes import DEFAULT_RETRY, RetryPolicy
 from ppma.runtime.observe.activity import ActivityBoard
@@ -177,6 +188,7 @@ def _wire(
     calibrator: FixedCalibrator | None = None,
     plugins: Sequence[PluginSeed] = (),
     live: bool = False,
+    harness: Harness | None = None,
 ) -> Wired:
     """Wire one server: the Core, its views and harness, a Runtime over the stores, observers.
 
@@ -186,7 +198,7 @@ def _wire(
     ``agent`` answers every model question (plan 2026-10-16 §9.2); a missing one is the fake
     agent. The plug-in seeds are the Core's: it registers them on every start (``Core.start``).
     The tap, the activity board and the owed answers observe every commit and serve the
-    loopback ``/_local`` routes.
+    loopback ``/_local`` routes. ``harness`` runs missions (default: ``AskHarness`` over the agent).
     """
     ledger: InMemoryEventLedger | SqliteEventLedger
     state: InMemoryStateStore | SqliteStateStore
@@ -231,6 +243,7 @@ def _wire(
         clock=clock,
         ids=new_ulid,
         plugins=plugins,
+        harness=harness,
     )
     parking = sleep if isinstance(sleep, ParkingSleep) else ParkingSleep(sleep or default_sleep)
     activity = ActivityBoard(clock=clock, state=state)
@@ -259,6 +272,7 @@ def _app(
     auth: Authenticator,
     data_dir: DataDir | None = None,
     inference: Callable[[], Any] | None = None,
+    engine_settings: EngineManager | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -289,6 +303,8 @@ def _app(
         auth=auth,
         lifespan=lifespan,
         local=LocalState(tap=wired.tap, activity=wired.activity, inference=inference),
+        engine_settings=engine_settings,
+        setup_token=engine_settings.setup_token if engine_settings is not None else None,
         apps=BridgeService(
             data_dir.path / "bridge" / "links.json" if data_dir else None, discovery_root()
         ),
@@ -335,6 +351,10 @@ def build(
     cassette_reuse: bool = False,
     auth: str = "dev",
     sleep: Sleeper | None = None,
+    agent_trust: str | None = None,
+    agent_clear: Sequence[str] | None = None,
+    engine_settings_path: Path | None = None,
+    engine_secrets: SecretStore | None = None,
 ) -> FastAPI:
     """Wire the requested profile into a ready-to-serve FastAPI app (ADR-0031).
 
@@ -353,17 +373,22 @@ def build(
     plug-in. ``calibration`` loads a per-command-type calibrated confidence TOML. ``auth`` is
     ``dev`` (any token) or ``strict`` (ADR-0030: the owner token from
     ``ppma.api.auth.owner_token`` and minted app tokens). ``sleep`` replaces the wall-clock
-    sleeper (tests).
+    sleeper (tests). ``agent_trust`` and ``agent_clear`` are the engine's trust level and the
+    sensitive labels it may see (ADR-0033; defaults per agent kind, ``bootstrap.trust``); a
+    handed-in agent is ``local`` unless told otherwise.
     """
     if auth not in AUTH_MODES:
         raise ValueError(f"unknown auth {auth!r}; known: {', '.join(AUTH_MODES)}")
-    authenticator: Authenticator = StrictAuth(owner_token()) if auth == "strict" else DevTokenAuth()
+    token_path = engine_settings_path.with_name("setup-token") if engine_settings_path else None
+    authenticator: Authenticator = (
+        StrictAuth(owner_token(token_path)) if auth == "strict" else DevTokenAuth()
+    )
     if auth == "strict" and profile == "fake":
         logger.warning(
             "--auth strict over the fake profile's in-memory store: manifests and app tokens "
             "are lost when PPMA stops; re-register and re-mint every app after a restart"
         )
-    if agent not in AGENTS:
+    if agent not in (*AGENTS, "configured"):
         raise ValueError(f"unknown agent {agent!r}; known: {', '.join(AGENTS)}")
     if profile not in PROFILES:
         raise ValueError(f"unknown profile {profile!r}; known profiles: {', '.join(PROFILES)}")
@@ -373,7 +398,9 @@ def build(
         raise ValueError("the fake profile keeps nothing; data_dir applies to the default path")
     if inference in {"record", "replay"} and cassette is None:
         raise ValueError("record/replay inference requires a cassette path")
-    live = is_live(agent, inference)
+    if agent == "configured" and (profile != "default" or agent_instance is not None):
+        raise ValueError("Configured engines require the default profile and no agent_instance")
+    live = agent == "configured" or is_live(agent, inference)
 
     plugin_files = list(load_plugin_dir(plugins)) if plugins is not None else []
     if suite_guide is not None:
@@ -405,8 +432,35 @@ def build(
         directory = DataDir((data_dir or default_data_dir()).expanduser())
         directory.prepare()
         files = DiskFileStore(directory.files)
+    manager = (
+        EngineManager(
+            path=engine_settings_path,
+            secrets=engine_secrets,
+            clock=_utcnow,
+            files=files.resolve,
+        )
+        if agent == "configured"
+        else None
+    )
+    if manager is not None:
+        agent_instance = manager.agent
+    # No agent process reads PPMA's config dir (the owner token) or its data dir (the database).
+    hidden = AGENT_HIDDEN_PATHS + ((directory.path,) if directory is not None else ())
     inner = (
-        _with_cassette(agent_instance, store, inference)
+        _with_cassette(
+            ClearedAgent(
+                agent_instance,
+                # A test's handed-in agent is local; an engine the owner configured in the app
+                # (#325) may be any vendor, so it is cloud until the owner says otherwise.
+                engine_trust(
+                    agent if manager is not None else "handed-in",
+                    level=agent_trust or ("cloud" if manager is not None else "local"),
+                    cleared=agent_clear,
+                ),
+            ),
+            store,
+            inference,
+        )
         if agent_instance
         else build_agent(
             agent,
@@ -416,16 +470,41 @@ def build(
             cassette=store,
             inference_mode=inference,
             files=files.resolve,
+            hidden=hidden,
+            trust=(
+                engine_trust(
+                    agent,
+                    level=agent_trust,
+                    cleared=agent_clear,
+                )
+                if agent_trust is not None or agent_clear is not None
+                else None
+            ),
         )
+    )
+    sandbox_root = (
+        directory.sandbox if directory is not None else Path(tempfile.mkdtemp(prefix="ppma-"))
     )
     if live:
         # One retry level per engine call (ADR-0028 §6): the call policy, never the adapter.
         # Outermost but the tally, so every live agent goes through it, however it was built.
         inner = CallPolicyAgent(inner, clock=_utcnow)
     built_agent = TallyAgent(inner, mode=inference, cassette=store)
+    missions: Harness | None = None
+    if agent == "claude-code" and inference == "live" and agent_instance is None:
+        missions = mission_harness(
+            clock=_utcnow,
+            hidden=hidden,
+            workspace_root=sandbox_root,
+            model=agent_model,
+            files=files.resolve,
+            # A mission's own agent is counted in the same tally as every other ask.
+            wrap=built_agent.over,
+            trust=engine_trust(agent, level=agent_trust, cleared=agent_clear),
+        )
     calibrator = load_calibration(calibration) if calibration is not None else None
     wired = _wire(
-        directory.sandbox if directory is not None else Path(tempfile.mkdtemp(prefix="ppma-")),
+        sandbox_root,
         store=directory.store if directory is not None else None,
         files=files,
         sleep=sleep,
@@ -433,8 +512,15 @@ def build(
         calibrator=calibrator,
         plugins=plugin_files,
         live=live,
+        harness=missions,
     )
-    return _app(wired, auth=authenticator, data_dir=directory, inference=_tally(built_agent))
+    return _app(
+        wired,
+        auth=authenticator,
+        data_dir=directory,
+        inference=_tally(built_agent),
+        engine_settings=manager,
+    )
 
 
 def _with_cassette(agent: Agent, store: CassetteStore | None, inference: str) -> Agent:

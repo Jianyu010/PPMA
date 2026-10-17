@@ -23,13 +23,16 @@ from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.dispatch_diagnostics import failure_fields
 from ppma.core.facade.commits import Commit, decision, label_delta
+from ppma.core.flow.labels import SENSITIVE
 from ppma.core.ingestor.ingestor import Ingestor, event_summary
 from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote
 from ppma.core.ingestor.surfaces import wake_key
 from ppma.core.liveness import STREAM_STATUS, StreamStatus
-from ppma.core.surface.entry import JsonValue
+from ppma.core.records import flow_sources
+from ppma.core.surface.entry import UNKNOWN_SOURCE, JsonValue
 from ppma.core.surface.render import render_surface, split
 from ppma.hyper_agent.ports.ask import Agent
+from ppma.hyper_agent.ports.errors import InferenceError, TransientInferenceError
 from ppma.hyper_agent.ports.harness import DispatchResult
 from ppma.hyper_agent.ports.tasks import Task
 from ppma_contracts.converse import ConverseRequest
@@ -258,11 +261,18 @@ class Events:
     ) -> Handled:
         """A dispatch's result: close the dispatch and its work record, ingest the report."""
         decision_id = self._ids()
+        record = await self._commit.state.get(space, f"dispatches/{dispatch_id}")
+        # The report carries what the mission was given, not a PPMA fact (ADR-0033 decision 2).
+        sources = flow_sources(record.value) if record is not None else (UNKNOWN_SOURCE,)
         proposal = await self._ingestor.ingest(
-            space, message, skip_gate=True, decision_id=decision_id, wake_kinds=("mission_report",)
+            space,
+            message,
+            skip_gate=True,
+            decision_id=decision_id,
+            wake_kinds=("mission_report",),
+            sources=sources,
         )
         extra: list[Delta] = []
-        record = await self._commit.state.get(space, f"dispatches/{dispatch_id}")
         if record is not None:
             completed = result.outcome.value == "completed"
             # A failed mission keeps its bounded report, evidence and log on the record (#253):
@@ -320,16 +330,29 @@ class Events:
         """
         entries = await self._commit.entries(space)
         external, _ = split(entries.values(), await self._commit.registry.thresholds())
-        text, _answer = await self._asks.text(
-            Task.CONVERSE_REPLY,
-            CONVERSE_FRAMING,
-            "Reply to the user's turn.",
-            context=[
-                now_block(self._commit.clock()),
-                text_block("SURFACE_EXTERNAL", render_surface(external, {})),
-                text_block("TURN", request.text),
-            ],
-        )
+        basis = [BasisRef("converse", turn_id)]
+        rationale = "Answered in conversation"
+        try:
+            # The turn is the user's own words, unlabelled: it carries every sensitive label.
+            text, _answer = await self._asks.labelled(SENSITIVE).text(
+                Task.CONVERSE_REPLY,
+                CONVERSE_FRAMING,
+                "Reply to the user's turn.",
+                context=[
+                    now_block(self._commit.clock()),
+                    text_block("SURFACE_EXTERNAL", render_surface(external, {})),
+                    text_block("TURN", request.text),
+                ],
+            )
+        except TransientInferenceError:
+            raise
+        except InferenceError as exc:
+            # Contained like every other stage (rule 11): an engine not cleared for the turn
+            # (ADR-0033) or any permanent failure is an explainable answer, not a crash.
+            reason = f"{type(exc).__name__}: {exc}"
+            basis.append(BasisRef("failure", Task.CONVERSE_REPLY, reason))
+            rationale = f"Could not answer in conversation: {reason}"
+            text = f"I could not answer this here. {exc}"
 
         reply = text or "I have nothing to add yet."
         if on_delta is not None:
@@ -338,8 +361,8 @@ class Events:
         async def build(version: int) -> ActivationDecision:
             return decision(
                 self._ids(),
-                rationale="Answered in conversation",
-                basis=(BasisRef("converse", turn_id),),
+                rationale=rationale,
+                basis=basis,
                 expected_version=version,
                 reply=reply,
             )
@@ -495,7 +518,9 @@ class Events:
             trigger=trigger_ref,
             causation_id=message.id,
             correlation_id=message.correlation_id,
-            attempts=3,
+            # A retry re-applies the cached verbs with no model call, so it gets the attempts of
+            # any model-free handler: with three, a wake and a dispatch's status updates landing
+            # in the window could record a user's event as failed (rule 1).
         )
 
 

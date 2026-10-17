@@ -18,7 +18,15 @@ is withheld too; and on the wake of the commit that marked it, when no ``ui.*`` 
 entry, the Core adds a ``ui.notify`` to the app the event came in (once; an unregistered app is
 recorded as unmet, never replaced by another app). A command's ``premises`` must each name a
 live, placed entry or a work record in view; one that does not is withheld with the premise
-named.
+named. A ``ui.*`` command may also name an unplaced entry as its premise: telling or asking the
+user about it is the point (ADR-0032 amendment 1).
+
+Rule 13 (ADR-0033): a command whose flow carries a label its target is not cleared for is
+withheld as unmet, with the label, its source apps and the owner's answer named; an undecided
+pair is recorded as pending for the owner. A command's flow is that of the entries it binds and
+of the entries that woke the Commander, or of the whole external surface when it binds nothing.
+A plan's effect steps are checked the same way at install; a dispatch carries its flow's sources
+to the mission (the engine check is HyperAgent's).
 """
 
 import logging
@@ -34,8 +42,11 @@ from ppma.core.commander.plans import PlanOp
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.tools import awaits_answer, check_command
 from ppma.core.commander.wakes import WokeBy
+from ppma.core.commander.work import WorkRecord, answer_sources
 from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
-from ppma.core.surface.entry import Unplaced
+from ppma.core.flow import check as flow_check
+from ppma.core.flow.labels import Pair, entry_sources, flow_of
+from ppma.core.surface.entry import EventSource, Unplaced
 from ppma.hyper_agent.ports.harness import Budget, ContextItem
 from ppma_contracts.standard import UI_NOTIFY, USER_REQUEST
 
@@ -51,6 +62,9 @@ RULE_12_RATIONALE = "core rule 12: a response PPMA cannot place is told to the u
 """Rationale of the notice the Core adds for an unplaced entry no ``ui.*`` command names."""
 
 UI_PREFIX = "ui."
+
+ACKNOWLEDGEMENT = "PPMA has noted your request and is looking into it."
+"""The rule 2 acknowledgement's body when the review may not reach the app (rule 13)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +93,47 @@ class _Assembly:
             if entry.active and entry.unplaced is not None
         }
         self.woken_unplaced = tuple(ref for ref in woke_by.plain_refs if ref in self.unplaced)
+        self.told: set[str] = set()
+        """Unplaced entries an issued ``ui.*`` command names in ``about`` or ``premises``."""
+        self.flow_pending: list[tuple[str, str, str]] = []
+        self.woke_entries = self._entry_ids(
+            (
+                *woke_by.plain_refs,
+                *woke_by.newly_unplaced,
+                *answered_missions(space_view.work.values()),
+            )
+        )
+        self.external_ids = tuple(entry.entry_id for entry in space_view.external)
+        self.answers = answer_sources(space_view.work.values())
+
+    def _entry_ids(self, refs: Iterable[str]) -> tuple[str, ...]:
+        """The entries ``refs`` name: an entry id itself, a work record its ``about``."""
+        found: list[str] = []
+        for ref in refs:
+            if ref in self._view.entries:
+                found.append(ref)
+            elif ref in self._view.work:
+                found.extend(self._view.work[ref].about)
+        return tuple(dict.fromkeys(found))
+
+    def flow(self, bound: Iterable[str]) -> frozenset[Pair]:
+        """The flow of something bound to ``bound`` (entries or work), decided on this wake."""
+        return flow_of(
+            self._view.labeller,
+            self._view.entries,
+            bound=self._entry_ids(bound),
+            woke=self.woke_entries,
+            surface=self.external_ids,
+            also=self.answers,
+        )
+
+    def _flow_note(self, target: str, type_: str, bound: Iterable[str]) -> str | None:
+        """Rule 13: why ``target`` may not receive this flow, or ``None`` when it may."""
+        found = flow_check.holds(target, self.flow(bound), self._view.flow)
+        if not found:
+            return None
+        self.flow_pending.extend(flow_check.pending(found, type_))
+        return flow_check.reason(found)
 
     def bind(self, ids: Iterable[str]) -> tuple[str, ...]:
         """The ``about`` ids that name an entry of the space, recorded for the basis."""
@@ -126,15 +181,21 @@ class _Assembly:
             )
         return None
 
-    def _premise_note(self, premises: Sequence[str]) -> str | None:
-        """Why a command's declared premises do not hold, or ``None`` when they all resolve."""
-        unplaced = self._unplaced_note(premises)
-        if unplaced is not None:
-            return unplaced
+    def _premise_note(self, premises: Sequence[str], *, to_user: bool) -> str | None:
+        """Why a command's declared premises do not hold, or ``None`` when they all resolve.
+
+        For a ``ui.*`` command (``to_user``) an unplaced entry is a resolved premise: telling or
+        asking the user about it is what rule 12 allows (ADR-0032 amendment 1)."""
+        if not to_user:
+            unplaced = self._unplaced_note(premises)
+            if unplaced is not None:
+                return unplaced
         missing = [
             premise
             for premise in dict.fromkeys(premises)
-            if not self._placed(premise) and premise not in self._view.work
+            if not self._placed(premise)
+            and premise not in self._view.work
+            and not (to_user and premise in self.unplaced)
         ]
         if missing:
             return (
@@ -143,17 +204,31 @@ class _Assembly:
             )
         return None
 
-    def command(self, answered: CommandAnswer, *, rationale: str | None = None) -> bool:
-        """Validate one command; ``True`` when it became a draft."""
+    def command(
+        self, answered: CommandAnswer, *, rationale: str | None = None, fixed_text: bool = False
+    ) -> bool:
+        """Validate one command; ``True`` when it became a draft.
+
+        ``fixed_text`` marks a Core command whose text the Core composed and cleared itself (the
+        rule 2 acknowledgement, the rule 12 notice): rule 13 is not applied again.
+        """
         reason = check_command(answered.target, answered.type, answered.args, self._view.manifests)
         ref = f"{answered.target}.{answered.type}"
+        to_user = answered.type.startswith(UI_PREFIX)
         if reason is None:
-            reason = self._premise_note(answered.premises)
-        if reason is None and not answered.type.startswith(UI_PREFIX):
+            reason = self._premise_note(answered.premises, to_user=to_user)
+        if reason is None and not to_user:
             reason = self._effect_note(answered.about)
+        if reason is None and not fixed_text:
+            reason = self._flow_note(
+                answered.target, answered.type, (*answered.about, *answered.premises)
+            )
         if reason is not None:
             self.miss(ref, reason)
             return False
+        if to_user:
+            named = (*answered.about, *answered.premises)
+            self.told.update(entry_id for entry_id in named if entry_id in self.unplaced)
         self.commands.append(
             CommandDraft(
                 target=answered.target,
@@ -195,6 +270,11 @@ class _Assembly:
             self.miss("dispatch", held)
             return None
         about = self.bind(answered.about)
+        bound = self._entry_ids(about) or self.external_ids
+        sources = {
+            *entry_sources(self._view.entries, (*bound, *self.woke_entries)),
+            *self.answers,
+        }
         return DispatchRequest(
             title=answered.goal[:60],
             goal=answered.goal,
@@ -204,6 +284,8 @@ class _Assembly:
             tool_scope=tuple(dict.fromkeys(answered.tools)),
             deadline=deadline,
             sources=about,
+            flow_sources=sorted_sources(sources),
+            sensitivity=self._view.labeller.sensitivity(sources),
         )
 
     def plans(self, answered: CommanderAnswer) -> tuple[PlanOp, ...]:
@@ -218,12 +300,27 @@ class _Assembly:
             if op is None:
                 continue
             if any(step.kind == "effect" for step in op.steps):
-                held = self._effect_note(op.about)
+                held = self._effect_note(op.about) or self._plan_flow_note(op)
                 if held is not None:
                     self.miss(f"plan {op.plan_id}", held)
                     continue
-            ops.append(replace_about(op, self.bind(op.about)))
+            bound = replace_about(op, self.bind(op.about))
+            # The wake and the answers this plan was decided on travel with it: each later step
+            # is checked against them too, not only against its entries as they are then.
+            woke = entry_sources(self._view.entries, self.woke_entries) if self.woke_entries else ()
+            ops.append(
+                bound.model_copy(update={"flow_sources": sorted_sources((*woke, *self.answers))})
+            )
         return tuple(ops)
+
+    def _plan_flow_note(self, op: PlanOp) -> str | None:
+        """Rule 13 for each effect step's command of a plan being installed or amended."""
+        for step in op.steps:
+            if step.kind == "effect" and step.command is not None:
+                note = self._flow_note(step.command.target, step.command.type, op.about)
+                if note is not None:
+                    return f"step {step.step_id}: {note}"
+        return None
 
     def fallback(self, review: str) -> None:
         """Rule 2: an acknowledgement to each requesting app no ``ui.*`` command answered."""
@@ -236,29 +333,30 @@ class _Assembly:
         for app in apps:
             if any(d.target == app and d.type.startswith("ui.") for d in self.commands):
                 continue
-            body = review.strip() or "PPMA has noted your request and is looking into it."
+            # The review was written over the whole surface; it reaches the app only when all
+            # of that (wake included) may (rule 13). Otherwise the acknowledgement carries no
+            # content of its own. Either way the check is done here, so rule 2 always holds.
+            whole = flow_check.holds(app, self.flow(self.external_ids), self._view.flow)
+            body = (not whole and review.strip()) or ACKNOWLEDGEMENT
             self.command(
                 CommandAnswer(
                     target=app,
                     type=UI_NOTIFY,
                     args={"title": "Request received", "body": body, "severity": "info"},
+                    # Never the unplaced ones: naming them would read as rule 12's notice.
+                    about=[e for e in self.woke_entries if e not in self.unplaced],
                     confidence=1.0,
                 ),
                 rationale=RULE_2_RATIONALE,
+                fixed_text=True,
             )
 
     def tell_unplaced(self) -> None:
         """Rule 12: a ``ui.notify`` for each entry that became unplaced in the commit that woke us
         (never again on a later wake) and that no ``ui.*`` command names."""
-        told = {
-            entry_id
-            for draft in self.commands
-            if draft.type.startswith(UI_PREFIX)
-            for entry_id in draft.about
-        }
         by_app: dict[str, list[str]] = {}
         for entry_id in self._woke_by.newly_unplaced:
-            if entry_id not in self.unplaced or entry_id in told:
+            if entry_id not in self.unplaced or entry_id in self.told:
                 continue
             app = self.unplaced[entry_id].app
             if app is None or app not in self._view.manifests:
@@ -272,7 +370,7 @@ class _Assembly:
                 text = self._view.entries[entry_id].claim.text
                 presupposes = self.unplaced[entry_id].presupposes
                 lines.append(
-                    f"{text}. It presupposes {presupposes}, which PPMA has no record of. "
+                    f"{text.rstrip('. ')}. PPMA has no record of {presupposes}. "
                     "Did you do this yourself?"
                 )
             self.command(
@@ -288,6 +386,9 @@ class _Assembly:
                     confidence=1.0,
                 ),
                 rationale=RULE_12_RATIONALE,
+                # The Core's own words about the app's own entries, back to that app: rule 12 is
+                # a fixed guarantee, and following those entries' links would only over-block it.
+                fixed_text=True,
             )
 
     def relied_on(self, review: str) -> tuple[str, ...]:
@@ -299,6 +400,22 @@ class _Assembly:
         )
         keys.extend(record.key for record in self._view.work.values())
         return tuple(dict.fromkeys(keys))
+
+
+def answered_missions(work: Iterable[WorkRecord]) -> tuple[str, ...]:
+    """The entries of the dispatches whose reports the Commander sees: a report carries what its
+    dispatch was decided on, so it flows with those entries (their sources, never ``ppma``)."""
+    return tuple(
+        entry_id
+        for record in work
+        if record.open and record.answer is not None and record.kind == "dispatch"
+        for entry_id in record.about
+    )
+
+
+def sorted_sources(sources: Iterable[EventSource]) -> tuple[EventSource, ...]:
+    """``sources`` once each, in a stable order."""
+    return tuple(sorted(set(sources), key=lambda s: (s.app or "", s.type or "")))
 
 
 def replace_about(op: PlanOp, about: Sequence[str]) -> PlanOp:
@@ -350,6 +467,7 @@ def assemble(
         plugin_refs=space_view.plugin_refs,
         about=tuple(work.about),
         work=tuple(space_view.work.values()),
+        flow_pending=tuple(work.flow_pending),
     )
 
 

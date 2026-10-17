@@ -24,15 +24,17 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ppma.api.apps import Apps, apps_router
 from ppma.api.auth import Authenticator, Principal, Role
+from ppma.api.engine_settings import router_for
 from ppma.api.gui import mount_gui
 from ppma.api.imports import imports_router
 from ppma.api.local import LocalState, local_router, loopback_only
 from ppma.api.sse import frame, with_heartbeats
 from ppma.core.core import Core
 from ppma.core.views import Views
+from ppma.hyper_agent.ports.settings import EngineSettings
 from ppma.runtime.ingress.doorbell import IngestRejected
 from ppma.runtime.service import Runtime
-from ppma_contracts.base import APP_ID_PATTERN
+from ppma_contracts.base import APP_ID_PATTERN, MESSAGE_TYPE_PATTERN
 from ppma_contracts.converse import ConverseRequest
 from ppma_contracts.dispatches import DispatchList, DispatchView
 from ppma_contracts.errors import (
@@ -44,6 +46,14 @@ from ppma_contracts.errors import (
     ErrorResponse,
 )
 from ppma_contracts.explain import Explanation
+from ppma_contracts.flow import (
+    Clearance,
+    ClearanceRequest,
+    FlowPolicy,
+    LabelRequest,
+    LabelSetting,
+    Sensitivity,
+)
 from ppma_contracts.http import ROUTES
 from ppma_contracts.ingest import IngestResult, MessageBatch
 from ppma_contracts.manifest import AppManifest, ManifestReceipt
@@ -133,9 +143,12 @@ OWNER_ONLY = frozenset(
         "list_dispatches",
         "get_dispatch",
         "explain_decision",
+        "get_flow_policy",
+        "set_clearance",
+        "set_flow_label",
     }
 )
-"""Routes only the owner may call in strict mode (ADR-0030 decisions 2, 5)."""
+"""Routes only the owner may call in strict mode (ADR-0030 decisions 2, 5; flow: ADR-0033)."""
 
 
 # ------------------------------------------------------------------ handlers
@@ -332,6 +345,34 @@ async def explain_decision(
     return explanation
 
 
+async def get_flow_policy(space: str, core: Annotated[Core, Depends(_get_core)]) -> FlowPolicy:
+    return await core.flow_policy(space)
+
+
+async def set_clearance(
+    space: str,
+    label: Sensitivity,
+    target: str,
+    body: ClearanceRequest,
+    core: Annotated[Core, Depends(_get_core)],
+) -> Clearance:
+    _check_app_id(target)
+    return await core.set_clearance(space, label, target, body.level)
+
+
+async def set_flow_label(
+    space: str,
+    type: str,
+    body: LabelRequest,
+    core: Annotated[Core, Depends(_get_core)],
+) -> LabelSetting:
+    if re.fullmatch(MESSAGE_TYPE_PATTERN, type) is None:
+        raise ApiError(
+            422, VALIDATION, f"event type {type!r} does not match {MESSAGE_TYPE_PATTERN}"
+        )
+    return await core.set_flow_label(space, type, body.sensitivity)
+
+
 HANDLERS: dict[str, Callable[..., Any]] = {
     "put_manifest": put_manifest,
     "issue_app_token": issue_app_token,
@@ -344,6 +385,9 @@ HANDLERS: dict[str, Callable[..., Any]] = {
     "list_dispatches": list_dispatches,
     "get_dispatch": get_dispatch,
     "explain_decision": explain_decision,
+    "get_flow_policy": get_flow_policy,
+    "set_clearance": set_clearance,
+    "set_flow_label": set_flow_label,
 }
 
 
@@ -390,6 +434,8 @@ def create_app(
     heartbeat_interval: float = 15.0,
     lifespan: Callable[[FastAPI], AbstractAsyncContextManager[None]] | None = None,
     local: LocalState | None = None,
+    engine_settings: EngineSettings | None = None,
+    setup_token: str | None = None,
     apps: Apps | None = None,
 ) -> FastAPI:
     """Build the contract API, mounting handlers onto ``ppma_contracts.http.ROUTES``.
@@ -436,6 +482,10 @@ def create_app(
         app.include_router(local_router(guards))
         app.include_router(imports_router(guards))
         if apps is not None:
-            app.include_router(apps_router(apps, guards, runtime.liveness))
+            app.include_router(apps_router(apps, guards, liveness=runtime.liveness))
     mount_gui(app)
+    if engine_settings is not None:
+        if setup_token is None:
+            raise ValueError("Engine settings require the install owner token")
+        app.include_router(router_for(engine_settings, setup_token=setup_token))
     return app
