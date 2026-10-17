@@ -48,12 +48,14 @@ async def _stores(
 async def test_a_capped_budget_or_a_bad_record_is_not_resumed_and_stops_nothing() -> None:
     committer, state, ledger = await _stores(
         capped=_record(budget={"max_wall_seconds": 60, "max_tokens": 1000}),
+        unstarted=_record(
+            status="queued", attempt=0, budget={"max_wall_seconds": 60, "max_tokens": 1000}
+        ),
         bad=_record(attempt="two"),
         ok=_record(),
     )
     resumed = await Recovery(committer, state, ledger).resume_dispatches(SPACE)
-    assert [r.dispatch_id for r in resumed] == ["ok"]
-    assert resumed[0].attempt == 2
+    assert [(r.dispatch_id, r.attempt) for r in resumed] == [("ok", 2), ("unstarted", 1)]
     capped = await state.get(SPACE, records.dispatch_key("capped"))
     assert capped is not None
     assert capped.value["status"] == DispatchStatus.FAILED.value
@@ -72,3 +74,16 @@ async def test_a_requeue_that_committed_before_its_event_failed_is_still_handed_
     committer.update_dispatch = half  # type: ignore[method-assign]  # a fault after the commit
     resumed = await Recovery(committer, state, ledger).resume_dispatches(SPACE)
     assert [(r.dispatch_id, r.attempt) for r in resumed] == [("d", 2)]
+
+
+@pytest.mark.anyio
+async def test_the_fallback_hand_over_keeps_the_attempt_cap() -> None:
+    committer, state, ledger = await _stores(
+        d=_record(status="queued", attempt=3, summary="interrupted by a restart; resumed as 3")
+    )
+
+    async def broken(*args: Any, **kwargs: Any) -> Applied:
+        raise RuntimeError("database is locked")
+
+    committer.update_dispatch = broken  # type: ignore[method-assign]  # the fail cannot commit
+    assert await Recovery(committer, state, ledger).resume_dispatches(SPACE) == []

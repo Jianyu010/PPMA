@@ -101,17 +101,9 @@ class Recovery:
     async def _resume(
         self, space: str, dispatch_id: str, value: Mapping[str, Any]
     ) -> ResumedDispatch | None:
-        request = records.dispatch_request(value)
-        attempt = int(value.get("attempt", 0)) + 1
-        if request is None:
-            await self._fail(space, dispatch_id, "its record keeps no envelope to rerun")
-            return None
-        if request.budget.max_cost_usd is not None or request.budget.max_tokens is not None:
-            # What the cut-off attempt spent is not on record; a rerun could exceed the cap.
-            await self._fail(space, dispatch_id, "its cost or token cap has unknown spend")
-            return None
-        if attempt > MAX_ATTEMPTS:
-            await self._fail(space, dispatch_id, f"a restart cut off all {MAX_ATTEMPTS} attempts")
+        request, attempt, why = _resumable(value)
+        if request is None or why is not None:
+            await self._fail(space, dispatch_id, why or "its record keeps no envelope to rerun")
             return None
         # The attempt is counted when its run starts (``dispatch_status``), so a start that
         # fails before the run does not use one up.
@@ -124,17 +116,20 @@ class Recovery:
         return _resumed(space, dispatch_id, value, request, attempt)
 
     async def _requeued(self, space: str, dispatch_id: str) -> ResumedDispatch | None:
-        """The hand-over for a re-queue that committed before its failure, or ``None``."""
+        """The hand-over for a re-queue that committed before its failure, or ``None``.
+
+        The same rules as ``_resume`` apply: a record they would fail is never handed over.
+        """
         try:
             record = await self._state.get(space, records.dispatch_key(dispatch_id))
-            if record is None or not str(record.value.get("summary") or "").startswith(REQUEUED):
+            if record is None or record.value.get("status") != DispatchStatus.QUEUED.value:
                 return None
-            request = records.dispatch_request(record.value)
-            if request is None or record.value.get("status") != DispatchStatus.QUEUED.value:
+            if not str(record.value.get("summary") or "").startswith(REQUEUED):
                 return None
-            return _resumed(
-                space, dispatch_id, record.value, request, int(record.value.get("attempt", 0)) + 1
-            )
+            request, attempt, why = _resumable(record.value)
+            if request is None or why is not None:
+                return None
+            return _resumed(space, dispatch_id, record.value, request, attempt)
         except Exception:
             logger.exception("recovery: could not re-read dispatch %s", dispatch_id)
             return None
@@ -159,6 +154,25 @@ class Recovery:
             (Delta(key=marker.key, value={**marker.value, CURSOR: through}),),
             trigger=f"recovery:{space}",
         )
+
+
+def _resumable(value: Mapping[str, Any]) -> tuple[DispatchRequest | None, int, str | None]:
+    """The kept envelope, the next attempt's number, and why it may not run (``None``: it may).
+
+    A cost or token cap blocks a rerun only once a run started (``attempt`` ≥ 1): that run's
+    spend is not on record. A dispatch cut off before its first run spent nothing.
+    """
+    request = records.dispatch_request(value)
+    started = int(value.get("attempt", 0))
+    attempt = started + 1
+    if request is None:
+        return None, attempt, "its record keeps no envelope to rerun"
+    capped = request.budget.max_cost_usd is not None or request.budget.max_tokens is not None
+    if capped and started >= 1:
+        return request, attempt, "its cost or token cap has unknown spend"
+    if attempt > MAX_ATTEMPTS:
+        return request, attempt, f"a restart cut off all {MAX_ATTEMPTS} attempts"
+    return request, attempt, None
 
 
 def _resumed(
