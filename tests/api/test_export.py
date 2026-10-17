@@ -244,3 +244,20 @@ def test_the_command_reports_a_corrupt_database_instead_of_a_traceback(
     assert "file is not a database" in err
     assert not (tmp_path / "me.zip").exists()
     assert not list(tmp_path.glob(".ppma-export-*"))
+
+
+@pytest.mark.anyio
+async def test_a_failed_store_close_after_the_write_keeps_the_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    class Ledger(SqliteEventLedger):
+        async def close(self) -> None:
+            await super().close()
+            raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(exporting, "SqliteEventLedger", Ledger)
+    target = tmp_path / "me.zip"
+    manifest = await exporting.export_space(target, space="me", data_dir=_data_dir(tmp_path))
+    assert manifest["space"] == "me"
+    assert zipfile.is_zipfile(target)
+    assert "closing an export store failed" in caplog.text

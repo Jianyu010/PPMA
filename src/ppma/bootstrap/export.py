@@ -8,8 +8,10 @@ failed export leaves no half-written file.
 """
 
 import contextlib
+import logging
 import os
 import tempfile
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -20,6 +22,8 @@ from ppma.core.views import Views
 from ppma.runtime.observe.export import Exporter
 from ppma.storage.adapters.files import DiskFileStore
 from ppma.storage.adapters.sqlite import SqliteEventLedger, SqliteStateStore
+
+logger = logging.getLogger(__name__)
 
 
 class NoDataDir(FileNotFoundError):
@@ -44,9 +48,9 @@ async def export_space(
     async with contextlib.AsyncExitStack() as stores:
         # Each store is closed even when opening the next one fails.
         ledger = SqliteEventLedger(directory.store)
-        stores.push_async_callback(ledger.close)
+        stores.push_async_callback(_close, ledger.close)
         state = SqliteStateStore(directory.store)
-        stores.push_async_callback(state.close)
+        stores.push_async_callback(_close, state.close)
         exporter = Exporter(
             state,
             ledger,
@@ -64,6 +68,14 @@ async def export_space(
             Path(name).unlink(missing_ok=True)
             raise
     return manifest
+
+
+async def _close(close: Callable[[], Awaitable[None]]) -> None:
+    """Close a store; a failure is logged, never the export's result (the zip may be written)."""
+    try:
+        await close()
+    except Exception:
+        logger.warning("closing an export store failed", exc_info=True)
 
 
 def _utcnow() -> datetime:
