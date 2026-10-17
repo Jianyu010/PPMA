@@ -24,7 +24,7 @@ then the answer shape. Context blocks are JSON unless noted.
 | `CATEGORIES` | the descriptions of the categories offered (built-in and plug-in) |
 | `RECORDS` | extract's output |
 | `VERBS` | the descriptions and arguments of the registered verbs |
-| `WOKE_BY` | what woke the Commander: the changed entries, the outcome or answer, the due plan step, the entry whose `until` passed; after a restart, kind `missed` names the plans and entries whose timers fell due while PPMA was down (ADR-0031) |
+| `WOKE_BY` | what woke the Commander: `came_in`, the apps the waking events came in; the changed entries (an unplaced one with its `unplaced` phrase and its own `came_in`), the outcome or answer, the due plan step, the entry whose `until` passed; after a restart, kind `missed` names the plans and entries whose timers fell due while PPMA was down (ADR-0031) |
 | `TOOLS` | per app: its tools with their argument schemas and the app's usage instructions; plus the standard `ui.*` commands |
 | `GUIDE` | the suite guide (plain text) |
 | `OPEN_WORK` | commands and dispatches not yet settled (`open`, `answered` or `silent`, with answers so far) and active plans |
@@ -115,8 +115,10 @@ Context: `NOW`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, `EVENT` (summary), `RECO
 >
 > For each record, work out whether it is new, more evidence for an existing entry, a change to
 > one, in conflict with one, or not worth keeping. Match records to existing entries by meaning,
-> not wording ("Alex" may be an entry about a tennis partner). Keep detail only where it will
-> matter; often the topic is worth an entry and the details are not.
+> not wording ("Alex" may be an entry about a tennis partner). An entry with the same category,
+> the same identity fields and no detail that differs is the same thing: reinforce it, even when
+> it is another app's record or the user's (anyone may add evidence), and never observe it again.
+> Keep detail only where it will matter; often the topic is worth an entry and the details are not.
 >
 > Then ask what in this **deviates** from what PPMA holds: a goal being missed, a pattern broken, a
 > preference contradicted, something unusual or urgent. A deviation is worth a situation entry of
@@ -133,9 +135,9 @@ Context: `NOW`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, `EVENT` (summary), `RECO
 >
 > Last, ask whether this event **responds to** something PPMA did: a reply to a message or an
 > invitation, an answer to a question, a confirmation of a booking. If it does, and neither surface
-> nor the open work shows PPMA doing that, say what it takes for granted in `unplaced`, one line
-> each ("an invitation sent on the user's behalf"). Do not apply verbs as if the earlier action
-> had happened.
+> nor the open work shows PPMA doing that, list in `unplaced` what it takes for granted, each as a
+> short noun phrase ("an invitation sent on the user's behalf"); give your reasoning in the
+> rationale, not there. Do not apply verbs as if the earlier action had happened.
 
 The last paragraph is single-event only (`RESPONDS_ADDITION`); batch intake (§4) keeps the
 paragraphs above it. A non-empty `unplaced` on an app event marks the entries the event created,
@@ -184,6 +186,9 @@ Context: `NOW`, `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_WORK`, `TOOLS`, `GUIDE`.
 > - Use only tools listed in `TOOLS`, with exactly the app id as `target` and the tool name as
 >   `type`. Read each app's usage instructions. If what you want no app can do, say so in `unmet`.
 > - Ask the user (`ui.ask`) when the decision is theirs or you lack something only they know.
+> - `target` is always an app id, never a command name. Every app accepts the standard `ui.*`
+>   commands: send them to the app the event came in (`came_in`); with no event, to the app the
+>   guide names for talking to the user.
 > - Use a mission for work that needs several steps, research or drafting. If it needs the answer
 >   to a query or an ask, issue that first and dispatch the mission once the answer is in.
 > - Use a plan for work that runs over time: effect steps run on schedule without asking you
@@ -261,6 +266,17 @@ surface), `NOW`, the allowed `tools` with their schemas, the deadline.
 
 The report returns to PPMA as an event and goes through the Ingestor; proposed commands and plans
 reach the Commander through it.
+
+A mission whose agent has file tools (`WorkspaceHarness`, #164) gets one more paragraph and one
+more answer field:
+
+> You work in the current directory, which is this task's private workspace. You may read and
+> write files there and must not write anywhere else. Name every file you produced under
+> `artifacts`, with its path relative to the current directory.
+
+```json
+{"artifacts": [{"path": "relative/path", "description": "..."}]}
+```
 
 ## 9. Re-ask after a schema failure
 

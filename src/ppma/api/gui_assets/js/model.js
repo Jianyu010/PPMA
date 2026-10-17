@@ -30,35 +30,100 @@ export const MAIN_KINDS = [
     hint: "Any OpenAI-compatible endpoint. The key goes to your system keychain, never to a file.",
     cli: null,
   },
+  {
+    kind: null,
+    label: "Not configured (remove saved model)",
+    hint: "Press Save to remove this model and its saved API key from PPMA.",
+    cli: null,
+  },
 ];
 
 const STATUS_TEXT = {
-  not_configured: "Not set up",
-  untested: "Saved, not tested",
-  works: "Works",
-  failing: "Failing",
+  not_configured: "Not configured",
+  untested: "Checking…",
+  works: "Connected",
+  failing: "Disconnected",
 };
 
 export function renderModel(root) {
   const state = { loaded: false, main: null, system1: null, s1Enabled: false, busy: null, message: null };
 
   const load = async () => {
+    let live = false;
     try {
       const views = await engines.list();
-      state.main = views.find((v) => v.slot === "main") ?? null;
-      state.system1 = views.find((v) => v.slot === "system1") ?? null;
-      state.s1Enabled = Boolean(state.system1?.kind);
+      live = sources.engines.mode === "live";
+      if (live) {
+        state.main = views.find((v) => v.slot === "main") ?? null;
+        state.system1 = views.find((v) => v.slot === "system1") ?? null;
+        state.s1Enabled = Boolean(state.system1?.kind);
+        state.message = null;
+      }
     } catch (error) {
       state.message = { slot: "main", tone: "error", text: describe(error) };
     }
-    // The form starts from what is saved, never from a default: Save must not change the kind.
-    form.main.kind = state.main?.kind ?? "claude-code";
+    // Re-authentication must not discard unsaved URL, model, key or kind.
+    if (!kindTouched && live) form.main.kind = state.main?.kind ?? "claude-code";
+    else if (!state.loaded) form.main.kind = "claude-code";
     state.loaded = true;
+    if (pollTimer !== null) window.clearInterval(pollTimer);
+    pollTimer = null;
     draw();
+    // Refresh only the status light: never redraw or reset unsaved URL/key input.
+    // Stop the timer as soon as the settings sheet is hidden or replaced.
+    if (root.isConnected && !root.closest("[hidden]")) {
+      const tick = async () => {
+        if (!root.isConnected || root.closest("[hidden]")) {
+          window.clearInterval(pollTimer);
+          return;
+        }
+        if (state.busy !== null || polling) return;
+        polling = true;
+        try {
+          const views = await engines.health();
+          for (const slot of ["main", "system1"]) {
+            const next = views.find((item) => item.slot === slot);
+            if (!next) continue;
+            const previous = state[slot];
+            state[slot] = next;
+            const pill = root.querySelector(`[data-engine-status="${slot}"]`);
+            if (pill) {
+              pill.className = `status status-${next.status}`;
+              const label = pill.querySelector(".engine-status-label");
+              if (label) label.textContent = STATUS_TEXT[next.status] ?? next.status;
+            }
+            if (previous?.status !== next.status && state.message?.slot === slot) {
+              state.message = null;
+              root.querySelector(`[data-engine-message="${slot}"]`)?.remove();
+            }
+          }
+        } catch {
+          // The next tick may recover. Never claim an old success is still live.
+          for (const slot of ["main", "system1"]) {
+            if (!state[slot]?.kind) continue;
+            state[slot] = { ...state[slot], status: "failing" };
+            const pill = root.querySelector(`[data-engine-status="${slot}"]`);
+            if (pill) {
+              pill.className = "status status-failing";
+              const label = pill.querySelector(".engine-status-label");
+              if (label) label.textContent = "Disconnected";
+            }
+          }
+        } finally {
+          polling = false;
+        }
+      };
+      pollTimer = window.setInterval(tick, 1000);
+    }
+    return live;
   };
+
+  let pollTimer = null;
+  let polling = false;
 
   // Form values survive redraws: we read them back from the DOM before re-rendering.
   const form = { main: {}, system1: {} };
+  let kindTouched = false;
 
   const draw = () => {
     const main = state.main ?? { kind: null };
@@ -76,12 +141,9 @@ export function renderModel(root) {
 
   const previewNote = () =>
     h(
-      "div",
-      { class: "note" },
-      h("strong", {}, "Preview. "),
-      "HyperAgent isn't connected (",
-      sources.engines.reason,
-      "), so changes stay in this window and nothing is tested.",
+      "p",
+      { class: "hint", role: "status" },
+      "PPMA is not ready to save model settings. Open or restart the PPMA desktop app, then retry Save.",
     );
 
   const slotCard = (slot, title, subtitle, view) => {
@@ -98,12 +160,15 @@ export function renderModel(root) {
               class: "input",
               id: `${slot}-kind`,
               onchange: (event) => {
-                values.kind = event.target.value;
+                values.kind = event.target.value || null;
+                kindTouched = true;
                 state.message = null;
                 draw();
               },
             },
-            MAIN_KINDS.map((k) => h("option", { value: k.kind, selected: k.kind === kind }, k.label)),
+            MAIN_KINDS.map((k) => h("option", {
+              value: k.kind ?? "", selected: k.kind === kind,
+            }, k.label)),
           )
         : null;
 
@@ -112,6 +177,17 @@ export function renderModel(root) {
           field(slot, "base_url", "Base URL", "url", "https://api.example.com/v1", view.base_url),
           field(slot, "api_key", "API key", "password", view.has_api_key ? "Saved in keychain (leave blank to keep)" : "sk-…", ""),
           field(slot, "model", "Model", "text", "model name", view.model),
+          h("label", { class: "check" },
+            h("input", {
+              type: "checkbox",
+              checked: values.allow_insecure_http ?? view.allow_insecure_http ?? false,
+              onchange: (event) => {
+                values.allow_insecure_http = event.target.checked;
+                refreshTestAvailability(slot);
+              },
+            }),
+            h("span", {}, "Allow a remote HTTP endpoint (API key is sent without encryption)"),
+          ),
         ]
       : [];
 
@@ -121,9 +197,9 @@ export function renderModel(root) {
           "div",
           { class: "slot-head" },
           h("div", {}, h("h3", { class: "slot-title" }, title), h("p", { class: "slot-sub" }, subtitle)),
-          statusPill(view),
+          statusPill(view, slot),
         )
-      : h("div", { class: "slot-head nested-head" }, statusPill(view));
+      : h("div", { class: "slot-head nested-head" }, statusPill(view, slot));
     return h(
       "section",
       { class: title ? "slot" : "slot nested" },
@@ -138,10 +214,16 @@ export function renderModel(root) {
         "div",
         { class: "row" },
         h("button", { class: "btn btn-primary", type: "button", disabled: state.busy !== null, onclick: () => save(slot) }, state.busy === `save-${slot}` ? "Saving…" : "Save"),
-        h("button", { class: "btn", type: "button", disabled: state.busy !== null || !view.kind, onclick: () => test(slot) }, state.busy === `test-${slot}` ? "Testing…" : "Test connection"),
-        view.kind &&
-          h("button", { class: "link-btn danger", type: "button", disabled: state.busy !== null, onclick: () => disconnect(slot) }, "Disconnect"),
+        h("button", {
+          class: "btn", type: "button",
+          disabled: state.busy !== null || !view.kind || isDirty(slot),
+          "data-engine-test": slot,
+          onclick: () => test(slot),
+        }, state.busy === `test-${slot}` ? "Testing…" : "Test connection"),
       ),
+      isDirty(slot) && view.kind
+        ? h("p", { class: "hint" }, "Save changes before testing the selected model.")
+        : null,
     );
   };
 
@@ -190,31 +272,54 @@ export function renderModel(root) {
       value: form[slot][name] ?? value ?? "",
       oninput: (event) => {
         form[slot][name] = event.target.value;
+        refreshTestAvailability(slot);
       },
     });
     return h("label", { class: "field" }, h("span", { class: "field-label" }, label), input);
   };
 
-  const statusPill = (view) => {
+  const statusPill = (view, slot) => {
     const status = view?.status ?? "not_configured";
-    return h("span", { class: `status status-${status}` }, h("span", { class: "light" }), STATUS_TEXT[status] ?? status);
+    return h("span", { class: `status status-${status}`, "data-engine-status": slot }, h("span", { class: "light" }), h("span", { class: "engine-status-label" }, STATUS_TEXT[status] ?? status));
   };
 
   const messageFor = (slot) =>
-    state.message?.slot === slot ? h("p", { class: `message ${state.message.tone}` }, state.message.text) : null;
+    state.message?.slot === slot ? h("p", { class: `message ${state.message.tone}`, "data-engine-message": slot }, state.message.text) : null;
 
   const changeFor = (slot) => {
     const values = form[slot];
     const kind = values.kind;
+    if (kind === null) return { kind: null };
     if (kind !== "openai") return { kind, model: null };
     const change = {
       kind,
       base_url: (values.base_url ?? state[slot]?.base_url ?? "").trim() || null,
       model: (values.model ?? state[slot]?.model ?? "").trim() || null,
+      allow_insecure_http: values.allow_insecure_http ?? state[slot]?.allow_insecure_http ?? false,
     };
     const key = (values.api_key ?? "").trim();
     if (key) change.api_key = key;
     return change;
+  };
+
+  const isDirty = (slot) => {
+    const shown = changeFor(slot);
+    const saved = state[slot] ?? { kind: null };
+    if (shown.kind !== saved.kind) return true;
+    if (shown.kind !== "openai") return false;
+    return shown.base_url !== (saved.base_url ?? null)
+      || shown.model !== (saved.model ?? null)
+      || shown.allow_insecure_http !== Boolean(saved.allow_insecure_http)
+      || Boolean(shown.api_key);
+  };
+
+  const refreshTestAvailability = (slot) => {
+    // Update only this button; redrawing on input would drop focus/caret.
+    const button = root.querySelector(`[data-engine-test="${slot}"]`);
+    if (button) {
+      button.disabled = state.busy !== null || !state[slot]?.kind || isDirty(slot);
+      button.title = isDirty(slot) ? "Save changes before testing." : "";
+    }
   };
 
   const run = async (slot, busy, action, success) => {
@@ -243,34 +348,45 @@ export function renderModel(root) {
     return run(slot, "save", () => engines.update(slot, change), () => ({ slot, tone: "ok", text: "Saved. Test the connection to be sure it works." }));
   };
 
-  const test = (slot) =>
-    run(slot, "test", () => engines.test(slot), (view) =>
+  const test = (slot) => {
+    if (isDirty(slot)) {
+      state.message = {
+        slot, tone: "error", text: "Save changes before testing the selected model.",
+      };
+      draw();
+      return;
+    }
+    return run(slot, "test", () => engines.test(slot), (view) =>
       view.status === "works"
         ? { slot, tone: "ok", text: "Connected. PPMA can think with this model." }
         : view.status === "failing"
           ? { slot, tone: "error", text: view.detail ?? "The test failed." }
           : null,
     );
+  };
 
   const disconnect = async (slot) => {
-    await run(slot, "save", () => engines.update(slot, { kind: null }), () => ({ slot, tone: "ok", text: "Disconnected." }));
-    // If the disconnect failed, System-1 is still in use: keep its section (and the error) visible.
-    if (slot === "system1") {
-      state.s1Enabled = Boolean(state.system1?.kind);
-      draw();
-    }
+    // System-1 checkbox off: clear only the optional slot; there is no Disconnect button.
+    await run(slot, "save", () => engines.update(slot, { kind: null }), () => ({ slot, tone: "ok", text: "System-1 disabled." }));
+    state.s1Enabled = Boolean(state.system1?.kind);
+    draw();
   };
 
   draw();
   load();
+  return () => {
+    if (pollTimer !== null) window.clearInterval(pollTimer);
+  };
 }
 
 function describe(error, kind) {
   if (error instanceof PpmaError) {
-    if (error.status === 422 && (kind === "codex" || kind === "opencode")) {
-      return `This PPMA can't use ${kind} yet (HyperAgent #292). ${error.message}`;
+    if (error.status === 401 || error.status === 403) {
+      return "PPMA cannot access its model settings. Restart the PPMA desktop app and try again.";
     }
-    if (error.status === 503) return "Couldn't save: your system keychain is locked or unavailable.";
+    if (error.status === 503 && error.message.includes("Unable to save engine settings or OS keychain")) {
+      return "PPMA couldn't save your model settings. Check your system credential store and retry.";
+    }
     return error.message;
   }
   return String(error?.message ?? error);

@@ -3,12 +3,17 @@
 Kept apart from ``claude_code`` so the agent is about prompts and results and this module about
 processes. ``run_subprocess`` is the default ``Runner``; tests inject a stub. A timeout kills the
 child and re-raises ``TimeoutError`` for the agent to classify as transient.
+
+The child leads its own session and process group, so a kill reaches everything it started (a
+tool-using agent's grandchildren, the sandbox wrapper's child), not only the direct child (#164).
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
+import signal
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,7 +50,8 @@ Runner = Callable[[Invocation], Awaitable[CompletedRun]]
 
 async def run_subprocess(call: Invocation) -> CompletedRun:
     """The default runner: ``asyncio.create_subprocess_exec``; a timeout or a cancelled caller
-    (shutdown) kills the child so no headless agent outlives its generation."""
+    (shutdown, a mission's deadline) kills the child's whole process group so no headless agent,
+    nor anything it started, outlives its generation."""
     process = await asyncio.create_subprocess_exec(
         *call.argv,
         stdin=asyncio.subprocess.PIPE,
@@ -53,10 +59,13 @@ async def run_subprocess(call: Invocation) -> CompletedRun:
         stderr=asyncio.subprocess.PIPE,
         env=dict(call.env),
         cwd=str(call.cwd),
+        start_new_session=True,
     )
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(call.stdin), call.timeout)
     except (TimeoutError, asyncio.CancelledError):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGKILL)  # the group id is the leader's pid
         with contextlib.suppress(ProcessLookupError):
             process.kill()
         with contextlib.suppress(Exception):

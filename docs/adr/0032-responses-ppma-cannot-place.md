@@ -2,6 +2,8 @@
 
 - Status: Accepted (owner, 2026-10-17)
 - Date: 2026-10-17
+- Amended: 2026-10-17 (Amendment 1, accepted by the owner, #262 live check: a `ui.*` premise,
+  the episode text, one Core notice per wake; the existing-entries point is deferred)
 
 ## Context
 
@@ -58,3 +60,31 @@ state. The action plan schema (prompts doc §3, §5) gains the two optional fiel
   intake (history is not a response), and the perturbed-world check (#261).
 - Enforced by `core/ingestor/applying.py` (`mark_unplaced`), `core/commander/assemble.py` and
   `tests/api/test_unplaced.py`.
+
+## Amendment 1 (Accepted 2026-10-17, owner, #262 live check)
+
+The live check of the S1 replies (#262) found the decision inconsistent. Point 2 withholds any
+premise that is not "an active, placed entry", so a `ui.ask` naming the unplaced entry in
+`premises` was withheld; point 3 and the Consequences say such an ask is the model's better
+answer and suppresses the Core notice. Live models do name the entry in `premises` (all three
+decide answers did), so the user got the Core fallback instead of the model's question.
+
+1. **Point 2, for `ui.*` commands:** an unplaced entry is a resolved premise. Telling or asking
+   the user about it is what point 3 allows. A premise that resolves to nothing still withholds
+   the command, `ui.*` or not.
+2. **Point 1, existing entries: deferred (owner).** The live check saw an unplaced response
+   reinforce a relation, replace an entry and resolve an episode on the same intake, although the
+   prompt says not to apply verbs as if the earlier action had happened. A Core rule dropping every
+   verb that touches an existing entry was built in PR #395 and taken out again: PPMA starts by
+   learning from every event, and a constraint is added only if real use shows this going wrong.
+   Only the entries an unplaced response creates are marked; an existing entry it changes is not.
+3. **Point 1, the episode:** the episode the Core creates when the event left no entry claims what
+   the event says (its records, else its summary), not a generic line. `unplaced` holds a short
+   noun phrase of what the event takes for granted; the reasoning goes in the rationale. The
+   notice reads "<claim>. PPMA has no record of <presupposes>. Did you do this yourself?".
+
+4. **One Core notice per wake (owner, for now).** The Core's notice is a backstop for a silent
+   model. It already groups the entries newly unplaced in one wake into one notice per app; it
+   does not merge across wakes, so two responses ingested as two wakes may give two notices.
+   Batching across events (batched processing and batched notices) is later work, to be
+   decided from real use.

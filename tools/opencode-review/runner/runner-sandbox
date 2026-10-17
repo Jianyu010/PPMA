@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# runner-sandbox <instance> <command...>
+# Run a command (normally the runner's run.sh) inside a bubblewrap sandbox.
+#
+# Inside the sandbox, /home/jump is a dedicated per-instance state dir. The real home
+# directory (ssh keys, ~/.config/opencode with the API key, repo clones, oc-task jobs) and
+# /home/jylong, /var, /run (D-Bus, systemd sockets), /tmp, /opt, /snap and /media are not
+# visible. The review code is mounted read-only. The network is shared, because jobs
+# must reach GitHub and the loopback csi-relay, which adds the API key outside the sandbox.
+set -euo pipefail
+inst=${1:?usage: runner-sandbox <instance> <command...>}; shift
+REAL_HOME=/home/jump
+APP=$REAL_HOME/opencode-review
+RUNNER=$REAL_HOME/gh-runner/$inst
+STATE=$REAL_HOME/gh-runner/state/$inst/home
+[[ -f $RUNNER/run.sh ]] || { echo "runner-sandbox: no runner at $RUNNER" >&2; exit 2; }
+mkdir -p "$STATE/opencode-review" "$STATE/actions-runner"
+
+exec bwrap \
+  --die-with-parent --new-session \
+  --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup-try \
+  --hostname "gh-runner-$inst" \
+  --ro-bind /usr /usr \
+  --symlink usr/bin /bin --symlink usr/sbin /sbin \
+  --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+  --ro-bind /etc /etc \
+  --ro-bind /sys /sys \
+  --proc /proc --dev /dev \
+  --tmpfs /tmp --tmpfs /run \
+  --ro-bind /run/systemd/resolve /run/systemd/resolve \
+  --tmpfs /home \
+  --bind "$STATE" "$REAL_HOME" \
+  --ro-bind "$APP" "$REAL_HOME/opencode-review" \
+  --bind "$RUNNER" "$REAL_HOME/actions-runner" \
+  --setenv HOME "$REAL_HOME" \
+  --setenv PATH /usr/local/bin:/usr/bin:/bin \
+  --unsetenv SSH_AUTH_SOCK --unsetenv DBUS_SESSION_BUS_ADDRESS --unsetenv XDG_RUNTIME_DIR \
+  --chdir "$REAL_HOME/actions-runner" \
+  "$@"

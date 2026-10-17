@@ -36,6 +36,17 @@ def _announcement(line: bytes, token: str) -> int | None:
     return port if isinstance(port, int) and 0 < port < 65536 else None
 
 
+def _ended(child: asyncio.subprocess.Process) -> bool:
+    """Whether this child is gone: it has been reaped, or the pipe it announces on has closed.
+
+    The pipe is checked as well because a child that exited is not always reaped yet when its
+    last write has already been read, and starting the next attempt is the point of noticing.
+    """
+    if child.returncode is not None:
+        return True
+    return child.stdout is not None and child.stdout.at_eof()
+
+
 async def _discard(stream: asyncio.StreamReader) -> None:
     """Read the child's announcement pipe to its end, so a write on it can never block."""
     with suppress(Exception):
@@ -79,14 +90,6 @@ class BridgeProcess:
                 raise BridgeError("The configured external Bridge is unavailable.", 503)
             if self._process is not None and self._process.returncode is None:
                 return self._url, self._key
-            if self.data_dir is None:
-                if self._temporary is None:
-                    self._temporary = tempfile.TemporaryDirectory(prefix="ppma-fake-bridge-")
-                directory = Path(self._temporary.name)
-                legacy = None
-            else:
-                directory = self.data_dir.with_name(self.data_dir.name + "-bridge")
-                legacy = self.data_dir / "bridge" / "links.json"
             allowed = {
                 "PATH",
                 "SYSTEMROOT",
@@ -110,6 +113,16 @@ class BridgeProcess:
             env = {key: value for key, value in os.environ.items() if key.upper() in allowed}
             env["PYTHONUTF8"] = "1"
             for attempt in range(START_ATTEMPTS):
+                if self.data_dir is None:
+                    # A directory per attempt: the failed attempt's close() removes the one it
+                    # used, so handing the next child that same path would leave the data it
+                    # creates there unmanaged, with nothing left to clean it up at exit.
+                    self._temporary = tempfile.TemporaryDirectory(prefix="ppma-fake-bridge-")
+                    directory = Path(self._temporary.name)
+                    legacy = None
+                else:
+                    directory = self.data_dir.with_name(self.data_dir.name + "-bridge")
+                    legacy = self.data_dir / "bridge" / "links.json"
                 # The child binds its own loopback port and announces it, together with a token
                 # minted here, over a pipe only this parent holds the read end of. The address
                 # this parent then trusts is one the child already holds, so a local process that
@@ -133,8 +146,9 @@ class BridgeProcess:
                 if legacy is not None:
                     args += ["--legacy-links", str(legacy)]
                 started = False
+                child: asyncio.subprocess.Process | None = None
                 try:
-                    self._process = await asyncio.create_subprocess_exec(
+                    child = await asyncio.create_subprocess_exec(
                         *args,
                         env=env,
                         stdin=asyncio.subprocess.PIPE,
@@ -142,20 +156,30 @@ class BridgeProcess:
                         stderr=asyncio.subprocess.DEVNULL,
                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     )
-                    port = await self._announced(self._process, announce)
+                    self._process = child
+                    port = await self._announced(child, announce)
                     if port is not None:
                         self._url = f"http://127.0.0.1:{port}"
-                        started = await self._healthy(self._process)
+                        started = await self._healthy(child)
                 except (OSError, TimeoutError):
                     pass
+                except BaseException:
+                    # A start cut off from outside — a request cancelled while the server shuts
+                    # down, say — must not leave this child running with the data directory's
+                    # lock held, which would keep every later start in it from getting one.
+                    await self.close()
+                    raise
                 if started:
                     return self._url, self._key
-                exited = self._process is not None and self._process.returncode is not None
+                # What became of this child decides whether the next attempt is worth starting.
+                # One that was never spawned, and one that has ended — it exited, or it closed
+                # the pipe it announces on, which it does on its way out — is started again:
+                # whatever ended it (a lock another instance holds, a transient spawn failure)
+                # may not end the next one. A child that is still running and silent is the
+                # failure it looks like, and a second child would only contend for the same lock.
+                silent = child is not None and not _ended(child)
                 await self.close()
-                # A child that stopped before it announced is started again: whatever ended it
-                # (a lock another instance holds, a transient spawn failure) may not end the next
-                # one. A child that is alive but silent is the failure it looks like.
-                if not exited or attempt == START_ATTEMPTS - 1:
+                if silent or attempt == START_ATTEMPTS - 1:
                     break
             raise BridgeError("The separate Bridge process could not start.", 503)
 

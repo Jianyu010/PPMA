@@ -1,0 +1,157 @@
+{
+  "$defs": {
+    "Clearance": {
+      "description": "One pinned clearance of a space: may ``label`` reach ``target``?",
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/Sensitivity"
+        },
+        "level": {
+          "$ref": "#/$defs/ClearanceLevel"
+        },
+        "set_at": {
+          "format": "date-time",
+          "title": "Set At",
+          "type": "string"
+        },
+        "target": {
+          "pattern": "^[a-z][a-z0-9]*$",
+          "title": "Target",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "target",
+        "level",
+        "set_at"
+      ],
+      "title": "Clearance",
+      "type": "object"
+    },
+    "ClearanceLevel": {
+      "description": "Whether a label may flow to a target app (ADR-0033 decision 4).",
+      "enum": [
+        "ask",
+        "full",
+        "deny"
+      ],
+      "title": "ClearanceLevel",
+      "type": "string"
+    },
+    "LabelSetting": {
+      "description": "The owner's label for one event type in a space.",
+      "properties": {
+        "sensitivity": {
+          "$ref": "#/$defs/Sensitivity"
+        },
+        "set_at": {
+          "format": "date-time",
+          "title": "Set At",
+          "type": "string"
+        },
+        "type": {
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sensitivity",
+        "set_at"
+      ],
+      "title": "LabelSetting",
+      "type": "object"
+    },
+    "PendingFlow": {
+      "description": "A ``(label, target)`` pair PPMA held commands for because the owner has not decided.\n\nThe ask-once question (\"Allow health details in Calendar?\") is answered by setting the pair's\nclearance to ``full`` or ``deny``, which removes it from this list.",
+      "properties": {
+        "example": {
+          "description": "The type of the latest command held for it.",
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+          "title": "Example",
+          "type": "string"
+        },
+        "first_held_at": {
+          "format": "date-time",
+          "title": "First Held At",
+          "type": "string"
+        },
+        "held": {
+          "description": "How many commands were held for this pair.",
+          "minimum": 1,
+          "title": "Held",
+          "type": "integer"
+        },
+        "label": {
+          "$ref": "#/$defs/Sensitivity"
+        },
+        "last_held_at": {
+          "format": "date-time",
+          "title": "Last Held At",
+          "type": "string"
+        },
+        "target": {
+          "pattern": "^[a-z][a-z0-9]*$",
+          "title": "Target",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "target",
+        "first_held_at",
+        "last_held_at",
+        "held",
+        "example"
+      ],
+      "title": "PendingFlow",
+      "type": "object"
+    },
+    "Sensitivity": {
+      "description": "How sensitive an event type's information is (ADR-0033 decision 1).\n\nAn event type with no label, declared or set by the owner, counts as ``health``,\n``financial`` and ``personal`` at once. ``general`` needs no clearance.",
+      "enum": [
+        "health",
+        "financial",
+        "personal",
+        "general"
+      ],
+      "title": "Sensitivity",
+      "type": "string"
+    }
+  },
+  "description": "``GET /v0/spaces/{space}/flow``: the space's clearances, labels and pending flows.",
+  "properties": {
+    "clearances": {
+      "items": {
+        "$ref": "#/$defs/Clearance"
+      },
+      "title": "Clearances",
+      "type": "array"
+    },
+    "labels": {
+      "items": {
+        "$ref": "#/$defs/LabelSetting"
+      },
+      "title": "Labels",
+      "type": "array"
+    },
+    "pending": {
+      "items": {
+        "$ref": "#/$defs/PendingFlow"
+      },
+      "title": "Pending",
+      "type": "array"
+    },
+    "space": {
+      "title": "Space",
+      "type": "string"
+    }
+  },
+  "required": [
+    "space"
+  ],
+  "title": "FlowPolicy",
+  "type": "object"
+}

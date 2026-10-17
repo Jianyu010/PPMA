@@ -18,7 +18,13 @@ logger = logging.getLogger(__name__)
 
 
 class Liveness:
-    """One observer per Runtime; a projection cursor avoids rescanning ledger history."""
+    """One observer per Runtime, rebuilding its projection from the ledger on restart.
+
+    The in-memory cursor avoids repeat scans within a run only. Startup reads the
+    full history of each known space, so its cost grows with the ledger size.
+    ``last_seen_at`` is freshness, which only a running observer knows: a restarted
+    observer reports the recorded instant until a poll sees the stream itself.
+    """
 
     def __init__(
         self,
@@ -42,7 +48,10 @@ class Liveness:
         self._stream: dict[tuple[str, str], StreamStatus] = {}
         self._upstream: dict[tuple[str, str], AppStatusPayload] = {}
         self._lost: dict[tuple[str, str], datetime] = {}
+        self._seen: dict[tuple[str, str], datetime] = {}
+        self._behind: set[str] = set()
         self._lock = asyncio.Lock()
+        self._poll_lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
 
     async def _read(self, space: str) -> None:
@@ -61,6 +70,23 @@ class Liveness:
                     # Before 0.5, app.* was unreserved. Historical data cannot prevent boot.
                     logger.warning("Ignoring malformed availability record %s", message.id)
             self._after[space] = page[-1].seq
+
+    async def _read_behind(self) -> set[str]:
+        """Re-read spaces whose reconcile read failed, returning those still unread.
+
+        A space is behind when a transition was recorded but the read that should have moved the
+        projection failed, so the projection may not carry a transition the ledger already does.
+        """
+        behind: set[str] = set()
+        for space in tuple(self._behind):
+            try:
+                async with self._lock:
+                    await self._read(space)
+            except Exception:
+                logger.warning("Could not read space %s back from the ledger", space, exc_info=True)
+                behind.add(space)
+        self._behind = behind
+        return behind
 
     async def start(self, spaces: list[str]) -> None:
         async with self._lock:
@@ -84,45 +110,66 @@ class Liveness:
 
     async def poll(self) -> None:
         """Record transitions only, including loss of streams remembered across a restart."""
-        async with self._lock:
-            listening = self.delivery.listening
-            now = self.clock()
-            for space, app in set(self._stream) | set(listening):
-                key = (space, app)
-                previous = self._stream.get(key)
-                if key in listening:
-                    self._lost.pop(key, None)
-                    state = "ok"
-                    since = now
-                    reason = "Authenticated command stream connected."
-                else:
-                    since = self._lost.setdefault(key, now)
-                    if (now - since).total_seconds() < self.grace:
-                        continue
-                    state = "disconnected"
-                    reason = "No command stream after the disconnect grace period."
-                if previous is not None and previous.state == state:
+        async with self._poll_lock:
+            behind = await self._read_behind()
+            keys = set(self._stream) | set(self.delivery.listening)
+            for space, app in keys:
+                if space in behind:
+                    # Composing from a projection that may lag the ledger would append a
+                    # transition the ledger already holds.
                     continue
-                status = StreamStatus(
-                    app=app,
-                    state=state,
-                    reason=reason,
-                    since=since,
-                    initial=previous is None and state == "ok",
-                )
-                message = Message(
-                    id=new_ulid(),
-                    kind=Kind.EVENT,
-                    type=STREAM_STATUS,
-                    space=space,
-                    source=Source(app="ppma", app_version="0.0.0"),
-                    occurred_at=now,
-                    payload=status.model_dump(mode="json"),
-                )
+                async with self._lock:
+                    listening = self.delivery.listening
+                    now = self.clock()
+                    key = (space, app)
+                    previous = self._stream.get(key)
+                    if key in listening:
+                        self._lost.pop(key, None)
+                        self._seen[key] = now
+                        state = "ok"
+                        since = now
+                        reason = "Authenticated command stream connected."
+                    else:
+                        since = self._lost.setdefault(key, now)
+                        if (now - since).total_seconds() < self.grace:
+                            continue
+                        state = "disconnected"
+                        reason = "No command stream after the disconnect grace period."
+                    if previous is not None and previous.state == state:
+                        continue
+                    status = StreamStatus(
+                        app=app,
+                        state=state,
+                        reason=reason,
+                        since=since,
+                        initial=previous is None and state == "ok",
+                    )
+                    message = Message(
+                        id=new_ulid(),
+                        kind=Kind.EVENT,
+                        type=STREAM_STATUS,
+                        space=space,
+                        source=Source(app="ppma", app_version="0.0.0"),
+                        occurred_at=now,
+                        payload=status.model_dump(mode="json"),
+                    )
                 # Trusted observation enters the same record-and-route seam; HTTP ingress
                 # still rejects every PPMA-originated event submitted by an app.
-                await self.doorbell.record(space, message)
-                self._stream[key] = status
+                try:
+                    await self.doorbell.record(space, message)
+                finally:
+                    # Reconcile even when recording fails: the projection must advance with the
+                    # ledger, or the next poll appends the same transition again under a new id.
+                    try:
+                        async with self._lock:
+                            await self._read(space)
+                    except Exception:
+                        # The append may have committed, so this space is not trusted to compose
+                        # the next transition until it has been read back.
+                        self._behind.add(space)
+                        logger.warning(
+                            "Could not reconcile space %s with the ledger", space, exc_info=True
+                        )
 
     async def snapshot(self, space: str, app: str) -> dict[str, Any]:
         """Return the latest committed observations; an upstream failure survives reconnect."""
@@ -136,8 +183,13 @@ class Liveness:
                 reason = upstream.reason
             else:
                 reason = stream.reason if stream else "No recorded command stream connection."
+            # Freshness, not "since": a restarted observer knows only the instant the recorded
+            # state began until a poll sees the stream itself.
+            last_seen = None
+            if stream is not None and stream.state == "ok":
+                last_seen = self._seen.get((space, app), stream.since)
             return {
                 "status": "connected" if connected else "disconnected",
                 "status_detail": reason,
-                "last_seen_at": stream.since if stream and stream.state == "ok" else None,
+                "last_seen_at": last_seen,
             }

@@ -1,14 +1,23 @@
 """``AskHarness``: a mission is one ``mission.run`` ask; failures are proposals, not exceptions."""
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
-from ppma.hyper_agent.ports import Budget, ContextItem, DispatchEnvelope, DispatchOutcome
+from ppma.hyper_agent.ports import (
+    Budget,
+    ContextItem,
+    DispatchEnvelope,
+    DispatchOutcome,
+    EngineTrust,
+    TrustLevel,
+)
 from ppma.hyper_agent.ports.errors import PermanentInferenceError, TransientInferenceError
 
 NOW = datetime(2026, 10, 16, 9, 0, tzinfo=UTC)
@@ -96,3 +105,19 @@ def test_spent_budget_times_out_without_asking(tmp_path: Path) -> None:
     result = asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path, seconds=0)))
     assert result.outcome is DispatchOutcome.TIMED_OUT
     assert agent.requests == []
+
+
+def test_an_envelope_its_engine_is_not_cleared_for_fails_unsent(tmp_path: Path) -> None:
+    """ADR-0033: the mission ask carries the envelope's labels; a cloud engine cleared for none
+    refuses it, and the refusal comes back as a failed proposal naming it."""
+    engine = FakeAgent(clock=_clock)
+    agent = ClearedAgent(engine, EngineTrust.of(TrustLevel.CLOUD))
+    envelope = replace(_envelope(tmp_path), sensitivity=frozenset({"health"}))
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(envelope))
+    assert result.outcome is DispatchOutcome.FAILED
+    assert "NotClearedError" in result.log
+    assert "not cleared for health" in result.log
+    assert engine.requests == []
+    cleared = ClearedAgent(engine, EngineTrust.of(TrustLevel.CLOUD, ["health"]))
+    asyncio.run(AskHarness(cleared, clock=_clock).run(envelope))
+    assert engine.requests[0].sensitivity == frozenset({"health"})

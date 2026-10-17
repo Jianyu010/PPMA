@@ -12,9 +12,13 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from ppma.core.asking import Asks, Cost
+from ppma.core.commander.work import answer_sources, load_work
 from ppma.core.decisions import BasisRef
+from ppma.core.flow.labels import Labeller, active_sources
+from ppma.core.flow.load import load_labeller
 from ppma.core.ingestor.applying import (
     Pending,
+    UnplacedEvent,
     apply_all,
     mark_unplaced,
     user_request_fallback,
@@ -73,6 +77,18 @@ class Runner:
             versions=await self.registry.versions(),
         )
 
+    async def labeller(self, space: str) -> Labeller:
+        """How ``space`` labels event sources now (ADR-0033): the asks are stamped with it."""
+        return await load_labeller(self.state, space)
+
+    async def surface_labels(
+        self, space: str, labeller: Labeller, surfaces: Surfaces
+    ) -> frozenset[str]:
+        """What both surfaces carry when an ask shows them whole: every active entry and what it
+        links to, and the answers their open work renders (an answering app's own information)."""
+        answers = answer_sources((await load_work(self.state, space)).values())
+        return labeller.sensitivity((*active_sources(surfaces.entries), *answers))
+
     async def surfaces(self, space: str, registered: Registered) -> Surfaces:
         """The space's entries and open work as a working copy."""
         return await load(
@@ -102,7 +118,7 @@ class Runner:
         notes: Sequence[str] = (),
         extra_basis: Callable[[Surfaces], tuple[BasisRef, ...]] | None = None,
         may_wake: bool = True,
-        unplaced: tuple[Message, Actor, tuple[str, ...]] | None = None,
+        unplaced: UnplacedEvent | None = None,
     ) -> SurfaceProposal:
         """Apply the pending applications and the fallback, then build the proposal."""
         replay = Replay(
@@ -142,15 +158,8 @@ class Runner:
             if entry is not None:
                 lines.append(f"rule 2: episode {entry.entry_id} holds the user's request")
         if replay.unplaced is not None:
-            message, actor, presupposes = replay.unplaced
             marked = mark_unplaced(
-                surfaces.entries,
-                surfaces.before,
-                message,
-                actor,
-                presupposes,
-                ids=self.ids,
-                now=now,
+                surfaces.entries, surfaces.before, replay.unplaced, ids=self.ids, now=now
             )
             if marked:
                 held = ", ".join(entry.entry_id for entry in marked)

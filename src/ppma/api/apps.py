@@ -1,5 +1,6 @@
 """Thin owner-only GUI routes; the bridge manages native connections over HTTP."""
 
+import logging
 from collections.abc import Sequence
 from typing import Protocol
 
@@ -12,6 +13,8 @@ from ppma.api.local import LOCAL_SPACE
 from ppma.runtime.observe.liveness import Liveness
 from ppma_contracts.base import AppId
 
+logger = logging.getLogger(__name__)
+
 
 class Apps(Protocol):
     """Local connection manager, injected by bootstrap."""
@@ -22,7 +25,9 @@ class Apps(Protocol):
     async def unlink(self, app_id: str, ppma_url: str, owner: str) -> None: ...
 
 
-def apps_router(service: Apps, dependencies: Sequence[Depends], liveness: Liveness) -> APIRouter:
+def apps_router(
+    service: Apps, dependencies: Sequence[Depends], *, liveness: Liveness | None = None
+) -> APIRouter:
     """Serve the GUI's existing four routes without changing the north contract."""
 
     def local_request(request: Request, response: Response) -> None:
@@ -40,17 +45,30 @@ def apps_router(service: Apps, dependencies: Sequence[Depends], liveness: Livene
 
     router = APIRouter(dependencies=[*dependencies, Depends(local_request)])
 
+    async def overlaid(card: AppLink) -> AppLink:
+        """The bridge reports a link's metadata only, so the ledger's projection is its status.
+
+        Every card the owner sees goes through here, whether it was just linked or listed, so the
+        POST response cannot disagree with the GET the Apps page reads next. The overlay is
+        best-effort: a ledger read that fails costs the card its freshness only, because a route
+        that failed instead would report a link that did happen as an error to retry.
+        """
+        if liveness is None or card.status == "not_supported":
+            return card
+        try:
+            update = await liveness.snapshot(LOCAL_SPACE, card.app_id)
+        except Exception:
+            logger.warning("Could not read the status of %s", card.app_id, exc_info=True)
+            return card
+        return card.model_copy(update=update)
+
     @router.get("/_local/apps")
     async def listed() -> list[AppLink]:
         try:
             links = await service.list_links()
         except BridgeError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
-        for index, link in enumerate(links):
-            if link.status != "not_supported":
-                update = await liveness.snapshot(LOCAL_SPACE, link.app_id)
-                links[index] = link.model_copy(update=update)
-        return links
+        return [await overlaid(link) for link in links]
 
     @router.get("/_local/apps/available")
     async def available() -> list[AppCandidate]:
@@ -62,9 +80,10 @@ def apps_router(service: Apps, dependencies: Sequence[Depends], liveness: Livene
     @router.post("/_local/apps", status_code=201)
     async def link(body: LinkRequest, request: Request) -> AppLink:
         try:
-            return await service.link(body, str(request.base_url), _token(request))
+            card = await service.link(body, str(request.base_url), _token(request))
         except BridgeError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
+        return await overlaid(card)
 
     @router.delete("/_local/apps/{app_id}", status_code=204)
     async def unlink(app_id: AppId, request: Request) -> Response:

@@ -1,12 +1,20 @@
 """Link native apps using public north HTTP routes; keep domain traffic app-to-PPMA."""
 
 import asyncio
+import re
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ppma_bridge.compatibility import DEFAULT_SPACE, compatible
-from ppma_bridge.local import BridgeError, LinkStore, discover, local_url, request
+import ppma_contracts
+from ppma_bridge.local import (
+    DEFAULT_SPACE,
+    BridgeError,
+    LinkStore,
+    discover,
+    local_url,
+    request,
+)
 from ppma_bridge.models import (
     AppCandidate,
     AppLink,
@@ -16,6 +24,26 @@ from ppma_bridge.models import (
     NativeStatus,
     SavedLink,
 )
+
+OLDEST_CONTRACT = (0, 3, 0)
+"""The oldest north contract a linked app may speak: the one that reserved ``import``."""
+
+
+def _version(text: str) -> tuple[int, int, int] | None:
+    """``X[.Y[.Z]]`` and any suffix (``rc1``, ``.dev1``, ``+local``) as ``(X, Y, Z)``."""
+    found = re.match(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?", text)
+    if found is None:
+        return None
+    major, minor, patch = (int(part) if part else 0 for part in found.groups())
+    return (major, minor, patch)
+
+
+def supported_contract(version: str) -> bool:
+    """An app's contract is supported from ``OLDEST_CONTRACT`` up to the one this install ships:
+    PPMA reads older apps tolerantly, but cannot promise what a newer contract means."""
+    parsed = _version(version)
+    current = _version(ppma_contracts.__version__)
+    return parsed is not None and current is not None and OLDEST_CONTRACT <= parsed <= current
 
 
 class BridgeService:
@@ -75,7 +103,7 @@ class BridgeService:
             # after the await so an already-linked App is never offered as available.
             if record.app_id in self.store.links:
                 return None
-            supported = compatible(descriptor.protocol, descriptor.contract_version)
+            supported = descriptor.protocol == 1 and supported_contract(descriptor.contract_version)
             return AppCandidate(
                 candidate_id=record.app_id,
                 kind=descriptor.kind,
@@ -129,7 +157,7 @@ class BridgeService:
                 linked_at=datetime.now(UTC),
             )
             paired = False
-            if not compatible(descriptor.protocol, descriptor.contract_version):
+            if descriptor.protocol != 1 or not supported_contract(descriptor.contract_version):
                 card.status = "not_supported"
                 card.status_detail = "Unsupported pairing/contract version."
             else:
