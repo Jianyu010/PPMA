@@ -1,5 +1,7 @@
 # PPMA — Persistent Proactive Management Agent
 
+![The PPMA app's main page](docs/images/ppma-app-main.webp)
+
 An agent that manages open-ended projects persistently and proactively. Built memory-first: it
 maintains a project's living state, turns every event into propagation through that state, and acts
 proactively through apps. Goal-driven agents are bounded tools it launches, not the system itself.
