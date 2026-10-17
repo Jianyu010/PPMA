@@ -8,8 +8,9 @@ from pydantic import BaseModel
 
 from ppma.core.asking import PREAMBLE, Asks, Cost, instructions, json_block, now_block, text_block
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
-from ppma.hyper_agent.ports.ask import AskRequest, JsonShape, TextShape
+from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest, JsonShape, TextShape
 from ppma.hyper_agent.ports.errors import AnswerShapeError
+from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
 NOW = datetime(2026, 10, 16, 8, 0, tzinfo=UTC)
 
@@ -49,6 +50,20 @@ async def test_json_ask_parses_and_counts() -> None:
     assert cost.calls >= 1
     assert cost.basis().kind == "cost"
     assert cost.add(cost).calls == 2 * cost.calls
+
+
+def test_the_cost_basis_counts_calls_and_tokens_and_no_dollars() -> None:
+    answer = AskAnswer(
+        text="t",
+        json=None,
+        options=None,
+        calibrated=False,
+        provenance=ModelProvenance(adapter="claude_code", model="m", at=NOW),
+        usage=Usage(input_tokens=100, output_tokens=7, cost_usd=0.25),
+        calls=2,
+    )
+    ref = Cost().plus(answer).basis()
+    assert (ref.kind, ref.ref) == ("cost", "calls=2 in=100 out=7")
 
 
 @pytest.mark.anyio

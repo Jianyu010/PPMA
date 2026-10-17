@@ -24,7 +24,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from ppma.hyper_agent.ports import ModelProvenance, PermanentInferenceError, Usage
 
@@ -109,11 +109,21 @@ class ProvenancePayload(_Payload):
 
 
 class UsagePayload(_Payload):
-    """A flattened ``ppma.hyper_agent.ports.Usage`` for the cassette."""
+    """A flattened ``ppma.hyper_agent.ports.Usage`` for the cassette: tokens, no dollar figure.
+
+    Cassettes recorded before #367 also hold ``cost_usd``; it is accepted and dropped, so they
+    still load.
+    """
 
     input_tokens: int = 0
     output_tokens: int = 0
-    cost_usd: float = 0.0
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_dollar_cost(cls, value: Any) -> Any:
+        if isinstance(value, dict) and "cost_usd" in value:
+            return {key: item for key, item in value.items() if key != "cost_usd"}
+        return value
 
     @field_validator("input_tokens", "output_tokens")
     @classmethod
@@ -148,7 +158,6 @@ def usage_payload(usage: Usage) -> UsagePayload:
     return UsagePayload(
         input_tokens=usage.input_tokens,
         output_tokens=usage.output_tokens,
-        cost_usd=usage.cost_usd,
     )
 
 
@@ -157,7 +166,6 @@ def usage_from_payload(payload: UsagePayload) -> Usage:
     return Usage(
         input_tokens=payload.input_tokens,
         output_tokens=payload.output_tokens,
-        cost_usd=payload.cost_usd,
     )
 
 

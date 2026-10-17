@@ -1,6 +1,7 @@
 """Tests for ``ReplayAgent`` in ``ppma.hyper_agent.adapters.agents.replay`` and ``AskRecord``."""
 
 import asyncio
+import json
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
@@ -90,7 +91,7 @@ def _record(key: str = "k") -> AskRecord:
         response=AskPayload(
             value={"verdict": "digest"},
             calibrated=False,
-            usage=UsagePayload(input_tokens=3, output_tokens=1, cost_usd=0.01),
+            usage=UsagePayload(input_tokens=3, output_tokens=1),
             provenance=ProvenancePayload(adapter="claude_code", model="m", at=FIXED_TIME),
             calls=2,
         ),
@@ -258,7 +259,7 @@ def test_replay_returns_the_recorded_answer_and_marks_provenance(tmp_path: Path)
     assert answer.options is None
     assert answer.calibrated is False
     assert answer.calls == 2
-    assert answer.usage == Usage(input_tokens=3, output_tokens=1, cost_usd=0.01)
+    assert answer.usage == Usage(input_tokens=3, output_tokens=1)
     assert answer.provenance.adapter == "replay:claude_code"
     assert answer.provenance.model == "m"
     assert answer.provenance.at == FIXED_TIME
@@ -322,6 +323,19 @@ def test_ask_record_round_trips_through_the_cassette_file(tmp_path: Path) -> Non
     loaded = _store(path, "replay").get("ask", "k")
     assert loaded == _record()
     assert _store(path, "replay").get("decide", "k") is None
+
+
+def test_a_cassette_recorded_with_a_dollar_cost_still_loads(tmp_path: Path) -> None:
+    path = tmp_path / "old.json"
+    asyncio.run(_store(path, "record").put(_record()))
+    data = json.loads(path.read_text())
+    text = json.dumps(data)
+    assert "cost_usd" not in text, "new records hold no dollar figure"
+    old = text.replace('"output_tokens": 1', '"output_tokens": 1, "cost_usd": 0.01')
+    assert "cost_usd" in old
+    path.write_text(old)
+    loaded = _store(path, "replay").get("ask", "k")
+    assert loaded == _record(), "the old field is accepted and dropped"
 
 
 def test_ask_payload_is_strict() -> None:
