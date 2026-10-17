@@ -706,6 +706,43 @@ async def test_an_app_s_own_record_of_an_inferred_relation_keeps_its_own_entry()
     assert "r1" not in entries
 
 
+async def test_an_extracted_record_of_an_inferred_relation_reinforces_it() -> None:
+    ingestor, _, state = build(
+        {
+            "ingest.gate": gate("digest", ["relation"]),
+            "ingest.extract": extract(
+                record(
+                    "relation",
+                    "Alex is a tennis partner",
+                    subject="user",
+                    relation="tennis partner",
+                    object="Alex",
+                )
+            ),
+            "ingest.jurisdiction": jurisdiction(observe(0, 0.7)),
+        }
+    )
+    await seed(
+        state,
+        entry(
+            "r1",
+            category="relation",
+            text="Alex is probably a tennis partner",
+            data={"subject": "user", "relation": "tennis partner", "object": "Alex"},
+            origin=Origin.INFERRED,
+            confidence=0.6,
+            tier=Tier.PROFILE,
+        ),
+    )
+    proposal = await ingestor.ingest(
+        SPACE, message(app="mail", kind="mail.received"), skip_gate=False, decision_id=DECISION
+    )
+    entries = entries_of(proposal)
+    assert "e0001" not in entries
+    assert entries["r1"].confidence == 0.7
+    assert len(entries["r1"].evidence) == 1
+
+
 async def test_an_observe_raises_an_inferred_entry_confidence() -> None:
     ingestor, _, state = build(
         {

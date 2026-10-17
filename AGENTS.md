@@ -402,10 +402,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   match with no other shared field that differs, reinforces that entry instead of observing a
   duplicate — another app's or the user's record included, since adding evidence is open to every
   actor. Profile categories only (two lunches share an `episode` hint), and never when the record
-  would get a stronger origin than the held entry (an app's own record of an inference). `core.surface.identity` holds the
-  pure key and match; `ingestor.applying` does the redirect against the working entries, so two
-  observes of one identity in one answer make one entry (the observe's links are dropped). The
-  jurisdiction framing and spec §6.3 carry the same rule; no contract change.
+  would make an app or user entry stronger than the held one (an app's own record of an
+  inference). `core.surface.identity` holds the pure key and match; `ingestor.applying` does the
+  redirect against the working entries, so two observes of one identity in one answer make one
+  entry (the observe's links are dropped). The jurisdiction framing and spec §6.3 carry the same
+  rule; no contract change.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`

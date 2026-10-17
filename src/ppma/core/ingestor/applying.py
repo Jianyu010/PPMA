@@ -177,7 +177,8 @@ def apply_all(
 
 
 _ORIGIN_RANK = {Origin.INFERRED: 0, Origin.EXTRACTED: 1, Origin.APP: 2, Origin.USER: 3}
-"""How much an origin vouches for, for the #389 redirect: a stronger one keeps its own entry."""
+"""How much an origin vouches for, for the #389 redirect: a stronger app or user record keeps its
+own entry (an extracted record over an inference drops no authority, so it reinforces)."""
 
 
 def _same_identity_redirect(
@@ -217,7 +218,7 @@ def _same_identity_redirect(
     if entry is None:
         return None
     origin, _ = derive_origin(actor, from_record=True, asserted=record.asserted)
-    if _ORIGIN_RANK[origin] > _ORIGIN_RANK[entry.origin]:
+    if origin in (Origin.APP, Origin.USER) and _ORIGIN_RANK[origin] > _ORIGIN_RANK[entry.origin]:
         return None
     redirected: dict[str, JsonValue] = {"entry": entry.entry_id, "record": index}
     confidence = args.get("confidence")
