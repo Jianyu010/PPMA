@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Any
 
 from ppma.core import records
+from ppma.core.commander.tools import load_manifests
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.skeleton.explain import explain
 from ppma.core.surface.entry import Entry, Origin
@@ -123,6 +124,27 @@ class Views:
         if record is None:
             return None
         return AppManifest.model_validate(dict(record.value))
+
+    async def event_types(self) -> list[dict[str, Any]]:
+        """Every event type the registered manifests declare, with its declared label (ADR-0033).
+
+        One row per ``(app, type)``, sorted: ``app``, ``app_name``, ``type``, ``description`` and
+        ``declared`` (the manifest's ``sensitivity``, ``None`` when unlabelled). The owner's
+        per-space label lives in the flow policy, not here.
+        """
+        rows: list[dict[str, Any]] = []
+        for app, manifest in sorted((await load_manifests(self._state)).items()):
+            for declared in manifest.emits:
+                rows.append(
+                    {
+                        "app": app,
+                        "app_name": manifest.display_name,
+                        "type": declared.type,
+                        "description": declared.description,
+                        "declared": declared.sensitivity.value if declared.sensitivity else None,
+                    }
+                )
+        return sorted(rows, key=lambda row: (row["app"], row["type"]))
 
     @staticmethod
     def _dispatch_view(record: StateRecord) -> DispatchView:

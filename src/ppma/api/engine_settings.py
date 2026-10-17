@@ -13,7 +13,13 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
-from ppma.hyper_agent.ports.settings import EngineSettings, EngineUpdate, EngineView, Slot
+from ppma.hyper_agent.ports.settings import (
+    EngineSettings,
+    EngineUpdate,
+    EngineView,
+    Slot,
+    TrustUpdate,
+)
 
 _LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
 
@@ -111,6 +117,17 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
             raise HTTPException(
                 status_code=503, detail="Unable to save engine settings or OS keychain credential"
             ) from None
+
+    @router.put("/_local/engines/{slot}/trust", response_model=EngineView)
+    def update_trust(slot: Slot, payload: TrustUpdate, response: Response) -> EngineView:
+        """Pin what this slot's engine may see (ADR-0033 decision 6); never from its address."""
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return manager.set_trust(slot, payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        except OSError:
+            raise HTTPException(status_code=503, detail="Unable to save engine settings") from None
 
     @router.post("/_local/engines/{slot}/test", response_model=EngineView)
     async def test_engine(slot: Slot, response: Response) -> EngineView:
