@@ -346,9 +346,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - 2026-10-17 — **Import resume pays owed hooks (#373)**: each chunk commit records `hooks_owed`
   (its trigger and version) on the import session; a close resumed after a restart first sends that
   chunk's `ppma.memory_updated` (same id, so never twice) and runs the size check.
-- Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
-  moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
-  convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).
+- Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
+  were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
+  `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
+  before merge" is a convention: a private repo on a personal Free account has no rulesets (ADR-0021).
 
 ## 3. Read before working
 
@@ -585,7 +586,7 @@ failure locally with the same target.
 ## 13. Sibling repos and routes
 
 - Suite repos (ADR-0012), one per app suite, each app in `apps/<app>/`, no app aware of another:
-  - `ppma-health-suite` (`git@github.com:ThinkFlowLab/ppma-health-suite.git`) — first, for the
+  - `ppma-health-suite` (`git@github.com:Jianyu010/ppma-health-suite.git`) — first, for the
     Route A demo: calendar, diet, workout, health, mail, plus the mega-entrance (`shell/` + the `megaentrance` app; optional unified UI).
   - Future suites: `education` (Notes + Calendar; later Review Coach, ExplorePal, Opportunity
     Radar) and `research`.
