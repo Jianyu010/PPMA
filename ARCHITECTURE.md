@@ -224,7 +224,8 @@ The persistent, doorbell-triggered daemon.
   re-arms the timers, routes again any accepted event no decision names (`core/facade/recovery.py`),
   re-queues the wake records, and runs again each dispatch a restart cut off: its record keeps the
   envelope and a run `attempt`, the new attempt reuses its sandbox, and after three cut-off attempts
-  (or for a record with no kept envelope) it is marked failed (#171).
+  (or for a record with no kept envelope) it is marked failed (#171). Before any lane runs, it
+  removes every workspace under `sandbox/` whose dispatch is final or unknown (#455).
 
 Runtime executes routing and lifecycle. It never decides domain truth or commits state.
 
@@ -317,7 +318,10 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   wall-clock, deadline, cost and token limits; a crash becomes a failed result), `staging` (drops
   artifacts that are missing or outside the workspace). The Runtime's `dispatches` module runs the
   lifecycle: running → reviewing → result submitted to the `dispatches` lane. A dispatch's record
-  keeps its envelope, so a run a restart cut off runs again in the same sandbox (#171).
+  keeps its envelope, so a run a restart cut off runs again in the same sandbox (#171). A
+  workspace lives as long as its dispatch: once the Core has reviewed the result and the record
+  is final (completed, failed, cancelled) the Runtime removes it; a run left in flight keeps it
+  for its next attempt, and a start clears leftovers of final or unknown dispatches (#455).
 - **Isolation (#164, ADR-0029 decision 8):** with live `--agent claude-code` a mission runs in its
   own process, Claude Code with file tools only (`Read`, `Write`, `Edit`, `Glob`, `Grep`; no Bash,
   no web) in its workspace, under `_sandbox.confined`: it cannot read PPMA's config or data dir and

@@ -312,11 +312,21 @@ def test_model_setup_recovers_automatically_and_saves_real_engine() -> None:
     """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
     result = subprocess.run(
         ["node", "--input-type=module"],
-        input=script, capture_output=True, text=True, check=False, timeout=30,
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {
-        "noOwnerControls": True, "noFakeSave": True, "errorsNotLeaked": True,
-        "preserved": True, "testEnabled": True, "success": True,
-        "intervals": 1, "clears": 1, "methods": ["PUT", "POST"],
+        "noOwnerControls": True,
+        "noFakeSave": True,
+        "errorsNotLeaked": True,
+        "preserved": True,
+        "testEnabled": True,
+        "success": True,
+        "intervals": 1,
+        "clears": 1,
+        "methods": ["PUT", "POST"],
     }
