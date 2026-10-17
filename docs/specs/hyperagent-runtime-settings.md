@@ -262,3 +262,34 @@ Installers are external vendor software: review them and use only their
 official HTTPS URLs. These steps prepare the CLI **before** running PPMA.
 No WSL is required, and the local Windows sandbox limitation and explicit
 opt-in from the section above remain unchanged.
+
+## Native Windows API-key Save failures (#482)
+
+When running directly from a development checkout, `keyring` is an optional
+dependency. `uv run --locked ppma serve` may therefore start and serve the GUI
+without a usable native credential provider. The UI then receives a 503 when
+Save tries to write a new OpenAI-compatible API key. This must **never** fall
+back to plain JSON or a plaintext/file-based keyring.
+
+For a standalone Windows developer run, provision the credential provider in
+the PPMA process without persisting secrets:
+
+```powershell
+uv run --no-sync --with "keyring>=25.0" ppma serve --auth dev --host 127.0.0.1
+```
+
+The Health Suite `demo-windows.ps1` launcher now adds the same
+`--with keyring>=25.0` to its PPMA child automatically (not to Diet or
+Megaentrance). The API key is entered only in the GUI and saved in Windows
+Credential Manager under an installation-specific service name. Saved settings
+JSON holds only the endpoint/model/has-key metadata, never the credential.
+If the native vault is disabled, unavailable, or refuses access, Save continues
+to fail closed rather than storing secrets in an unsafe location. Verify that
+`keyring.backends.Windows.WinVaultKeyring` is available in the Python
+environment before investigating a Windows Credential Manager failure.
+
+The GUI also distinguishes the **edited kind** from the **saved kind**: a
+stale Claude Code/Codex login health detail must not be displayed for an
+unsaved OpenAI-compatible API selection. Unsaved providers read **Not saved**
+until Save succeeds. An unsuccessful Save preserves form values and the
+Save-before-Test restriction; health polling must not override either.
