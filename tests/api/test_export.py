@@ -9,6 +9,7 @@ command reads the data directory while the server holds it.
 import asyncio
 import io
 import json
+import sqlite3
 import tempfile
 import zipfile
 from pathlib import Path
@@ -223,10 +224,23 @@ async def test_a_failed_store_open_closes_the_one_already_open(
             await super().close()
 
     def broken(*args: Any, **kwargs: Any) -> Any:
-        raise OSError("database disk image is malformed")
+        raise sqlite3.DatabaseError("database disk image is malformed")
 
     monkeypatch.setattr(exporting, "SqliteEventLedger", Ledger)
     monkeypatch.setattr(exporting, "SqliteStateStore", broken)
-    with pytest.raises(OSError, match="malformed"):
+    with pytest.raises(sqlite3.DatabaseError, match="malformed"):
         await exporting.export_space(tmp_path / "me.zip", space="me", data_dir=_data_dir(tmp_path))
     assert closed == ["ledger"]
+
+
+def test_the_command_reports_a_corrupt_database_instead_of_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = _data_dir(tmp_path)
+    (data / "ppma.sqlite").write_bytes(b"this is not a SQLite database" * 64)
+    code = cli.main(["export", str(tmp_path / "me.zip"), "--data-dir", str(data)])
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "file is not a database" in err
+    assert not (tmp_path / "me.zip").exists()
+    assert not list(tmp_path.glob(".ppma-export-*"))

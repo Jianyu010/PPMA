@@ -6,6 +6,7 @@
 import argparse
 import asyncio
 import logging
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -165,7 +166,8 @@ def _export(args: argparse.Namespace) -> int:
         manifest = asyncio.run(
             export_space(args.path, space=args.space, data_dir=args.data_dir, overwrite=args.force)
         )
-    except OSError as exc:  # no data, an existing or directory target, unwritable, disk full
+    # No data, an existing or directory target, unwritable, disk full; a corrupt database.
+    except (OSError, sqlite3.Error) as exc:
         print(f"ppma export: {exc}", file=sys.stderr)
         return 1
     counts = manifest["counts"]
