@@ -596,6 +596,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   the backup in `<picked>/ppma-backup`, writes `backup_dir` into `desktop.json` and restarts the
   sidecar (the old folder comes back if PPMA does not start). Preview shows no backup and exports
   nothing. Restore stays `ppma restore` (server stopped). No contract change.
+- 2026-10-17 — **Backup review follow-ups (#496, #509)**: the desktop shell reads a `desktop.json`
+  that is not a JSON object (`null`, a list, broken JSON) as no settings instead of failing to start
+  (`sidecar.parseConfig`), and the page's same-disk answer is unknown, not "same disk", for an
+  ejected volume: a missing folder whose parent is missing too, or a missing entry of `/Volumes`,
+  `/mnt`, `/media`, `/media/<user>` or `/run/media/<user>`. The move (`desktop/backup.js`
+  `applyMove`) puts the old folder back on any failed or throwing restart. No contract change;
+  ARCHITECTURE.md has no desktop-config section to update.
 
 - 2026-10-17 — **Availability review fixes (#404)**: transition writes release the projection
   lock; polls stay serialized. Local settle retries observation errors and times out on
@@ -620,6 +627,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   review, a Gate run or CI on `main`; a newer `auto` for the same head cancels the older one.
   A draft takes no runner: tier 1 already skips it, and `guard` now skips a draft's pushes and
   edits (labels, `converted_to_draft` and `ready_for_review` still run).
+- 2026-10-17 — **Asks that go nowhere or loop (#508, #494)**: the importer app `files` has no
+  user (`records.NO_USER_APPS`): it is never `came_in`, TOOLS marks it `no_user`, and any
+  command to it (it reads no `/stream`) is unmet instead of waiting 24 h for its expiry. A `ui.ask` decided on the answer
+  to a `ui.ask` counts one more in a row (`asks_in_row` on its work record); past
+  `MAX_ASKS_IN_ROW` (3) it is withheld as unmet, so an answer that never settles the question
+  cannot loop. The soak's stand-in answers a `ui.ask` with its first option.
 - 2026-10-17 — **Tier 1 fetches no git (#518, part of #342)**: hp-laptop often reaches
   api.github.com and codeload while github.com times out, so `actions/checkout` stalled or failed
   tier 1. `check` and `hygiene` take the API tarball at `github.sha`; `scripts/ci_api.py` gets

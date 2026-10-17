@@ -391,6 +391,25 @@ def test_same_disk_compares_the_nearest_existing_directories(tmp_path: Path) -> 
     assert _desktop(stub, tmp=tmp_path) == [False, True, None]
 
 
+@needs_node
+def test_an_ejected_volume_that_is_itself_the_backup_dir_is_unknown(tmp_path: Path) -> None:
+    # PPMA_BACKUP_DIR=/Volumes/Backup with the volume ejected: /Volumes (the boot disk) exists,
+    # /Volumes/Backup does not, so its disk is unknown rather than the boot disk's.
+    stub = (
+        "const present = new Set(['/', '/Volumes', '/Volumes/Disk', '/mnt', '/run', '/run/media',"
+        " '/run/media/me', '/media', '/media/me', '/home', '/home/me']);"
+        " const exists = (p) => present.has(p);"
+        " const stat = (p) => ({ dev: p.startsWith('/Volumes/Disk') ? 2 : 1 });"
+        " const same = (a) => b.sameDisk(a, '/home/me', stat, exists);"
+        " return [same('/Volumes/Backup'), same('/mnt/usb'), same('/run/media/me/USB'),"
+        " same('/media/me/USB'), same('/media/USB'), same('/Volumes/Disk/ppma-backup'),"
+        " same('/home/me/ppma-backup')];"
+    )
+    # Unknown for each missing mount point; a folder PPMA has not made yet on a mounted volume, or
+    # in the home folder, still takes its parent's disk.
+    assert _desktop(stub, tmp=tmp_path) == [None, None, None, None, None, False, True]
+
+
 _MOVE = """
 const writes = [];
 const removed = [];

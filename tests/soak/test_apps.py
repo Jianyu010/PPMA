@@ -54,4 +54,24 @@ def test_an_outcome_is_fixed_by_its_command() -> None:
     assert first == again
     assert first.id == outcome_id(command.id)
     assert first.causation_id == command.id
-    assert first.payload == {"status": "executed", "path": "asked", "result": {"answer": "yes"}}
+    assert first.payload == {
+        "status": "executed",
+        "path": "asked",
+        "result": {"answer": "Yes, go ahead with what you suggest."},
+    }
+
+
+def test_an_options_question_is_answered_with_an_option() -> None:
+    """#494: a fixed "yes" picks none of the options, and PPMA would ask again."""
+    command = _event().model_copy(
+        update={
+            "kind": Kind.COMMAND,
+            "type": "ui.ask",
+            "target": "mail",
+            "payload": {"question": "Which Saturday?", "options": ["Sat 24 Oct", "Sat 31 Oct"]},
+        }
+    )
+    assert outcome_for(command, "mail").payload["result"] == {
+        "answer": "Sat 24 Oct",
+        "option_index": 0,
+    }
