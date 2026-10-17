@@ -13,7 +13,7 @@ from typing import Any
 
 import httpx
 
-from scripts.bridge_demo_process import alive, check_ports, save, spawn, stop
+from scripts.bridge_demo_process import alive, check_ports, launcher_lock, save, spawn, stop
 
 ROOT = Path(__file__).resolve().parents[1]
 APPS = {"calendar": 8001, "diet": 8002, "workout": 8003, "health": 8004, "mail": 8005}
@@ -74,8 +74,14 @@ def start(path: Path, *, open_pages: bool) -> None:
     """Start real native apps in pairing mode; no model questions are sent by startup."""
     if not path.exists():
         raise RuntimeError("Run python -m scripts.bridge_demo setup once first.")
-    config = json.loads(path.read_text(encoding="utf-8"))
     root = path.parent
+    with launcher_lock(root / "launcher.lock"):
+        _start_locked(path, root, open_pages=open_pages)
+
+
+def _start_locked(path: Path, root: Path, *, open_pages: bool) -> None:
+    """Run the read-check-spawn-save startup sequence while the lifecycle lock is held."""
+    config = json.loads(path.read_text(encoding="utf-8"))
     state = root / "processes.json"
     previous = json.loads(state.read_text(encoding="utf-8")) if state.exists() else []
     if any(alive(record) for record in previous):
@@ -252,12 +258,14 @@ def main() -> int:
             start(path, open_pages=not args.no_open)
         else:
             state = path.parent / "processes.json"
-            records = json.loads(state.read_text(encoding="utf-8")) if state.exists() else []
             if args.action == "stop":
-                stop(records)
-                save(state, [])
+                with launcher_lock(path.parent / "launcher.lock"):
+                    records = json.loads(state.read_text(encoding="utf-8")) if state.exists() else []
+                    stop(records)
+                    save(state, [])
                 print("Stopped services owned by this launcher. Data/configuration kept.")
             else:
+                records = json.loads(state.read_text(encoding="utf-8")) if state.exists() else []
                 if not records:
                     print("No services managed by this launcher (manual starts are not tracked).")
                 for record in records:
