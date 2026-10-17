@@ -570,7 +570,9 @@ async def test_unsaved_probe_uses_draft_key_without_persisting_or_hot_swapping(
     saved = manager.update(
         "main",
         EngineUpdate(
-            kind="openai", base_url="https://saved.example/v1", model="old",
+            kind="openai",
+            base_url="https://saved.example/v1",
+            model="old",
             api_key="old-secret",
         ),
     )
@@ -579,7 +581,9 @@ async def test_unsaved_probe_uses_draft_key_without_persisting_or_hot_swapping(
     result = await manager.probe(
         "main",
         EngineUpdate(
-            kind="openai", base_url="https://new.example/v1", model="new",
+            kind="openai",
+            base_url="https://new.example/v1",
+            model="new",
             api_key="new-secret",
         ),
     )
@@ -611,7 +615,9 @@ async def test_unsaved_probe_does_not_forward_key_to_changed_endpoint(
     manager.update(
         "main",
         EngineUpdate(
-            kind="openai", base_url="https://first.example/v1", model="first",
+            kind="openai",
+            base_url="https://first.example/v1",
+            model="first",
             api_key="first-private",
         ),
     )
@@ -647,7 +653,9 @@ async def test_unsaved_probe_rejects_invalid_settings_without_model_call(
         await manager.probe(
             "main",
             EngineUpdate(
-                kind="openai", base_url="http://remote.example/v1", model="m",
+                kind="openai",
+                base_url="http://remote.example/v1",
+                model="m",
                 api_key="secret",
             ),
         )
