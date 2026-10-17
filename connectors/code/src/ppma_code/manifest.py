@@ -145,7 +145,7 @@ MANIFEST = AppManifest(
                 "side": {"enum": ["LEFT", "RIGHT"]},
             },
             ["repo", "number", "body"],
-            ToolEffect.CREATE,
+            ToolEffect.EXTERNAL,
             threshold=0.5,
         ),
         _tool(
@@ -153,7 +153,7 @@ MANIFEST = AppManifest(
             "Delete the pending review this connector created on a pull request.",
             _PR,
             ["repo", "number"],
-            ToolEffect.DELETE,
+            ToolEffect.EXTERNAL,
             threshold=0.7,
             reversible=False,
         ),
