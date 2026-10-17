@@ -189,8 +189,11 @@ The persistent, doorbell-triggered daemon.
   timeout, 429, dropped connection) with bounded exponential backoff measured on **wall time**
   (`retry_sleep`), never the domain sleeper a test may freeze; an attempt that already forwarded a reply delta is
   never retried (streaming a prefix twice would corrupt the client's reply). Any other exception
-  (validation, `ReplayMiss`) is *permanent*. Once retries are exhausted the Runtime records the
-  failure through the Core (never a silent drop): a `ppma.trigger_failed` ledger event — rendered
+  (validation, `ReplayMiss`) is *permanent*. This is the trigger-level retry: one engine call is
+  retried inside HyperAgent by the call policy (ADR-0028 §6), so with a live agent the lane makes
+  only two attempts (`LLM_LANE_RETRY`), for outages longer than the policy's waits. Once retries
+  are exhausted the Runtime records the failure through the Core (never a silent drop): a
+  `ppma.trigger_failed` ledger event — rendered
   by the ledger tap as kind `failure` with the trigger, reason and time — and a NOOP decision whose
   rationale reads ``could not decide on X because Y`` (readable through `explain`). A committed
   timer is re-armed on a transient failure (at most 3 times per timer version; then the failure
@@ -377,7 +380,7 @@ all tests and by `ppma serve --profile fake`, the mock backend app repos develop
 ports are internal and unversioned until they need to be published.
 
 **In HyperAgent** (planned, #162): routing and fallback chains (#156), vendor translation, strict
-answer validation and honest provenance (#155), timeouts, retries, rate limits and budgets (#157),
+answer validation and honest provenance (#155), timeouts, retries and budgets (#157; no rate limits, ADR-0028 Amendment 1),
 record/replay per service class (#158), shadow runs (#160), and a
 conformance kit every adapter must pass (#161). **Never in HyperAgent:** the System-1 → System-2
 escalation decision, calibration (invariant 10), context selection, deciding what is true, committing.
@@ -389,6 +392,17 @@ with a Core-side review and an updated conformance kit; adapters change freely i
 (#161). Task names are one registry (#333). Adapters classify failures (transient, permanent,
 `BudgetExhaustedError`) and never retry on their own; one call is retried at one level, by the call
 policy (#157). An adapter renders the Core's framing for its engine and adds no domain text.
+
+**The call policy** (`adapters/agents/call_policy.py`, #157, #331). `bootstrap.build` puts every live
+agent behind `CallPolicyAgent`, just inside the tally, however the agent was built: a `TransientInferenceError` is
+retried up to five attempts with waits of 2, 4, 8 and 16 s, and no retry starts if its wait would
+end at or past the request's `deadline`; each attempt stays inside the `AskBudget` the adapter
+enforces. Permanent failures, `AnswerShapeError` and `BudgetExhaustedError` (the Claude Code CLI's
+`error_max_budget_usd`) are raised at once. The failed attempts count in the answer's `calls`.
+`LLMClient` makes one POST per call. The conformance kit checks that an adapter raises the first
+transient failure instead of calling again (R7) and that a reached cap is `BudgetExhaustedError`
+(R6). Still to come under #157: per-space and per-dispatch money budgets, and cost accounting per
+space. PPMA imposes no rate limits on engine calls (ADR-0028 Amendment 1).
 
 **System 1 and System 2** (#154). S1 calls are fast, typed choices (closed-option asks); S2 calls
 are slow, open work (JSON and text asks, missions). Every request carries a
@@ -661,3 +675,12 @@ filtered by principal and flow policy (#137).
 
 Decided on 2026-10-13, ADRs still to write: the bridge and connectors (#137), flow policy (#137),
 HyperAgent's scope (#153), Missions (#169), component boundaries and `common` (#152).
+
+### Local engine configuration (#289)
+
+The default CLI uses configured engines behind a stable `Agent.ask` proxy, wired by
+`bootstrap`; Core/Missions do not import concrete adapters. The GUI local settings
+API updates that proxy for subsequent calls without restarting PPMA. Credentials
+live in the native OS vault, configuration JSON contains no provider keys, and the
+settings API uses the same owner token as strict auth. `--profile fake` remains
+offline. See `docs/specs/hyperagent-runtime-settings.md`.

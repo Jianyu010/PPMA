@@ -9,7 +9,7 @@ from ppma.core.commander.assemble import ACKNOWLEDGEMENT, RULE_2_RATIONALE
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.wakes import APP_REF_PREFIX
 from ppma.core.skeleton.nodes import NodeKind
-from ppma.core.surface.entry import EventSource
+from ppma.core.surface.entry import EventSource, Unplaced
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.errors import AnswerShapeError, TransientInferenceError
 from ppma.storage.adapters.memory import InMemoryStateStore
@@ -417,3 +417,24 @@ def test_an_answer_the_commander_saw_flows_with_its_command() -> None:
     assert ref == f"{SHELL}.ui.notify"
     assert note is not None
     assert "health from health is not cleared for megaentrance" in note
+
+
+def test_rule_2_does_not_claim_an_unplaced_entry_rule_12_must_tell() -> None:
+    """Review of #396: on one wake with a user request and a newly unplaced entry, the rule 2
+    acknowledgement binds only placed entries, so rule 12's notice still goes out."""
+
+    async def run() -> CommandProposal:
+        state = InMemoryStateStore(clock=clock)
+        await seed_system(state, (health_manifest(), shell_manifest()))
+        unplaced = entry("s1").model_copy(
+            update={"unplaced": Unplaced(presupposes="an invitation PPMA sent", app=HEALTH)}
+        )
+        await seed(state, SPACE, [entry_delta(unplaced)])
+        agent = FakeAgent({"command.decide": decide(silence="n/a")}, clock=clock)
+        refs = ("s1", f"{APP_REF_PREFIX}{HEALTH}", "unplaced:s1")
+        return await commander(state, agent).wake(SPACE, woke(("user_request", "unplaced"), refs))
+
+    proposal = asyncio.run(run())
+    bodies = [d.args["body"] for d in proposal.commands if d.type == "ui.notify"]
+    assert len(bodies) == 2
+    assert any("an invitation PPMA sent" in body for body in bodies)

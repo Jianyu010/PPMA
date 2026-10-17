@@ -28,6 +28,8 @@ from ppma.core.flow import state as flow_state
 from ppma.core.flow.labels import Labeller, flow_of
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.ingestor.proposal import WakeNote
+from ppma.core.ingestor.surfaces import Thresholds
+from ppma.core.surface.render import split
 from ppma.core.triggers import TimerTrigger
 
 logger = logging.getLogger(__name__)
@@ -345,7 +347,11 @@ class Timers:
         manifests = await load_manifests(self._commit.state)
         entries = await self._commit.entries(space)
         policy = await flow_state.load(self._commit.state, space)
-        surface = [entry.entry_id for entry in entries.values() if entry.active]
+        external, _ = split(
+            entries.values(),
+            Thresholds(await self._commit.registry.thresholds(), self._commit.threshold),
+        )
+        surface = [entry.entry_id for entry in external]
         flow = flow_of(
             Labeller(manifests, policy.owner_labels()),
             entries,

@@ -15,7 +15,8 @@ Profiles (ADR-0031):
 
 Both serve the loopback ``/_local`` observation routes (``ppma.api.local``). Every agent is
 wrapped in a ``TallyAgent``, so ``/_local/status`` reports live calls against cassette hits;
-startup logs the inference mode and the cassette's record count (PPMA#324).
+startup logs the inference mode and the cassette's record count (PPMA#324). A live agent sits
+behind the call policy, just inside the tally (``CallPolicyAgent``; ADR-0028 §6).
 """
 
 import logging
@@ -30,11 +31,14 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
+from ppma_bridge.local import discovery_root
+from ppma_bridge.service import BridgeService
 
 from ppma.api.app import create_app
 from ppma.api.auth import Authenticator, DevTokenAuth, StrictAuth, owner_token
 from ppma.api.local import LocalState
 from ppma.bootstrap.data_dir import DataDir, default_data_dir
+from ppma.bootstrap.engine_runtime import EngineManager, SecretStore
 from ppma.bootstrap.suite_guide import load_guide
 from ppma.bootstrap.trust import engine_trust
 from ppma.bootstrap.wiring import (
@@ -50,6 +54,7 @@ from ppma.core.core import Core
 from ppma.core.facade import PluginSeed
 from ppma.core.observations import Observation
 from ppma.core.views import Views
+from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.agents.tally import TallyAgent
@@ -87,11 +92,14 @@ DEFAULT_LLM_MODEL = "DeepSeek-V4.1-Flash"
 DEFAULT_LLM_TIMEOUT = 300.0
 """Seconds before a chat-completions request is abandoned (``PPMA_LLM_TIMEOUT``)."""
 
-LLM_LANE_RETRY = RetryPolicy(max_attempts=6, base_delay=4.0)
-"""Lane backoff with a live agent: waits of 4, 8, 16, 32 and 64 s (about two minutes).
+LLM_LANE_RETRY = RetryPolicy(max_attempts=2, base_delay=60.0)
+"""Lane retry with a live agent: one more try of the whole trigger, 60 s after the first fails.
 
-A short network drop (the ssh tunnel to the model needs 5-30 s to reconnect) must not exhaust a
-lane's retries, so the live modes retry well past the default three attempts (PPMA#200).
+A short network drop (the ssh tunnel to the model needs 5-30 s to reconnect) is covered by the
+call policy around each engine call (``agents.call_policy``: five attempts, 30 s of waits;
+ADR-0028 §6). The lane only covers an outage longer than that, so the worst case for one ask is
+two lane attempts of five policy attempts each, an attempt being one engine call or two (the one
+re-ask), with about 90 s of waiting (PPMA#200, #331).
 """
 
 
@@ -254,6 +262,7 @@ def _app(
     auth: Authenticator,
     data_dir: DataDir | None = None,
     inference: Callable[[], Any] | None = None,
+    engine_settings: EngineManager | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -284,6 +293,11 @@ def _app(
         auth=auth,
         lifespan=lifespan,
         local=LocalState(tap=wired.tap, activity=wired.activity, inference=inference),
+        engine_settings=engine_settings,
+        setup_token=engine_settings.setup_token if engine_settings is not None else None,
+        apps=BridgeService(
+            data_dir.path / "bridge" / "links.json" if data_dir else None, discovery_root()
+        ),
     )
 
 
@@ -329,6 +343,8 @@ def build(
     sleep: Sleeper | None = None,
     agent_trust: str | None = None,
     agent_clear: Sequence[str] | None = None,
+    engine_settings_path: Path | None = None,
+    engine_secrets: SecretStore | None = None,
 ) -> FastAPI:
     """Wire the requested profile into a ready-to-serve FastAPI app (ADR-0031).
 
@@ -353,13 +369,16 @@ def build(
     """
     if auth not in AUTH_MODES:
         raise ValueError(f"unknown auth {auth!r}; known: {', '.join(AUTH_MODES)}")
-    authenticator: Authenticator = StrictAuth(owner_token()) if auth == "strict" else DevTokenAuth()
+    token_path = engine_settings_path.with_name("setup-token") if engine_settings_path else None
+    authenticator: Authenticator = (
+        StrictAuth(owner_token(token_path)) if auth == "strict" else DevTokenAuth()
+    )
     if auth == "strict" and profile == "fake":
         logger.warning(
             "--auth strict over the fake profile's in-memory store: manifests and app tokens "
             "are lost when PPMA stops; re-register and re-mint every app after a restart"
         )
-    if agent not in AGENTS:
+    if agent not in (*AGENTS, "configured"):
         raise ValueError(f"unknown agent {agent!r}; known: {', '.join(AGENTS)}")
     if profile not in PROFILES:
         raise ValueError(f"unknown profile {profile!r}; known profiles: {', '.join(PROFILES)}")
@@ -369,7 +388,9 @@ def build(
         raise ValueError("the fake profile keeps nothing; data_dir applies to the default path")
     if inference in {"record", "replay"} and cassette is None:
         raise ValueError("record/replay inference requires a cassette path")
-    live = is_live(agent, inference)
+    if agent == "configured" and (profile != "default" or agent_instance is not None):
+        raise ValueError("Configured engines require the default profile and no agent_instance")
+    live = agent == "configured" or is_live(agent, inference)
 
     plugin_files = list(load_plugin_dir(plugins)) if plugins is not None else []
     if suite_guide is not None:
@@ -401,11 +422,29 @@ def build(
         directory = DataDir((data_dir or default_data_dir()).expanduser())
         directory.prepare()
         files = DiskFileStore(directory.files)
+    manager = (
+        EngineManager(
+            path=engine_settings_path,
+            secrets=engine_secrets,
+            clock=_utcnow,
+            files=files.resolve,
+        )
+        if agent == "configured"
+        else None
+    )
+    if manager is not None:
+        agent_instance = manager.agent
     inner = (
         _with_cassette(
             ClearedAgent(
                 agent_instance,
-                engine_trust("handed-in", level=agent_trust or "local", cleared=agent_clear),
+                # A test's handed-in agent is local; an engine the owner configured in the app
+                # (#325) may be any vendor, so it is cloud until the owner says otherwise.
+                engine_trust(
+                    agent if manager is not None else "handed-in",
+                    level=agent_trust or ("cloud" if manager is not None else "local"),
+                    cleared=agent_clear,
+                ),
             ),
             store,
             inference,
@@ -431,6 +470,10 @@ def build(
             ),
         )
     )
+    if live:
+        # One retry level per engine call (ADR-0028 §6): the call policy, never the adapter.
+        # Outermost but the tally, so every live agent goes through it, however it was built.
+        inner = CallPolicyAgent(inner, clock=_utcnow)
     built_agent = TallyAgent(inner, mode=inference, cassette=store)
     calibrator = load_calibration(calibration) if calibration is not None else None
     wired = _wire(
@@ -443,7 +486,13 @@ def build(
         plugins=plugin_files,
         live=live,
     )
-    return _app(wired, auth=authenticator, data_dir=directory, inference=_tally(built_agent))
+    return _app(
+        wired,
+        auth=authenticator,
+        data_dir=directory,
+        inference=_tally(built_agent),
+        engine_settings=manager,
+    )
 
 
 def _with_cassette(agent: Agent, store: CassetteStore | None, inference: str) -> Agent:

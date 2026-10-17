@@ -58,6 +58,8 @@ def test_a_live_agent_gets_the_long_lane_retry(tmp_path: Path) -> None:
 
     assert retry(fake) == DEFAULT_RETRY
     assert retry(live) == bootstrap.LLM_LANE_RETRY
+    # Two lane attempts: the call policy retries each engine call (ADR-0028 §6).
+    assert bootstrap.LLM_LANE_RETRY.max_attempts == 2
     assert retry(replayed) == DEFAULT_RETRY
 
 
@@ -93,7 +95,7 @@ def test_build_wires_the_core_on_the_fake_agent(tmp_path: Path) -> None:
     assert agent._default.trust.cleared == {"health", "financial", "personal"}
 
 
-def test_cli_serve_defaults_to_the_default_path_on_the_fake_agent(
+def test_cli_serve_defaults_to_the_default_path_on_configured_engines(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import uvicorn
@@ -110,7 +112,7 @@ def test_cli_serve_defaults_to_the_default_path_on_the_fake_agent(
     monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
     assert cli.main(["serve"]) == 0
     assert seen["profile"] == "default"
-    assert seen["agent"] == "fake"
+    assert seen["agent"] == "configured"
     assert seen["inference"] == "live"
     assert "core" not in seen
 
@@ -129,6 +131,22 @@ def test_the_claude_code_agent_hides_ppmas_config_dir() -> None:
     inner = cleared.inner
     assert isinstance(inner, ClaudeCodeAgent)
     assert OWNER_TOKEN_PATH.expanduser().parent in inner.hidden
+
+
+def test_only_a_live_agent_sits_behind_the_call_policy(tmp_path: Path) -> None:
+    from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
+    from ppma.hyper_agent.adapters.agents.tally import TallyAgent
+
+    def agent_under_tally(app: Any) -> object:
+        tally = app.state.local.inference.__self__
+        assert isinstance(tally, TallyAgent)
+        return tally._inner
+
+    live = agent_under_tally(build("fake", agent="claude-code"))
+    assert isinstance(live, CallPolicyAgent)
+    assert not isinstance(agent_under_tally(build("fake", agent="fake")), CallPolicyAgent)
+    replayed = build("fake", agent="claude-code", inference="replay", cassette=_cassette(tmp_path))
+    assert not isinstance(agent_under_tally(replayed), CallPolicyAgent)
 
 
 def test_a_missing_sandbox_stops_the_claude_code_agent_at_startup(

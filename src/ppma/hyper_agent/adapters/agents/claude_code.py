@@ -16,10 +16,10 @@ PPMA's config dir, which holds the owner token); with no sandbox available the a
 permanently rather than run unsandboxed.
 
 ``--max-budget-usd`` (from ``AskBudget.max_cost_usd``) is checked by the CLI after the turn: a
-single-turn ask that costs more than the cap ends as ``error_max_budget_usd`` with ``is_error``
-set (permanent), so callers set it generously or leave it unset. Measured on 2026-10-16: a gate
-question with ~1k characters of context takes one call and ~5 s wall on ``haiku``. PPMA reports
-calls and tokens, never a dollar figure (#367).
+single-turn ask that costs more than the cap ends as ``error_max_budget_usd``, raised as
+``BudgetExhaustedError`` (permanent, ADR-0028 §5), so callers set it generously or leave it
+unset. Measured on 2026-10-16: a gate question with ~1k characters of context takes one call and
+~5 s wall on ``haiku``. PPMA reports calls and tokens, never a dollar figure (#367).
 
 Attachments are resolved first (``_media.resolve_attachments``: a ``data:`` URI becomes inline
 bytes); a binary one is then written to the temp dir and named in the prompt, and a picture
@@ -28,7 +28,8 @@ comes with the generic request to say what is in it (``_render.PICTURE_INSTRUCTI
 The subprocess runner is injectable (``run``) so tests use a stub; no test calls the CLI
 (invariant 12). ``is_error``, a non-zero exit or unparseable stdout is a
 ``PermanentInferenceError`` whose message never contains the prompt; a timeout kills the process
-and is a ``TransientInferenceError`` (the lane retries). Stdlib only (invariant 5).
+and is a ``TransientInferenceError`` (the call policy retries it; the adapter never does).
+Stdlib only (invariant 5).
 """
 
 from __future__ import annotations
@@ -66,6 +67,7 @@ from ppma.hyper_agent.adapters.agents._subprocess import (
 from ppma.hyper_agent.ports import (
     AskAnswer,
     AskRequest,
+    BudgetExhaustedError,
     JsonShape,
     ModelProvenance,
     PermanentInferenceError,
@@ -227,6 +229,11 @@ class ClaudeCodeAgent:
             raise PermanentInferenceError(
                 f"claude code exited {run.returncode} with no JSON result"
                 + (f": {tail}" if tail else "")
+            )
+        if result.get("subtype") == "error_max_budget_usd":
+            raise BudgetExhaustedError(
+                f"claude code exited {run.returncode}: the ask's --max-budget-usd cap was reached:"
+                f" {_error_detail(result)[:_STDERR_TAIL]}"
             )
         if run.returncode != 0 or result.get("is_error"):
             raise PermanentInferenceError(

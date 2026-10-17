@@ -25,6 +25,7 @@ from ppma.hyper_agent.ports.ask import (
 )
 from ppma.hyper_agent.ports.errors import (
     AnswerShapeError,
+    BudgetExhaustedError,
     InferenceError,
     NotClearedError,
     PermanentInferenceError,
@@ -61,6 +62,7 @@ __all__ = [
     "AskRequest",
     "Attachment",
     "Budget",
+    "BudgetExhaustedError",
     "ContextBlock",
     "ContextItem",
     "DispatchEnvelope",

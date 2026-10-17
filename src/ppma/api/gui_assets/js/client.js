@@ -143,6 +143,7 @@ const PROBE = { probe: true };
 
 export const engines = {
   list: () => live("engines", () => call("GET", "/_local/engines"), preview.engines.list, PROBE),
+  health: () => live("engines", () => call("GET", "/_local/engines/health"), preview.engines.list),
   update: (slot, change) =>
     live(
       "engines",

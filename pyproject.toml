@@ -8,6 +8,7 @@ requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",
     "ppma-contracts",
+    "ppma-bridge",
     "uvicorn>=0.30",
 ]
 
@@ -27,11 +28,12 @@ packages = ["src/ppma"]
 
 # ---------------------------------------------------------------- workspace
 [tool.uv.workspace]
-members = ["contracts", "conformance"]
+members = ["contracts", "conformance", "bridge"]
 
 [tool.uv.sources]
 ppma-contracts = { workspace = true }
 ppma-conformance = { workspace = true }
+ppma-bridge = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -66,9 +68,11 @@ known-first-party = ["ppma", "ppma_contracts", "ppma_conformance"]
 strict = true
 python_version = "3.12"
 plugins = ["pydantic.mypy"]
-mypy_path = ["src", "contracts/src", "conformance/src"]
+mypy_path = ["src", "contracts/src", "conformance/src", "bridge/src"]
 files = [
     "src",
+    "bridge/src",
+    "bridge/tests",
     "contracts/src",
     "conformance/src",
     "contracts/scripts",
@@ -87,7 +91,7 @@ explicit_package_bases = true
 # The repository root goes on sys.path so test modules can import the ``tests`` package by name
 # (e.g. ``from tests.storage import kit``) under ``--import-mode=importlib``.
 pythonpath = ["."]
-testpaths = ["tests", "contracts/tests", "conformance/tests"]
+testpaths = ["tests", "contracts/tests", "conformance/tests", "bridge/tests"]
 addopts = ["--import-mode=importlib", "-m", "not live", "--strict-markers"]
 markers = ["live: calls a real model provider; needs secrets; excluded by default"]
 
@@ -96,7 +100,7 @@ markers = ["live: calls a real model provider; needs secrets; excluded by defaul
 # One package per component (ADR-0023): api, runtime, core (the Epistemic Core, with its memory
 # surface core.surface), missions, storage (ports + adapters), hyper_agent (ports + adapters), common.
 [tool.importlinter]
-root_packages = ["ppma", "ppma_contracts", "ppma_conformance"]
+root_packages = ["ppma_bridge", "ppma", "ppma_contracts", "ppma_conformance"]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
@@ -198,3 +202,9 @@ layers = [
     "ppma.hyper_agent | ppma.storage",
     "ppma.common",
 ]
+
+[[tool.importlinter.contracts]]
+name = "Bridge uses only the north contract"
+type = "forbidden"
+source_modules = ["ppma_bridge"]
+forbidden_modules = ["ppma"]

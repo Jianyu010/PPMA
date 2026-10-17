@@ -36,6 +36,8 @@ _UNSUPPORTED = {
     EngineBehaviour.BAD_CONFIG: (
         "FakeAgent resolves no attachments, so it has no config to get wrong"
     ),
+    EngineBehaviour.BUDGET_EXHAUSTED: "FakeAgent spends nothing, so it has no cap to reach",
+    EngineBehaviour.TRANSIENT_THEN_VALID: "FakeAgent has no transport to fail",
 }
 
 

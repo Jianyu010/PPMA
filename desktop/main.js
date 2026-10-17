@@ -27,12 +27,12 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { authMode, ownerToken, serveArgs, sidecarPath } = require("./sidecar");
+const { authMode, desktopAgent, ownerToken, serveArgs, sidecarPath } = require("./sidecar");
 
 const CONFIG_DIR = path.join(os.homedir(), ".config", "ppma");
 const config = readConfig();
 const PORT = Number(process.env.PPMA_PORT || config.port || 8765);
-const AGENT = process.env.PPMA_AGENT || config.agent || null;
+const AGENT = desktopAgent(config, process.env);
 const AGENT_MODEL = process.env.PPMA_AGENT_MODEL || config.agent_model || null;
 const AGENT_TRUST = process.env.PPMA_AGENT_TRUST || config.agent_trust || null;
 const AGENT_CLEAR = process.env.PPMA_AGENT_CLEAR ?? config.agent_clear ?? null;

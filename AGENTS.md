@@ -389,6 +389,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   Commander. Core rule 12: an effect bound to an unplaced entry is withheld as unmet and the user
   is told (`ui.notify` to the event's app) unless a `ui.*` command names it; commands may declare
   `premises`, withheld when one resolves to nothing on record. No contract change.
+- 2026-10-17 — **One retry level per engine call (#331, part of #157, ADR-0028 §6)**: every live
+  agent sits behind `CallPolicyAgent` (`hyper_agent/adapters/agents/call_policy.py`): a transient
+  failure is retried up to five attempts (2, 4, 8, 16 s; never past the request's deadline), a
+  permanent one is raised at once. `LLMClient` no longer retries on its own; the lane's live retry
+  (`LLM_LANE_RETRY`) is two attempts, 60 s apart. `BudgetExhaustedError` (permanent) is on the
+  ports; the Claude Code CLI's `error_max_budget_usd` raises it. Kit rules R6 (spent) and R7 (no
+  own retry). No rate limits on engine calls (ADR-0028 Amendment 1); money budgets per space are
+  still open on #157.
 - 2026-10-17 — **Flow policy (ADR-0033 Proposed, #178, #137 phase 3)**: sensing is open, egress is
   cleared. Manifests label event types (`sensitivity`: `health`, `financial`, `personal`,
   `general`; unlabelled counts as all three sensitive ones); every entry records the `(app, type)`
@@ -412,6 +420,8 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
   before merge" is a convention: a private repo on a personal Free account has no rulesets (ADR-0021).
+
+- 2026-10-17 — **GUI engine wiring (#289)**: `ppma serve` selects saved main/S1 engines through a stable `Agent.ask` proxy on the durable default path. Local owner-only settings/test routes, native keychain credentials (including an explicit WSL-to-Windows vault transport), live hot switching and offline Core/import regression tests are wired. The fake profile remains offline. Details: `docs/specs/hyperagent-runtime-settings.md`.
 
 ## 3. Read before working
 
