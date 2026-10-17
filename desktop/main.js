@@ -28,6 +28,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
+const { rotatingLog } = require("./logfile");
 const { authMode, desktopAgent, ownerToken, serveArgs, sidecarPath, verifyAttachedOwner } = require("./sidecar");
 
 const CONFIG_DIR = path.join(os.homedir(), ".config", "ppma");
@@ -119,7 +120,6 @@ async function ensurePpma() {
       reason: `Another program (or an older PPMA without the app) is using port ${PORT}. Stop it, or set "port" in ~/.config/ppma/desktop.json.`,
     };
   }
-  const log = fs.openSync(logPath, "a");
   const command = ppmaCommand();
   const args = serveArgs({
     port: PORT,
@@ -129,15 +129,19 @@ async function ensurePpma() {
     agentTrust: AGENT_TRUST,
     agentClear: AGENT_CLEAR,
   });
+  // The child's output comes through a pipe so this process can rotate the file (5 x 5 MB, #456).
+  const log = rotatingLog(logPath);
   try {
-    fs.writeSync(log, `\n--- ${new Date().toISOString()} starting: ${command} ${args.join(" ")}\n`);
+    log.write(`\n--- ${new Date().toISOString()} starting: ${command} ${args.join(" ")}\n`);
     const env = { ...process.env, PATH: sidecarPath(os.homedir(), process.env.PATH, config.path) };
-    sidecar = spawn(command, args, { stdio: ["ignore", log, log], env });
+    sidecar = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], env });
   } catch (error) {
+    log.close();
     return { ok: false, logPath, reason: String(error) };
-  } finally {
-    fs.closeSync(log); // the child has its own copy
   }
+  sidecar.stdout.on("data", (chunk) => log.write(chunk));
+  sidecar.stderr.on("data", (chunk) => log.write(chunk));
+  sidecar.on("close", () => log.close());
   let exited = null;
   sidecar.on("exit", (code, signal) => {
     exited = `PPMA exited (${signal ?? code})`;

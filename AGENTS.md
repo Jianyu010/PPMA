@@ -485,6 +485,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   before merge" is a convention: a private repo on a personal Free account has no rulesets (ADR-0021).
 
 - 2026-10-17 — **GUI engine wiring (#289)**: `ppma serve` selects saved main/S1 engines through a stable `Agent.ask` proxy on the durable default path. Local owner-only settings/test routes, native keychain credentials (including an explicit WSL-to-Windows vault transport), live hot switching and offline Core/import regression tests are wired. The fake profile remains offline. Details: `docs/specs/hyperagent-runtime-settings.md`.
+- 2026-10-17 — **The desktop log is bounded (#456)**: the Electron shell pipes the sidecar's
+  stdout/stderr through `desktop/logfile.js` instead of handing it the file, and rotates `ppma.log`
+  at 5 MB, keeping 5 files (`ppma.log`, `.1`…`.4`); a log already past the limit rotates on start.
+  Same location and content; no new dependency.
 
 ## 3. Read before working
 
