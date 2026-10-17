@@ -406,7 +406,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `/v0/spaces/{space}/flow` routes (contract, unreleased). Information back to its own app and
   `general` information need no clearance. Also fixed: a dispatch decided in an earlier wake
   round of one surface change was never started (`Handled.queued`).
-- 2026-10-17 — **Rule 12 after the live check (#262, ADR-0032 Amendment 1)**: a `ui.*` command
+- 2026-10-17 — **Rule 12 after the live check (#262, ADR-0032 Amendment 1, accepted)**: a `ui.*` command
   may name an unplaced entry in `premises` (the model's own ask issues; no Core notice); an
   unplaced response changes no existing entry (the Core drops every verb that takes one); the Core
   episode claims what the event says; `unplaced` is a short noun phrase. The Core notice stays one
@@ -419,15 +419,26 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   (no `~/.ssh`, no Documents). A timeout or a mission's deadline kills the agent's whole
   process group. Every agent child now also cannot read the data dir. Record/replay and the other
   agents keep `AskHarness`.
+- 2026-10-17 — **Same identity reinforces (#389)**: before applying an `observe`, the Core compares
+  the record's normalised `identity_hint` fields with the active entries of its category and, on a
+  match with no other shared field that differs, reinforces that entry instead of observing a
+  duplicate — another app's or the user's record included, since adding evidence is open to every
+  actor. Profile categories only (two lunches share an `episode` hint), and never when the record
+  would make an app or user entry stronger than the held one (an app's own record of an
+  inference). `core.surface.identity` holds the pure key and match; `ingestor.applying` does the
+  redirect against the working entries, so two observes of one identity in one answer make one
+  entry (the observe's links are dropped). The jurisdiction framing and spec §6.3 carry the same
+  rule; no contract change. An unplaced response (rule 12, `new_only`)
+  is never redirected onto a held entry.
 - 2026-10-17 — **Engine trust levels (#159, ADR-0033)**: every ask and dispatch envelope carries
   the sensitivity labels of what informed it (`AskRequest.sensitivity`, also on blocks,
   attachments, `ContextItem` and `DispatchEnvelope`; unstamped counts as every sensitive label).
   Each engine sits behind `ClearedAgent`, which refuses with `NotClearedError` (permanent, nothing
   sent) a request its trust level is not cleared for; the Core records it like any failed ask.
   `ppma serve --agent-trust {local,approved-cloud,cloud} --agent-clear LABELS` (desktop:
-  `agent_trust`/`agent_clear`); defaults: `fake` is local (all labels), every other engine
-  cloud (`general` only; a local model too, until the owner says `--agent-trust local`), so a live install refuses health context until
-  the owner clears it. `make soak` clears all labels (synthetic data). An ingest commit now retries
+  `agent_trust`/`agent_clear`); defaults: `fake` is local (all labels), every other engine cloud
+  (`general` only; a local model too, until the owner says `--agent-trust local`), so a live
+  install refuses health context until the owner clears it. `make soak` clears all labels (synthetic data). An ingest commit now retries
   as often as any model-free handler (8, was 3: a user's event could be recorded as failed).
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
