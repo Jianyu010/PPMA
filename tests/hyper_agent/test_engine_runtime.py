@@ -440,3 +440,33 @@ def test_separate_bounded_health_timeouts() -> None:
     )
     assert HEALTH_HTTP_TIMEOUT > HEALTH_INTERVAL
     assert HEALTH_CLI_TIMEOUT > HEALTH_HTTP_TIMEOUT
+
+def test_keychain_delete_uses_installation_namespace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deleting one installation's key must not leave it behind or touch another."""
+    from ppma.bootstrap.engine_runtime import OSKeychain
+
+    class FakeProvider:
+        def __init__(self) -> None:
+            self.data: dict[tuple[str, str], str] = {}
+
+        def get_password(self, service: str, account: str) -> str | None:
+            return self.data.get((service, account))
+
+        def set_password(self, service: str, account: str, value: str) -> None:
+            self.data[(service, account)] = value
+
+        def delete_password(self, service: str, account: str) -> None:
+            del self.data[(service, account)]
+
+    provider = FakeProvider()
+    left = OSKeychain(tmp_path / "left" / "engines.json")
+    right = OSKeychain(tmp_path / "right" / "engines.json")
+    monkeypatch.setattr(left, "_provider", lambda: provider)
+    monkeypatch.setattr(right, "_provider", lambda: provider)
+    left.set("main", "left-secret")
+    right.set("main", "right-secret")
+    left.delete("main")
+    assert left.get("main") is None
+    assert right.get("main") == "right-secret"
