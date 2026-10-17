@@ -38,6 +38,7 @@ const {
   authMode,
   desktopAgent,
   ownerToken,
+  parseConfig,
   serveArgs,
   sidecarPath,
   staleLockReason,
@@ -69,7 +70,7 @@ let stopping = null; // the sidecar's stop, once quitting started it
 
 function readConfig() {
   try {
-    return JSON.parse(fs.readFileSync(path.join(CONFIG_DIR, "desktop.json"), "utf8"));
+    return parseConfig(fs.readFileSync(path.join(CONFIG_DIR, "desktop.json"), "utf8"));
   } catch {
     return {};
   }
