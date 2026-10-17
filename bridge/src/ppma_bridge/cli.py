@@ -4,6 +4,8 @@ import argparse
 import asyncio
 import os
 import sys
+import threading
+from contextlib import suppress
 from pathlib import Path
 
 import uvicorn
@@ -39,7 +41,25 @@ async def serve(
         )
 
         async def parent_closed() -> None:
-            await asyncio.to_thread(sys.stdin.buffer.read, 1)
+            # A daemon thread, not ``asyncio.to_thread``: cancelling a task does not cancel the
+            # thread it waits on, and ``asyncio.run`` joins the default executor on the way out,
+            # so a read left blocked on the pipe would hold this process open after ``serve``
+            # returned. Nothing joins a daemon thread, so exit never waits for the parent.
+            #
+            # It reads the descriptor rather than ``sys.stdin.buffer``: interpreter shutdown
+            # closes the buffered streams while this thread still holds that buffer's lock and
+            # aborts the process (``_enter_buffered_busy``). ``os.read`` holds no such lock.
+            loop = asyncio.get_running_loop()
+            closed = asyncio.Event()
+
+            def watch() -> None:
+                with suppress(Exception):
+                    os.read(sys.stdin.fileno(), 1)  # Returns at EOF; a closed pipe raises instead.
+                with suppress(RuntimeError):
+                    loop.call_soon_threadsafe(closed.set)
+
+            threading.Thread(target=watch, name="parent-stdin", daemon=True).start()
+            await closed.wait()
             server.should_exit = True
 
         watcher = asyncio.create_task(parent_closed()) if parent_stdin else None
