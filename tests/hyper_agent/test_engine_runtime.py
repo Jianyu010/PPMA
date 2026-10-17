@@ -197,20 +197,32 @@ async def test_cli_verified_result_is_not_overwritten_by_auth_status_poll(
     assert calls == ["claude-code"]
     assert (await manager.test("main")).status == "works"
     assert (await manager.refresh_health())[0].status == "works"
-    assert calls == ["claude-code"], "a weaker readiness result must not overwrite real evidence"
+    assert calls == ["claude-code", "claude-code"], "the poll stays live but cannot erase success"
 
-    # A real failure remains visible too, instead of being cleared by cheap readiness.
+    # A real failure remains visible; an uncertain login failure cannot clear it.
     manager.agent.replace("main", ReplyAgent("broken", fail=True))
     with pytest.raises(RuntimeError, match="simulated failure"):
         await manager.agent.ask(_ask())
     assert (await manager.refresh_health())[0].status == "failing"
     assert manager.views()[0].detail == "The last model request failed"
+    assert calls == ["claude-code"] * 3
+
+    # A successful login probe can restore readiness after a failed real ask.
+    monkeypatch.setattr(engine_runtime, "_cli_ready", lambda kind, hidden: (True, None))
+    assert (await manager.refresh_health())[0].status == "works"
+    # Even verified success yields to definitive executable removal.
+    assert (await manager.test("main")).status == "failing"
+    monkeypatch.setattr(
+        engine_runtime, "_cli_ready", lambda kind, hidden: (False, "claude CLI is not installed")
+    )
+    assert (await manager.refresh_health())[0].status == "failing"
 
     # Hot swapping discards the old evidence; the next CLI gets its own probe.
+    monkeypatch.setattr(engine_runtime, "_cli_ready", auth_status)
     manager.update("main", EngineUpdate(kind="codex"))
     assert manager.views()[0].status == "untested"
     assert (await manager.refresh_health())[0].status == "failing"
-    assert calls == ["claude-code", "codex"]
+    assert calls == ["claude-code", "claude-code", "claude-code", "codex"]
 
 
 @pytest.mark.anyio
