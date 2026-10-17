@@ -76,7 +76,7 @@ async def test_feed_renders_only_confirmed_notification_outcomes(
         )
         assert next(item for item in items if item["id"] == "brief")["kind"] == "brief"
         assert next(item for item in items if item["id"] == "brief")["body"] == "## A summary"
-        assert result.headers["cache-control"] == "no-store"
+        assert result.header("cache-control") == "no-store"
 
 
 @pytest.mark.anyio
