@@ -541,6 +541,14 @@ class EngineManager:
         except Exception:
             return False
 
+    def _saved_probe_key(self, slot: Slot, base_url: str) -> str | None:
+        """Read one matching saved credential atomically with respect to settings writes."""
+        with self._update_lock:
+            with self._guard:
+                current = self._config[slot]
+                matches = current["kind"] == "openai" and current.get("base_url") == base_url
+            return self._secrets.get(slot) if matches else None
+
     async def probe(self, slot: Slot, change: EngineUpdate) -> EngineView:
         """Test unsaved editor values without persisting, swapping engines or changing health.
 
@@ -550,16 +558,11 @@ class EngineManager:
         if change.kind is None or change.clear_api_key:
             raise ValueError("Select a model to test; clearing a credential cannot be previewed")
         config = _normalize(slot, change)
-        with self._guard:
-            previous = dict(self._config[slot])
         secret = change.api_key if config["kind"] == "openai" else None
-        if (
-            config["kind"] == "openai"
-            and secret is None
-            and previous["kind"] == "openai"
-            and previous.get("base_url") == config["base_url"]
-        ):
-            secret = await asyncio.to_thread(self._secrets.get, slot)
+        if config["kind"] == "openai" and secret is None:
+            # Serialize the vault read with writers: a concurrent URL change
+            # must not make us send another provider's key to the draft URL.
+            secret = await asyncio.to_thread(self._saved_probe_key, slot, config["base_url"])
         selected = self._guarded(config, self._build(config, secret))
         if selected is None:
             raise ValueError("Select a model to test")
