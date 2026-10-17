@@ -87,12 +87,13 @@ export function renderModel(root) {
             const previous = state[slot];
             state[slot] = next;
             const pill = root.querySelector(`[data-engine-status="${slot}"]`);
-            if (pill) {
+            const matchesDraft = !isDirty(slot);
+            if (pill && matchesDraft) {
               pill.className = `status status-${next.status}`;
               const label = pill.querySelector(".engine-status-label");
               if (label) label.textContent = STATUS_TEXT[next.status] ?? next.status;
             }
-            if (previous?.status !== next.status && state.message?.slot === slot) {
+            if (matchesDraft && previous?.status !== next.status && state.message?.slot === slot && !state.message?.probe) {
               state.message = null;
               root.querySelector(`[data-engine-message="${slot}"]`)?.remove();
             }
@@ -103,7 +104,7 @@ export function renderModel(root) {
             if (!state[slot]?.kind) continue;
             state[slot] = { ...state[slot], status: "failing" };
             const pill = root.querySelector(`[data-engine-status="${slot}"]`);
-            if (pill) {
+            if (pill && !isDirty(slot)) {
               pill.className = "status status-failing";
               const label = pill.querySelector(".engine-status-label");
               if (label) label.textContent = "Disconnected";
@@ -208,7 +209,7 @@ export function renderModel(root) {
       select && h("p", { class: "hint" }, meta.hint),
       ...fields,
       !isApi && meta.cli && h("p", { class: "hint mono" }, `$ ${meta.cli}  ·  login checked when you test`),
-      view.detail && view.kind && h("p", { class: `detail status-${view.status}` }, view.detail),
+      view.detail && view.kind && !isDirty(slot) && h("p", { class: `detail status-${view.status}` }, view.detail),
       messageFor(slot),
       h(
         "div",
@@ -216,13 +217,13 @@ export function renderModel(root) {
         h("button", { class: "btn btn-primary", type: "button", disabled: state.busy !== null, onclick: () => save(slot) }, state.busy === `save-${slot}` ? "Saving…" : "Save"),
         h("button", {
           class: "btn", type: "button",
-          disabled: state.busy !== null || !view.kind || isDirty(slot),
+          disabled: state.busy !== null || !isTestable(slot),
           "data-engine-test": slot,
           onclick: () => test(slot),
         }, state.busy === `test-${slot}` ? "Testing…" : "Test connection"),
       ),
-      isDirty(slot) && view.kind
-        ? h("p", { class: "hint" }, "Save changes before testing the selected model.")
+      isDirty(slot) && isTestable(slot)
+        ? h("p", { class: "hint" }, "You can test these settings before saving them.")
         : null,
     );
   };
@@ -279,8 +280,9 @@ export function renderModel(root) {
   };
 
   const statusPill = (view, slot) => {
-    const status = view?.status ?? "not_configured";
-    return h("span", { class: `status status-${status}`, "data-engine-status": slot }, h("span", { class: "light" }), h("span", { class: "engine-status-label" }, STATUS_TEXT[status] ?? status));
+    const draft = isDirty(slot);
+    const status = draft ? "untested" : (view?.status ?? "not_configured");
+    return h("span", { class: `status status-${status}`, "data-engine-status": slot }, h("span", { class: "light" }), h("span", { class: "engine-status-label" }, draft ? "Not saved" : (STATUS_TEXT[status] ?? status)));
   };
 
   const messageFor = (slot) =>
@@ -313,12 +315,18 @@ export function renderModel(root) {
       || Boolean(shown.api_key);
   };
 
+  const isTestable = (slot) => {
+    const draft = changeFor(slot);
+    if (!draft.kind) return false;
+    return draft.kind !== "openai" || Boolean(draft.base_url && draft.model);
+  };
+
   const refreshTestAvailability = (slot) => {
     // Update only this button; redrawing on input would drop focus/caret.
     const button = root.querySelector(`[data-engine-test="${slot}"]`);
     if (button) {
-      button.disabled = state.busy !== null || !state[slot]?.kind || isDirty(slot);
-      button.title = isDirty(slot) ? "Save changes before testing." : "";
+      button.disabled = state.busy !== null || !isTestable(slot);
+      button.title = !isTestable(slot) ? "Enter a model URL and model name to test." : "";
     }
   };
 
@@ -348,12 +356,29 @@ export function renderModel(root) {
     return run(slot, "save", () => engines.update(slot, change), () => ({ slot, tone: "ok", text: "Saved. Test the connection to be sure it works." }));
   };
 
-  const test = (slot) => {
+  const test = async (slot) => {
+    if (state.busy !== null || !isTestable(slot)) return;
+    // A draft probe is deliberately read-only: do not replace the active
+    // engine, write to keychain, or clear the user's unsaved API key.
     if (isDirty(slot)) {
-      state.message = {
-        slot, tone: "error", text: "Save changes before testing the selected model.",
-      };
+      const change = changeFor(slot);
+      state.busy = `test-${slot}`;
+      state.message = null;
       draw();
+      try {
+        const result = await engines.probe(slot, change);
+        state.message = {
+          slot, probe: true, tone: result.status === "works" ? "ok" : "error",
+          text: result.status === "works"
+            ? "Connection works. Click Save to use these settings."
+            : (result.detail ?? "Connection test failed.") + " Settings were not saved.",
+        };
+      } catch (error) {
+        state.message = { slot, probe: true, tone: "error", text: describe(error, change.kind) };
+      } finally {
+        state.busy = null;
+        draw();
+      }
       return;
     }
     return run(slot, "test", () => engines.test(slot), (view) =>
