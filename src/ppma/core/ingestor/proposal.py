@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from ppma.core.asking import Cost
 from ppma.core.decisions import BasisRef, DecisionKind, Delta
-from ppma.core.ingestor.applying import USER_REQUEST, Pending
+from ppma.core.ingestor.applying import USER_REQUEST, Pending, UnplacedEvent
 from ppma.core.ingestor.surfaces import Surfaces, entry_key, wake_key
 from ppma.core.skeleton.links import node_key, skeleton_deltas
 from ppma.core.skeleton.nodes import Node, decision_node, entry_node, event_node
@@ -77,9 +77,9 @@ class Replay:
     """Basis refs computed over the entries as they stand after applying (trim's ``size``)."""
     may_wake: bool = True
     """False during batch intake: the facade wakes the Commander once when the batch ends."""
-    unplaced: tuple[Message, Actor, tuple[str, ...]] | None = None
-    """An app event, its actor and what jurisdiction said it presupposes that PPMA has no record
-    of (rule 12, #262); the run marks the entries it created."""
+    unplaced: UnplacedEvent | None = None
+    """An app event jurisdiction said presupposes something PPMA has no record of (rule 12,
+    #262); the run marks the entries it created and applies no verb to an existing entry."""
 
 
 @dataclass(frozen=True)

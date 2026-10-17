@@ -541,7 +541,7 @@ call with an optimistic version (plan §9.1).
   `user.request` always reaches the external surface: if the model created nothing for it, the
   Core adds an `episode` situation itself (rule 2). An app event that responds to something PPMA
   has no record of (jurisdiction's `unplaced`) marks what it created `unplaced`, or an `episode`
-  that holds it, and wakes the Commander (rule 12). **Batch
+  that holds it, changes no existing entry, and wakes the Commander (rule 12). **Batch
   intake**: an import session (`import.started` … `import.finished`) is held record-only by the
   router and ingested on close in chunks of whole days, extract and jurisdiction per chunk, each
   chunk a resumable commit.
@@ -557,7 +557,7 @@ call with an optimistic version (plan §9.1).
   basis, visible, and the other commands still issue (rule 9). A user request whose wake issued
   nothing user-facing gets a Core `ui.notify` acknowledgement (rule 2). An effect bound to an
   `unplaced` entry, or whose declared `premises` resolve to nothing on record, is withheld as
-  unmet; an unplaced entry no `ui.*` command names gets a Core `ui.notify` (rule 12, ADR-0032).
+  unmet (a `ui.*` command may name an unplaced entry as its premise); an unplaced entry no `ui.*` command names gets a Core `ui.notify` (rule 12, ADR-0032).
 - **Confidence** (invariant 10): every command passes the calibrator before it is emitted (the
   suite's priors per command type, `--calibration`; ADR-0013); the model's own number never leaves
   PPMA. Deadlines come from `ExpiryPolicy`; a command already past its deadline is withheld.
