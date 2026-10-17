@@ -171,7 +171,7 @@ class OSKeychain:
     def delete(self, slot: Slot) -> None:
         try:
             store = self._provider()
-            if store.get_password(KEYCHAIN_SERVICE, slot) is not None:
+            if store.get_password(self._service, slot) is not None:
                 store.delete_password(self._service, slot)
         except Exception as exc:
             raise RuntimeError("OS keychain could not remove the credential") from exc
