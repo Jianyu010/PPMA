@@ -82,6 +82,7 @@ MISSION_TOOLS = ("Read", "Write", "Edit", "Glob", "Grep")
 """The Claude Code tools a mission gets: files in its workspace only. No Bash and no web tools;
 the network stays open only because the engine needs its API."""
 
+
 def _claude_engine_state(platform: str) -> tuple[Path, ...]:
     """Allow Claude's Unix temp dir without calling unavailable os.getuid on Windows."""
     paths = (Path.home() / ".claude",)
