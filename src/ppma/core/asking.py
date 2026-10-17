@@ -8,7 +8,7 @@ The Core never depends on prompt formats, CLI flags or model names: those live b
 """
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -76,35 +76,61 @@ def _json_default(value: Any) -> Any:
     raise TypeError(f"cannot serialise {type(value).__name__}")
 
 
+def agent_label(answer: AskAnswer) -> str:
+    """Who answered, as a ``model`` basis ref names it: ``<adapter>/<model>`` (``record:`` and
+    ``replay:`` marks kept), or the adapter alone when the model is unknown."""
+    provenance = answer.provenance
+    return f"{provenance.adapter}/{provenance.model}" if provenance.model else provenance.adapter
+
+
+def _merged(first: tuple[str, ...], second: Iterable[str]) -> tuple[str, ...]:
+    return first + tuple(label for label in dict.fromkeys(second) if label not in first)
+
+
 @dataclass(frozen=True, slots=True)
 class Cost:
-    """Calls and tokens spent on the asks behind one decision (spec §15)."""
+    """Calls and tokens spent on the asks behind one decision (spec §15), and who answered them.
+
+    ``agents`` lists each distinct answering agent in first-answer order (``agent_label``), so a
+    decision records which model it relied on (invariant 9, #368).
+    """
 
     calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    agents: tuple[str, ...] = ()
 
     def plus(self, answer: AskAnswer) -> "Cost":
-        """This cost plus one answer's calls and usage."""
+        """This cost plus one answer's calls, usage and agent."""
         return Cost(
             calls=self.calls + answer.calls,
             input_tokens=self.input_tokens + answer.usage.input_tokens,
             output_tokens=self.output_tokens + answer.usage.output_tokens,
+            agents=_merged(self.agents, (agent_label(answer),)),
         )
 
     def add(self, other: "Cost") -> "Cost":
-        """The sum of two costs."""
+        """The sum of two costs; their agents in order, each once."""
         return Cost(
             calls=self.calls + other.calls,
             input_tokens=self.input_tokens + other.input_tokens,
             output_tokens=self.output_tokens + other.output_tokens,
+            agents=_merged(self.agents, other.agents),
         )
 
     def basis(self) -> BasisRef:
-        """The ``cost`` basis ref a decision records: calls and tokens, no dollar figure (#367)."""
+        """The ``cost`` basis ref alone: calls and tokens, no dollar figure (#367).
+
+        A decision records ``refs()``, which adds the answering agents.
+        """
         return BasisRef(
             "cost", f"calls={self.calls} in={self.input_tokens} out={self.output_tokens}"
         )
+
+    def refs(self) -> tuple[BasisRef, ...]:
+        """What a decision records about its asks: the ``cost`` ref, then one ``model`` ref per
+        answering agent (none when nothing was answered)."""
+        return (self.basis(), *(BasisRef("model", agent) for agent in self.agents))
 
 
 class Asks:

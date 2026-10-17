@@ -186,7 +186,10 @@ full basis on demand via `explain` (ADR-0007).
 
 `explain` returns `Explanation{decision_id, rationale, basis[{kind, ref, note?}], summary?,
 steps?[{kind, ref, summary}]}`. `basis` is the machine-readable evidence (at least one item;
-`kind` is extensible). `summary` is one readable paragraph: what woke the decision, what it
+`kind` is extensible). A decision that asked a model records a `cost` item (`calls=… in=… out=…`)
+and one `model` item per agent that answered, `<adapter>/<model>`, marked `record:` for a live
+answer recorded into a cassette and `replay:` for one played back from it (e.g.
+`record:claude_code/claude-sonnet-5-5`). `summary` is one readable paragraph: what woke the decision, what it
 decided, what it relied on, what it issued. `steps` is one hop of the decision's provenance,
 each step one readable line about one thing the decision is linked to (an event, a memory entry,
 a command, …). Both are optional and may be absent or empty; consumers tolerate that (§3).
@@ -396,6 +399,6 @@ unless `--cassette-reuse` (then a repeated question is answered from it, marked 
 counted as a hit). A live answer's adapter reads `record:<agent>`, a cassette answer's
 `replay:<agent>`; startup logs the mode and the cassette's record count (PPMA#324).
 
-Commands include their decision ids for explanation; model provenance and cost are in the decision
-basis. The Core calibrates every emitted confidence (`--calibration` loads the suite's priors,
+Commands include their decision ids for explanation; model provenance (`model`) and cost (`cost`)
+are in the decision basis (§7). The Core calibrates every emitted confidence (`--calibration` loads the suite's priors,
 ADR-0013), never a raw model number. App-side mail confirmation remains required.

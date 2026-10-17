@@ -66,6 +66,35 @@ def test_the_cost_basis_counts_calls_and_tokens_and_no_dollars() -> None:
     assert (ref.kind, ref.ref) == ("cost", "calls=2 in=100 out=7")
 
 
+def _answer(adapter: str, model: str | None, calls: int = 1) -> AskAnswer:
+    return AskAnswer(
+        text="t",
+        json=None,
+        options=None,
+        calibrated=False,
+        provenance=ModelProvenance(adapter=adapter, model=model, at=NOW),
+        usage=Usage(input_tokens=1, output_tokens=1),
+        calls=calls,
+    )
+
+
+def test_cost_names_each_answering_agent_once_in_first_answer_order() -> None:
+    gate = Cost().plus(_answer("record:claude_code", "claude-sonnet-5-5"))
+    extract = gate.plus(_answer("record:claude_code", "claude-sonnet-5-5"))
+    mixed = extract.add(Cost().plus(_answer("replay:claude_code", "claude-haiku-5-5")))
+    mixed = mixed.plus(_answer("fake", None))
+    assert [(ref.kind, ref.ref) for ref in mixed.refs()] == [
+        ("cost", "calls=4 in=4 out=4"),
+        ("model", "record:claude_code/claude-sonnet-5-5"),
+        ("model", "replay:claude_code/claude-haiku-5-5"),
+        ("model", "fake"),
+    ]
+
+
+def test_a_decision_with_no_answer_names_no_agent() -> None:
+    assert [ref.kind for ref in Cost().refs()] == ["cost"]
+
+
 @pytest.mark.anyio
 async def test_json_ask_that_fails_the_model_is_a_shape_error() -> None:
     class Strict(BaseModel):
