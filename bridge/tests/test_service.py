@@ -320,3 +320,5 @@ def test_supported_contracts_run_from_the_oldest_to_the_shipped_one() -> None:
     assert not supported_contract("0.2.0")
     assert not supported_contract("99.0.0")
     assert not supported_contract("not-a-version")
+    assert supported_contract("0.3"), "a short version is padded"
+    assert supported_contract("0.4.0rc1"), "a suffix is ignored"

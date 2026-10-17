@@ -1,6 +1,7 @@
 """Link native apps using public north HTTP routes; keep domain traffic app-to-PPMA."""
 
 import asyncio
+import re
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -21,11 +22,13 @@ OLDEST_CONTRACT = (0, 3, 0)
 """The oldest north contract a linked app may speak: the one that reserved ``import``."""
 
 
-def _version(text: str) -> tuple[int, ...] | None:
-    try:
-        return tuple(int(part) for part in text.split("."))
-    except ValueError:
+def _version(text: str) -> tuple[int, int, int] | None:
+    """``X[.Y[.Z]]`` and any suffix (``rc1``, ``.dev1``, ``+local``) as ``(X, Y, Z)``."""
+    found = re.match(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?", text)
+    if found is None:
         return None
+    major, minor, patch = (int(part) if part else 0 for part in found.groups())
+    return (major, minor, patch)
 
 
 def supported_contract(version: str) -> bool:
