@@ -277,6 +277,8 @@ class EngineManager:
         # A completed CLI model call is stronger evidence than a non-generating
         # CLI login probe. Keep it until the configured engine changes.
         self._cli_verified: dict[str, bool | None] = {slot: None for slot in SLOTS}
+        # Reject a readiness response started before a newer model call/test.
+        self._cli_observation_id: dict[str, int] = {slot: 0 for slot in SLOTS}
         self.agent = RuntimeAgent()
         self.agent.bind_status(self._record)
         self._config: dict[str, dict[str, Any]] = {slot: {"kind": None} for slot in SLOTS}
@@ -448,6 +450,7 @@ class EngineManager:
                 self._detail[slot] = None
                 self._last_health[slot] = 0.0
                 self._cli_verified[slot] = None
+                self._cli_observation_id[slot] += 1
                 self.agent.replace(slot, replacement)
                 return self._view(slot)
 
@@ -483,6 +486,7 @@ class EngineManager:
             self._detail[slot] = None if ok else "The last model request failed"
             if self._config[slot]["kind"] in {"claude-code", "codex", "opencode"}:
                 self._cli_verified[slot] = ok
+                self._cli_observation_id[slot] += 1
 
     async def refresh_health(self) -> list[EngineView]:
         """Refresh per-slot readiness, at most once a second without inference calls.
@@ -498,13 +502,8 @@ class EngineManager:
                     config = dict(self._config[slot])
                     chosen = self.agent.selected(slot)
                     old = self._last_health[slot]
-                    verified = self._cli_verified[slot]
+                    observed_id = self._cli_observation_id[slot]
                 if config["kind"] is None or chosen is None:
-                    continue
-                # A real CLI ask (or the Test connection button) has already
-                # established whether this exact adapter works. The cheap
-                # auth-status command may disagree, so it cannot overrule it.
-                if config["kind"] != "openai" and verified is not None:
                     continue
                 now = time.monotonic()
                 if old and now - old < HEALTH_INTERVAL:
@@ -530,12 +529,28 @@ class EngineManager:
                 except Exception:
                     result = (False, "Readiness probe failed")
                 with self._guard:
-                    if self.agent.selected(slot) is chosen and (
-                        config["kind"] == "openai" or self._cli_verified[slot] is None
-                    ):
-                        self._status[slot] = "works" if result[0] else "failing"
-                        self._detail[slot] = result[1]
-                        self._last_health[slot] = time.monotonic()
+                    if self.agent.selected(slot) is not chosen:
+                        continue
+                    if config["kind"] != "openai":
+                        # A newer real result always wins over an old in-flight poll.
+                        if observed_id != self._cli_observation_id[slot]:
+                            continue
+                        verified = self._cli_verified[slot]
+                        # A successful login probe can recover a previous failed
+                        # ask; a missing executable can invalidate previous success.
+                        # Other auth probes are not equivalent to model inference
+                        # and must not override that stronger evidence.
+                        missing = result[1] is not None and result[1].endswith(
+                            " CLI is not installed"
+                        )
+                        if verified is not None and not result[0] and not missing:
+                            self._last_health[slot] = time.monotonic()
+                            continue
+                        if verified is False and result[0] or missing:
+                            self._cli_verified[slot] = None
+                    self._status[slot] = "works" if result[0] else "failing"
+                    self._detail[slot] = result[1]
+                    self._last_health[slot] = time.monotonic()
             return self.views()
 
     @staticmethod
@@ -615,4 +630,5 @@ class EngineManager:
                 )
                 if self._config[slot]["kind"] in {"claude-code", "codex", "opencode"}:
                     self._cli_verified[slot] = valid
+                    self._cli_observation_id[slot] += 1
             return self._view(slot)
