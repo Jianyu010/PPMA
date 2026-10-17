@@ -38,8 +38,10 @@ the invite was sent"): not a guarantee, and exactly what failed.
 3. **Fixed Core rule 12.** An unplaced entry may only be told or asked about: a non-`ui.*`
    command, a dispatch or an effect plan bound to it (`about` or `premises`) is withheld as unmet;
    on a wake about one, such an effect with no `about` is withheld too; when no `ui.*` command names
-   it, the Core adds a `ui.notify` to the app the event came in ("…presupposes X, which PPMA has no
-   record of. Did you do this yourself?").
+   it on the wake of the commit that marked it, the Core adds a `ui.notify` to the app the event
+   came in, once ("…presupposes X, which PPMA has no record of. Did you do this yourself?"). An
+   unregistered app is recorded as unmet; the notice never goes to another app (clarified in the
+   #393 review).
 
 No contract change: `unplaced` and `premises` are fields of the Core's internal answer shapes and
 state. The action plan schema (prompts doc §3, §5) gains the two optional fields.

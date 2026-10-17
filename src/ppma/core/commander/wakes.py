@@ -26,6 +26,10 @@ WAKE_PREFIX = "surface/wake/"
 """Prefix of the wake records a space holds while a Commander wake is due."""
 
 APP_REF_PREFIX = "app:"
+
+UNPLACED_REF_PREFIX = "unplaced:"
+"""Prefix of a ref naming an entry that became unplaced in the commit that woke us (rule 12):
+the Core's notice goes out on that wake only, never again on a later one (#262)."""
 """Prefix of a ref naming the app a ``user_request`` came from."""
 
 KINDS = frozenset(
@@ -65,9 +69,20 @@ class WokeBy(BaseModel):
         )
 
     @property
+    def newly_unplaced(self) -> tuple[str, ...]:
+        """The entries named by ``unplaced:<id>`` refs (the targets of a rule 12 notice)."""
+        return tuple(
+            ref.removeprefix(UNPLACED_REF_PREFIX)
+            for ref in self.refs
+            if ref.startswith(UNPLACED_REF_PREFIX) and len(ref) > len(UNPLACED_REF_PREFIX)
+        )
+
+    @property
     def plain_refs(self) -> tuple[str, ...]:
-        """The refs that are not app refs."""
-        return tuple(ref for ref in self.refs if not ref.startswith(APP_REF_PREFIX))
+        """The refs that are neither app refs nor unplaced refs."""
+        return tuple(
+            ref for ref in self.refs if not ref.startswith((APP_REF_PREFIX, UNPLACED_REF_PREFIX))
+        )
 
 
 def wake_key(decision_id: str) -> str:

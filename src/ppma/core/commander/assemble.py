@@ -14,9 +14,11 @@ entry of the space are dropped from the binding (nothing dangles); the kept ones
 Rule 12 (#262): an entry marked ``unplaced`` responds to something PPMA has no record of, so
 only the user may be told or asked about it. A non-``ui.*`` command, a dispatch or an effect plan
 bound to one is withheld as unmet; on a wake about one, an effect that names no entry it serves
-is withheld too; and when no ``ui.*`` command names the entry, the Core adds a ``ui.notify`` to
-the app the event came in. A command's ``premises`` must each name a live, placed entry or a
-work record in view; one that does not is withheld with the premise named.
+is withheld too; and on the wake of the commit that marked it, when no ``ui.*`` command names the
+entry, the Core adds a ``ui.notify`` to the app the event came in (once; an unregistered app is
+recorded as unmet, never replaced by another app). A command's ``premises`` must each name a
+live, placed entry or a work record in view; one that does not is withheld with the premise
+named.
 """
 
 import logging
@@ -246,7 +248,8 @@ class _Assembly:
             )
 
     def tell_unplaced(self) -> None:
-        """Rule 12: a ``ui.notify`` for each woken unplaced entry no ``ui.*`` command names."""
+        """Rule 12: a ``ui.notify`` for each entry that became unplaced in the commit that woke us
+        (never again on a later wake) and that no ``ui.*`` command names."""
         told = {
             entry_id
             for draft in self.commands
@@ -254,14 +257,13 @@ class _Assembly:
             for entry_id in draft.about
         }
         by_app: dict[str, list[str]] = {}
-        for entry_id in self.woken_unplaced:
-            if entry_id in told:
+        for entry_id in self._woke_by.newly_unplaced:
+            if entry_id not in self.unplaced or entry_id in told:
                 continue
             app = self.unplaced[entry_id].app
-            if app not in self._view.manifests:
-                app = next(iter(sorted(self._view.manifests)), None)
-            if app is None:
-                self.miss(UI_NOTIFY, f"rule 12: no app can tell the user about {entry_id}")
+            if app is None or app not in self._view.manifests:
+                # never another app: the notice carries the user's world (#393 review)
+                self.miss(UI_NOTIFY, f"rule 12: app {app!r} the event came in is not registered")
                 continue
             by_app.setdefault(app, []).append(entry_id)
         for app, entry_ids in by_app.items():

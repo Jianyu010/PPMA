@@ -514,8 +514,9 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     `unplaced` (§6.3) may only be told or asked about: a non-`ui.*` command, a dispatch or a
     plan with effect steps bound to it (`about` or `premises`) is withheld as unmet; on a wake
     about one, such an effect with no `about` is withheld too; and when no `ui.*` command names
-    it, the Core adds a `ui.notify` to the app the event came in. A command whose `premises`
-    do not resolve is withheld (§8.2).
+    it on the wake of the commit that marked it, the Core adds a `ui.notify` to the app the
+    event came in, once (an unregistered app is recorded as unmet, never replaced by another
+    app). A command whose `premises` do not resolve is withheld (§8.2).
 
 ## 15. Concurrency, ordering, failures
 

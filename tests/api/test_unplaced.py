@@ -7,6 +7,7 @@ the user about it, and the Core tells the user when the model does not. A comman
 Commander answer tries to act anyway.
 """
 
+import json
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -259,3 +260,63 @@ async def test_outcomes_and_user_events_are_never_unplaced(tmp_path: Path) -> No
 
         await v0.wait_for(ingested)
         assert not await _unplaced_entries(app)
+
+
+@pytest.mark.anyio
+async def test_the_core_tells_the_user_once(tmp_path: Path) -> None:
+    """A later event reinforces the still-unplaced entry and the model stays silent again: the
+    Core does not repeat its notice (#393 review)."""
+
+    def jurisdiction(request: AskRequest) -> dict[str, Any]:
+        unplaced = [e["id"] for e in v0.surface_entries(request) if e.get("unplaced")]
+        if not unplaced:
+            return _unplaced_jurisdiction(v0.observe(0, confidence=0.8))
+        return v0.jurisdiction(
+            {"verb": "reinforce", "args": {"entry": unplaced[0], "record": 0}, "reason": "again"}
+        )
+
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract(v0.record("Alex: 2pm works")),
+            "ingest.jurisdiction": jurisdiction,
+            "command.decide": v0.SILENT_DECIDE,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event(REPLY, payload={"text": "2pm works"}))
+        await v0.stream_until(app, lambda m: m.type == UI_NOTIFY)
+        await v0.post(app, v0.event(REPLY, payload={"text": "still on for 2pm"}))
+
+        async def decided_twice() -> bool:
+            decisions = await v0.records(app, "decisions/")
+            woken = [d for d in decisions.values() if "silence" in str(d.get("rationale", ""))]
+            return len(woken) >= 2
+
+        await v0.wait_for(decided_twice)
+        assert [m.type for m in await _commands(app)] == [UI_NOTIFY]
+
+
+@pytest.mark.anyio
+async def test_the_notice_never_goes_to_another_app(tmp_path: Path) -> None:
+    """The reply came in an app that is not registered: no other app gets the user's world; the
+    miss is recorded (#393 review)."""
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract(v0.record("Alex: 2pm works")),
+            "ingest.jurisdiction": _unplaced_jurisdiction(v0.observe(0, confidence=0.8)),
+            "command.decide": v0.SILENT_DECIDE,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("mail.reply_received", app="mail", payload={"text": "2pm"}))
+
+        async def missed() -> bool:
+            decisions = await v0.records(app, "decisions/")
+            return "'mail' the event came in is not registered" in json.dumps(decisions)
+
+        await v0.wait_for(missed)
+        assert not await _commands(app)
