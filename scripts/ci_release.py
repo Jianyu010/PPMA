@@ -62,6 +62,9 @@ HEADER = (
 )
 SECTION = re.compile(r"^## (\d+\.\d+\.\d+) — (\d{4}-\d{2}-\d{2})\s*$", re.MULTILINE)
 VERSION_LINE = re.compile(r'^version\s*=\s*"([^"]*)"\s*$', re.MULTILINE)
+ROOT_LOCK = re.compile(
+    r'(?m)^(\[\[package\]\]\r?\nname = "ppma"\r?\nversion = ")[^"]+(")'
+)
 MERGE_SUBJECT = re.compile(r"^Merge pull request #(\d+) from ")
 SQUASH_SUBJECT = re.compile(r"^(.*) \(#(\d+)\)$")
 
@@ -171,6 +174,26 @@ def set_version(pyproject: str, version: str) -> str:
     if project < 0 or match is None:
         raise ValueError("pyproject.toml has no [project] version")
     return pyproject[: match.start(1)] + version + pyproject[match.end(1) :]
+
+
+def _root_lock_match(lockfile: str) -> re.Match[str]:
+    """Locate only the root ppma package in uv.lock; never update a dependency."""
+    found = list(ROOT_LOCK.finditer(lockfile))
+    if len(found) != 1:
+        raise ValueError("uv.lock must have exactly one ppma root package")
+    return found[0]
+
+
+def lock_version(lockfile: str) -> str:
+    """The root PPMA version recorded by uv.lock."""
+    match = _root_lock_match(lockfile)
+    return lockfile[match.end(1) : match.start(2)]
+
+
+def set_lock_version(lockfile: str, version: str) -> str:
+    """Change only the root package version; fail on unrecognized lockfile layouts."""
+    match = _root_lock_match(lockfile)
+    return lockfile[: match.end(1)] + version + lockfile[match.start(2) :]
 
 
 def project_version(pyproject: str) -> str:
@@ -311,7 +334,7 @@ def pr_body(candidate: Candidate, version: str, body: str, upgraded: ci_upgrade.
     return (
         f"Part of {ISSUE}\n\n"
         f"Releases `{TAG_PREFIX}{version}` (ADR-0021 Amendment 4). The head is the candidate "
-        f"`{candidate.sha[:12]}` plus one commit that sets the version and dates the CHANGELOG.\n"
+        f"`{candidate.sha[:12]}` plus one commit that sets pyproject.toml and uv.lock and dates the CHANGELOG.\n"
         f"Adding `{LABEL}` is the release: the merger merges it, and the release job tags this "
         f"head.\n\n### Evidence\n\nNightly run {candidate.run_url} ({candidate.run_at}), with "
         f"the soak and the live tests run:\n\n{jobs}\n\n{upgraded.evidence()}\n\n"
@@ -352,8 +375,12 @@ def prepare(rel: Release, today: date, *, force: bool, dry_run: bool, upgrade: U
         raise ValueError(f"no pyproject.toml at {found.sha}")
     version = next_version(list(tags), project_version(pyproject))
     body = section_body(pull_titles(commits), first=newest is None)
+    lockfile = rel.file("uv.lock", found.sha)
+    if lockfile is None:
+        raise ValueError(f"no uv.lock at {found.sha}")
     files = {
         "pyproject.toml": set_version(pyproject, version),
+        "uv.lock": set_lock_version(lockfile, version),
         "CHANGELOG.md": add_section(rel.file("CHANGELOG.md", found.sha), version, today, body),
     }
     branch = f"{BRANCH_PREFIX}{TAG_PREFIX}{version}"
@@ -391,7 +418,7 @@ def prepare(rel: Release, today: date, *, force: bool, dry_run: bool, upgrade: U
 
 
 def publish(rel: Release, *, dry_run: bool) -> str:
-    """Tag and release ``main``'s version when it is untagged; returns what it did."""
+    """Publish only a reviewed, merged release PR's proved head; never tag arbitrary main."""
     pyproject = rel.file("pyproject.toml", BASE) or ""
     version = project_version(pyproject)
     tag = TAG_PREFIX + version
@@ -402,15 +429,36 @@ def publish(rel: Release, *, dry_run: bool) -> str:
     if versions and parse_version(version) <= versions[-1]:
         raise ValueError(f"{version} is not newer than {TAG_PREFIX}{_text(versions[-1])}")
     body = notes(rel.file("CHANGELOG.md", BASE) or "", version)
-    target = None
+    if lock_version(rel.file("uv.lock", BASE) or "") != version:
+        raise ValueError(f"main's uv.lock disagrees with pyproject.toml ({version})")
+
     branch = f"{BRANCH_PREFIX}{tag}"
     owner = rel.gh.repo.split("/", 1)[0]
-    for pull in rel.gh.pages(f"/pulls?state=closed&base={BASE}&head={owner}:{branch}"):
-        if pull.get("merged_at"):
-            target = str(pull["head"]["sha"])
-            break
-    if target is None:
-        target = str(rel.gh.call("GET", f"/commits/{BASE}")["sha"])
+    merged = next(
+        (
+            pull
+            for pull in rel.gh.pages(f"/pulls?state=closed&base={BASE}&head={owner}:{branch}")
+            if pull.get("merged_at")
+        ),
+        None,
+    )
+    if merged is None:
+        # An unrelated version/CHANGELOG edit must never bypass the owner's release-PR review.
+        return f"publish: {tag} has no merged release PR; not tagging"
+    target = str((merged.get("head") or {}).get("sha") or "")
+    if not target:
+        raise ValueError(f"merged release PR for {tag} has no head SHA")
+    if project_version(rel.file("pyproject.toml", target) or "") != version:
+        raise ValueError(f"merged release PR for {tag} has the wrong project version")
+    if lock_version(rel.file("uv.lock", target) or "") != version:
+        raise ValueError(f"merged release PR for {tag} has a stale uv.lock")
+    if notes(rel.file("CHANGELOG.md", target) or "", version) != body:
+        raise ValueError(f"main's release notes differ from the merged PR for {tag}")
+    # Merge commits keep the PR head as an ancestor of main. Rebased or rewritten
+    # heads need explicit review rather than silently falling back to main.
+    ancestry = rel.gh.call("GET", f"/compare/{target}...{BASE}") or {}
+    if ancestry.get("status") not in ("ahead", "identical") or ancestry.get("behind_by") != 0:
+        raise ValueError(f"release PR head {target[:12]} is not an ancestor of main")
     if dry_run:
         return f"publish: would tag {tag} at {target[:7]}"
     rel.gh.call(
