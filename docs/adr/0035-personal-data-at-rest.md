@@ -112,8 +112,8 @@ carry `export_version`/schema so an encrypted or redacted store can still produc
   docs say so.
 - The owner cannot forget part of the data; they can delete the data directory.
 - The ADR's inventory found two defects that are not features and are filed on their own,
-  outside this decision: mission workspaces are never removed (`Sandbox.remove` has no caller),
-  and the desktop log grows without bound.
+  outside this decision: mission workspaces are never removed (`Sandbox.remove` has no caller,
+  #455), and the desktop log grows without bound (#456).
 - The deferred table is where a later ADR starts; it does not decide those designs.
 
 ### Follow-up implementation issues (filed on acceptance)
