@@ -293,8 +293,13 @@ def _app(
             try:
                 yield
             finally:
-                await bridge.close()
-                await wired.runtime.stop()
+                # Each cleanup is guarded: a Bridge whose teardown fails — a child that will not
+                # stop, a temporary directory it cannot remove — must not strand the Runtime
+                # behind it with its lanes running after the server has gone.
+                try:
+                    await bridge.close()
+                finally:
+                    await wired.runtime.stop()
         finally:
             if data_dir is not None:
                 data_dir.release()

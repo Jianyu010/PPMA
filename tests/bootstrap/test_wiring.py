@@ -43,6 +43,41 @@ async def test_plugins_are_seeded_once_across_restarts(tmp_path: Path) -> None:
             assert guide["body"] == {"text": "Reply in one sentence.\n"}
 
 
+class _BridgeThatWillNotClose:
+    """A Bridge host whose teardown raises, as one whose child refuses to stop leaves it."""
+
+    def __init__(self, data_dir: Path | None) -> None:
+        self.data_dir = data_dir
+
+    async def endpoint(self) -> tuple[str, str]:
+        raise AssertionError("no management call is made here")
+
+    async def close(self) -> None:
+        raise RuntimeError("the Bridge child did not stop")
+
+
+@pytest.mark.anyio
+async def test_a_bridge_that_will_not_close_still_stops_the_runtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Shutdown runs both of its cleanups: the Bridge failing must not strand a running Runtime."""
+    monkeypatch.setattr(bootstrap, "BridgeProcess", _BridgeThatWillNotClose)
+    app = build("default", data_dir=tmp_path / "data")
+    runtime = app.state.runtime
+    stop = runtime.stop
+    stops: list[int] = []
+
+    async def recording_stop() -> None:
+        stops.append(1)
+        await stop()
+
+    monkeypatch.setattr(runtime, "stop", recording_stop)
+    with pytest.raises(RuntimeError, match="did not stop"):
+        async with app.router.lifespan_context(app):
+            pass
+    assert stops == [1], "the Runtime is stopped even though the Bridge could not be closed"
+
+
 def test_a_live_agent_gets_the_long_lane_retry(tmp_path: Path) -> None:
     fake = build("fake", agent="fake")
     live = build("fake", agent="claude-code")
