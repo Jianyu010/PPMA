@@ -2,6 +2,8 @@
 
 import json
 import os
+import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -93,14 +95,19 @@ class LinkStore:
             except (OSError, ValueError):
                 self.links = {}
 
-    def save(self) -> None:
+    def save(self, links: Mapping[str, SavedLink] | None = None) -> None:
+        """Atomically persist ``links`` without mutating the in-memory registry first."""
         if self.path is None:
             return
+        records = self.links if links is None else links
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        temp = self.path.with_suffix(".tmp")
-        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(
-                {key: item.model_dump(mode="json") for key, item in self.links.items()}, stream
-            )
-        temp.replace(self.path)
+        fd, temp_name = tempfile.mkstemp(prefix=f".{self.path.name}.", dir=self.path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(
+                    {key: item.model_dump(mode="json") for key, item in records.items()}, stream
+                )
+            os.replace(temp_name, self.path)
+        finally:
+            if os.path.exists(temp_name):
+                os.unlink(temp_name)

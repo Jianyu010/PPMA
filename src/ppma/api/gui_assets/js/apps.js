@@ -31,17 +31,44 @@ export function renderApps(root) {
   const state = { links: [], view: "grid", candidates: null, selected: null, message: null, busy: false };
   let disposed = false;
   let pollBusy = false;
+  let mutationRevision = 0;
+
+  const syncLinks = (links, { forceDraw = false } = {}) => {
+    let shouldDraw = forceDraw || stableLinks(links) !== stableLinks(state.links);
+    state.links = links;
+    if (state.selected) {
+      const selected = links.find((link) => link.app_id === state.selected.app_id);
+      if (selected) state.selected = selected;
+      else if (state.view === "detail") {
+        state.selected = null;
+        state.view = "grid";
+        shouldDraw = true;
+      }
+    }
+    if (shouldDraw) {
+      draw();
+      return;
+    }
+    if (state.view === "detail" && state.selected) {
+      const lastSeen = root.querySelector("[data-app-last-seen]");
+      if (lastSeen) lastSeen.textContent = state.selected.last_seen_at ? ago(state.selected.last_seen_at) : "never";
+    }
+  };
 
   const load = async () => {
+    const startRevision = mutationRevision;
     pollBusy = true;
     try {
-      state.links = await apps.list();
+      const links = await apps.list();
+      if (!disposed && mutationRevision === startRevision) syncLinks(links, { forceDraw: true });
     } catch (error) {
-      state.message = describe(error);
+      if (!disposed && mutationRevision === startRevision) {
+        state.message = describe(error);
+        draw();
+      }
     } finally {
       pollBusy = false;
     }
-    draw();
   };
 
   const draw = () => {
@@ -163,6 +190,7 @@ export function renderApps(root) {
   };
 
   const link = async (request) => {
+    mutationRevision += 1;
     state.busy = true;
     state.message = null;
     draw();
@@ -173,9 +201,10 @@ export function renderApps(root) {
       if (linked?.status === "not_supported") state.message = `${linked.name} isn't supported: ${linked.status_detail ?? "incompatible contract"}.`;
     } catch (error) {
       state.message = describe(error);
+    } finally {
+      state.busy = false;
+      draw();
     }
-    state.busy = false;
-    draw();
   };
 
   // ---------------------------------------------------------------- detail
@@ -200,7 +229,7 @@ export function renderApps(root) {
         fact("Type", link.kind === "connector" ? "Bridge connector" : "PPMA app"),
         fact("Shares", link.shares?.length ? link.shares.join(", ") : "—"),
         fact("Contract", link.contract_version ?? "unknown"),
-        fact("Last heard from", link.last_seen_at ? ago(link.last_seen_at) : "never"),
+        fact("Last heard from", link.last_seen_at ? ago(link.last_seen_at) : "never", { dataset: { appLastSeen: "" } }),
         fact("Linked", link.linked_at ? ago(link.linked_at) : "—"),
       ),
       state.message && h("p", { class: "message error" }, state.message),
@@ -214,16 +243,21 @@ export function renderApps(root) {
             type: "button",
             disabled: state.busy,
             onclick: async () => {
+              mutationRevision += 1;
               state.busy = true;
+              state.message = null;
+              draw();
               try {
                 await apps.unlink(link.app_id);
                 state.links = await apps.list();
+                state.selected = null;
                 state.view = "grid";
               } catch (error) {
                 state.message = describe(error);
+              } finally {
+                state.busy = false;
+                draw();
               }
-              state.busy = false;
-              draw();
             },
           },
           "Unlink",
@@ -232,7 +266,7 @@ export function renderApps(root) {
     );
   };
 
-  const fact = (term, value) => [h("dt", {}, term), h("dd", {}, value)];
+  const fact = (term, value, props = {}) => [h("dt", {}, term), h("dd", props, value)];
 
   const backLink = () =>
     h(
@@ -254,15 +288,19 @@ export function renderApps(root) {
   load();
   const timer = setInterval(async () => {
     if (disposed || state.busy || pollBusy || state.view === "pick") return;
+    const startRevision = mutationRevision;
     pollBusy = true;
     try {
       const links = await apps.list();
-      if (disposed || state.busy || state.view === "pick" || stableLinks(links) === stableLinks(state.links)) return;
-      state.links = links;
-      if (state.selected) state.selected = links.find((link) => link.app_id === state.selected.app_id) ?? state.selected;
-      draw();
+      if (
+        disposed ||
+        state.busy ||
+        state.view === "pick" ||
+        mutationRevision !== startRevision
+      ) return;
+      syncLinks(links);
     } catch (error) {
-      if (!disposed) {
+      if (!disposed && !state.busy && mutationRevision === startRevision) {
         state.message = describe(error);
         draw();
       }

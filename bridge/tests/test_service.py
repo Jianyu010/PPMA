@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 from ppma_bridge import service as module
-from ppma_bridge.local import BridgeError, local_url
+from ppma_bridge.local import BridgeError, LinkStore, local_url
 from ppma_bridge.models import AppLink, LinkRequest, SavedLink
 from ppma_bridge.service import BridgeService
 
@@ -32,6 +32,7 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "calls": [],
         "linked": False,
         "connected": False,
+        "token_active": False,
         "offline": False,
         "fail_pairing": False,
         "fail_revoke": False,
@@ -74,9 +75,13 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         if method == "POST" and url.endswith("/token"):
             if state["fail_token"]:
                 raise BridgeError("token mint failed")
+            state["token_active"] = True
             return {"token": "app-specific-test-token"}
-        if method == "DELETE" and url.endswith("/token") and state["fail_revoke"]:
-            raise BridgeError("revoke failed")
+        if method == "DELETE" and url.endswith("/token"):
+            if state["fail_revoke"]:
+                raise BridgeError("revoke failed")
+            state["token_active"] = False
+            return {}
         return {}
 
     monkeypatch.setattr(module, "request", request)
@@ -105,6 +110,7 @@ async def test_link_restart_status_and_offline_revoke(
     assert any(
         method == "DELETE" and url.endswith("/token") for method, url, _, _ in native["calls"]
     )
+    assert not native["token_active"]
     assert await BridgeService(path, tmp_path / "discovery").list_links() == []
 
 
@@ -117,7 +123,9 @@ async def test_failed_pairing_revokes_new_token(tmp_path: Path, native: dict[str
             LinkRequest(address="http://localhost:8002/"), "http://localhost:8765", "owner-test"
         )
     assert await service.list_links() == []
-    assert native["calls"][-1][0:2] == ("DELETE", "http://127.0.0.1:8765/v0/apps/demo/token")
+    assert not native["token_active"]
+    assert native["calls"][-2][0:2] == ("DELETE", "http://127.0.0.1:8765/v0/apps/demo/token")
+    assert native["calls"][-1][0:2] == ("DELETE", "http://127.0.0.1:8002/_ppma/connection")
 
 
 @pytest.mark.anyio
@@ -132,17 +140,90 @@ async def test_failed_pairing_preserves_original_error_when_revoke_fails(
 
 
 @pytest.mark.anyio
-async def test_failed_token_mint_attempts_compensating_revoke(
+async def test_failed_token_mint_attempts_revoke_without_disconnecting_app(
     tmp_path: Path, native: dict[str, Any]
 ) -> None:
     service = BridgeService(None, tmp_path / "discovery")
-    native["fail_token"] = True
+    native.update(fail_token=True, linked=True, connected=True)
     with pytest.raises(BridgeError, match="token mint failed"):
         await service.link(LinkRequest(candidate_id="demo"), "http://localhost:8765", "owner-test")
     assert any(
         method == "DELETE" and url.endswith("/token") for method, url, _, _ in native["calls"]
     )
+    assert not any(
+        method == "DELETE" and url.endswith("/_ppma/connection")
+        for method, url, _, _ in native["calls"]
+    )
+    assert native["linked"]
     assert await service.list_links() == []
+
+
+@pytest.mark.anyio
+async def test_link_persistence_failure_rolls_back_remote_state(
+    tmp_path: Path, native: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "links.json"
+    service = BridgeService(path, tmp_path / "discovery")
+
+    def fail_save(_links: Any = None) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(service.store, "save", fail_save)
+    with pytest.raises(BridgeError, match="could not save the link"):
+        await service.link(LinkRequest(candidate_id="demo"), "http://localhost:8765", "owner-test")
+    assert service.store.links == {}
+    assert not native["token_active"]
+    assert not native["linked"]
+    assert not path.exists()
+
+
+@pytest.mark.anyio
+async def test_link_persistence_failure_reports_failed_token_cleanup(
+    tmp_path: Path, native: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = BridgeService(tmp_path / "links.json", tmp_path / "discovery")
+    native["fail_revoke"] = True
+
+    def fail_save(_links: Any = None) -> None:
+        raise OSError("read only")
+
+    monkeypatch.setattr(service.store, "save", fail_save)
+    with pytest.raises(BridgeError, match="automatic token revocation also failed"):
+        await service.link(LinkRequest(candidate_id="demo"), "http://localhost:8765", "owner-test")
+    assert service.store.links == {}
+    assert native["token_active"]
+    assert not native["linked"]
+
+
+@pytest.mark.anyio
+async def test_unlink_persistence_failure_keeps_retryable_local_record(
+    tmp_path: Path, native: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "links.json"
+    service = BridgeService(path, tmp_path / "discovery")
+    await service.link(LinkRequest(candidate_id="demo"), "http://localhost:8765", "owner-test")
+    original = path.read_text(encoding="utf-8")
+    original_save = service.store.save
+    attempts = 0
+
+    def fail_once(links: Any = None) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("read only")
+        original_save(links)
+
+    monkeypatch.setattr(service.store, "save", fail_once)
+    with pytest.raises(BridgeError, match="could not persist the unlink"):
+        await service.unlink("demo", "http://localhost:8765", "owner-test")
+    assert "demo" in service.store.links
+    assert path.read_text(encoding="utf-8") == original
+    assert not native["token_active"]
+    assert not native["linked"]
+
+    await service.unlink("demo", "http://localhost:8765", "owner-test")
+    assert service.store.links == {}
+    assert json.loads(path.read_text(encoding="utf-8")) == {}
 
 
 @pytest.mark.anyio
@@ -212,3 +293,18 @@ def test_malformed_link_store_does_not_prevent_startup(tmp_path: Path) -> None:
     path.write_text(json.dumps({"demo": {"unexpected": True}}), encoding="utf-8")
     service = BridgeService(path, tmp_path / "discovery")
     assert service.store.links == {}
+
+
+def test_link_store_save_does_not_follow_predictable_temp_symlink(tmp_path: Path) -> None:
+    path = tmp_path / "links.json"
+    target = tmp_path / "target"
+    target.write_text("untouched", encoding="utf-8")
+    legacy_temp = path.with_suffix(".tmp")
+    try:
+        legacy_temp.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    store = LinkStore(path)
+    store.save()
+    assert target.read_text(encoding="utf-8") == "untouched"
+    assert json.loads(path.read_text(encoding="utf-8")) == {}

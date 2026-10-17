@@ -38,6 +38,30 @@ class BridgeService:
             raise BridgeError("The App identity does not match its discovery record.", 422)
         return descriptor
 
+    async def _rollback_remote_link(
+        self,
+        record: Discovery,
+        ppma_url: str,
+        owner: str,
+        *,
+        disconnect_app: bool,
+    ) -> bool:
+        """Best-effort remote rollback; return whether the PPMA token was revoked."""
+        token_revoked = True
+        try:
+            await request("DELETE", f"{ppma_url}/v0/apps/{record.app_id}/token", owner)
+        except BridgeError:
+            token_revoked = False
+        if disconnect_app:
+            with suppress(BridgeError):
+                await request(
+                    "DELETE",
+                    record.address + "/_ppma/connection",
+                    record.pairing_key,
+                    pairing=True,
+                )
+        return token_revoked
+
     async def available(self) -> list[AppCandidate]:
         async def candidate(record: Discovery) -> AppCandidate | None:
             if record.app_id in self.store.links:
@@ -142,6 +166,7 @@ class BridgeService:
                 contract_version=descriptor.contract_version,
                 linked_at=datetime.now(UTC),
             )
+            paired = False
             if descriptor.protocol != 1 or descriptor.contract_version not in {"0.3.0", "0.4.0"}:
                 card.status = "not_supported"
                 card.status_detail = "Unsupported pairing/contract version."
@@ -152,6 +177,7 @@ class BridgeService:
                     owner,
                     descriptor.manifest.model_dump(mode="json"),
                 )
+                connection_attempted = False
                 try:
                     credential = await request(
                         "POST",
@@ -162,6 +188,7 @@ class BridgeService:
                     token = credential.get("token") if isinstance(credential, dict) else None
                     if not isinstance(token, str) or not token:
                         raise BridgeError("PPMA returned an invalid app credential.")
+                    connection_attempted = True
                     await request(
                         "PUT",
                         record.address + "/_ppma/connection",
@@ -169,19 +196,48 @@ class BridgeService:
                         {"ppma_url": ppma_url, "space": "me", "token": token},
                         pairing=True,
                     )
+                    paired = True
                 except BridgeError:
-                    # A token POST may have succeeded remotely even when its response failed.
-                    # Best-effort revoke without ever replacing the original link failure.
-                    with suppress(BridgeError):
-                        await request(
-                            "DELETE", f"{ppma_url}/v0/apps/{record.app_id}/token", owner
-                        )
+                    # The token or app-side PUT may have succeeded remotely even when its
+                    # response failed. Revoke the token, and only disconnect the App when its
+                    # connection endpoint was actually attempted.
+                    await self._rollback_remote_link(
+                        record,
+                        ppma_url,
+                        owner,
+                        disconnect_app=connection_attempted,
+                    )
                     raise
                 card.status_detail = "Linked; waiting for the App command stream."
-            self.store.links[record.app_id] = SavedLink(
-                link=card, address=record.address, ppma_url=ppma_url, space="me"
-            )
-            self.store.save()
+            saved = SavedLink(link=card, address=record.address, ppma_url=ppma_url, space="me")
+            next_links = dict(self.store.links)
+            next_links[record.app_id] = saved
+            try:
+                self.store.save(next_links)
+            except OSError as exc:
+                if not paired:
+                    raise BridgeError(
+                        "PPMA could not save the link. Check PPMA's data directory and try again.",
+                        500,
+                    ) from exc
+                token_revoked = await self._rollback_remote_link(
+                    record,
+                    ppma_url,
+                    owner,
+                    disconnect_app=True,
+                )
+                if token_revoked:
+                    detail = (
+                        "PPMA could not save the link; the new connection was rolled back. "
+                        "Check PPMA's data directory and try again."
+                    )
+                else:
+                    detail = (
+                        "PPMA could not save the link, and automatic token revocation also failed. "
+                        "Fix the data directory and revoke the app token before retrying."
+                    )
+                raise BridgeError(detail, 500) from exc
+            self.store.links = next_links
             return card
 
     async def unlink(self, app_id: str, ppma_url: str, owner: str) -> None:
@@ -202,5 +258,16 @@ class BridgeService:
                         record.pairing_key,
                         pairing=True,
                     )
-            del self.store.links[app_id]
-            self.store.save()
+            next_links = dict(self.store.links)
+            del next_links[app_id]
+            try:
+                self.store.save(next_links)
+            except OSError as exc:
+                # The credential is already revoked. Keep the in-memory entry aligned with the
+                # unchanged on-disk store so a retry can finish the local cleanup safely.
+                raise BridgeError(
+                    "The App credential was revoked, but PPMA could not persist the unlink. "
+                    "Check PPMA's data directory and retry.",
+                    500,
+                ) from exc
+            self.store.links = next_links
