@@ -127,7 +127,7 @@ function verifyAttachedOwner(origin, token) {
         }
       });
     });
-    request.on("timeout", () => request.destroy());
+    request.on("timeout", () => { finish(false); request.destroy(); });
     request.on("error", () => finish(false));
   });
 }
