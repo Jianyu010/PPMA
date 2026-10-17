@@ -480,6 +480,185 @@ def test_extract_asks_what_an_attached_picture_shows_and_estimates_nothing() -> 
     assert "estimate" in framing
 
 
+async def test_an_observe_of_an_app_record_identity_reinforces_it() -> None:
+    """#389: a mail saying "Alex is a tennis partner" must add evidence to the app's record,
+    not put a second entry with the same identity on the surface."""
+    ingestor, _, state = build(
+        {
+            "ingest.gate": gate("digest", ["relation"]),
+            "ingest.extract": extract(
+                record(
+                    "relation",
+                    "Alex is a tennis partner",
+                    subject="User",
+                    relation="Tennis  partner",
+                    object="alex",
+                )
+            ),
+            "ingest.jurisdiction": jurisdiction(observe(0, 0.92)),
+        }
+    )
+    await seed(
+        state,
+        entry(
+            "r1",
+            category="relation",
+            text="Alex is a tennis partner",
+            data={"subject": "user", "relation": "tennis partner", "object": "Alex"},
+            origin=Origin.APP,
+            source_app="contacts",
+            confidence=1.0,
+            tier=Tier.PROFILE,
+        ),
+    )
+    proposal = await ingestor.ingest(
+        SPACE, message(app="mail", kind="mail.received"), skip_gate=False, decision_id=DECISION
+    )
+    entries = entries_of(proposal)
+    assert list(entries) == ["r1"]
+    reinforced = entries["r1"]
+    assert reinforced.confidence == 1.0
+    assert [replica.event_id for replica in reinforced.evidence] == [EVENT]
+    assert "same relation as r1" in proposal.rationale
+    assert ("memory", "r1") in [(ref.kind, ref.ref) for ref in proposal.basis]
+
+
+async def test_an_observe_of_a_different_object_creates_an_entry() -> None:
+    ingestor, _, state = build(
+        {
+            "ingest.gate": gate("digest", ["relation"]),
+            "ingest.extract": extract(
+                record(
+                    "relation",
+                    "Sam is a tennis partner",
+                    subject="User",
+                    relation="Tennis partner",
+                    object="Sam",
+                )
+            ),
+            "ingest.jurisdiction": jurisdiction(observe(0, 0.92)),
+        }
+    )
+    await seed(
+        state,
+        entry(
+            "r1",
+            category="relation",
+            text="Alex is a tennis partner",
+            data={"subject": "user", "relation": "tennis partner", "object": "Alex"},
+            origin=Origin.APP,
+            source_app="contacts",
+            confidence=1.0,
+            tier=Tier.PROFILE,
+        ),
+    )
+    proposal = await ingestor.ingest(
+        SPACE, message(app="mail", kind="mail.received"), skip_gate=False, decision_id=DECISION
+    )
+    entries = entries_of(proposal)
+    assert "e0001" in entries
+    assert "r1" not in entries
+
+
+async def test_an_observe_raises_an_inferred_entry_confidence() -> None:
+    ingestor, _, state = build(
+        {
+            "ingest.gate": gate("digest", ["relation"]),
+            "ingest.extract": extract(
+                record(
+                    "relation",
+                    "Alex is a tennis partner",
+                    subject="User",
+                    relation="Tennis partner",
+                    object="Alex",
+                )
+            ),
+            "ingest.jurisdiction": jurisdiction(observe(0, 0.9)),
+        }
+    )
+    await seed(
+        state,
+        entry(
+            "r1",
+            category="relation",
+            text="Alex is a tennis partner",
+            data={"subject": "user", "relation": "tennis partner", "object": "alex"},
+            origin=Origin.EXTRACTED,
+            confidence=0.6,
+            tier=Tier.PROFILE,
+        ),
+    )
+    proposal = await ingestor.ingest(
+        SPACE, message(app="mail", kind="mail.received"), skip_gate=False, decision_id=DECISION
+    )
+    entries = entries_of(proposal)
+    assert list(entries) == ["r1"]
+    assert entries["r1"].confidence == 0.9
+
+
+async def test_two_observes_of_one_identity_make_one_entry() -> None:
+    ingestor, _, _ = build(
+        {
+            "ingest.gate": gate("digest", ["relation"]),
+            "ingest.extract": extract(
+                record(
+                    "relation",
+                    "Alex is a tennis partner",
+                    subject="User",
+                    relation="Tennis partner",
+                    object="Alex",
+                ),
+                record(
+                    "relation",
+                    "Alex, tennis",
+                    subject="user",
+                    relation="tennis  partner",
+                    object="alex",
+                ),
+            ),
+            "ingest.jurisdiction": jurisdiction(observe(0, 0.9), observe(1, 0.9)),
+        }
+    )
+    proposal = await ingestor.ingest(
+        SPACE, message(app="mail", kind="mail.received"), skip_gate=False, decision_id=DECISION
+    )
+    entries = entries_of(proposal)
+    assert list(entries) == ["e0001"]
+    assert len(entries["e0001"].evidence) == 2
+
+
+async def test_an_observe_without_all_identity_fields_creates_an_entry() -> None:
+    ingestor, _, state = build(
+        {
+            "ingest.gate": gate("digest", ["relation"]),
+            "ingest.extract": extract(
+                record("relation", "Alex is a tennis partner", subject="User", relation="Tennis")
+            ),
+            "ingest.jurisdiction": jurisdiction(observe(0, 0.9)),
+        }
+    )
+    await seed(
+        state,
+        entry(
+            "r1",
+            category="relation",
+            text="Alex is a tennis partner",
+            data={"subject": "user", "relation": "tennis", "object": "Alex"},
+            origin=Origin.APP,
+            source_app="contacts",
+            confidence=1.0,
+            tier=Tier.PROFILE,
+        ),
+    )
+    proposal = await ingestor.ingest(
+        SPACE, message(app="mail", kind="mail.received"), skip_gate=False, decision_id=DECISION
+    )
+    entries = entries_of(proposal)
+    assert "e0001" in entries
+    assert entries["e0001"].category == "relation"
+    assert "r1" not in entries
+
+
 def test_an_untitled_inline_resource_is_named_without_its_bytes() -> None:
     """#370 review: ``attachments_of`` named an untitled resource by its URI, so a ``data:``
     attachment's name (rendered in the prompt, and a file name) was the whole base64."""
