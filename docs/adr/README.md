@@ -41,3 +41,4 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0032](0032-responses-ppma-cannot-place.md) | Responses PPMA cannot place, and premises on commands | Accepted |
 | [0033](0033-flow-policy-labels-clearances-engine-trust.md) | Flow policy: sensitivity labels, clearances and engine trust | Accepted (amended) |
 | [0035](0035-personal-data-at-rest.md) | Personal data at rest: backup and export first; the rest when PPMA grows | Accepted |
+| [0036](0036-intake-reads-app-resources.md) | Intake reads an event's app resources before asking the model | Proposed |
