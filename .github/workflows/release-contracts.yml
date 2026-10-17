@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   release:
-    runs-on: [self-hosted, ppma-ci] # hp-laptop bridge while hosted runners are blocked (#342)
+    runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
