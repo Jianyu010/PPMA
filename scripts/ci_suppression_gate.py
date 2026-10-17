@@ -18,8 +18,8 @@ PRODUCTION_ROOTS = (
     "bridge/src",
     "connectors/eventkit/src",
 )
-_NOSEC = re.compile(r"\\bnosec\\b", re.IGNORECASE)
-_QUALIFIED = re.compile(r"\\bnosec\\s+B\\d{3}(?:\\s*[, ]\\s*B\\d{3})*\\b", re.IGNORECASE)
+_NOSEC = re.compile(r"\bnosec\b", re.IGNORECASE)
+_QUALIFIED = re.compile(r"\bnosec\s+B\d{3}(?:\s*[, ]\s*B\d{3})*\b", re.IGNORECASE)
 
 
 def scan(root: Path, roots: tuple[str, ...] = PRODUCTION_ROOTS) -> list[str]:
