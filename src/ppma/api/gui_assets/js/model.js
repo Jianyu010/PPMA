@@ -273,6 +273,20 @@ export function renderModel(root) {
       value: form[slot][name] ?? value ?? "",
       oninput: (event) => {
         form[slot][name] = event.target.value;
+        // Editing invalidates any prior probe result. Update the pill and
+        // message in-place rather than redrawing (which would lose focus).
+        if (state.message?.slot === slot) {
+          state.message = null;
+          root.querySelector(`[data-engine-message="${slot}"]`)?.remove();
+        }
+        const pill = root.querySelector(`[data-engine-status="${slot}"]`);
+        if (pill) {
+          const draft = isDirty(slot);
+          const status = draft ? "untested" : (state[slot]?.status ?? "not_configured");
+          pill.className = `status status-${status}`;
+          const label = pill.querySelector(".engine-status-label");
+          if (label) label.textContent = draft ? "Not saved" : (STATUS_TEXT[status] ?? status);
+        }
         refreshTestAvailability(slot);
       },
     });
