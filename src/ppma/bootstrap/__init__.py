@@ -457,6 +457,11 @@ def build(
     sandbox_root = (
         directory.sandbox if directory is not None else Path(tempfile.mkdtemp(prefix="ppma-"))
     )
+    if live:
+        # One retry level per engine call (ADR-0028 §6): the call policy, never the adapter.
+        # Outermost but the tally, so every live agent goes through it, however it was built.
+        inner = CallPolicyAgent(inner, clock=_utcnow)
+    built_agent = TallyAgent(inner, mode=inference, cassette=store)
     missions: Harness | None = None
     if agent == "claude-code" and inference == "live" and agent_instance is None:
         missions = mission_harness(
@@ -465,12 +470,9 @@ def build(
             workspace_root=sandbox_root,
             model=agent_model,
             files=files.resolve,
+            # A mission's own agent is counted in the same tally as every other ask.
+            wrap=built_agent.over,
         )
-    if live:
-        # One retry level per engine call (ADR-0028 §6): the call policy, never the adapter.
-        # Outermost but the tally, so every live agent goes through it, however it was built.
-        inner = CallPolicyAgent(inner, clock=_utcnow)
-    built_agent = TallyAgent(inner, mode=inference, cassette=store)
     calibrator = load_calibration(calibration) if calibration is not None else None
     wired = _wire(
         sandbox_root,

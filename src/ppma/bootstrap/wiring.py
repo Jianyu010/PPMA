@@ -14,6 +14,7 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -131,9 +132,11 @@ def check_mission_sandbox(workspace_root: Path, hidden: Sequence[Path]) -> None:
         return
     workspace_root.mkdir(parents=True, exist_ok=True)
     probe_file = workspace_root / ".ppma-sandbox-probe"
+    # The write is Python's, with the path as an argument: no shell sees the data dir's name.
+    write = ("import sys; open(sys.argv[1], 'w').write('ok')", str(probe_file))
     try:
         probe = mission_sandbox(workspace_root, engine_reads())(
-            ("sh", "-c", f'echo ok > "{probe_file}"'), hidden, environ=os.environ
+            (sys.executable, "-I", "-c", *write), hidden, environ=os.environ
         )
     except SandboxUnavailable as exc:
         raise ValueError(f"--agent claude-code: {exc}") from exc
@@ -237,12 +240,13 @@ def mission_harness(
     workspace_root: Path,
     model: str | None = None,
     files: FileResolver | None = None,
+    wrap: Callable[[Agent], Agent] = lambda agent: agent,
 ) -> WorkspaceHarness:
     """The live ``--agent claude-code`` mission harness: per dispatch, Claude Code with
     ``MISSION_TOOLS`` in the workspace, in a sandbox that hides ``hidden`` and lets it write only
     to the workspace and the engine's own state, behind the call policy (ADR-0028 §6). The
     sandbox is tried once now (``workspace_root`` holds the workspaces), so a host where it does
-    not run fails at startup."""
+    not run fails at startup. ``wrap`` adds what every agent gets (the call tally)."""
     check_mission_sandbox(workspace_root, hidden)
     reads = engine_reads()
 
@@ -256,7 +260,7 @@ def mission_harness(
             tools=MISSION_TOOLS,
             sandbox=mission_sandbox(workspace, reads),
         )
-        return CallPolicyAgent(agent, clock=clock)
+        return wrap(CallPolicyAgent(agent, clock=clock))
 
     return WorkspaceHarness(agent_for, clock=clock)
 

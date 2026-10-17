@@ -182,6 +182,10 @@ def confined(
         # starts with, would reopen it. Refused as an unusable sandbox, so the ask fails closed.
         if any(_overlaps(prefix, path) for path in hide):
             raise SandboxUnavailable(f"writable prefix {prefix} overlaps a hidden path")
+        # Inside a private tree is what a prefix is for (``~/.claude.json``); above one, it
+        # would reopen the whole tree.
+        if any(path.startswith(prefix) for path in closed):
+            raise SandboxUnavailable(f"writable prefix {prefix} would reopen a private tree")
     if platform == "darwin":
         _refuse_exposed_secrets(environ)
         tool = which("sandbox-exec")

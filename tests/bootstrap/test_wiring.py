@@ -141,7 +141,9 @@ def test_live_claude_code_runs_each_mission_in_a_confined_process(tmp_path: Path
     harness = app.state.runtime._harness
     assert isinstance(harness, WorkspaceHarness)
     workspace = data / "sandbox" / "d-1"
-    mission = harness._agent_for(type("Envelope", (), {"workspace": workspace})())
+    counted: Any = harness._agent_for(type("Envelope", (), {"workspace": workspace})())
+    assert counted._tally is app.state.local.inference.__self__, "counted in the shared tally"
+    mission = counted._inner
     assert isinstance(mission, CallPolicyAgent)
     inner = mission._inner
     assert isinstance(inner, ClaudeCodeAgent)

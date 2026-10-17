@@ -298,3 +298,31 @@ def test_a_confined_child_reads_nothing_private_but_what_it_was_given(tmp_path: 
     ran = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=60)
     assert ran.returncode == 0, ran.stderr
     assert ran.stdout.split("\n")[:2] == ["id_key denied", "login ok"]
+
+
+def test_a_prefix_above_a_private_tree_is_refused_one_inside_is_its_purpose(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    inside = confined(
+        _CMD,
+        (),
+        writable=(),
+        writable_prefixes=(home / ".engine.json",),
+        private=(home,),
+        platform="darwin",
+        which=_which("sandbox-exec"),
+        environ={},
+    )
+    assert inside[0] == "/usr/bin/sandbox-exec"
+    with pytest.raises(SandboxUnavailable, match="reopen a private tree"):
+        confined(
+            _CMD,
+            (),
+            writable=(),
+            writable_prefixes=(tmp_path / "ho",),
+            private=(home,),
+            platform="darwin",
+            which=_which("sandbox-exec"),
+            environ={},
+        )
