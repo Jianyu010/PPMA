@@ -1,0 +1,239 @@
+"""The automatic route to a green merge-gate (scripts/ci_gate.py, ADR-0021 Amendment 3, #440)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from scripts.ci_gate import (
+    HOLD,
+    LABEL,
+    REVIEW_AUTHOR,
+    REVIEW_CLEAN,
+    GitHub,
+    auto,
+    auto_for_sha,
+    guard,
+    section,
+)
+
+SHA = "a" * 40
+OLD = "b" * 40
+REQUIRED = ["check", "hygiene"]
+GREEN = [
+    {"name": "check", "status": "completed", "conclusion": "success", "started_at": "1"},
+    {"name": "hygiene", "status": "completed", "conclusion": "success", "started_at": "1"},
+]
+RUN = {
+    "event": "pull_request_target",
+    "head_sha": SHA,
+    "conclusion": "success",
+    "run_started_at": "2026-10-17T08:00:00Z",
+    "updated_at": "2026-10-17T08:10:00Z",
+}
+AGENTS = "# AGENTS\n\n## 3. Read\nread this\n\n## 4. Invariants\n1. one\n\n## 5. Map\nmap\n"
+
+
+def _review(
+    sha: str = SHA,
+    clean: bool = True,
+    at: str = "2026-10-17T08:05:00Z",
+    author: str = REVIEW_AUTHOR,
+) -> dict[str, Any]:
+    verdict = REVIEW_CLEAN if clean else "**Verdict: ⛔ 1 blocking finding(s):** F1."
+    body = f"### OpenCode review\n\n{verdict}\n\n<!-- opencode-review:sha={sha} -->"
+    return {"user": {"login": author}, "body": body, "submitted_at": at}
+
+
+class FakeGitHub(GitHub):
+    """Canned PR state for the automatic route; records statuses."""
+
+    def __init__(self) -> None:
+        super().__init__("o/r", "t")
+        self.pr: dict[str, Any] = {
+            "number": 7,
+            "state": "open",
+            "draft": False,
+            "mergeable": True,
+            "labels": [],
+            "head": {"sha": SHA},
+            "base": {"sha": OLD},
+        }
+        self.changed = ["src/ppma/core/x.py"]
+        self.runs = list(GREEN)
+        self.review_list = [_review()]
+        self.produced = [dict(RUN)]
+        self.thread_list: list[dict[str, Any]] = []
+        self.heads = [7]
+        self.agents = {OLD: AGENTS, SHA: AGENTS}
+        self.posted: list[tuple[str, str, str]] = []
+
+    def call(self, method: str, path: str, body: Any = None) -> Any:
+        if path.startswith("/statuses/"):
+            self.posted.append(
+                (path.removeprefix("/statuses/"), body["state"], body["description"])
+            )
+        return None
+
+    def pull(self, number: int) -> dict[str, Any]:
+        return self.pr
+
+    def files(self, number: int) -> list[str]:
+        return self.changed
+
+    def check_runs(self, sha: str) -> list[dict[str, Any]]:
+        return self.runs
+
+    def reviews(self, number: int) -> list[dict[str, Any]]:
+        return self.review_list
+
+    def review_runs(self, sha: str) -> list[dict[str, Any]]:
+        return self.produced
+
+    def threads(self, number: int) -> list[dict[str, Any]]:
+        return self.thread_list
+
+    def open_pulls_with_head(self, sha: str) -> list[int]:
+        return self.heads
+
+    def merge_base(self, base: str, head: str) -> str:
+        return OLD
+
+    def text(self, path: str, ref: str) -> str:
+        return self.agents[ref]
+
+
+def _state(gh: FakeGitHub) -> str:
+    auto(gh, 7, REQUIRED, "run")
+    assert len(gh.posted) <= 1
+    return gh.posted[0][1] if gh.posted else "none"
+
+
+def _reason(gh: FakeGitHub) -> str:
+    auto(gh, 7, REQUIRED, "run")
+    return gh.posted[-1][2]
+
+
+def test_green_tier1_and_a_clean_review_of_the_head_pass_the_gate() -> None:
+    gh = FakeGitHub()
+    assert _state(gh) == "success"
+    assert gh.posted[0][0] == SHA
+
+
+def test_a_review_of_an_older_head_or_none_keeps_it_pending() -> None:
+    gh = FakeGitHub()
+    gh.review_list = [_review(sha=OLD)]
+    assert "no OpenCode review of this commit yet" in _reason(gh)
+    gh = FakeGitHub()
+    gh.review_list = []
+    assert _state(gh) == "pending"
+
+
+def test_the_latest_review_of_the_head_decides() -> None:
+    gh = FakeGitHub()
+    gh.review_list = [_review(), _review(clean=False, at="2026-10-17T08:06:00Z")]
+    assert "blocking findings" in _reason(gh)
+    gh = FakeGitHub()
+    gh.review_list = [_review(clean=False, at="2026-10-17T08:01:00Z"), _review()]
+    assert _state(gh) == "success"
+
+
+def test_a_look_alike_review_does_not_count() -> None:
+    # posted by a person, or by a token outside a run of main's review workflow
+    gh = FakeGitHub()
+    gh.review_list = [_review(author="someone")]
+    assert _state(gh) == "pending"
+    gh = FakeGitHub()
+    gh.review_list = [_review(at="2026-10-17T09:00:00Z")]
+    assert "did not come from main's review workflow" in _reason(gh)
+    gh = FakeGitHub()
+    gh.produced = [{**RUN, "event": "push"}]
+    assert _state(gh) == "pending"
+    gh = FakeGitHub()
+    gh.produced = [{**RUN, "conclusion": "failure"}]
+    assert _state(gh) == "pending"
+
+
+def test_an_unresolved_codex_p0_or_p1_keeps_it_pending() -> None:
+    finding = {"resolved": False, "author": "chatgpt-codex-connector", "body": "![P1 Badge](x) bad"}
+    gh = FakeGitHub()
+    gh.thread_list = [finding]
+    assert "1 unresolved Codex P0/P1 thread(s)" in _reason(gh)
+    gh = FakeGitHub()
+    gh.thread_list = [
+        {**finding, "resolved": True},
+        {**finding, "body": "![P2 Badge](x) minor"},
+        {**finding, "author": "someone"},
+    ]
+    assert _state(gh) == "success"
+
+
+def test_hold_draft_and_conflicts_close_the_route() -> None:
+    gh = FakeGitHub()
+    gh.pr["labels"] = [{"name": HOLD}]
+    assert "on `hold`" in _reason(gh)
+    gh = FakeGitHub()
+    gh.pr["draft"] = True
+    assert _state(gh) == "pending"
+    gh = FakeGitHub()
+    gh.pr["mergeable"] = False
+    assert _state(gh) == "pending"
+
+
+def test_ci_sensitive_and_adr_changes_need_a_person() -> None:
+    for path in (".github/workflows/ci.yml", "Makefile", "uv.lock", "docs/adr/0021-x.md"):
+        gh = FakeGitHub()
+        gh.changed = ["src/ppma/a.py", path]
+        assert "needs `ready`" in _reason(gh), path
+
+
+def test_agents_md_closes_the_route_only_when_the_invariants_change() -> None:
+    gh = FakeGitHub()
+    gh.changed = ["AGENTS.md"]
+    gh.agents[SHA] = AGENTS.replace("read this", "read that")
+    assert _state(gh) == "success"
+    gh = FakeGitHub()
+    gh.changed = ["AGENTS.md"]
+    gh.agents[SHA] = AGENTS.replace("1. one", "1. one, changed")
+    assert "invariants" in _reason(gh)
+
+
+def test_a_failed_tier1_leaves_the_gate_to_revoke_and_a_running_one_waits() -> None:
+    gh = FakeGitHub()
+    gh.runs = [GREEN[0], {**GREEN[1], "conclusion": "failure"}]
+    assert _state(gh) == "none"
+    gh = FakeGitHub()
+    gh.runs = [GREEN[0], {**GREEN[1], "status": "in_progress"}]
+    assert _state(gh) == "pending"
+
+
+def test_a_pr_with_ready_is_left_to_the_human_route() -> None:
+    gh = FakeGitHub()
+    gh.pr["labels"] = [{"name": LABEL}]
+    assert _state(gh) == "none"
+
+
+def test_auto_for_a_sha_needs_exactly_one_open_pr() -> None:
+    gh = FakeGitHub()
+    auto_for_sha(gh, SHA, REQUIRED, "run")
+    assert gh.posted[-1][1] == "success"
+    gh = FakeGitHub()
+    gh.heads = [7, 9]
+    auto_for_sha(gh, SHA, REQUIRED, "run")
+    assert gh.posted == []
+
+
+def test_hold_label_changes_re_evaluate_the_route() -> None:
+    event = {
+        "action": "unlabeled",
+        "label": {"name": HOLD},
+        "sender": {"login": "someone"},
+        "pull_request": {"number": 7, "head": {"sha": SHA}, "labels": []},
+    }
+    gh = FakeGitHub()
+    assert guard(gh, event, REQUIRED, "run") is False
+    assert gh.posted[-1][1] == "success"
+
+
+def test_section_stops_at_the_next_heading() -> None:
+    assert section(AGENTS, "## 4.") == "## 4. Invariants\n1. one\n"
+    assert section(AGENTS, "## 9.") == ""
