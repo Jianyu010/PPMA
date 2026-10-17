@@ -104,7 +104,7 @@ async function ensurePpma() {
     ) {
       return {
         ok: false,
-        reason: `A server on 127.0.0.1:${PORT} is serving the PPMA app, but its owner could not be verified. Stop the old PPMA server and reopen this app so the updated sidecar can start. No credentials were sent to the existing server.`,
+        reason: `PPMA is already running on port ${PORT}, but it appears to be an older or incompatible version. Quit the existing PPMA process and reopen the PPMA desktop app to finish updating.`,
       };
     }
     return { ok: true };
