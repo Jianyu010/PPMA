@@ -342,11 +342,10 @@ the end, to review the evidence and merge one PR. A release nobody merges blocks
    (ADR-0035's backup across an upgrade, restore refusing a newer backup) therefore act on
    stable versions, not on each commit.
 
-2. **Cadence: every other Friday.** The first release Friday is 2026-10-30, then one every 14
+2. **Cadence: every other Friday.** The first release Friday is 2026-10-23, then one every 14
    days. On a release Friday a `ppma-gate` job picks the **candidate**: the newest `main` commit
-   whose nightly passed, provided the two nightlies before it also passed (three green nights in
-   a row). If no commit qualifies, the job opens a `nightly-failure`-style issue and tries again
-   each day until one does. The next release Friday is still 14 days after the scheduled one, not
+   whose nightly passed. If no commit qualifies, the job opens a `nightly-failure`-style issue and
+   tries again each day until one does. The next release Friday is still 14 days after the scheduled one, not
    after the late release.
 
 3. **Proof is automatic.** A candidate needs all of these, with nothing run by hand:
