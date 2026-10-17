@@ -7,6 +7,7 @@ The zip goes to a private temporary file beside the target and is renamed into p
 failed export leaves no half-written file.
 """
 
+import contextlib
 import os
 import tempfile
 from datetime import UTC, datetime
@@ -35,12 +36,17 @@ async def export_space(
     directory = DataDir((data_dir or default_data_dir()).expanduser())
     if not directory.store.is_file():
         raise NoDataDir(f"no PPMA data in {directory.path}")
+    if target.is_dir():
+        raise IsADirectoryError(f"{target} is a directory; name the zip file to write")
     if target.exists() and not overwrite:
         raise FileExistsError(f"{target} exists; choose another path or pass --force")
     target.parent.mkdir(parents=True, exist_ok=True)
-    ledger = SqliteEventLedger(directory.store)
-    state = SqliteStateStore(directory.store)
-    try:
+    async with contextlib.AsyncExitStack() as stores:
+        # Each store is closed even when opening the next one fails.
+        ledger = SqliteEventLedger(directory.store)
+        stores.push_async_callback(ledger.close)
+        state = SqliteStateStore(directory.store)
+        stores.push_async_callback(state.close)
         exporter = Exporter(
             state,
             ledger,
@@ -57,9 +63,6 @@ async def export_space(
         except BaseException:
             Path(name).unlink(missing_ok=True)
             raise
-    finally:
-        await ledger.close()
-        await state.close()
     return manifest
 
 

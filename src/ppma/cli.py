@@ -12,7 +12,7 @@ from pathlib import Path
 import uvicorn
 
 from ppma.bootstrap import AUTH_MODES, INFERENCE_MODES, PROFILES, build
-from ppma.bootstrap.export import NoDataDir, export_space
+from ppma.bootstrap.export import export_space
 from ppma.bootstrap.trust import TRUST_LEVELS, parse_cleared
 from ppma.bootstrap.wiring import AGENTS
 from ppma.runtime.observe.export import PLAINTEXT_NOTICE
@@ -165,7 +165,7 @@ def _export(args: argparse.Namespace) -> int:
         manifest = asyncio.run(
             export_space(args.path, space=args.space, data_dir=args.data_dir, overwrite=args.force)
         )
-    except (NoDataDir, FileExistsError) as exc:
+    except OSError as exc:  # no data, an existing or directory target, unwritable, disk full
         print(f"ppma export: {exc}", file=sys.stderr)
         return 1
     counts = manifest["counts"]
