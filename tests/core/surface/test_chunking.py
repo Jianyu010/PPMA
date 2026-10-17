@@ -98,3 +98,17 @@ def test_render_event_names_an_inline_resource_without_its_bytes() -> None:
         {"uri": "data:image/png (8 bytes, attached)", "mime_type": None, "title": "p.png"},
         {"uri": "data:text/plain (11 bytes, attached)", "mime_type": None, "title": None},
     ]
+
+
+def test_inline_attachment_bytes_count_toward_the_chunk_target() -> None:
+    """#372 review: the CHUNK text names a ``data:`` resource briefly, but its bytes still travel
+    with the chunk's ask, so they count toward the size target (as they did before #370)."""
+    photo = "data:image/jpeg;base64," + "A" * 40_000
+
+    def with_photo(n: int) -> Message:
+        return msg(n, hours=n).model_copy(
+            update={"resources": [ResourceRef(uri=photo, mime_type="image/jpeg")]}
+        )
+
+    chunks = chunk([with_photo(1), with_photo(2)], target_chars=60_000)
+    assert [len(c) for c in chunks] == [1, 1]

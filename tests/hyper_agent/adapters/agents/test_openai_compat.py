@@ -244,3 +244,17 @@ def test_inline_attachment_text_is_kept_within_one_budget() -> None:
     assert kept[1].data is not None
     assert b"not shown" in kept[1].data
     assert kept[2].data == b"\x89PNG", "binaries are not text: the budget leaves them alone"
+
+
+def test_only_formats_a_chat_endpoint_accepts_are_sent_as_image_parts() -> None:
+    """#372 review: HEIC (an imported phone photo) is not an accepted image input; it is
+    described, not sent, so the ask is not rejected."""
+    transport = FakeTransport([_response("ok")])
+    request = _request(
+        TextShape(), attachments=(Attachment("img.heic", "image/heic", data=b"\x00\x00heic"),)
+    )
+    asyncio.run(_agent(transport).ask(request))
+    content = transport.calls[0][2]["messages"][1]["content"]
+    assert isinstance(content, str)
+    assert "- img.heic (image/heic), 6 bytes: binary, not readable by this agent" in content
+    assert PICTURE_INSTRUCTION not in content

@@ -6,10 +6,11 @@ One chat completion per ask: the instructions as the system message and the rend
 text appended to the conversation (spec §15). ``LLMTransientError`` passes through (it is a
 ``TransientInferenceError``); every other ``LLMError`` is permanent. Attachments are resolved
 first (``_media.resolve_attachments``: a ``data:`` URI becomes inline bytes, so a text one is
-shown inline). An inline picture is sent as an ``image_url`` part (a base64 ``data:`` URL) after
-the text, which then carries the generic picture instruction (#370); any other binary attachment
-is described, never sent. ``ModelProvenance.opened`` stays ``None``: a chat model sees what it is
-sent, and nothing reports what it looked at. Stdlib only (invariant 5).
+shown inline). An inline picture of a type endpoints accept (``IMAGE_TYPES``) is sent as an
+``image_url`` part (a base64 ``data:`` URL) after the text, which then carries the generic picture
+instruction (#370); any other binary attachment is described, never sent.
+``ModelProvenance.opened`` stays ``None``: a chat model sees what it is sent, and nothing reports
+what it looked at. Stdlib only (invariant 5).
 """
 
 from __future__ import annotations
@@ -64,19 +65,32 @@ def _within_text_budget(request: AskRequest) -> AskRequest:
     return replace(request, attachments=tuple(kept))
 
 
+IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
+"""The image types a chat-completions endpoint accepts as an ``image_url`` part; another picture
+(HEIC from a phone) is described, not sent, so the ask is not rejected."""
+
+
+def _accepted_image(attachment: Attachment) -> bool:
+    return is_picture(attachment) and _mime(attachment) in IMAGE_TYPES
+
+
+def _mime(attachment: Attachment) -> str:
+    return attachment.mime_type.split(";", 1)[0].strip().lower()
+
+
 def _user_content(request: AskRequest) -> str | list[dict[str, Any]]:
     """The user message: the rendered body, plus one ``image_url`` part per inline picture."""
     pictures = {
         index: attachment
         for index, attachment in enumerate(request.attachments)
-        if attachment.data is not None and is_picture(attachment)
+        if attachment.data is not None and _accepted_image(attachment)
     }
     body = render_body(request, shown=frozenset(pictures))
     if not pictures:
         return body
     parts: list[dict[str, Any]] = [{"type": "text", "text": body}]
     for attachment in pictures.values():
-        mime = attachment.mime_type.split(";", 1)[0].strip().lower()
+        mime = _mime(attachment)
         encoded = base64.b64encode(attachment.data or b"").decode("ascii")
         parts.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}})
     return parts

@@ -488,3 +488,13 @@ def test_an_untitled_inline_resource_is_named_without_its_bytes() -> None:
     assert attachment.uri == photo
     (plain,) = prompts.attachments_of([ResourceRef(uri="notes://page/7")])
     assert plain.name == "notes://page/7"
+
+
+def test_an_inline_resource_without_a_media_type_takes_the_uri_s() -> None:
+    """#372 review: ``mime_type`` is optional; a ``data:image/…`` resource is still a picture."""
+    (attachment,) = prompts.attachments_of(
+        [ResourceRef(uri="data:image/jpeg;base64,/9j/", title="lunch.jpg")]
+    )
+    assert attachment.mime_type == "image/jpeg"
+    (plain,) = prompts.attachments_of([ResourceRef(uri="notes://page/7")])
+    assert plain.mime_type == "application/octet-stream"

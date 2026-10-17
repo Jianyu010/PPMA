@@ -1,7 +1,8 @@
 """Chunking a batch of events for batch intake (spec §6.5): whole days, never a cut event.
 
 Events are sorted by ``occurred_at`` and packed into chunks under a size target measured on
-``render_event`` (the same text the CHUNK block shows). Whole UTC days are packed while they fit;
+``render_event`` (the same text the CHUNK block shows) plus each event's inline ``data:``
+resources, which travel with the chunk as attachments. Whole UTC days are packed while they fit;
 a day is split only when it alone exceeds the target; an event is never cut, so one larger than
 the target forms its own chunk.
 
@@ -32,12 +33,23 @@ def is_data_uri(uri: str) -> bool:
     return uri[: len(_DATA_SCHEME)].lower() == _DATA_SCHEME
 
 
-def data_summary(uri: str) -> str:
-    """``data:<media type> (<n> bytes, attached)`` for an inline ``data:`` URI (RFC 2397)."""
+def _header(uri: str) -> tuple[str, bool, str]:
+    """``(media type, base64?, payload)`` of a ``data:`` URI; RFC 2397's default type if none."""
     header, _, payload = uri[len(_DATA_SCHEME) :].partition(",")
     tokens = [token.strip() for token in header.split(";")] if header else []
     is_base64 = bool(tokens) and tokens[-1].lower() == "base64"
     media_type = tokens[0].lower() if tokens and "/" in tokens[0] else "text/plain"
+    return media_type, is_base64, payload
+
+
+def data_media_type(uri: str) -> str:
+    """The media type a ``data:`` URI declares (``text/plain`` when it declares none)."""
+    return _header(uri)[0]
+
+
+def data_summary(uri: str) -> str:
+    """``data:<media type> (<n> bytes, attached)`` for an inline ``data:`` URI (RFC 2397)."""
+    media_type, is_base64, payload = _header(uri)
     if is_base64:
         compact = "".join(payload.split())
         size = len(compact) * 3 // 4 - (len(compact) - len(compact.rstrip("=")))
@@ -86,6 +98,13 @@ def render_event(message: Message) -> str:
     return json.dumps(event_body(message), ensure_ascii=False, default=str)
 
 
+def _weight(message: Message) -> int:
+    """An event's share of a chunk: its rendered line (+1 for the newline) plus its inline
+    resources, whose bytes travel with the chunk's ask as attachments (#370)."""
+    inline = sum(len(r.uri) for r in message.resources if is_data_uri(r.uri))
+    return len(render_event(message)) + 1 + inline
+
+
 def _days(messages: Sequence[Message]) -> list[list[tuple[Message, int]]]:
     """Consecutive runs of one UTC day, each event with its rendered size (+1 for the newline)."""
     days: list[list[tuple[Message, int]]] = []
@@ -95,7 +114,7 @@ def _days(messages: Sequence[Message]) -> list[list[tuple[Message, int]]]:
         if day != current_day:
             days.append([])
             current_day = day
-        days[-1].append((message, len(render_event(message)) + 1))
+        days[-1].append((message, _weight(message)))
     return days
 
 
