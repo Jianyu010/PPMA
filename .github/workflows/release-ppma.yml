@@ -52,14 +52,15 @@ jobs:
       pull-requests: write
     steps:
       - name: Fetch main's release scripts (contents API, not git)
-        timeout-minutes: 2
+        id: fetch
+        timeout-minutes: 3 # three files of at most 55 s each
         env:
           GH_TOKEN: ${{ github.token }}
-          REF: ${{ github.event.repository.default_branch }}
+          REF: ${{ github.sha }} # main's commit this run belongs to: one tree for every file
         run: |
           mkdir -p "$RUNNER_TEMP/release/scripts"
           for f in ci_gate.py ci_release.py ci_upgrade.py; do
-            curl -fsSL --connect-timeout 10 --max-time 30 --retry 5 --retry-delay 2 --retry-all-errors \
+            curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
               -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
               -o "$RUNNER_TEMP/release/scripts/$f" \
               "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$f?ref=$REF"
@@ -72,7 +73,9 @@ jobs:
         run: python3 -m scripts.ci_release publish
 
       - name: Prepare the release PR
-        if: ${{ github.event_name != 'push' }}
+        # Also after a failed publish (an inconsistent version on main): a release still owed is
+        # prepared, and the publish error stays on the run.
+        if: ${{ !cancelled() && steps.fetch.outcome == 'success' && github.event_name != 'push' }}
         working-directory: ${{ runner.temp }}/release
         env:
           GITHUB_TOKEN: ${{ secrets.PPMA_MERGE_TOKEN }}

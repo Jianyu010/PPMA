@@ -54,7 +54,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/gate/scripts"
           for f in ci_gate.py; do
-            curl -fsSL --connect-timeout 10 --max-time 30 --retry 5 --retry-delay 2 --retry-all-errors \
+            curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
               -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
               -o "$RUNNER_TEMP/gate/scripts/$f" \
               "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$f?ref=$REF"

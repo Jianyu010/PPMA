@@ -14,8 +14,9 @@ fetched scripts' root, through the REST API only (git to github.com stalls on hp
   ``main``'s CHANGELOG has a section dated on or after it; ``--force`` (a dispatch) owes one today.
   While a release is owed, the candidate is the newest ``main`` commit whose ``Nightly`` run
   succeeded with the soak and the live tests actually run. The job then opens a PR from
-  ``release-pr/ppma-vX.Y.Z``: that candidate plus one commit, which sets the version and adds the
-  dated section listing the PRs merged since the last tag. If a release PR is already open, it is
+  ``release-pr/ppma-vX.Y.Z``: that candidate plus one commit, which sets the version (in
+  ``pyproject.toml`` and ``uv.lock``) and adds the dated section listing the PRs merged since the
+  last tag. If a release PR is already open, it is
   moved to a newer candidate unless it carries ``ready`` (a person may pin it so). Before it
   opens or moves the PR, the candidate must pass the upgrade test from the newest ``ppma-v*`` tag
   (``scripts.ci_upgrade``, Amendment 4 point 3; skipped when there is no tag yet), whose result
@@ -62,6 +63,10 @@ HEADER = (
 )
 SECTION = re.compile(r"^## (\d+\.\d+\.\d+) — (\d{4}-\d{2}-\d{2})\s*$", re.MULTILINE)
 VERSION_LINE = re.compile(r'^version\s*=\s*"([^"]*)"\s*$', re.MULTILINE)
+TABLE = re.compile(r"^\[", re.MULTILINE)
+PROJECT_TABLE = re.compile(r"^\[project\]\s*$", re.MULTILINE)
+LOCK_ROOT = re.compile(r'^\[\[package\]\]\s*\nname = "ppma"\s*$', re.MULTILINE)
+RELEASE_TITLE = "chore(release): "
 MERGE_SUBJECT = re.compile(r"^Merge pull request #(\d+) from ")
 SQUASH_SUBJECT = re.compile(r"^(.*) \(#(\d+)\)$")
 
@@ -110,12 +115,16 @@ def last_release_date(changelog: str) -> date | None:
 
 
 def owed(today: date, changelog: str, *, force: bool = False) -> date | None:
-    """The release day a release is owed for, or ``None`` when nothing is owed."""
+    """The release day a release is owed for, or ``None`` when nothing is owed.
+
+    ``force`` makes today a release day; a section already dated today still settles it, so a
+    repeated dispatch opens no second release.
+    """
     day = today if force else release_day(today)
     if day is None:
         return None
     last = last_release_date(changelog)
-    return day if force or last is None or last < day else None
+    return day if last is None or last < day else None
 
 
 def notes(changelog: str, version: str) -> str:
@@ -129,18 +138,26 @@ def notes(changelog: str, version: str) -> str:
 
 
 def pull_titles(commits: list[dict[str, Any]]) -> list[tuple[int, str]]:
-    """The PRs merged by ``commits`` (merge commits and squash merges), by number."""
+    """The PRs merged by ``commits`` (merge commits and squash merges), by number.
+
+    The previous release PR is left out: the tag is on its head, so its merge commit is still in
+    the comparison, but it is no change of this release.
+    """
     found: dict[int, str] = {}
     for commit in commits:
         message = str((commit.get("commit") or {}).get("message") or "")
         lines = message.splitlines() or [""]
         merged = MERGE_SUBJECT.match(lines[0])
         if merged:
+            if f"/{BRANCH_PREFIX}{TAG_PREFIX}" in lines[0]:
+                continue
             title = next((line for line in lines[1:] if line.strip()), lines[0])
             found[int(merged.group(1))] = title.strip()
             continue
         squashed = SQUASH_SUBJECT.match(lines[0])
         if squashed and len(commit.get("parents") or []) <= 1:
+            if squashed.group(1).startswith(f"{RELEASE_TITLE}{TAG_PREFIX}"):
+                continue
             found.setdefault(int(squashed.group(2)), squashed.group(1).strip())
     return sorted(found.items())
 
@@ -164,22 +181,37 @@ def add_section(changelog: str | None, version: str, day: date, body: str) -> st
     return text[: first.start()] + section + "\n" + text[first.start() :]
 
 
+def _version_in(text: str, table: re.Pattern[str], what: str) -> re.Match[str]:
+    """The ``version = "..."`` line inside the table ``table`` starts (up to the next table)."""
+    start = table.search(text)
+    if start is None:
+        raise ValueError(f"{what} has no version")
+    following = TABLE.search(text, start.end())
+    match = VERSION_LINE.search(text, start.end(), following.start() if following else len(text))
+    if match is None:
+        raise ValueError(f"{what} has no version")
+    return match
+
+
 def set_version(pyproject: str, version: str) -> str:
     """``pyproject.toml`` with ``[project] version`` set to ``version``."""
-    project = pyproject.find("[project]")
-    match = VERSION_LINE.search(pyproject, project if project >= 0 else 0)
-    if project < 0 or match is None:
-        raise ValueError("pyproject.toml has no [project] version")
+    match = _version_in(pyproject, PROJECT_TABLE, "pyproject.toml's [project]")
     return pyproject[: match.start(1)] + version + pyproject[match.end(1) :]
 
 
 def project_version(pyproject: str) -> str:
     """``[project] version`` of ``pyproject.toml``."""
-    project = pyproject.find("[project]")
-    match = VERSION_LINE.search(pyproject, project if project >= 0 else 0)
-    if project < 0 or match is None:
-        raise ValueError("pyproject.toml has no [project] version")
-    return match.group(1)
+    return _version_in(pyproject, PROJECT_TABLE, "pyproject.toml's [project]").group(1)
+
+
+def set_lock_version(lock: str, version: str) -> str:
+    """``uv.lock`` with the root package's recorded version set to ``version``.
+
+    uv records the workspace root's static version, so a release that bumps ``pyproject.toml``
+    alone leaves a lock that ``uv lock --check`` (and every ``--locked`` target) refuses.
+    """
+    match = _version_in(lock, LOCK_ROOT, "uv.lock's ppma package")
+    return lock[: match.start(1)] + version + lock[match.end(1) :]
 
 
 def proved(jobs: list[dict[str, Any]]) -> bool:
@@ -240,18 +272,23 @@ class Release:
         return None
 
     def commits_since(self, tag_sha: str | None, sha: str) -> list[dict[str, Any]] | None:
-        """The commits ``sha`` adds to ``tag_sha`` (``None`` when it adds nothing)."""
+        """The commits ``sha`` adds to ``tag_sha`` (``None`` when it adds nothing).
+
+        Paged: an unpaged comparison lists at most 250 commits, fewer than two weeks of ``main``.
+        """
         if tag_sha is None:
             return []
-        data = self.gh.call("GET", f"/compare/{tag_sha}...{sha}") or {}
+        path = f"/compare/{tag_sha}...{sha}"
+        data = self.gh.call("GET", f"{path}?per_page=1") or {}
         if data.get("status") not in ("ahead", "diverged"):
             return None
-        return list(data.get("commits") or [])
+        return self.gh.pages(path, key="commits", limit=100)
 
     def open_release_pull(self) -> dict[str, Any] | None:
-        """The open release PR, if any."""
+        """The open release PR: a ``release-pr/`` branch of this repository, never a fork's."""
         for pull in self.gh.pages(f"/pulls?state=open&base={BASE}"):
-            if str(pull["head"]["ref"]).startswith(BRANCH_PREFIX):
+            repo = str(((pull["head"].get("repo") or {}).get("full_name")) or "")
+            if str(pull["head"]["ref"]).startswith(BRANCH_PREFIX) and repo == self.gh.repo:
                 return pull
         return None
 
@@ -347,7 +384,15 @@ def prepare(rel: Release, today: date, *, force: bool, dry_run: bool, upgrade: U
     newest_sha = tags.get(TAG_PREFIX + _text(newest)) if newest else None
     commits = rel.commits_since(newest_sha, found.sha)
     if commits is None:
-        return f"prepare: {found.sha[:7]} adds nothing to {TAG_PREFIX}{_text(newest or (0, 0, 0))}"
+        latest = f"{TAG_PREFIX}{_text(newest or (0, 0, 0))}"
+        if not dry_run:
+            rel.owed_issue(
+                f"A stable release is owed since {day.isoformat()}, but the newest proved `main` "
+                f"commit `{found.sha[:12]}` (Nightly {found.run_url}) adds nothing to `{latest}`: "
+                "no Nightly run since the last release has passed with the soak and the live "
+                "tests. The release job tries again every day."
+            )
+        return f"prepare: {found.sha[:7]} adds nothing to {latest}; opened the issue"
     pyproject = rel.file("pyproject.toml", found.sha)
     if pyproject is None:
         raise ValueError(f"no pyproject.toml at {found.sha}")
@@ -357,8 +402,11 @@ def prepare(rel: Release, today: date, *, force: bool, dry_run: bool, upgrade: U
         "pyproject.toml": set_version(pyproject, version),
         "CHANGELOG.md": add_section(rel.file("CHANGELOG.md", found.sha), version, today, body),
     }
+    lock = rel.file("uv.lock", found.sha)
+    if lock is not None:
+        files["uv.lock"] = set_lock_version(lock, version)
     branch = f"{BRANCH_PREFIX}{TAG_PREFIX}{version}"
-    title = f"chore(release): {TAG_PREFIX}{version}"
+    title = f"{RELEASE_TITLE}{TAG_PREFIX}{version}"
     previous = TAG_PREFIX + _text(newest) if newest else None
     if dry_run:
         return f"prepare: would test the upgrade from {previous}, open {branch} on {found.sha[:7]}"

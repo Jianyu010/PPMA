@@ -22,8 +22,10 @@ import session. After that it reports changes every 30 s (`--poll`).
 `--check` prints what the connector can see and exits: access status, how many calendars and lists,
 events in the window, open and recently completed reminders per list (keyed by the list's
 identifier, with its title, so two lists named alike in different accounts count apart), and
-whether the PPMA calendar and list exist. It is read-only: it creates nothing, not even the PPMA
-calendar or list. It needs the app's access, so run it through the app:
+whether the PPMA calendar and list exist. Without full access to calendars or to reminders it still
+reports, with `null` for what it may not see, so the access status says what is missing. It is
+read-only: it creates nothing, not even the PPMA calendar or list. It needs the app's access, so
+run it through the app:
 
 ```bash
 uv run ppma-eventkit --install-app --check   # opens the app once with --check, prints its report

@@ -57,30 +57,49 @@ class ListInfo:
 def check_report(
     *,
     access: object,
-    calendars: int,
-    events: int,
-    lists: Iterable[ListInfo],
-    reminders: Iterable[Reminder],
-    ppma_calendar: bool,
-    ppma_list: bool,
+    calendars: int | None,
+    events: int | None,
+    lists: Iterable[ListInfo] | None,
+    reminders: Iterable[Reminder] | None,
+    ppma_calendar: bool | None,
+    ppma_list: bool | None,
 ) -> dict[str, object]:
-    """What ``ppma-eventkit --check`` prints: counts only, lists keyed by identifier."""
-    lists = list(lists)
-    reminders = list(reminders)
+    """What ``ppma-eventkit --check`` prints: counts only, lists keyed by identifier.
+
+    ``None`` is what this process may not see (calendars or reminders without full access): the
+    report then still says which access is missing.
+    """
+    if lists is None or reminders is None:
+        reminder_counts: dict[str, object] = dict.fromkeys(
+            (
+                "reminder_lists",
+                "open_reminders",
+                "completed_reminders_since_start",
+                "reminders_per_list",
+            ),
+        )
+    else:
+        lists = list(lists)
+        reminders = list(reminders)
+        reminder_counts = {
+            "reminder_lists": len(lists),
+            "open_reminders": sum(not r.completed for r in reminders),
+            "completed_reminders_since_start": sum(r.completed for r in reminders),
+            "reminders_per_list": {
+                info.id: {
+                    "title": info.title,
+                    "reminders": sum(r.list_id == info.id for r in reminders),
+                    "open": sum(r.list_id == info.id and not r.completed for r in reminders),
+                    "completed": sum(r.list_id == info.id and r.completed for r in reminders),
+                }
+                for info in lists
+            },
+        }
     return {
         "access": access,
         "calendars": calendars,
         "events_in_window": events,
-        "reminder_lists": len(lists),
-        "open_reminders": sum(not r.completed for r in reminders),
-        "completed_reminders_since_start": sum(r.completed for r in reminders),
-        "reminders_per_list": {
-            info.id: {
-                "title": info.title,
-                "reminders": sum(r.list_id == info.id for r in reminders),
-            }
-            for info in lists
-        },
+        **reminder_counts,
         "ppma_calendar_exists": ppma_calendar,
         "ppma_list_exists": ppma_list,
     }

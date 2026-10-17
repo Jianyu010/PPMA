@@ -24,7 +24,7 @@ from typing import Any
 
 import pytest
 
-from ppma.bootstrap import build, build_llm_client
+from ppma.bootstrap import LLM_LANE_RETRY, build, build_llm_client
 from ppma.bootstrap.wiring import AGENT_HIDDEN_PATHS
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
@@ -46,6 +46,10 @@ LIVE_AGENT = os.environ.get("PPMA_LIVE_AGENT", "claude-code")
 MODEL = os.environ.get("PPMA_AGENT_MODEL", "claude-sonnet-5-5")
 _CAP = os.environ.get("PPMA_LIVE_MAX_CALLS")
 MAX_CALLS = int(_CAP) if _CAP else None
+QUIET = 2.0
+"""Seconds with no attempt that count as idle after an answered attempt."""
+QUIET_AFTER_FAILURE = LLM_LANE_RETRY.base_delay + 5.0
+"""After a failed attempt: the lane may retry the whole trigger this much later (60 s)."""
 
 
 def _utcnow() -> datetime:
@@ -66,6 +70,8 @@ class Counting:
         self.started = 0
         self.in_flight = 0
         self.failed = 0
+        self.last_activity = time.monotonic()
+        self.last_failed = False
 
     @property
     def name(self) -> str:
@@ -74,13 +80,17 @@ class Counting:
     async def ask(self, request: AskRequest) -> AskAnswer:
         self.started += 1
         self.in_flight += 1
+        self.last_activity = time.monotonic()
         try:
             answer = await self._inner.ask(request)
         except BaseException:
             self.failed += 1
+            self.last_failed = True
             raise
         finally:
             self.in_flight -= 1
+            self.last_activity = time.monotonic()
+        self.last_failed = False
         self.requests.append(request)
         self.answers.append(answer)
         return answer
@@ -152,18 +162,18 @@ async def _request(app: Any, method: str, path: str, body: Any = None) -> Any:
 
 
 async def _wait_idle(app: Any, agent: Counting, *, timeout: float) -> None:
-    """Wait until no wake record is pending and no ask has started for two seconds."""
+    """Wait until no wake record is pending and no attempt is running or due.
+
+    ``Counting`` sits under the call policy and the lane's retry, so a retry waiting out its
+    backoff has nothing in flight. After a failed attempt the quiet window covers the lane's
+    retry delay; after an answered one it is ``QUIET`` (#529 review F1).
+    """
     state = app.state.views._state
     deadline = time.monotonic() + timeout
-    last = -1
-    stable_since = time.monotonic()
     while time.monotonic() < deadline:
         wakes = await state.list(SPACE, prefix="surface/wake/")
-        count = agent.started
-        if count != last:
-            last = count
-            stable_since = time.monotonic()
-        if not wakes and agent.in_flight == 0 and (time.monotonic() - stable_since > 2.0):
+        quiet = QUIET_AFTER_FAILURE if agent.last_failed else QUIET
+        if not wakes and agent.in_flight == 0 and time.monotonic() - agent.last_activity > quiet:
             return
         await asyncio.sleep(0.5)
     raise TimeoutError("PPMA did not go idle in time")
