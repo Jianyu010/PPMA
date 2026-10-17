@@ -1,0 +1,35 @@
+"""The context every handler receives: which command, which tool, and the arguments to apply.
+
+The runtime hands a :class:`ToolCall` to every tool, local-tool and standard-command handler.
+``command_id`` lets an external-effect handler use the command's id as its provider idempotency key
+(ARCHITECTURE.md §2); ``tool`` is the command type; ``args`` are the arguments actually executed
+(the user's edited arguments on the modify path). This module names no app.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    """The command a handler is running for: its id, tool name, args and issuing decision."""
+
+    command_id: str
+    """The command's id; an external handler uses it as its provider idempotency key."""
+    tool: str
+    """The command type (the tool name)."""
+    args: dict[str, Any]
+    """The arguments actually executed (the user's edited arguments on the modify path)."""
+    decision_id: str | None = None
+    """The ``decision_id`` of the issuing command, for a UI's "Why?" (``explain``)."""
+
+
+type Handler = Callable[[ToolCall], Awaitable[Any]]
+"""An async handler for a manifest tool (``none``/``external``) or a standard command."""
+
+type LocalHandler = Callable[[ToolCall, sqlite3.Connection], Any]
+"""A sync handler for a local (``create``/``update``/``delete``) effect; runs in one transaction."""

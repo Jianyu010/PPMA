@@ -28,12 +28,15 @@ packages = ["src/ppma"]
 
 # ---------------------------------------------------------------- workspace
 [tool.uv.workspace]
-members = ["contracts", "conformance", "bridge", "connectors/eventkit", "connectors/code"]
+members = ["contracts", "conformance", "connectors/eventkit", "connectors/code"]
+# The SDK is independently installable: consumers choose their north-contract release.
+# Inheriting this workspace's contract source would force every App onto our HEAD.
+exclude = ["bridge"]
 
 [tool.uv.sources]
 ppma-contracts = { workspace = true }
 ppma-conformance = { workspace = true }
-ppma-bridge = { workspace = true }
+ppma-bridge = { path = "bridge", editable = true }
 ppma-connector-eventkit = { workspace = true }
 ppma-connector-code = { workspace = true }
 
@@ -46,6 +49,7 @@ dev = [
     "mypy>=1.13",
     "pre-commit>=4",
     "pytest>=8",
+    "types-jsonschema>=4.23",
     "ruff>=0.8",
 ]
 

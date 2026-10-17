@@ -1,0 +1,1065 @@
+"""Behavioural tests for ``AppRuntime`` (AGENTS.md §6, ARCHITECTURE.md §2).
+
+Every test is deterministic, offline and free: ``httpx.MockTransport`` fakes PPMA, ``ManualClock``
+fakes time, and each store lives in ``tmp_path``. No real model calls, no network.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sqlite3
+from collections.abc import Callable
+from contextlib import suppress
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import jsonschema
+import pytest
+from ppma_bridge.sdk import AppRuntime, ManualClock, ToolCall, accept, dismiss, modify, reject
+from ppma_bridge.sdk.store import CommandState
+from pydantic import ValidationError
+
+from ppma_contracts.envelope import Message
+from ppma_contracts.manifest import AppManifest, EventTypeDecl, PolicyEntry, PolicyOrigin
+from ppma_contracts.standard import (
+    CommandOutcomePayload,
+    OutcomePath,
+    OutcomeStatus,
+    check_inbound,
+)
+
+pytestmark = pytest.mark.anyio
+
+CommandFactory = Callable[..., Message]
+RuntimeFactory = Callable[[Path], AppRuntime]
+
+
+def _app_rows(runtime: AppRuntime) -> list[str]:
+    """The ids in the demo app table, read through the runtime's own transaction."""
+    with runtime.transaction() as conn:
+        return [row["id"] for row in conn.execute("SELECT id FROM demo_rows").fetchall()]
+
+
+async def test_auto_path_executes_and_reports_executed(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    calls: list[dict[str, Any]] = []
+
+    @runtime.local_tool("demo.do_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        calls.append(call.args)
+        return {"ok": True}
+
+    cmd = command("demo.do_thing", args={"x": 1}, confidence=0.9)
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    assert calls == [{"x": 1}]
+    outcome = backend.outcome_posts()[-1]
+    assert outcome["causation_id"] == cmd.id
+    assert outcome["payload"]["status"] == "executed"
+    assert outcome["payload"]["path"] == "auto"
+    assert outcome["payload"]["result"] == {"ok": True}
+
+
+async def test_none_effect_tool_is_always_auto(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    calls: list[dict[str, Any]] = []
+
+    @runtime.tool("demo.query_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        calls.append(call.args)
+        return {"value": 7}
+
+    cmd = command("demo.query_thing", args={}, confidence=0.0)
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    assert calls == [{}]
+    assert backend.outcome_posts()[-1]["payload"]["path"] == "auto"
+
+
+async def test_handler_failure_reports_failed(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    @runtime.local_tool("demo.do_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        raise RuntimeError("boom")
+
+    cmd = command("demo.do_thing", args={}, confidence=0.9)
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "failed"
+    assert "boom" in payload["detail"]
+
+
+async def test_unknown_tool_is_rejected(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    cmd = command("demo.nope", args={})
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    assert backend.outcome_posts()[-1]["payload"]["status"] == "rejected"
+
+
+async def test_ask_accept_executes_with_path_asked(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    calls: list[dict[str, Any]] = []
+
+    @runtime.local_tool("demo.ask_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        calls.append(call.args)
+        return {"done": True}
+
+    cmd = command("demo.ask_thing", args={"x": 1}, confidence=1.0)
+    await runtime._handle_command(cmd)
+
+    assert calls == []
+    pending = runtime.pending_confirmations()
+    assert [item.command_id for item in pending] == [cmd.id]
+    assert pending[0].tool == "demo.ask_thing"
+    assert pending[0].args == {"x": 1}
+
+    await runtime.confirm(cmd.id, accept)
+    await runtime.deliver_outbox()
+
+    assert calls == [{"x": 1}]
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "executed"
+    assert payload["path"] == "asked"
+    assert runtime.pending_confirmations() == []
+
+
+async def test_ask_modify_executes_modified_args(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    calls: list[dict[str, Any]] = []
+
+    @runtime.local_tool("demo.ask_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        calls.append(call.args)
+        return {"done": True}
+
+    cmd = command("demo.ask_thing", args={"x": 1}, confidence=1.0)
+    await runtime._handle_command(cmd)
+    await runtime.confirm(cmd.id, modify({"x": 2}))
+    await runtime.deliver_outbox()
+
+    assert calls == [{"x": 2}]
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "modified"
+    assert payload["path"] == "asked"
+    assert payload["modified_args"] == {"x": 2}
+
+
+async def test_ask_reject_reports_rejected(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    calls: list[dict[str, Any]] = []
+
+    @runtime.local_tool("demo.ask_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        calls.append(call.args)
+        return {}
+
+    cmd = command("demo.ask_thing", args={}, confidence=1.0)
+    await runtime._handle_command(cmd)
+    await runtime.confirm(cmd.id, reject)
+    await runtime.deliver_outbox()
+
+    assert calls == []
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "rejected"
+    assert payload["path"] == "asked"
+
+
+async def test_ask_dismiss_reports_dismissed(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    @runtime.local_tool("demo.ask_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        return {}
+
+    cmd = command("demo.ask_thing", args={}, confidence=1.0)
+    await runtime._handle_command(cmd)
+    await runtime.confirm(cmd.id, dismiss)
+    await runtime.deliver_outbox()
+
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "dismissed"
+    assert payload["path"] == "asked"
+
+
+async def test_ask_expiry_sweeps_to_expired_asked(
+    runtime: AppRuntime, backend: Any, command: CommandFactory, clock: ManualClock
+) -> None:
+    @runtime.local_tool("demo.ask_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        return {}
+
+    cmd = command("demo.ask_thing", args={}, confidence=1.0, expires_in=10)
+    await runtime._handle_command(cmd)
+    assert runtime.pending_confirmations() != []
+
+    clock.advance(timedelta(seconds=11))
+    await runtime._sweep_expired()
+    await runtime.deliver_outbox()
+
+    assert runtime.pending_confirmations() == []
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "expired"
+    assert payload["path"] == "asked"
+
+
+async def test_expired_on_arrival_auto_path(
+    runtime: AppRuntime, backend: Any, command: CommandFactory, clock: ManualClock
+) -> None:
+    calls: list[dict[str, Any]] = []
+
+    @runtime.local_tool("demo.do_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        calls.append(call.args)
+        return {}
+
+    cmd = command("demo.do_thing", args={}, confidence=0.9, expires_in=10)
+    clock.advance(timedelta(seconds=11))
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    assert calls == []
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "expired"
+    assert payload["path"] == "auto"
+
+
+async def test_expired_on_arrival_is_never_asked(
+    runtime: AppRuntime, backend: Any, command: CommandFactory, clock: ManualClock
+) -> None:
+    @runtime.local_tool("demo.ask_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        return {}
+
+    cmd = command("demo.ask_thing", args={}, confidence=1.0, expires_in=10)
+    clock.advance(timedelta(seconds=11))
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    assert runtime.pending_confirmations() == []
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "expired"
+    # Never shown, so never `asked`: `expired` + `asked` would tell PPMA the user ignored it.
+    assert payload["path"] == "auto"
+    assert "expired before" in payload["detail"]
+
+
+async def test_replay_of_terminal_resends_identical_outcome(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    calls: list[dict[str, Any]] = []
+
+    @runtime.local_tool("demo.do_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        calls.append(call.args)
+        return {"ok": True}
+
+    cmd = command("demo.do_thing", args={"x": 1}, confidence=0.9)
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+    assert len(backend.outcome_posts()) == 1
+
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    posted = backend.outcome_posts()
+    assert len(posted) == 2
+    assert posted[0] == posted[1]  # identical envelope: same id, payload and causation_id
+    assert calls == [{"x": 1}]  # executed exactly once
+
+
+async def test_new_command_left_by_crash_is_reprocessed(
+    runtime_factory: RuntimeFactory,
+    backend: Any,
+    command: CommandFactory,
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "reprocess.db"
+    first = runtime_factory(store)
+    cmd = command("demo.do_thing", args={"x": 1}, confidence=0.9)
+    # Simulate a crash after the command row was created but before any outcome was recorded.
+    assert first._store.insert_command_if_absent(
+        cmd.space, cmd.id, cmd.type, CommandState.NEW, cmd.model_dump_json(), None
+    )
+    first.close()
+
+    second = runtime_factory(store)
+    calls: list[dict[str, Any]] = []
+
+    @second.local_tool("demo.do_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        calls.append(call.args)
+        return {"ok": True}
+
+    await second._handle_command(cmd)
+    await second.deliver_outbox()
+
+    assert calls == [{"x": 1}]
+    assert backend.outcome_posts()[-1]["payload"]["status"] == "executed"
+
+
+async def test_replay_of_asking_does_not_duplicate(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    calls: list[dict[str, Any]] = []
+
+    @runtime.local_tool("demo.ask_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        calls.append(call.args)
+        return {}
+
+    cmd = command("demo.ask_thing", args={}, confidence=1.0)
+    await runtime._handle_command(cmd)
+    await runtime._handle_command(cmd)
+
+    assert len(runtime.pending_confirmations()) == 1
+    await runtime.confirm(cmd.id, accept)
+    assert calls == [{}]
+    assert backend.outcome_posts() == []
+
+
+async def test_outbox_retries_after_failed_post(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    @runtime.local_tool("demo.do_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        return {}
+
+    backend.fail_messages = True
+    cmd = command("demo.do_thing", args={})
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    assert backend.outcome_posts() == []
+    assert len(runtime._store.pending_messages()) == 1
+
+    backend.fail_messages = False
+    await runtime.deliver_outbox()
+
+    assert len(backend.outcome_posts()) == 1
+    assert runtime._store.pending_messages() == []
+
+
+async def test_restart_delivers_undelivered_outbox(
+    runtime_factory: RuntimeFactory,
+    backend: Any,
+    command: CommandFactory,
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "outbox.db"
+    first = runtime_factory(store)
+
+    @first.local_tool("demo.do_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        return {"ok": True}
+
+    backend.fail_messages = True
+    cmd = command("demo.do_thing", args={})
+    await first._handle_command(cmd)
+    await first.deliver_outbox()
+    assert backend.outcome_posts() == []
+    first.close()
+
+    backend.fail_messages = False
+    second = runtime_factory(store)
+    await second.deliver_outbox()
+
+    assert len(backend.outcome_posts()) == 1
+    assert backend.outcome_posts()[0]["causation_id"] == cmd.id
+    assert second._store.pending_messages() == []
+
+
+async def test_restart_with_started_external_reports_failed(
+    runtime_factory: RuntimeFactory,
+    backend: Any,
+    command: CommandFactory,
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "external.db"
+    first = runtime_factory(store)
+    gate = asyncio.Event()
+
+    @first.tool("demo.sync_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        await gate.wait()  # never completes: simulate a crash mid-effect
+        return {}
+
+    cmd = command("demo.sync_thing", args={}, confidence=0.9)
+    task = asyncio.create_task(first._handle_command(cmd))
+    for _ in range(200):
+        await asyncio.sleep(0)
+        record = first._store.get_command(cmd.space, cmd.id)
+        if record is not None and record.state is CommandState.STARTED:
+            break
+    else:
+        pytest.fail("command never reached 'started'")
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
+    first.close()
+
+    second = runtime_factory(store)
+    await second._recover()
+    await second.deliver_outbox()
+
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "failed"
+    assert "interrupted" in payload["detail"]
+
+
+async def test_reconcile_hook_resolves_started_external(
+    runtime_factory: RuntimeFactory,
+    backend: Any,
+    command: CommandFactory,
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "reconcile.db"
+    first = runtime_factory(store)
+    gate = asyncio.Event()
+
+    @first.tool("demo.sync_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        await gate.wait()
+        return {}
+
+    cmd = command("demo.sync_thing", args={}, confidence=0.9)
+    task = asyncio.create_task(first._handle_command(cmd))
+    for _ in range(200):
+        await asyncio.sleep(0)
+        record = first._store.get_command(cmd.space, cmd.id)
+        if record is not None and record.state is CommandState.STARTED:
+            break
+    else:
+        pytest.fail("command never reached 'started'")
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
+    first.close()
+
+    second = runtime_factory(store)
+
+    @second.reconcile("demo.sync_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        return CommandOutcomePayload(
+            status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result={"reconciled": True}
+        )
+
+    await second._recover()
+    await second.deliver_outbox()
+
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "executed"
+    assert payload["result"] == {"reconciled": True}
+
+
+async def test_pinned_policy_ignores_set_threshold(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    runtime._store.upsert_policy(
+        PolicyEntry(
+            tool="demo.do_thing",
+            threshold=0.7,
+            always_ask=False,
+            pinned=True,
+            origin=PolicyOrigin.USER,
+        )
+    )
+    cmd = command(
+        "policy.set_threshold",
+        args={"tool": "demo.do_thing", "threshold": 0.1, "always_ask": True},
+    )
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    entry = runtime._store.get_policy("demo.do_thing")
+    assert entry is not None
+    assert entry.threshold == 0.7
+    assert entry.always_ask is False
+    assert entry.pinned is True
+    assert backend.outcome_posts()[-1]["payload"]["status"] == "rejected"
+
+
+async def test_set_threshold_updates_unpinned_policy(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    cmd = command(
+        "policy.set_threshold",
+        args={"tool": "demo.do_thing", "threshold": 0.3, "always_ask": True},
+    )
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    entry = runtime._store.get_policy("demo.do_thing")
+    assert entry is not None
+    assert entry.threshold == 0.3
+    assert entry.always_ask is True
+    assert entry.origin is PolicyOrigin.LEARNED
+    assert backend.outcome_posts()[-1]["payload"]["status"] == "executed"
+
+
+async def test_registered_standard_command_executes(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    seen: list[dict[str, Any]] = []
+
+    @runtime.standard("ui.notify")
+    async def notify(call: ToolCall) -> dict[str, Any]:
+        seen.append(call.args)
+        return {"shown": True}
+
+    cmd = command("ui.notify", args={"title": "Hi", "body": "there"})
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    assert seen == [{"title": "Hi", "body": "there", "link": None, "severity": "info"}]
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "executed"
+    assert payload["path"] == "auto"
+
+
+async def test_unsupported_standard_command_is_rejected(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    cmd = command("ui.deliver_brief", args={"title": "t", "body_markdown": "b"})
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    assert backend.outcome_posts()[-1]["payload"]["status"] == "rejected"
+
+
+async def test_resources_read_returns_inline_content(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    @runtime.resource("demo://blob/{id}")
+    async def reader(uri: str) -> str:
+        return f"content of {uri}"
+
+    cmd = command("resources.read", args={"uri": "demo://blob/42"})
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "executed"
+    assert payload["path"] == "auto"
+    assert payload["result"]["text"] == "content of demo://blob/42"
+
+
+async def test_resources_read_unknown_uri_is_rejected(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    cmd = command("resources.read", args={"uri": "demo://nope/1"})
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    assert backend.outcome_posts()[-1]["payload"]["status"] == "rejected"
+
+
+async def test_emit_rejects_invalid_payload(runtime: AppRuntime) -> None:
+    with pytest.raises(jsonschema.ValidationError):
+        await runtime.emit("demo.thing_happened", {"name": "x", "kcal": -1})
+
+
+async def test_emit_rejects_undeclared_type(runtime: AppRuntime) -> None:
+    with pytest.raises(ValueError, match="not declared"):
+        await runtime.emit("demo.nope", {})
+
+
+async def test_emit_posts_valid_event(runtime: AppRuntime, backend: Any) -> None:
+    message = await runtime.emit(
+        "demo.thing_happened", {"name": "x", "kcal": 10}, resources=["demo://blob/1"]
+    )
+    assert backend.event_posts() == []  # emit queues; the outbox loop delivers
+
+    await runtime.deliver_outbox()
+
+    events = backend.event_posts()
+    assert len(events) == 1
+    assert events[0]["id"] == message.id
+    assert events[0]["type"] == "demo.thing_happened"
+    assert events[0]["resources"][0]["uri"] == "demo://blob/1"
+
+
+def test_manifest_cannot_declare_a_reserved_standard_event() -> None:
+    """Why the runtime (not the manifest) is where an app reports a reserved standard event.
+
+    ``AppManifest`` confines every ``emits`` entry to the app namespace, so an app can never
+    declare ``user.correction`` even though the contract lets an app send it.
+    """
+    with pytest.raises(ValidationError, match="outside app namespace"):
+        AppManifest(
+            app="demo",
+            version="0.1.0",
+            display_name="Demo",
+            emits=(
+                EventTypeDecl(
+                    type="user.correction",
+                    description="A user assertion.",
+                    payload_schema={"type": "object"},
+                ),
+            ),
+        )
+
+
+async def test_emit_accepts_registered_app_to_ppma_standard_event(
+    runtime: AppRuntime, backend: Any
+) -> None:
+    """An app reports a reserved app-to-PPMA standard event the manifest cannot declare."""
+    payload = {
+        "text": "Meetings outrank workouts",
+        "structured": {"kind": "preference", "rule": "meetings_outrank_workouts", "app": "demo"},
+    }
+    message = await runtime.emit("user.correction", payload)
+    await runtime.deliver_outbox()
+
+    events = backend.event_posts()
+    assert len(events) == 1
+    assert events[0]["id"] == message.id
+    assert events[0]["type"] == "user.correction"
+    assert events[0]["payload"] == payload
+    assert check_inbound(Message.model_validate(events[0])) == []
+
+
+async def test_emit_rejects_ppma_to_app_standard_event(runtime: AppRuntime) -> None:
+    """An app may not post a message PPMA is supposed to send (invariant 4)."""
+    with pytest.raises(ValueError, match="apps cannot emit"):
+        await runtime.emit("ppma.memory_updated", {"view": "about_me", "version": 1})
+
+
+async def test_emit_rejects_a_raw_command_outcome(runtime: AppRuntime) -> None:
+    """Outcomes go through the runtime's reporter (one per command), never ``emit``."""
+    payload = {"status": "executed", "path": "auto"}
+    with pytest.raises(ValueError, match="reported by the runtime"):
+        await runtime.emit("command.outcome", payload)
+
+
+async def test_emit_validates_standard_event_payload(runtime: AppRuntime) -> None:
+    with pytest.raises(ValidationError):
+        await runtime.emit("user.correction", {})
+
+
+async def test_queued_event_retries_with_the_same_id(runtime: AppRuntime, backend: Any) -> None:
+    """A lost POST retries the same queued event; delivery mints no second id."""
+    backend.fail_messages = True
+    with runtime.transaction() as conn:
+        message = runtime.queue_event(conn, "demo.thing_happened", {"name": "x", "kcal": 10})
+    assert await runtime.deliver_outbox() == 0
+    assert backend.event_posts() == []
+    assert [row[1] for row in runtime._store.pending_messages()] == [message.id]
+
+    backend.fail_messages = False
+    assert await runtime.deliver_outbox() == 1
+
+    events = backend.event_posts()
+    assert len(events) == 1
+    assert events[0]["id"] == message.id
+    assert runtime._store.pending_messages() == []
+
+
+async def test_emit_survives_restart_before_delivery(
+    runtime_factory: RuntimeFactory,
+    backend: Any,
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "emit-restart.db"
+    first = runtime_factory(store)
+    backend.fail_messages = True
+    message = await first.emit("demo.thing_happened", {"name": "x", "kcal": 10})
+    assert await first.deliver_outbox() == 0
+    first.close()
+
+    backend.fail_messages = False
+    second = runtime_factory(store)
+    assert await second.deliver_outbox() == 1
+
+    events = backend.event_posts()
+    assert len(events) == 1
+    assert events[0]["id"] == message.id
+
+
+async def test_run_streams_a_command_and_posts_its_outcome(
+    runtime: AppRuntime, backend: Any, command: CommandFactory, sse: Callable[..., bytes]
+) -> None:
+    calls: list[dict[str, Any]] = []
+
+    @runtime.local_tool("demo.do_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        calls.append(call.args)
+        return {"ok": True}
+
+    cmd = command("demo.do_thing", args={"x": 1}, confidence=0.9)
+    backend.stream_body = sse(cmd)
+
+    task = asyncio.create_task(runtime.run())
+    try:
+        for _ in range(200):
+            if backend.outcome_posts():
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+    assert calls == [{"x": 1}]
+    assert backend.outcome_posts()[0]["payload"]["status"] == "executed"
+    assert any(request.url.path.endswith("/manifest") for request in backend.requests)
+
+
+async def test_run_waits_for_ppma_to_come_up_before_registering(
+    runtime: AppRuntime,
+    backend: Any,
+    command: CommandFactory,
+    sse: Callable[..., bytes],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An app started before PPMA keeps trying to register, then runs as usual."""
+    monkeypatch.setattr("ppma_bridge.sdk.runtime.INITIAL_BACKOFF", 0.01)
+    backend.manifest_down = 3
+
+    @runtime.local_tool("demo.do_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        return {"ok": True}
+
+    backend.stream_body = sse(command("demo.do_thing", args={}, confidence=0.9))
+    task = asyncio.create_task(runtime.run())
+    try:
+        for _ in range(300):
+            if backend.outcome_posts() or task.done():
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+    manifests = [r for r in backend.requests if r.url.path.endswith("/manifest")]
+    assert len(manifests) == 4
+    assert backend.outcome_posts()[0]["payload"]["status"] == "executed"
+
+
+async def test_confirm_racing_the_expiry_sweep_reports_one_outcome(
+    runtime: AppRuntime, backend: Any, command: CommandFactory, clock: ManualClock
+) -> None:
+    """A sweep that fires after a confirmed command runs must not add a second outcome."""
+
+    @runtime.local_tool("demo.ask_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        clock.advance(timedelta(seconds=11))
+        return {"done": True}
+
+    cmd = command("demo.ask_thing", args={}, confidence=1.0, expires_in=10)
+    await runtime._handle_command(cmd)
+    await runtime.confirm(cmd.id, accept)
+    await runtime._sweep_expired()  # the deadline passes mid-execution
+    await runtime.deliver_outbox()
+
+    outcomes = [p for p in backend.outcome_posts() if p["causation_id"] == cmd.id]
+    assert len(outcomes) == 1
+    assert outcomes[0]["payload"]["status"] == "executed"
+    with pytest.raises(KeyError):
+        await runtime.confirm(cmd.id, reject)
+
+
+async def test_terminal_command_cannot_be_finished_twice(
+    runtime: AppRuntime, command: CommandFactory
+) -> None:
+    @runtime.local_tool("demo.do_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        return {}
+
+    cmd = command("demo.do_thing", args={"x": 1}, confidence=0.9)
+    await runtime._handle_command(cmd)
+    record = runtime._store.get_command(cmd.space, cmd.id)
+    assert record is not None
+    assert record.state is CommandState.TERMINAL
+    assert not runtime._store.record_terminal(
+        cmd.space, cmd.id, "01J8Z0000000000000000000ZZ", "{}", CommandState.STARTED
+    )
+    assert [row[1] for row in runtime._store.pending_messages()] == [record.outcome_id]
+
+
+async def test_restart_with_started_local_command_is_not_rerun(
+    runtime_factory: RuntimeFactory,
+    backend: Any,
+    command: CommandFactory,
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "local.db"
+    first = runtime_factory(store)
+    cmd = command("demo.do_thing", args={"x": 1}, confidence=0.9)
+    assert first._store.insert_command_if_absent(
+        cmd.space, cmd.id, cmd.type, CommandState.NEW, cmd.model_dump_json(), None
+    )
+    assert first._store.claim(cmd.space, cmd.id, CommandState.NEW, CommandState.STARTED)
+    first.close()  # crash after the claim, mid-effect
+
+    second = runtime_factory(store)
+    calls: list[dict[str, Any]] = []
+
+    @second.local_tool("demo.do_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        calls.append(call.args)
+        return {}
+
+    await second._recover()
+    await second._handle_command(cmd)  # stream replay of the same command
+    await second.deliver_outbox()
+
+    assert calls == []
+    outcomes = [p for p in backend.outcome_posts() if p["causation_id"] == cmd.id]
+    assert outcomes[0]["payload"]["status"] == "failed"
+    assert outcomes[0]["payload"]["detail"] == "interrupted before commit; no effect applied"
+
+
+async def test_local_effect_commits_with_its_outcome(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    """Finding 1: a local effect and its terminal outcome commit in one transaction."""
+    with runtime.transaction() as conn:
+        conn.execute("CREATE TABLE demo_rows (id TEXT PRIMARY KEY)")
+
+    @runtime.local_tool("demo.do_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        db.execute("INSERT INTO demo_rows (id) VALUES (?)", (call.command_id,))
+        return {"ok": True}
+
+    cmd = command("demo.do_thing", args={"x": 1}, confidence=0.9)
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    assert _app_rows(runtime) == [cmd.id]
+    assert backend.outcome_posts()[-1]["payload"]["status"] == "executed"
+
+
+async def test_crash_between_local_effect_and_outcome_applies_no_effect(
+    runtime_factory: RuntimeFactory,
+    backend: Any,
+    command: CommandFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Finding 1: a crash writing the terminal outcome rolls back the local effect."""
+
+    class Boom(BaseException):
+        """A stand-in for a crash mid-commit."""
+
+    store_path = tmp_path / "atomic-crash.db"
+    first = runtime_factory(store_path)
+    with first.transaction() as conn:
+        conn.execute("CREATE TABLE demo_rows (id TEXT PRIMARY KEY)")
+
+    @first.local_tool("demo.do_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        db.execute("INSERT INTO demo_rows (id) VALUES (?)", (call.command_id,))
+        return {"ok": True}
+
+    def boom(*args: Any, **kwargs: Any) -> bool:
+        raise Boom("terminal write crashed")
+
+    monkeypatch.setattr(first._store, "write_terminal", boom)
+
+    cmd = command("demo.do_thing", args={"x": 1}, confidence=0.9)
+    with pytest.raises(Boom):
+        await first._handle_command(cmd)
+    first.close()
+
+    second = runtime_factory(store_path)
+
+    @second.local_tool("demo.do_thing")
+    def handler_after_recovery(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        raise AssertionError("a recovered local command must not re-run")
+
+    await second._recover()
+    await second.deliver_outbox()
+
+    assert _app_rows(second) == []
+    record = second._store.get_command(cmd.space, cmd.id)
+    assert record is not None
+    assert record.state is CommandState.TERMINAL
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "failed"
+    assert payload["detail"] == "interrupted before commit; no effect applied"
+
+
+async def test_local_handler_exception_rolls_back_and_reports_failed(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    """Finding 1: a local handler raising after a write leaves no effect and reports failed."""
+    with runtime.transaction() as conn:
+        conn.execute("CREATE TABLE demo_rows (id TEXT PRIMARY KEY)")
+
+    @runtime.local_tool("demo.do_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        db.execute("INSERT INTO demo_rows (id) VALUES (?)", (call.command_id,))
+        raise RuntimeError("boom")
+
+    cmd = command("demo.do_thing", args={"x": 1}, confidence=0.9)
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    assert _app_rows(runtime) == []
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "failed"
+    assert "boom" in payload["detail"]
+
+
+async def test_tool_rejects_local_effect(runtime: AppRuntime) -> None:
+    """Finding 1: tool() is only for none/external effects; local effects use local_tool()."""
+    with pytest.raises(ValueError, match="local_tool"):
+        runtime.tool("demo.do_thing")
+    with pytest.raises(ValueError, match="local_tool"):
+        runtime.tool("demo.ask_thing")
+
+
+async def test_local_tool_rejects_non_local_effect(runtime: AppRuntime) -> None:
+    """Finding 1: local_tool() rejects none/external manifest tools."""
+    with pytest.raises(ValueError, match=r"tool\(\)"):
+        runtime.local_tool("demo.sync_thing")
+    with pytest.raises(ValueError, match=r"tool\(\)"):
+        runtime.local_tool("demo.query_thing")
+
+
+async def test_invalid_app_args_rejected_before_asking(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    """Finding 2: args violating the tool schema are rejected on arrival, before any ask."""
+    calls: list[ToolCall] = []
+
+    @runtime.tool("demo.send_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        calls.append(call)
+        return {}
+
+    cmd = command("demo.send_thing", args={"to": ""}, confidence=1.0)
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    assert calls == []
+    assert runtime.pending_confirmations() == []
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "rejected"
+    assert payload["path"] == "auto"
+    assert payload["detail"].startswith("invalid args:")
+
+
+async def test_modify_with_invalid_args_stays_asking(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    """Finding 2: an invalid modify raises before claiming; the command stays asking."""
+    calls: list[ToolCall] = []
+
+    @runtime.tool("demo.send_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        calls.append(call)
+        return {"sent": True}
+
+    cmd = command("demo.send_thing", args={"to": "a"}, confidence=1.0)
+    await runtime._handle_command(cmd)
+    assert [item.command_id for item in runtime.pending_confirmations()] == [cmd.id]
+
+    with pytest.raises(jsonschema.ValidationError):
+        await runtime.confirm(cmd.id, modify({}))
+    assert calls == []
+    assert [item.command_id for item in runtime.pending_confirmations()] == [cmd.id]
+
+    await runtime.confirm(cmd.id, modify({"to": "x"}))
+    await runtime.deliver_outbox()
+
+    assert len(calls) == 1
+    assert calls[0].command_id == cmd.id
+    assert calls[0].args == {"to": "x"}
+    assert backend.outcome_posts()[-1]["payload"]["status"] == "modified"
+
+
+async def test_invalid_standard_args_rejected_on_arrival(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    """Finding 2: invalid standard-command args are rejected on arrival, never queued as an ask."""
+    seen: list[ToolCall] = []
+
+    @runtime.standard("ui.notify")
+    async def notify(call: ToolCall) -> dict[str, Any]:
+        seen.append(call)
+        return {}
+
+    cmd = command("ui.notify", args={"body": "no title"})
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    assert seen == []
+    assert runtime.pending_confirmations() == []
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "rejected"
+    assert payload["path"] == "auto"
+    assert payload["detail"].startswith("invalid args:")
+
+
+async def test_external_handler_receives_command_id(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    """Finding 3: every handler receives the command id in its ToolCall."""
+    calls: list[ToolCall] = []
+
+    @runtime.tool("demo.sync_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        calls.append(call)
+        return {"ok": True}
+
+    cmd = command("demo.sync_thing", args={"x": 1}, confidence=0.9)
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    assert len(calls) == 1
+    assert calls[0].command_id == cmd.id
+    assert calls[0].tool == "demo.sync_thing"
+    assert calls[0].args == {"x": 1}
+
+
+async def test_modify_on_finished_command_is_not_pending(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    """A finished command reports "not pending" before any edited args are validated."""
+
+    @runtime.tool("demo.send_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        return {"sent": True}
+
+    cmd = command("demo.send_thing", args={"to": "a"}, confidence=1.0)
+    await runtime._handle_command(cmd)
+    await runtime.confirm(cmd.id, reject)
+
+    with pytest.raises(KeyError):
+        await runtime.confirm(cmd.id, modify({}))
+
+
+async def test_emit_carries_a_correlation_id(runtime: AppRuntime) -> None:
+    message = await runtime.emit(
+        "demo.thing_happened", {"name": "x", "kcal": 10}, correlation_id="imp-1"
+    )
+    assert message.correlation_id == "imp-1"
+    plain = await runtime.emit("demo.thing_happened", {"name": "y", "kcal": 1})
+    assert plain.correlation_id is None
+
+
+async def test_emit_accepts_an_import_session(runtime: AppRuntime) -> None:
+    started = await runtime.emit(
+        "import.started", {"import_id": "imp-1", "source": "history"}, correlation_id="imp-1"
+    )
+    assert started.type == "import.started"
+    assert started.correlation_id == "imp-1"
+    finished = await runtime.emit("import.finished", {"import_id": "imp-1"}, correlation_id="imp-1")
+    assert finished.payload == {"import_id": "imp-1"}

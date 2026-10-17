@@ -1,0 +1,396 @@
+"""Durable local state for the runtime: command records, policy, stream cursor and outbox.
+
+One stdlib ``sqlite3`` file at ``store_path``. A terminal command's outcome envelope is written in
+the same transaction as its terminal marker and its outbox row, so a crash can never leave an
+applied command without a recoverable outcome (ARCHITECTURE.md §2). App events share that outbox:
+``enqueue_message`` writes an envelope on the caller's open transaction, so a state change and its
+event commit together. The store is synchronous and is only ever touched from the runtime's single
+event loop, so it needs no locking of its own.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+
+from ppma_contracts.manifest import PolicyEntry, PolicyOrigin
+
+
+class CommandState(StrEnum):
+    """Lifecycle of a durable command record (AGENTS.md §6.5)."""
+
+    NEW = "new"
+    ASKING = "asking"
+    STARTED = "started"
+    TERMINAL = "terminal"
+
+
+@dataclass(frozen=True)
+class CommandRecord:
+    """One durable command row, including the stored outcome once terminal."""
+
+    space: str
+    command_id: str
+    type: str
+    state: CommandState
+    command_json: str
+    expires_at: str | None
+    outcome_id: str | None
+    outcome_json: str | None
+
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS commands (
+    space        TEXT NOT NULL,
+    command_id   TEXT NOT NULL,
+    type         TEXT NOT NULL,
+    state        TEXT NOT NULL,
+    command_json TEXT NOT NULL,
+    expires_at   TEXT,
+    outcome_id   TEXT,
+    outcome_json TEXT,
+    PRIMARY KEY (space, command_id)
+);
+CREATE TABLE IF NOT EXISTS policy (
+    tool       TEXT PRIMARY KEY,
+    threshold  REAL NOT NULL,
+    always_ask INTEGER NOT NULL,
+    pinned     INTEGER NOT NULL,
+    origin     TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS outbox (
+    seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id TEXT NOT NULL UNIQUE,
+    space      TEXT NOT NULL,
+    payload    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS kv (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+
+def _to_record(row: sqlite3.Row) -> CommandRecord:
+    return CommandRecord(
+        space=row["space"],
+        command_id=row["command_id"],
+        type=row["type"],
+        state=CommandState(row["state"]),
+        command_json=row["command_json"],
+        expires_at=row["expires_at"],
+        outcome_id=row["outcome_id"],
+        outcome_json=row["outcome_json"],
+    )
+
+
+class Store:
+    """The runtime's durable state, backed by a single sqlite3 file."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(str(path))
+        self._conn.row_factory = sqlite3.Row
+        self._conn.executescript(_SCHEMA)
+        self._conn.commit()
+
+    def close(self) -> None:
+        """Close the underlying connection."""
+        self._conn.close()
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """Run a unit of work in one sqlite transaction, yielding the connection.
+
+        Raises ``RuntimeError`` when a transaction is already open (nesting is not supported).
+        Any ``BaseException`` rolls the transaction back and propagates; otherwise it commits. This
+        is how an app creates its own tables and writes its own state in the runtime's file, and how
+        the runtime commits a local effect together with its terminal outcome.
+        """
+        if self._conn.in_transaction:
+            raise RuntimeError("a transaction is already open; nesting is not supported")
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield self._conn
+        except BaseException:
+            self._conn.rollback()
+            raise
+        else:
+            self._conn.commit()
+
+    # ---------------------------------------------------------------- commands
+
+    def insert_command_if_absent(
+        self,
+        space: str,
+        command_id: str,
+        type_: str,
+        state: CommandState,
+        command_json: str,
+        expires_at: str | None,
+    ) -> bool:
+        """Insert a fresh command row; return ``False`` when ``(space, command_id)`` exists."""
+        with self._conn:
+            cursor = self._conn.execute(
+                "INSERT OR IGNORE INTO commands "
+                "(space, command_id, type, state, command_json, expires_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (space, command_id, type_, state.value, command_json, expires_at),
+            )
+        return cursor.rowcount == 1
+
+    def get_command(self, space: str, command_id: str) -> CommandRecord | None:
+        """Return the command row for ``(space, command_id)``, or ``None``."""
+        row = self._conn.execute(
+            "SELECT * FROM commands WHERE space = ? AND command_id = ?",
+            (space, command_id),
+        ).fetchone()
+        return _to_record(row) if row is not None else None
+
+    def claim(
+        self, space: str, command_id: str, from_state: CommandState, to_state: CommandState
+    ) -> bool:
+        """Atomically move a command from ``from_state`` to ``to_state``.
+
+        Returns ``False`` when the command is no longer in ``from_state`` (another path, e.g. the
+        expiry sweep or a concurrent confirmation, already took it). Every step that acts on a
+        command claims it first, so no command is acted on twice.
+        """
+        with self._conn:
+            cursor = self._conn.execute(
+                "UPDATE commands SET state = ? WHERE space = ? AND command_id = ? AND state = ?",
+                (to_state.value, space, command_id, from_state.value),
+            )
+        return cursor.rowcount == 1
+
+    def record_terminal(
+        self,
+        space: str,
+        command_id: str,
+        outcome_id: str,
+        outcome_json: str,
+        expected: CommandState,
+    ) -> bool:
+        """Atomically persist the terminal marker and enqueue the outbox outcome.
+
+        One transaction: a crash cannot leave a terminal command without its stored outcome, nor
+        an outbox row without its command terminal. Only a command still in ``expected`` becomes
+        terminal; otherwise nothing is written and ``False`` is returned, so a command never gets
+        a second outcome.
+        """
+        with self.transaction() as conn:
+            return self.write_terminal(conn, space, command_id, outcome_id, outcome_json, expected)
+
+    def write_terminal(
+        self,
+        conn: sqlite3.Connection,
+        space: str,
+        command_id: str,
+        outcome_id: str,
+        outcome_json: str,
+        expected: CommandState,
+    ) -> bool:
+        """Write the terminal marker and enqueue the outbox row on ``conn``, without committing.
+
+        Must run inside a caller-owned transaction (see :meth:`transaction`), so a local effect and
+        its outcome commit together. Returns ``False``, writing nothing, unless the command is still
+        in ``expected``.
+        """
+        cursor = conn.execute(
+            "UPDATE commands SET state = ?, outcome_id = ?, outcome_json = ? "
+            "WHERE space = ? AND command_id = ? AND state = ?",
+            (
+                CommandState.TERMINAL.value,
+                outcome_id,
+                outcome_json,
+                space,
+                command_id,
+                expected.value,
+            ),
+        )
+        if cursor.rowcount != 1:
+            return False
+        self.enqueue_message(conn, outcome_id, space, outcome_json)
+        return True
+
+    def commands_in_state(self, state: CommandState) -> list[CommandRecord]:
+        """Return every command currently in ``state``, oldest first."""
+        rows = self._conn.execute(
+            "SELECT * FROM commands WHERE state = ? ORDER BY rowid", (state.value,)
+        ).fetchall()
+        return [_to_record(row) for row in rows]
+
+    # ---------------------------------------------------------------- outbox
+
+    def enqueue_message(
+        self, conn: sqlite3.Connection, message_id: str, space: str, payload_json: str
+    ) -> None:
+        """Enqueue one envelope for delivery on ``conn``, without committing.
+
+        Events and ``command.outcome`` payloads share this outbox; ``message_id`` is the
+        envelope's own ``id``, so a retried delivery keeps the same id. Must run inside a
+        caller-owned transaction (see :meth:`transaction`), so a state change commits with its
+        event.
+        """
+        conn.execute(
+            "INSERT OR IGNORE INTO outbox (message_id, space, payload) VALUES (?, ?, ?)",
+            (message_id, space, payload_json),
+        )
+
+    def requeue_message(self, message_id: str, space: str, payload_json: str) -> None:
+        """Re-enqueue a stored envelope for redelivery (terminal command replay)."""
+        with self._conn:
+            self.enqueue_message(self._conn, message_id, space, payload_json)
+
+    def pending_messages(self) -> list[tuple[int, str, str, str]]:
+        """Return ``(seq, message_id, space, payload_json)`` for every undelivered message."""
+        rows = self._conn.execute(
+            "SELECT seq, message_id, space, payload FROM outbox ORDER BY seq"
+        ).fetchall()
+        return [(row["seq"], row["message_id"], row["space"], row["payload"]) for row in rows]
+
+    def delete_message(self, seq: int) -> None:
+        """Drop an outbox row once its POST succeeded."""
+        with self._conn:
+            self._conn.execute("DELETE FROM outbox WHERE seq = ?", (seq,))
+
+    # ---------------------------------------------------------------- policy
+
+    def seed_policy(self, entries: Iterable[PolicyEntry]) -> None:
+        """Insert manifest-default policy entries, never overwriting an existing row."""
+        with self._conn:
+            for entry in entries:
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO policy (tool, threshold, always_ask, pinned, origin) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (
+                        entry.tool,
+                        entry.threshold,
+                        int(entry.always_ask),
+                        int(entry.pinned),
+                        entry.origin.value,
+                    ),
+                )
+
+    def get_policy(self, tool: str) -> PolicyEntry | None:
+        """Return the policy entry for ``tool``, or ``None`` when the table has no row."""
+        row = self._conn.execute("SELECT * FROM policy WHERE tool = ?", (tool,)).fetchone()
+        if row is None:
+            return None
+        return PolicyEntry(
+            tool=row["tool"],
+            threshold=row["threshold"],
+            always_ask=bool(row["always_ask"]),
+            pinned=bool(row["pinned"]),
+            origin=PolicyOrigin(row["origin"]),
+        )
+
+    def all_policy(self) -> list[PolicyEntry]:
+        """Return every policy entry, ordered by tool name."""
+        rows = self._conn.execute("SELECT * FROM policy ORDER BY tool").fetchall()
+        return [
+            PolicyEntry(
+                tool=row["tool"],
+                threshold=row["threshold"],
+                always_ask=bool(row["always_ask"]),
+                pinned=bool(row["pinned"]),
+                origin=PolicyOrigin(row["origin"]),
+            )
+            for row in rows
+        ]
+
+    def upsert_policy(self, entry: PolicyEntry) -> None:
+        """Insert or replace a policy entry."""
+        with self._conn:
+            self.write_policy(self._conn, entry)
+
+    def write_policy(self, conn: sqlite3.Connection, entry: PolicyEntry) -> None:
+        """Insert or replace a policy entry on ``conn``, without committing.
+
+        Must run inside a caller-owned transaction (see :meth:`transaction`), so a batch of seeded
+        learned rows commits together.
+        """
+        conn.execute(
+            "INSERT INTO policy (tool, threshold, always_ask, pinned, origin) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(tool) DO UPDATE SET "
+            "threshold = excluded.threshold, always_ask = excluded.always_ask, "
+            "pinned = excluded.pinned, origin = excluded.origin",
+            (
+                entry.tool,
+                entry.threshold,
+                int(entry.always_ask),
+                int(entry.pinned),
+                entry.origin.value,
+            ),
+        )
+
+    # ---------------------------------------------------------------- kv / cursor
+
+    def get_value(self, key: str) -> str | None:
+        """Return a key/value setting, or ``None``."""
+        row = self._conn.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row is not None else None
+
+    def set_value(self, key: str, value: str) -> None:
+        """Set a key/value setting."""
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO kv (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+
+    # ---------------------------------------------------------------- id counter
+
+    def id_counter(self, app: str) -> int:
+        """The persisted deterministic-id counter for ``app`` (0 for a fresh store).
+
+        A restarted app seeds its :class:`ppma_bridge.sdk.ids.IdSource` from this, so it continues
+        above the ids it already minted instead of reusing a fresh-process counter.
+        """
+        row = self._conn.execute(
+            "SELECT value FROM kv WHERE key = ?", (f"id_counter:{app}",)
+        ).fetchone()
+        return int(row["value"]) if row is not None else 0
+
+    def set_id_counter(self, app: str, value: int) -> None:
+        """Persist the deterministic-id counter, joining any open transaction.
+
+        ``set_id_counter`` is called on every id mint. When a transaction is open (the runtime or an
+        app is committing state) the write joins it, so the counter commits with the work the id
+        belongs to; otherwise it commits immediately. A rolled-back transaction rolls the counter
+        back with it, so an id that was never committed may be minted again later.
+        """
+        key = f"id_counter:{app}"
+        if self._conn.in_transaction:
+            self._conn.execute(
+                "INSERT INTO kv (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, str(value)),
+            )
+        else:
+            with self._conn:
+                self._conn.execute(
+                    "INSERT INTO kv (key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (key, str(value)),
+                )
+
+    def get_last_event_id(self, space: str) -> str | None:
+        """Return the last processed SSE cursor for ``space``, or ``None``."""
+        return self.get_value(f"last_event_id:{space}")
+
+    def set_last_event_id(self, space: str, event_id: str) -> None:
+        """Persist the last processed SSE cursor for ``space``."""
+        self.set_value(f"last_event_id:{space}", event_id)
+
+    def clear_last_event_id(self, space: str) -> None:
+        """Forget a previous PPMA install's SSE resume cursor for ``space``."""
+        with self._conn:
+            self._conn.execute("DELETE FROM kv WHERE key = ?", (f"last_event_id:{space}",))
