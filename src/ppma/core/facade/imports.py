@@ -45,6 +45,11 @@ IMPORT_IDLE = "import_idle"
 PAGE = 200
 
 
+LATE_OPEN = "the import session was already opened by its finish"
+"""The rationale of the NOOP a late ``import.started`` records when its finish, handled first,
+already opened the session: scheduling, not a decision (#384)."""
+
+
 def import_key(import_id: str) -> str:
     """``imports/<import_id>``."""
     return f"{IMPORTS_PREFIX}{import_id}"
@@ -95,6 +100,11 @@ class Imports:
         # ``(space, version, trigger)``: the same hooks for a chunk commit a restart cut off.
         self._owed_hooks = owed_hooks
         self._open: dict[str, str] = {}
+        # Session markers recorded but not handled yet, by ``(space, import_id)``: the start's
+        # message and ledger position, and the finishes (#384). A finish that is handled first
+        # opens its session from here, and a recorded finish keeps a late start from reopening.
+        self._starts: dict[tuple[str, str], tuple[Message, int]] = {}
+        self._finishes: set[tuple[str, str]] = set()
 
     # ------------------------------------------------------------------ the flag
     def is_open(self, space: str) -> bool:
@@ -105,13 +115,16 @@ class Imports:
         """The open session's id, or ``None``."""
         return self._open.get(space)
 
-    def note_recorded(self, message: Message) -> None:
+    def note_recorded(self, message: Message, *, seq: int) -> None:
         """Track the session from the ledger append itself (before any handle runs)."""
+        import_id = str(message.payload.get("import_id", ""))
         if message.type == IMPORT_STARTED:
-            self._open[message.space] = str(message.payload.get("import_id", ""))
+            self._open[message.space] = import_id
+            self._starts[(message.space, import_id)] = (message, seq)
         elif message.type == IMPORT_FINISHED:
             # A finish for another id (stale, mistyped) leaves the open session holding.
-            self._release(message.space, str(message.payload.get("import_id", "")))
+            self._release(message.space, import_id)
+            self._finishes.add((message.space, import_id))
 
     def _release(self, space: str, import_id: str) -> None:
         """Drop the open flag when it is ``import_id``'s; another session's stays."""
@@ -161,18 +174,20 @@ class Imports:
         """Open the session: its record and the idle timer (one commit). A session that already
         has a record (its finish ran first and opened it, #384) is left as it is."""
         payload = ImportStartedPayload.model_validate(message.payload)
+        key = (space, payload.import_id)
+        self._starts.pop(key, None)
         existing = await self._commit.state.get(space, import_key(payload.import_id))
         if existing is not None:
             return await self._small_commit(
                 space,
                 [],
-                rationale=(
-                    f"import session {payload.import_id} is already {existing.value.get('status')}"
-                ),
+                rationale=LATE_OPEN,
                 trigger=message.id,
+                basis=(BasisRef("event", message.id), BasisRef("import", payload.import_id)),
             )
         now = self._commit.clock()
-        self._open[space] = payload.import_id
+        if key not in self._finishes:  # its finish is recorded: app events are not members
+            self._open[space] = payload.import_id
         value: dict[str, Any] = {
             "status": "open",
             "source": payload.source,
@@ -221,16 +236,18 @@ class Imports:
         """``import.finished``: close the session at this message's ledger position."""
         import_id = str(message.payload.get("import_id", ""))
         self._release(space, import_id)
-        if await self._commit.state.get(space, import_key(import_id)) is None:
+        key = (space, import_id)
+        opening = self._starts.get(key)
+        if opening is not None and opening[1] < seq:
             # Its ``import.started`` is recorded but not handled yet (the lock serialises the
-            # two, it does not order them): open the session from the ledger first (#384).
-            opening = await self._started_entry(space, import_id, before=seq)
-            if opening is not None:
-                await self.started(space, opening.message, seq=opening.seq)
-                self._release(space, import_id)
-        return await self.close(
-            space, import_id, close_seq=seq, trigger=message.id, causation=message
-        )
+            # two, it does not order them): open the session first (#384).
+            await self.started(space, opening[0], seq=opening[1])
+        try:
+            return await self.close(
+                space, import_id, close_seq=seq, trigger=message.id, causation=message
+            )
+        finally:
+            self._finishes.discard(key)
 
     async def idle(self, trigger: TimerTrigger) -> Handled:
         """The idle timer: re-arm while members keep arriving, else close at the ledger head."""
@@ -530,23 +547,6 @@ class Imports:
                     members.append(message)
             after = page[-1].seq
         return members
-
-    async def _started_entry(
-        self, space: str, import_id: str, *, before: int
-    ) -> LedgerEntry | None:
-        """The ``import.started`` of ``import_id`` recorded before ``before``, scanning back."""
-        upper = before - 1
-        while upper > 0:
-            lower = max(0, upper - PAGE)
-            page = await self._ledger.read(space, after=lower, limit=upper - lower)
-            for entry in reversed(page):
-                message = entry.message
-                if message.type == IMPORT_STARTED and (
-                    str(message.payload.get("import_id", "")) == import_id
-                ):
-                    return entry
-            upper = lower
-        return None
 
     async def _newest_member(
         self, space: str, *, started_seq: int, head: int

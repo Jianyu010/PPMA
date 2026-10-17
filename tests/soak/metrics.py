@@ -14,8 +14,9 @@ nothing acts on them yet. No dollar cost is measured, only counts.
 - ``failed_decisions``: triggers PPMA could not decide on (``failure`` ledger entries and decisions
   recording a failure; see ``checks.failed_triggers``).
 - ``empty_decisions``: decisions with activation ``noop``, except the noops that only record how
-  surface changes were coalesced into wakes (``SCHEDULING_NOOPS``: joined a running wake, or no
-  wake left due): how many of those a night has depends on timing.
+  surface changes were coalesced into wakes or an import's markers were ordered
+  (``SCHEDULING_NOOPS``: joined a running wake, no wake left due, an open its finish already did):
+  how many of those a night has depends on timing.
 - ``decisions``, ``commands``, ``events`` (app events and outcomes recorded) and
   ``asks_per_event``: ``asks / events``.
 - ``input_tokens``, ``output_tokens`` and ``wall_seconds``, for context.

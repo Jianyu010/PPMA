@@ -27,7 +27,7 @@ from ppma.core.expiry import ExpiryPolicy
 from ppma.core.facade.catch_up import CatchUp
 from ppma.core.facade.commits import Commit, decision
 from ppma.core.facade.events import PPMA_MISSION_REPORTED, Events, mission_message
-from ppma.core.facade.imports import IMPORT_IDLE, Imports
+from ppma.core.facade.imports import IMPORT_IDLE, LATE_OPEN, Imports
 from ppma.core.facade.recovery import Recovery
 from ppma.core.facade.timers import Timers
 from ppma.core.facade.wake import Wake
@@ -73,9 +73,10 @@ not a decision about the change (it is decided in the next wake round)."""
 NO_WAKE_DUE = "no wake is due"
 """The rationale of the NOOP a surface change records when an earlier wake already took its wake
 records: scheduling too."""
-SCHEDULING_NOOPS = frozenset({JOINED_WAKE, NO_WAKE_DUE})
-"""NOOP rationales that record how surface changes were coalesced into wakes, not a decision;
-how many a run has depends on timing."""
+SCHEDULING_NOOPS = frozenset({JOINED_WAKE, NO_WAKE_DUE, LATE_OPEN})
+"""NOOP rationales that record scheduling, not a decision: how surface changes were coalesced into
+wakes, or an ``import.started`` handled after its finish had opened the session. How many a run
+has depends on timing."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,7 +197,7 @@ class EpistemicCore:
         """Record an inbound app event; note an import session's start or end."""
         result = await self._committer.record_inbound(message)
         if not result.duplicate:
-            self._imports.note_recorded(message)
+            self._imports.note_recorded(message, seq=result.entry.seq)
         return Ingested(entry=result.entry, duplicate=result.duplicate)
 
     async def register_manifest(self, manifest: AppManifest) -> ManifestReceipt:
