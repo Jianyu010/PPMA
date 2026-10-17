@@ -89,9 +89,7 @@ class LinkStore:
                 raw = json.loads(path.read_text(encoding="utf-8"))
                 if not isinstance(raw, dict):
                     raise ValueError("link store must be a JSON object")
-                self.links = {
-                    key: SavedLink.model_validate(value) for key, value in raw.items()
-                }
+                self.links = {key: SavedLink.model_validate(value) for key, value in raw.items()}
             except (OSError, ValueError):
                 self.links = {}
 
