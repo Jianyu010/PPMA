@@ -145,6 +145,7 @@ def main() -> int:
         from ppma_bridge.connector_specs import ConnectorSpec, oauth_account
         from ppma_bridge.google.auth import AuthorizationError
         from ppma_bridge.google.oauth import authorize
+        from ppma_bridge.google.transport import ProxyConfigError
         from ppma_bridge.vault import Vault, VaultError
 
         installed = definitions()
@@ -166,7 +167,7 @@ def main() -> int:
                 )
             )
             configure(directory, args.app, spec)
-        except (AuthorizationError, VaultError) as exc:
+        except (AuthorizationError, VaultError, ProxyConfigError) as exc:
             parser.error(str(exc))
         except ValueError:
             parser.error("Invalid connector configuration; check the account name and options.")
