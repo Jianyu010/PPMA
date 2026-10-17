@@ -539,6 +539,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   after `update-branch`, and that `labeled` run shared the PR's OpenCode concurrency group, so it
   cancelled the new head's review; the head stayed unreviewed and the queue waited on it forever.
   A label other than `opencode-review` now runs in a group of its own.
+- 2026-10-17 — **Home orbit, plain Privacy, apps by name (#480, #478)**: once an app is linked,
+  PPMA's home shows the linked apps floating around the listening dot (connected: dashed line;
+  not: red line with a cross) beside the feed; linking and unlinking animate. Privacy shows a
+  warning when an engine or unlabelled events silently block PPMA, clearances as an app × label
+  grid and event kinds in plain words. The app picker names apps; linking by address is folded
+  away for developers. ☰ opens *What PPMA knows*: what you told PPMA, what it worked out (from
+  `about_me`), work at hand and done (dispatches). GUI only (`api/gui_assets/`); no route or
+  contract change.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
@@ -588,6 +596,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   the backup in `<picked>/ppma-backup`, writes `backup_dir` into `desktop.json` and restarts the
   sidecar (the old folder comes back if PPMA does not start). Preview shows no backup and exports
   nothing. Restore stays `ppma restore` (server stopped). No contract change.
+- 2026-10-17 — **Backup review follow-ups (#496, #509)**: the desktop shell reads a `desktop.json`
+  that is not a JSON object (`null`, a list, broken JSON) as no settings instead of failing to start
+  (`sidecar.parseConfig`), and the page's same-disk answer is unknown, not "same disk", for an
+  ejected volume: a missing folder whose parent is missing too, or a missing entry of `/Volumes`,
+  `/mnt`, `/media`, `/media/<user>` or `/run/media/<user>`. The move (`desktop/backup.js`
+  `applyMove`) puts the old folder back on any failed or throwing restart. No contract change;
+  ARCHITECTURE.md has no desktop-config section to update.
 
 - 2026-10-17 — **Availability review fixes (#404)**: transition writes release the projection
   lock; polls stay serialized. Local settle retries observation errors and times out on

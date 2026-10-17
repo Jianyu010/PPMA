@@ -168,8 +168,23 @@ function staleLockReason(output, port) {
   return `${who} is still running and holds PPMA's data in ${dir}, but it no longer answers on port ${port}. ${how}, then reopen PPMA.`;
 }
 
+/**
+ * desktop.json's settings: the parsed object, or `{}` when the text is not a JSON object (`null`,
+ * a string, a list, or no JSON at all), so a hand-edited or truncated file never stops the shell
+ * from starting. Moving the backup still refuses to rewrite such a file (backup.writeBackupDir).
+ */
+function parseConfig(text) {
+  try {
+    const parsed = JSON.parse(text);
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 module.exports = {
   AUTH_MODES,
+  parseConfig,
   authMode,
   desktopAgent,
   serveArgs,

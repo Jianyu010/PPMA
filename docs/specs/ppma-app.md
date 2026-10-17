@@ -13,10 +13,11 @@ these routes answer with these shapes, and the GUI works with no GUI change.**
 
 | Screen | How you get there | What it does |
 |---|---|---|
-| **Feed** (home) | opening PPMA | PPMA's notices, questions and briefs, newest first, questions that need you on top. Answer, dismiss, "Why?". Empty state on day one: "PPMA is listening" + *Link your apps*. |
+| **Feed** (home) | opening PPMA | PPMA's notices, questions and briefs, newest first, questions that need you on top. Answer, dismiss, "Why?". Empty state on day one: "PPMA is listening" + *Link your apps*. Once an app is linked (#480), the home splits: left, the listening dot with each linked app floating around it on a line (dashed and flowing when connected, red with a cross when not; a new app grows out of the dot, an unlinked one sinks into it, the rest glide to new places); right, the feed. Below 900 px the orbit stacks above the feed; reduced motion keeps the apps still. |
+| **What PPMA knows** | ☰ (top-left) | Read-only (#480): *What you told PPMA* (`about_me` statements with origin `user`), *What PPMA has worked out* (origin `app`, tagged "From your apps", and `inferred`, tagged "Noticed", each with a confidence bar), *Work at hand* (dispatches queued/running/reviewing) and *Work done* (the last 10 finished). Owner routes `GET /v0/spaces/me/memory/views[/about_me]` and `GET /v0/spaces/me/dispatches`. |
 | **Configure your model** | gear (bottom-left) → first item | Main agent: *Claude Code*, *Codex*, *opencode* (logged-in local CLIs) or *API: URL + API key* (+ model). Save, Test connection, status light. Checkbox *Include a System-1 model* → its own URL + key + model. |
-| **Link your apps** | gear → second item | Gray dashed `+` tile. `+` lists compatible apps (this computer, network, bridge connectors) or *Add by address*. Each linked app is a tile with a light: 🟢 connected, 🟠 disconnected, 🔴 not supported. Tile → details, Unlink. |
-| **Privacy** | gear → third item | *Questions for you*: each pending flow as an ask-once question ("Allow health details in Calendar?" *Allow fully* / *Never*). *What each app may receive*: the pinned clearances (Allowed / Never / Ask me) and *Add*. *How sensitive each event is*: every registered event type with its label (the app's, or the owner's choice). *What your AI engines may see*: per configured engine, its trust level and cleared labels. |
+| **Link your apps** | gear → second item | Gray dashed `+` tile. `+` lists compatible apps by name (this computer, network, bridge connectors); a description that is only event types reads as words ("Tells PPMA when: event added, …"). Linking by address is folded away as *Can't find your app? Link it by address (for developers)* (#478). Each linked app is a tile with a light: 🟢 connected, 🟠 disconnected, 🔴 not supported. Tile → details, Unlink. |
+| **Privacy** | gear → third item | A warning when the setup silently blocks PPMA (an engine not cleared for labels the linked apps' events carry; apps that declare no sensitivity). *Questions for you*: each pending flow as an ask-once question ("Allow health details in Calendar?" *Allow fully* / *Never*). *What each app may receive*: a grid, one row per app, columns Health / Financial / Personal, each cell *Ask me* / *Allowed* / *Never*, with "N held" where flows wait (#480). *What kind of information each event is*: every registered event type, grouped by app, with its kind (the app's, or the owner's choice; undeclared reads "Not said: all three"). *What your AI engines may see*: per configured engine, its trust level and cleared labels. |
 | **Import** | gear → fourth item | A dashed drop zone (or *choose a file*) and the formats PPMA reads (calendar, spreadsheet, notes, PPMA backup), then past imports with status (queued / importing / done / failed) and how many facts came in. |
 | **Backup and export** | gear → fifth item | *Export*: *Export as zip* downloads the space, with a plain warning that the zip is not encrypted. *Automatic backup*: the last run (when, worked or failed and why, which copy stands), the location, and whether it is on the same disk as PPMA's data; in the desktop app, *Move to another disk…*. How to restore (`ppma restore`). |
 
@@ -234,7 +235,9 @@ BackupStatus { location, interval_s, last: {at, outcome: ok | failed, copy, ppma
   (`window.ppmaShell.backupDisk(location)`: `{same_disk, movable, reason}`; same disk = the
   directories share a device number with `~/.local/share/ppma`, a folder not made yet counting
   as its parent's) and warns when it is. `same_disk` is `null` (unknown) when the location's
-  folder and its parent are both missing (an ejected volume) or when the shell did not start the
+  folder and its parent are both missing (an ejected volume), when the location is itself a
+  missing entry of a folder that holds mount points (`/Volumes/X`, `/mnt/X`, `/media/<user>/X`),
+  or when the shell did not start the
   PPMA it talks to (that one may run with another `--data-dir`); the page then shows the general
   hint, as in a browser, where it says what a same-disk copy means and names `--backup-dir`.
   When the backup can't be moved, the page shows the shell's `reason`.
@@ -256,6 +259,6 @@ BackupStatus { location, interval_s, last: {at, outcome: ok | failed, copy, ppma
 
 ## 4. Not in v0
 
-Native OS notifications for urgent cards (#285 follow-up), "What PPMA knows" (memory views),
+Native OS notifications for urgent cards (#285 follow-up), editing a statement in "What PPMA knows",
 engine routing / budgets (#156, #157), onboarding beyond the empty state,
 Windows installer and a signed `.dmg` (#284 step 2).
