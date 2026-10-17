@@ -82,6 +82,26 @@ one; it checks the copy before it writes anything. A backup holds your data unen
 does: keep it where you would keep the data itself. Copying `~/.local/share/ppma` by hand is a
 valid backup only while PPMA is stopped (a live database file can be caught mid-write).
 
+## Native Windows: Claude Code or Codex CLI (developer mode)
+
+After installing `uv` and signing into the native Windows `claude` or `codex` CLI,
+run from this checkout in PowerShell:
+
+```powershell
+.\scripts\serve-windows-cli.ps1 -Provider claude-code -AllowUnsandboxedCli
+# or
+.\scripts\serve-windows-cli.ps1 -Provider codex -AllowUnsandboxedCli
+```
+
+Then use `http://127.0.0.1:8765/app/` → *Configure your model* → choose
+Claude Code or Codex → **Save** → **Test connection**. The model can be
+switched while PPMA is running. **Security:** Windows native CLI process
+isolation is not implemented yet, so the script deliberately requires an
+explicit unsandboxed opt-in. Use it only for trusted local development;
+normal CLI execution remains fail-closed. Details and Windows host
+validation: [HyperAgent runtime settings](docs/specs/hyperagent-runtime-settings.md)
+and [#466](https://github.com/Jianyu010/PPMA/issues/466).
+
 ## Run the fake backend
 
 ```bash
