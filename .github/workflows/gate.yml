@@ -18,8 +18,9 @@
 #   review of that head is clean (and no Codex P0/P1 is open); otherwise it stays pending. A `hold`
 #   label change or a draft conversion re-evaluates it (guard), and so does a manual dispatch from
 #   main with the PR number; a 15-minute sweep re-checks the PRs it posted (late Codex threads).
-# - merge: the merger (ADR-0021 Amendment 3 point 2, #441; scripts/ci_merge.py). After any event
-#   that can turn a gate green, and on the 15-minute sweep, it merges the oldest open PR whose
+# - merge: the merger (ADR-0021 Amendment 3 point 2, #441; scripts/ci_merge.py). On successful
+#   PR-tier1/review completions, explicit approval/dispatch, and the 15-minute sweep, it merges
+#   the oldest open PR whose
 #   `merge-gate` is green and that contains main, then updates the next green PR that is behind
 #   main (one at a time, label `merge-queue`). Drafts and `hold` are skipped; a PR that changes
 #   CI-sensitive files, ADRs or the invariants merges only with `ready`; a PR that conflicts with
@@ -186,7 +187,10 @@ jobs:
       ${{ !cancelled() && (github.event_name == 'schedule'
       || (github.event_name == 'workflow_dispatch'
           && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
-      || (github.event_name == 'workflow_run' && github.event.action == 'completed')
+      || (github.event_name == 'workflow_run'
+          && github.event.action == 'completed'
+          && github.event.workflow_run.conclusion == 'success'
+          && contains(fromJSON('["pull_request","pull_request_target"]'), github.event.workflow_run.event))
       || (github.event_name == 'pull_request_target'
           && contains(fromJSON('["labeled","unlabeled","ready_for_review"]'), github.event.action))) }}
     runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
