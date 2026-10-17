@@ -3,7 +3,7 @@ name = "ppma-gcal"
 version = "0.1.0"
 description = "Independent Google Calendar connector for PPMA."
 requires-python = ">=3.12"
-dependencies = ["ppma-bridge[host]>=0.1.0", "ppma-contracts>=0.5.0", "pydantic>=2.9"]
+dependencies = ["ppma-bridge[host]>=0.1.0", "ppma-contracts>=0.6.0", "pydantic>=2.9"]
 
 [project.entry-points."ppma.connectors"]
 gcal = "ppma_gcal:definition"

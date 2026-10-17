@@ -68,7 +68,16 @@ class Catalog:
         except (OSError, ValueError):
             logger.warning("Invalid connector configuration; existing connectors stay running.")
             return
-        installed = definitions()
+        try:
+            installed = definitions()
+        except Exception as exc:
+            warning = ("discovery", type(exc).__name__)
+            if warning not in self._warned:
+                logger.warning(
+                    "Connector discovery failed (%s); existing connectors stay running.", warning[1]
+                )
+                self._warned.add(warning)
+            return
         for name, spec in configs.items():
             if name not in installed:
                 continue
@@ -83,7 +92,7 @@ class Catalog:
                 if self.vault is None:
                     self.vault = Vault(self.directory / "vault")
                 definition = installed[name]
-                host = HostedConnector(
+                host = await HostedConnector.create(
                     definition,
                     spec,
                     self.directory / "connectors" / name / _identity(spec),

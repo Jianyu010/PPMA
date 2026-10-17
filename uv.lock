@@ -911,7 +911,7 @@ requires-dist = [
     { name = "jsonschema", specifier = ">=4.23" },
     { name = "keyring", marker = "extra == 'host'", specifier = ">=25" },
     { name = "ppma-contracts", specifier = ">=0.3.0" },
-    { name = "ppma-contracts", marker = "extra == 'host'", specifier = ">=0.5.0" },
+    { name = "ppma-contracts", marker = "extra == 'host'", specifier = ">=0.6.0" },
     { name = "pydantic", specifier = ">=2.9" },
     { name = "uvicorn", marker = "extra == 'host'", specifier = ">=0.30" },
 ]
