@@ -189,8 +189,9 @@ jobs:
           && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
       || (github.event_name == 'workflow_run'
           && github.event.action == 'completed'
-          && github.event.workflow_run.conclusion == 'success'
-          && contains(fromJSON('["pull_request","pull_request_target"]'), github.event.workflow_run.event))
+          && contains(fromJSON('["pull_request","pull_request_target"]'), github.event.workflow_run.event)
+          && (github.event.workflow_run.conclusion == 'success'
+              || github.event.workflow_run.name == 'OpenCode Review'))
       || (github.event_name == 'pull_request_target'
           && contains(fromJSON('["labeled","unlabeled","ready_for_review"]'), github.event.action))) }}
     runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code

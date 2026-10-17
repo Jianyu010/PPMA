@@ -22,24 +22,21 @@ jobs:
     runs-on: [self-hosted, ppma-ci] # hp-laptop bridge while hosted runners are blocked (#342)
     timeout-minutes: 5
     steps:
-      # An unreachable GitHub origin otherwise costs two ~135s git fetch timeouts
-      # before the PR rules or tests can even start. Fail closed, then retry CI.
+      # A short diagnostic: HTTP connectivity and git fetch can use different
+      # proxies and the outage can recover during checkout's retries. The real
+      # checkout remains required and fail-closed; this probe is not admission.
       - name: GitHub connectivity preflight
         if: ${{ runner.environment == 'self-hosted' }}
         timeout-minutes: 1
         shell: bash
         run: |
-          for attempt in 1 2 3; do
-            if curl -fsSIL --connect-timeout 5 --max-time 8 \
-              -o /dev/null https://github.com/; then
-              exit 0
-            fi
-            if [ "$attempt" -lt 3 ]; then sleep 2; fi
-          done
-          echo "::error::Runner cannot reach github.com:443; check DNS/proxy/egress"
-          exit 1
+          if ! curl -fsSIL --connect-timeout 3 --max-time 6 \
+            -o /dev/null https://github.com/; then
+            echo "::warning::GitHub HTTPS probe failed; checkout will retry or fail closed"
+          fi
 
       - uses: actions/checkout@v7
+        id: checkout
         with:
           fetch-depth: 0
 
@@ -48,7 +45,7 @@ jobs:
         run: python3 scripts/ci_hygiene.py
 
       - name: Install gitleaks
-        if: ${{ !cancelled() && runner.environment == 'github-hosted' }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && runner.environment == 'github-hosted' }}
         env:
           GITLEAKS_VERSION: 8.30.1
           GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
@@ -60,7 +57,8 @@ jobs:
           echo "/tmp/gitleaks" >> "$GITHUB_PATH"
 
       - name: Secrets in the PR's commits (gitleaks)
-        if: ${{ !cancelled() }}
+        # Never scan a stale self-hosted workspace if the current fetch failed.
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: >-
           gitleaks git --no-banner --redact --exit-code 1
           --log-opts="--no-merges origin/${{ github.event.pull_request.base.ref }}..HEAD"
