@@ -87,6 +87,11 @@ class Sanitize(unittest.TestCase):
                                        "problem": "p"}]}, {})[1][0]
         self.assertIsNone(rp.MARKER_RE.search(f["path"]))
 
+    def test_scoped_paths_still_anchor(self):
+        anchored, _, _ = rp.validate({"findings": [finding(path="web/@types/x.ts", line=11)]},
+                                     {"web/@types/x.ts": {11}})
+        self.assertEqual([f["path"] for f in anchored], ["web/@types/x.ts"])
+
     def test_email_like_text_is_kept(self):
         self.assertEqual(rp.clean("a@b.com"), "a@b.com")
 

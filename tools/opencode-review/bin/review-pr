@@ -437,6 +437,13 @@ def clean(value: object, limit: int = MAX_FIELD) -> str:
     return text[:limit] + ("…" if len(text) > limit else "")
 
 
+def clean_path(value: object) -> str:
+    """A model-supplied path, kept exact for anchoring (`@types/x.ts` must still match) but unable
+    to carry a marker or a new line into the body, where it is rendered inside backticks."""
+    text = re.sub(r"[\r\n`]", "", str(value or "")).strip().lstrip("/")
+    return text.replace("<!--", "&lt;!--")[:400]
+
+
 def validate(data: dict, valid_lines: dict[str, set[int]]) -> tuple[list[dict], list[dict], int]:
     """Split findings into (anchored, unanchored); count dropped malformed ones."""
     anchored, unanchored, dropped, seen = [], [], 0, set()
@@ -456,7 +463,7 @@ def validate(data: dict, valid_lines: dict[str, set[int]]) -> tuple[list[dict], 
         elif disposition not in DISPOSITIONS:
             disposition = "suggestion"
         finding = {
-            "path": clean(item.get("path"), 400).lstrip("/"),  # rendered in the body like any field
+            "path": clean_path(item.get("path")),
             "severity": severity,
             "disposition": disposition,
             "category": category if category in CATEGORIES else "bug",
