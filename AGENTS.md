@@ -510,6 +510,16 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   stdout/stderr through `desktop/logfile.js` instead of handing it the file, and rotates `ppma.log`
   at 5 MB, keeping 5 files (`ppma.log`, `.1`…`.4`); a log already past the limit rotates on start.
   Same location and content; no new dependency.
+- 2026-10-17 — **Automatic backup and `ppma restore` (#461, ADR-0035 §2)**: `ppma serve` backs the
+  default path up into `<data dir>-backup` (`~/.local/share/ppma-backup`; `--backup-dir DIR|none`,
+  desktop `backup_dir`) every `--backup-interval` (300 s) when something was committed since the
+  last copy. One copy, create then swap: a new copy (SQLite online backup, the file store with
+  unchanged blobs hard-linked, a manifest of version, schema, spaces and hashes) is checked, then
+  made current by replacing `state.json`; a failed run keeps the old copy. After a version change
+  the previous version's copy stays until the new one ran 7 days with a backup. `ppma backup
+  <path>` copies elsewhere; `ppma restore <path>` fills an empty data dir no server holds and
+  refuses a newer PPMA's backup. Storage makes the copy (`storage.adapters.backup`), the Runtime's
+  `runtime.timers.backup` says when; `/_local/status` has `backup`. Agents cannot read the backup.
 
 - 2026-10-17 — **Export (#462, ADR-0035 point 1)**: `ppma export <path> [--space me]` and the
   loopback, owner-only `GET /_local/export` write a space as a plaintext zip of JSON and files:
@@ -692,6 +702,7 @@ make contracts                       # re-export contracts/generated/ (contracts
 uv run ppma serve                    # the real path: SQLite in ~/.local/share/ppma (--data-dir DIR)
 uv run ppma serve --agent claude-code --agent-clear health,personal  # what the engine may see (ADR-0033)
 uv run ppma serve --profile fake     # local backend: v0 Core on the fake agent (app-dev mock)
+uv run ppma backup DIR | restore DIR  # copy the data dir / restore into an empty one (#461)
 open http://127.0.0.1:8765/app/      # PPMA's GUI, served by that backend (?sample=1 for samples)
 PPMA_SOURCE=. sh scripts/install.sh  # install this tree as the desktop app (macOS/Linux)
 make hygiene | secrets               # tier 1 PR rules (needs gh) / secrets scan (needs gitleaks)

@@ -55,12 +55,32 @@ answers.
 |---|---|
 | `~/.config/ppma/desktop.json` | `port`, `auth`, `agent` and the path to `ppma`; an upgrade keeps your port, auth and agent |
 | `~/.local/share/ppma/` | PPMA's data: `ppma.sqlite` (ledger and state), `files/` (imports), `sandbox/` |
+| `~/.local/share/ppma-backup/` | PPMA's automatic backup: one copy, refreshed about every 5 minutes when something changed |
 | `~/Library/Logs/PPMA/ppma.log` (macOS) | the background PPMA's log, if the app says it couldn't start |
 
 Re-run the same command to upgrade. To uninstall, pass `--uninstall` (`… | sh -s -- --uninstall`, or
 `sh scripts/install.sh --uninstall`). That removes the app and the `ppma` command and keeps
 `~/.config/ppma` (your settings) and `~/.local/share/ppma` (your data). A signed `.dmg` and a Windows installer built on release
 tags come later (#284).
+
+### Backup and restore
+
+While it runs, PPMA backs itself up into `~/.local/share/ppma-backup/` about every 5 minutes, when
+something changed since the last copy (#461, ADR-0035). A new copy is written next to the old one,
+checked, and only then takes its place, so a failed or interrupted backup leaves the last good copy
+as it was. After an upgrade, the copy the previous version made is kept for 7 days as well.
+`ppma serve --backup-dir <dir>` (or `"backup_dir"` in `desktop.json`) puts it elsewhere and
+`--backup-dir none` turns it off; `/_local/status` shows the last backup and its result.
+
+```bash
+ppma backup /Volumes/USB/ppma-backup     # one copy elsewhere, now (PPMA may be running)
+ppma restore ~/.local/share/ppma-backup  # into an empty data directory, with PPMA stopped
+```
+
+`ppma restore` takes a backup made by the same or an older PPMA and refuses one made by a newer
+one; it checks the copy before it writes anything. A backup holds your data unencrypted, as PPMA
+does: keep it where you would keep the data itself. Copying `~/.local/share/ppma` by hand is a
+valid backup only while PPMA is stopped (a live database file can be caught mid-write).
 
 ## Native Windows: Claude Code or Codex CLI (developer mode)
 
