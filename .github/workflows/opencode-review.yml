@@ -37,8 +37,8 @@ permissions:
 concurrency:
   # One review per PR (or per branch for pushes) at a time; a newer commit cancels the older run.
   # A label other than `opencode-review` reviews nothing, so it gets a group of its own: in the
-  # PR's group it would cancel a running review (the merger labels `merge-queue` right after it
-  # updates a branch, which left that head unreviewed and the queue stuck, #515).
+  # PR's group it would cancel a running review (the merger labels `merge-queue` around a branch
+  # update, which left that head unreviewed and the queue stuck, #515).
   group: >-
     opencode-review-${{ github.repository }}-${{ github.event_name == 'push'
     && format('push-{0}', github.ref)

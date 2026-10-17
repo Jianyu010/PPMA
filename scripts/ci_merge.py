@@ -16,12 +16,13 @@ One run looks at every open PR into ``main`` and takes at most one step of a sma
   a tier-1 run that starts again on a green head (a re-run, a hygiene re-check after an edit) no
   longer sets the gate pending (#500), so the merger reads the checks itself;
 - **update**: then (or when nothing could merge) the oldest eligible PR with a green
-  ``merge-gate`` that is behind ``main`` gets ``update-branch``, the label ``merge-queue``, and is
-  the front of the queue: its new head is judged again by tier 1 and the review (or a person's
-  ``ready``), and no other PR is updated while the front is waiting. Merges do not wait for the
-  front: a PR that is already green and up to date merges at once (the front is then updated
-  again), so a front that is never judged cannot hold green PRs back. A front that is no longer
-  eligible, or whose gate failed, leaves the queue;
+  ``merge-gate`` that is behind ``main`` gets the label ``merge-queue`` (first, so an updated
+  branch is never unmarked, #521), then ``update-branch``, and is the front of the queue: its
+  new head is judged again by tier 1 and the review (or a person's ``ready``), and no other PR
+  is updated while the front is waiting. Merges do not wait for the front: a PR that is already
+  green and up to date merges at once (the front is then updated again), so a front that is
+  never judged cannot hold green PRs back. A front that is no longer eligible, or whose gate
+  failed, leaves the queue;
 - **conflict**: a PR (not a draft, no ``hold``) that conflicts with ``main`` runs no tier 1 at
   all (GitHub starts no ``pull_request`` workflow for it), so it gets one comment per head asking
   for ``main`` to be merged in, whatever its gate says;
@@ -275,6 +276,13 @@ def apply(gh: GitHub, steps: list[Step], run_url: str, *, dispatch_release: bool
                 except urllib.error.HTTPError as exc:  # the daily schedule releases it anyway
                     print(f"merge: could not dispatch {RELEASE_WORKFLOW} ({exc.code})")
         elif step.action == "update":
+            # Mark the front before moving it: an updated branch without the marker would let
+            # the next run update a second PR while this one is judged again (#521).
+            try:
+                gh.call("POST", f"/issues/{n}/labels", {"labels": [QUEUE]})
+            except urllib.error.HTTPError as exc:  # nothing moved; the next run tries again
+                print(f"update: could not label #{n} {QUEUE} ({exc.code}); not updated")
+                continue
             try:
                 gh.call("PUT", f"/pulls/{n}/update-branch", {"expected_head_sha": step.sha})
             except urllib.error.HTTPError as exc:
@@ -284,8 +292,10 @@ def apply(gh: GitHub, steps: list[Step], run_url: str, *, dispatch_release: bool
                     REFUSED_MARK.format(action="update", sha=step.sha),
                     f"The merger could not update the branch ({exc.code}). [Run]({run_url})",
                 )
-                continue
-            gh.call("POST", f"/issues/{n}/labels", {"labels": [QUEUE]})
+                try:
+                    gh.call("DELETE", f"/issues/{n}/labels/{QUEUE}")
+                except urllib.error.HTTPError as unqueue:
+                    print(f"update: could not remove {QUEUE} from #{n} ({unqueue.code})")
         elif step.action == "conflict":
             _comment_once(
                 gh,
