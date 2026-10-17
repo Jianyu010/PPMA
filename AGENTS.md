@@ -509,6 +509,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   versioned zip. `--cassette` defaults to `<data dir>/cassettes/`, and recording into a git work
   tree needs `--synthetic`. Encryption inside PPMA, forgetting, raw payload expiry and the other
   copy rules are deferred with named triggers. Implementation: #461, #462, #463, #464.
+- 2026-10-17 — **Flow policy follow-ups (#437, ADR-0033)**: pinning a pair to `full` that PPMA
+  held commands for (pending, or `deny` before) commits a `flow_cleared` wake record in the same
+  decision (text names the pair and what was held); the owner route asks the Runtime to queue it
+  (`Runtime.wake_due`, also used on restart), so the Commander decides again on held work. `deny`
+  and `ask` never wake. Over-blocking is measured: every rule-13 hold is a `flow_hold` basis ref
+  (`<label>/<target>`, `ask|deny`), `/_local/status.flow` counts holds per pair and the engine's
+  `NotClearedError` refusals per task (`TallyAgent` `not_cleared`), and the soak report carries
+  `flow_holds` and `engine_refusals`. North contract unchanged.
 - 2026-10-17 — **The merger (#441, ADR-0021 Amendment 3 point 2)**: `gate.yml`'s `merge` job
   (`scripts/ci_merge.py`, main's code on `ppma-gate`) runs after gate events and every 15 minutes and takes
   one step of a small queue: merge the oldest eligible PR whose `merge-gate` is green and that
@@ -553,6 +561,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `Exporter` (`runtime/observe/export.py`) reads one state snapshot, then the ledger up to the head
   after it; the command opens the data directory without its lock, so it runs next to a server.
   Token hashes are left out. Format: `docs/specs/export-format.md`. No contract change.
+- 2026-10-17 — **Cassettes stay out of checkouts (#463, ADR-0035 copy rules)**: with no
+  `--cassette`, `--inference record` writes `<data dir>/cassettes/<UTC stamp>.json` (`0700`); a
+  `--cassette` inside a git work tree (a `.git` directory or file above it) is refused unless
+  `--synthetic` marks the run's data as made up, which the cassette's header records (`synthetic`;
+  a real run reusing it makes it real). `replay` still names its cassette; the fake profile still
+  needs one to record. `make soak` passes `--synthetic`.
 
 ## 3. Read before working
 
@@ -733,6 +747,7 @@ PPMA_SOURCE=. sh scripts/install.sh  # install this tree as the desktop app (mac
 make hygiene | secrets               # tier 1 PR rules (needs gh) / secrets scan (needs gitleaks)
 make nightly                         # tier 5 locally: tier 1 on main
 uv run ppma export me.zip            # the owner's readable copy of space `me` (plaintext zip)
+uv run ppma serve --agent claude-code --inference record  # cassette in <data dir>/cassettes/ (#463)
 make soak [SOAK_ARGS=...]            # live soak (claude-code, spends tokens; --max-calls N caps it); report in .ppma/soak/
 uv run pytest -m live                # live-model system tests (needs an agent; never in PR CI)
 ```

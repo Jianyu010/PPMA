@@ -116,6 +116,9 @@ def summary(report: dict[str, Any]) -> str:
         f"correction_rate={metrics['correction_rate']} retries={metrics['retries']} "
         f"failed_asks={metrics['failed_asks']} failed_decisions={metrics['failed_decisions']} "
         f"empty_decisions={metrics['empty_decisions']} asks_per_event={metrics['asks_per_event']}",
+        f"  flow_holds={metrics.get('flow_holds', 0)} (ask {metrics.get('flow_holds_ask', 0)}, "
+        f"deny {metrics.get('flow_holds_deny', 0)}) "
+        f"engine_refusals={metrics.get('engine_refusals', 0)}",
     ]
     for check in report["checks"]:
         if not check["ok"]:
