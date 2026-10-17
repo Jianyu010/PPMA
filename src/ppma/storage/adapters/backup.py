@@ -206,12 +206,16 @@ class BackupRoot:
             return None
 
     def _sweep(self, state: dict[str, Any]) -> None:
-        """Remove cut-off runs and copies ``state.json`` no longer names (only ours)."""
+        """Remove cut-off runs, copies ``state.json`` no longer names and the temporary file a
+        cut-off ``_write_state`` left (only ours)."""
         if not self.root.is_dir():
             return
         previous = state.get("previous")
         keep = {state.get("current"), previous.get("copy") if isinstance(previous, dict) else None}
         for child in self.root.iterdir():
+            if child.is_file() and child.name.startswith(f".{STATE}."):
+                child.unlink(missing_ok=True)
+                continue
             ours = child.name.startswith(_NEW_PREFIX) or (
                 _COPY.match(child.name) is not None and (child / MANIFEST).is_file()
             )

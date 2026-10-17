@@ -335,3 +335,17 @@ async def test_restore_writes_the_database_last(
             ppma_version="1.0.0",
         )
     assert not (target / "ppma.sqlite").exists()  # no database without its files
+
+
+@pytest.mark.anyio
+async def test_a_state_file_a_cut_off_write_left_is_swept(tmp_path: Path, data: Path) -> None:
+    await _schema(data / "ppma.sqlite")
+    root = _root(tmp_path, data, Clock())
+    root.run_now()
+    orphan = tmp_path / "backup" / ".state.json.deadbeef"
+    orphan.write_text("{}")
+    unrelated = tmp_path / "backup" / "notes.txt"
+    unrelated.write_text("mine")
+    assert await root.run_if_due() is None
+    assert not orphan.exists()
+    assert unrelated.exists()  # never ours: never removed
