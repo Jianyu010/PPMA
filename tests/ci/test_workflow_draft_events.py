@@ -14,8 +14,7 @@ EVENTS = {"opened", "reopened", "synchronize", "ready_for_review", "converted_to
 def _events(workflow: str, trigger: str) -> set[str]:
     """Read explicit PR event types without YAML 1.1's 'on' boolean ambiguity."""
     source = (ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8")
-    pattern = rf"(?m)^  {trigger}:\\s*\\n    types: \\[([^\\]\\n]+)\\]"
-    match = re.search(pattern.replace("\\\\", "\\"), source)
+    match = re.search(rf"(?m)^  {trigger}:\s*\n    types: \[([^\]\n]+)\]", source)
     assert match is not None, f"{workflow} needs explicit {trigger} events"
     return {event.strip() for event in match.group(1).split(",")}
 
