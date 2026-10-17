@@ -1,9 +1,9 @@
 """The merger: merge PRs with a green ``merge-gate``, one at a time (ADR-0021 Amendment 3 point 2).
 
-Runs as the ``merge`` job of ``.github/workflows/gate.yml`` (main's code, a ``ppma-gate`` runner)
-after every gate event, on the 15-minute sweep and on a dispatch, from the sparse checkout's root:
-``python3 -m scripts.ci_merge [--dry-run]``. Standard library only; the rules that decide which
-PRs a person must pass come from ``scripts/ci_gate.py``.
+Runs as the ``merge`` job of ``.github/workflows/gate-queue.yml`` (main's code, a ``ppma-gate``
+runner) after every gate event, on the 15-minute sweep and on a dispatch, from the sparse checkout's
+root: ``python3 -m scripts.ci_merge [--dry-run]``. Standard library only; the rules that decide
+which PRs a person must pass come from ``scripts/ci_gate.py``.
 
 One run looks at every open PR into ``main`` and takes at most one step of a small merge queue:
 

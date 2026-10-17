@@ -168,22 +168,24 @@ class Views:
             created = value.get("issued_at")
             decision = value.get("decision_id")
             link = args.get("link")
-            items.append({
-                "id": command_id,
-                "kind": "notification" if kind == UI_NOTIFY else "brief",
-                "title": title,
-                "body": body,
-                "status": "delivered",
-                "severity": severity,
-                "decision_id": decision if isinstance(decision, str) else None,
-                "created_at": (
-                    created if isinstance(created, str) else record.updated_at.isoformat()
-                ),
-                "options": None,
-                "allow_free_text": False,
-                "link": link if isinstance(link, str) else None,
-                "answer": None,
-            })
+            items.append(
+                {
+                    "id": command_id,
+                    "kind": "notification" if kind == UI_NOTIFY else "brief",
+                    "title": title,
+                    "body": body,
+                    "status": "delivered",
+                    "severity": severity,
+                    "decision_id": decision if isinstance(decision, str) else None,
+                    "created_at": (
+                        created if isinstance(created, str) else record.updated_at.isoformat()
+                    ),
+                    "options": None,
+                    "allow_free_text": False,
+                    "link": link if isinstance(link, str) else None,
+                    "answer": None,
+                }
+            )
         return sorted(items, key=lambda item: (item["created_at"], item["id"]))[-200:]
 
     async def manifest(self, app: str) -> AppManifest | None:
