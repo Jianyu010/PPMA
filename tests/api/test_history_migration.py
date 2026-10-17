@@ -1,6 +1,7 @@
 """An old SQLite space upgrades its history without model calls or surface changes (#294)."""
 
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -21,7 +22,9 @@ from tests.core.test_history import historical
 
 
 @pytest.mark.anyio
-async def test_legacy_history_migration_is_atomic_model_free_and_idempotent(tmp_path: Path) -> None:
+async def test_legacy_history_migration_is_atomic_model_free_and_idempotent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     data = tmp_path / "data"
     no_model = NoModel()
     item = historical(3)
@@ -77,9 +80,15 @@ async def test_legacy_history_migration_is_atomic_model_free_and_idempotent(tmp_
         assert len({row.version for row in [hot, *cold, *edges]}) == 1
         assert await explain(state, v0.SPACE, DECISION) == before
         version = await state.version(v0.SPACE)
+        marker = await state.get(v0.SPACE, "migrations/core-history-v1")
+        assert marker is not None
+        assert marker.version == hot.version
 
+    scan = AsyncMock(side_effect=AssertionError("migrated spaces must not scan legacy history"))
+    monkeypatch.setattr("ppma.core.facade.legacy_deltas", scan)
     async with serving(data, no_model) as app:
         state = v0.state_of(app)
         assert await state.version(v0.SPACE) == version
         assert await state.list(v0.SPACE, prefix=EVIDENCE) == cold
     assert no_model.requests == []
+    scan.assert_not_awaited()

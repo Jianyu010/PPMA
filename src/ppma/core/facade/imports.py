@@ -384,6 +384,11 @@ class Imports:
             value["chunks"] = chunks
             value["events"] = len(members)
         done = int(value.get("chunks_done", 0))
+        if "touched_entries" not in value:
+            # Only pre-upgrade interrupted sessions need the historical scan, once.
+            value["touched_entries"] = (
+                sorted(await self._touched(space, chunks[:done])) if done else []
+            )
         owed = value.get("hooks_owed")
         if isinstance(owed, dict) and self._owed_hooks is not None:
             # The previous attempt committed a chunk and stopped before its hooks ran (#373).
@@ -422,7 +427,7 @@ class Imports:
                     space,
                     proposal,
                     record.key,
-                    dict(value),
+                    value,
                     decision_id=decision_id,
                     trigger=trigger,
                     owes_hooks=self._after_entries is not None,
@@ -442,7 +447,7 @@ class Imports:
         value["closed_at"] = self._commit.clock().isoformat()
         # Counted from state, not from this run: a resumed close must not forget the chunks a
         # previous attempt committed (plan §9.1 rule 1).
-        created = await self._touched(space, chunks)
+        created = len(value["touched_entries"])
         value["entries_created"] = created
         decision_id = self._ids()
         deltas = [
@@ -471,7 +476,7 @@ class Imports:
         await self._finished_event(space, import_id, value)
         return handled
 
-    async def _touched(self, space: str, chunks: Sequence[Sequence[str]]) -> int:
+    async def _touched(self, space: str, chunks: Sequence[Sequence[str]]) -> set[str]:
         """How many entries carry evidence from the session's events (created or reinforced)."""
         members = {message_id for part in chunks for message_id in part}
         entries = await self._commit.entries(space)
@@ -484,7 +489,7 @@ class Imports:
             if record.value["event_id"] in members:
                 # The first component is escaped, so an id containing '/' stays isolated.
                 touched.add(unquote(record.key.removeprefix(EVIDENCE).split("/", 1)[0]))
-        return len(touched)
+        return touched
 
     async def _chunk_commit(
         self,
@@ -503,6 +508,7 @@ class Imports:
         owes: its trigger and the version it commits (one more than the version it is built on).
         """
         current = proposal
+        prior_touched = set(session["touched_entries"])
 
         async def build(version: int) -> ActivationDecision:
             nonlocal current
@@ -512,6 +518,20 @@ class Imports:
                 )
             # Only a commit that changes entries owes hooks, as in ``Events.after_entries``.
             touched = any(delta.key.startswith("surface/entries/") for delta in current.deltas)
+            members = {message_id for part in session["chunks"] for message_id in part}
+            session["touched_entries"] = sorted(
+                prior_touched
+                | {
+                    delta.key.removeprefix("surface/entries/")
+                    for delta in current.deltas
+                    if delta.key.startswith("surface/entries/")
+                    and delta.value is not None
+                    and any(
+                        replica["event_id"] in members
+                        for replica in delta.value.get("evidence", [])
+                    )
+                }
+            )
             owed = {"trigger": trigger, "version": version + 1} if owes_hooks and touched else None
             record = Delta(key=session_key, value={**session, "hooks_owed": owed})
             return decision(

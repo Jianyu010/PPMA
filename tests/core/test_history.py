@@ -155,6 +155,36 @@ async def test_replayed_edge_is_not_rewritten_and_evidence_stays_auditable() -> 
     assert not any(row.key.startswith((EVIDENCE, LINKS)) for row in hydrated)
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("replicas", [1, 2])
+async def test_rehandled_event_counts_only_newly_kept_replicas(replicas: int) -> None:
+    state = MeasuredState()
+    commit = Committer(InMemoryEventLedger(), state, clock=lambda: NOW)
+    await commit.apply(SPACE, proposal(historical(2), "seed"), trigger="seed")
+    for attempt in range(3):
+        loaded = await load_entries(state, SPACE)
+        for _ in range(replicas):
+            add_evidence(loaded, app_actor(event_id="replayed", when=NOW), "e1", "new")
+        await commit.apply(SPACE, proposal(loaded["e1"], f"try-{attempt}"), trigger="replayed")
+        kept = (await load_entries(state, SPACE))["e1"]
+        assert kept.evidence_count == 2 + replicas
+        assert len(await evidence_for(state, SPACE, kept)) == kept.evidence_count
+    assert not any(change.key.startswith(EVIDENCE) for change in state.written)
+
+
+@pytest.mark.anyio
+async def test_count_ignores_proposed_counter_and_keeps_new_and_replayed_events() -> None:
+    state = MeasuredState()
+    commit = Committer(InMemoryEventLedger(), state, clock=lambda: NOW)
+    await commit.apply(SPACE, proposal(historical(2), "seed"), trigger="seed")
+    # A full historical proposal overlaps two kept observations and adds one new event.
+    item = historical(3).model_copy(update={"evidence_count": 900})
+    await commit.apply(SPACE, proposal(item, "mixed"), trigger="mixed")
+    loaded = (await load_entries(state, SPACE))["e1"]
+    assert loaded.evidence_count == 3
+    assert len(await evidence_for(state, SPACE, loaded)) == 3
+
+
 def test_path_components_and_same_event_replicas_are_preserved() -> None:
     item = historical(1, entry_id="a/b")
     replica = item.evidence[0].model_dump(mode="json")

@@ -22,7 +22,7 @@ from ppma.core.commander.plan_timers import PLAN_END, PLAN_STEP
 from ppma.core.commit import Applied, Committer, emitted_id
 from ppma.core.core import Handled, Ingested, ResumedDispatch
 from ppma.core.credentials import Credentials, Issued, Revoked
-from ppma.core.decisions import ActivationDecision, BasisRef
+from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.expiry import ExpiryPolicy
 from ppma.core.facade.catch_up import CatchUp
 from ppma.core.facade.commits import Commit, decision
@@ -188,7 +188,11 @@ class EpistemicCore:
 
     async def _externalise_history(self, space: str) -> None:
         """Upgrade legacy inline history atomically, before recovery reads surfaces (#294)."""
-        if not await legacy_deltas(self._state, space):
+        marker = "migrations/core-history-v1"
+        registration = await self._state.get(SYSTEM_SPACE, f"{SPACES_PREFIX}{space}")
+        if registration is not None and registration.value.get("history_version") == 1:
+            return
+        if await self._state.get(space, marker) is not None:
             return
         decision_id = self._ids()
 
@@ -197,7 +201,10 @@ class EpistemicCore:
                 decision_id,
                 rationale="move inline evidence and skeleton links to independent history records",
                 basis=(BasisRef("migration", "core-history-v1"),),
-                deltas=await legacy_deltas(self._state, space),
+                deltas=(
+                    *await legacy_deltas(self._state, space),
+                    Delta(marker, {"complete": True}),
+                ),
                 expected_version=version,
             )
 

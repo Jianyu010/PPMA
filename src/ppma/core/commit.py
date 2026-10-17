@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
+from urllib.parse import unquote
 
 from ppma.core import records
 from ppma.core.decisions import (
@@ -31,7 +32,7 @@ from ppma.core.decisions import (
     Delta,
     StaleDecision,
 )
-from ppma.core.history import EVIDENCE, LINKS, externalise
+from ppma.core.history import ENTRIES, EVIDENCE, LINKS, externalise
 from ppma.core.liveness import STREAM_STATUS, StreamStatus
 from ppma.core.observations import (
     LedgerObserved,
@@ -378,6 +379,7 @@ class Committer:
             )
 
         changes: list[StateChange] = []
+        added: dict[str, int] = {}
         for delta in externalise(decision.deltas):
             # Edges never change: preserving their first version also preserves explain order.
             if delta.key.startswith((EVIDENCE, LINKS)):
@@ -386,7 +388,21 @@ class Committer:
                     if delta.key.startswith(EVIDENCE) and existing.value != delta.value:
                         raise ValueError(f"evidence is immutable: {delta.key}")
                     continue
+                if delta.key.startswith(EVIDENCE) and delta.value is not None:
+                    entry_id = unquote(delta.key.removeprefix(EVIDENCE).split("/", 1)[0])
+                    added[entry_id] = added.get(entry_id, 0) + len(delta.value["replicas"])
             changes.append(_to_change(delta))
+        for index, change in enumerate(changes):
+            if change.key.startswith(ENTRIES) and change.value is not None:
+                old = await self._state.get(space, change.key)
+                # Legacy inline replicas become cold in this same transaction: they must
+                # not count twice. Hot proposals' counters are not trusted on a replay.
+                kept = 0
+                if old is not None:
+                    inline = len(old.value.get("evidence", []))
+                    kept = int(old.value.get("evidence_count", inline)) - inline
+                count = kept + added.get(change.key.removeprefix(ENTRIES), 0)
+                changes[index] = StateChange(change.key, {**change.value, "evidence_count": count})
         views = _touched_views(decision.deltas)
         now = self._clock()
         for view in views:
@@ -716,7 +732,16 @@ class Committer:
             self._marked.add(space)
             return
         await self.commit_system(
-            (Delta(key=key, value={"space": space, "first_commit_at": self._clock().isoformat()}),),
+            (
+                Delta(
+                    key=key,
+                    value={
+                        "space": space,
+                        "first_commit_at": self._clock().isoformat(),
+                        "history_version": 1,
+                    },
+                ),
+            ),
             trigger=f"space:{space}",
         )
         self._marked.add(space)
