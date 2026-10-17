@@ -15,8 +15,8 @@ from ppma_contracts.manifest import AppManifest
 class IncompleteSync(ProviderError):
     """Healthy page progress with retained bad records; keep polling at the normal interval."""
 
-    def __init__(self, reason: str) -> None:
-        super().__init__(502, reason)
+    def __init__(self, reason: str, *, status: int = 502) -> None:
+        super().__init__(status, reason)
 
 
 class Sensor(Protocol):
