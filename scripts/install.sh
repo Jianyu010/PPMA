@@ -115,7 +115,7 @@ fi
 [ -f "$SRC/desktop/main.js" ] || die "$SRC has no desktop/ shell (is PPMA_REF older than the desktop app?)"
 
 say "Installing the ppma command"
-uv tool install --force --quiet --python 3.12 "$SRC"
+uv tool install --force --quiet --python 3.12 --with "keyring>=25.0" "$SRC"
 PPMA_BIN="$(uv tool dir --bin)/ppma"
 [ -x "$PPMA_BIN" ] || die "ppma was not installed where expected ($PPMA_BIN)"
 
@@ -204,11 +204,11 @@ fi
 mkdir -p "$CONFIG_DIR"
 chmod 700 "$CONFIG_DIR"
 # The app runs PPMA's default path: everything it learns is kept in ~/.local/share/ppma
-# (ADR-0031). The agent behind it is Claude Code when the `claude` CLI is installed, else the fake
-# agent (no model calls) until you configure one. An upgrade keeps the user's port, auth and agent
-# (a "profile" from before ADR-0031 is dropped); only the ppma path is refreshed.
+# (ADR-0031). The installed sidecar always starts the hot-swappable configured
+# engine. Model choice belongs to /app/ Settings, not to a pinned desktop agent.
+# An upgrade preserves port/auth; legacy installer-pinned agents are migrated.
 AUTH="strict"
-AGENT_MODEL=""
+AGENT="configured"
 # The directory `claude` lives in, recorded so the app finds it when opened from Finder or a menu
 # (which get a minimal PATH): nvm, npm prefixes and the like are only on the shell's PATH.
 CLAUDE_DIR=""
@@ -217,20 +217,14 @@ if command -v claude >/dev/null 2>&1; then
 elif [ -x "$HOME/.local/bin/claude" ]; then
   CLAUDE_DIR="$HOME/.local/bin"
 fi
-if [ -n "$CLAUDE_DIR" ]; then AGENT="claude-code"; else AGENT="fake"; fi
 if [ -f "$CONFIG_DIR/desktop.json" ]; then
   old_port="$(sed -n 's/.*"port": *\([0-9][0-9]*\).*/\1/p' "$CONFIG_DIR/desktop.json")"
   [ -z "${PPMA_PORT:-}" ] && [ -n "$old_port" ] && PORT="$old_port"
   old_auth="$(sed -n 's/.*"auth": *"\([a-z]*\)".*/\1/p' "$CONFIG_DIR/desktop.json")"
   # A config written before "auth" existed ran its sidecar on dev auth; keep that on upgrade.
   if [ -n "$old_auth" ]; then AUTH="$old_auth"; else AUTH="dev"; fi
-  old_agent="$(sed -n 's/.*"agent": *"\([a-z-]*\)".*/\1/p' "$CONFIG_DIR/desktop.json")"
-  [ -n "$old_agent" ] && AGENT="$old_agent"
-  AGENT_MODEL="$(sed -n 's/.*"agent_model": *"\([A-Za-z0-9._:-]*\)".*/\1/p' "$CONFIG_DIR/desktop.json")"
 fi
 EXTRA=""
-[ -n "$AGENT_MODEL" ] && EXTRA="$EXTRA,
-  \"agent_model\": \"$AGENT_MODEL\""
 [ -n "$CLAUDE_DIR" ] && EXTRA="$EXTRA,
   \"path\": \"$CLAUDE_DIR\""
 cat >"$CONFIG_DIR/desktop.json" <<EOF

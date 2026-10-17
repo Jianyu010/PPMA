@@ -3,9 +3,10 @@
 A pass-through wrapper over the agent the Core asks. Each answer is classified by its provenance
 (``ReplayAgent`` marks a cassette hit ``replay:``; anything else was answered live) and added to
 that side's tally of asks, calls and tokens; a ``ReplayMiss`` is counted as a miss and
-re-raised. Any other failed ask is counted by kind and re-raised: ``transient`` (the lane retries
-it) or ``permanent``. ``tasks`` counts each task's live answers, hits, calls and failures, which is
-what the nightly soak compares night to night (PPMA#330). ``snapshot`` renders the tally for
+re-raised. Any other failed ask is counted by kind and re-raised: ``transient`` (the call policy
+gave up on it; the lane may retry the trigger) or ``permanent``. ``tasks`` counts each task's
+live answers, hits, calls and failures, which is what the nightly soak compares night to night
+(PPMA#330). ``snapshot`` renders the tally for
 ``/_demo/status``. The wrapper changes no request and no answer.
 """
 

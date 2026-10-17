@@ -329,7 +329,8 @@ class _Assembly:
                     target=app,
                     type=UI_NOTIFY,
                     args={"title": "Request received", "body": body, "severity": "info"},
-                    about=list(self.woke_entries),
+                    # Never the unplaced ones: naming them would read as rule 12's notice.
+                    about=[e for e in self.woke_entries if e not in self.unplaced],
                     confidence=1.0,
                 ),
                 rationale=RULE_2_RATIONALE,

@@ -24,6 +24,7 @@ from ppma.hyper_agent.ports import (
     AskBudget,
     AskRequest,
     Attachment,
+    BudgetExhaustedError,
     ContextBlock,
     JsonShape,
     OptionsShape,
@@ -227,16 +228,16 @@ def test_is_error_is_permanent_and_hides_the_prompt() -> None:
     assert not is_transient(info.value)
 
 
-def test_budget_exhaustion_reports_the_cli_errors_list() -> None:
+def test_budget_exhaustion_is_its_own_class_and_reports_the_cli_errors_list() -> None:
     document = json.loads(_result(text="", is_error=True))
     document["subtype"] = "error_max_budget_usd"
     document["errors"] = ["Reached maximum budget ($0.05)"]
     runner = StubRunner([_ok(json.dumps(document).encode("utf-8"))])
-    with pytest.raises(PermanentInferenceError, match=r"Reached maximum budget \(\$0\.05\)"):
+    with pytest.raises(BudgetExhaustedError, match=r"Reached maximum budget \(\$0\.05\)"):
         asyncio.run(_agent(runner).ask(_request()))
     document.pop("errors")
     runner = StubRunner([_ok(json.dumps(document).encode("utf-8"))])
-    with pytest.raises(PermanentInferenceError, match="error_max_budget_usd"):
+    with pytest.raises(BudgetExhaustedError, match="error_max_budget_usd"):
         asyncio.run(_agent(runner).ask(_request()))
 
 
