@@ -150,7 +150,9 @@ def apply_all(
             continue
         application = item.application
         if application.verb == "observe" and "reinforce" in verbs:
-            redirect = _same_identity_redirect(application, item.records, entries, categories)
+            redirect = _same_identity_redirect(
+                application, item.actor, item.records, entries, categories
+            )
             if redirect is not None:
                 application = redirect
                 verb = verbs["reinforce"]
@@ -174,8 +176,13 @@ def apply_all(
     return Applications(tuple(results), tuple(relied))
 
 
+_ORIGIN_RANK = {Origin.INFERRED: 0, Origin.EXTRACTED: 1, Origin.APP: 2, Origin.USER: 3}
+"""How much an origin vouches for, for the #389 redirect: a stronger one keeps its own entry."""
+
+
 def _same_identity_redirect(
     application: VerbApplication,
+    actor: Actor,
     records: Sequence[ExtractRecord],
     entries: Entries,
     categories: Mapping[str, Category],
@@ -186,6 +193,11 @@ def _same_identity_redirect(
     a record index that is not in range leaves the application unchanged for ``apply_verb`` to
     drop. Returns the replacement, or None to apply the observe as it stands. The observe's links
     are dropped: the record is not a new thing to relate, it is evidence for one already held.
+
+    Two cases keep the observe. A category whose default tier is not profile (``episode``,
+    ``commitment``, ``decision``, ``fact``): its hint names a kind of thing, so two lunches share
+    it. And a record that would get a stronger origin than the held entry's (an app's own record
+    of what PPMA only inferred): folding it in as evidence would drop the app's authority.
     """
     args = application.args
     index = args.get("record")
@@ -196,13 +208,16 @@ def _same_identity_redirect(
     if not isinstance(category_name, str):
         category_name = record.category
     category = categories.get(category_name)
-    if category is None:
+    if category is None or category.default_tier is not Tier.PROFILE:
         return None
     data = args.get("data")
     if not isinstance(data, dict):
         data = record.data
     entry = find_same(entries.values(), category, data)
     if entry is None:
+        return None
+    origin, _ = derive_origin(actor, from_record=True, asserted=record.asserted)
+    if _ORIGIN_RANK[origin] > _ORIGIN_RANK[entry.origin]:
         return None
     redirected: dict[str, JsonValue] = {"entry": entry.entry_id, "record": index}
     confidence = args.get("confidence")

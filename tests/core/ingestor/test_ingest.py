@@ -595,6 +595,117 @@ async def test_an_observe_of_a_changed_value_is_not_folded_into_the_old_one() ->
     assert "m1" not in entries
 
 
+async def test_two_lunches_with_the_same_details_stay_two_episodes() -> None:
+    """An episode's hint (source, occurrence) names a kind of thing: never redirected."""
+    ingestor, _, state = build(
+        {
+            "ingest.gate": gate("digest", ["episode"]),
+            "ingest.extract": extract(
+                record("episode", "Lunch logged", source="diet", occurrence="meal_logged")
+            ),
+            "ingest.jurisdiction": jurisdiction(observe(0, 0.95)),
+        }
+    )
+    await seed(
+        state,
+        entry(
+            "m1",
+            category="episode",
+            text="Lunch logged",
+            data={"source": "diet", "occurrence": "meal_logged"},
+            confidence=0.95,
+        ),
+    )
+    proposal = await ingestor.ingest(
+        SPACE, message(app="diet", kind="diet.meal_logged"), skip_gate=False, decision_id=DECISION
+    )
+    entries = entries_of(proposal)
+    assert "e0001" in entries
+    assert "m1" not in entries
+
+
+async def test_a_relation_whose_detail_moved_is_a_new_observation() -> None:
+    ingestor, _, state = build(
+        {
+            "ingest.gate": gate("digest", ["relation"]),
+            "ingest.extract": extract(
+                record(
+                    "relation",
+                    "Alex is a tennis partner since 2025",
+                    subject="user",
+                    relation="tennis partner",
+                    object="Alex",
+                    since="2025",
+                )
+            ),
+            "ingest.jurisdiction": jurisdiction(observe(0, 0.8)),
+        }
+    )
+    await seed(
+        state,
+        entry(
+            "r1",
+            category="relation",
+            text="Alex is a tennis partner since 2023",
+            data={
+                "subject": "user",
+                "relation": "tennis partner",
+                "object": "Alex",
+                "since": "2023",
+            },
+            confidence=0.7,
+            tier=Tier.PROFILE,
+        ),
+    )
+    proposal = await ingestor.ingest(
+        SPACE, message(app="mail", kind="mail.received"), skip_gate=False, decision_id=DECISION
+    )
+    entries = entries_of(proposal)
+    assert "e0001" in entries
+    assert "r1" not in entries
+
+
+async def test_an_app_s_own_record_of_an_inferred_relation_keeps_its_own_entry() -> None:
+    """Folding the app's record into PPMA's inference as evidence would drop its authority."""
+    ingestor, _, state = build(
+        {
+            "ingest.gate": gate("digest", ["relation"]),
+            "ingest.extract": extract(
+                record(
+                    "relation",
+                    "Alex is a tennis partner",
+                    asserted=True,
+                    subject="user",
+                    relation="tennis partner",
+                    object="Alex",
+                )
+            ),
+            "ingest.jurisdiction": jurisdiction(observe(0, 1.0)),
+        }
+    )
+    await seed(
+        state,
+        entry(
+            "r1",
+            category="relation",
+            text="Alex is probably a tennis partner",
+            data={"subject": "user", "relation": "tennis partner", "object": "Alex"},
+            origin=Origin.INFERRED,
+            confidence=0.6,
+            tier=Tier.PROFILE,
+        ),
+    )
+    proposal = await ingestor.ingest(
+        SPACE,
+        message(app="contacts", kind="contacts.updated"),
+        skip_gate=False,
+        decision_id=DECISION,
+    )
+    entries = entries_of(proposal)
+    assert entries["e0001"].origin is Origin.APP
+    assert "r1" not in entries
+
+
 async def test_an_observe_raises_an_inferred_entry_confidence() -> None:
     ingestor, _, state = build(
         {

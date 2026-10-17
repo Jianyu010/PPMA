@@ -166,9 +166,12 @@ is sequential, so each decision sees the surface the previous one committed.
 - **Same identity reinforces** (#389): before applying an `observe`, the Core compares the
   record's identity with the entries held. A category's `identity_hint` fields, normalised
   (`identity.identity_key`), are matched against an active entry of the same category; a match
-  turns the application into a `reinforce` of that entry instead of a new one, unless
-  a field outside the hint that both carry has another value (a second lunch with its own kcal, a
-  fact whose value moved: a new observation, not more evidence). The evidence is
+  turns the application into a `reinforce` of that entry instead of a new one, unless a field
+  outside the hint that both carry has another value (a moved detail is a new observation, not
+  more evidence). Only categories whose default tier is profile are matched: an `episode`'s or a
+  `commitment`'s hint names a kind of thing, so two lunches share it. A record that would get a
+  stronger origin than the held entry's (an app's own record of what PPMA only inferred) keeps its
+  observe, so the app's authority is not dropped. The evidence is
   added whoever the held entry came from (another app's or the user's record; only adding
   evidence is open to every actor), the observe's links are dropped, and a proposed confidence
   above an inferred or extracted entry's is kept. The match is against the working entries, so
