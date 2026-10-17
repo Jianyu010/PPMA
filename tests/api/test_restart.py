@@ -20,13 +20,18 @@ from fastapi import FastAPI
 from ppma.bootstrap import build
 from ppma.core import records
 from ppma.core.commander.plan_timers import PLAN_STEP, timer_record
+from ppma.core.facade.commits import Commit
 from ppma.core.triggers import COMMAND_EXPIRY
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
 from ppma.storage.adapters.sqlite import SqliteStateStore
 from ppma.storage.ports.read import CommitProvenance
 from ppma.storage.ports.write import StateChange
-from ppma_contracts.standard import PPMA_IMPORT_FINISHED, PPMA_IMPORT_PROGRESS
+from ppma_contracts.standard import (
+    PPMA_IMPORT_FINISHED,
+    PPMA_IMPORT_PROGRESS,
+    PPMA_MEMORY_UPDATED,
+)
 from tests.api import system_helpers as v0
 
 SPACE = v0.SPACE
@@ -303,6 +308,214 @@ async def test_an_import_interrupted_by_a_restart_resumes_without_redoing_chunks
         assert len(finished) == 1
         entries = await v0.records(app, "surface/entries/")
         assert len(entries) == len(_history("imp-r")), "no event ingested twice"
+
+
+# ---------------------------------------------------------------- a cut-off dispatch
+
+
+class MissionHangs(FakeAgent):
+    """Answers everything but hangs in ``mission.run`` until the server stops."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.running = asyncio.Event()
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        if request.task == "mission.run":
+            self.requests.append(request)
+            self.running.set()
+            await asyncio.Event().wait()
+        return await super().ask(request)
+
+
+def _dispatch_once(request: AskRequest) -> dict[str, Any]:
+    return v0.decide(
+        dispatch={
+            "goal": "Check the plan for gaps",
+            "context": "The user keeps a plan page.",
+            "tools": ["notes.add_block"],
+            "about": v0.external_ids(request)[:1],
+            "deadline": None,
+        },
+        review="A mission can review the plan.",
+    )
+
+
+MISSION = {
+    "outcome": "completed",
+    "report": "The plan has no deadline.",
+    "evidence": ["the page has no date"],
+    "proposed": {"commands": [], "plan": None},
+}
+
+
+async def _cut_off_dispatch(data: Path) -> str:
+    """Start a dispatch and stop PPMA while its mission runs; return the dispatch id."""
+    first = MissionHangs(
+        {"ingest.extract": v0.extract_title, "command.decide": [_dispatch_once]},
+        clock=v0.utcnow,
+    )
+    async with serving(data, first) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
+        await asyncio.wait_for(first.running.wait(), 10.0)
+        dispatches = await v0.records(app, "dispatches/")
+        assert len(dispatches) == 1
+        key, record = next(iter(dispatches.items()))
+        assert record["status"] == "running"
+        assert record["attempt"] == 1
+        assert record["goal"] == "Check the plan for gaps", "the record keeps the envelope"
+    return key.removeprefix("dispatches/")
+
+
+@pytest.mark.anyio
+async def test_a_dispatch_cut_off_by_a_restart_runs_again_and_reports_once(
+    tmp_path: Path,
+) -> None:
+    """#171: the record keeps the envelope; a restart reruns it in the same sandbox."""
+    data = tmp_path / "data"
+    dispatch_id = await _cut_off_dispatch(data)
+    workspace = data / "sandbox" / dispatch_id
+    assert workspace.is_dir()
+    (workspace / "notes.txt").write_text("half done", encoding="utf-8")
+
+    second = FakeAgent(
+        {"mission.run": MISSION, "command.decide": v0.SILENT_DECIDE}, clock=v0.utcnow
+    )
+    async with serving(data, second) as app:
+
+        async def reported() -> bool:
+            return bool(await v0.ledger_of_type(app, "ppma.mission_reported"))
+
+        await v0.wait_for(reported, timeout=10.0)
+        await _settled(app)
+        runs = v0.requests_for(second, "mission.run")
+        assert len(runs) == 1
+        assert v0.block(runs[0], "GOAL") == "Check the plan for gaps"
+        assert [tool.name for tool in runs[0].tools] == ["notes.add_block"]
+        record = (await v0.records(app, "dispatches/"))[f"dispatches/{dispatch_id}"]
+        assert record["status"] == "completed"
+        assert record["attempt"] == 2
+        assert (workspace / "notes.txt").read_text(encoding="utf-8") == "half done"
+        updates = await v0.ledger_of_type(app, "ppma.dispatch_updated")
+        statuses = [u.payload["status"] for u in updates]
+        assert statuses[-4:] == ["queued", "running", "reviewing", "completed"]
+        assert len(await v0.ledger_of_type(app, "ppma.mission_reported")) == 1
+
+    quiet = NoModel()
+    async with serving(data, quiet) as app:
+        await _settled(app)
+        assert quiet.requests == [], "a finished dispatch never runs again"
+
+
+@pytest.mark.anyio
+async def test_a_dispatch_cut_off_on_every_attempt_fails(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    dispatch_id = await _cut_off_dispatch(data)
+    for attempt in (2, 3):
+        hangs = MissionHangs(clock=v0.utcnow)
+        async with serving(data, hangs) as app:
+            await asyncio.wait_for(hangs.running.wait(), 10.0)
+            record = (await v0.records(app, "dispatches/"))[f"dispatches/{dispatch_id}"]
+            assert record["attempt"] == attempt
+    quiet = NoModel()
+    async with serving(data, quiet) as app:
+        await _settled(app)
+        record = (await v0.records(app, "dispatches/"))[f"dispatches/{dispatch_id}"]
+        assert record["status"] == "failed"
+        assert "not resumed" in record["summary"]
+        assert quiet.requests == []
+
+
+@pytest.mark.anyio
+async def test_a_start_that_never_runs_the_dispatch_uses_no_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Codex on #375: an attempt counts only when its run starts."""
+    from ppma.runtime.dispatches import DispatchRunner
+
+    data = tmp_path / "data"
+    dispatch_id = await _cut_off_dispatch(data)
+
+    async def never(self: DispatchRunner, resumed: Any) -> None:
+        return None
+
+    with monkeypatch.context() as patch:
+        patch.setattr(DispatchRunner, "resume_dispatch", never)
+        for _ in range(3):
+            async with serving(data, NoModel()) as app:
+                record = (await v0.records(app, "dispatches/"))[f"dispatches/{dispatch_id}"]
+                assert record["status"] == "queued"
+                assert record["attempt"] == 1
+    hangs = MissionHangs(clock=v0.utcnow)
+    async with serving(data, hangs) as app:
+        await asyncio.wait_for(hangs.running.wait(), 10.0)
+        record = (await v0.records(app, "dispatches/"))[f"dispatches/{dispatch_id}"]
+        assert record["attempt"] == 2
+
+
+@pytest.mark.anyio
+async def test_a_restart_between_a_chunk_and_its_hooks_runs_the_hooks_on_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#373: the chunk's commit owes its notice and size check; the resumed close pays them."""
+    data = tmp_path / "data"
+    original_announce = Commit.announce
+    original_size = Commit.size
+    cut = asyncio.Event()
+
+    async def stop_here(self: Commit, space: str, version: int, *, trigger: str) -> None:
+        cut.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(Commit, "announce", stop_here)
+    first = FakeAgent({"ingest.batch_extract": _batch_extract_one}, clock=v0.utcnow)
+    async with serving(data, first) as app:
+        await v0.register(app, v0.manifest())
+        await _import(app, "imp-h")
+        await asyncio.wait_for(cut.wait(), 10.0)
+        session = await _session(app, "imp-h")
+        assert session["chunks_done"] == 1
+        owed = session["hooks_owed"]
+        assert owed is not None, "the chunk's commit records the hooks it owes"
+
+    monkeypatch.setattr(Commit, "announce", original_announce)
+    sized: list[str] = []
+
+    async def size(self: Commit, space: str) -> int:
+        sized.append(space)
+        return await original_size(self, space)
+
+    monkeypatch.setattr(Commit, "size", size)
+    second = FakeAgent(
+        {"ingest.batch_extract": _batch_extract_one, "command.decide": v0.SILENT_DECIDE},
+        clock=v0.utcnow,
+    )
+    async with serving(data, second) as app:
+
+        async def closed() -> bool:
+            return bool((await _session(app, "imp-h"))["status"] == "closed")
+
+        await v0.wait_for(closed, timeout=10.0)
+        await _settled(app)
+        notices = [
+            m
+            for m in await v0.ledger_of_type(app, PPMA_MEMORY_UPDATED)
+            if m.payload["version"] == owed["version"]
+        ]
+        assert len(notices) == 1, "the interrupted chunk's notice is sent once on resume"
+        assert len(sized) >= 2, "the owed size check and chunk 2's both ran"
+        assert (await _session(app, "imp-h"))["hooks_owed"] is None
+
+    # A second restart owes nothing and sends no notice again.
+    async with serving(data, NoModel()) as app:
+        await _settled(app)
+        again = [
+            m
+            for m in await v0.ledger_of_type(app, PPMA_MEMORY_UPDATED)
+            if m.payload["version"] == owed["version"]
+        ]
+        assert len(again) == 1
 
 
 def test_a_missed_recurring_step_keeps_its_phase_after_now() -> None:

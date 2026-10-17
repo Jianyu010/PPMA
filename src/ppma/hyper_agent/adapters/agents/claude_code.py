@@ -18,8 +18,8 @@ permanently rather than run unsandboxed.
 ``--max-budget-usd`` (from ``AskBudget.max_cost_usd``) is checked by the CLI after the turn: a
 single-turn ask that costs more than the cap ends as ``error_max_budget_usd`` with ``is_error``
 set (permanent), so callers set it generously or leave it unset. Measured on 2026-10-16: a gate
-question with ~1k characters of context costs ~0.001 USD and ~5 s wall on ``haiku``, ~0.11 USD on
-the default model.
+question with ~1k characters of context takes one call and ~5 s wall on ``haiku``. PPMA reports
+calls and tokens, never a dollar figure (#367).
 
 Attachments are resolved first (``_media.resolve_attachments``: a ``data:`` URI becomes inline
 bytes); a binary one is then written to the temp dir and named in the prompt, and a picture

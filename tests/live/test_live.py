@@ -65,11 +65,10 @@ class Counting:
         calls = sum(answer.calls for answer in self.answers)
         tokens_in = sum(answer.usage.input_tokens for answer in self.answers)
         tokens_out = sum(answer.usage.output_tokens for answer in self.answers)
-        cost = sum(answer.usage.cost_usd for answer in self.answers)
         tasks = ", ".join(request.task for request in self.requests)
         return (
             f"\n[live] {label}: calls={calls} tokens_in={tokens_in} tokens_out={tokens_out} "
-            f"usd={cost:.4f} wall={wall:.1f}s tasks=[{tasks}]"
+            f"wall={wall:.1f}s tasks=[{tasks}]"
         )
 
 

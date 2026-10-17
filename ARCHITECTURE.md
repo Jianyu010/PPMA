@@ -211,9 +211,12 @@ The persistent, doorbell-triggered daemon.
   step re-armed at its next occurrence after now, an `until` re-checked a day later) and command
   expiries record the silence, in one commit per space that leaves one wake record, so the
   Commander wakes once. An import whose close was interrupted has its idle check set due now and
-  resumes from its last committed chunk; a finished import never runs again. `Runtime.start` then
+  resumes from its last committed chunk (first running the post-entry hooks that chunk's commit
+  still owed, #373); a finished import never runs again. `Runtime.start` then
   re-arms the timers, routes again any accepted event no decision names (`core/facade/recovery.py`),
-  and re-queues the wake records.
+  re-queues the wake records, and runs again each dispatch a restart cut off: its record keeps the
+  envelope and a run `attempt`, the new attempt reuses its sandbox, and after three cut-off attempts
+  (or for a record with no kept envelope) it is marked failed (#171).
 
 Runtime executes routing and lifecycle. It never decides domain truth or commits state.
 
@@ -281,7 +284,8 @@ modules and their record shapes; its §12 lists where the code deviates from the
   it restores the open-import flag from state and seeds the configured plug-ins. `handle` is the
   single entry point for every trigger (ADR-0009 as amended by ADR-0026); `core/core.py` is the
   `Core` seam the Runtime and the API hold. `core/asking.py` is the Core's side of `ask`: the
-  preamble, typed JSON asks and the cost per decision.
+  preamble, typed JSON asks, and the cost and answering agents per decision (`cost` and `model`
+  basis refs, #368).
 - **Agents** (`hyper_agent/adapters/agents/`) ─ `fake` (scriptable per task; every test),
   headless Claude Code (`claude -p`, the development agent), OpenAI-compatible, record/replay, a
   routing table by task and media class; missions run as one `mission.run` ask (`AskHarness`).
@@ -295,13 +299,14 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
 - **Built:** `sandbox` (one private directory per dispatch), `worker` (runs the harness under
   wall-clock, deadline, cost and token limits; a crash becomes a failed result), `staging` (drops
   artifacts that are missing or outside the workspace). The Runtime's `dispatches` module runs the
-  lifecycle: running → reviewing → result submitted to the `dispatches` lane.
+  lifecycle: running → reviewing → result submitted to the `dispatches` lane. A dispatch's record
+  keeps its envelope, so a run a restart cut off runs again in the same sandbox (#171).
 - **Envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline, stop
   conditions. The Core decides it; the Runtime assembles it. Missions get context as data in the
   envelope and never read memory.
 - **Planned:** long-lived missions bound to entries, with a lifetime the Core extends or ends on
-  evidence and routing rules applied after the doorbell (#170); mission state that survives a
-  restart (#171); runs isolated outside PPMA's process (#164).
+  evidence and routing rules applied after the doorbell (#170) and their lifetime across a restart
+  (#171, after #170); runs isolated outside PPMA's process (#164).
 - **Not here:** deciding to start, extend or end a mission, and reviewing its proposals (Epistemic
   Core); lanes and timers (Runtime); talking to agents and models (HyperAgent).
 

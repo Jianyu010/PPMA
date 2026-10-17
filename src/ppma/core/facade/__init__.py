@@ -20,7 +20,7 @@ from ppma.core.calibration import Calibrator
 from ppma.core.commander.commander import Commander
 from ppma.core.commander.plan_timers import PLAN_END, PLAN_STEP
 from ppma.core.commit import Applied, Committer, emitted_id
-from ppma.core.core import Handled, Ingested
+from ppma.core.core import Handled, Ingested, ResumedDispatch
 from ppma.core.credentials import Credentials, Issued, Revoked
 from ppma.core.decisions import ActivationDecision, BasisRef
 from ppma.core.expiry import ExpiryPolicy
@@ -124,12 +124,19 @@ class EpistemicCore:
         self._timers = Timers(commit, ingestor, commander, self._wake, ids=ids)
         self._catch_up = CatchUp(commit, self._timers)
         self._imports = Imports(
-            commit, ingestor, ledger, ids=ids, idle=import_idle, after_entries=self._after_entries
+            commit,
+            ingestor,
+            ledger,
+            ids=ids,
+            idle=import_idle,
+            after_entries=self._after_entries,
+            owed_hooks=self._owed_hooks,
         )
         self._ingest_locks: dict[str, asyncio.Lock] = {}
         self._command_locks: dict[str, asyncio.Lock] = {}
         self._recovery = Recovery(committer, state, ledger)
         self._rewake: set[str] = set()
+        self._resumed: list[ResumedDispatch] = []
 
     # ------------------------------------------------------------------ Core Protocol
     async def start(self) -> None:
@@ -141,15 +148,18 @@ class EpistemicCore:
         alone, so a restart does not grow a plug-in version; a rejected seed is logged and
         skipped. Then each space catches up on what fell due while PPMA was down (ADR-0031 point
         4, ``catch_up``) and an import whose close a restart interrupted is set to resume at once.
-        No model is asked.
+        A dispatch a restart cut off is re-queued as its next run attempt; the Runtime collects
+        it with ``resumed_dispatches`` and runs it again (#171). No model is asked.
         """
+        # A start that raised before the Runtime took its hand-over must not hand it out twice.
+        self._resumed = []
         spaces = [
             record.key.removeprefix(SPACES_PREFIX)
             for record in await self._state.list(SYSTEM_SPACE, prefix=SPACES_PREFIX)
         ]
         for space in spaces:
             await self._imports.restore(space)
-            await self._recovery.interrupt_dispatches(space)
+            self._resumed.extend(await self._recovery.resume_dispatches(space))
         for seed in self._plugins:
             try:
                 await self._seed(seed)
@@ -221,10 +231,14 @@ class EpistemicCore:
         *,
         progress: float | None = None,
         summary: str | None = None,
+        attempt: int | None = None,
     ) -> Applied:
-        """Advance a dispatch record to ``status`` and emit ``ppma.dispatch_updated``."""
+        """Advance a dispatch record to ``status`` and emit ``ppma.dispatch_updated``.
+
+        ``attempt`` is set when a resumed run starts, so only a run that started counts (#171).
+        """
         return await self._committer.update_dispatch(
-            space, dispatch_id, status=status, progress=progress, summary=summary
+            space, dispatch_id, status=status, progress=progress, summary=summary, attempt=attempt
         )
 
     async def store_file(
@@ -238,6 +252,11 @@ class EpistemicCore:
     async def unhandled(self, space: str) -> list[LedgerEntry]:
         """Accepted events a restart must still handle (``recovery``); no model call."""
         return await self._recovery.unhandled(space)
+
+    def resumed_dispatches(self) -> list[ResumedDispatch]:
+        """The dispatches ``start`` re-queued after a restart; handed over once (#171)."""
+        resumed, self._resumed = self._resumed, []
+        return resumed
 
     async def mark_recovered(self, space: str, owed: Sequence[LedgerEntry]) -> None:
         """Move the space's recovery cursor past what is handled (``recovery``)."""
@@ -396,6 +415,9 @@ class EpistemicCore:
 
     async def _after_entries(self, space: str, handled: Handled, trigger: str) -> Handled:
         return await self._events.after_entries(space, handled, trigger=trigger)
+
+    async def _owed_hooks(self, space: str, version: int, trigger: str) -> None:
+        await self._events.owed(space, version=version, trigger=trigger)
 
     def _ingest_lock(self, space: str) -> asyncio.Lock:
         return self._ingest_locks.setdefault(space, asyncio.Lock())
