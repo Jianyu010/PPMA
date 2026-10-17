@@ -12,9 +12,10 @@ import logging
 import subprocess
 import sys
 import tempfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Coroutine
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import uvicorn
 from fastapi import FastAPI
@@ -22,6 +23,8 @@ from fastapi import FastAPI
 from ppma_eventkit.connector import Connector
 from ppma_eventkit.dialogs import Asker, NullAsker
 from ppma_eventkit.store import FakeStore, Store
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_PORT = 8790
 DEFAULT_DATA = Path("~/.local/share/ppma-eventkit")
@@ -50,10 +53,11 @@ def build(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        tasks = [asyncio.create_task(pairing.run(), name="eventkit-pairing")]
-        await pairing.ready.wait()
-        tasks.append(asyncio.create_task(connector.run(), name="eventkit-connector"))
+        tasks: list[asyncio.Task[None]] = []
         try:
+            tasks.append(_watched(pairing.run(), "eventkit-pairing"))
+            await pairing.ready.wait()
+            tasks.append(_watched(connector.run(), "eventkit-connector"))
             yield
         finally:
             for task in tasks:
@@ -67,6 +71,23 @@ def build(
     app.state.pairing = pairing
     app.state.connector = connector
     return app
+
+
+def _watched(work: Coroutine[Any, Any, None], name: str) -> asyncio.Task[None]:
+    """Start ``work`` as a task whose unexpected end is logged, not silently lost."""
+
+    def done(task: asyncio.Task[None]) -> None:
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            logger.error("%s stopped unexpectedly", name, exc_info=error)
+        else:
+            logger.error("%s stopped", name)
+
+    task = asyncio.create_task(work, name=name)
+    task.add_done_callback(done)
+    return task
 
 
 def check(store: Store) -> dict[str, object]:

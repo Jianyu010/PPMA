@@ -354,6 +354,42 @@ async def test_a_confirmation_nobody_answered_is_shown_again(
 
 
 @pytest.mark.anyio
+async def test_a_closed_confirmation_is_asked_again(
+    ppma: FakePpma, tmp_path: Path, command: Callable[..., Message]
+) -> None:
+    asker = FakeAsker([None, "Don't allow"])
+    link, _store, item_id = await _link_with_block(ppma, tmp_path, command, asker=asker)
+    remove = command("remove_block", {"id": item_id}, confidence=0.5, expires_in=24 * H)
+    await link.runtime._handle_command(remove)
+
+    await link.confirm_pending()  # closed without a choice: not a refusal
+    assert [c.command_id for c in link.runtime.pending_confirmations()] == [remove.id]
+    await link.confirm_pending()
+    await link.runtime.deliver_outbox()
+    assert len(asker.asked) == 2
+    assert ppma.posted[-1]["payload"]["status"] == "rejected"
+    await link.confirm_pending()
+    assert link.seen == set()  # answered ids are forgotten on the next pass
+
+
+@pytest.mark.anyio
+async def test_a_confirmation_that_expired_while_shown_does_not_stop_the_loop(
+    ppma: FakePpma, tmp_path: Path, command: Callable[..., Message]
+) -> None:
+    asker = FakeAsker(["Allow"])
+    link, store, item_id = await _link_with_block(ppma, tmp_path, command, asker=asker)
+    remove = command("remove_block", {"id": item_id}, confidence=0.5)
+    await link.runtime._handle_command(remove)
+
+    async def expire_first(*args: Any, **kwargs: Any) -> None:
+        raise KeyError(remove.id)  # what the SDK raises for a command no longer asked
+
+    link.runtime.confirm = expire_first  # type: ignore[method-assign]
+    await link.confirm_pending()  # logged, not raised
+    assert item_id in store.event_items
+
+
+@pytest.mark.anyio
 async def test_a_command_during_a_poll_is_not_reported_back_as_news(
     ppma: FakePpma, tmp_path: Path, command: Callable[..., Message]
 ) -> None:
@@ -404,6 +440,9 @@ async def test_another_install_reimports_history(ppma: FakePpma, tmp_path: Path)
     await link.sync(ppma_url="http://127.0.0.1:9999")
     assert ppma.types().count("import.started") == 2
     assert link.state.linked_to == "http://127.0.0.1:9999"
+
+
+OLD_COMMAND = "01JCCCCCCCCCCCCCCCCCCCCCCC"
 
 
 def _legacy_state() -> dict[str, Any]:
@@ -457,7 +496,19 @@ def _legacy_state() -> dict[str, Any]:
             },
             {"id": "x"},
         ],
-        "outcomes": {"CMD": {"id": "y"}},
+        "outcomes": {
+            "CMD": {"id": "y"},
+            OLD_COMMAND: {
+                "id": "01JBBBBBBBBBBBBBBBBBBBBBBB",
+                "kind": "event",
+                "type": "command.outcome",
+                "space": "me",
+                "source": {"app": "eventkit", "app_version": "0.1.0"},
+                "occurred_at": NOW.isoformat(),
+                "causation_id": OLD_COMMAND,
+                "payload": {"status": "executed", "path": "auto", "result": {"id": "p1"}},
+            },
+        },
     }
 
 
@@ -477,6 +528,43 @@ def test_a_previous_install_state_json_is_migrated(tmp_path: Path) -> None:
         assert [row[1] for row in pending] == ["01JAAAAAAAAAAAAAAAAAAAAAAA"]
     finally:
         link.close()
+
+
+@pytest.mark.anyio
+async def test_a_command_the_previous_install_ran_is_not_run_again(
+    ppma: FakePpma, tmp_path: Path, command: Callable[..., Message]
+) -> None:
+    (tmp_path / "state.json").write_text(json.dumps(_legacy_state()), encoding="utf-8")
+    store = FakeStore()
+    link = _link(store, tmp_path, ppma)
+    try:
+        again = command(
+            "add_block",
+            {"title": "Run", "start": (NOW + H).isoformat(), "end": (NOW + 2 * H).isoformat()},
+        ).model_copy(update={"id": OLD_COMMAND})
+        await link.runtime._handle_command(again)  # PPMA redelivers it on the fresh stream
+        await link.runtime.deliver_outbox()
+        assert store.event_items == {}  # not executed a second time
+        outcomes = [m for m in ppma.posted if m["type"] == "command.outcome"]
+        assert [m["id"] for m in outcomes] == ["01JBBBBBBBBBBBBBBBBBBBBBBB"]  # the saved one
+    finally:
+        link.close()
+
+
+def test_state_json_is_renamed_only_after_its_rows_are_saved(tmp_path: Path) -> None:
+    import sqlite3
+
+    from ppma_eventkit import local_state
+
+    (tmp_path / "state.json").write_text(json.dumps(_legacy_state()), encoding="utf-8")
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    legacy = local_state.migrate(tmp_path, conn)
+    assert legacy is not None
+    assert (tmp_path / "state.json").exists()  # a crash before the commit migrates it again
+    local_state.finish_migration(tmp_path)
+    assert not (tmp_path / "state.json").exists()
+    assert (tmp_path / "state.json.migrated").exists()
 
 
 def test_a_previous_install_connection_json_is_renamed(tmp_path: Path) -> None:

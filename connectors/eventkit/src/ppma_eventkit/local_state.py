@@ -254,15 +254,28 @@ def _migrate_connection(data_dir: Path) -> None:
         old.rename(target)
 
 
-def migrate(data_dir: Path, conn: sqlite3.Connection) -> list[dict[str, Any]] | None:
-    """Create the tables and move an earlier install's ``state.json`` into them once.
+@dataclass
+class Legacy:
+    """What an earlier install's ``state.json`` still owes PPMA, for the caller to carry over."""
 
-    Returns the old outbox (messages not yet acknowledged by PPMA) for the caller to queue again
-    with their ids, or ``None`` when there was no ``state.json``. Outcomes and the stream cursor
-    are dropped on purpose: PPMA dedupes messages, and the SDK opens a fresh stream.
+    outbox: list[dict[str, Any]]
+    """Messages PPMA had not acknowledged: queued again with their own ids (PPMA dedupes)."""
+    outcomes: list[dict[str, Any]]
+    """Outcomes of commands the earlier install ran: recorded as handled, so a redelivered
+    command gets its outcome again instead of running twice."""
+
+
+def migrate(data_dir: Path, conn: sqlite3.Connection) -> Legacy | None:
+    """Create the tables and move an earlier install's ``state.json`` into them.
+
+    Returns what the old state still owes (:class:`Legacy`), or ``None`` without a
+    ``state.json``. The file is left in place: the caller renames it with :func:`finish_migration`
+    only after the transaction committed, so a crash in between migrates it again (same rows,
+    same message ids) instead of losing it. The old stream cursor is dropped: the SDK opens a
+    fresh stream, and the carried-over outcomes keep a redelivered command from running twice.
     """
     prepare(conn)
-    outbox: list[dict[str, Any]] | None = None
+    legacy: Legacy | None = None
     state_file = data_dir / "state.json"
     if state_file.exists():
         raw: dict[str, Any] = json.loads(state_file.read_text(encoding="utf-8"))
@@ -277,7 +290,19 @@ def migrate(data_dir: Path, conn: sqlite3.Connection) -> list[dict[str, Any]] | 
                 linked_to=raw.get("linked_to"),
             ),
         )
-        outbox = [item for item in raw.get("outbox", []) if isinstance(item, dict)]
-        state_file.rename(state_file.with_name("state.json.migrated"))
+        outcomes = raw.get("outcomes", {})
+        legacy = Legacy(
+            outbox=[item for item in raw.get("outbox", []) if isinstance(item, dict)],
+            outcomes=[item for item in outcomes.values() if isinstance(item, dict)]
+            if isinstance(outcomes, dict)
+            else [],
+        )
     _migrate_connection(data_dir)
-    return outbox
+    return legacy
+
+
+def finish_migration(data_dir: Path) -> None:
+    """Rename a migrated ``state.json`` once its rows are committed (see :func:`migrate`)."""
+    state_file = data_dir / "state.json"
+    if state_file.exists():
+        state_file.rename(state_file.with_name("state.json.migrated"))

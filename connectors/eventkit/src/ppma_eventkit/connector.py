@@ -21,10 +21,10 @@ import httpx
 from ppma_bridge.client import ContractClient, StreamFrame
 from ppma_bridge.client.client import STREAM_READ_TIMEOUT
 from ppma_bridge.client.sse import parse_sse
-from ppma_bridge.sdk import AppRuntime, accept, reject
+from ppma_bridge.sdk import AppRuntime, CommandState, accept, reject
 from ppma_bridge.sdk.pairing import Connection, NativePairing
 
-from ppma_contracts.envelope import Message
+from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.standard import (
     IMPORT_FINISHED,
     IMPORT_STARTED,
@@ -33,7 +33,14 @@ from ppma_contracts.standard import (
 )
 from ppma_eventkit import tools
 from ppma_eventkit.dialogs import Asker, NoAnswer, NullAsker
-from ppma_eventkit.local_state import State, load_state, migrate, save_state
+from ppma_eventkit.local_state import (
+    Legacy,
+    State,
+    finish_migration,
+    load_state,
+    migrate,
+    save_state,
+)
 from ppma_eventkit.manifest import APP, MANIFEST, VERSION
 from ppma_eventkit.store import Store
 from ppma_eventkit.sync import Change, Snapshot, diff, history
@@ -137,14 +144,18 @@ class Connector:
             MANIFEST, self.placeholder, data_dir / "app.db", clock=_Clock(clock)
         )
         with self.runtime.transaction() as conn:
-            outbox = migrate(data_dir, conn)
-            if outbox is not None:
-                self._requeue(conn, outbox)
+            legacy = migrate(data_dir, conn)
+            if legacy is not None:
+                self._requeue(conn, legacy.outbox)
+                self._handled(conn, legacy)
             self.state: State = load_state(conn)
-        if outbox is not None:
+        if legacy is not None:
+            finish_migration(data_dir)
             logger.info(
-                "Moved an earlier install's state into the SDK store (%d unsent messages kept).",
-                len(outbox),
+                "Moved an earlier install's state into the SDK store "
+                "(%d unsent messages and %d handled commands kept).",
+                len(legacy.outbox),
+                len(legacy.outcomes),
             )
         self.pairing = EventKitPairing(
             self.runtime, MANIFEST, data_dir / "app.db", address, kind="connector"
@@ -170,6 +181,53 @@ class Connector:
                 )
             except Exception as exc:  # unreadable, or no longer valid against the manifest
                 logger.warning("Dropped an unreadable unsent message from state.json (%s).", exc)
+
+    def _handled(self, conn: sqlite3.Connection, legacy: Legacy) -> None:
+        """Record the earlier install's commands as handled, each with its saved outcome.
+
+        The SDK's at-most-once store starts empty, so without this a command the earlier install
+        ran but whose outcome never reached PPMA would run again when PPMA redelivers it. Written
+        straight into the SDK's ``commands`` table as terminal rows (the shape ``_replay`` reads:
+        a redelivered command re-posts its outcome, same id); the command itself is gone, so its
+        row carries a stand-in command naming it. Until the SDK has a hook for this (#554).
+        """
+        for raw in legacy.outcomes:
+            try:
+                outcome = Message.model_validate(raw)
+                command_id = outcome.causation_id
+                if command_id is None:
+                    continue
+                stand_in = Message(
+                    id=command_id,
+                    kind=Kind.COMMAND,
+                    type=f"{APP}.migrated_command",
+                    space=outcome.space,
+                    source=Source(app="ppma", app_version="0"),
+                    target=APP,
+                    occurred_at=outcome.occurred_at,
+                    expires_at=outcome.occurred_at + timedelta(seconds=1),
+                    confidence=0.0,
+                    rationale="Handled by an earlier version of this connector.",
+                    decision_id=command_id,
+                    payload={},
+                )
+            except Exception as exc:  # an unreadable saved outcome: nothing to carry over
+                logger.warning("Dropped an unreadable saved outcome from state.json (%s).", exc)
+                continue
+            conn.execute(
+                "INSERT OR IGNORE INTO commands (space, command_id, type, state, command_json, "
+                "expires_at, outcome_id, outcome_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    outcome.space,
+                    command_id,
+                    stand_in.type,
+                    CommandState.TERMINAL.value,
+                    stand_in.model_dump_json(),
+                    stand_in.expires_at.isoformat() if stand_in.expires_at else None,
+                    outcome.id,
+                    outcome.model_dump_json(),
+                ),
+            )
 
     def close(self) -> None:
         """Close the runtime's durable store."""
@@ -303,8 +361,10 @@ class Connector:
     # ---------------------------------------------------------------- dialogs
 
     async def confirm_pending(self) -> None:
-        """Show every new asked command once; answer Allow/Don't allow, else leave it."""
-        for confirmation in self.runtime.pending_confirmations():
+        """Show each asked command; Allow/Don't allow answers it, anything else asks again later."""
+        pending = self.runtime.pending_confirmations()
+        self.seen &= {confirmation.command_id for confirmation in pending}  # forget answered ones
+        for confirmation in pending:
             if confirmation.command_id in self.seen:
                 continue
             self.seen.add(confirmation.command_id)
@@ -323,15 +383,25 @@ class Connector:
                 # Show it again on a later pass; the SDK expires it at its deadline.
                 self.seen.discard(confirmation.command_id)
                 continue
-            if answer == "Allow":
-                await self.runtime.confirm(confirmation.command_id, accept)
-            elif answer == "Don't allow":
-                await self.runtime.confirm(confirmation.command_id, reject)
+            try:
+                if answer == "Allow":
+                    await self.runtime.confirm(confirmation.command_id, accept)
+                elif answer == "Don't allow":
+                    await self.runtime.confirm(confirmation.command_id, reject)
+                else:
+                    # Closed without a choice: silence is not a refusal; ask again later.
+                    self.seen.discard(confirmation.command_id)
+            except KeyError:
+                # It expired (or was answered elsewhere) while the dialog was open.
+                logger.info("Confirmation %s was no longer pending.", confirmation.command_id)
 
     async def confirm_loop(self) -> None:
         """Show pending confirmations until cancelled."""
         while True:
-            await self.confirm_pending()
+            try:
+                await self.confirm_pending()
+            except Exception:
+                logger.exception("Showing a confirmation failed; trying again shortly.")
             await asyncio.sleep(CONFIRM_INTERVAL)
 
     async def run(self) -> None:

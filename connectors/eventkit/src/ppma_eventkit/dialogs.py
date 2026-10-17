@@ -26,6 +26,9 @@ OSASCRIPT = "/usr/bin/osascript"
 GAVE_UP = 1001
 """The AppleScript error number a dialog raises when it gave up (timed out)."""
 
+NOTIFY_TIMEOUT = 10.0
+"""Seconds a notification's ``osascript`` may run before it is killed."""
+
 _GIVE_UP_OVERHEAD = 5.0
 """Seconds past a dialog's own ``giving up after`` before the process is killed anyway."""
 
@@ -129,7 +132,7 @@ class MacAsker:
 
     async def notify(self, title: str, body: str, subtitle: str | None = None) -> None:
         """Show a notification; never blocks the connector on it."""
-        await self._spawn(self.notify_argv(title, body, subtitle), timeout_s=None)
+        await self._spawn(self.notify_argv(title, body, subtitle), timeout_s=NOTIFY_TIMEOUT)
 
     async def choose(
         self, title: str, prompt: str, buttons: list[str], timeout_s: float
