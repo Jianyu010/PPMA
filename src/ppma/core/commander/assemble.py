@@ -42,13 +42,13 @@ from ppma.core.commander.plans import PlanOp
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.tools import awaits_answer, check_command
 from ppma.core.commander.wakes import WokeBy
-from ppma.core.commander.work import WorkRecord
+from ppma.core.commander.work import WorkRecord, answer_sources
 from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
 from ppma.core.flow import check as flow_check
 from ppma.core.flow.labels import Pair, entry_sources, flow_of
 from ppma.core.surface.entry import EventSource, Unplaced
 from ppma.hyper_agent.ports.harness import Budget, ContextItem
-from ppma_contracts.standard import COMMAND_OUTCOME, UI_NOTIFY, USER_REQUEST
+from ppma_contracts.standard import UI_NOTIFY, USER_REQUEST
 
 logger = logging.getLogger(__name__)
 
@@ -285,6 +285,7 @@ class _Assembly:
             deadline=deadline,
             sources=about,
             flow_sources=sorted_sources(sources),
+            sensitivity=self._view.labeller.sensitivity(sources),
         )
 
     def plans(self, answered: CommanderAnswer) -> tuple[PlanOp, ...]:
@@ -399,18 +400,6 @@ class _Assembly:
         )
         keys.extend(record.key for record in self._view.work.values())
         return tuple(dict.fromkeys(keys))
-
-
-def answer_sources(work: Iterable[WorkRecord]) -> tuple[EventSource, ...]:
-    """The apps whose answers the Commander sees (``WOKE_BY``, ``OPEN_WORK``): an answered
-    command's target replied with its own information (unlabelled, so sensitive). Rule 13 counts
-    them in every flow of the wake. A settled record is no longer shown, so it no longer counts."""
-    found = [
-        EventSource(app=record.target, type=COMMAND_OUTCOME)
-        for record in work
-        if record.open and record.answer is not None and record.kind == "command" and record.target
-    ]
-    return tuple(dict.fromkeys(found))
 
 
 def answered_missions(work: Iterable[WorkRecord]) -> tuple[str, ...]:

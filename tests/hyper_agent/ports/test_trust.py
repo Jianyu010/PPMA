@@ -1,0 +1,56 @@
+"""Engine trust levels and request labels (ADR-0033 decision 6, #159)."""
+
+import pytest
+
+from ppma.hyper_agent.ports import (
+    SENSITIVE,
+    AskRequest,
+    Attachment,
+    ContextBlock,
+    EngineTrust,
+    TextShape,
+    TrustLevel,
+    request_labels,
+)
+
+
+def _request(
+    context: tuple[ContextBlock, ...] = (),
+    attachments: tuple[Attachment, ...] = (),
+    sensitivity: frozenset[str] | None = None,
+) -> AskRequest:
+    return AskRequest(
+        task="ingest.gate",
+        instructions="i",
+        question="q",
+        shape=TextShape(),
+        context=context,
+        attachments=attachments,
+        sensitivity=sensitivity,
+    )
+
+
+def test_the_requests_own_stamp_wins() -> None:
+    block = ContextBlock("EVENT", "{}", sensitivity=frozenset({"health"}))
+    assert request_labels(_request(context=(block,), sensitivity=frozenset())) == frozenset()
+
+
+def test_unstamped_blocks_and_attachments_count_as_every_sensitive_label() -> None:
+    general = ContextBlock("NOW", "1", sensitivity=frozenset({"general"}))
+    assert request_labels(_request(context=(general,))) == {"general"}
+    unstamped = ContextBlock("EVENT", "{}")
+    assert request_labels(_request(context=(general, unstamped))) == SENSITIVE | {"general"}
+    photo = Attachment(name="p", mime_type="image/png", data=b"x")
+    assert request_labels(_request(context=(general,), attachments=(photo,))) >= SENSITIVE
+    assert request_labels(_request()) == SENSITIVE, "an empty unstamped request fails closed"
+
+
+def test_levels_seed_their_defaults_and_the_owner_overrides() -> None:
+    assert EngineTrust.of(TrustLevel.LOCAL).cleared == SENSITIVE
+    assert EngineTrust.of(TrustLevel.APPROVED_CLOUD).cleared == {"personal"}
+    assert EngineTrust.of(TrustLevel.CLOUD).cleared == frozenset()
+    owned = EngineTrust.of(TrustLevel.CLOUD, ["health", "general"])
+    assert owned.cleared == {"health"}
+    assert owned.missing({"health", "general", "financial"}) == {"financial"}
+    with pytest.raises(ValueError, match="unknown sensitivity labels: secret"):
+        EngineTrust.of(TrustLevel.CLOUD, ["secret"])

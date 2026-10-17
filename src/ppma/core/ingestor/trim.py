@@ -38,9 +38,10 @@ async def trim(
     now = runner.clock()
     trigger = caused_by or trim_trigger(decision_id)
     cost = Cost()
+    labeller = await runner.labeller(space)
     try:
         answer, spent = await run_trim(
-            runner.asks,
+            runner.asks.labelled(await runner.surface_labels(space, labeller, surfaces)),
             now=now,
             measured=measured,
             threshold=threshold,

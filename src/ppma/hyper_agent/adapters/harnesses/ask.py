@@ -171,6 +171,7 @@ class MissionHarness:
                 max_cost_usd=envelope.budget.max_cost_usd,
             ),
             deadline=envelope.deadline,
+            sensitivity=envelope.sensitivity,
         )
 
     def _provenance(self, answer: AskAnswer | None) -> ModelProvenance:

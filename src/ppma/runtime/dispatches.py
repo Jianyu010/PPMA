@@ -99,6 +99,7 @@ class DispatchRunner:
             deadline=dispatch.deadline,
             stop_conditions=dispatch.stop_conditions,
             workspace=workspace,
+            sensitivity=dispatch.sensitivity,
         )
         result = await run_dispatch(self._harness, envelope, clock=self._clock, sleep=self._sleep)
         await self._core.dispatch_status(space, dispatch_id, DispatchStatus.REVIEWING)
