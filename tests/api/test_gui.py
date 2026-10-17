@@ -332,3 +332,111 @@ def test_model_setup_recovers_automatically_and_saves_real_engine() -> None:
         "clears": 1,
         "methods": ["PUT", "POST"],
     }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> None:
+    """#476: Test connection is available before Save with a complete draft."""
+    model = (ASSETS / "js" / "model.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = """
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = []; this.attrs = {};
+          this.events = {}; this.isConnected = true;
+        }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener(k, fn) { this.events[k] = fn; }
+        append(c) { this.children.push(c); }
+        replaceChildren() { this.children = []; }
+        closest() { return null; }
+        querySelector(q) {
+          const slot = q.match(/main|system1/)?.[0];
+          const field = q.startsWith('[data-engine-test') ?
+            "data-engine-test" : "data-engine-status";
+          return this.flatten().find(n => n.attrs[field] === slot) ?? null;
+        }
+        flatten() { return [this, ...this.children.flatMap(n =>
+          typeof n.flatten === "function" ? n.flatten() : [])]; }
+        set textContent(value) { this.text = value; this.children = []; }
+        get textContent() {
+          return this.text ?? this.children.map(c => c.textContent).join("");
+        }
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = {
+        createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text),
+      };
+      let tick;
+      globalThis.window = {
+        location: {search:""},
+        setInterval: fn => { tick = fn; return 1; },
+        clearInterval: () => {},
+      };
+      const initial = [
+        {slot:"main",kind:"claude-code",status:"failing",
+         detail:"CLI login check unavailable or timed out"},
+        {slot:"system1",kind:null,status:"not_configured"},
+      ];
+      const calls = [];
+      globalThis.fetch = async (url, options = {}) => {
+        const method = options.method ?? "GET";
+        const body = options.body ? JSON.parse(options.body) : null;
+        calls.push({url, method, body});
+        if (url === "/_local/engines" || url === "/_local/engines/health")
+          return new Response(JSON.stringify(initial), {status:200});
+        if (url === "/_local/engines/main/probe")
+          return new Response(JSON.stringify({
+            slot:"main",kind:"openai",status:"works",model:body.model,
+            base_url:body.base_url,has_api_key:true,
+          }), {status:200});
+        throw new Error("Unexpected endpoint: " + url);
+      };
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("test-owner-token");
+      const {renderModel} = await import(__MODEL__);
+      const root = new TestNode("root");
+      renderModel(root);
+      await new Promise(r => setImmediate(r));
+      const find = (tag, cond = () => true) =>
+        root.flatten().find(n => n.tag === tag && cond(n));
+      find("select").events.change({target:{value:"openai"}});
+      const button = () => root.querySelector('[data-engine-test="main"]');
+      const disabledBefore = "disabled" in button().attrs;
+      const values = [
+        ["base_url","https://gateway.example/v1"],
+        ["api_key","synthetic-test-value"],
+        ["model","draft-model"],
+      ];
+      for (const [name,value] of values) {
+        find("input", n => n.attrs.name === name).events.input({target:{value}});
+      }
+      const enabledAfter = !("disabled" in button().attrs);
+      await button().events.click();
+      const previewMessage = root.textContent.includes("Connection works. Click Save");
+      await tick();
+      const retainedMessage = root.textContent.includes("Connection works. Click Save");
+      const keyRetained = find("input", n => n.attrs.name === "api_key").attrs.value
+        === "synthetic-test-value";
+      const writes = calls.filter(c => c.method === "PUT").length;
+      const probe = calls.find(c => c.url.endsWith("/probe"));
+      console.log(JSON.stringify({
+        disabledBefore, enabledAfter, previewMessage, retainedMessage,
+        keyRetained, writes, probe:probe?.body, requests:calls.length,
+      }));
+    """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script, capture_output=True, text=True, check=False, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    found = json.loads(result.stdout)
+    assert found["disabledBefore"] and found["enabledAfter"]
+    assert found["previewMessage"] and found["retainedMessage"]
+    assert found["keyRetained"] and found["writes"] == 0
+    assert found["probe"] == {
+        "kind": "openai", "base_url": "https://gateway.example/v1",
+        "model": "draft-model", "allow_insecure_http": False,
+        "api_key": "synthetic-test-value",
+    }
