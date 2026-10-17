@@ -399,8 +399,9 @@ calls two ports:
 
 Claude Code stdout is consumed as JSON events arrive (#388): only the final answer and Read
 metadata survive parsing. The runner drains stdout and stderr concurrently, retains at most
-64 KiB of each for diagnostics, and rejects an event over 32 MiB rather than growing without
-bound. Timeout, cancellation or a parser failure terminates the child tree.
+64 KiB of each for diagnostics, and drops an event over 32 MiB with a warning rather than
+growing without bound, so a dropped event never costs the answer. Timeout, cancellation or a
+parser failure terminates the child tree.
 
 An agent that runs as a child process (headless Claude Code) runs inside an OS sandbox
 (`adapters/agents/_sandbox.py`: macOS `sandbox-exec`; Linux `bwrap` with its own PID and user
