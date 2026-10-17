@@ -339,7 +339,11 @@ def _write_binary_attachments(request: AskRequest, workdir: Path) -> dict[int, s
         if small_text:
             inline_left -= size
             continue
-        safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in attachment.name) or "file"
+        # ASCII only: the OS limit is in bytes, so one character must be one byte.
+        safe = "".join(
+            c if (c.isascii() and c.isalnum()) or c in "._-" else "_" for c in attachment.name
+        )
+        safe = safe or "file"
         if len(safe) > _MAX_NAME:  # keep the extension; a file name has a length limit
             stem, dot, ext = safe.rpartition(".")
             ext = ext[:16] if dot and stem else ""

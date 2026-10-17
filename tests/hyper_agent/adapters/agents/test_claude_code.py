@@ -592,3 +592,21 @@ def test_a_long_attachment_name_still_makes_a_valid_file_name() -> None:
     assert len(name) <= 120
     assert name.startswith("0-x")
     assert name.endswith(".png")
+
+
+def test_a_long_non_ascii_name_still_makes_a_valid_file_name() -> None:
+    """#372 review: the file-name limit is in bytes; the written name is ASCII, so the cap holds."""
+    seen: dict[str, Any] = {}
+
+    class _Peeking(StubRunner):
+        async def __call__(self, invocation: Invocation) -> CompletedRun:
+            seen["files"] = [p.name for p in invocation.cwd.iterdir()]
+            return await super().__call__(invocation)
+
+    request = _request(
+        TextShape(), attachments=(Attachment("午餐" * 200 + ".jpg", "image/jpeg", data=b"\xff"),)
+    )
+    asyncio.run(_agent(_Peeking([_ok(_result(text="seen"))])).ask(request))
+    (name,) = seen["files"]
+    assert len(name.encode("utf-8")) <= 120
+    assert name.endswith(".jpg")
