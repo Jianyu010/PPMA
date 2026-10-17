@@ -3,9 +3,10 @@
 // - Attaches to a PPMA already listening on the configured port, or starts one as a sidecar.
 // - Closing the window hides it; PPMA keeps running. Quit is explicit (tray / menu bar / Cmd-Q).
 // - Starts its sidecar with `--auth strict` (ADR-0030) unless told otherwise (PPMA_AUTH / "auth").
-// - Hands the owner token (PPMA_OWNER_TOKEN, else ~/.config/ppma/setup-token) to the page over IPC, only
-//   while the server on the port is the sidecar this shell started (a 200 on /app/ proves nothing
-//   about who is listening). An attached PPMA gets no token unless PPMA_TRUST_ATTACHED=1 (dev).
+// - Hands the owner token (PPMA_OWNER_TOKEN, else ~/.config/ppma/setup-token) to the page over IPC
+//   only after a loopback server proves knowledge of that token with a fresh HMAC challenge.
+//   A 200 on /app/ alone proves nothing. Old/unverified servers fail closed; PPMA_TRUST_ATTACHED=1
+//   is an explicit development override, not a production default.
 //   No Node in the page: contextIsolation + sandbox.
 //
 // Config: ~/.config/ppma/desktop.json (written by scripts/install.sh), overridden by env:
@@ -27,7 +28,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { authMode, desktopAgent, ownerToken, serveArgs, sidecarPath } = require("./sidecar");
+const { authMode, desktopAgent, ownerToken, serveArgs, sidecarPath, verifyAttachedOwner } = require("./sidecar");
 
 const CONFIG_DIR = path.join(os.homedir(), ".config", "ppma");
 const config = readConfig();
@@ -93,7 +94,21 @@ function portAnswers() {
 }
 
 async function ensurePpma() {
-  if (await ppmaIsUp()) return { ok: true };
+  if (await ppmaIsUp()) {
+    // An HTTP 200 on /app/ is not evidence that an attached process is PPMA.
+    // Fail at startup rather than presenting a GUI that can never Save/Test.
+    const token = ownerToken(CONFIG_DIR, process.env);
+    if (
+      process.env.PPMA_TRUST_ATTACHED !== "1"
+      && !(await verifyAttachedOwner(ORIGIN, token))
+    ) {
+      return {
+        ok: false,
+        reason: `PPMA is already running on port ${PORT}, but it appears to be an older or incompatible version. Quit the existing PPMA process and reopen the PPMA desktop app to finish updating.`,
+      };
+    }
+    return { ok: true };
+  }
   const logDir = app.getPath("logs");
   fs.mkdirSync(logDir, { recursive: true });
   const logPath = path.join(logDir, "ppma.log");
@@ -133,7 +148,17 @@ async function ensurePpma() {
     exited = `Couldn't start ${command}: ${error.message}`;
   });
   for (let i = 0; i < 60 && exited === null; i += 1) {
-    if (await ppmaIsUp()) return { ok: true };
+    if (await ppmaIsUp()) {
+      const token = ownerToken(CONFIG_DIR, process.env);
+      if (process.env.PPMA_TRUST_ATTACHED === "1" || await verifyAttachedOwner(ORIGIN, token)) {
+        return { ok: true };
+      }
+      return {
+        ok: false,
+        logPath,
+        reason: "PPMA needs an update before model settings can be used. Quit PPMA, update the installed PPMA service, and reopen the desktop app.",
+      };
+    }
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   return { ok: false, logPath, reason: exited ?? "PPMA didn't answer within 30 seconds" };
@@ -244,15 +269,17 @@ function createTray() {
   if (process.platform !== "darwin") tray.on("click", showWindow);
 }
 
-/** True while the port is served by the PPMA we spawned (or the user opted into trusting it). */
-function trustedServer() {
-  return sidecar !== null || process.env.PPMA_TRUST_ATTACHED === "1";
-}
-
-ipcMain.handle("ppma:setup-token", (event) => {
+/**
+ * Never hand the owner credential to an arbitrary process occupying the PPMA
+ * port. An attached (or restarted) server must prove that it knows the same
+ * secret first. PPMA_TRUST_ATTACHED is an explicit, insecure dev override.
+ */
+ipcMain.handle("ppma:setup-token", async (event) => {
   if (!event.senderFrame || !event.senderFrame.url.startsWith(ORIGIN + "/")) return null;
-  if (!trustedServer()) return null;
-  return ownerToken(CONFIG_DIR, process.env);
+  const token = ownerToken(CONFIG_DIR, process.env);
+  if (!token) return null;
+  if (process.env.PPMA_TRUST_ATTACHED === "1") return token;
+  return (await verifyAttachedOwner(ORIGIN, token)) ? token : null;
 });
 
 if (!app.requestSingleInstanceLock()) {

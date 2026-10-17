@@ -1,6 +1,7 @@
 """Availability transitions use the real Core/ledger and retain separate upstream evidence."""
 
 import asyncio
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -9,6 +10,7 @@ import pytest
 from ppma.core.liveness import STREAM_STATUS
 from ppma.runtime.ingress.doorbell import IngestRejected
 from ppma.runtime.observe.liveness import Liveness
+from ppma.storage.ports.read import LedgerEntry
 from ppma_contracts.envelope import Message
 from ppma_contracts.ingest import MessageBatch
 from tests.runtime.helpers import build_runtime, event
@@ -161,3 +163,98 @@ async def test_settle_retries_availability_failure_without_false_success(
     monkeypatch.setattr(built.runtime.liveness, "poll", flaky_poll)
     assert await built.runtime.settle(0.1 if permanent else 1) is not permanent
     assert calls > 1
+
+
+@pytest.mark.anyio
+async def test_last_seen_at_is_the_last_observation_not_the_connect_instant(tmp_path: Path) -> None:
+    now = datetime(2026, 10, 17, tzinfo=UTC)
+    built = build_runtime(tmp_path, clock=lambda: now)
+    observer = built.runtime.liveness
+    built.runtime.delivery._streams[("me", "notes")] = 1
+    await observer.poll()
+    connected = now
+    assert (await observer.snapshot("me", "notes"))["last_seen_at"] == connected
+    # A stream that stays up records no further transition, but the Apps page still needs to
+    # know PPMA is hearing from it: the field is freshness, not "since".
+    now += timedelta(hours=3)
+    await observer.poll()
+    card = await observer.snapshot("me", "notes")
+    assert card["status"] == "connected"
+    assert card["last_seen_at"] == now > connected
+
+
+@pytest.mark.anyio
+async def test_settle_reports_unsettled_when_observation_hangs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built = build_runtime(tmp_path)
+    hanging = asyncio.Event()
+
+    async def hanging_poll() -> None:
+        await hanging.wait()
+
+    monkeypatch.setattr(built.runtime.liveness, "poll", hanging_poll)
+    # ``timeout`` bounds the barrier: a stalled ledger append must not hold the caller past it.
+    assert await asyncio.wait_for(built.runtime.settle(0.2), 5) is False
+
+
+@pytest.mark.anyio
+async def test_record_failure_does_not_duplicate_the_transition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built = build_runtime(tmp_path)
+    observer = built.runtime.liveness
+    record = built.runtime.doorbell.record
+    failed = False
+
+    async def record_then_fail(space: str, message: Message) -> bool:
+        nonlocal failed
+        recorded = await record(space, message)
+        if not failed:
+            failed = True
+            raise OSError("routing failed after the append")
+        return recorded
+
+    monkeypatch.setattr(built.runtime.doorbell, "record", record_then_fail)
+    built.runtime.delivery._streams[("me", "notes")] = 1
+    with pytest.raises(OSError, match="routing failed after the append"):
+        await observer.poll()
+    # What ``_run`` does next: the ledger already holds the transition, so a second poll must
+    # not append the same one again under a fresh id.
+    await observer.poll()
+    transitions = [e for e in await built.ledger.read("me") if e.message.type == STREAM_STATUS]
+    assert len(transitions) == 1
+
+
+@pytest.mark.anyio
+async def test_failed_reconcile_read_does_not_duplicate_the_transition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built = build_runtime(tmp_path)
+    observer = built.runtime.liveness
+    record = built.runtime.doorbell.record
+    read = built.ledger.read
+    failing = False
+
+    async def record_then_break_the_read(space: str, message: Message) -> bool:
+        nonlocal failing
+        recorded = await record(space, message)
+        failing = True  # The reconcile read after this append is the one that fails.
+        return recorded
+
+    async def read_once_then_recover(
+        space: str, *, after: int = 0, limit: int = 100
+    ) -> Sequence[LedgerEntry]:
+        nonlocal failing
+        if failing:
+            failing = False
+            raise OSError("ledger read failed after the append")
+        return await read(space, after=after, limit=limit)
+
+    monkeypatch.setattr(built.runtime.doorbell, "record", record_then_break_the_read)
+    monkeypatch.setattr(built.ledger, "read", read_once_then_recover)
+    built.runtime.delivery._streams[("me", "notes")] = 1
+    await observer.poll()  # The transition is recorded; only the reconcile read fails.
+    await observer.poll()  # Reads the space back before composing anything.
+    transitions = [e for e in await built.ledger.read("me") if e.message.type == STREAM_STATUS]
+    assert len(transitions) == 1

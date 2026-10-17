@@ -305,7 +305,10 @@ class Runtime:
             # Observe connections already open before declaring the accepted work quiet;
             # otherwise the periodic observer can enqueue their first record just after us.
             try:
-                await self.liveness.poll()
+                # Observing can wait on a durable append, so bound it by what is left of the
+                # deadline: a stall then reports unsettled instead of hanging past it.
+                async with asyncio.timeout(max(0.0, deadline - loop.time())):
+                    await self.liveness.poll()
             except Exception:
                 logger.exception("Could not record app availability during settle; retrying")
                 quiet = 0

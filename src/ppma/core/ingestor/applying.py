@@ -7,12 +7,11 @@ actor. Each verb application is applied atomically with ``apply_verb``; a droppe
 in the rationale and the rest still apply. The fixed rule 2 fallback (spec §14) runs after the
 verbs: a ``user.request`` that left no entry with evidence from its event gets an ``episode``.
 Rule 12 (#262) runs there too: an app event jurisdiction found responding to something PPMA has
-no record of marks the entries it created ``unplaced``, or gets an ``episode`` that carries it,
-and changes no existing entry: a verb that takes one is dropped (``new_only``).
+no record of marks the entries it created ``unplaced``, or gets an ``episode`` that carries it.
 The pending applications are kept so the facade can replay them on fresh entries after a stale
 commit, without a new model call (``Ingestor.reapply``). One deterministic rule runs before a verb
 is applied: an ``observe`` whose record names an existing entry's identity is redirected to
-``reinforce`` (#389), so the same thing is never observed twice (not under ``new_only``).
+``reinforce`` (#389), so the same thing is never observed twice.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -54,9 +53,6 @@ USER_REQUEST_TTL = timedelta(hours=24)
 COMMAND_OUTCOME = "command.outcome"
 UNPLACED_TTL = timedelta(days=3)
 """How long the rule 12 episode of an unplaced response stays a situation (#262)."""
-
-RULE_12_DROP = "core rule 12: a response PPMA cannot place changes no existing entry"
-"""Why a verb that takes an existing entry is dropped for an unplaced event (#262)."""
 
 
 _ENTRY = ArgSpec(name="entry", type="entry_id", description="The entry's id.")
@@ -171,16 +167,6 @@ class Applications:
         return found
 
 
-def touches_existing(verb: Verb) -> bool:
-    """Whether ``verb`` may change an entry other than the one it creates: it takes an entry, or
-    one of its effects targets anything but ``$new`` (rule 12 keeps only verbs that do neither)."""
-    if any(spec.type == "entry_id" for spec in verb.args):
-        return True
-    return any(
-        "entry_id" in effect.args and effect.args["entry_id"] != "$new" for effect in verb.effects
-    )
-
-
 def apply_all(
     entries: Entries,
     pending: Sequence[Pending],
@@ -188,12 +174,8 @@ def apply_all(
     verbs: Mapping[str, Verb],
     categories: Mapping[str, Category],
     ids: Callable[[], str],
-    new_only: bool = False,
 ) -> Applications:
-    """Apply every pending application in order; an unknown verb is dropped like a bad one.
-
-    With ``new_only`` (rule 12) a verb that takes an existing entry is dropped too.
-    """
+    """Apply every pending application in order; an unknown verb is dropped like a bad one."""
     before = dict(entries)
     results: list[Applied | Dropped] = []
     relied: list[str] = []
@@ -204,12 +186,8 @@ def apply_all(
         if verb is None:
             results.append(Dropped(item.application.verb, "not a registered verb"))
             continue
-        if new_only and touches_existing(verb):
-            results.append(Dropped(item.application.verb, RULE_12_DROP))
-            continue
         application = item.application
-        # Rule 12 keeps an unplaced response off existing entries, so no redirect then.
-        if application.verb == "observe" and "reinforce" in verbs and not new_only:
+        if application.verb == "observe" and "reinforce" in verbs:
             redirect = _same_identity_redirect(
                 application, item.actor, item.records, entries, categories
             )

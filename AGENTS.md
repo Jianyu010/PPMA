@@ -408,8 +408,8 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   round of one surface change was never started (`Handled.queued`).
 - 2026-10-17 — **Rule 12 after the live check (#262, ADR-0032 Amendment 1, accepted)**: a `ui.*` command
   may name an unplaced entry in `premises` (the model's own ask issues; no Core notice); an
-  unplaced response changes no existing entry (the Core drops every verb that takes one); the Core
-  episode claims what the event says; `unplaced` is a short noun phrase. The Core notice stays one
+  unplaced response may still change existing entries (owner: learn from every event first; a
+  constraint only if real use needs one); the Core episode claims what the event says; `unplaced` is a short noun phrase. The Core notice stays one
   per wake for now (owner); batching across events comes later.
 - 2026-10-17 — **Missions run outside PPMA's process (#164, ADR-0029 decision 8)**: with live
   `--agent claude-code` a mission is a Claude Code process with file tools only (`Read`, `Write`,
@@ -443,6 +443,42 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - 2026-10-17 — **ADR-0033 accepted (owner)**: flow policy, sensitivity labels, clearances and
   engine trust are decided; #178 (green light for real personal data) is closed. Left for later:
   the bridge's outbound re-check (#137), ask-once in the inbox (#286), `limited` clearances.
+- 2026-10-17 — **CI runs on hp-laptop for now (part of #342)**: GitHub-hosted runners are
+  billing-blocked, so `ci.yml`, `hygiene.yml`, `gate.yml`, `nightly.yml` and
+  `release-contracts.yml` run on sandboxed self-hosted runners on hp-laptop (installed by
+  `~/ppma-ci/install-ci-runner` there; the opencode-review runners are separate). Two pools:
+  `ppma-ci` runs PR code (`check`, `hygiene`); `ppma-gate` runs only `main`'s code (the gate,
+  the nightly report, the release), so PR code never shares a runner with a write token. They have uv, CPython 3.12, gitleaks and oasdiff pre-installed and install packages
+  from a mirror, so they set `PPMA_UV_LOCK=--frozen` (same pins; uv.lock freshness is not
+  checked there). A temporary bridge: the dedicated machine of ADR-0021 Amendment 2 replaces it.
+- 2026-10-17 — **First real-app connector (#402)**: `connectors/eventkit` makes macOS Calendar
+  and Reminders one PPMA app (`eventkit`), linked through *Link your apps* like a native app
+  until #391's App SDK exists. It senses every calendar and list (metadata only), imports 30 days
+  back and 60 ahead on link, and writes only to a "PPMA" calendar and list (add/move/remove blocks,
+  add/complete/remove reminders, free time). PPMA's own items never return as news (a later edit
+  names the creating command as `causation_id`). Thresholds: 0.5 to create/move (the uncalibrated
+  default), 0.7 to delete. Connectors import only `ppma_contracts` (import-linter both ways).
+- 2026-10-17 — **OpenCode reviews converge (#394)**: the reviewer's source now lives in
+  `tools/opencode-review/` (deployed by hand to `~/opencode-review` on hp-laptop; `make check`
+  runs its unit tests). One pass reports every finding (up to 50) with a disposition, `must-fix`
+  or `suggestion`, and the review opens with a verdict. Follow-up reviews carry a per-PR ledger of
+  findings in the review body, ask which are fixed or answered, mark the lines changed since the
+  last reviewed commit, and block only on critical/high or must-fix findings in those lines.
+  Resolving a finding's thread dismisses it; a base-branch merge that touches no PR file restates the
+  verdict without a model call. Details: `tools/opencode-review/README.md`.
+- 2026-10-17 — **The user hears the model's own words (#428, ADR-0033 Amendment 1)**: a `ui.*`
+  command to the app the waking event came in skips rule 13 (flow policy), like the Core's rule 12
+  notice; every wake names those apps (`from:<app>`, `came_in` in `WOKE_BY`). The decide framing
+  says `target` is an app id, never a command name, and to send `ui.*` to `came_in`; a command
+  name used as `target` is unmet with that reason. Effects and `ui.*` to other apps are checked as
+  before. An unplaced reply that changes existing entries stays accepted (#416, learn first).
+
+- 2026-10-17 — **ADR-0021 Amendment 3 accepted (owner)**: the chain runs without a person.
+  `merge-gate` also goes green with no label on tier 1 + a clean OpenCode review of the same head
+  (#440; `ready` stays the human route), a gate job merges green PRs one at a time (#441), the
+  live-model soak runs nightly on hp-laptop (#442), and contracts release from `main` (#443). No
+  paid plan: until the repository is public, not merging by hand on a red or missing `merge-gate`
+  is a convention; rulesets come when it goes public. Being built, #440 first.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
@@ -495,8 +531,10 @@ Do not work around them (no import-linter ignores, no "temporary" bypasses).
     self-reported confidence to apps.
 11. **User-pinned settings are never overridden** by learning (`policy.set_threshold` must not
     touch pinned entries).
-12. **No real model calls in tests or PR CI.** Use `fake` adapters. Real-model tests are marked
-    `@pytest.mark.live`.
+12. **No real model calls in tests or PR CI's checks** (`make check`, `hygiene`). Use `fake`
+    adapters. Real-model tests are marked `@pytest.mark.live`. The one model call a PR gets is the
+    OpenCode review, its own workflow outside the checks; its verdict feeds the automatic route to
+    `merge-gate` (ADR-0021 Amendment 3).
 
 Invariants 3–7 are enforced by `lint-imports` (config: `[tool.importlinter]` in `pyproject.toml`),
 plus the layer order `api > runtime > (core | missions) > (hyper_agent | storage) > common`: a
@@ -547,7 +585,11 @@ src/ppma/            one directory per component (ADR-0023); ARCHITECTURE.md §3
   common/            boundary types and Protocols (empty until #152)
   bootstrap/         composition root: config → adapters (data_dir.py, suite_guide.py)
   cli.py             `ppma` command
+bridge/              dist `ppma-bridge` — links apps from the GUI (#290, #391); imports only ppma_contracts
+connectors/          one dist per existing app (#391 layout); imports only ppma_contracts
+  eventkit/            macOS Calendar + Reminders (#402): senses all, writes only the PPMA calendar/list
 desktop/             Electron shell for PPMA's GUI (ADR-0027); installed by scripts/install.sh
+tools/opencode-review/  the OpenCode PR reviewer run by the hp-laptop runner (stdlib; README)
 tests/               tests for src/ppma (fake adapters only); test_layout.py guards the component list
 .github/             workflows/ci.yml, pull_request_template.md
 ```
@@ -567,11 +609,13 @@ The contract is what app repos depend on. Treat every change as a public API cha
 6. Release (human-approved): push tag `contracts-vX.Y.Z`; `release-contracts.yml` verifies the
    tag version matches `pyproject.toml` (plus a CHANGELOG section), then publishes the wheel +
    sdist as a GitHub Release. The TS package is not published for now (ADR-0015).
+   Until #443 lands; then a release runs from `main` with no tag push (ADR-0021 Amendment 3
+   point 4).
 
 Rules: new fields are optional with defaults; never rename or retype a field in place (add new,
 deprecate old); new message types use a namespace (`<app>.*`, or reserved `ppma.*`, `command.*`,
-`user.*`, `policy.*`, `import.*`, `ui.*`, `resources.*`, `converse.*`); one tool per effect
-(`add_block` / `delete_block`).
+`user.*`, `policy.*`, `import.*`, `ui.*`, `resources.*`, `converse.*`, `app.*`); one tool per
+effect (`add_block` / `delete_block`).
 
 ## 7. Working on core
 
