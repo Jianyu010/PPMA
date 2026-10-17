@@ -11,7 +11,7 @@ import secrets
 from contextlib import suppress
 from importlib.metadata import version
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -20,6 +20,8 @@ from pydantic import BaseModel, Field, SecretStr, ValidationError
 
 from ppma_bridge.client import ContractClient
 from ppma_bridge.local import DEFAULT_SPACE
+from ppma_bridge.sdk.credentials import ConnectionStorage
+from ppma_bridge.sdk.files import write_private
 from ppma_bridge.sdk.runtime import AppRuntime
 from ppma_contracts.manifest import AppManifest
 
@@ -100,22 +102,8 @@ def _advertise_url(value: str) -> str:
 
 
 def _write(path: Path, body: dict[str, Any]) -> None:
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    while True:
-        temp = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
-        try:
-            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
-            continue
-        break
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(body, stream)
-        temp.replace(path)
-    except BaseException:
-        with suppress(OSError):
-            temp.unlink()
-        raise
+    """Compatibility seam for native pairing's atomic file writer."""
+    write_private(path, body)
 
 
 class Connection(BaseModel):
@@ -129,7 +117,16 @@ class Connection(BaseModel):
 class NativePairing:
     """Own the runtime task in managed mode; the app continues working while unlinked."""
 
-    def __init__(self, runtime: AppRuntime, manifest: AppManifest, db: Path, address: str) -> None:
+    def __init__(
+        self,
+        runtime: AppRuntime,
+        manifest: AppManifest,
+        db: Path,
+        address: str,
+        *,
+        kind: Literal["native", "connector"] = "native",
+        storage: ConnectionStorage | None = None,
+    ) -> None:
         self.runtime = runtime
         self.manifest = manifest
         self.address = _advertise_url(address)
@@ -143,25 +140,46 @@ class NativePairing:
         self.last_error: str | None = None
         self.lock = asyncio.Lock()
         self.ready = asyncio.Event()
+        self.kind = kind
+        self.storage = storage
+
+    def _saved(self) -> dict[str, Any] | None:
+        if self.storage is not None:
+            return self.storage.read()
+        if not self.file.exists():
+            return None
+        value: dict[str, Any] = json.loads(self.file.read_text(encoding="utf-8"))
+        return value
+
+    def _persist(self, connection: Connection) -> None:
+        if self.storage is not None:
+            self.storage.write(self._credential(connection))
+        else:
+            _write(self.file, self._credential(connection))
+
+    def _clear(self) -> None:
+        if self.storage is not None:
+            self.storage.clear()
+        else:
+            self.file.unlink(missing_ok=True)
 
     async def run(self) -> None:
         """Advertise on startup, restore any pairing, clean up tasks on shutdown."""
         try:
-            if self.file.exists():
-                try:
-                    connection = Connection.model_validate_json(
-                        self.file.read_text(encoding="utf-8")
-                    )
+            try:
+                saved = self._saved()
+                if saved is not None:
+                    connection = Connection.model_validate(saved)
                     # A saved connection is the same transport identity after an app restart;
                     # preserve its cursor while AppRuntime resumes normal retry semantics.
                     await self.connect(
                         connection, validate=False, persist=False, reset_cursor=False
                     )
-                except (OSError, ValueError, RuntimeError, httpx.HTTPError) as exc:
-                    logger.warning(
-                        "Ignoring invalid saved PPMA connection (%s); pair the App again.",
-                        type(exc).__name__,
-                    )
+            except (OSError, ValueError, RuntimeError, httpx.HTTPError) as exc:
+                logger.warning(
+                    "Ignoring invalid saved PPMA connection (%s); pair the App again.",
+                    type(exc).__name__,
+                )
             try:
                 _write(
                     self.discovery_file,
@@ -234,9 +252,9 @@ class NativePairing:
         self.connection = None
         if persist:
             if previous is None:
-                self.file.unlink(missing_ok=True)
+                self._clear()
             else:
-                _write(self.file, self._credential(previous))
+                self._persist(previous)
         if previous is None:
             return
         client = self._client_for(previous)
@@ -270,7 +288,7 @@ class NativePairing:
                 if validate:
                     await client.register_manifest(self.manifest)
                 if persist:
-                    _write(self.file, self._credential(body))
+                    self._persist(body)
             except BaseException:
                 await client.aclose()
                 raise
@@ -312,7 +330,7 @@ class NativePairing:
                 self.runtime._store.clear_last_event_id(space)
             self.connection = None
             self.last_error = None
-            self.file.unlink(missing_ok=True)
+            self._clear()
 
     def router(self) -> APIRouter:
         """Pairing key from a private same-user file; never trust a browser origin."""
@@ -333,6 +351,7 @@ class NativePairing:
         async def descriptor() -> dict[str, Any]:
             return {
                 "protocol": 1,
+                "kind": self.kind,
                 "contract_version": version("ppma-contracts"),
                 "manifest": self.manifest.model_dump(mode="json"),
             }

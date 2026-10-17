@@ -272,6 +272,8 @@ class AppRuntime:
         *,
         occurred_at: datetime | None = None,
         correlation_id: str | None = None,
+        message_id: str | None = None,
+        causation_id: str | None = None,
     ) -> Message:
         """Validate an event and enqueue it in the runtime outbox on ``conn``.
 
@@ -286,7 +288,13 @@ class AppRuntime:
         a payload that violates the declared ``payload_schema`` (AGENTS.md §6.5).
         """
         message = self._build_event(
-            type_, payload, resources, occurred_at=occurred_at, correlation_id=correlation_id
+            type_,
+            payload,
+            resources,
+            occurred_at=occurred_at,
+            correlation_id=correlation_id,
+            message_id=message_id,
+            causation_id=causation_id,
         )
         self._store.enqueue_message(conn, message.id, message.space, message.model_dump_json())
         return message
@@ -299,6 +307,8 @@ class AppRuntime:
         *,
         occurred_at: datetime | None = None,
         correlation_id: str | None = None,
+        message_id: str | None = None,
+        causation_id: str | None = None,
     ) -> Message:
         """Validate an event, queue it in its own transaction, wake the outbox and return it.
 
@@ -314,6 +324,8 @@ class AppRuntime:
                 resources,
                 occurred_at=occurred_at,
                 correlation_id=correlation_id,
+                message_id=message_id,
+                causation_id=causation_id,
             )
         self._wake_outbox()
         return message
@@ -326,6 +338,8 @@ class AppRuntime:
         *,
         occurred_at: datetime | None = None,
         correlation_id: str | None = None,
+        message_id: str | None = None,
+        causation_id: str | None = None,
     ) -> Message:
         """Validate ``payload`` and build the event envelope with a ULID.
 
@@ -342,13 +356,14 @@ class AppRuntime:
             self._validate_standard_event(type_, payload)
         now = self._clock.now()
         return Message(
-            id=self.new_id(now),
+            id=message_id if message_id is not None else self.new_id(now),
             kind=Kind.EVENT,
             type=type_,
             space=self._space,
             source=Source(app=self._manifest.app, app_version=self._manifest.version),
             occurred_at=occurred_at if occurred_at is not None else now,
             correlation_id=correlation_id,
+            causation_id=causation_id,
             payload=payload,
             resources=[_as_resource_ref(item) for item in (resources or [])],
         )
@@ -735,6 +750,18 @@ class AppRuntime:
     def close(self) -> None:
         """Close the durable store. The injected client is the caller's to close."""
         self._store.close()
+
+    def known_command(self, command_id: str) -> Message | None:
+        """The own command whose provider effect an App is reconciling or correlating."""
+        record = self._store.get_command(self._space, command_id)
+        return Message.model_validate_json(record.command_json) if record is not None else None
+
+    def recorded_outcome(self, command_id: str) -> Message | None:
+        """The persisted terminal outcome, including its stable id, or None while unresolved."""
+        record = self._store.get_command(self._space, command_id)
+        if record is None or record.outcome_json is None:
+            return None
+        return Message.model_validate_json(record.outcome_json)
 
     def new_id(self, now: datetime | None = None) -> str:
         """Mint a deterministic ULID from this app's id source (``ppma_bridge.sdk.ids``).
