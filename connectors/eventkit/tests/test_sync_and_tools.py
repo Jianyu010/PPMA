@@ -147,3 +147,7 @@ def test_the_manifest_has_no_outward_tool() -> None:
         )
     }
     assert all(tool.effect.value != "external" for tool in MANIFEST.tools)
+
+
+def test_every_event_is_labelled_personal_for_the_flow_policy() -> None:
+    assert {event.sensitivity for event in MANIFEST.emits} == {"personal"}

@@ -397,6 +397,28 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   ports; the Claude Code CLI's `error_max_budget_usd` raises it. Kit rules R6 (spent) and R7 (no
   own retry). No rate limits on engine calls (ADR-0028 Amendment 1); money budgets per space are
   still open on #157.
+- 2026-10-17 — **Flow policy (ADR-0033 Proposed, #178, #137 phase 3)**: sensing is open, egress is
+  cleared. Manifests label event types (`sensitivity`: `health`, `financial`, `personal`,
+  `general`; unlabelled counts as all three sensitive ones); every entry records the `(app, type)`
+  of the events that shaped it (`shaped_by`, Core-only). Fixed Core rule 13: a command, or a plan
+  step, whose flow carries a label its target app is not cleared for is withheld as unmet, and an
+  undecided pair is listed as pending; the owner pins clearances and labels on owner-only
+  `/v0/spaces/{space}/flow` routes (contract, unreleased). Information back to its own app and
+  `general` information need no clearance. Also fixed: a dispatch decided in an earlier wake
+  round of one surface change was never started (`Handled.queued`).
+- 2026-10-17 — **Rule 12 after the live check (#262, ADR-0032 Amendment 1)**: a `ui.*` command
+  may name an unplaced entry in `premises` (the model's own ask issues; no Core notice); an
+  unplaced response changes no existing entry (the Core drops every verb that takes one); the Core
+  episode claims what the event says; `unplaced` is a short noun phrase. The Core notice stays one
+  per wake for now (owner); batching across events comes later.
+- 2026-10-17 — **Missions run outside PPMA's process (#164, ADR-0029 decision 8)**: with live
+  `--agent claude-code` a mission is a Claude Code process with file tools only (`Read`, `Write`,
+  `Edit`, `Glob`, `Grep`) in its workspace (`WorkspaceHarness`), in an OS sandbox
+  (`_sandbox.confined`) that hides PPMA's config and data dirs and allows writes only to the
+  workspace and the CLI's own state; the user's home is closed except the CLI's binary and login
+  (no `~/.ssh`, no Documents). A timeout or a mission's deadline kills the agent's whole
+  process group. Every agent child now also cannot read the data dir. Record/replay and the other
+  agents keep `AskHarness`.
 - 2026-10-17 — **First real-app connector (#402)**: `connectors/eventkit` makes macOS Calendar
   and Reminders one PPMA app (`eventkit`), linked through *Link your apps* like a native app
   until #391's App SDK exists. It senses every calendar and list (metadata only), imports 30 days

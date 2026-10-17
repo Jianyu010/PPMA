@@ -26,7 +26,8 @@ from ppma.core.facade.commits import Commit, decision, label_delta
 from ppma.core.ingestor.ingestor import Ingestor, event_summary
 from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote
 from ppma.core.ingestor.surfaces import wake_key
-from ppma.core.surface.entry import JsonValue
+from ppma.core.records import flow_sources
+from ppma.core.surface.entry import UNKNOWN_SOURCE, JsonValue
 from ppma.core.surface.render import render_surface, split
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.harness import DispatchResult
@@ -241,11 +242,18 @@ class Events:
     ) -> Handled:
         """A dispatch's result: close the dispatch and its work record, ingest the report."""
         decision_id = self._ids()
+        record = await self._commit.state.get(space, f"dispatches/{dispatch_id}")
+        # The report carries what the mission was given, not a PPMA fact (ADR-0033 decision 2).
+        sources = flow_sources(record.value) if record is not None else (UNKNOWN_SOURCE,)
         proposal = await self._ingestor.ingest(
-            space, message, skip_gate=True, decision_id=decision_id, wake_kinds=("mission_report",)
+            space,
+            message,
+            skip_gate=True,
+            decision_id=decision_id,
+            wake_kinds=("mission_report",),
+            sources=sources,
         )
         extra: list[Delta] = []
-        record = await self._commit.state.get(space, f"dispatches/{dispatch_id}")
         if record is not None:
             completed = result.outcome.value == "completed"
             # A failed mission keeps its bounded report, evidence and log on the record (#253):

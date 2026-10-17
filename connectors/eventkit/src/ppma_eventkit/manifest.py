@@ -3,6 +3,9 @@
 Sensing covers every calendar and list; tools act only on PPMA's own calendar and list (the
 own-space rule, PPMA#402): nothing outward, no invitations, no edits to the user's own items.
 
+Every event is labelled ``personal`` for the flow policy (ADR-0033): what is in someone's calendar
+may reach another app only once the owner clears that app for personal information.
+
 Thresholds (ADR-0006): creating and moving PPMA's own items runs at 0.5, the confidence an
 uncalibrated PPMA emits for every command (``FixedCalibrator``'s default), because those changes
 stay in PPMA's own calendar and list and can be undone. Deleting needs 0.7, which PPMA reaches
@@ -11,6 +14,7 @@ only once calibration has learned (#180) or ``--calibration`` sets it.
 
 from typing import Any
 
+from ppma_contracts.flow import Sensitivity
 from ppma_contracts.manifest import AppManifest, EventTypeDecl, ToolDecl, ToolEffect
 
 APP = "eventkit"
@@ -53,7 +57,12 @@ _REMINDER = _object(REMINDER_FIELDS, ["id", "title", "list"])
 
 def _emits(kind: str, schema: dict[str, Any], verbs: dict[str, str]) -> list[EventTypeDecl]:
     return [
-        EventTypeDecl(type=f"{APP}.{kind}_{verb}", description=text, payload_schema=schema)
+        EventTypeDecl(
+            type=f"{APP}.{kind}_{verb}",
+            description=text,
+            payload_schema=schema,
+            sensitivity=Sensitivity.PERSONAL,
+        )
         for verb, text in verbs.items()
     ]
 

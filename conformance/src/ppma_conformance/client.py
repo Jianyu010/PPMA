@@ -113,3 +113,21 @@ class ConformanceClient:
         return self._client.get(
             self._path("explain_decision", space=space, decision_id=decision_id)
         )
+
+    def get_flow_policy(self, space: str) -> httpx.Response:
+        """``GET /v0/spaces/{space}/flow`` (clearances, labels, pending flows; owner only)."""
+        return self._client.get(self._path("get_flow_policy", space=space))
+
+    def set_clearance(self, space: str, label: str, target: str, level: str) -> httpx.Response:
+        """``PUT /v0/spaces/{space}/flow/clearances/{label}/{target}`` (owner only)."""
+        return self._client.put(
+            self._path("set_clearance", space=space, label=label, target=target),
+            json={"level": level},
+        )
+
+    def set_flow_label(self, space: str, event_type: str, sensitivity: str) -> httpx.Response:
+        """``PUT /v0/spaces/{space}/flow/labels/{type}`` (owner only)."""
+        return self._client.put(
+            self._path("set_flow_label", space=space, type=event_type),
+            json={"sensitivity": sensitivity},
+        )
