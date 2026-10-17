@@ -87,6 +87,9 @@ class DispatchRequest:
     flow_sources: tuple[EventSource, ...] = ()
     """The events whose information the dispatch carries (ADR-0033): its entries' and its wake's.
     The mission's report shapes entries as these, not as a PPMA event."""
+    sensitivity: frozenset[str] | None = None
+    """The labels of ``flow_sources``: what the mission's engine must be cleared for (#159).
+    ``None`` (a record that predates it) counts as every sensitive label."""
 
 
 @dataclass(frozen=True, slots=True)

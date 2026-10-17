@@ -60,6 +60,8 @@ async def night(args: argparse.Namespace, *, report_path: Path) -> dict[str, Any
             agent_model=args.agent_model,
             inference=args.inference,
             cassette=cassette if args.inference != "live" else None,
+            # The night's data is synthetic: the engine may see every label (ADR-0033).
+            agent_clear=("health", "financial", "personal"),
         )
         async with app.router.lifespan_context(app):
             seen = await driver.play(
