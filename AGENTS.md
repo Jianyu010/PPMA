@@ -479,6 +479,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   live-model soak runs nightly on hp-laptop (#442), and contracts release from `main` (#443). No
   paid plan: until the repository is public, not merging by hand on a red or missing `merge-gate`
   is a convention; rulesets come when it goes public. Being built, #440 first.
+- 2026-10-17 — **Mission workspaces are removed (#455)**: once the Core has reviewed a dispatch's
+  result and its record is final (completed, failed, cancelled), the Runtime deletes
+  `<data dir>/sandbox/<dispatch>/`; a dispatch re-queued after a restart keeps it until its last
+  attempt ends. On start, before any lane runs, workspaces of final or unknown (ULID-named)
+  dispatches are removed, so older installs are cleaned too.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
