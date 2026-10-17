@@ -30,8 +30,8 @@ gh api repos/Jianyu010/PPMA/contents/scripts/install.sh -H 'Accept: application/
 On **Windows 11**, open PowerShell after `gh auth login` (required while private):
 
 ```powershell
-gh api repos/Jianyu010/PPMA/contents/scripts/install.ps1 -H "Accept: application/vnd.github.raw" | Set-Content -Encoding UTF8 "$env:TEMP\\ppma-install.ps1"
-powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\\ppma-install.ps1"
+gh api repos/Jianyu010/PPMA/contents/scripts/install.ps1 -H "Accept: application/vnd.github.raw" | Set-Content -Encoding UTF8 "$env:TEMP\ppma-install.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\ppma-install.ps1"
 ```
 
 The Windows script installs PPMA plus Electron, adds a Start-menu shortcut and
