@@ -153,3 +153,11 @@ def test_model_clear_is_an_explicit_select_and_save_not_disconnect() -> None:
     assert '"Disconnect"' not in model
     assert "isDirty(slot)" in model
     assert "Save changes before testing" in model
+
+
+def test_dirty_field_immediately_disables_test_without_redrawing_gui() -> None:
+    model = (ASSETS / "js" / "model.js").read_text(encoding="utf-8")
+    assert '"data-engine-test": slot' in model
+    assert "refreshTestAvailability(slot);" in model
+    assert "button.disabled = " in model
+    assert 'if (isDirty(slot)) {' in model  # click handler also fails closed

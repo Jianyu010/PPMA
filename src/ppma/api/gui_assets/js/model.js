@@ -173,7 +173,10 @@ export function renderModel(root) {
             h("input", {
               type: "checkbox",
               checked: values.allow_insecure_http ?? view.allow_insecure_http ?? false,
-              onchange: (event) => { values.allow_insecure_http = event.target.checked; },
+              onchange: (event) => {
+                values.allow_insecure_http = event.target.checked;
+                refreshTestAvailability(slot);
+              },
             }),
             h("span", {}, "Allow a remote HTTP endpoint (API key is sent without encryption)"),
           ),
@@ -206,6 +209,7 @@ export function renderModel(root) {
         h("button", {
           class: "btn", type: "button",
           disabled: state.busy !== null || !view.kind || isDirty(slot),
+          "data-engine-test": slot,
           onclick: () => test(slot),
         }, state.busy === `test-${slot}` ? "Testing…" : "Test connection"),
       ),
@@ -260,6 +264,7 @@ export function renderModel(root) {
       value: form[slot][name] ?? value ?? "",
       oninput: (event) => {
         form[slot][name] = event.target.value;
+        refreshTestAvailability(slot);
       },
     });
     return h("label", { class: "field" }, h("span", { class: "field-label" }, label), input);
@@ -298,6 +303,15 @@ export function renderModel(root) {
       || shown.model !== (saved.model ?? null)
       || shown.allow_insecure_http !== Boolean(saved.allow_insecure_http)
       || Boolean(shown.api_key);
+  };
+
+  const refreshTestAvailability = (slot) => {
+    // Update only this button; redrawing on input would drop focus/caret.
+    const button = root.querySelector(`[data-engine-test="${slot}"]`);
+    if (button) {
+      button.disabled = state.busy !== null || !state[slot]?.kind || isDirty(slot);
+      button.title = isDirty(slot) ? "Save changes before testing." : "";
+    }
   };
 
   const run = async (slot, busy, action, success) => {
