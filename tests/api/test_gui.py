@@ -430,7 +430,11 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
     """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
     result = subprocess.run(
         ["node", "--input-type=module"],
-        input=script, capture_output=True, text=True, check=False, timeout=30,
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
     )
     assert result.returncode == 0, result.stderr
     found = json.loads(result.stdout)
@@ -441,7 +445,9 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
     assert found["keyRetained"]
     assert found["writes"] == 0
     assert found["probe"] == {
-        "kind": "openai", "base_url": "https://gateway.example/v1",
-        "model": "draft-model", "allow_insecure_http": False,
+        "kind": "openai",
+        "base_url": "https://gateway.example/v1",
+        "model": "draft-model",
+        "allow_insecure_http": False,
         "api_key": "synthetic-test-value",
     }
