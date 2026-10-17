@@ -18,8 +18,8 @@ fetched scripts' root, through the REST API only (git to github.com stalls on hp
   dated section listing the PRs merged since the last tag. If a release PR is already open, it is
   moved to a newer candidate unless it carries ``ready``. With no candidate it opens or updates an
   issue, and the next daily run tries again. The PR changes ``pyproject.toml``, so only a person's
-  ``ready`` passes it (``ci_gate.AUTO_CLOSED``); the merger may merge it behind ``main``
-  (``ci_merge.release_only``).
+  ``ready`` passes it (``ci_gate.AUTO_CLOSED``). The merger merges it behind ``main`` or not
+  (ADR-0021 Amendment 5) and dispatches this workflow (``ci_merge.RELEASES``).
 
 Standard library only. The decisions are pure functions, tested without GitHub.
 """
