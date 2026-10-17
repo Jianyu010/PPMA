@@ -15,6 +15,14 @@ from ppma_contracts.dispatches import DispatchList, DispatchView
 from ppma_contracts.envelope import Message, ResourceRef, Source
 from ppma_contracts.errors import ErrorResponse
 from ppma_contracts.explain import BasisItem, ExplainStep, Explanation
+from ppma_contracts.flow import (
+    Clearance,
+    ClearanceRequest,
+    FlowPolicy,
+    LabelRequest,
+    LabelSetting,
+    PendingFlow,
+)
 from ppma_contracts.ingest import IngestResult, MessageBatch
 from ppma_contracts.manifest import (
     AppManifest,
@@ -104,4 +112,11 @@ SCHEMA_MODELS: tuple[type[BaseModel], ...] = (
     AppTokenRequest,
     AppToken,
     AppTokenRevocation,
+    # flow.py — flow policy: labels and clearances (docs/contract.md §6a, ADR-0033)
+    ClearanceRequest,
+    Clearance,
+    LabelRequest,
+    LabelSetting,
+    PendingFlow,
+    FlowPolicy,
 )

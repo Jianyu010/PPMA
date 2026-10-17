@@ -129,7 +129,7 @@ Planned splits, each cheap once components are reached through Protocols (#152):
 | Deciding auto-execute vs ask the user | Whoever executes the command: the app, or the bridge executor (policy table, ADR-0006) |
 | How confident a command is | Epistemic Core, `calibration` |
 | Which app a command targets | Epistemic Core, action phase; learned playbook memory (ADR-0018) |
-| What may leave PPMA, and to whom | Epistemic Core, `gate` (flow policy, #137), re-checked by the bridge; toward engines, HyperAgent trust levels (#159) |
+| What may leave PPMA, and to whom | Epistemic Core, `core/flow` (flow policy, ADR-0033, rule 13), re-checked by the bridge (planned); toward engines, HyperAgent trust levels (#159) |
 | Signing in to Google or Strava | The bridge's vault |
 | Showing the user a question | The inbox app, or any app that renders `ui.*` itself |
 | An LLM, VLM or JEV call | A HyperAgent port plus an adapter |
@@ -277,6 +277,12 @@ modules and their record shapes; its §12 lists where the code deviates from the
   per-command validation records an unknown tool as an unmet capability and issues the rest;
   `about` binds commands, dispatches and plans to entries; plans are committed timers (effect
   steps issue with no model call); the exit check decides keep, act or let go.
+- **Flow policy** (`core/flow/`, ADR-0033) ─ every entry records the `(app, type)` of the events
+  that shaped it; labels come from the manifests' `sensitivity` and the owner's labels (unknown
+  counts as every sensitive label); the Commander withholds a command whose flow (its bound
+  entries, the wake's entries, or the whole surface when it binds nothing) carries a label its
+  target is not cleared for, and records an undecided pair as a pending flow (rule 13). The
+  owner reads and pins clearances on `/v0/spaces/{space}/flow` (`core/facade/flow.py`).
 - **Facade** (`core/facade/`) ─ `EpistemicCore` behind the `Core` Protocol the Runtime holds: one
   commit per handle with an optimistic version, wakes as `surface/wake/*` records consumed by the
   Commander's commit (coalescing and restart recovery follow from state), fired timers completed
@@ -414,7 +420,7 @@ import only `common` and the component's own `_common`). Until then, CI enforces
 |---|---|---|
 | API | `api.app`, `api.sse`, `api.auth`, `api.local` (`/_local` observation), `api.gui` | `recall` read route and MCP (ADR-0020, #94) |
 | Runtime | `runtime.service`, `lanes`, `delivery`, `dispatches`; `runtime.ingress.{doorbell, router}`; `runtime.timers.{activation, scheduler}`; `runtime.observe.{tap, activity, owed}` | command delivery/expiry recovery (#92) |
-| Epistemic Core | `core.core` (the `Core` seam), `triggers`, `decisions`, `records`, `observations`, `calibration`, `expiry`, `commit`, `credentials` (app tokens as committed records, ADR-0030), `dispatch_diagnostics`, `asking`, `views`; `core.facade` (facade: `commits`, `events`, `wake`, `timers`, `imports`); `core.surface.*` (entry, primitives, verbs, categories, render, chunking, size); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, tools, wakes, work) | flow-policy check (#137); media routing live; Codex/opencode agents |
+| Epistemic Core | `core.core` (the `Core` seam), `triggers`, `decisions`, `records`, `observations`, `calibration`, `expiry`, `commit`, `credentials` (app tokens as committed records, ADR-0030), `flow` (labels, clearances, rule 13; ADR-0033), `dispatch_diagnostics`, `asking`, `views`; `core.facade` (facade: `commits`, `events`, `wake`, `timers`, `imports`, `flow`); `core.surface.*` (entry, primitives, verbs, categories, render, chunking, size); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, tools, wakes, work) | bridge re-check of flow policy (#137); media routing live; Codex/opencode agents |
 | Missions | `missions.sandbox`, `worker`, `staging` | scope (#169); long-lived missions (#170); durability (#171); isolation (#164) |
 | Storage | `storage.ports.read`, `write`; `storage.adapters.memory`, `sqlite` | other backends; a derived index builder |
 | HyperAgent | `hyper_agent.ports.{types, harness, errors, ask, tasks}`; `hyper_agent.adapters.agents.{fake, claude_code, _sandbox, openai_compat, llm_client, replay, routing}`, `adapters.harnesses.ask`, `adapters.replay.cassette` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
@@ -522,7 +528,7 @@ call with an optimistic version (plan §9.1).
   `user.request` always reaches the external surface: if the model created nothing for it, the
   Core adds an `episode` situation itself (rule 2). An app event that responds to something PPMA
   has no record of (jurisdiction's `unplaced`) marks what it created `unplaced`, or an `episode`
-  that holds it, and wakes the Commander (rule 12). **Batch
+  that holds it, changes no existing entry, and wakes the Commander (rule 12). **Batch
   intake**: an import session (`import.started` … `import.finished`) is held record-only by the
   router and ingested on close in chunks of whole days, extract and jurisdiction per chunk, each
   chunk a resumable commit.
@@ -538,7 +544,7 @@ call with an optimistic version (plan §9.1).
   basis, visible, and the other commands still issue (rule 9). A user request whose wake issued
   nothing user-facing gets a Core `ui.notify` acknowledgement (rule 2). An effect bound to an
   `unplaced` entry, or whose declared `premises` resolve to nothing on record, is withheld as
-  unmet; an unplaced entry no `ui.*` command names gets a Core `ui.notify` (rule 12, ADR-0032).
+  unmet (a `ui.*` command may name an unplaced entry as its premise); an unplaced entry no `ui.*` command names gets a Core `ui.notify` (rule 12, ADR-0032).
 - **Confidence** (invariant 10): every command passes the calibrator before it is emitted (the
   suite's priors per command type, `--calibration`; ADR-0013); the model's own number never leaves
   PPMA. Deadlines come from `ExpiryPolicy`; a command already past its deadline is withheld.
@@ -564,11 +570,11 @@ call with an optimistic version (plan §9.1).
 - **Bridge** (planned, #137). `ppma-bridge` is a package in this repo that imports only
   `ppma_contracts`. To PPMA each connector is an ordinary app; the bridge takes over the app-side duties
   (execution policy, outcomes, expiry) for apps that cannot, and hosts the shared inbox.
-- **Flow policy** (planned, #137, #159). Sensing is open: every app feeds one memory. Egress is
-  cleared: each event type carries a sensitivity label, the user pins which labels may flow to which
-  app or engine, and the Gate checks every command, rationale, resource answer and mission envelope
-  against them through provenance. HyperAgent applies the same clearances to model vendors and
-  third-party agents.
+- **Flow policy** (ADR-0033; #137, #159). Sensing is open: every app feeds one memory. Egress is
+  cleared: each event type carries a sensitivity label, the owner pins which labels may flow to which
+  app, and the Commander withholds every command (and plan step) whose provenance carries a label
+  its target is not cleared for. HyperAgent applies the same labels to model vendors and
+  third-party agents (trust levels, #159); the bridge will repeat the app check outbound.
 - **Chat** (ADR-0020, Proposed). PPMA runs no chat loop and puts no gate in front of a chat. If the user
   wants to chat, a goal-oriented agent the user chose does it; PPMA is that agent's read-only memory pool
   (views, `explain`, and a new additive `recall` route), reached through an MCP server, and it never

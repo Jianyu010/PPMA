@@ -12,7 +12,7 @@ calibrates every command).
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -27,6 +27,7 @@ from ppma.core.expiry import ExpiryPolicy
 from ppma.core.facade.catch_up import CatchUp
 from ppma.core.facade.commits import Commit, decision
 from ppma.core.facade.events import PPMA_MISSION_REPORTED, Events, mission_message
+from ppma.core.facade.flow import Flows
 from ppma.core.facade.imports import IMPORT_IDLE, LATE_OPEN, Imports
 from ppma.core.facade.recovery import Recovery
 from ppma.core.facade.timers import Timers
@@ -56,6 +57,7 @@ from ppma.storage.ports.read import (
 )
 from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Message
+from ppma_contracts.flow import Clearance, ClearanceLevel, FlowPolicy, LabelSetting, Sensitivity
 from ppma_contracts.ids import new_ulid
 from ppma_contracts.manifest import AppManifest, ManifestReceipt
 from ppma_contracts.standard import COMMAND_OUTCOME, IMPORT_FINISHED, IMPORT_STARTED
@@ -133,6 +135,7 @@ class EpistemicCore:
         self._commit = commit
         self._events = Events(commit, ingestor, agent, ids=ids, trim_threshold=trim_threshold)
         self._wake = Wake(commit, commander, ids=ids)
+        self._flows = Flows(commit, ids=ids)
         self._timers = Timers(commit, ingestor, commander, self._wake, ids=ids)
         self._catch_up = CatchUp(commit, self._timers)
         self._imports = Imports(
@@ -218,6 +221,22 @@ class EpistemicCore:
     async def app_for_token(self, token: str) -> str | None:
         """The app a still-valid token is bound to, read from committed records (ADR-0030)."""
         return await self._credentials.app_for(token)
+
+    async def flow_policy(self, space: str) -> FlowPolicy:
+        """The space's clearances, labels and pending flows (ADR-0033; owner only)."""
+        return await self._flows.policy(space)
+
+    async def set_clearance(
+        self, space: str, label: Sensitivity, target: str, level: ClearanceLevel
+    ) -> Clearance:
+        """Pin whether ``label`` may reach ``target`` in ``space`` (owner only)."""
+        return await self._flows.set_clearance(space, label, target, level)
+
+    async def set_flow_label(
+        self, space: str, event_type: str, sensitivity: Sensitivity
+    ) -> LabelSetting:
+        """Set the label ``event_type`` carries in ``space`` (owner only)."""
+        return await self._flows.set_label(space, event_type, sensitivity)
 
     async def register_plugin(
         self, kind: str, name: str, body: Mapping[str, Any], *, registered_by: str
@@ -401,6 +420,7 @@ class EpistemicCore:
             return await self._noop(space, JOINED_WAKE, trigger=trigger_ref)
         async with lock:
             handled: Handled | None = None
+            queued: list[Handled] = []
             rounds = 0
             # A trigger that joined counts as owed work: the holder may run past ``WAKE_ROUNDS``
             # for it, up to twice that, so a record flagged during the last round still runs.
@@ -410,12 +430,16 @@ class EpistemicCore:
                 result = await self._wake.run(space, trigger=trigger_ref)
                 if result is None and space not in self._rewake:
                     break
+                if result is not None:
+                    queued.extend(result.dispatches())
                 handled = result or handled
         # The lock is released before the NOOP commit: a trigger that arrives meanwhile takes the
         # lock and runs its own wake instead of joining one that has already ended.
         if handled is None:
             return await self._noop(space, NO_WAKE_DUE, trigger=trigger_ref)
-        return handled
+        # Only the last round is returned; a dispatch an earlier round queued must still start.
+        earlier = tuple(item for item in queued if item is not handled)
+        return replace(handled, queued=earlier) if earlier else handled
 
     # ------------------------------------------------------------------ helpers
     async def _noop(

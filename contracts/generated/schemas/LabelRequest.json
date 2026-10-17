@@ -1,0 +1,27 @@
+{
+  "$defs": {
+    "Sensitivity": {
+      "description": "How sensitive an event type's information is (ADR-0033 decision 1).\n\nAn event type with no label, declared or set by the owner, counts as ``health``,\n``financial`` and ``personal`` at once. ``general`` needs no clearance.",
+      "enum": [
+        "health",
+        "financial",
+        "personal",
+        "general"
+      ],
+      "title": "Sensitivity",
+      "type": "string"
+    }
+  },
+  "description": "Body of ``PUT /v0/spaces/{space}/flow/labels/{type}``.",
+  "properties": {
+    "sensitivity": {
+      "$ref": "#/$defs/Sensitivity",
+      "description": "The label this event type carries in this space; wins over the manifest."
+    }
+  },
+  "required": [
+    "sensitivity"
+  ],
+  "title": "LabelRequest",
+  "type": "object"
+}
