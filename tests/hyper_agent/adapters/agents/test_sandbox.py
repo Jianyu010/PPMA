@@ -70,6 +70,21 @@ def test_macos_refuses_while_the_owner_token_is_in_the_environment(tmp_path: Pat
         )
 
 
+def test_macos_does_not_refuse_the_bridge_credential(tmp_path: Path) -> None:
+    # An external Bridge is configured through the environment and nothing else, and there is no
+    # file to keep PPMA_BRIDGE_TOKEN in instead: refusing on it would make that configuration and
+    # every sandboxed agent run on macOS mutually exclusive, leaving only PPMA_AGENT_SANDBOX=off,
+    # which drops the wall around the owner token as well. The child is scrubbed of it either way.
+    argv = sandboxed(
+        _CMD,
+        (tmp_path,),
+        platform="darwin",
+        which=_which("sandbox-exec"),
+        environ={"PPMA_BRIDGE_TOKEN": "secret"},
+    )
+    assert argv[0] == "/usr/bin/sandbox-exec"
+
+
 def test_the_owner_may_turn_the_sandbox_off(tmp_path: Path) -> None:
     argv = sandboxed(
         _CMD, (tmp_path,), platform="linux", which=_which(), environ={SANDBOX_ENV: "off"}

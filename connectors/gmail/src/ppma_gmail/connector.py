@@ -28,6 +28,8 @@ class GmailConnector:
         with runtime.transaction() as conn:
             self.instance = read_value(conn, "gmail/instance") or uuid.uuid4().hex
             write_value(conn, "gmail/instance", self.instance)
+            # Durable IDs are intentionally retained: an expired-history full snapshot must
+            # not emit old mail again. A history-window TTL would break that guarantee.
             conn.execute("CREATE TABLE IF NOT EXISTS gmail_seen (id TEXT PRIMARY KEY)")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS gmail_pending (id TEXT PRIMARY KEY, code INTEGER)"

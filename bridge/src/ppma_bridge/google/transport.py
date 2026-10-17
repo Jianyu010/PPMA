@@ -6,6 +6,10 @@ from urllib.parse import urlsplit
 import httpx
 
 
+class ProxyConfigError(Exception):
+    """An actionable proxy setting error, never an authorization or provider failure."""
+
+
 def google_transport(url: str) -> httpx.AsyncBaseTransport | None:
     """Use PPMA_GOOGLE_PROXY only for official HTTPS endpoints, with TLS verification."""
     target = urlsplit(url)
@@ -27,4 +31,4 @@ def google_transport(url: str) -> httpx.AsyncBaseTransport | None:
             raise ValueError("invalid proxy")
         return httpx.AsyncHTTPTransport(proxy=proxy, trust_env=False)
     except (ValueError, httpx.InvalidURL):
-        raise ValueError("PPMA_GOOGLE_PROXY must be an HTTP(S) proxy URL.") from None
+        raise ProxyConfigError("PPMA_GOOGLE_PROXY must be an HTTP(S) proxy URL.") from None

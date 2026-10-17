@@ -9,9 +9,9 @@ from typing import Any
 import httpx
 import pytest
 from ppma_bridge.client import ContractClient
-from ppma_bridge.google.http import GoogleHTTP
+from ppma_bridge.google.http import GoogleHTTP, ProviderError
 from ppma_bridge.sdk import AppRuntime, ManualClock
-from ppma_bridge.sync import write_value
+from ppma_bridge.sync import read_value, write_value
 from ppma_gcal import CalendarConnector
 from ppma_gcal.api import CalendarAPI
 from ppma_gcal.models import CalendarEvent, manifest
@@ -227,6 +227,48 @@ async def test_full_sync_absence_and_minimal_cancellation_are_facts(tmp_path: Pa
         assert any(
             message["payload"].get("status") == "cancelled" for message in north.messages.values()
         )
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_invalid_event_is_retained_while_other_facts_and_cursor_advance(
+    tmp_path: Path,
+) -> None:
+    north, upstream = North(), FakeCalendar()
+    upstream.edit("bad", summary="Invalid timestamp", start={"dateTime": "not-a-date"})
+    upstream.edit("good", summary="Healthy event")
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        with pytest.raises(ProviderError, match="queued for retry"):
+            await connector.sync()
+        await runtime.deliver_outbox()
+        assert {value["payload"]["upstream_id"] for value in north.messages.values()} == {"good"}
+        with runtime.transaction() as conn:
+            assert read_value(conn, "gcal/cursor") == f"c{upstream.sequence}"
+            assert conn.execute("SELECT count(*) FROM gcal_pending").fetchone()[0] == 1
+    finally:
+        runtime.close()
+        await client.aclose()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        upstream.edit("later", summary="Another healthy event")
+        with pytest.raises(ProviderError, match="queued for retry"):
+            await connector.sync()
+        await runtime.deliver_outbox()
+        assert len(north.messages) == 2
+        # Recover via the bounded retry queue, even without a new sync notification.
+        upstream.records["bad"]["start"] = {"dateTime": NOW.isoformat()}
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert {value["payload"]["upstream_id"] for value in north.messages.values()} == {
+            "good",
+            "later",
+            "bad",
+        }
+        with runtime.transaction() as conn:
+            assert conn.execute("SELECT count(*) FROM gcal_pending").fetchone()[0] == 0
     finally:
         runtime.close()
         await client.aclose()

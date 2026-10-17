@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import re
 import sqlite3
 import uuid
 from datetime import UTC, datetime
@@ -47,6 +48,10 @@ class CalendarConnector:
             )
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS gcal_current (id TEXT PRIMARY KEY, fact TEXT NOT NULL)"
+            )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS gcal_pending "
+                "(id TEXT PRIMARY KEY, record TEXT NOT NULL)"
             )
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS gcal_writes "
@@ -159,11 +164,16 @@ class CalendarConnector:
     async def sync(self) -> bool:
         """Advance the cursor only with the page's facts/outbox; stable ids survive restart."""
         async with self._sync_lock:
+            retry_records = await self._retry_records()
             for _ in range(2):  # One expired-token reset, never an unbounded full-sync loop.
                 with self.runtime.transaction() as conn:
                     cursor = read_value(conn, "gcal/cursor") or None
                 try:
-                    await self._pages(cursor)
+                    await self._pages(cursor, retry_records)
+                    with self.runtime.transaction() as conn:
+                        pending = conn.execute("SELECT 1 FROM gcal_pending LIMIT 1").fetchone()
+                    if pending:
+                        raise ProviderError(502, "Calendar has invalid records queued for retry.")
                     return True
                 except PendingEcho:
                     return False
@@ -174,7 +184,29 @@ class CalendarConnector:
                         write_value(conn, "gcal/cursor", "")
             return False
 
-    async def _pages(self, cursor: str | None) -> None:
+    async def _retry_records(self) -> list[dict[str, Any]]:
+        with self.runtime.transaction() as conn:
+            pending = conn.execute(
+                "SELECT id,record FROM gcal_pending ORDER BY rowid LIMIT 25"
+            ).fetchall()
+        result = []
+        for identifier, value in pending:
+            raw = json.loads(value)
+            upstream_id = raw.get("id")
+            if isinstance(upstream_id, str) and re.fullmatch(r"[a-zA-Z0-9_-]+", upstream_id):
+                try:
+                    raw = await self.api.get(upstream_id)
+                except ProviderError as exc:
+                    if exc.status == 429:
+                        raise
+                    if exc.status == 404:
+                        with self.runtime.transaction() as conn:
+                            conn.execute("DELETE FROM gcal_pending WHERE id=?", (identifier,))
+                        continue
+            result.append(raw)
+        return result
+
+    async def _pages(self, cursor: str | None, retry_records: list[dict[str, Any]]) -> None:
         page: str | None = None
         present: set[str] = set()
         pages: set[str] = set()
@@ -183,12 +215,26 @@ class CalendarConnector:
             records = answer.get("items", [])
             if not isinstance(records, list) or any(not isinstance(item, dict) for item in records):
                 raise ProviderError(502, "Calendar returned an invalid sync page.")
-            # Resolve echoes before opening the one atomic page transaction.
+            # A malformed individual event is retained for retry without wedging the page.
+            # Structural page/continuation failures and uncommitted echoes still fail closed.
             items = []
-            for raw in records:
-                event = self._event(raw)
+            pending_changes: dict[str, str | None] = {}
+            for raw in [*retry_records, *records]:
+                try:
+                    event = self._event(raw)
+                except ProviderError:
+                    encoded = json.dumps(raw, sort_keys=True)
+                    identifier = raw.get("id")
+                    if not isinstance(identifier, str) or not identifier:
+                        identifier = "invalid-" + hashlib.sha256(encoded.encode()).hexdigest()
+                    else:
+                        present.add(identifier)
+                    pending_changes[identifier] = encoded
+                    continue
+                pending_changes[event.id] = None
                 items.append((event, self._echo(raw, event)))
                 present.add(event.id)
+            retry_records = []
             following = answer.get("nextPageToken")
             next_cursor = answer.get("nextSyncToken")
             if (following is not None and not isinstance(following, str)) or (
@@ -200,6 +246,14 @@ class CalendarConnector:
                     raise ProviderError(502, "Calendar repeated a sync page.")
                 pages.add(following)
             with self.runtime.transaction() as conn:
+                for identifier, pending_value in pending_changes.items():
+                    if pending_value is None:
+                        conn.execute("DELETE FROM gcal_pending WHERE id=?", (identifier,))
+                    else:
+                        conn.execute(
+                            "INSERT OR REPLACE INTO gcal_pending VALUES (?,?)",
+                            (identifier, pending_value),
+                        )
                 for event, outcome in items:
                     seen = conn.execute(
                         "INSERT OR IGNORE INTO gcal_seen VALUES (?,?)", (event.id, event.revision)

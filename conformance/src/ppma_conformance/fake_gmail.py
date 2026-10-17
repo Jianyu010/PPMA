@@ -86,7 +86,16 @@ class FakeGmail:
                 return self._page(records, params, "history", historyId=str(self.sequence))
             if request.url.path == root + "/messages":
                 return self._page(
-                    [{"id": identifier} for identifier in self.records], params, "messages"
+                    [
+                        {"id": identifier}
+                        for identifier, record in self.records.items()
+                        if params.get("q") != "-in:sent -in:draft -in:spam -in:trash"
+                        or not {"SENT", "DRAFT", "SPAM", "TRASH"}.intersection(
+                            record.get("labelIds", [])
+                        )
+                    ],
+                    params,
+                    "messages",
                 )
             if request.url.path.startswith(root + "/messages/"):
                 identifier = request.url.path.removeprefix(root + "/messages/")

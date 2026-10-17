@@ -72,6 +72,7 @@ async def test_full_history_pagination_restart_expiry_and_read_only(tmp_path: Pa
         await runtime.deliver_outbox()
         original_ids = set(messages)
         assert len(original_ids) == 2
+        assert not any(path.endswith("/messages/sent") for _, path in upstream.requests)
         assert all(value["occurred_at"] == "2026-10-17T00:00:00Z" for value in messages.values())
         upstream.receive("c", "Test c")
         upstream.receive("d", "Test d")

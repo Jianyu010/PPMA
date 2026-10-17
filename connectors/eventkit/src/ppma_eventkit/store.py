@@ -42,6 +42,48 @@ class Reminder:
     completed_at: datetime | None = None
     ppma: bool = False
     created_at: datetime | None = None
+    list_id: str = ""
+    """The list's identifier: two lists in different accounts may share a title."""
+
+
+@dataclass(frozen=True)
+class ListInfo:
+    """One Reminders list: its identifier (the key) and its title (for display)."""
+
+    id: str
+    title: str
+
+
+def check_report(
+    *,
+    access: object,
+    calendars: int,
+    events: int,
+    lists: Iterable[ListInfo],
+    reminders: Iterable[Reminder],
+    ppma_calendar: bool,
+    ppma_list: bool,
+) -> dict[str, object]:
+    """What ``ppma-eventkit --check`` prints: counts only, lists keyed by identifier."""
+    lists = list(lists)
+    reminders = list(reminders)
+    return {
+        "access": access,
+        "calendars": calendars,
+        "events_in_window": events,
+        "reminder_lists": len(lists),
+        "open_reminders": sum(not r.completed for r in reminders),
+        "completed_reminders_since_start": sum(r.completed for r in reminders),
+        "reminders_per_list": {
+            info.id: {
+                "title": info.title,
+                "reminders": sum(r.list_id == info.id for r in reminders),
+            }
+            for info in lists
+        },
+        "ppma_calendar_exists": ppma_calendar,
+        "ppma_list_exists": ppma_list,
+    }
 
 
 class NotPpmaItem(Exception):
@@ -67,6 +109,7 @@ class Store(Protocol):
     def add_reminder(self, title: str, due: datetime | None) -> Reminder: ...
     def complete_reminder(self, item_id: str) -> Reminder: ...
     def remove_reminder(self, item_id: str) -> None: ...
+    def check(self, start: datetime, end: datetime) -> dict[str, object]: ...
 
 
 def ppma_only[T: (Event, Reminder)](item: T | None) -> T:
@@ -78,6 +121,9 @@ def ppma_only[T: (Event, Reminder)](item: T | None) -> T:
     return item
 
 
+FAKE_PPMA_LIST = ListInfo("fake-ppma-list", PPMA_NAME)
+
+
 class FakeStore:
     """In-memory Calendar and Reminders for tests; the user's side is edited directly."""
 
@@ -86,11 +132,26 @@ class FakeStore:
         events: Iterable[Event] = (),
         reminders: Iterable[Reminder] = (),
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        lists: Iterable[ListInfo] = (),
     ) -> None:
         self.event_items = {item.id: item for item in events}
         self.reminder_items = {item.id: item for item in reminders}
+        self.lists = [FAKE_PPMA_LIST, *lists]
         self.clock = clock
         self._ids = count(1)
+
+    def check(self, start: datetime, end: datetime) -> dict[str, object]:
+        """The same report as the real store's, on the in-memory items (no calendar access)."""
+        events = self.events(start, end)
+        return check_report(
+            access="fake",
+            calendars=len({e.calendar for e in self.event_items.values()} | {PPMA_NAME}),
+            events=len(events),
+            lists=self.lists,
+            reminders=self.reminders(start),
+            ppma_calendar=True,
+            ppma_list=True,
+        )
 
     def _id(self, prefix: str) -> str:
         return f"{prefix}-{next(self._ids)}"
@@ -126,7 +187,7 @@ class FakeStore:
         del self.event_items[item_id]
 
     def add_reminder(self, title: str, due: datetime | None) -> Reminder:
-        item = Reminder(self._id("r"), title, PPMA_NAME, due, ppma=True)
+        item = Reminder(self._id("r"), title, PPMA_NAME, due, ppma=True, list_id=FAKE_PPMA_LIST.id)
         self.reminder_items[item.id] = item
         return item
 
