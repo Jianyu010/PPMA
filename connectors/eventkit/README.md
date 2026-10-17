@@ -1,7 +1,7 @@
 # Calendar & Reminders (Mac) — the EventKit connector
 
-Makes macOS Calendar and Reminders look like one PPMA app, `eventkit` (PPMA#402). It imports only
-`ppma_contracts`; PPMA never imports it.
+Makes macOS Calendar and Reminders look like one PPMA app, `eventkit` (PPMA#402). It runs on the
+App SDK (PPMA#549) and imports only `ppma_contracts` and `ppma_bridge`; PPMA never imports it.
 
 ## Use it
 
@@ -38,7 +38,8 @@ pointing at `~/Library/Logs/ppma-eventkit.log`. `--install-app` refuses `--fake`
 --fake`) it reports on the in-memory store instead.
 
 `--fake` runs on an in-memory store (no calendar access), `--data-dir` moves its state
-(default `~/.local/share/ppma-eventkit`), `--port` its pairing address (default 8790).
+(default `~/.local/share/ppma-eventkit`), `--port` its pairing address (default 8790), and
+`--no-dialogs` never asks you (an ask then just expires).
 
 ## What PPMA can and cannot do here
 
@@ -49,8 +50,9 @@ pointing at `~/Library/Logs/ppma-eventkit.log`. `--install-app` refuses `--fake`
   tick off and remove its reminders (a due time makes the reminder alert, also on your phone and
   watch), and look up free time. It never sends invitations or touches your own items.
 - **Thresholds** (ADR-0006): adding and moving run at confidence 0.5 or more, the value an
-  uncalibrated PPMA gives every command; removing needs 0.7. Below the threshold a command is
-  rejected with the reason, because the connector cannot ask you yet.
+  uncalibrated PPMA gives every command; removing needs 0.7. Below the threshold the App SDK holds
+  the command and this connector asks you with a native dialog (**Allow** / **Don't allow**);
+  `--no-dialogs` (or a non-macOS host) declines every ask, so it expires.
 - PPMA's own blocks never come back as news. If you edit one, PPMA hears it with the command that
   created it as the cause.
 
@@ -61,9 +63,13 @@ pointing at `~/Library/Logs/ppma-eventkit.log`. `--install-app` refuses `--fake`
 | `store.py` | the items and the store interface; `FakeStore` for tests |
 | `macos.py` | the real store over EventKit (PyObjC, macOS only) |
 | `sync.py` | snapshot diff → `eventkit.*` events; history |
-| `tools.py` | command → store, the execution policy, outcomes |
-| `connector.py` | poll, stream, at-most-once commands, state |
-| `pairing.py`, `client.py` | linking and the north contract, until #391's App SDK replaces them |
+| `tools.py` | the command handlers (local, transactional) and `find_free_time` |
+| `connector.py` | the SDK runtime, the sensing poll, the confirmation dialogs |
+| `local_state.py` | the snapshot and `created_by` in `eventkit_*` tables; migration |
+| `dialogs.py` | `Asker`, `MacAsker` (osascript) and `NullAsker` |
+| `bundle.py` | the macOS app wrapper that lets macOS ask for access |
 
-Tests run offline on `FakeStore` (`connectors/eventkit/tests`, and `tests/api/test_eventkit_link.py`
-against a real PPMA). The real store is checked by hand on a Mac.
+The App SDK (`ppma_bridge.sdk`) owns the manifest, command stream, execution policy, at-most-once
+handling and one durable outcome per command. State lives in the SDK's `app.db`; an earlier
+install's `state.json` and `connection.json` are migrated into it on first start, so a live link
+survives the change.

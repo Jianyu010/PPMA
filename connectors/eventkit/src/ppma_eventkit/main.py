@@ -1,49 +1,93 @@
 """``ppma-eventkit``: run the connector on this Mac, then link it from PPMA's *Link your apps*.
 
-It serves only the local pairing routes. ``--fake`` runs on an in-memory store (for development
-and tests without calendar access).
+It serves the standard local pairing routes (the App SDK's ``NativePairing``) and senses Calendar
+and Reminders on a poll. ``--fake`` runs on an in-memory store (for development and tests without
+calendar access); ``--no-dialogs`` never asks the user.
 """
 
 import argparse
+import asyncio
 import json
 import logging
 import subprocess
 import sys
 import tempfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Coroutine
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import uvicorn
 from fastapi import FastAPI
 
 from ppma_eventkit.connector import Connector
-from ppma_eventkit.pairing import Pairing
-from ppma_eventkit.state import StateFile
+from ppma_eventkit.dialogs import Asker, NullAsker
 from ppma_eventkit.store import FakeStore, Store
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_PORT = 8790
 DEFAULT_DATA = Path("~/.local/share/ppma-eventkit")
 DEFAULT_APP = Path("~/Applications/PPMA Calendar Connector.app")
 
 
-def build(store: Store, data_dir: Path, address: str, poll_seconds: float = 30.0) -> FastAPI:
-    """The connector's HTTP app: pairing routes, started and stopped with the server."""
-    connector = Connector(store, StateFile(data_dir / "state.json"), poll_seconds=poll_seconds)
-    pairing = Pairing(connector, data_dir, address)
+def _asker(no_dialogs: bool) -> Asker:
+    """The native macOS dialogs, or ``NullAsker`` off macOS and with ``--no-dialogs``."""
+    if no_dialogs or sys.platform != "darwin":
+        return NullAsker()
+    from ppma_eventkit.dialogs import MacAsker
+
+    return MacAsker()
+
+
+def build(
+    store: Store,
+    data_dir: Path,
+    address: str,
+    poll_seconds: float = 30.0,
+    asker: Asker | None = None,
+) -> FastAPI:
+    """The connector's HTTP app: pairing routes plus the sensing and dialog loops."""
+    connector = Connector(store, data_dir, address, poll_seconds=poll_seconds, asker=asker)
+    pairing = connector.pairing
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        await pairing.start()
+        tasks: list[asyncio.Task[None]] = []
         try:
+            tasks.append(_watched(pairing.run(), "eventkit-pairing"))
+            await pairing.ready.wait()
+            tasks.append(_watched(connector.run(), "eventkit-connector"))
             yield
         finally:
-            await pairing.stop()
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            connector.close()
+            await connector.placeholder.aclose()
 
     app = FastAPI(title="PPMA connector: Calendar & Reminders (Mac)", lifespan=lifespan)
     app.include_router(pairing.router())
     app.state.pairing = pairing
+    app.state.connector = connector
     return app
+
+
+def _watched(work: Coroutine[Any, Any, None], name: str) -> asyncio.Task[None]:
+    """Start ``work`` as a task whose unexpected end is logged, not silently lost."""
+
+    def done(task: asyncio.Task[None]) -> None:
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            logger.error("%s stopped unexpectedly", name, exc_info=error)
+        else:
+            logger.error("%s stopped", name)
+
+    task = asyncio.create_task(work, name=name)
+    task.add_done_callback(done)
+    return task
 
 
 def check(store: Store) -> dict[str, object]:
@@ -95,6 +139,11 @@ def main() -> None:
     parser.add_argument("--poll", type=float, default=30.0, help="seconds between change checks")
     parser.add_argument("--fake", action="store_true", help="in-memory store, no calendar access")
     parser.add_argument(
+        "--no-dialogs",
+        action="store_true",
+        help="never show a dialog; asked commands stay pending until they expire",
+    )
+    parser.add_argument(
         "--check",
         action="store_true",
         help="print what the connector can see (counts only), create nothing, and exit",
@@ -129,7 +178,13 @@ def main() -> None:
             partial.replace(args.report)
         return
     address = f"http://127.0.0.1:{args.port}"
-    app = build(store, args.data_dir.expanduser(), address, args.poll)
+    app = build(
+        store,
+        args.data_dir.expanduser(),
+        address,
+        args.poll,
+        asker=_asker(args.no_dialogs),
+    )
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
 
 
