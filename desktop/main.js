@@ -16,6 +16,8 @@
 //   PPMA_AGENT_MODEL  its model                     ("agent_model"; optional)
 //   PPMA_AGENT_TRUST  its engine's trust level      ("agent_trust"; local, approved-cloud, cloud)
 //   PPMA_AGENT_CLEAR  labels the engine may see     ("agent_clear"; e.g. "health,personal", or [])
+//   PPMA_BACKUP_DIR   where the automatic backup goes ("backup_dir"; default
+//                     ~/.local/share/ppma-backup, "none" turns it off; #461)
 //   "path" in desktop.json: a directory put first on the sidecar's PATH (where `claude` is)
 //   PPMA_AUTH     auth for a sidecar it starts      (default "strict"; "dev" for app development)
 //   PPMA_TRUST_ATTACHED=1  hand the setup token to a PPMA this shell didn't start (development)
@@ -39,6 +41,7 @@ const AGENT_MODEL = process.env.PPMA_AGENT_MODEL || config.agent_model || null;
 const AGENT_TRUST = process.env.PPMA_AGENT_TRUST || config.agent_trust || null;
 // An empty variable is unset, like the others; "none" (or [] in desktop.json) clears nothing.
 const AGENT_CLEAR = process.env.PPMA_AGENT_CLEAR || config.agent_clear || null;
+const BACKUP_DIR = process.env.PPMA_BACKUP_DIR || config.backup_dir || null;
 const AUTH = authMode(config, process.env);
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const HOME_URL = `${ORIGIN}/app/`;
@@ -128,6 +131,7 @@ async function ensurePpma() {
     agentModel: AGENT_MODEL,
     agentTrust: AGENT_TRUST,
     agentClear: AGENT_CLEAR,
+    backupDir: BACKUP_DIR,
   });
   // The child's output comes through a pipe so this process can rotate the file (5 x 5 MB, #456).
   let log = null;
