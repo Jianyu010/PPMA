@@ -23,6 +23,9 @@
 //   "path" in desktop.json: a directory put first on the sidecar's PATH (where `claude` is)
 //   PPMA_AUTH     auth for a sidecar it starts      (default "strict"; "dev" for app development)
 //   PPMA_TRUST_ATTACHED=1  hand the setup token to a PPMA this shell didn't start (development)
+//   "install" in desktop.json: the channel, ref, version and commit the installer put here; the
+//                 tray shows them and "Update" re-runs the bundled installer for that channel
+//                 (ADR-0021 Amendment 4 point 6; update.js)
 
 "use strict";
 
@@ -34,6 +37,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { applyMove, backupFolder, checkMove, sameDisk, writeBackupDir } = require("./backup");
 const { rotatingLog } = require("./logfile");
+const { installInfo, updateEnv, updateLabel, versionLabel } = require("./update");
 const {
   authMode,
   desktopAgent,
@@ -60,6 +64,8 @@ const DATA_DIR = path.join(os.homedir(), ".local", "share", "ppma");
 const AUTH = authMode(config, process.env);
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const HOME_URL = `${ORIGIN}/app/`;
+const INSTALL = installInfo(config);
+const INSTALLER = path.join(__dirname, "install.sh"); // copied here by scripts/install.sh
 
 let win = null;
 let tray = null;
@@ -288,6 +294,14 @@ function createTray() {
         { label: "Open PPMA", click: showWindow },
         { type: "separator" },
         { label: `Running on 127.0.0.1:${PORT}${sidecar ? ` (${AUTH} auth)` : " (attached)"}`, enabled: false },
+        { label: versionLabel(INSTALL), enabled: false },
+        process.platform !== "win32" && {
+          // Only for the PPMA this shell started: quitting the app does not stop an attached one,
+          // which would keep running from the environment the installer replaces.
+          label: updating ? "Updating PPMA…" : sidecar ? updateLabel(INSTALL) : "Update (quit the attached PPMA first)",
+          enabled: !updating && sidecar !== null && fs.existsSync(INSTALLER),
+          click: updatePpma,
+        },
         // Login items are a macOS/Windows API; Linux autostart (XDG) is not wired yet.
         process.platform !== "linux" && {
           label: "Open at login",
@@ -305,6 +319,60 @@ function createTray() {
   refreshTray = refresh;
   refresh();
   if (process.platform !== "darwin") tray.on("click", showWindow);
+}
+
+let updating = false;
+
+/**
+ * Update within the channel: re-run the installer this install came with, detached, so it
+ * outlives the app. The installer quits PPMA (which stops the sidecar), replaces the `ppma`
+ * command and the app, and opens PPMA again; data and settings stay. The script is fed on stdin
+ * (as with `curl … | sh`), so the installer may replace the folder it lives in and no copy is
+ * left behind. install.log holds the last update's output only.
+ */
+async function updatePpma() {
+  if (updating || sidecar === null) return;
+  updating = true; // before the dialog, so a second click cannot start a second installer
+  const failed = (detail) => {
+    updating = false;
+    refreshTray();
+    if (detail) dialog.showMessageBox({ type: "error", message: "PPMA couldn't update.", detail }).catch(() => {});
+  };
+  let response;
+  try {
+    refreshTray();
+    ({ response } = await dialog.showMessageBox({
+      type: "question",
+      buttons: ["Update and restart", "Cancel"],
+      defaultId: 0,
+      cancelId: 1,
+      message: updateLabel(INSTALL).replace("…", "?"),
+      detail:
+        `Installed: ${versionLabel(INSTALL)}.\n` +
+        "PPMA quits, installs, and opens again in a minute or two. Your data and settings are kept.",
+    }));
+  } catch (error) {
+    return failed(String(error?.message ?? error));
+  }
+  if (response !== 0) return failed(null);
+  const logPath = path.join(app.getPath("logs"), "install.log");
+  let script = null;
+  let out = null;
+  try {
+    fs.mkdirSync(path.dirname(logPath), { recursive: true });
+    script = fs.openSync(INSTALLER, "r");
+    out = fs.openSync(logPath, "w");
+    const env = updateEnv(INSTALL, { ...process.env, PATH: sidecarPath(os.homedir(), process.env.PATH, config.path) });
+    const child = spawn("/bin/sh", ["-s"], { detached: true, stdio: [script, out, out], env });
+    // Reached only if the installer ends without quitting the app; a non-zero exit is a failure.
+    child.on("exit", (code) => failed(code === 0 ? null : `See ${logPath}.`));
+    child.on("error", (error) => failed(String(error.message ?? error)));
+    child.unref();
+  } catch (error) {
+    failed(String(error.message ?? error));
+  } finally {
+    for (const fd of [script, out]) if (fd !== null) fs.closeSync(fd);
+  }
 }
 
 /**

@@ -433,6 +433,15 @@ the end, to review the evidence and merge one PR. A release nobody merges blocks
   (an open release PR stays as it is), and the next day tries again, with no fall back to an
   older candidate; (c) the first release (no tag yet) records it as skipped. A local run on two
   source trees: `python3 -m scripts.ci_upgrade --old DIR --new DIR [--new-version X.Y.Z]`.
+- **Point 6, install channels (#527).** `scripts/install.sh` resolves `PPMA_CHANNEL` (`stable`, the
+  default, or `main`) before it fetches; `PPMA_REF` and `PPMA_SOURCE` outrank it. `stable` is the
+  highest `ppma-vX.Y.Z` (pre-release names ignored), listed with the access the clone uses: `gh
+  api` when gh is logged in, else `git ls-remote` over https, then ssh (the repo is private). No
+  listing fails the install; an empty one installs `main` with a warning. `desktop.json` records
+  `install`: channel, ref, version, commit and time. The installer copies itself into the desktop
+  app; the tray shows the version and channel (with the commit off stable) and *Update* re-runs
+  that copy, detached, for the same channel. The app does not poll for newer versions; updating is
+  the person's click. An install made before channels updates from `main`, which it was on.
 
 ## Amendment 5 (Proposed 2026-10-18, #523)
 
