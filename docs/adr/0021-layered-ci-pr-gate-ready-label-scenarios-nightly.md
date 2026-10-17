@@ -415,6 +415,24 @@ the end, to review the evidence and merge one PR. A release nobody merges blocks
   on the PR's head, the proved candidate plus the bump, so what is tagged is what the nightly ran,
   not the merge commit with whatever else reached `main` meanwhile. (d) The first release
   lists no PRs ("everything on `main`"); the version goes from `0.0.0` to `0.1.0`.
+- **Point 3, the upgrade test (#527).** `scripts/ci_upgrade.py`, run by `ci_release.py prepare`
+  before it opens or moves the release PR. It fetches the newest `ppma-v*` tag and the candidate
+  as API tarballs, gives the candidate the version its release PR sets (so version-keyed rules
+  act as they will on the tag), and installs each with `uv sync --frozen --no-dev` in its own
+  venv. The old version runs on a fresh data directory on the default path with `--agent fake`
+  (no model calls) and its own `HOME`, and is seeded through its HTTP API: three events in each
+  of two spaces (`me`, `upgrade`), an import of one file into `me`, a settle, and an automatic
+  backup. After it stops, the candidate starts on the same data and backup directories. It
+  passes when every event, entry and imported file of the old version's exports is still there,
+  each space takes a new event, the candidate backs up and keeps the old version's copy beside
+  its own, and `ppma restore` of the old copy into an empty directory works, with the candidate
+  started there holding every seeded space again. The result, with the log on a failure, is in
+  the release PR's evidence. Not as the amendment says: (a) it runs whenever `prepare` would
+  open or move the PR, not only on the release Friday, and a PR already on the candidate is not
+  tested again; (b) a failing candidate opens the "release owed" issue with the log and no PR
+  (an open release PR stays as it is), and the next day tries again, with no fall back to an
+  older candidate; (c) the first release (no tag yet) records it as skipped. A local run on two
+  source trees: `python3 -m scripts.ci_upgrade --old DIR --new DIR [--new-version X.Y.Z]`.
 - **Point 6, install channels (#527).** `scripts/install.sh` resolves `PPMA_CHANNEL` (`stable`, the
   default, or `main`) before it fetches; `PPMA_REF` and `PPMA_SOURCE` outrank it. `stable` is the
   highest `ppma-vX.Y.Z` (pre-release names ignored), listed with the access the clone uses: `gh

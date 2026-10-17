@@ -16,10 +16,14 @@ fetched scripts' root, through the REST API only (git to github.com stalls on hp
   succeeded with the soak and the live tests actually run. The job then opens a PR from
   ``release-pr/ppma-vX.Y.Z``: that candidate plus one commit, which sets the version and adds the
   dated section listing the PRs merged since the last tag. If a release PR is already open, it is
-  moved to a newer candidate unless it carries ``ready``. With no candidate it opens or updates an
-  issue, and the next daily run tries again. The PR changes ``pyproject.toml``, so only a person's
-  ``ready`` passes it (``ci_gate.AUTO_CLOSED``). The merger merges it behind ``main`` or not
-  (ADR-0021 Amendment 5) and dispatches this workflow (``ci_merge.RELEASES``).
+  moved to a newer candidate unless it carries ``ready``. Before it opens or moves the PR, the
+  candidate must pass the upgrade test from the newest ``ppma-v*`` tag (``scripts.ci_upgrade``,
+  Amendment 4 point 3; skipped when there is no tag yet), whose result goes into the PR's
+  evidence. With no candidate, or one that fails the upgrade test, it opens or updates an issue
+  (an open release PR stays as it is), and the next daily run tries again. The PR changes
+  ``pyproject.toml``, so only a person's ``ready`` passes it (``ci_gate.AUTO_CLOSED``). The
+  merger merges it behind ``main`` or not (ADR-0021 Amendment 5) and dispatches this workflow
+  (``ci_merge.RELEASES``).
 
 Standard library only. The decisions are pure functions, tested without GitHub.
 """
@@ -32,11 +36,13 @@ import os
 import re
 import sys
 import urllib.error
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 
-from scripts.ci_gate import LABEL, GitHub
+from scripts import ci_upgrade
+from scripts.ci_gate import API, LABEL, GitHub
 
 BASE = "main"
 TAG_PREFIX = "ppma-v"
@@ -273,7 +279,7 @@ class Release:
                 raise
             self.gh.call("POST", "/git/refs", {"ref": f"refs/heads/{branch}", "sha": sha})
 
-    def owed_issue(self, text: str | None) -> None:
+    def owed_issue(self, text: str | None, title: str = "no proved candidate") -> None:
         """Open or update the "release owed" issue with ``text``, or close it (``None``)."""
         issues = [
             i
@@ -291,11 +297,15 @@ class Release:
             self.gh.call(
                 "POST",
                 "/issues",
-                {"title": "Stable release owed: no proved candidate", "body": body},
+                {"title": f"Stable release owed: {title}", "body": body},
             )
 
 
-def pr_body(candidate: Candidate, version: str, body: str) -> str:
+Upgrade = Callable[[str | None, str, str], ci_upgrade.Result]
+"""The upgrade test: (previous tag or ``None``, candidate sha, release version) → its result."""
+
+
+def pr_body(candidate: Candidate, version: str, body: str, upgraded: ci_upgrade.Result) -> str:
     """The release PR's description: what it releases and the evidence."""
     jobs = "\n".join(f"- `{name}`: {conclusion}" for name, conclusion in candidate.jobs)
     return (
@@ -304,11 +314,12 @@ def pr_body(candidate: Candidate, version: str, body: str) -> str:
         f"`{candidate.sha[:12]}` plus one commit that sets the version and dates the CHANGELOG.\n"
         f"Adding `{LABEL}` is the release: the merger merges it, and the release job tags this "
         f"head.\n\n### Evidence\n\nNightly run {candidate.run_url} ({candidate.run_at}), with "
-        f"the soak and the live tests run:\n\n{jobs}\n\n### Changes\n\n{body}"
+        f"the soak and the live tests run:\n\n{jobs}\n\n{upgraded.evidence()}\n\n"
+        f"### Changes\n\n{body}"
     )
 
 
-def prepare(rel: Release, today: date, *, force: bool, dry_run: bool) -> str:
+def prepare(rel: Release, today: date, *, force: bool, dry_run: bool, upgrade: Upgrade) -> str:
     """Open or move the release PR when a release is owed; returns what it did."""
     changelog = rel.file("CHANGELOG.md", BASE) or ""
     day = owed(today, changelog, force=force)
@@ -347,14 +358,26 @@ def prepare(rel: Release, today: date, *, force: bool, dry_run: bool) -> str:
     }
     branch = f"{BRANCH_PREFIX}{TAG_PREFIX}{version}"
     title = f"chore(release): {TAG_PREFIX}{version}"
+    previous = TAG_PREFIX + _text(newest) if newest else None
     if dry_run:
-        return f"prepare: would open {branch} on {found.sha[:7]}"
+        return f"prepare: would test the upgrade from {previous}, open {branch} on {found.sha[:7]}"
+    upgraded = upgrade(previous, found.sha, version)
+    print(upgraded.evidence())
+    if not upgraded.ok:
+        rel.owed_issue(
+            f"A stable release is owed since {day.isoformat()}, but the candidate "
+            f"`{found.sha[:12]}` (Nightly {found.run_url}) failed the upgrade test from "
+            f"`{previous}`. An open release PR is left as it is. The release job tries again "
+            f"every day.\n\n{upgraded.evidence()}",
+            title="the candidate failed the upgrade test",
+        )
+        return f"prepare: {found.sha[:7]} failed the upgrade test from {previous}; opened the issue"
     sha = rel.commit(found.sha, files, f"{title}\n\nThe stable release of {today.isoformat()}.")
     if open_pull is not None and open_pull["head"]["ref"] != branch:
         rel.gh.call("PATCH", f"/pulls/{open_pull['number']}", {"state": "closed"})
         open_pull = None
     rel.point(branch, sha)
-    description = pr_body(found, version, body)
+    description = pr_body(found, version, body, upgraded)
     if open_pull is None:
         made = rel.gh.call(
             "POST", "/pulls", {"title": title, "head": branch, "base": BASE, "body": description}
@@ -412,7 +435,11 @@ def main(argv: list[str] | None = None) -> int:
             print(publish(rel, dry_run=args.dry_run))
         else:
             today = datetime.now(UTC).astimezone(LOCAL).date()
-            print(prepare(rel, today, force=args.force, dry_run=args.dry_run))
+
+            def upgrade(previous: str | None, sha: str, version: str) -> ci_upgrade.Result:
+                return ci_upgrade.run(gh.repo, gh.token, previous, sha, version, api=API)
+
+            print(prepare(rel, today, force=args.force, dry_run=args.dry_run, upgrade=upgrade))
     except (ValueError, urllib.error.HTTPError) as exc:
         print(f"::error::{args.command}: {exc}", file=sys.stderr)
         return 1

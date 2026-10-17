@@ -27,6 +27,7 @@ from scripts.ci_release import (
     release_day,
     set_version,
 )
+from scripts.ci_upgrade import Result
 
 PYPROJECT = '[project]\nname = "ppma"\nversion = "0.0.0"\n\n[tool.x]\nversion = "9.9.9"\n'
 PROOF: list[dict[str, Any]] = [
@@ -177,6 +178,22 @@ class FakeGitHub(GitHub):
 
 
 FRIDAY = date(2026, 10, 23)
+ASKED: list[tuple[str | None, str, str]] = []
+
+
+def PASS(previous: str | None, sha: str, version: str) -> Result:
+    ASKED.append((previous, sha, version))
+    if previous is None:
+        return Result(False, True, "No earlier tag.")
+    return Result(True, True, "Every space recovered.", ["0.1.0 seeded me"])
+
+
+def _prepare(gh: FakeGitHub, today: date, *, dry_run: bool = False, upgrade: Any = PASS) -> str:
+    return prepare(Release(gh), today, force=False, dry_run=dry_run, upgrade=upgrade)
+
+
+def FAIL(previous: str | None, sha: str, version: str) -> Result:
+    return Result(True, False, "0.2.0 lost in me: 3 of 9 events", detail="server log")
 
 
 def _files() -> dict[tuple[str, str], str]:
@@ -188,7 +205,7 @@ def test_prepare_opens_the_first_release_pr_on_the_newest_proved_commit() -> Non
         {"name": "soak", "steps": [{"name": "The soak is off", "conclusion": "success"}]}
     ]
     gh = FakeGitHub(runs=[("d" * 40, off), ("c" * 40, PROOF)], files=_files())
-    assert "#900 releases ppma-v0.1.0" in prepare(Release(gh), FRIDAY, force=False, dry_run=False)
+    assert "#900 releases ppma-v0.1.0" in _prepare(gh, FRIDAY)
     paths = [(m, p) for m, p, _ in gh.writes]
     assert ("POST", "/git/refs") in paths
     blobs = [body["content"] for m, p, body in gh.writes if p == "/git/blobs"]
@@ -202,15 +219,16 @@ def test_prepare_opens_the_first_release_pr_on_the_newest_proved_commit() -> Non
     assert pull["title"] == "chore(release): ppma-v0.1.0"
     assert "Part of #527" in pull["body"]
     assert "run/1" in pull["body"]
+    assert "Upgrade test: skipped. No earlier tag." in pull["body"]
 
 
 def test_prepare_does_nothing_when_nothing_is_owed_or_a_person_said_ready() -> None:
     done = {**_files(), ("CHANGELOG.md", "main"): "## 0.1.0 — 2026-10-23\n"}
     gh = FakeGitHub(runs=[("c" * 40, PROOF)], files=done)
-    assert "nothing owed" in prepare(Release(gh), date(2026, 10, 30), force=False, dry_run=False)
+    assert "nothing owed" in _prepare(gh, date(2026, 10, 30))
     ready = {"number": 5, "labels": [{"name": LABEL}], "head": {"ref": "release-pr/x"}}
     gh = FakeGitHub(runs=[("c" * 40, PROOF)], files=_files(), pulls=[ready])
-    assert "left as it is" in prepare(Release(gh), FRIDAY, force=False, dry_run=False)
+    assert "left as it is" in _prepare(gh, FRIDAY)
     assert gh.writes == []
 
 
@@ -223,13 +241,13 @@ def test_prepare_leaves_a_release_pr_already_on_the_candidate() -> None:
     gh = FakeGitHub(
         runs=[("c" * 40, PROOF)], files=_files(), pulls=[open_pull], parents={"h" * 40: ["c" * 40]}
     )
-    assert "already on" in prepare(Release(gh), FRIDAY, force=False, dry_run=False)
+    assert "already on" in _prepare(gh, FRIDAY)
     assert gh.writes == []
 
 
 def test_prepare_opens_an_issue_with_no_proved_candidate() -> None:
     gh = FakeGitHub(runs=[], files=_files())
-    assert "no proved candidate; opened" in prepare(Release(gh), FRIDAY, force=False, dry_run=False)
+    assert "no proved candidate; opened" in _prepare(gh, FRIDAY)
     assert [(m, p) for m, p, _ in gh.writes] == [("POST", "/issues")]
 
 
@@ -264,3 +282,47 @@ def test_publish_does_nothing_for_a_released_or_unversioned_main() -> None:
     )
     assert "nothing to release" in publish(Release(released), dry_run=False)
     assert gh.writes == released.writes == []
+
+
+def _second() -> FakeGitHub:
+    """A release owed on 2026-11-06, with ppma-v0.1.0 tagged and a proved candidate."""
+    files = {
+        ("pyproject.toml", "c" * 40): set_version(PYPROJECT, "0.1.0"),
+        ("CHANGELOG.md", "main"): "## 0.1.0 — 2026-10-23\n",
+    }
+    return FakeGitHub(runs=[("c" * 40, PROOF)], files=files, tags={"ppma-v0.1.0": "t" * 40})
+
+
+def test_prepare_tests_the_upgrade_from_the_newest_tag_and_cites_it() -> None:
+    gh = _second()
+    ASKED.clear()
+    done = _prepare(gh, date(2026, 11, 6))
+    assert "#900 releases ppma-v0.2.0" in done
+    assert ASKED == [("ppma-v0.1.0", "c" * 40, "0.2.0")]
+    pull = next(body for _, p, body in gh.writes if p == "/pulls")
+    assert "Upgrade test: **passed**. Every space recovered.\n- 0.1.0 seeded me" in pull["body"]
+
+
+def test_a_failed_upgrade_test_opens_the_issue_and_no_pr() -> None:
+    open_pull = {
+        "number": 5,
+        "labels": [],
+        "head": {"ref": "release-pr/ppma-v0.2.0", "sha": "h" * 40},
+    }
+    gh = _second()
+    gh.open = [open_pull]
+    gh.parents = {"h" * 40: ["o" * 40]}
+    done = _prepare(gh, date(2026, 11, 6), upgrade=FAIL)
+    assert "failed the upgrade test from ppma-v0.1.0" in done
+    assert [(m, p) for m, p, _ in gh.writes] == [("POST", "/issues")]
+    issue = gh.writes[0][2]
+    assert issue["title"] == "Stable release owed: the candidate failed the upgrade test"
+    assert "lost in me" in issue["body"]
+    assert "server log" in issue["body"]
+
+
+def test_a_dry_run_runs_no_upgrade_test() -> None:
+    ASKED.clear()
+    done = _prepare(_second(), date(2026, 11, 6), dry_run=True)
+    assert "would test the upgrade from ppma-v0.1.0" in done
+    assert ASKED == []
