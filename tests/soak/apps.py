@@ -13,6 +13,7 @@ The health suite's apps are not used: the suite is not on ``main`` until the bri
 import asyncio
 import codecs
 import hashlib
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -31,13 +32,23 @@ def outcome_id(command_id: str) -> str:
     return f"01K{digest % 10**23:023d}"
 
 
+def answer_for(args: Mapping[str, Any]) -> dict[str, Any]:
+    """A user's answer to a ``ui.ask``: its first option, else a short free-text reply (#494).
+
+    A fixed "yes" picks none of an options question's options, so PPMA would ask again."""
+    options = args.get("options")
+    if isinstance(options, list) and options and isinstance(options[0], str):
+        return {"answer": options[0], "option_index": 0}
+    return {"answer": "Yes, go ahead with what you suggest."}
+
+
 def outcome_for(command: Message, app: str) -> Message:
     """The fixed-rule ``command.outcome`` a stand-in app sends for ``command``."""
     asked = command.type == "ui.ask"
     payload: dict[str, Any] = {
         "status": "executed",
         "path": "asked" if asked else "auto",
-        "result": {"answer": "yes"} if asked else {"ok": True},
+        "result": answer_for(command.payload) if asked else {"ok": True},
     }
     return Message(
         id=outcome_id(command.id),

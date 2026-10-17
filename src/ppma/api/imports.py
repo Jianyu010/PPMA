@@ -34,6 +34,7 @@ from fastapi.responses import JSONResponse
 from ppma.api.local import LOCAL_SPACE
 from ppma.core.commit import PPMA_VERSION
 from ppma.core.core import Core
+from ppma.core.records import IMPORTER_APP
 from ppma.core.views import Views
 from ppma.runtime.service import Runtime
 from ppma_contracts.envelope import Kind, Message, ResourceRef, Source
@@ -42,7 +43,7 @@ from ppma_contracts.ingest import MessageBatch
 from ppma_contracts.manifest import AppManifest, ResourceDecl
 from ppma_contracts.standard import IMPORT_FINISHED, IMPORT_ITEM, IMPORT_STARTED
 
-IMPORTER = "files"
+IMPORTER = IMPORTER_APP
 """The source app id of the PPMA app's importer (not the reserved ``ppma``)."""
 
 MAX_FILE_BYTES = 20 * 1024 * 1024
