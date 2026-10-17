@@ -649,6 +649,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   scheduled nightly runs `make soak` on `ppma-soak` (`openai`, `DeepSeek-V4.1-Flash`, 300 calls)
   from 2026-10-18. The trial after #512 passed: history 59 s, operations 989 s, 61 calls, no
   failed asks, dead ends or re-asks. Unset the variable to turn it off.
+- 2026-10-18 — **Stable releases decided (ADR-0021 Amendment 4, accepted, owner; #527)**: `main`
+  stays the one branch (the rolling version); stable versions are `ppma-vX.Y.Z` tags every other
+  Friday from 2026-10-30. The candidate is the newest commit with three green nightlies in a row,
+  which now include the live tests, and it must pass an upgrade test from the previous stable tag.
+  A bot opens the release PR, and a person's `ready` on it is the release. Backports use the label
+  `backport-X.Y` onto `release/X.Y`. `install.sh` will default to stable (`PPMA_CHANNEL=main` for
+  rolling). Not built yet: the pieces are listed on #527.
 
 ## 3. Read before working
 

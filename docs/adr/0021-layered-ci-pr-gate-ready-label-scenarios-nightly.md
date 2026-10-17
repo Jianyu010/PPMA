@@ -1,6 +1,6 @@
 # ADR-0021: Layered CI — PR gate, `ready` label, scenario gate, nightly
 
-- Status: Accepted (2026-10-16, owner), as amended below (#117, #318, #330)
+- Status: Accepted (2026-10-16, owner), as amended below (#117, #318, #330, #440–#443, #527)
 - Date: 2026-10-13
 - Amends: ADR-0010 ("CI runs `make check` and nothing else")
 - Amended 2026-10-16 (#318, owner): tier 3 (the scenario gate) and the nightly's takes are
@@ -11,6 +11,9 @@
 - Amended 2026-10-17 (#440–#443, owner): an automatic route to a green `merge-gate` (tier 1 +
   clean AI review), automatic merges, the soak nightly on hp-laptop, and automatic contracts
   releases. See "Amendment 3" at the end.
+- Amended 2026-10-18 (#527, owner): a stable version next to the rolling `main`: `ppma-v*` tags
+  every other Friday, proved by the nightly, the live tests and an upgrade test, released by
+  merging a bot-opened release PR. See "Amendment 4" at the end.
 
 ## Context
 
@@ -316,3 +319,79 @@ releases. This amendment says how, and what each step replaces.
   dated section (`verify_release.py --plan`); it runs on a push that touches the version or the
   CHANGELOG, on a dispatch (the merger's, after its own merges) and daily, and a released version
   does nothing.
+
+## Amendment 4 (Accepted 2026-10-18, owner, #527)
+
+Status: **Accepted** by the owner on 2026-10-18. Built in the issues listed on #527.
+
+**Why.** Every merge to `main` reaches every install: `scripts/install.sh` fetches `main` by
+default, and PPMA's version is `0.0.0`. Now that installs hold real personal data (ADR-0033,
+ADR-0035), the owner wants two versions: a **rolling** one that moves with `main`, and a
+**stable** one that is tested more and changes on a fixed cadence. Amendment 3 removed people from
+the chain, and this amendment keeps it that way. Nothing is run by hand. A person enters only at
+the end, to review the evidence and merge one PR. A release nobody merges blocks nothing, because
+`main` keeps moving and the next candidate replaces it.
+
+1. **One branch, stable is a tag.** Every PR still merges to `main` (decisions 2–4 and
+   Amendment 3 unchanged), so issues close on merge. There is no `develop` branch: GitHub closes
+   issues only on merges to the default branch, every change would merge twice, and every job
+   here assumes `main`. A stable version is the tag `ppma-vX.Y.Z` on a `main` commit,
+   namespaced apart from `contracts-v*`. In 0.x a stable release bumps the minor version and a
+   backport bumps the patch. `main` keeps the last released number between releases. A rolling
+   install is told apart by its commit, which the installer records. Version-keyed rules
+   (ADR-0035's backup across an upgrade, restore refusing a newer backup) therefore act on
+   stable versions, not on each commit.
+
+2. **Cadence: every other Friday.** The first release Friday is 2026-10-30, then one every 14
+   days. On a release Friday a `ppma-gate` job picks the **candidate**: the newest `main` commit
+   whose nightly passed, provided the two nightlies before it also passed (three green nights in
+   a row). If no commit qualifies, the job opens a `nightly-failure`-style issue and tries again
+   each day until one does. The next release Friday is still 14 days after the scheduled one, not
+   after the late release.
+
+3. **Proof is automatic.** A candidate needs all of these, with nothing run by hand:
+   - **the nightly**: tier 1 and the soak (Amendment 2 points 2–3, Amendment 3 point 3);
+   - **the live system tests** (`tests/live`, `@pytest.mark.live`) in the nightly after the
+     soak, on the soak's agent and model and under its call cap. Today they only run on
+     `claude-code`, so they must run on the `openai` agent first. Invariant 12 is unchanged: this
+     is the nightly on `main`'s code, outside a PR's checks;
+   - **an upgrade test** on the release Friday: install the previous `ppma-v*` tag, seed its
+     data directory through its API, stop it, start the candidate on the same directory, then
+     check that every space recovers, a backup runs, and `ppma restore` of the old version's
+     backup works. The first release has no previous tag and skips it.
+
+4. **A bot opens the release PR, and merging it is the release.** With the candidate proved, the
+   job opens a PR from a branch at the candidate, or refreshes the open one. The PR sets
+   `pyproject.toml`'s version and adds a dated `CHANGELOG.md` section listing the PRs merged since
+   the last `ppma-v*` tag, with the night reports, live-test results and upgrade test as the
+   evidence. The PR touches only those two files, and its head is the candidate plus that one
+   commit. It is opened with `PPMA_MERGE_TOKEN`, because a PR opened with `GITHUB_TOKEN` starts no
+   workflows (Amendment 3 as built, point 4). The release PR never takes the automatic route: a
+   person's `ready` releases it, like a sensitive path, and the merger then merges it. Once it is
+   on `main`, a `ppma-gate` job tags `ppma-vX.Y.Z` at the merge commit and publishes the GitHub
+   Release, the same way `release-contracts.yml` releases an untagged version (#443).
+
+5. **Backports, only when needed.** A `release/X.Y` branch is created from `ppma-vX.Y.0` the
+   first time a stable version needs a patch. A fix always merges to `main` first, so its issue
+   closes there. A person adds the label `backport-X.Y` to the merged PR, and the bot cherry-picks
+   it onto `release/X.Y` and opens a backport PR with a version bump. That PR gets tier 1, the
+   live tests and the upgrade test from `ppma-vX.Y.(Z)` on its head. `ready` merges it, and the
+   tag `ppma-vX.Y.(Z+1)` follows. A cherry-pick that conflicts opens no PR; the bot comments on
+   the original PR instead.
+
+6. **Install channels.** `scripts/install.sh` and the desktop app install the newest `ppma-v*`
+   tag by default (`PPMA_CHANNEL=stable`). `PPMA_CHANNEL=main` installs the rolling version
+   (today's behaviour), and `PPMA_REF` still pins an exact branch or tag. The desktop app updates
+   within its channel.
+
+**Consequences.**
+- The person's work is one review every two weeks: read the release PR's evidence and add
+  `ready`. Everything before it runs without them, and the decision is theirs alone.
+- The live tests become part of the nightly and cost model calls every night. They share the
+  soak's cap and its comparison rule (same agent and model).
+- The upgrade test is the first check that one PPMA version can read another's data directory.
+  Schema changes now need a migration that passes it.
+- `install.sh`'s default changes from `main` to the newest stable tag once one exists. Until the
+  first tag, `stable` falls back to `main` with a warning.
+- Not decided here: automatic rollback (still its own ADR), a beta channel, publishing to a
+  package index, and signing the desktop app.
