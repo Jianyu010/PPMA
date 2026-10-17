@@ -67,6 +67,15 @@ give (an amount, a size, a total): measuring is the source app's job, and its re
 
 EXTRACT_QUESTION = "What records of the offered categories does this event contain?"
 
+OUTCOME_ADDITION = """\
+This event is the outcome of a command PPMA itself issued (`COMMAND`). That the command ran, and
+what it returned, are already on PPMA's open work: do not extract them as records. Extract only
+what the outcome tells about the user or their world beyond that: something now in place for the
+user (a booked time is a commitment), or a choice the user made (a rejected or changed suggestion
+may show a preference). If there is nothing beyond the command having run, return no records."""
+
+EXTRACT_OUTCOME_FRAMING = f"{EXTRACT_FRAMING}\n\n{OUTCOME_ADDITION}"
+
 JURISDICTION_FRAMING = """\
 Decide what these records do to PPMA's memory, using the verbs offered.
 
@@ -127,6 +136,11 @@ def event_value(message: Message) -> dict[str, JsonValue]:
 def event_block(message: Message) -> ContextBlock:
     """``EVENT``: one event envelope (gate, extract)."""
     return json_block("EVENT", event_value(message))
+
+
+def command_block(command: Mapping[str, JsonValue]) -> ContextBlock:
+    """``COMMAND``: the command an outcome answers (id, target, type, args; #297)."""
+    return json_block("COMMAND", dict(command))
 
 
 def event_summary_block(message: Message, summary: str) -> ContextBlock:
