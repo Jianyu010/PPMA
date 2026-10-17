@@ -86,6 +86,17 @@ def test_the_sidecar_runs_the_default_path_with_the_configured_agent() -> None:
     assert isinstance(args, list)
     assert "--profile" not in args, "the sidecar runs the default path (ADR-0031)"
     assert args[-4:] == ["--agent", "claude-code", "--agent-model", "m"]
+    assert _sidecar('s.desktopAgent({agent: "claude-code"}, {})') is None
+    assert _sidecar('s.desktopAgent({agent: "fake"}, {})') is None
+    assert _sidecar('s.desktopAgent({agent: "configured"}, {})') is None
+    assert _sidecar('s.desktopAgent({agent: "claude-code"}, {PPMA_AGENT: "claude-code"})') == (
+        "claude-code"
+    )
+    explicit = _sidecar(
+        's.serveArgs({ port: 8765, auth: "strict", agent: "openai", agentModel: "m" })'
+    )
+    assert isinstance(explicit, list)
+    assert explicit[-4:] == ["--agent", "openai", "--agent-model", "m"]
     assert _sidecar('s.sidecarPath("/h", "/usr/bin:/h/.local/bin")') == (
         "/h/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin"
     )
@@ -112,3 +123,76 @@ def test_the_installer_copies_every_module_the_shell_requires() -> None:
             name = target if target.endswith(".js") else f"{target}.js"
             assert f'"$SRC/desktop/{name}"' in install, f"install.sh does not copy {name}"
     assert '"$SRC/desktop/sidecar.js"' in install
+
+
+def test_installed_desktop_uses_hot_swappable_settings_and_keyring() -> None:
+    repo = DESKTOP.parent
+    install = (repo / "scripts" / "install.sh").read_text(encoding="utf-8")
+    project = (repo / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'AGENT="configured"' in install
+    assert '"agent": "$AGENT"' in install
+    assert "old_agent=" not in install
+    assert '--with "keyring>=25.0"' in install
+    assert '"keyring>=25.0"' not in project  # uv --locked stays reproducible
+
+
+def test_attached_server_proof_is_bounded_and_never_sends_owner_token() -> None:
+    """Prove ownership with HMAC, reject an imposter and an old server."""
+    sidecar = json.dumps(str(DESKTOP / "sidecar.js"))
+    outcome = _node(
+        f"""
+        const {{ createRequire }} = await import('node:module');
+        const require = createRequire(import.meta.url);
+        const http = await import('node:http');
+        const crypto = await import('node:crypto');
+        const {{ verifyAttachedOwner }} = require({sidecar});
+        const token = 'test-only-local-owner-secret-at-least-32-characters';
+        let mode = 'valid';
+        const observed = [];
+        const server = http.createServer((req, res) => {{
+          observed.push(req.url);
+          if (mode === 'missing') {{ res.writeHead(404); res.end(); return; }}
+          const url = new URL(req.url, 'http://127.0.0.1');
+          const challenge = url.searchParams.get('challenge');
+          const key = mode === 'valid' ? token : 'an-imposter';
+          const proof = crypto.createHmac('sha256', key)
+            .update(Buffer.from(challenge, 'hex')).digest('hex');
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({{proof}}));
+        }});
+        await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+        const origin = 'http://127.0.0.1:' + server.address().port;
+        try {{
+          const valid = await verifyAttachedOwner(origin, token);
+          mode = 'imposter';
+          const imposter = await verifyAttachedOwner(origin, token);
+          mode = 'missing';
+          const missing = await verifyAttachedOwner(origin, token);
+          const noToken = await verifyAttachedOwner(origin, null);
+          console.log(JSON.stringify({{
+            valid, imposter, missing, noToken,
+            requestCount: observed.length,
+            secretNeverTransmitted: observed.every(url => !url.includes(token))
+          }}));
+        }} finally {{
+          await new Promise(resolve => server.close(resolve));
+        }}
+        """,
+        module=True,
+    )
+    assert outcome == {
+        "valid": True,
+        "imposter": False,
+        "missing": False,
+        "noToken": False,
+        "requestCount": 3,
+        "secretNeverTransmitted": True,
+    }
+
+
+def test_desktop_authenticates_attached_server_before_loading_gui() -> None:
+    main = (DESKTOP / "main.js").read_text(encoding="utf-8")
+    assert "await verifyAttachedOwner(ORIGIN, token)" in main
+    assert "A server on 127.0.0.1:" in main
+    assert 'ipcMain.handle("ppma:setup-token", async (event) =>' in main
+    assert "return (await verifyAttachedOwner(ORIGIN, token)) ? token : null;" in main

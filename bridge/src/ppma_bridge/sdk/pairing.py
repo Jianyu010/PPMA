@@ -19,7 +19,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field, SecretStr, ValidationError
 
 from ppma_bridge.client import ContractClient
-from ppma_bridge.compatibility import DEFAULT_SPACE
+from ppma_bridge.local import DEFAULT_SPACE
 from ppma_bridge.sdk.credentials import ConnectionStorage
 from ppma_bridge.sdk.files import write_private
 from ppma_bridge.sdk.runtime import AppRuntime

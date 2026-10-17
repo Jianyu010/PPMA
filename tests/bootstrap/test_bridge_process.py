@@ -88,6 +88,63 @@ async def test_bridge_process_retries_a_child_that_died_before_it_announced(
     assert tokens[0] != tokens[1], "the retry announces a fresh token, not the lost one"
 
 
+@pytest.mark.anyio
+async def test_bridge_process_retries_a_spawn_that_never_happened(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A spawn that failed — EAGAIN under pressure, say — is the blip a retry is for."""
+    monkeypatch.setenv("PPMA_NATIVE_DIR", str(tmp_path / "native"))
+    monkeypatch.delenv("PPMA_BRIDGE_URL", raising=False)
+    spawn = asyncio.create_subprocess_exec
+    attempts: list[int] = []
+
+    async def start(*args: Any, **kwargs: Any) -> Any:
+        attempts.append(len(attempts) + 1)
+        if len(attempts) == 1:
+            raise OSError("Resource temporarily unavailable")
+        return await spawn(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
+    host = BridgeProcess(tmp_path / "ppma")
+    try:
+        proxy = BridgeProxy(host.endpoint)
+        assert await proxy.list_links() == [], "the start retried past the failed spawn"
+    finally:
+        await host.close()
+    assert len(attempts) == 2
+
+
+@pytest.mark.anyio
+async def test_a_retried_start_keeps_its_fake_directory_managed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The directory a retry hands its child is still one this host can remove."""
+    monkeypatch.setenv("PPMA_NATIVE_DIR", str(tmp_path / "native"))
+    monkeypatch.delenv("PPMA_BRIDGE_URL", raising=False)
+    spawn = asyncio.create_subprocess_exec
+    directories: list[Path] = []
+
+    async def start(*args: Any, **kwargs: Any) -> Any:
+        directories.append(Path(args[args.index("--data-dir") + 1]))
+        if len(directories) == 1:
+            return _DeadChild()
+        return await spawn(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
+    host = BridgeProcess(None)  # No data directory: the fake profile, whose directory is temporary.
+    try:
+        proxy = BridgeProxy(host.endpoint)
+        assert await proxy.list_links() == []
+        assert directories[0] != directories[1], "each attempt gets a directory of its own"
+        used = directories[-1]
+        assert used.is_dir(), "the child that started created its directory"
+    finally:
+        await host.close()
+    assert not used.exists(), "the directory the retry used goes with the rest"
+
+
 class _Pipe:
     """The read end of an announcement pipe: the line it was given, then EOF."""
 
@@ -210,3 +267,62 @@ async def test_bridge_process_never_adopts_a_process_that_is_not_its_child(
         for server in squatting:
             server.close()
             await server.wait_closed()
+
+
+class _PipeThatSaysNothing:
+    """The announcement pipe of a child that has neither announced nor gone away."""
+
+    async def readline(self) -> bytes:
+        await asyncio.Event().wait()  # No line and no EOF: whoever waits on it waits forever.
+        raise AssertionError("unreachable")
+
+
+class _Stdin:
+    """The child's stdin, which the parent closes to end it."""
+
+    def __init__(self) -> None:
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+    async def wait_closed(self) -> None:
+        return None
+
+
+class _ChildThatSaysNothing:
+    """A live child that never announces, as one wedged in its own startup is."""
+
+    returncode: int | None = None
+
+    def __init__(self) -> None:
+        self.stdout = _PipeThatSaysNothing()
+        self.stdin = _Stdin()
+
+    async def wait(self, timeout: float | None = None) -> int:
+        self.returncode = 0
+        return 0
+
+
+@pytest.mark.anyio
+async def test_a_cancelled_start_releases_the_child_it_spawned(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A start cut off from outside leaves no child holding this data directory's lock."""
+    monkeypatch.setenv("PPMA_NATIVE_DIR", str(tmp_path / "native"))
+    monkeypatch.delenv("PPMA_BRIDGE_URL", raising=False)
+    child = _ChildThatSaysNothing()
+
+    async def start(*args: Any, **kwargs: Any) -> Any:
+        return child
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
+    host = BridgeProcess(tmp_path / "ppma")
+    starting = asyncio.create_task(host.endpoint())
+    await asyncio.sleep(0.05)  # Long enough for the start to be waiting on the announcement.
+    starting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await starting
+    assert host._process is None, "the cancelled start gave the child back"
+    assert child.stdin.closed is True, "and ended it, so it does not keep the lock for good"

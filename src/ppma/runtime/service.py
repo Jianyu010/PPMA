@@ -304,7 +304,18 @@ class Runtime:
             await asyncio.sleep(0)
             # Observe connections already open before declaring the accepted work quiet;
             # otherwise the periodic observer can enqueue their first record just after us.
-            await self.liveness.poll()
+            try:
+                # Observing can wait on a durable append, so bound it by what is left of the
+                # deadline: a stall then reports unsettled instead of hanging past it.
+                async with asyncio.timeout(max(0.0, deadline - loop.time())):
+                    await self.liveness.poll()
+            except Exception:
+                logger.exception("Could not record app availability during settle; retrying")
+                quiet = 0
+                if loop.time() >= deadline:
+                    return False
+                await asyncio.sleep(SETTLE_POLL_S)
+                continue
             if self.busy():
                 quiet = 0
                 if loop.time() >= deadline:
@@ -352,11 +363,10 @@ class Runtime:
             raise
         if board is not None and activity is not None:
             _observe(lambda: board.finish(activity, handled))
-        if handled.decision.dispatch is not None and handled.dispatch_id is not None:
+        for queued in handled.dispatches():
+            assert queued.dispatch_id is not None  # ``dispatches`` keeps only those with one
             task = asyncio.create_task(
-                self._dispatches.start_dispatch(
-                    trigger.space, handled.decision, handled.dispatch_id
-                )
+                self._dispatches.start_dispatch(trigger.space, queued.decision, queued.dispatch_id)
             )
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)

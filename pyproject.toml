@@ -39,11 +39,13 @@ ppma-contracts = { workspace = true }
 ppma-conformance = { workspace = true }
 ppma-bridge = { path = "bridge", editable = true }
 ppma-gcal = { workspace = true }
+ppma-connector-eventkit = { workspace = true }
 
 [dependency-groups]
 dev = [
     "ppma-conformance",
     "ppma-gcal",
+    "ppma-connector-eventkit",
     "import-linter>=2.1",
     "mypy>=1.13",
     "pre-commit>=4",
@@ -56,7 +58,9 @@ dev = [
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-extend-exclude = ["docs/vision"]
+# tools/opencode-review is deployed to the review runner as stdlib-only scripts with its own
+# unittest suite (`make review-tool-test`), so it keeps its own style.
+extend-exclude = ["docs/vision", "tools/opencode-review"]
 
 [tool.ruff.lint]
 select = [
@@ -68,20 +72,22 @@ select = [
 "**/tests/**" = ["D100", "D104"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["ppma", "ppma_contracts", "ppma_conformance"]
+known-first-party = ["ppma", "ppma_contracts", "ppma_conformance", "ppma_eventkit"]
 
 # ---------------------------------------------------------------- mypy
 [tool.mypy]
 strict = true
 python_version = "3.12"
 plugins = ["pydantic.mypy"]
-mypy_path = ["src", "contracts/src", "conformance/src", "bridge/src", "connectors/gcal/src"]
+mypy_path = ["src", "contracts/src", "conformance/src", "bridge/src", "connectors/gcal/src", "connectors/eventkit/src"]
 files = [
     "src",
     "bridge/src",
     "bridge/tests",
     "connectors/gcal/src",
     "connectors/gcal/tests",
+    "connectors/eventkit/src",
+    "connectors/eventkit/tests",
     "contracts/src",
     "conformance/src",
     "contracts/scripts",
@@ -109,7 +115,7 @@ markers = ["live: calls a real model provider; needs secrets; excluded by defaul
 # One package per component (ADR-0023): api, runtime, core (the Epistemic Core, with its memory
 # surface core.surface), missions, storage (ports + adapters), hyper_agent (ports + adapters), common.
 [tool.importlinter]
-root_packages = ["ppma_bridge", "ppma_gcal", "ppma", "ppma_contracts", "ppma_conformance"]
+root_packages = ["ppma_bridge", "ppma_gcal", "ppma_eventkit", "ppma", "ppma_contracts", "ppma_conformance"]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
@@ -235,3 +241,15 @@ name = "Bridge has no per-App implementation imports"
 type = "forbidden"
 source_modules = ["ppma_bridge"]
 forbidden_modules = ["ppma_gcal"]
+
+[[tool.importlinter.contracts]]
+name = "Connectors use only the north contract; PPMA and the bridge never import a connector"
+type = "forbidden"
+source_modules = ["ppma_eventkit"]
+forbidden_modules = ["ppma", "ppma_bridge"]
+
+[[tool.importlinter.contracts]]
+name = "Nothing in PPMA or the bridge imports a connector (#391 layout)"
+type = "forbidden"
+source_modules = ["ppma", "ppma_bridge"]
+forbidden_modules = ["ppma_eventkit"]

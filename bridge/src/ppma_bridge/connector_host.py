@@ -14,10 +14,10 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response
 
 from ppma_bridge.client import ContractClient
-from ppma_bridge.compatibility import DEFAULT_SPACE
 from ppma_bridge.connector_specs import ConnectorDefinition, ConnectorSpec
 from ppma_bridge.google.auth import AuthorizationError
 from ppma_bridge.google.http import GoogleHTTP, ProviderError, Tokens
+from ppma_bridge.local import DEFAULT_SPACE
 from ppma_bridge.pairing_vault import VaultConnection
 from ppma_bridge.sdk import AppRuntime
 from ppma_bridge.sdk.pairing import NativePairing

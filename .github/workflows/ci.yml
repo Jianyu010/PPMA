@@ -23,8 +23,8 @@ jobs:
   check:
     # The job name is a required tier-1 check (ci_gate.py REQUIRED_CHECKS): keep it `check`.
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    runs-on: [self-hosted, ppma-ci] # hp-laptop bridge while hosted runners are blocked (#342)
+    timeout-minutes: 30
     steps:
       # fetch-depth: 0 so `contracts-v*` tags are available to the breaking-change gate.
       - uses: actions/checkout@v7
@@ -32,10 +32,12 @@ jobs:
           fetch-depth: 0
 
       - uses: astral-sh/setup-uv@v7
+        if: ${{ runner.environment == 'github-hosted' }}
         with:
           enable-cache: true
 
       - name: Install oasdiff (breaking-change gate)
+        if: ${{ runner.environment == 'github-hosted' }}
         env:
           OASDIFF_VERSION: 1.33.0
           OASDIFF_SHA256: 43a4e328e2d13ba1552d760aa68d2485c75c5621f309f6ff64ae895188345247
@@ -49,7 +51,7 @@ jobs:
 
       - name: Install (Python from .python-version, packages from uv.lock)
         id: sync
-        run: uv sync --locked
+        run: uv sync ${PPMA_UV_LOCK:---locked}
 
       - name: Lint (make lint)
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}

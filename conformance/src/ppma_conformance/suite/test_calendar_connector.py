@@ -21,6 +21,7 @@ pytestmark = pytest.mark.skipif(
 
 def wait(http: httpx.Client, path: str, predicate: Callable[[Any], bool]) -> Any:
     deadline = time.monotonic() + 25
+    value: Any = None
     while time.monotonic() < deadline:
         response = http.get(path)
         assert response.status_code == 200, response.text
@@ -28,7 +29,7 @@ def wait(http: httpx.Client, path: str, predicate: Callable[[Any], bool]) -> Any
         if predicate(value):
             return value
         time.sleep(0.05)
-    pytest.fail(f"condition not observed on {path}")
+    pytest.fail(f"condition not observed on {path}: {json.dumps(value)[-15000:]}")
 
 
 def test_calendar_sync_execute_echo_restart_edit_and_unlink(
@@ -75,6 +76,14 @@ def test_calendar_sync_execute_echo_restart_edit_and_unlink(
             == 200
         )
         token = owner.post("/v0/apps/driver/token", json={}).json()["token"]
+        # This isolated driver's input is synthetic. Use the public owner label API,
+        # so the real Core flow check still runs before the Calendar command issues.
+        assert (
+            owner.put(
+                "/v0/spaces/me/flow/labels/user.request", json={"sensitivity": "general"}
+            ).status_code
+            == 200
+        )
         message = make_event(
             "me",
             "user.request",

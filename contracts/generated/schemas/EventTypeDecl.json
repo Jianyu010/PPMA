@@ -1,4 +1,17 @@
 {
+  "$defs": {
+    "Sensitivity": {
+      "description": "How sensitive an event type's information is (ADR-0033 decision 1).\n\nAn event type with no label, declared or set by the owner, counts as ``health``,\n``financial`` and ``personal`` at once. ``general`` needs no clearance.",
+      "enum": [
+        "health",
+        "financial",
+        "personal",
+        "general"
+      ],
+      "title": "Sensitivity",
+      "type": "string"
+    }
+  },
   "description": "An event type the app may emit.",
   "properties": {
     "description": {
@@ -10,6 +23,18 @@
       "additionalProperties": true,
       "title": "Payload Schema",
       "type": "object"
+    },
+    "sensitivity": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Sensitivity"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Flow policy (ADR-0033): how sensitive this event's information is. Absent means unlabelled, which PPMA treats as health, financial and personal at once."
     },
     "type": {
       "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",

@@ -1,0 +1,58 @@
+{
+  "$defs": {
+    "Sensitivity": {
+      "description": "How sensitive an event type's information is (ADR-0033 decision 1).\n\nAn event type with no label, declared or set by the owner, counts as ``health``,\n``financial`` and ``personal`` at once. ``general`` needs no clearance.",
+      "enum": [
+        "health",
+        "financial",
+        "personal",
+        "general"
+      ],
+      "title": "Sensitivity",
+      "type": "string"
+    }
+  },
+  "description": "A ``(label, target)`` pair PPMA held commands for because the owner has not decided.\n\nThe ask-once question (\"Allow health details in Calendar?\") is answered by setting the pair's\nclearance to ``full`` or ``deny``, which removes it from this list.",
+  "properties": {
+    "example": {
+      "description": "The type of the latest command held for it.",
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+      "title": "Example",
+      "type": "string"
+    },
+    "first_held_at": {
+      "format": "date-time",
+      "title": "First Held At",
+      "type": "string"
+    },
+    "held": {
+      "description": "How many commands were held for this pair.",
+      "minimum": 1,
+      "title": "Held",
+      "type": "integer"
+    },
+    "label": {
+      "$ref": "#/$defs/Sensitivity"
+    },
+    "last_held_at": {
+      "format": "date-time",
+      "title": "Last Held At",
+      "type": "string"
+    },
+    "target": {
+      "pattern": "^[a-z][a-z0-9]*$",
+      "title": "Target",
+      "type": "string"
+    }
+  },
+  "required": [
+    "label",
+    "target",
+    "first_held_at",
+    "last_held_at",
+    "held",
+    "example"
+  ],
+  "title": "PendingFlow",
+  "type": "object"
+}

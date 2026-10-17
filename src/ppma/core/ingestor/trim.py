@@ -8,6 +8,7 @@ basis records the size before and after (``BasisRef("size", ...)``).
 
 from ppma.core.asking import Cost
 from ppma.core.decisions import BasisRef
+from ppma.core.flow.labels import sorted_sources
 from ppma.core.ingestor import prompts
 from ppma.core.ingestor.applying import Pending, core_actor
 from ppma.core.ingestor.jurisdiction import run_trim
@@ -37,9 +38,10 @@ async def trim(
     now = runner.clock()
     trigger = caused_by or trim_trigger(decision_id)
     cost = Cost()
+    labeller = await runner.labeller(space)
     try:
         answer, spent = await run_trim(
-            runner.asks,
+            runner.asks.labelled(await runner.surface_labels(space, labeller, surfaces)),
             now=now,
             measured=measured,
             threshold=threshold,
@@ -53,7 +55,9 @@ async def trim(
             basis=(BasisRef("size", f"before={measured} threshold={threshold}"),),
             cost=cost,
         )
-    actor = core_actor(trigger, at=now)
+    # The pass saw both surfaces whole, so whatever it changes may carry any of them (ADR-0033).
+    seen = [entry.entry_id for entry in surfaces.entries.values() if entry.active]
+    actor = core_actor(trigger, at=now, sources=sorted_sources(surfaces.entries, seen))
     pending = [Pending(actor, application, ()) for application in answer.apply]
 
     def size_basis(after: Surfaces) -> tuple[BasisRef, ...]:

@@ -30,6 +30,8 @@ class ContextBlock:
     label: str
     content: str
     media_type: str = "application/json"
+    sensitivity: frozenset[str] | None = None
+    """The sensitivity labels of what the block holds (ADR-0033); ``None``: not stamped."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +45,8 @@ class Attachment:
     mime_type: str
     data: bytes | None = None
     uri: str | None = None
+    sensitivity: frozenset[str] | None = None
+    """The sensitivity labels of the file (ADR-0033); ``None``: not stamped."""
 
     def __post_init__(self) -> None:
         if (self.data is None) == (self.uri is None):
@@ -113,6 +117,11 @@ class AskRequest:
     tools: tuple[ToolSpec, ...] = ()
     budget: AskBudget = AskBudget()
     deadline: datetime | None = None
+    sensitivity: frozenset[str] | None = None
+    """The union of the labels of everything that informed the request, instructions and
+    question included (ADR-0028 decision 8, ADR-0033): the engine must be cleared for all of
+    them. ``None``: not stamped, which counts as every sensitive label (``trust.request_labels``).
+    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,6 +147,8 @@ class AskAnswer:
 class Agent(Protocol):
     """The agent port: ``name`` identifies the adapter; ``ask`` answers one request.
 
+    An agent behind the trust check (``adapters.agents.trust``) refuses a request whose labels
+    its engine is not cleared for with ``NotClearedError`` (permanent) before sending anything.
     Adapters raise ``TransientInferenceError`` for a failure worth retrying (timeout, 429, 5xx,
     a dropped connection) and ``PermanentInferenceError`` otherwise; an answer that still breaks
     its shape after the one re-ask raises ``AnswerShapeError`` (permanent).

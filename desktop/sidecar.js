@@ -10,7 +10,9 @@
 
 "use strict";
 
+const crypto = require("node:crypto");
 const fs = require("node:fs");
+const http = require("node:http");
 const path = require("node:path");
 
 const AUTH_MODES = ["dev", "strict"];
@@ -26,14 +28,29 @@ function authMode(config, env) {
   return AUTH_MODES.includes(wanted) ? wanted : "strict";
 }
 
+/** Legacy desktop.json files had an installer-pinned fake/Claude selection.
+ * Treat only saved defaults as legacy; PPMA_AGENT remains an explicit override.
+ */
+function desktopAgent(config, env) {
+  if (env.PPMA_AGENT) return env.PPMA_AGENT;
+  const saved = config.agent;
+  return ["fake", "claude-code", "configured"].includes(saved) ? null : saved || null;
+}
+
 /**
  * The `ppma` arguments of a sidecar: the default path (kept in ~/.local/share/ppma, ADR-0031),
  * always loopback, with the configured agent when there is one (else PPMA's own default).
  */
-function serveArgs({ port, auth, agent, agentModel }) {
+function serveArgs({ port, auth, agent, agentModel, agentTrust, agentClear }) {
   const args = ["serve", "--host", "127.0.0.1", "--port", String(port), "--auth", auth];
-  if (agent) args.push("--agent", agent);
-  if (agentModel) args.push("--agent-model", agentModel);
+  if (agent && agent !== "configured") args.push("--agent", agent);
+  if (agent && agent !== "configured" && agentModel) args.push("--agent-model", agentModel);
+  // What the engine may see of your data (ADR-0033); unset, PPMA's per-agent default applies.
+  if (agentTrust) args.push("--agent-trust", agentTrust);
+  if (agentClear !== null && agentClear !== undefined) {
+    const labels = Array.isArray(agentClear) ? agentClear.join(",") : String(agentClear);
+    args.push("--agent-clear", labels || "none");
+  }
   return args;
 }
 
@@ -62,4 +79,57 @@ function ownerToken(configDir, env) {
   }
 }
 
-module.exports = { AUTH_MODES, authMode, serveArgs, sidecarPath, ownerToken };
+/**
+ * Verify that an already-running loopback server knows the local PPMA owner token.
+ * Crucially the token is NOT sent to the server until it proves possession.
+ * Older or unrelated servers fail closed; this is not a defense against a
+ * malicious process with access to the same user's owner-token file.
+ */
+function verifyAttachedOwner(origin, token) {
+  if (!token) return Promise.resolve(false);
+  const challenge = crypto.randomBytes(32).toString("hex");
+  const expected = crypto.createHmac("sha256", token).update(Buffer.from(challenge, "hex")).digest();
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (valid) => {
+      if (settled) return;
+      settled = true;
+      resolve(valid);
+    };
+    const url = new URL("/_local/engines/owner-proof", origin);
+    url.searchParams.set("challenge", challenge);
+    const request = http.get(url, { timeout: 1500 }, (response) => {
+      if (response.statusCode !== 200) {
+        response.resume();
+        finish(false);
+        return;
+      }
+      let body = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk) => {
+        body += chunk;
+        if (body.length > 512) {
+          finish(false);
+          response.destroy();
+        }
+      });
+      response.on("error", () => finish(false));
+      response.on("end", () => {
+        try {
+          const proof = JSON.parse(body).proof;
+          if (typeof proof !== "string" || !/^[0-9a-f]{64}$/.test(proof)) {
+            finish(false);
+            return;
+          }
+          finish(crypto.timingSafeEqual(Buffer.from(proof, "hex"), expected));
+        } catch {
+          finish(false);
+        }
+      });
+    });
+    request.on("timeout", () => { finish(false); request.destroy(); });
+    request.on("error", () => finish(false));
+  });
+}
+
+module.exports = { AUTH_MODES, authMode, desktopAgent, serveArgs, sidecarPath, ownerToken, verifyAttachedOwner };

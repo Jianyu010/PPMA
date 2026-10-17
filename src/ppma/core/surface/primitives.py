@@ -26,6 +26,7 @@ from ppma.core.surface.entry import (
     Claim,
     Entries,
     Entry,
+    EventSource,
     Evidence,
     Lifecycle,
     Link,
@@ -50,6 +51,9 @@ class Actor:
     source_app: str | None
     user: bool
     core: bool = False
+    sources: tuple[EventSource, ...] = ()
+    """The events whose information this actor's changes carry (flow policy, ADR-0033): the
+    event itself, a batch's events, the surfaces a trimming pass saw, a dispatch's sources."""
 
     def __post_init__(self) -> None:
         if self.core and (self.user or self.source_app is not None):
@@ -151,6 +155,13 @@ def _check_until(tier: Tier, until: datetime | None) -> None:
         raise InvalidValue("until is set only on a situation")
 
 
+def shaped(entry: Entry, actor: Actor) -> tuple[EventSource, ...] | None:
+    """``entry.shaped_by`` plus the actor's sources; an unknown record stays unknown."""
+    if entry.shaped_by is None:
+        return None
+    return tuple(dict.fromkeys((*entry.shaped_by, *actor.sources)))
+
+
 def _put(entries: Entries, entry: Entry) -> Entry:
     entries[entry.entry_id] = entry
     return entry
@@ -159,7 +170,8 @@ def _put(entries: Entries, entry: Entry) -> Entry:
 def _changed(entries: Entries, entry: Entry, actor: Actor, **update: object) -> Entry:
     """Rule 7: write the update and stamp ``last_changed``."""
     times = entry.times.model_copy(update={"last_changed": actor.at})
-    return _put(entries, entry.model_copy(update={**update, "times": times}))
+    changed = {**update, "times": times, "shaped_by": shaped(entry, actor)}
+    return _put(entries, entry.model_copy(update=changed))
 
 
 def create_entry(
@@ -206,6 +218,7 @@ def create_entry(
         until=until,
         links=tuple(kept),
         times=times,
+        shaped_by=tuple(dict.fromkeys(actor.sources)),
     )
     return _put(entries, entry)
 
@@ -248,9 +261,8 @@ def add_evidence(entries: Entries, actor: Actor, entry_id: str, summary: str) ->
     entry = _changeable(entries, entry_id)
     evidence = Evidence(event_id=actor.event_id, at=actor.at, summary=summary)
     times = entry.times.model_copy(update={"last_seen": actor.at})
-    return _put(
-        entries, entry.model_copy(update={"evidence": (*entry.evidence, evidence), "times": times})
-    )
+    update = {"evidence": (*entry.evidence, evidence), "times": times}
+    return _put(entries, entry.model_copy(update={**update, "shaped_by": shaped(entry, actor)}))
 
 
 def add_link(entries: Entries, actor: Actor, entry_id: str, kind: LinkKind, to: str) -> Entry:
