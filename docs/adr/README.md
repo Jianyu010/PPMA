@@ -40,4 +40,4 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0031](0031-one-real-default-path-and-fake.md) | One real default path and `fake`; the demo profile is removed | Accepted (points 4, 5 Proposed) |
 | [0032](0032-responses-ppma-cannot-place.md) | Responses PPMA cannot place, and premises on commands | Accepted |
 | [0033](0033-flow-policy-labels-clearances-engine-trust.md) | Flow policy: sensitivity labels, clearances and engine trust | Accepted (amended) |
-| [0035](0035-personal-data-at-rest.md) | Personal data at rest: backup and export first; the rest when PPMA grows | Proposed |
+| [0035](0035-personal-data-at-rest.md) | Personal data at rest: backup and export first; the rest when PPMA grows | Accepted |

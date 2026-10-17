@@ -1,6 +1,6 @@
 # ADR-0035: Personal data at rest: backup and export first; the rest when PPMA grows
 
-- Status: Proposed
+- Status: Accepted (owner, 2026-10-17)
 - Date: 2026-10-17
 - Issues: #435 (this decision), #114 (retention, export and deletion; this ADR answers it),
   #178 (green light for real personal data, closed by ADR-0033), #137 (bridge; its vault is the
@@ -66,7 +66,7 @@ machine; until then they cost more than they protect.
   file with its `-wal` can lose recent commits) nor read what PPMA holds outside the app.
 - *Dated backups kept by a retention schedule:* protect against bad data as well as a lost disk,
   but grow without bound or need a pruning policy the owner has to understand. The owner chose
-  one copy, always replaced (see the open points under Consequences).
+  one copy, always replaced, plus the previous version's copy across an upgrade (decision 2.5).
 - *Backup, export and the cassette location only, the rest deferred with named triggers*
   (chosen).
 
@@ -106,13 +106,20 @@ read it.
 4. **Version bumps need nothing extra.** After an upgrade the next run writes a copy in the new
    version's format and swaps it in like any other run, so the backup always matches the version
    that wrote it. There is no backup upgrade step.
-5. `ppma restore <path>` puts a backup into an empty data directory (refused while a server holds
+5. **The previous version's copy is kept across an upgrade.** The first run after an upgrade
+   moves the old version's copy aside instead of replacing it, and keeps it until the new version
+   has run for 7 days and made a successful backup; then it is deleted. So there are at most two
+   copies, and a bug the upgrade brings in cannot overwrite the last copy the old version made.
+6. **Location.** The backup lives in `~/.local/share/ppma-backup/` by default, configurable. A
+   copy on the same disk as the data directory does not survive that disk, so the desktop app
+   offers to move it to another disk.
+7. `ppma restore <path>` puts a backup into an empty data directory (refused while a server holds
    the lock, ADR-0031) and checks it as a run does before the server starts. It takes a backup made
    by the same or an older PPMA (an older one goes through the normal startup migration, like an
    old data directory) and refuses one made by a newer PPMA. `Core.start`'s catch-up handles the
    time that passed (ADR-0031 point 4).
-6. `ppma backup <path>` stays as a manual one-off: the same layout written once to another place.
-7. A backup holds the data as PPMA does: in clear, created `0700`/`0600` like the data directory.
+8. `ppma backup <path>` stays as a manual one-off: the same layout written once to another place.
+9. A backup holds the data as PPMA does: in clear, created `0700`/`0600` like the data directory.
    Copying the data directory with the server stopped stays a valid backup, and so does the
    owner's OS backup of it; the docs say the server must be stopped for a plain copy.
 
@@ -154,23 +161,18 @@ carry `export_version`/schema so an encrypted or redacted store can still produc
   #455), and the desktop log grows without bound (#456).
 - The deferred table is where a later ADR starts; it does not decide those designs.
 
-### Open points for the owner (not decided here)
+- One copy protects against a lost disk, not against bad data within a version: if a bug or a
+  wrong commit damages the live data, the next run copies the damage within 5 minutes; the
+  integrity check catches a corrupt file, not wrong content. Only an upgrade keeps an older copy
+  (decision 2.5).
 
-- **One copy protects against a lost disk, not against bad data.** If a bug or a wrong commit
-  damages the live data, the next run copies the damage within 5 minutes and the good copy is
-  gone; the integrity check catches a corrupt file, not wrong content. The cheapest guard would be
-  keeping the previous version's copy across an upgrade until the new version has run for a while
-  (at most two copies).
-- **Location.** A backup on the same disk as the data directory does not survive that disk. The
-  default location (proposed: `~/.local/share/ppma-backup/`, configurable; the desktop app could
-  offer to point it at another disk) is the owner's call.
+### Follow-up implementation issues
 
-### Follow-up implementation issues (filed on acceptance)
-
-1. Automatic backup: the 5-minute run when something was committed, create-check-swap, the
-   content-addressed file copy, the configurable location; `ppma backup <path>` as a one-off.
-2. `ppma restore` (same or older version through the startup migration; newer refused).
-3. `ppma export` and `/_local/export`, with a documented, versioned format, created `0600`.
-4. The cassette default under `<data dir>/cassettes/` and the git-checkout refusal with
+1. #461: automatic backup (the 5-minute run when something was committed, create-check-swap,
+   the content-addressed file copy, the previous version's copy across an upgrade, the
+   configurable location), `ppma backup <path>` as a one-off, and `ppma restore` (same or older
+   version through the startup migration; newer refused).
+2. #462: `ppma export` and `/_local/export`, with a documented, versioned format, created `0600`.
+3. #463: the cassette default under `<data dir>/cassettes/` and the git-checkout refusal with
    `--synthetic` (`make soak` passes it; the suite's `demo-up` follows).
-5. The PPMA app's buttons: export, restore, backup status and location (after 1–3).
+4. #464: the PPMA app's buttons: export, restore, backup status and location (after #461, #462).
