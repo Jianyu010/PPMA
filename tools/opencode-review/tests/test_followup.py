@@ -304,6 +304,8 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(len(self.bundles), calls)
         self.assertIn("that review stands", gh.reviews[-1]["body"])
         self.assertIn("no blocking findings", gh.reviews[-1]["body"])
+        self.assertEqual(rp.decode_state(gh.reviews[-1]["body"])["round"], 2)
+        self.assertTrue(rp.already_reviewed(gh, 7, "c" * 40))
 
     def test_carry_forward_honours_a_thread_resolved_since(self):
         gh = FakeGitHub(OLD, "@@ -1,1 +1,2 @@\n a\n+b")
@@ -317,8 +319,6 @@ class EndToEnd(unittest.TestCase):
         rp.review_pr(gh, 7, False, Path("."), "m", "u")
         self.assertIn("that review stands", gh.reviews[-1]["body"])
         self.assertIn("no blocking findings", gh.reviews[-1]["body"])
-        self.assertEqual(rp.decode_state(gh.reviews[-1]["body"])["round"], 2)
-        self.assertTrue(rp.already_reviewed(gh, 7, "c" * 40))
 
 
 if __name__ == "__main__":
