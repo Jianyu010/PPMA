@@ -740,14 +740,21 @@ failure locally with the same target.
 
 1. **Tier 1** on a PR that is ready for review and every push to it (drafts skipped): `check`
    (`make check`, table below) and `hygiene` (PR rules, secrets).
-2. **Tier 2**: a maintainer reviews and adds `ready`. Only admins/maintainers; only on a green,
-   non-draft, conflict-free head; new commits and title/body/base edits remove it.
+2. **Tier 2**, two routes to a green `merge-gate` (ADR-0021 Amendment 3):
+   - **automatic** (no label, #440): tier 1 passed on the head, main's OpenCode review of that
+     head says "no blocking findings", and no unresolved Codex P0/P1 thread. Closed to drafts,
+     the `hold` label, and PRs touching CI-sensitive files, `docs/adr/` or AGENTS.md §4.
+     Re-evaluated when tier 1 or the review finishes, on `hold` and draft changes, and every 15
+     minutes for the PRs it posted (late Codex threads); re-run by hand with the Gate workflow's
+     dispatch from `main` (`gh workflow run gate.yml -f pr=<n>`). A base change needs a new push.
+   - **human**: a maintainer adds `ready`. Only admins/maintainers; only on a green, non-draft,
+     conflict-free head; new commits and title/body/base edits remove it.
 3. **Tier 3** (the fixture scenario gate) was removed with the fixture backend (#278): PPMA is
    verified by function, through the system tests in tier 1 (`tests/api/test_system*.py, test_core_rules.py`) and the
    same flows live (`@pytest.mark.live`, by hand), spec §17.
 4. **Tier 4**: merge when `merge-gate` is green on the head commit and the branch is up to date
-   with `main` (the ruleset will require both). Once `ready` is accepted, `merge-gate` goes green
-   while tier 1 stays green.
+   with `main`. No ruleset enforces it until the repository is public (owner, 2026-10-17): never
+   merge by hand on a red or missing `merge-gate`.
 5. **Tier 5** nightly on `main` (`make nightly`): tier 1, plus the live-model soak once the owner
    sets `SOAK_NIGHTLY=true` (`nightly.yml` `soak`, #442; capped at `SOAK_MAX_CALLS` model calls);
    failures open a `nightly-failure` issue with the soak's summary.
@@ -759,6 +766,7 @@ failure locally with the same target.
 | hygiene: generated | `contracts/generated/` changed without `contracts/src/` | change the models, `make contracts` |
 | hygiene: secrets | gitleaks finds a secret in the PR's commits | remove it from history, rotate the secret |
 | `ready` removed | not a maintainer / draft / conflicts (or not computed yet) / tier 1 not green / new commits / title, body or base edited | fix that; a maintainer re-adds `ready` |
+| `merge-gate` pending: "automatic route: …" | the reason named: no review of this head yet, blocking review findings, an open Codex P0/P1, `hold`, or a sensitive path | fix it and push (a new head is reviewed again), resolve the Codex thread, or ask a maintainer for `ready` |
 
 | Step | Fails when | Fix |
 |---|---|---|
