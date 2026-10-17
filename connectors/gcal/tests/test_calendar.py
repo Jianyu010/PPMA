@@ -288,11 +288,16 @@ async def test_pending_record_retains_the_actual_provider_failure(
     try:
         with pytest.raises(ProviderError, match="queued for retry"):
             await connector.sync()
+        upstream.edit("healthy", summary="Healthy change during per-record outage")
         monkeypatch.setattr(connector.api, "get", unavailable)
         with pytest.raises(ProviderError) as exc:
             await connector.sync()
         assert exc.value.status == 503
+        assert "HTTP 503" in str(exc.value)
+        await runtime.deliver_outbox()
+        assert {event["payload"]["upstream_id"] for event in north.messages.values()} == {"healthy"}
         with runtime.transaction() as conn:
+            assert read_value(conn, "gcal/cursor") == f"c{upstream.sequence}"
             assert conn.execute("SELECT count(*) FROM gcal_pending").fetchone()[0] == 1
     finally:
         runtime.close()

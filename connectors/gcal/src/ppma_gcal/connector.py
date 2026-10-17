@@ -165,7 +165,7 @@ class CalendarConnector:
     async def sync(self) -> bool:
         """Advance the cursor only with the page's facts/outbox; stable ids survive restart."""
         async with self._sync_lock:
-            retry_records = await self._retry_records()
+            retry_records, retry_errors = await self._retry_records()
             for _ in range(2):  # One expired-token reset, never an unbounded full-sync loop.
                 with self.runtime.transaction() as conn:
                     cursor = read_value(conn, "gcal/cursor") or None
@@ -174,10 +174,19 @@ class CalendarConnector:
                     with self.runtime.transaction() as conn:
                         pending = conn.execute("SELECT 1 FROM gcal_pending LIMIT 1").fetchone()
                     if pending:
+                        if retry_errors:
+                            status = retry_errors[0].status
+                            raise IncompleteSync(
+                                "Calendar retained-record refresh failed "
+                                f"(HTTP {status}); queued for retry.",
+                                status=status,
+                            )
                         raise IncompleteSync("Calendar has invalid records queued for retry.")
                     return True
                 except PendingEcho:
                     return False
+                except IncompleteSync:
+                    raise
                 except ProviderError as exc:
                     if exc.status != 410 or cursor is None:
                         raise
@@ -185,12 +194,13 @@ class CalendarConnector:
                         write_value(conn, "gcal/cursor", "")
             return False
 
-    async def _retry_records(self) -> list[dict[str, Any]]:
+    async def _retry_records(self) -> tuple[list[dict[str, Any]], list[ProviderError]]:
         with self.runtime.transaction() as conn:
             pending = conn.execute(
                 "SELECT id,record FROM gcal_pending ORDER BY rowid LIMIT 25"
             ).fetchall()
         result = []
+        errors = []
         for identifier, value in pending:
             raw = json.loads(value)
             upstream_id = raw.get("id")
@@ -202,9 +212,11 @@ class CalendarConnector:
                         with self.runtime.transaction() as conn:
                             conn.execute("DELETE FROM gcal_pending WHERE id=?", (identifier,))
                         continue
-                    raise
+                    if exc.status == 429:
+                        raise
+                    errors.append(exc)
             result.append(raw)
-        return result
+        return result, errors
 
     async def _pages(self, cursor: str | None, retry_records: list[dict[str, Any]]) -> None:
         page: str | None = None
