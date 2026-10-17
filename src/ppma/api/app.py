@@ -12,6 +12,7 @@ posts, streams and updates its manifest only as itself, and the doorbell checks 
 ``source.app`` against the token's app before anything is recorded.
 """
 
+import asyncio
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager
@@ -113,6 +114,18 @@ def _get_core(request: Request) -> Core:
 
 def _get_views(request: Request) -> Views:
     return cast(Views, request.app.state.views)
+
+
+def stop_streams(app: FastAPI) -> None:
+    """End every open ``/stream`` response: the server is shutting down.
+
+    Without this a server waits for its linked apps to hang up, which they never do (#495).
+    """
+    cast(asyncio.Event, app.state.stopping).set()
+
+
+def _get_stopping(request: Request) -> asyncio.Event:
+    return cast(asyncio.Event, request.app.state.stopping)
 
 
 def _get_heartbeat(request: Request) -> float:
@@ -267,6 +280,7 @@ async def stream(
             ),
             interval=heartbeat_interval,
             is_disconnected=ended,
+            stop=_get_stopping(request),
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
@@ -464,6 +478,7 @@ def create_app(
     app.state.views = views
     app.state.local = local
     app.state.heartbeat_interval = heartbeat_interval
+    app.state.stopping = asyncio.Event()
     app.state.auth = auth
 
     app.add_exception_handler(ApiError, _api_error_handler)
