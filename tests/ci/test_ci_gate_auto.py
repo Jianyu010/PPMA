@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
+import pytest
+
 from scripts.ci_gate import (
+    AUTO_SUCCESS,
     BASE_CHANGED,
     HOLD,
     LABEL,
     REVIEW_AUTHOR,
     REVIEW_CLEAN,
+    SWEEP_SLOT_S,
+    BudgetSpent,
     GitHub,
     auto,
     auto_for_sha,
@@ -72,6 +78,8 @@ class FakeGitHub(GitHub):
         self.base_changed = ""
         self.gates: dict[str, str] = {}
         self.waited: bool | None = None
+        self.reads = 0
+        self.retarget_to = ""
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
         if path.startswith("/statuses/"):
@@ -82,6 +90,9 @@ class FakeGitHub(GitHub):
 
     def pull(self, number: int, wait: bool = True) -> dict[str, Any]:
         self.waited = wait
+        self.reads += 1
+        if self.retarget_to and self.reads > 1:  # retargeted after the first read
+            return {**self.pr, "base": {**self.pr["base"], "ref": self.retarget_to}}
         return self.pr
 
     def files(self, number: int) -> list[str]:
@@ -318,10 +329,30 @@ def test_the_sweep_leaves_an_uncomputed_mergeable_for_the_next_sweep() -> None:
     gh.pr["mergeable"] = None
     sweep(gh, REQUIRED, "run")
     assert gh.waited is False
-    assert gh.posted == []  # no 30 s wait, and the gate is not flipped on a guess
+    assert gh.posted == []  # no 30 s wait, and nothing else is wrong: left as it is
     auto(gh, 7, REQUIRED, "run")  # an event-driven run still waits and then says why
     assert gh.waited is True
     assert gh.posted[-1][1] == "pending"
+
+
+def test_an_uncomputed_mergeable_still_fails_closed_on_other_problems() -> None:
+    gh = FakeGitHub()
+    gh.gates[SHA] = AUTO_SUCCESS
+    gh.pr["mergeable"] = None
+    gh.thread_list = [
+        {"resolved": False, "author": "chatgpt-codex-connector", "body": "![P1 Badge](x)"}
+    ]  # a late Codex P1 while GitHub recomputes mergeability
+    sweep(gh, REQUIRED, "run")
+    assert gh.posted[-1][1] == "pending"
+    assert "Codex" in gh.posted[-1][2]
+
+
+def test_a_retarget_while_auto_runs_posts_no_success() -> None:
+    gh = FakeGitHub()
+    gh.pr["base"]["ref"] = "main"
+    gh.retarget_to = "release"
+    auto(gh, 7, REQUIRED, "run")
+    assert gh.posted == []  # guard's reset stands; the next event or sweep judges the new base
 
 
 def test_the_sweep_stops_when_its_budget_is_spent() -> None:
@@ -331,8 +362,55 @@ def test_the_sweep_stops_when_its_budget_is_spent() -> None:
     assert gh.posted == []
 
 
-def test_a_base_change_without_ready_sets_the_gate_pending() -> None:
+def test_no_api_call_is_made_after_the_deadline() -> None:
+    gh = GitHub("o/r", "t")
+    gh.deadline = time.monotonic() - 1
+    with pytest.raises(BudgetSpent):
+        gh.call("GET", "/pulls/7")
+
+
+class _SlowGitHub(FakeGitHub):
+    """A sweep whose time runs out in the middle of a PR."""
+
+    def gate_description(self, sha: str) -> str:
+        raise BudgetSpent("GET /commits/x/status")
+
+
+def test_a_sweep_that_runs_out_mid_pr_stops_cleanly() -> None:
+    gh = _SlowGitHub()
+    sweep(gh, REQUIRED, "run")
+    assert gh.posted == []
+    assert gh.deadline is None
+
+
+class _ManyPulls(FakeGitHub):
+    """Three open PRs; records the order the sweep looks at them."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.seen: list[str] = []
+
+    def open_pulls(self) -> list[dict[str, Any]]:
+        return [{"number": n, "labels": [], "head": {"sha": str(n)}} for n in (9, 7, 8)]
+
+    def gate_description(self, sha: str) -> str:
+        self.seen.append(sha)
+        return ""
+
+
+def test_the_sweep_starts_one_pr_further_each_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    orders = []
+    for slot in (0, 1, 2, 3):
+        monkeypatch.setattr(time, "time", lambda slot=slot: slot * SWEEP_SLOT_S + 5.0)
+        gh = _ManyPulls()
+        sweep(gh, REQUIRED, "run")
+        orders.append(gh.seen)
+    assert orders == [["7", "8", "9"], ["8", "9", "7"], ["9", "7", "8"], ["7", "8", "9"]]
+
+
+def test_a_base_change_without_ready_resets_only_an_auto_green_gate() -> None:
     gh = FakeGitHub()
+    gh.gates[SHA] = AUTO_SUCCESS
     event = {
         "action": "edited",
         "changes": {"base": {"ref": {"from": "main"}}},
@@ -342,6 +420,11 @@ def test_a_base_change_without_ready_sets_the_gate_pending() -> None:
     assert guard(gh, event, REQUIRED, "run") is False
     assert gh.posted == [(SHA, "pending", "automatic route: " + BASE_CHANGED)]
     gh = FakeGitHub()
+    gh.gates[SHA] = "`check` failed on this commit"  # revoke's failure is not hidden by pending
+    assert guard(gh, event, REQUIRED, "run") is False
+    assert gh.posted == []
+    gh = FakeGitHub()
+    gh.gates[SHA] = AUTO_SUCCESS
     event["changes"] = {"title": {"from": "old"}}
     assert guard(gh, event, REQUIRED, "run") is False
     assert gh.posted == []  # a title or body edit leaves the automatic route's evidence valid

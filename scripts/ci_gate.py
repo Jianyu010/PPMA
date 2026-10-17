@@ -40,8 +40,10 @@ It runs when a tier-1 run or the review finishes (``workflow_run``), when ``hold
 PR becomes or stops being a draft, on a manual dispatch from ``main``, and every 15 minutes over
 the PRs it posted (``--all``), which is how a Codex thread opened or resolved later is seen. A base
 change makes the earlier tier 1 and review stale until a new push, so ``guard`` sets the gate of a
-retargeted PR without ``ready`` to pending at once. The sweep skips a PR whose ``mergeable`` is not
-computed yet and stops after ``SWEEP_BUDGET_S``, so it ends inside its job's timeout.
+retargeted PR the automatic route made green to pending at once, and ``auto`` posts success only
+when a fresh read shows the head and base it judged. The sweep does not wait for ``mergeable``
+(an unknown one still gets every other check, and never success), rotates where it starts, and
+stops after ``SWEEP_BUDGET_S``, so it ends inside its job's timeout.
 
 ``merge-gate`` is a commit status. Because a status belongs to one commit, a new push leaves the
 new head without a green ``merge-gate``, which is what makes it safe to require. For the same
@@ -94,12 +96,17 @@ MAINTAINER_ROLES = frozenset({"admin", "maintain"})
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
 
 
+class BudgetSpent(Exception):
+    """The sweep's time is up; the call was not made."""
+
+
 class GitHub:
     """The few REST calls the gate needs."""
 
     def __init__(self, repo: str, token: str) -> None:
         self.repo = repo
         self.token = token
+        self.deadline: float | None = None  # ``time.monotonic()`` after which no call is made
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
         """One REST call; returns parsed JSON (None for an empty body)."""
@@ -109,7 +116,12 @@ class GitHub:
         request.add_header("Authorization", f"Bearer {self.token}")
         request.add_header("Accept", "application/vnd.github+json")
         request.add_header("X-GitHub-Api-Version", "2022-11-28")
-        with urllib.request.urlopen(request, timeout=30) as response:
+        timeout = 30.0
+        if self.deadline is not None:
+            timeout = min(timeout, self.deadline - time.monotonic())
+            if timeout <= 0:
+                raise BudgetSpent(f"{method} {path}")
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             raw = response.read()
         return json.loads(raw) if raw else None
 
@@ -420,19 +432,27 @@ def auto_problems(gh: GitHub, pull: dict[str, Any], required: list[str]) -> list
 def auto(gh: GitHub, number: int, required: list[str], run_url: str, wait: bool = True) -> None:
     """Post ``merge-gate`` on the PR's head by the automatic route (no label).
 
-    With ``wait`` off (the sweep), a PR whose ``mergeable`` GitHub has not computed yet is left
-    as it is for the next sweep instead of waiting up to 30 s for it.
+    With ``wait`` off (the sweep), a PR whose ``mergeable`` GitHub has not computed yet does not
+    wait up to 30 s for it: every other check still runs and any problem sets the gate pending
+    (fail closed), but success is not posted until ``mergeable`` is known. Success is posted only
+    when a fresh read shows the same head and base, so a run that started before a retarget
+    cannot restore the gate ``guard`` reset.
     """
     pull = gh.pull(number, wait=wait)
     sha = pull["head"]["sha"]
     if LABEL in {label["name"] for label in pull.get("labels", [])}:
         print(f"auto: #{number} has `{LABEL}`; the human route posts the gate")
         return
-    if not wait and pull.get("mergeable") is None and pull.get("state", "open") == "open":
-        print(f"auto: #{number}: mergeable not computed yet; left for the next sweep")
-        return
-    problems = auto_problems(gh, pull, required)
+    unknown = not wait and pull.get("mergeable") is None and pull.get("state", "open") == "open"
+    problems = auto_problems(gh, {**pull, "mergeable": True} if unknown else pull, required)
     if not problems:
+        if unknown:
+            print(f"auto: #{number}: mergeable not computed yet; left for the next sweep")
+            return
+        fresh = gh.pull(number, wait=False)
+        if fresh["head"]["sha"] != sha or fresh["base"].get("ref") != pull["base"].get("ref"):
+            print(f"auto: #{number}: head or base changed while it was judged; nothing posted")
+            return
         gh.status(sha, "success", AUTO_SUCCESS, run_url)
         return
     if any("concluded" in p for p in problems):
@@ -444,8 +464,11 @@ def auto(gh: GitHub, number: int, required: list[str], run_url: str, wait: bool 
 AUTO_SUCCESS = "tier 1 passed and the AI review is clean (automatic)"
 AUTO_PENDING = "automatic route: "
 BASE_CHANGED = "the PR's base changed; push to run tier 1 again"
-# The sweep's job has 5 minutes; this leaves room for fetching the script and one slow PR.
+# The sweep's job has 5 minutes: no PR is started after SWEEP_BUDGET_S, and no API call is made
+# after SWEEP_BUDGET_S + SWEEP_GRACE_S, which leaves room for fetching the script.
 SWEEP_BUDGET_S = 180.0
+SWEEP_GRACE_S = 30.0
+SWEEP_SLOT_S = 900  # the schedule's interval; the starting PR moves on by one each slot
 
 
 def sweep(gh: GitHub, required: list[str], run_url: str, budget_s: float = SWEEP_BUDGET_S) -> None:
@@ -453,20 +476,31 @@ def sweep(gh: GitHub, required: list[str], run_url: str, budget_s: float = SWEEP
 
     A Codex thread opened or resolved after the gate was posted wakes no trusted workflow (review
     events run the PR's own workflow file), so a scheduled sweep on main's code catches it. The
-    sweep never waits for ``mergeable`` and stops after ``budget_s`` seconds, so it ends inside
-    its job's timeout; the PRs left over (oldest first next time too) wait 15 minutes.
+    sweep never waits for ``mergeable``, starts no PR after ``budget_s`` seconds and makes no API
+    call after ``SWEEP_GRACE_S`` more, so it ends inside its job's timeout. It starts one PR
+    further along each 15-minute slot, so when the budget runs out the same PRs are not the ones
+    left over every time.
     """
-    deadline = time.monotonic() + budget_s
+    start = time.monotonic()
     pulls = sorted(gh.open_pulls(), key=lambda p: int(p["number"]))
-    for index, pull in enumerate(pulls):
-        if time.monotonic() >= deadline:
-            print(f"auto: sweep budget spent; {len(pulls) - index} PR(s) left for the next sweep")
-            return
-        if LABEL in {label["name"] for label in pull.get("labels", [])}:
-            continue
-        description = gh.gate_description(pull["head"]["sha"])
-        if description == AUTO_SUCCESS or description.startswith(AUTO_PENDING):
-            auto(gh, int(pull["number"]), required, run_url, wait=False)
+    if pulls:
+        first = int(time.time() // SWEEP_SLOT_S) % len(pulls)
+        pulls = pulls[first:] + pulls[:first]
+    gh.deadline = start + budget_s + SWEEP_GRACE_S
+    try:
+        for index, pull in enumerate(pulls):
+            if time.monotonic() >= start + budget_s:
+                print(f"auto: sweep budget spent; {len(pulls) - index} PR(s) left over")
+                return
+            if LABEL in {label["name"] for label in pull.get("labels", [])}:
+                continue
+            description = gh.gate_description(pull["head"]["sha"])
+            if description == AUTO_SUCCESS or description.startswith(AUTO_PENDING):
+                auto(gh, int(pull["number"]), required, run_url, wait=False)
+    except BudgetSpent as spent:
+        print(f"auto: sweep time is up before {spent}; #{pull['number']} and later left over")
+    finally:
+        gh.deadline = None
 
 
 def auto_for_sha(gh: GitHub, sha: str, required: list[str], run_url: str) -> None:
@@ -496,8 +530,9 @@ def guard(gh: GitHub, event: dict[str, Any], required: list[str], run_url: str) 
         return False
     if action == "edited" and LABEL not in labels:
         # Without `ready` only the automatic route can have made the gate green, and only a base
-        # change makes its evidence stale (CI and the review do not re-run on `edited`).
-        if "base" in (event.get("changes") or {}):
+        # change makes its evidence stale (CI and the review do not re-run on `edited`). Any
+        # other state (a failure from revoke, a pending gate) already blocks the merge and stays.
+        if "base" in (event.get("changes") or {}) and gh.gate_description(sha) == AUTO_SUCCESS:
             gh.status(sha, "pending", f"{AUTO_PENDING}{BASE_CHANGED}", run_url)
         return False
     if action in ("synchronize", "reopened", "edited"):
