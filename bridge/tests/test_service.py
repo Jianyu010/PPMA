@@ -1,0 +1,143 @@
+"""Pairing changes actual credentials and survives restart, not just GUI tiles."""
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from ppma_bridge import service as module
+from ppma_bridge.local import BridgeError, local_url
+from ppma_bridge.models import LinkRequest
+from ppma_bridge.service import BridgeService
+
+KEY = "pairing-key-for-tests-" * 2
+
+
+@pytest.fixture
+def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    discovery = tmp_path / "discovery"
+    discovery.mkdir()
+    (discovery / "demo.json").write_text(
+        json.dumps(
+            {
+                "app_id": "demo",
+                "address": "http://127.0.0.1:8002",
+                "pairing_key": KEY,
+            }
+        ),
+        encoding="utf-8",
+    )
+    state: dict[str, Any] = {
+        "calls": [],
+        "linked": False,
+        "connected": False,
+        "offline": False,
+        "fail_pairing": False,
+        "contract": "0.3.0",
+    }
+
+    async def request(
+        method: str, url: str, token: str, body: Any = None, *, pairing: bool = False
+    ) -> Any:
+        state["calls"].append((method, url, token, body))
+        if pairing:
+            assert token == KEY  # Owner credential must never be delivered to an App.
+            if state["offline"]:
+                raise BridgeError("offline")
+        else:
+            assert token == "owner-test"
+        if url.endswith("/descriptor"):
+            return {
+                "protocol": 1,
+                "contract_version": state["contract"],
+                "manifest": {"app": "demo", "version": "1", "display_name": "Demo"},
+            }
+        if url.endswith("/connection"):
+            if method == "PUT":
+                if state["fail_pairing"]:
+                    raise BridgeError("pairing failed")
+                assert body["token"] == "app-specific-test-token"
+                state.update(linked=True, connected=True)
+            elif method == "DELETE":
+                state.update(linked=False, connected=False)
+                return None
+            return {
+                "linked": state["linked"],
+                "connected": state["connected"],
+                "ppma_url": "http://127.0.0.1:8765",
+                "space": "me",
+                "last_seen_at": datetime.now(UTC).isoformat(),
+            }
+        if method == "POST" and url.endswith("/token"):
+            return {"token": "app-specific-test-token"}
+        return {}
+
+    monkeypatch.setattr(module, "request", request)
+    return state
+
+
+@pytest.mark.anyio
+async def test_link_restart_status_and_offline_revoke(
+    tmp_path: Path, native: dict[str, Any]
+) -> None:
+    path = tmp_path / "links.json"
+    service = BridgeService(path, tmp_path / "discovery")
+    assert (await service.available())[0].compatible
+    await service.link(LinkRequest(candidate_id="demo"), "http://127.0.0.1:8765", "owner-test")
+    assert await service.available() == []
+    assert "app-specific-test-token" not in path.read_text(encoding="utf-8")
+    assert "owner-test" not in path.read_text(encoding="utf-8")
+    restored = BridgeService(path, tmp_path / "discovery")
+    assert (await restored.list_links())[0].status == "connected"
+    await restored.link(LinkRequest(candidate_id="demo"), "http://127.0.0.1:8765", "owner-test")
+    assert sum(call[0] == "POST" for call in native["calls"]) == 1
+    native["connected"] = False  # Reachable HTTP alone is insufficient for a green card.
+    assert (await restored.list_links())[0].status == "disconnected"
+    native["offline"] = True
+    await restored.unlink("demo", "http://127.0.0.1:8765", "owner-test")
+    assert any(
+        method == "DELETE" and url.endswith("/token") for method, url, _, _ in native["calls"]
+    )
+    assert await BridgeService(path, tmp_path / "discovery").list_links() == []
+
+
+@pytest.mark.anyio
+async def test_failed_pairing_revokes_new_token(tmp_path: Path, native: dict[str, Any]) -> None:
+    service = BridgeService(None, tmp_path / "discovery")
+    native["fail_pairing"] = True
+    with pytest.raises(BridgeError, match="pairing failed"):
+        await service.link(
+            LinkRequest(address="http://localhost:8002/"), "http://localhost:8765", "owner-test"
+        )
+    assert await service.list_links() == []
+    assert native["calls"][-1][0:2] == ("DELETE", "http://127.0.0.1:8765/v0/apps/demo/token")
+
+
+@pytest.mark.anyio
+async def test_incompatible_app_is_visible_and_never_gets_token(
+    tmp_path: Path, native: dict[str, Any]
+) -> None:
+    native["contract"] = "9.0.0"
+    service = BridgeService(None, tmp_path / "discovery")
+    assert not (await service.available())[0].compatible
+    card = await service.link(
+        LinkRequest(candidate_id="demo"), "http://127.0.0.1:8765", "owner-test"
+    )
+    assert card.status == "not_supported"
+    assert not any(call[0] == "POST" for call in native["calls"])
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "https://example.com",
+        "http://127.0.0.1.evil.test",
+        "http://u:p@localhost:1234",
+        "http://127.0.0.1/x",
+        "http://localhost:1234?token=x",
+    ],
+)
+def test_credentials_are_only_sent_to_fixed_loopback_hosts(address: str) -> None:
+    with pytest.raises(BridgeError):
+        local_url(address)

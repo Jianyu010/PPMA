@@ -1,0 +1,97 @@
+"""Small local-only transport and private connection registry."""
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+from pydantic import ValidationError
+
+from ppma_bridge.models import Discovery, SavedLink
+
+
+class BridgeError(Exception):
+    """An error safe to show in the GUI (never includes request credentials)."""
+
+    def __init__(self, detail: str, status: int = 502) -> None:
+        super().__init__(detail)
+        self.status = status
+
+
+def local_url(value: str) -> str:
+    """Only fixed loopback hosts; no redirects, credentials, queries or base paths."""
+    parts = urlsplit(value)
+    if (
+        parts.scheme != "http"
+        or parts.hostname not in {"127.0.0.1", "localhost", "::1"}
+        or parts.username is not None
+        or parts.password is not None
+        or parts.path not in {"", "/"}
+        or parts.query
+        or parts.fragment
+    ):
+        raise BridgeError("Use a local App address, such as http://127.0.0.1:8002.", 422)
+    try:
+        port = parts.port or 80
+    except ValueError as exc:
+        raise BridgeError("The App port is invalid.", 422) from exc
+    host = "[::1]" if parts.hostname == "::1" else "127.0.0.1"
+    return f"http://{host}:{port}"
+
+
+def discovery_root() -> Path:
+    """Shared per-user discovery directory; override for isolated development/tests."""
+    return Path(os.environ.get("PPMA_NATIVE_DIR", "~/.local/share/ppma-native")).expanduser()
+
+
+def discover(root: Path) -> list[Discovery]:
+    """Ignore incomplete/stale-format records; liveness is checked over HTTP."""
+    records = []
+    for file in root.glob("*.json"):
+        try:
+            record = Discovery.model_validate_json(file.read_text(encoding="utf-8"))
+            record.address = local_url(record.address)
+            records.append(record)
+        except (OSError, ValueError, ValidationError, BridgeError):
+            continue
+    return records
+
+
+async def request(
+    method: str, url: str, token: str, body: Any = None, *, pairing: bool = False
+) -> Any:
+    """Bounded local HTTP; credentials cannot follow redirects or environment proxies."""
+    header = {"X-PPMA-Pairing-Key": token} if pairing else {"Authorization": f"Bearer {token}"}
+    try:
+        async with httpx.AsyncClient(timeout=4, trust_env=False, follow_redirects=False) as client:
+            response = await client.request(method, url, headers=header, json=body)
+        if not 200 <= response.status_code < 300:
+            raise BridgeError(f"Connection step refused (HTTP {response.status_code}).")
+        return response.json() if response.content else None
+    except (httpx.HTTPError, ValueError) as exc:
+        raise BridgeError("App or PPMA is unreachable, or returned an invalid response.") from exc
+
+
+class LinkStore:
+    """Atomic small-file persistence; no owner/app bearer tokens are stored here."""
+
+    def __init__(self, path: Path | None) -> None:
+        self.path = path
+        self.links: dict[str, SavedLink] = {}
+        if path is not None and path.exists():
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            self.links = {key: SavedLink.model_validate(value) for key, value in raw.items()}
+
+    def save(self) -> None:
+        if self.path is None:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        temp = self.path.with_suffix(".tmp")
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(
+                {key: item.model_dump(mode="json") for key, item in self.links.items()}, stream
+            )
+        temp.replace(self.path)

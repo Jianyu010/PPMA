@@ -30,6 +30,8 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
+from ppma_bridge.local import discovery_root
+from ppma_bridge.service import BridgeService
 
 from ppma.api.app import create_app
 from ppma.api.auth import Authenticator, DevTokenAuth, StrictAuth, owner_token
@@ -282,6 +284,9 @@ def _app(
         auth=auth,
         lifespan=lifespan,
         local=LocalState(tap=wired.tap, activity=wired.activity, inference=inference),
+        apps=BridgeService(
+            data_dir.path / "bridge" / "links.json" if data_dir else None, discovery_root()
+        ),
     )
 
 

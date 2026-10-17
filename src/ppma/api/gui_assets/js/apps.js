@@ -15,6 +15,7 @@ const SOURCE_LABEL = { this_machine: "On this computer", network: "On your netwo
 
 export function renderApps(root) {
   const state = { links: [], view: "grid", candidates: null, selected: null, message: null, busy: false };
+  let disposed = false;
 
   const load = async () => {
     try {
@@ -26,6 +27,7 @@ export function renderApps(root) {
   };
 
   const draw = () => {
+    if (disposed) return;
     const content =
       state.view === "pick" ? picker() : state.view === "detail" ? detail() : grid();
     fill(root, 
@@ -232,6 +234,22 @@ export function renderApps(root) {
 
   draw();
   load();
+  const timer = setInterval(async () => {
+    if (disposed || state.busy || state.view === "pick") return;
+    try {
+      const links = await apps.list();
+      if (disposed || state.busy || state.view === "pick" || JSON.stringify(links) === JSON.stringify(state.links)) return;
+      state.links = links;
+      if (state.selected) state.selected = links.find((link) => link.app_id === state.selected.app_id) ?? state.selected;
+      draw();
+    } catch (error) {
+      if (!disposed) {
+        state.message = describe(error);
+        draw();
+      }
+    }
+  }, 3000);
+  return () => { disposed = true; clearInterval(timer); };
 }
 
 function initials(name) {
