@@ -624,6 +624,7 @@ version = "0.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
+    { name = "httpx" },
     { name = "ppma-bridge" },
     { name = "ppma-contracts" },
     { name = "uvicorn" },
@@ -645,6 +646,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
+    { name = "httpx", specifier = ">=0.27" },
     { name = "ppma-bridge", editable = "bridge" },
     { name = "ppma-contracts", editable = "contracts" },
     { name = "uvicorn", specifier = ">=0.30" },
@@ -669,19 +671,23 @@ version = "0.1.0"
 source = { editable = "bridge" }
 dependencies = [
     { name = "fastapi" },
+    { name = "filelock" },
     { name = "httpx" },
     { name = "jsonschema" },
     { name = "ppma-contracts" },
     { name = "pydantic" },
+    { name = "uvicorn" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
+    { name = "filelock", specifier = ">=3.16" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "jsonschema", specifier = ">=4.23" },
     { name = "ppma-contracts", specifier = ">=0.3.0" },
     { name = "pydantic", specifier = ">=2.9" },
+    { name = "uvicorn", specifier = ">=0.30" },
 ]
 
 [[package]]

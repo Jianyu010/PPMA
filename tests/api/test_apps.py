@@ -106,13 +106,52 @@ async def test_apps_routes_are_live_owner_only_and_local(
 
 
 @pytest.mark.anyio
-async def test_apps_router_remains_usable_without_observer(tmp_path: Path) -> None:
+async def test_a_link_selection_that_is_not_exactly_one_is_rejected_as_input(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The model's own rule answers a bad selection with 422, not a 500 (review #415 F1).
+
+    ``LinkRequest.model_post_init`` raises ``ValueError``; Pydantic wraps it in
+    ``ValidationError``, which is both a ``ValueError`` and the type the app already maps to a
+    validation error, so FastAPI reports it as unusable input before any service call.
+    """
+    owner = "test-owner-credential-" * 2
+    monkeypatch.setenv("PPMA_OWNER_TOKEN", owner)
+    monkeypatch.setenv("PPMA_NATIVE_DIR", str(tmp_path / "native"))
+    app = build("fake", auth="strict")
+    headers = {"authorization": f"Bearer {owner}", "host": "127.0.0.1:8765"}
+    bodies = [
+        b"{}",
+        helpers.json_body({"candidate_id": "demo", "address": "http://127.0.0.1:9/"}),
+    ]
+    async with app.router.lifespan_context(app):
+        for body in bodies:
+            result = await helpers.request(
+                app,
+                "POST",
+                "/_local/apps",
+                headers={**headers, **helpers.JSON_HEADERS},
+                body=body,
+            )
+            assert result.status == 422
+            assert "choose an app or enter its address" in result.json()["detail"]
+
+
+@pytest.mark.anyio
+async def test_apps_router_remains_usable_without_observer() -> None:
+    import httpx
     from fastapi import FastAPI
-    from ppma_bridge.service import BridgeService
 
     from ppma.api.apps import apps_router
+    from ppma.api.bridge_proxy import BridgeProxy
 
-    service = BridgeService(tmp_path / "links.json", tmp_path / "discovery")
+    async def endpoint() -> tuple[str, str]:
+        return "http://127.0.0.1:8787", "test-management-key"
+
+    service = BridgeProxy(
+        endpoint, transport=httpx.MockTransport(lambda request: httpx.Response(200, json=[]))
+    )
     app = FastAPI()
     app.include_router(apps_router(service, []))
     result = await helpers.request(app, "GET", "/_local/apps", headers={"host": "localhost"})
@@ -126,8 +165,8 @@ async def test_post_link_reports_the_recorded_stream_status(tmp_path: Path) -> N
     from datetime import UTC, datetime
 
     from fastapi import FastAPI
-    from ppma_bridge.models import AppCandidate, AppLink, LinkRequest
 
+    from ppma.api.app_links import AppCandidate, AppLink, LinkRequest
     from ppma.api.apps import apps_router
 
     class MetadataOnly:
@@ -191,8 +230,8 @@ async def test_a_failed_ledger_read_degrades_a_card_instead_of_the_route(
     from typing import Any
 
     from fastapi import FastAPI
-    from ppma_bridge.models import AppCandidate, AppLink, LinkRequest
 
+    from ppma.api.app_links import AppCandidate, AppLink, LinkRequest
     from ppma.api.apps import apps_router
 
     card = AppLink(

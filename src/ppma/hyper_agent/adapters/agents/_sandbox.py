@@ -6,9 +6,10 @@ platform's sandbox:
 
 - macOS: ``sandbox-exec`` with a Seatbelt profile that allows everything except reading or
   writing the hidden paths. macOS lets any process of the same user read another's exec-time
-  environment (``KERN_PROCARGS2``, ``ps eww``) and Seatbelt cannot block that, so while a secret
-  of ``ENV_SECRETS`` is in PPMA's environment (and so in its parents') the agent does not run:
-  the owner keeps the token in the file instead.
+  environment (``KERN_PROCARGS2``, ``ps eww``) and Seatbelt cannot block that, so while
+  ``PPMA_OWNER_TOKEN`` — the one secret of ``ENV_SECRETS`` that has a file to be kept in instead —
+  is in PPMA's environment (and so in its parents') the agent does not run: the owner keeps the
+  token in the file instead.
 - Linux: ``bwrap`` binds the whole filesystem, mounts an empty tmpfs over each hidden path that
   exists, and gives the child its own PID namespace and ``/proc`` (no ``/proc/<ppma>/environ``)
   and its own user namespace with nested ones disabled, so it cannot remount its way back to the
@@ -32,8 +33,20 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Protocol
 
-ENV_SECRETS = ("PPMA_OWNER_TOKEN",)
+ENV_SECRETS = ("PPMA_OWNER_TOKEN", "PPMA_BRIDGE_TOKEN")
 """Environment variables that hold a PPMA secret (ADR-0030's owner token)."""
+
+REFUSED_SECRETS = ("PPMA_OWNER_TOKEN",)
+"""The secrets whose exposure on macOS refuses the run: only the ones the owner can file away.
+
+``PPMA_BRIDGE_TOKEN`` is a secret and stays in ``ENV_SECRETS``, which the agent child is scrubbed
+of. It is not refused on: an external Bridge is configured through the environment and nothing
+else (``bootstrap.bridge`` reads the credential from ``os.environ``), so refusing on it would put
+that configuration and every sandboxed agent run on macOS out of reach of each other, with
+``PPMA_AGENT_SANDBOX=off`` — which drops the wall around the owner token too — the only way
+through. The exposure it leaves is the one this refusal cannot close by itself: a same-user
+process on macOS can read PPMA's exec-time environment without the sandbox being absent.
+"""
 
 SANDBOX_ENV = "PPMA_AGENT_SANDBOX"
 """Set to ``off`` to run agent processes without the sandbox (the owner's explicit choice)."""
@@ -235,7 +248,7 @@ def _by_depth(paths: Mapping[str, Sequence[str]]) -> list[tuple[str, str]]:
 
 
 def _refuse_exposed_secrets(environ: Mapping[str, str]) -> None:
-    exposed = [name for name in ENV_SECRETS if name in environ]
+    exposed = [name for name in REFUSED_SECRETS if name in environ]
     if exposed:
         raise SandboxUnavailable(
             f"on macOS any process of this user can read {', '.join(exposed)} from PPMA's "

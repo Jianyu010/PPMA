@@ -9,7 +9,12 @@ dependencies = [
     "pydantic>=2.9",
     "fastapi>=0.115",
     "jsonschema>=4.23",
+    "uvicorn>=0.30",
+    "filelock>=3.16",
 ]
+
+[project.scripts]
+ppma-bridge = "ppma_bridge.cli:main"
 
 [build-system]
 requires = ["hatchling"]

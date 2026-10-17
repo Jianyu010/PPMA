@@ -36,13 +36,13 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
-from ppma_bridge.local import discovery_root
-from ppma_bridge.service import BridgeService
 
 from ppma.api.app import create_app
 from ppma.api.auth import Authenticator, DevTokenAuth, StrictAuth, owner_token
+from ppma.api.bridge_proxy import BridgeProxy
 from ppma.api.local import LocalState
 from ppma.bootstrap.backups import backup_root, refuse_interrupted_restore
+from ppma.bootstrap.bridge import BridgeProcess
 from ppma.bootstrap.cassettes import check_record_path, default_cassette
 from ppma.bootstrap.data_dir import DataDir, default_data_dir
 from ppma.bootstrap.engine_runtime import EngineManager, SecretStore
@@ -282,6 +282,8 @@ def _app(
     inference: Callable[[], Any] | None = None,
     engine_settings: EngineManager | None = None,
 ) -> FastAPI:
+    bridge = BridgeProcess(data_dir.path if data_dir else None)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if data_dir is not None:
@@ -305,7 +307,13 @@ def _app(
             try:
                 yield
             finally:
-                await wired.runtime.stop()
+                # Each cleanup is guarded: a Bridge whose teardown fails — a child that will not
+                # stop, a temporary directory it cannot remove — must not strand the Runtime
+                # behind it with its lanes running after the server has gone.
+                try:
+                    await bridge.close()
+                finally:
+                    await wired.runtime.stop()
         finally:
             if data_dir is not None:
                 data_dir.release()
@@ -326,9 +334,7 @@ def _app(
         ),
         engine_settings=engine_settings,
         setup_token=engine_settings.setup_token if engine_settings is not None else None,
-        apps=BridgeService(
-            data_dir.path / "bridge" / "links.json" if data_dir else None, discovery_root()
-        ),
+        apps=BridgeProxy(bridge.endpoint),
     )
 
 
