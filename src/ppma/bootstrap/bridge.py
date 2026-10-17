@@ -88,8 +88,14 @@ class BridgeProcess:
                 except (httpx.HTTPError, ValueError):
                     pass
                 raise BridgeError("The configured external Bridge is unavailable.", 503)
-            if self._process is not None and self._process.returncode is None:
-                return self._url, self._key
+            if self._process is not None:
+                if self._process.returncode is None:
+                    return self._url, self._key
+                # A child that ended on its own — crashed, or killed — is released here, before a
+                # new one takes its place: its pipes and, for the fake profile, the temporary
+                # directory it used would otherwise be left to the garbage collector, once per
+                # restart, on a PPMA that stays up across them.
+                await self.close()
             allowed = {
                 "PATH",
                 "SYSTEMROOT",

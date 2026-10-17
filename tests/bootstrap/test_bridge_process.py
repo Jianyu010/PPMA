@@ -269,6 +269,44 @@ async def test_bridge_process_never_adopts_a_process_that_is_not_its_child(
             await server.wait_closed()
 
 
+@pytest.mark.anyio
+async def test_a_restart_releases_the_child_that_had_ended(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A child that died while PPMA stayed up is let go before its replacement is started."""
+    monkeypatch.setenv("PPMA_NATIVE_DIR", str(tmp_path / "native"))
+    monkeypatch.delenv("PPMA_BRIDGE_URL", raising=False)
+    seen: list[str] = []
+    server = await _health_responder(0, seen)
+    sockets = server.sockets
+    assert sockets is not None
+    port = int(sockets[0].getsockname()[1])
+    children: list[_ChildThatAnnounced] = []
+
+    async def start(*args: Any, **kwargs: Any) -> Any:
+        said = {"protocol": 1, "port": port, "announce": kwargs["env"]["PPMA_BRIDGE_ANNOUNCE"]}
+        child = _ChildThatAnnounced((json.dumps(said) + "\n").encode())
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
+    host = BridgeProcess(tmp_path / "ppma")
+    try:
+        url, _ = await host.endpoint()
+        assert url == f"http://127.0.0.1:{port}"
+        ended = children[0]
+        ended.returncode = 1  # The child died while this parent stayed up.
+        url, _ = await host.endpoint()  # The next management call starts one again.
+        assert url == f"http://127.0.0.1:{port}"
+        assert len(children) == 2, "the child that ended is replaced"
+        assert ended.stdin.closed is True, "and released, rather than dropped where it stood"
+    finally:
+        await host.close()
+        server.close()
+        await server.wait_closed()
+
+
 class _PipeThatSaysNothing:
     """The announcement pipe of a child that has neither announced nor gone away."""
 
@@ -288,6 +326,19 @@ class _Stdin:
 
     async def wait_closed(self) -> None:
         return None
+
+
+class _ChildThatAnnounced:
+    """A child that announced a port, and records whether this parent released it."""
+
+    returncode: int | None = None
+
+    def __init__(self, line: bytes) -> None:
+        self.stdout = _Pipe(line)
+        self.stdin = _Stdin()
+
+    async def wait(self, timeout: float | None = None) -> int:
+        return self.returncode or 0
 
 
 class _ChildThatSaysNothing:
