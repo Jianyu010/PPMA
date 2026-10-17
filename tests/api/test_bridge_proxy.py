@@ -1,9 +1,11 @@
 """The PPMA-side proxy forwards explicit management operations and strips unknown fields."""
 
+import json
+
 import httpx
 import pytest
 
-from ppma.api.app_links import LinkRequest
+from ppma.api.app_links import AccountRequest, LinkRequest
 from ppma.api.bridge_proxy import BridgeError, BridgeProxy
 
 
@@ -95,3 +97,49 @@ async def test_connector_operations_reach_the_bridge_and_name_known_refusals() -
         ("POST", "/connectors/gcal"),
         ("DELETE", "/connectors/gcal"),
     ]
+
+
+@pytest.mark.anyio
+async def test_account_connect_forwards_the_client_and_names_known_refusals() -> None:
+    seen: list[httpx.Request] = []
+    status = {
+        "app": "gcal",
+        "state": "waiting",
+        "account": "personal",
+        "has_client": False,
+        "url": "https://accounts.google.com/o/oauth2/v2/auth?state=s",
+        "token": "must-not-cross",
+    }
+
+    async def endpoint() -> tuple[str, str]:
+        return "http://127.0.0.1:8787", "host-key"
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/connectors/gmail/account":
+            return httpx.Response(422, json={"detail": "daemon text"})
+        if request.method == "GET":
+            return httpx.Response(200, json={**status, "url": "https://evil.example/"})
+        return httpx.Response(202, json=status)
+
+    proxy = BridgeProxy(endpoint, transport=httpx.MockTransport(respond))
+    client = {"installed": {"client_id": "id", "client_secret": "secret"}}
+    started = await proxy.connect_account(
+        "gcal", AccountRequest(account="personal", test_account=True, client=client)
+    )
+    assert started.state == "waiting"
+    assert started.url is not None
+    assert started.url.startswith("https://accounts.google.com/")
+    assert "must-not-cross" not in started.model_dump_json()
+    assert json.loads(seen[-1].content) == {
+        "account": "personal",
+        "test_account": True,
+        "client": client,
+    }
+    assert seen[-1].url.path == "/connectors/gcal/account"
+    # Only Google's own sign-in page is ever handed to the GUI as a link.
+    assert (await proxy.account("gcal")).url is None
+    with pytest.raises(BridgeError) as refused:
+        await proxy.account("gmail")
+    assert refused.value.status == 422
+    assert "daemon text" not in str(refused.value)

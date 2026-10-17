@@ -724,6 +724,16 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   from the new version's wheel. *Remove* is refused while the connector is linked; its
   configuration and vault entries stay. Still to come on #543: signed downloads from release
   assets, and signing a connector's account in from the GUI (until then, `ppma-bridge connect`).
+- 2026-10-18 — **A connector's account is connected from the GUI (#543, part 3)**: an added
+  connector shows *Connect account* in *Link your apps*. The owner chooses the Google Desktop
+  OAuth client JSON (owner: the owner supplies it; the bridge keeps it in its vault as
+  `google-oauth-client` for the next connect), names the account and ticks *This is a test
+  account* (owner: the restriction stays). `POST /_local/connectors/{app}/account` → bridge
+  `POST /connectors/{app}/account` (`ppma_bridge.accounts`) starts the same steps as `ppma-bridge
+  connect` as a job: the OAuth flow opens the system browser, the tokens go to the vault and
+  `catalog.configure` writes the spec; it answers 202 at once and the GUI reads `GET …/account`
+  (`waiting`, `connected`, `failed`) until the connector shows up as a link candidate. The proxy
+  hands the GUI only a Google sign-in URL and its own refusal texts. The CLI stays.
 
 ## 3. Read before working
 

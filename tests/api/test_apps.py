@@ -335,3 +335,53 @@ async def test_connector_routes_follow_the_bridge_and_its_refusals() -> None:
     assert refused.json()["detail"] == "Unlink this connector before removing it."
     bad = await helpers.request(app, "POST", "/_local/connectors/Not%20An%20App", headers=local)
     assert bad.status == 422
+
+
+@pytest.mark.anyio
+async def test_account_routes_start_a_sign_in_and_read_its_status() -> None:
+    """The GUI connects an added connector's account through the owner-only routes (#543)."""
+    import json
+
+    import httpx
+    from fastapi import FastAPI
+
+    from ppma.api.apps import apps_router
+    from ppma.api.bridge_proxy import BridgeProxy
+
+    async def endpoint() -> tuple[str, str]:
+        return "http://127.0.0.1:8787", "test-management-key"
+
+    status = {"app": "gcal", "state": "none", "has_client": True}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/connectors/gcal/account"
+        if request.method == "GET":
+            return httpx.Response(200, json=status)
+        return httpx.Response(202, json={**status, "state": "waiting", "account": "personal"})
+
+    service = BridgeProxy(endpoint, transport=httpx.MockTransport(respond))
+    app = FastAPI()
+    app.include_router(apps_router(service, []))
+    local = {"host": "localhost"}
+    json_local = {**local, "content-type": "application/json"}
+    read = await helpers.request(app, "GET", "/_local/connectors/gcal/account", headers=local)
+    assert read.status == 200
+    assert read.json()["state"] == "none"
+    body = {"account": "personal", "test_account": True}
+    started = await helpers.request(
+        app,
+        "POST",
+        "/_local/connectors/gcal/account",
+        headers=json_local,
+        body=json.dumps(body).encode(),
+    )
+    assert started.status == 202
+    assert started.json()["state"] == "waiting"
+    undeclared = await helpers.request(
+        app,
+        "POST",
+        "/_local/connectors/gcal/account",
+        headers=json_local,
+        body=json.dumps({"account": "personal", "test_account": False}).encode(),
+    )
+    assert undeclared.status == 422
