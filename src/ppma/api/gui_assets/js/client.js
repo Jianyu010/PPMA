@@ -173,6 +173,13 @@ export const engines = {
     }
     return call("PUT", `/_local/engines/${slot}/trust`, change);
   },
+  probe: async (slot, change) => {
+    if (sources.engines.mode === "preview") await engines.list();
+    if (sources.engines.mode !== "live") {
+      throw new PpmaError(503, "PPMA is not connected. Open PPMA before testing the model.");
+    }
+    return call("POST", `/_local/engines/${slot}/probe`, change);
+  },
   test: async (slot) => {
     if (sources.engines.mode !== "live") {
       throw new PpmaError(503, "PPMA is not ready. Save your model in the desktop app before testing.");

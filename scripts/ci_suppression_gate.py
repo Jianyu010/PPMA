@@ -1,29 +1,50 @@
-"""Fail closed on unqualified Bandit suppressions in production packages.
+"""Reject blanket Bandit suppressions across PPMA's declared Python workspace.
 
-This check uses only the Python standard library and can therefore run on the
-dedicated CI machine without new dependency pins. It is not a substitute for
-the separately provisioned full Bandit audit.
+Bandit searches Python COMMENT tokens for `# nosec` directives. The guard
+intentionally follows that parsing boundary: string literals cannot suppress
+findings, while an explicit `Bnnn` ID is mandatory for each directive.
 """
 
 from __future__ import annotations
 
 import re
 import tokenize
+import tomllib
 from pathlib import Path
 
-PRODUCTION_ROOTS = (
-    "src",
-    "contracts/src",
-    "conformance/src",
-    "bridge/src",
-    "connectors/eventkit/src",
-)
-_NOSEC = re.compile(r"\bnosec\b", re.IGNORECASE)
-_QUALIFIED = re.compile(r"^\s+B\d{3}\b", re.IGNORECASE)
+_NOSEC = re.compile(r"#\s*nosec\b", re.IGNORECASE)
+_QUALIFIED = re.compile(r"(?::\s*|\s+)B\d{3}\b", re.IGNORECASE)
 
 
-def scan(root: Path, roots: tuple[str, ...] = PRODUCTION_ROOTS) -> list[str]:
-    """Return stable failure reasons, checking only real Python comment tokens."""
+def production_roots(root: Path) -> tuple[str, ...]:
+    """Use uv's workspace membership so adding a new package expands scanning."""
+    config = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    members = config["tool"]["uv"]["workspace"]["members"]
+    if not isinstance(members, list) or not members:
+        raise ValueError("missing uv workspace members")
+    roots = {"src"}
+    for pattern in members:
+        if not isinstance(pattern, str) or not pattern or Path(pattern).is_absolute():
+            raise ValueError("invalid uv workspace member")
+        matches = sorted(root.glob(pattern))
+        if not matches:
+            raise ValueError(f"unmatched uv workspace member: {pattern}")
+        for package in matches:
+            if not package.is_dir() or not package.resolve().is_relative_to(root.resolve()):
+                raise ValueError(f"invalid uv workspace member path: {pattern}")
+            roots.add((package / "src").relative_to(root).as_posix())
+    return tuple(sorted(roots))
+
+
+def scan(root: Path, roots: tuple[str, ...] | None = None) -> list[str]:
+    """Report unqualified nosec directives and incomplete scanning conditions."""
+    if roots is None:
+        try:
+            roots = production_roots(root)
+        except (OSError, KeyError, ValueError, TypeError, tomllib.TOMLDecodeError) as exc:
+            return [f"cannot determine production roots: {type(exc).__name__}: {exc}"]
+    if not roots:
+        return ["no production source roots"]
     problems: list[str] = []
     for folder in roots:
         base = root / folder
@@ -35,6 +56,7 @@ def scan(root: Path, roots: tuple[str, ...] = PRODUCTION_ROOTS) -> list[str]:
             problems.append(f"no Python sources in: {folder}")
             continue
         for path in paths:
+            label = path.relative_to(root).as_posix()
             try:
                 with tokenize.open(path) as stream:
                     for token in tokenize.generate_tokens(stream.readline):
@@ -42,24 +64,21 @@ def scan(root: Path, roots: tuple[str, ...] = PRODUCTION_ROOTS) -> list[str]:
                             continue
                         for marker in _NOSEC.finditer(token.string):
                             if not _QUALIFIED.match(token.string[marker.end() :]):
-                                label = path.relative_to(root).as_posix()
                                 problems.append(
                                     f"{label}:{token.start[0]}: nosec needs explicit B-rule"
                                 )
             except (OSError, SyntaxError, UnicodeError, tokenize.TokenError) as exc:
-                label = path.relative_to(root).as_posix()
                 problems.append(f"{label}: cannot inspect comments ({type(exc).__name__})")
     return problems
 
 
 def main() -> int:
-    """Print suppression violations and return nonzero if any are present."""
-    root = Path(__file__).resolve().parents[1]
-    errors = scan(root)
+    """Print suppression problems and fail closed on incomplete evidence."""
+    errors = scan(Path(__file__).resolve().parents[1])
     for error in errors:
         print(f"CI_SUPPRESSION_FAILED: {error}")
     if not errors:
-        print("CI_SUPPRESSION_PASS: no blanket suppression in production sources")
+        print("CI_SUPPRESSION_PASS: no blanket suppressions in uv workspace sources")
     return 1 if errors else 0
 
 

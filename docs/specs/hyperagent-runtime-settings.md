@@ -68,13 +68,28 @@ nothing, so it never marks an engine as failing.
 | GET | `/_local/engines` | Main/S1 settings and connection state |
 | PUT | `/_local/engines/{slot}` | Save, replace or disconnect an engine |
 | PUT | `/_local/engines/{slot}/trust` | Pin what the slot's engine may see (#433) |
-| POST | `/_local/engines/{slot}/test` | Make a real bounded model probe |
+| POST | `/_local/engines/{slot}/test` | Test the *saved* model and update its health |
+| POST | `/_local/engines/{slot}/probe` | Test an *unsaved* `EngineUpdate` without saving or swapping |
 
 All require the install owner token in `X-PPMA-Setup-Token`, loopback peer/Host
 and matching browser Origin. They are outside the versioned North Contract.
 Responses are not cached. Status is `not_configured`, `untested`, `works` or
 `failing`. A connection probe proves basic access; full structured-output and
 business-path verification remain separate.
+
+**Test before Save (#476):** The form enables Test connection when a draft API has
+a URL and model, or a CLI kind has been selected. A new `POST /probe` uses the
+current form's URL, model, supplied API key and explicit remote-HTTP consent to
+make one **billable** bounded synthetic `OK` request. The response says whether
+the draft connected, not whether it is saved. The current runtime agent, status,
+trust pins, settings JSON and OS keychain are unchanged: only **Save** persists a
+model and makes it active for Core/Missions. If the form leaves the key blank,
+the stored key can be used only for the *same saved API base URL*; never carry it
+to another URL. Invalid or insecure remote HTTP configurations fail before a
+model call. The owner token, loopback + origin checks and no-store response
+requirements match the regular settings APIs. Preview mode must never simulate
+a successful connection or send a prompt. The probe sends no user content.
+The existing `POST /test` still tests the active saved model.
 
 ## Verification
 
@@ -262,3 +277,31 @@ Installers are external vendor software: review them and use only their
 official HTTPS URLs. These steps prepare the CLI **before** running PPMA.
 No WSL is required, and the local Windows sandbox limitation and explicit
 opt-in from the section above remain unchanged.
+
+## Native Windows API-key Save and draft feedback (#482)
+
+An OpenAI-compatible API key is stored in the **native OS credential vault**
+through Python `keyring`, never as plaintext in `engines.json`. When starting
+PPMA from a Windows development checkout, ensure the runtime process has the
+dependency before opening the GUI:
+
+```powershell
+uv run --no-sync --with "keyring>=25.0" ppma serve --auth dev --host 127.0.0.1
+```
+
+The paired Health Suite fix ([ppma-health-suite PR #198](https://github.com/Jianyu010/ppma-health-suite/pull/198))
+provisions `keyring` for its PPMA demo child only. The companion fix must be
+merged and verified separately; this PPMA GUI change alone cannot repair
+missing package dependencies in another repository. If Windows Credential
+Manager is unavailable or refuses writes, Save remains fail-closed, without a
+plaintext or file-keyring fallback.
+
+When editing a different model or provider, the status label is **Not saved**
+and health polling must not show a stale Claude Code/Codex diagnostic as the
+draft API's status. A failed Save leaves the entered URL, model, and key intact.
+As of #476, **Test connection works before Save** for complete draft settings,
+without replacing the active model or persisting the draft key; Save is still
+needed to activate the model. For HTTPS URLs, the insecure-remote-HTTP opt-in
+is disabled and sent as `false`; switching back to a remote HTTP URL requires
+an explicit fresh opt-in. The backend independently enforces the HTTP policy.
+
