@@ -235,7 +235,9 @@ BackupStatus { location, interval_s, last: {at, outcome: ok | failed, copy, ppma
   (`window.ppmaShell.backupDisk(location)`: `{same_disk, movable, reason}`; same disk = the
   directories share a device number with `~/.local/share/ppma`, a folder not made yet counting
   as its parent's) and warns when it is. `same_disk` is `null` (unknown) when the location's
-  folder and its parent are both missing (an ejected volume) or when the shell did not start the
+  folder and its parent are both missing (an ejected volume), when the location is itself a
+  missing entry of a folder that holds mount points (`/Volumes/X`, `/mnt/X`, `/media/<user>/X`),
+  or when the shell did not start the
   PPMA it talks to (that one may run with another `--data-dir`); the page then shows the general
   hint, as in a browser, where it says what a same-disk copy means and names `--backup-dir`.
   When the backup can't be moved, the page shows the shell's `reason`.
