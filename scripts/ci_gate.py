@@ -529,6 +529,12 @@ def _post(
         if state == "success":
             gh.status(sha, "pending", f"{AUTO_PENDING}{UNCHECKED}", run_url)
         raise
+    if others:
+        # Checked before anything else: the commit may still be the other PR's head even when
+        # this PR's head has moved on, so its status still matters there.
+        shared = f"head is also the head of open PR #{others[0]}"
+        gh.status(sha, "pending", f"{AUTO_PENDING}{shared}", run_url)
+        return
     if after["head"]["sha"] != sha:
         return  # a new head has its own gate; this commit's status no longer matters
     if LABEL in {label["name"] for label in after.get("labels", [])}:
@@ -545,10 +551,6 @@ def _post(
         return
     if state == "success" and _changed(after, pull):
         gh.status(sha, "pending", f"{AUTO_PENDING}{CHANGED}", run_url)
-    elif others:
-        gh.status(
-            sha, "pending", f"{AUTO_PENDING}head is also the head of open PR #{others[0]}", run_url
-        )
 
 
 AUTO_SUCCESS = "tier 1 passed and the AI review is clean (automatic)"
