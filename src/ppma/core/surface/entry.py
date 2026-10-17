@@ -66,6 +66,21 @@ class Link(_Frozen):
     to: str
 
 
+class EventSource(_Frozen):
+    """The app and type of an event that shaped an entry (flow policy, ADR-0033 decision 2).
+
+    The Core records it, never a model; labels are resolved from it at check time. Both ``None``
+    is an unknown source (a record that predates the field), which counts as every sensitive label.
+    """
+
+    app: str | None = None
+    type: str | None = None
+
+
+UNKNOWN_SOURCE = EventSource()
+"""An event source PPMA does not know: every sensitive label, no app."""
+
+
 class Evidence(_Frozen):
     """A replica: one observation from one ledger event. Never rendered on a surface."""
 
@@ -127,6 +142,9 @@ class Entry(_Frozen):
     times: Times
     evidence: tuple[Evidence, ...] = ()
     unplaced: Unplaced | None = None
+    shaped_by: tuple[EventSource, ...] | None = None
+    """The events that created, changed or evidenced the entry (ADR-0033); ``None`` on an entry
+    stored before the field existed (unknown). Kept inside the Core, like the evidence."""
 
     @property
     def is_unplaced(self) -> bool:

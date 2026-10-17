@@ -181,7 +181,9 @@ is sequential, so each decision sees the surface the previous one committed.
   to a question) when neither surface nor the open work shows it. On an app event (never a
   `user.*` event, an outcome or a mission report), the Core marks every entry the event created
   `unplaced` (`{presupposes, app}`), or creates an `episode` situation that carries the mark when
-  it created none, and the commit wakes the Commander (wake kind `unplaced`). The mark is
+  it created none (its claim is what the event says: its records, else its summary), and the
+  commit wakes the Commander (wake kind `unplaced`). Such an event changes no existing entry: a
+  verb application that takes one (an `entry_id` argument) is dropped with the reason. The mark is
   committed state, rendered on the entry; it is never cleared in place: an entry that supersedes
   it (the user or a record accounted for it) starts placed. Batch intake does not ask it.
 
@@ -525,11 +527,21 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     asked, recorded, and PPMA keeps running (§15).
 12. **PPMA does not act on a premise its records contradict** (#262, ADR-0032). An entry marked
     `unplaced` (§6.3) may only be told or asked about: a non-`ui.*` command, a dispatch or a
-    plan with effect steps bound to it (`about` or `premises`) is withheld as unmet; on a wake
+    plan with effect steps bound to it (`about` or `premises`) is withheld as unmet (a `ui.*`
+    command may name it in `premises`: that is telling or asking about it); on a wake
     about one, such an effect with no `about` is withheld too; and when no `ui.*` command names
     it on the wake of the commit that marked it, the Core adds a `ui.notify` to the app the
     event came in, once (an unregistered app is recorded as unmet, never replaced by another
     app). A command whose `premises` do not resolve is withheld (§8.2).
+13. **A command never carries a label its target is not cleared for** (ADR-0033). Every entry
+    records the `(app, type)` of the events that shaped it (`shaped_by`, never rendered). A
+    command's flow is that of the entries it binds (`about`, `premises`, and what they link to)
+    and of the entries that woke the decision, plus every answer the Commander saw, or of the
+    whole external surface when it binds nothing; a plan keeps its install-time flow and its
+    effect steps are checked at install and inside the commit of every fire. A command with a
+    `(source app, label)` its target is not cleared for (not its own app, not `general`, not
+    pinned `full` by the owner) is withheld as unmet; an undecided pair is recorded as a pending
+    flow. The rule 2 acknowledgement then carries the Core's own words instead of the review.
 
 ## 15. Concurrency, ordering, failures
 

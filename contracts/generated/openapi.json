@@ -166,6 +166,59 @@
         "title": "BasisItem",
         "type": "object"
       },
+      "Clearance": {
+        "description": "One pinned clearance of a space: may ``label`` reach ``target``?",
+        "properties": {
+          "label": {
+            "$ref": "#/components/schemas/Sensitivity"
+          },
+          "level": {
+            "$ref": "#/components/schemas/ClearanceLevel"
+          },
+          "set_at": {
+            "format": "date-time",
+            "title": "Set At",
+            "type": "string"
+          },
+          "target": {
+            "pattern": "^[a-z][a-z0-9]*$",
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "target",
+          "level",
+          "set_at"
+        ],
+        "title": "Clearance",
+        "type": "object"
+      },
+      "ClearanceLevel": {
+        "description": "Whether a label may flow to a target app (ADR-0033 decision 4).",
+        "enum": [
+          "ask",
+          "full",
+          "deny"
+        ],
+        "title": "ClearanceLevel",
+        "type": "string"
+      },
+      "ClearanceRequest": {
+        "description": "Body of ``PUT /v0/spaces/{space}/flow/clearances/{label}/{target}``.",
+        "properties": {
+          "level": {
+            "$ref": "#/components/schemas/ClearanceLevel",
+            "description": "``full`` lets the label reach the target, ``deny`` never, ``ask`` resets the pair to undecided (commands carrying it are held and listed as pending)."
+          }
+        },
+        "required": [
+          "level"
+        ],
+        "title": "ClearanceRequest",
+        "type": "object"
+      },
       "ConverseDelta": {
         "description": "A streamed chunk of the reply text.",
         "properties": {
@@ -444,6 +497,17 @@
             "title": "Payload Schema",
             "type": "object"
           },
+          "sensitivity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sensitivity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Flow policy (ADR-0033): how sensitive this event's information is. Absent means unlabelled, which PPMA treats as health, financial and personal at once."
+          },
           "type": {
             "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
             "title": "Type",
@@ -537,6 +601,41 @@
         "title": "Explanation",
         "type": "object"
       },
+      "FlowPolicy": {
+        "description": "``GET /v0/spaces/{space}/flow``: the space's clearances, labels and pending flows.",
+        "properties": {
+          "clearances": {
+            "items": {
+              "$ref": "#/components/schemas/Clearance"
+            },
+            "title": "Clearances",
+            "type": "array"
+          },
+          "labels": {
+            "items": {
+              "$ref": "#/components/schemas/LabelSetting"
+            },
+            "title": "Labels",
+            "type": "array"
+          },
+          "pending": {
+            "items": {
+              "$ref": "#/components/schemas/PendingFlow"
+            },
+            "title": "Pending",
+            "type": "array"
+          },
+          "space": {
+            "title": "Space",
+            "type": "string"
+          }
+        },
+        "required": [
+          "space"
+        ],
+        "title": "FlowPolicy",
+        "type": "object"
+      },
       "IngestResult": {
         "description": "Result of ``POST /messages`` (docs/contract.md §8).",
         "properties": {
@@ -568,6 +667,45 @@
         ],
         "title": "Kind",
         "type": "string"
+      },
+      "LabelRequest": {
+        "description": "Body of ``PUT /v0/spaces/{space}/flow/labels/{type}``.",
+        "properties": {
+          "sensitivity": {
+            "$ref": "#/components/schemas/Sensitivity",
+            "description": "The label this event type carries in this space; wins over the manifest."
+          }
+        },
+        "required": [
+          "sensitivity"
+        ],
+        "title": "LabelRequest",
+        "type": "object"
+      },
+      "LabelSetting": {
+        "description": "The owner's label for one event type in a space.",
+        "properties": {
+          "sensitivity": {
+            "$ref": "#/components/schemas/Sensitivity"
+          },
+          "set_at": {
+            "format": "date-time",
+            "title": "Set At",
+            "type": "string"
+          },
+          "type": {
+            "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "sensitivity",
+          "set_at"
+        ],
+        "title": "LabelSetting",
+        "type": "object"
       },
       "ManifestReceipt": {
         "description": "Acknowledgement returned by ``PUT /v0/apps/{app}/manifest`` (docs/contract.md §8).",
@@ -854,6 +992,51 @@
         "title": "MessageBatch",
         "type": "object"
       },
+      "PendingFlow": {
+        "description": "A ``(label, target)`` pair PPMA held commands for because the owner has not decided.\n\nThe ask-once question (\"Allow health details in Calendar?\") is answered by setting the pair's\nclearance to ``full`` or ``deny``, which removes it from this list.",
+        "properties": {
+          "example": {
+            "description": "The type of the latest command held for it.",
+            "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+            "title": "Example",
+            "type": "string"
+          },
+          "first_held_at": {
+            "format": "date-time",
+            "title": "First Held At",
+            "type": "string"
+          },
+          "held": {
+            "description": "How many commands were held for this pair.",
+            "minimum": 1.0,
+            "title": "Held",
+            "type": "integer"
+          },
+          "label": {
+            "$ref": "#/components/schemas/Sensitivity"
+          },
+          "last_held_at": {
+            "format": "date-time",
+            "title": "Last Held At",
+            "type": "string"
+          },
+          "target": {
+            "pattern": "^[a-z][a-z0-9]*$",
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "target",
+          "first_held_at",
+          "last_held_at",
+          "held",
+          "example"
+        ],
+        "title": "PendingFlow",
+        "type": "object"
+      },
       "ResourceDecl": {
         "description": "A resource the app owns, addressed by ``{app}://`` URI (MCP Resource-template shape).",
         "properties": {
@@ -931,6 +1114,17 @@
         ],
         "title": "ResourceRef",
         "type": "object"
+      },
+      "Sensitivity": {
+        "description": "How sensitive an event type's information is (ADR-0033 decision 1).\n\nAn event type with no label, declared or set by the owner, counts as ``health``,\n``financial`` and ``personal`` at once. ``general`` needs no clearance.",
+        "enum": [
+          "health",
+          "financial",
+          "personal",
+          "general"
+        ],
+        "title": "Sensitivity",
+        "type": "string"
       },
       "Source": {
         "description": "Who produced the message.",
@@ -1614,6 +1808,235 @@
           }
         ],
         "summary": "Read one bounded dispatch's status."
+      }
+    },
+    "/v0/spaces/{space}/flow": {
+      "get": {
+        "operationId": "get_flow_policy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space",
+            "required": true,
+            "schema": {
+              "title": "Space",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlowPolicy"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Read the space's flow policy: clearances, labels, pending flows; owner only."
+      }
+    },
+    "/v0/spaces/{space}/flow/clearances/{label}/{target}": {
+      "put": {
+        "operationId": "set_clearance",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space",
+            "required": true,
+            "schema": {
+              "title": "Space",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "label",
+            "required": true,
+            "schema": {
+              "title": "Label",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "title": "Target",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClearanceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Clearance"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Pin whether a sensitivity label may reach a target app; owner only."
+      }
+    },
+    "/v0/spaces/{space}/flow/labels/{type}": {
+      "put": {
+        "operationId": "set_flow_label",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space",
+            "required": true,
+            "schema": {
+              "title": "Space",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "type",
+            "required": true,
+            "schema": {
+              "title": "Type",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LabelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabelSetting"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Set the sensitivity label of an event type in this space; owner only."
       }
     },
     "/v0/spaces/{space}/memory/views": {

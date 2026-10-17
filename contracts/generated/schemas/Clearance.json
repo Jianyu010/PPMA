@@ -1,0 +1,52 @@
+{
+  "$defs": {
+    "ClearanceLevel": {
+      "description": "Whether a label may flow to a target app (ADR-0033 decision 4).",
+      "enum": [
+        "ask",
+        "full",
+        "deny"
+      ],
+      "title": "ClearanceLevel",
+      "type": "string"
+    },
+    "Sensitivity": {
+      "description": "How sensitive an event type's information is (ADR-0033 decision 1).\n\nAn event type with no label, declared or set by the owner, counts as ``health``,\n``financial`` and ``personal`` at once. ``general`` needs no clearance.",
+      "enum": [
+        "health",
+        "financial",
+        "personal",
+        "general"
+      ],
+      "title": "Sensitivity",
+      "type": "string"
+    }
+  },
+  "description": "One pinned clearance of a space: may ``label`` reach ``target``?",
+  "properties": {
+    "label": {
+      "$ref": "#/$defs/Sensitivity"
+    },
+    "level": {
+      "$ref": "#/$defs/ClearanceLevel"
+    },
+    "set_at": {
+      "format": "date-time",
+      "title": "Set At",
+      "type": "string"
+    },
+    "target": {
+      "pattern": "^[a-z][a-z0-9]*$",
+      "title": "Target",
+      "type": "string"
+    }
+  },
+  "required": [
+    "label",
+    "target",
+    "level",
+    "set_at"
+  ],
+  "title": "Clearance",
+  "type": "object"
+}

@@ -5,10 +5,11 @@ from typing import Any
 
 import pytest
 
-from ppma.core.commander.assemble import RULE_2_RATIONALE
+from ppma.core.commander.assemble import ACKNOWLEDGEMENT, RULE_2_RATIONALE
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.wakes import APP_REF_PREFIX
 from ppma.core.skeleton.nodes import NodeKind
+from ppma.core.surface.entry import EventSource, Unplaced
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.errors import AnswerShapeError, TransientInferenceError
 from ppma.storage.adapters.memory import InMemoryStateStore
@@ -21,6 +22,7 @@ from tests.core.commander.helpers import (
     SHELL,
     SPACE,
     at,
+    cleared,
     clock,
     command,
     commander,
@@ -32,15 +34,22 @@ from tests.core.commander.helpers import (
     seed_system,
     shell_manifest,
     woke,
+    work_delta,
 )
 
 
 async def _wake(
-    answer: Any, *, kinds: tuple[str, ...] = ("surface_change",), refs: tuple[str, ...] = ("s1",)
+    answer: Any,
+    *,
+    kinds: tuple[str, ...] = ("surface_change",),
+    refs: tuple[str, ...] = ("s1",),
+    clear_shell: bool = False,
 ) -> tuple[CommandProposal, FakeAgent]:
     state = InMemoryStateStore(clock=clock)
     await seed_system(state, (health_manifest(), shell_manifest()), usage={HEALTH: "Health app."})
-    await seed(state, SPACE, [entry_delta(entry("s1")), entry_delta(entry("s2", "Sleeps badly"))])
+    clearances = cleared(SHELL) if clear_shell else []
+    entries = [entry_delta(entry("s1")), entry_delta(entry("s2", "Sleeps badly"))]
+    await seed(state, SPACE, [*entries, *clearances])
     agent = FakeAgent({"command.decide": answer}, clock=clock)
     proposal = await commander(state, agent).wake(SPACE, woke(kinds, refs))
     return proposal, agent
@@ -173,7 +182,7 @@ def _with_query_tool() -> AppManifest:
 async def _wake_with_query(answer: Any) -> CommandProposal:
     state = InMemoryStateStore(clock=clock)
     await seed_system(state, (_with_query_tool(), shell_manifest()))
-    await seed(state, SPACE, [entry_delta(entry("s1"))])
+    await seed(state, SPACE, [entry_delta(entry("s1")), *cleared(SHELL)])
     agent = FakeAgent({"command.decide": answer}, clock=clock)
     return await commander(state, agent).wake(SPACE, woke())
 
@@ -243,7 +252,12 @@ def test_models_own_unmet_is_cited() -> None:
 def test_rule_2_fallback_notifies_the_requesting_app() -> None:
     refs = ("s1", f"{APP_REF_PREFIX}{SHELL}")
     proposal, _ = asyncio.run(
-        _wake(decide(review="Noted.", silence="nothing to do"), kinds=("user_request",), refs=refs)
+        _wake(
+            decide(review="Noted.", silence="nothing to do"),
+            kinds=("user_request",),
+            refs=refs,
+            clear_shell=True,
+        )
     )
     assert len(proposal.commands) == 1
     draft = proposal.commands[0]
@@ -258,8 +272,33 @@ def test_rule_2_fallback_notifies_the_requesting_app() -> None:
 def test_rule_2_fallback_is_not_added_when_a_ui_command_answers() -> None:
     refs = ("s1", f"{APP_REF_PREFIX}{SHELL}")
     ask = command(SHELL, "ui.ask", {"question": "Which day?"})
-    proposal, _ = asyncio.run(_wake(decide(commands=[ask]), kinds=("user_request",), refs=refs))
+    proposal, _ = asyncio.run(
+        _wake(decide(commands=[ask]), kinds=("user_request",), refs=refs, clear_shell=True)
+    )
     assert [draft.type for draft in proposal.commands] == ["ui.ask"]
+
+
+def test_rule_2_holds_when_the_surface_may_not_reach_the_app() -> None:
+    """Rule 13 holds the model's own answer to the shell, which carries the health app's data; the
+    rule 2 acknowledgement still goes out, with the Core's own words instead of the review."""
+    refs = ("s1", f"{APP_REF_PREFIX}{SHELL}")
+    ask = command(SHELL, "ui.ask", {"question": "Your heart rate is 92, rest today?"})
+    proposal, _ = asyncio.run(
+        _wake(decide(review="HR 92 bpm.", commands=[ask]), kinds=("user_request",), refs=refs)
+    )
+    (draft,) = proposal.commands
+    assert (draft.target, draft.type) == (SHELL, "ui.notify")
+    assert draft.args["body"] == ACKNOWLEDGEMENT
+    ((ref, note),) = _unmet_refs(proposal)
+    assert ref == f"{SHELL}.ui.ask"
+    assert note is not None
+    assert note.startswith("withheld by flow policy (core rule 13)")
+    assert "health from health is not cleared for megaentrance" in note
+    assert proposal.flow_pending == (
+        ("financial", SHELL, "ui.ask"),
+        ("health", SHELL, "ui.ask"),
+        ("personal", SHELL, "ui.ask"),
+    )
 
 
 def test_rule_2_fallback_without_a_requesting_app_is_unmet() -> None:
@@ -352,3 +391,69 @@ def test_nodes_for_the_facade() -> None:
     assert [link.to for link in cmd.links] == ["s1"]
     assert mission.summary == "Investigate"
     assert [link.to for link in mission.links] == ["s2"]
+
+
+def test_a_settled_answer_no_longer_flows() -> None:
+    """Review of #396: a settled record is not shown any more, so its answer holds nothing."""
+
+    async def run() -> CommandProposal:
+        state = InMemoryStateStore(clock=clock)
+        await seed_system(state, (health_manifest(), shell_manifest()))
+        general = entry("g1", "A calendar block").model_copy(
+            update={"shaped_by": (EventSource(app=SHELL, type="megaentrance.block_added"),)}
+        )
+        settled = work_delta("w1", about=(), status="settled", answer={"bp": 150})
+        await seed(state, SPACE, [entry_delta(general), settled])
+        tell = command(SHELL, "ui.notify", {"title": "Block", "body": "added"}, about=("g1",))
+        agent = FakeAgent({"command.decide": decide(commands=[tell])}, clock=clock)
+        return await commander(state, agent).wake(SPACE, woke(("surface_change",), ("g1",)))
+
+    proposal = asyncio.run(run())
+    assert [(d.target, d.type) for d in proposal.commands] == [(SHELL, "ui.notify")]
+
+
+def test_an_answer_the_commander_saw_flows_with_its_command() -> None:
+    """Review of #396: a query answered by the health app is shown in ``WOKE_BY``; a command to
+    the shell that binds nothing of it still carries the health app's information."""
+
+    async def run() -> CommandProposal:
+        state = InMemoryStateStore(clock=clock)
+        await seed_system(state, (health_manifest(), shell_manifest()))
+        general = entry("g1", "A calendar block").model_copy(
+            update={"shaped_by": (EventSource(app=SHELL, type="megaentrance.block_added"),)}
+        )
+        answered = work_delta(
+            "w1", about=(), status="answered", answer={"status": "executed", "result": {"bp": 150}}
+        )
+        await seed(state, SPACE, [entry_delta(general), answered])
+        tell = command(SHELL, "ui.notify", {"title": "BP", "body": "150"}, about=("g1",))
+        agent = FakeAgent({"command.decide": decide(commands=[tell])}, clock=clock)
+        return await commander(state, agent).wake(SPACE, woke(("answer",), ("w1",)))
+
+    proposal = asyncio.run(run())
+    assert proposal.commands == ()
+    ((ref, note),) = _unmet_refs(proposal)
+    assert ref == f"{SHELL}.ui.notify"
+    assert note is not None
+    assert "health from health is not cleared for megaentrance" in note
+
+
+def test_rule_2_does_not_claim_an_unplaced_entry_rule_12_must_tell() -> None:
+    """Review of #396: on one wake with a user request and a newly unplaced entry, the rule 2
+    acknowledgement binds only placed entries, so rule 12's notice still goes out."""
+
+    async def run() -> CommandProposal:
+        state = InMemoryStateStore(clock=clock)
+        await seed_system(state, (health_manifest(), shell_manifest()))
+        unplaced = entry("s1").model_copy(
+            update={"unplaced": Unplaced(presupposes="an invitation PPMA sent", app=HEALTH)}
+        )
+        await seed(state, SPACE, [entry_delta(unplaced)])
+        agent = FakeAgent({"command.decide": decide(silence="n/a")}, clock=clock)
+        refs = ("s1", f"{APP_REF_PREFIX}{HEALTH}", "unplaced:s1")
+        return await commander(state, agent).wake(SPACE, woke(("user_request", "unplaced"), refs))
+
+    proposal = asyncio.run(run())
+    bodies = [d.args["body"] for d in proposal.commands if d.type == "ui.notify"]
+    assert len(bodies) == 2
+    assert any("an invitation PPMA sent" in body for body in bodies)

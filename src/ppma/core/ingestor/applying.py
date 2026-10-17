@@ -7,11 +7,12 @@ actor. Each verb application is applied atomically with ``apply_verb``; a droppe
 in the rationale and the rest still apply. The fixed rule 2 fallback (spec §14) runs after the
 verbs: a ``user.request`` that left no entry with evidence from its event gets an ``episode``.
 Rule 12 (#262) runs there too: an app event jurisdiction found responding to something PPMA has
-no record of marks the entries it created ``unplaced``, or gets an ``episode`` that carries it.
+no record of marks the entries it created ``unplaced``, or gets an ``episode`` that carries it,
+and changes no existing entry: a verb that takes one is dropped (``new_only``).
 The pending applications are kept so the facade can replay them on fresh entries after a stale
 commit, without a new model call (``Ingestor.reapply``). One deterministic rule runs before a verb
 is applied: an ``observe`` whose record names an existing entry's identity is redirected to
-``reinforce`` (#389), so the same thing is never observed twice.
+``reinforce`` (#389), so the same thing is never observed twice (not under ``new_only``).
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -19,7 +20,16 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from ppma.core.surface.categories import Category
-from ppma.core.surface.entry import Claim, Entries, Entry, JsonValue, Origin, Tier, Unplaced
+from ppma.core.surface.entry import (
+    Claim,
+    Entries,
+    Entry,
+    EventSource,
+    JsonValue,
+    Origin,
+    Tier,
+    Unplaced,
+)
 from ppma.core.surface.identity import find_same
 from ppma.core.surface.primitives import Actor, add_evidence, create_entry, derive_origin
 from ppma.core.surface.verb_types import (
@@ -44,6 +54,9 @@ USER_REQUEST_TTL = timedelta(hours=24)
 COMMAND_OUTCOME = "command.outcome"
 UNPLACED_TTL = timedelta(days=3)
 """How long the rule 12 episode of an unplaced response stays a situation (#262)."""
+
+RULE_12_DROP = "core rule 12: a response PPMA cannot place changes no existing entry"
+"""Why a verb that takes an existing entry is dropped for an unplaced event (#262)."""
 
 
 _ENTRY = ArgSpec(name="entry", type="entry_id", description="The entry's id.")
@@ -77,17 +90,34 @@ def is_user_event(message: Message) -> bool:
     return message.type.startswith("user.")
 
 
-def actor_for(message: Message, *, at: datetime) -> Actor:
-    """The actor an event's changes are made as: the user, the source app, or nobody (PPMA)."""
+def event_source(message: Message) -> EventSource:
+    """The app and type an entry this event shapes records (flow policy, ADR-0033)."""
+    return EventSource(app=message.source.app, type=message.type)
+
+
+def actor_for(
+    message: Message, *, at: datetime, sources: Sequence[EventSource] | None = None
+) -> Actor:
+    """The actor an event's changes are made as: the user, the source app, or nobody (PPMA).
+
+    Its ``sources`` are the event's own unless the caller knows better: a mission report carries
+    the sources its dispatch was decided on.
+    """
+    carried = (event_source(message),) if sources is None else tuple(sources)
     if is_user_event(message):
-        return Actor(event_id=message.id, at=at, source_app=None, user=True)
+        return Actor(event_id=message.id, at=at, source_app=None, user=True, sources=carried)
     app = None if message.source.app == PPMA_APP else message.source.app
-    return Actor(event_id=message.id, at=at, source_app=app, user=False)
+    return Actor(event_id=message.id, at=at, source_app=app, user=False, sources=carried)
 
 
-def core_actor(trigger: str, *, at: datetime) -> Actor:
-    """The Core acting on its own (an ``until`` timer, a trim), ``trigger`` as its event id."""
-    return Actor(event_id=trigger, at=at, source_app=None, user=False, core=True)
+def core_actor(trigger: str, *, at: datetime, sources: Sequence[EventSource] = ()) -> Actor:
+    """The Core acting on its own (an ``until`` timer, a trim), ``trigger`` as its event id.
+
+    ``sources`` is what it read that a change may carry: a trimming pass saw both surfaces.
+    """
+    return Actor(
+        event_id=trigger, at=at, source_app=None, user=False, core=True, sources=tuple(sources)
+    )
 
 
 @dataclass(frozen=True)
@@ -97,6 +127,18 @@ class Pending:
     actor: Actor
     application: VerbApplication
     records: tuple[ExtractRecord, ...]
+
+
+@dataclass(frozen=True)
+class UnplacedEvent:
+    """An app event jurisdiction found responding to something PPMA has no record of (rule 12)."""
+
+    message: Message
+    actor: Actor
+    presupposes: tuple[str, ...]
+    """What the event takes for granted that PPMA has no record of, one line each."""
+    said: str
+    """What the event says (its records, else its summary): the claim of the rule 12 episode."""
 
 
 @dataclass(frozen=True)
@@ -129,6 +171,16 @@ class Applications:
         return found
 
 
+def touches_existing(verb: Verb) -> bool:
+    """Whether ``verb`` may change an entry other than the one it creates: it takes an entry, or
+    one of its effects targets anything but ``$new`` (rule 12 keeps only verbs that do neither)."""
+    if any(spec.type == "entry_id" for spec in verb.args):
+        return True
+    return any(
+        "entry_id" in effect.args and effect.args["entry_id"] != "$new" for effect in verb.effects
+    )
+
+
 def apply_all(
     entries: Entries,
     pending: Sequence[Pending],
@@ -136,8 +188,12 @@ def apply_all(
     verbs: Mapping[str, Verb],
     categories: Mapping[str, Category],
     ids: Callable[[], str],
+    new_only: bool = False,
 ) -> Applications:
-    """Apply every pending application in order; an unknown verb is dropped like a bad one."""
+    """Apply every pending application in order; an unknown verb is dropped like a bad one.
+
+    With ``new_only`` (rule 12) a verb that takes an existing entry is dropped too.
+    """
     before = dict(entries)
     results: list[Applied | Dropped] = []
     relied: list[str] = []
@@ -148,8 +204,12 @@ def apply_all(
         if verb is None:
             results.append(Dropped(item.application.verb, "not a registered verb"))
             continue
+        if new_only and touches_existing(verb):
+            results.append(Dropped(item.application.verb, RULE_12_DROP))
+            continue
         application = item.application
-        if application.verb == "observe" and "reinforce" in verbs:
+        # Rule 12 keeps an unplaced response off existing entries, so no redirect then.
+        if application.verb == "observe" and "reinforce" in verbs and not new_only:
             redirect = _same_identity_redirect(
                 application, item.actor, item.records, entries, categories
             )
@@ -283,9 +343,7 @@ def may_be_unplaced(message: Message) -> bool:
 def mark_unplaced(
     entries: Entries,
     before: Mapping[str, Entry],
-    message: Message,
-    actor: Actor,
-    presupposes: Sequence[str],
+    event: UnplacedEvent,
     *,
     ids: Callable[[], str],
     now: datetime,
@@ -295,7 +353,8 @@ def mark_unplaced(
     Only entries created in this run are marked (the Core's own judgment on its own new entry,
     so no other actor's entry is touched). Returns the marked entries.
     """
-    lines = [line.strip() for line in presupposes if line.strip()]
+    message, actor = event.message, event.actor
+    lines = [line.strip() for line in event.presupposes if line.strip()]
     if not lines or not may_be_unplaced(message):
         return ()
     marker = Unplaced(presupposes="; ".join(lines), app=message.source.app)
@@ -308,9 +367,7 @@ def mark_unplaced(
     ]
     if not created:
         origin, source_app = derive_origin(actor, from_record=True, asserted=False)
-        text = (
-            f"{message.type} from {message.source.app} responds to something PPMA has no record of"
-        )
+        text = event.said.strip() or f"{message.type} from {message.source.app}"
         entry = create_entry(
             entries,
             actor,

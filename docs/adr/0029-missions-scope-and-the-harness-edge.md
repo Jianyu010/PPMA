@@ -101,5 +101,10 @@ what it may never do, and what a harness must guarantee.
 - `DispatchResult` gains a failure class (transient or permanent) with the next `Harness` port
   change; until then a `failed` mission is treated as permanent.
 - #170 and #171 build on decisions 1, 4 and 6; #164 on decision 8.
+- Status update (2026-10-17, #164): decision 8 is met for the one tool-using harness. With live
+  Claude Code, `WorkspaceHarness` runs each mission in its own process with file tools, in an OS
+  sandbox that hides PPMA's config and data dirs and allows writes only to the workspace and the
+  engine's own state; the worker's deadline kills its whole process group. Containers remain
+  future work.
 - The conformance kit (#161) gains `Harness` checks for decision 6 (workspace, cancellation,
   outcomes) when a second harness exists; `AskHarness` is the only one today.

@@ -743,6 +743,46 @@ async def test_an_extracted_record_of_an_inferred_relation_reinforces_it() -> No
     assert len(entries["r1"].evidence) == 1
 
 
+async def test_an_unplaced_response_is_not_redirected_onto_a_held_entry() -> None:
+    """Rule 12 keeps an unplaced response off existing entries: its observe stays a new entry."""
+    ingestor, _, state = build(
+        {
+            "ingest.gate": gate("digest", ["relation"]),
+            "ingest.extract": extract(
+                record(
+                    "relation",
+                    "Alex is a tennis partner",
+                    subject="user",
+                    relation="tennis partner",
+                    object="Alex",
+                )
+            ),
+            "ingest.jurisdiction": {
+                "apply": [observe(0, 0.8)],
+                "deviations": [],
+                "unplaced": ["an invitation to play"],
+            },
+        }
+    )
+    await seed(
+        state,
+        entry(
+            "r1",
+            category="relation",
+            text="Alex is a tennis partner",
+            data={"subject": "user", "relation": "tennis partner", "object": "Alex"},
+            confidence=0.7,
+            tier=Tier.PROFILE,
+        ),
+    )
+    proposal = await ingestor.ingest(
+        SPACE, message(app="mail", kind="mail.received"), skip_gate=False, decision_id=DECISION
+    )
+    entries = entries_of(proposal)
+    assert entries["e0001"].unplaced is not None
+    assert "r1" not in entries
+
+
 async def test_an_observe_raises_an_inferred_entry_confidence() -> None:
     ingestor, _, state = build(
         {
