@@ -377,6 +377,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   Two timing-dependent test assertions are fixed: the until-timer test waits for the wake commit,
   and the soak's `empty_decisions` leaves out the wake-scheduling noops (`SCHEDULING_NOOPS`: joined a
   running wake, no wake left due, or an open its finish already did).
+- 2026-10-17 — **Responses PPMA cannot place (#262, ADR-0032 Proposed)**: single-event
+  jurisdiction answers `unplaced` (what an app event takes for granted that PPMA has no record
+  of); the Core marks the entries it created `unplaced`, or an `episode` holding it, and wakes the
+  Commander. Core rule 12: an effect bound to an unplaced entry is withheld as unmet and the user
+  is told (`ui.notify` to the event's app) unless a `ui.*` command names it; commands may declare
+  `premises`, withheld when one resolves to nothing on record. No contract change.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`

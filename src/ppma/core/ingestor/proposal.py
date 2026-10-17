@@ -4,8 +4,9 @@
 entry (``surface/entries/<id>``), the ``until`` timer of each situation whose ``until`` was set
 or moved (``scheduler/timers/until:<id>``; a retired entry discards its pending timer), the
 skeleton nodes merged onto the existing ones (``skeleton/nodes/<id>``), and the wake record
-(``surface/wake/<decision_id>``) when the external surface changed or a ``user.request`` came
-in. The facade commits them; the Ingestor never does.
+(``surface/wake/<decision_id>``) when the external surface changed, a ``user.request`` came in
+or an entry became ``unplaced`` (rule 12, #262). The facade commits them; the Ingestor never
+does.
 """
 
 from collections.abc import Callable, Iterable, Sequence
@@ -29,6 +30,7 @@ TIMER_PREFIX = "scheduler/timers/"
 UNTIL_KIND = "until"
 SURFACE_CHANGE = "surface_change"
 USER_REQUEST_WAKE = "user_request"
+UNPLACED_WAKE = "unplaced"
 
 
 def until_timer_id(entry_id: str) -> str:
@@ -72,6 +74,9 @@ class Replay:
     """Basis refs computed over the entries as they stand after applying (trim's ``size``)."""
     may_wake: bool = True
     """False during batch intake: the facade wakes the Commander once when the batch ends."""
+    unplaced: tuple[Message, Actor, tuple[str, ...]] | None = None
+    """An app event, its actor and what jurisdiction said it presupposes that PPMA has no record
+    of (rule 12, #262); the run marks the entries it created."""
 
 
 @dataclass(frozen=True)
@@ -195,6 +200,12 @@ async def build(
         kinds.append(SURFACE_CHANGE)
     if any(message.type == USER_REQUEST for message in replay.events):
         kinds.append(USER_REQUEST_WAKE)
+    if any(
+        surfaces.entries[entry_id].is_unplaced
+        and (entry_id not in surfaces.before or surfaces.before[entry_id].unplaced is None)
+        for entry_id in changed
+    ):
+        kinds.append(UNPLACED_WAKE)
     kinds.extend(kind for kind in replay.wake_kinds if kind not in kinds)
     wake: WakeNote | None = None
     if kinds and replay.may_wake:

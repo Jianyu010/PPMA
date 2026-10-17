@@ -2,9 +2,9 @@
 
 ``Runner`` holds the injected pieces (state reader, ``Asks``, registry, clock, ids, threshold)
 and the one step every path ends with: apply the pending verb applications on the working copy,
-run the rule 2 fallback, build the proposal. ``ingestor``, ``batch`` and ``trim`` each put their
-stages in front of it; ``Ingestor.reapply`` runs it again on fresh entries from a proposal's
-replay, with no model call.
+run the rule 2 fallback and rule 12's marking (#262), build the proposal. ``ingestor``,
+``batch`` and ``trim`` each put their stages in front of it; ``Ingestor.reapply`` runs it again
+on fresh entries from a proposal's replay, with no model call.
 """
 
 from collections.abc import Callable, Sequence
@@ -13,7 +13,12 @@ from datetime import datetime
 
 from ppma.core.asking import Asks, Cost
 from ppma.core.decisions import BasisRef
-from ppma.core.ingestor.applying import Pending, apply_all, user_request_fallback
+from ppma.core.ingestor.applying import (
+    Pending,
+    apply_all,
+    mark_unplaced,
+    user_request_fallback,
+)
 from ppma.core.ingestor.proposal import Replay, SurfaceProposal, build
 from ppma.core.ingestor.surfaces import Surfaces, Thresholds, load, load_open_work
 from ppma.core.plugins.registry import PluginRegistry
@@ -97,6 +102,7 @@ class Runner:
         notes: Sequence[str] = (),
         extra_basis: Callable[[Surfaces], tuple[BasisRef, ...]] | None = None,
         may_wake: bool = True,
+        unplaced: tuple[Message, Actor, tuple[str, ...]] | None = None,
     ) -> SurfaceProposal:
         """Apply the pending applications and the fallback, then build the proposal."""
         replay = Replay(
@@ -113,6 +119,7 @@ class Runner:
             notes=tuple(notes),
             extra_basis=extra_basis,
             may_wake=may_wake,
+            unplaced=unplaced,
         )
         return await self.replay(replay, surfaces, registered)
 
@@ -134,6 +141,20 @@ class Runner:
             entry = user_request_fallback(surfaces.entries, message, actor, ids=self.ids, now=now)
             if entry is not None:
                 lines.append(f"rule 2: episode {entry.entry_id} holds the user's request")
+        if replay.unplaced is not None:
+            message, actor, presupposes = replay.unplaced
+            marked = mark_unplaced(
+                surfaces.entries,
+                surfaces.before,
+                message,
+                actor,
+                presupposes,
+                ids=self.ids,
+                now=now,
+            )
+            if marked:
+                held = ", ".join(entry.entry_id for entry in marked)
+                lines.append(f"rule 12: {held} responds to something PPMA has no record of")
         return await build(
             self.state,
             surfaces,

@@ -1,0 +1,58 @@
+# ADR-0032: Responses PPMA cannot place, and premises on commands
+
+- Status: Proposed
+- Date: 2026-10-17
+
+## Context
+
+PPMA#262: in the 2026-10-15 rehearsal two replies arrived to an invitation PPMA had never sent.
+Intake said so in its rationale, but the rationale is not state: the action phase re-derived the
+situation, ran the guide's accept path, confirmed a slot and told the user it was confirmed. The
+decline led to nothing and the user was never told. v0 (ADR-0025, ADR-0026) closed part of it: an
+outcome or answer is correlated by `causation_id` to its command's open work. Still open:
+
+1. a response to something PPMA never did is ingested like any event;
+2. intake's finding does not reach the Commander as committed state;
+3. a command does not say what must be true for it to be right, so nothing can check it;
+4. the user is not told about an event PPMA cannot place.
+
+The fix must hold on any suite and any model without a guide line saying it (#258, #259).
+
+Alternatives considered: (a) a mechanical check only (an event whose `causation_id` names no PPMA
+command): it misses the common case, a mail reply carries no PPMA id; (b) a separate correlation
+ask per event: one more model call on every event for a rare case; (c) guide prose ("only after
+the invite was sent"): not a guarantee, and exactly what failed.
+
+## Decision
+
+1. **Jurisdiction judges, the Core records.** Single-event jurisdiction answers one more optional
+   field, `unplaced`: what the event takes for granted that PPMA did, when neither surface nor the
+   open work shows it. No extra call. On an app event (never `user.*`, an outcome or a mission
+   report) the Core marks each entry the event created with `unplaced: {presupposes, app}`, or
+   creates an `episode` situation that carries the mark, and wakes the Commander (`unplaced`).
+   The mark is entry state, rendered on the surface and in `WOKE_BY`; it is never cleared in place.
+   An entry that supersedes it (the user or a record accounted for it) starts placed.
+2. **Commands declare premises.** A Commander command may name `premises`: entries or open work
+   that must be true for it to be right. Each must resolve to an active, placed entry or a work
+   record in view, or the command is withheld as unmet with the premise named.
+3. **Fixed Core rule 12.** An unplaced entry may only be told or asked about: a non-`ui.*`
+   command, a dispatch or an effect plan bound to it (`about` or `premises`) is withheld as unmet;
+   on a wake about one, such an effect with no `about` is withheld too; when no `ui.*` command names
+   it, the Core adds a `ui.notify` to the app the event came in ("…presupposes X, which PPMA has no
+   record of. Did you do this yourself?").
+
+No contract change: `unplaced` and `premises` are fields of the Core's internal answer shapes and
+state. The action plan schema (prompts doc §3, §5) gains the two optional fields.
+
+## Consequences
+
+- The S1 symptom cannot recur when jurisdiction notices it: the confirmation is withheld and the
+  user gets one honest notice. When jurisdiction misses it, behaviour is as before; premises give
+  the Commander a second, model-declared check.
+- `premises` is optional, so a model that omits it is not checked by it; rule 12 does not depend
+  on it.
+- A `ui.ask` about the unplaced entry is the model's better answer and suppresses the Core notice.
+- Not covered: an outcome whose `causation_id` names no PPMA command (left to ingress), batch
+  intake (history is not a response), and the perturbed-world check (#261).
+- Enforced by `core/ingestor/applying.py` (`mark_unplaced`), `core/commander/assemble.py` and
+  `tests/api/test_unplaced.py`.

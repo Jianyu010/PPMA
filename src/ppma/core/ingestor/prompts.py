@@ -88,6 +88,14 @@ For every entry you create or change, set:
 
 Apply only verbs that are listed, with their arguments. Give each a short reason."""  # noqa: RUF001  # prompts doc §3 verbatim
 
+RESPONDS_ADDITION = """\
+Last, ask whether this event **responds to** something PPMA did: a reply to a message or an
+invitation, an answer to a question, a confirmation of a booking. If it does, and neither surface
+nor the open work shows PPMA doing that, say what it takes for granted in `unplaced`, one line
+each ("an invitation sent on the user's behalf"). Do not apply verbs as if the earlier action
+had happened."""
+"""The single-event addition to the jurisdiction framing (prompts doc §3, rule 12, #262)."""
+
 JURISDICTION_QUESTION = "Which verb applications do these records call for, and what deviates?"
 
 BATCH_EXTRACT_ADDITION = """\
@@ -106,6 +114,9 @@ going. Prefer a few well-supported entries over many single ones. Past episodes 
 they are still relevant now (`NOW`) or support something that is."""
 
 BATCH_JURISDICTION_FRAMING = f"{JURISDICTION_FRAMING}\n\n{BATCH_JURISDICTION_ADDITION}"
+
+SINGLE_JURISDICTION_FRAMING = f"{JURISDICTION_FRAMING}\n\n{RESPONDS_ADDITION}"
+"""What ``ingest.jurisdiction`` is asked with: the base framing plus ``RESPONDS_ADDITION``."""
 
 TRIM_FRAMING = """\
 The surface has grown past its size limit. Make it smaller without losing what matters:

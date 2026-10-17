@@ -39,6 +39,7 @@ KINDS = frozenset(
         "until",
         "batch_finished",
         "missed",
+        "unplaced",
     }
 )
 """The wake kinds (plan §8); an unknown kind in a record is kept as text."""
@@ -148,6 +149,8 @@ def _entry_line(entry: Entry) -> dict[str, Any]:
         line["until"] = entry.until.isoformat()
     if entry.lifecycle.reason is not None:
         line["reason"] = entry.lifecycle.reason
+    if entry.unplaced is not None:
+        line["unplaced"] = entry.unplaced.presupposes
     return line
 
 

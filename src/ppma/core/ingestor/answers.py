@@ -43,6 +43,9 @@ class JurisdictionAnswer(_Answer):
 
     apply: list[VerbApplication] = Field(default_factory=list)
     deviations: list[str] = Field(default_factory=list)
+    unplaced: list[str] = Field(default_factory=list)
+    """``ingest.jurisdiction`` only: what earlier action of PPMA's the event responds to that
+    PPMA has no record of (spec §6.3, #262); empty when it responds to nothing or to known work."""
 
 
 class BatchRecord(ExtractRecord):

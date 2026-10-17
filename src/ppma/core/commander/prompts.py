@@ -34,7 +34,11 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
   to a query or an ask, issue that first and dispatch the mission once the answer is in.
 - Use a plan for work that runs over time: effect steps run on schedule without asking you
   again; review steps wake you with a question.
-- Bind everything to the entries it serves with `about`.
+- Bind everything to the entries it serves with `about`. In `premises`, name the entries or open
+  work that must be true for a command to be right (the invitation it answers, the ask it
+  follows up); PPMA withholds a command whose premise it cannot find.
+- An entry marked `unplaced` responds to something PPMA has no record of. Do not act on it as if
+  that had happened: tell or ask the user (`ui.*`) instead.
 - Give each command your `confidence` that it is correct as issued (0–1).
 - Follow the guide's procedures where they apply.
 """  # noqa: RUF001  (the en dash is the prompts doc's text, verbatim)

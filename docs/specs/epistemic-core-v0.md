@@ -155,6 +155,14 @@ is sequential, so each decision sees the surface the previous one committed.
 - The model chooses confidence, tier (override), `until` and links.
 - The Core validates each verb against the primitives (§7.1) and applies the valid ones. An
   invalid verb application is dropped with its reason in the decision; the rest still apply.
+- **Responses PPMA cannot place** (#262, ADR-0032): single-event jurisdiction also answers
+  `unplaced`, what the event takes for granted that PPMA did (a reply to an invitation, an answer
+  to a question) when neither surface nor the open work shows it. On an app event (never a
+  `user.*` event, an outcome or a mission report), the Core marks every entry the event created
+  `unplaced` (`{presupposes, app}`), or creates an `episode` situation that carries the mark when
+  it created none, and the commit wakes the Commander (wake kind `unplaced`). The mark is
+  committed state, rendered on the entry; it is never cleared in place: an entry that supersedes
+  it (the user or a record accounted for it) starts placed. Batch intake does not ask it.
 
 ### 6.4 Commit
 
@@ -290,7 +298,8 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
 - **One `ask`**, with sections: a short review, then a typed plan:
   ```
   {"review": "...",
-   "commands": [{"target", "type", "args", "about": [entry ids], "confidence", "reason", "expires_at"}],
+   "commands": [{"target", "type", "args", "about": [entry ids], "premises": [ids],
+                 "confidence", "reason", "expires_at"}],
    "dispatch": {"goal", "context", "tools", "budget", "about": [entry ids]} | null,
    "plans":   [{"op": "install"|"amend"|"stop", "plan_id", "about", "steps": [...], "ends"}],
    "silence": "reason, when nothing is done"}
@@ -298,6 +307,9 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
 - No separate scoring call and no second gate: if the model issues a command, it goes out.
 - `about` binds each command, dispatch and plan to the entries it serves. Answers come back to
   those entries' open work, and the next wake continues the plan instead of re-deriving it (#254).
+- `premises` names what must be true for a command to be right: entries or open work. Each must
+  resolve to an active, placed entry or a work record in view; a command with one that does not
+  is withheld as unmet with the premise named (#262).
 - **Open work** (#377) is the Commander's record of what PPMA did and what came of it: one record
   per issued command or dispatch, written by the facade (never a model) and never on `about_me`.
   Its status is `open`, `answered` (an outcome or report came back), `silent` (the deadline passed
@@ -489,6 +501,12 @@ These hold whatever the model answers. They are the guarantee tests (§17).
 10. A plan's pre-approved steps run only while the plan is active.
 11. **No model failure crashes PPMA.** A failed or malformed answer is contained in the stage that
     asked, recorded, and PPMA keeps running (§15).
+12. **PPMA does not act on a premise its records contradict** (#262, ADR-0032). An entry marked
+    `unplaced` (§6.3) may only be told or asked about: a non-`ui.*` command, a dispatch or a
+    plan with effect steps bound to it (`about` or `premises`) is withheld as unmet; on a wake
+    about one, such an effect with no `about` is withheld too; and when no `ui.*` command names
+    it, the Core adds a `ui.notify` to the app the event came in. A command whose `premises`
+    do not resolve is withheld (§8.2).
 
 ## 15. Concurrency, ordering, failures
 
