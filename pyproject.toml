@@ -42,6 +42,7 @@ ppma-gcal = { workspace = true }
 ppma-gmail = { workspace = true }
 ppma-connector-eventkit = { workspace = true }
 ppma-connector-code = { workspace = true }
+ppma-connector-notify = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -50,6 +51,7 @@ dev = [
     "ppma-gmail",
     "ppma-connector-eventkit",
     "ppma-connector-code",
+    "ppma-connector-notify",
     "import-linter>=2.1",
     "mypy>=1.13",
     "pre-commit>=4",
