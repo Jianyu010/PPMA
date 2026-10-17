@@ -63,7 +63,8 @@ export function renderModel(root) {
       state.message = { slot: "main", tone: "error", text: describe(error) };
     }
     // Re-authentication must not discard unsaved URL, model, key or kind.
-    if (!state.loaded) form.main.kind = state.main?.kind ?? "claude-code";
+    if (!kindTouched && live) form.main.kind = state.main?.kind ?? "claude-code";
+    else if (!state.loaded) form.main.kind = "claude-code";
     state.loaded = true;
     if (pollTimer !== null) window.clearInterval(pollTimer);
     pollTimer = null;
@@ -122,6 +123,7 @@ export function renderModel(root) {
 
   // Form values survive redraws: we read them back from the DOM before re-rendering.
   const form = { main: {}, system1: {} };
+  let kindTouched = false;
 
   const draw = () => {
     const main = state.main ?? { kind: null };
@@ -159,6 +161,7 @@ export function renderModel(root) {
               id: `${slot}-kind`,
               onchange: (event) => {
                 values.kind = event.target.value || null;
+                kindTouched = true;
                 state.message = null;
                 draw();
               },
