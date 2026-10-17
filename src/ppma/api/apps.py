@@ -41,14 +41,19 @@ def apps_router(
 
     router = APIRouter(dependencies=[*dependencies, Depends(local_request)])
 
+    async def overlaid(card: AppLink) -> AppLink:
+        """The bridge reports a link's metadata only, so the ledger's projection is its status.
+
+        Every card the owner sees goes through here, whether it was just linked or listed, so the
+        POST response cannot disagree with the GET the Apps page reads next.
+        """
+        if liveness is None or card.status == "not_supported":
+            return card
+        return card.model_copy(update=await liveness.snapshot(LOCAL_SPACE, card.app_id))
+
     @router.get("/_local/apps")
     async def listed() -> list[AppLink]:
-        links = await service.list_links()
-        for index, link in enumerate(links):
-            if liveness is not None and link.status != "not_supported":
-                update = await liveness.snapshot(LOCAL_SPACE, link.app_id)
-                links[index] = link.model_copy(update=update)
-        return links
+        return [await overlaid(link) for link in await service.list_links()]
 
     @router.get("/_local/apps/available")
     async def available() -> list[AppCandidate]:
@@ -57,9 +62,10 @@ def apps_router(
     @router.post("/_local/apps", status_code=201)
     async def link(body: LinkRequest, request: Request) -> AppLink:
         try:
-            return await service.link(body, str(request.base_url), _token(request))
+            card = await service.link(body, str(request.base_url), _token(request))
         except BridgeError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
+        return await overlaid(card)
 
     @router.delete("/_local/apps/{app_id}", status_code=204)
     async def unlink(app_id: str, request: Request) -> Response:
