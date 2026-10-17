@@ -154,3 +154,27 @@ def test_the_answer_keeps_the_inner_provenance_and_usage() -> None:
         FakeAgent({"ingest.gate": {"verdict": "noise"}}, clock=lambda: NOW).ask(_request())
     )
     assert answer == replace(direct, calls=2)
+
+
+def test_a_failed_reask_counts_both_of_its_engine_calls() -> None:
+    clock = _Clock()
+    failed = TransientInferenceError("the re-ask timed out")
+    failed.calls = 2  # what answer_with_reask sets when the re-ask is the call that failed
+    inner = _Flaky(failed)
+    answer = asyncio.run(_policy_agent(inner, clock).ask(_request()))
+    assert answer.calls == 3
+
+
+def test_answer_with_reask_marks_a_failed_reask_with_two_calls() -> None:
+    from ppma.hyper_agent.adapters.agents._render import RawAnswer, ReAsk, answer_with_reask
+    from ppma.hyper_agent.ports import ModelProvenance, Usage
+
+    async def call(reask: ReAsk | None) -> RawAnswer:
+        if reask is not None:
+            raise TransientInferenceError("503 on the re-ask")
+        provenance = ModelProvenance(adapter="t", model=None, at=NOW)
+        return RawAnswer(text="not json", usage=Usage(), provenance=provenance)
+
+    with pytest.raises(TransientInferenceError) as info:
+        asyncio.run(answer_with_reask(_request(), call))
+    assert info.value.calls == 2

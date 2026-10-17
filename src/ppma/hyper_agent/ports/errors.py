@@ -11,7 +11,14 @@ recorded, never retried in a loop.
 
 
 class InferenceError(Exception):
-    """Base class for a failure raised by a south-port adapter (model or harness)."""
+    """Base class for a failure raised by a south-port adapter (model or harness).
+
+    ``calls`` is how many engine calls the failed ask made: 1 unless the adapter says otherwise
+    (a re-ask that failed after a shape-breaking first answer made 2). The call policy adds it to
+    the answer's ``calls`` when a retry succeeds, so the cost basis counts every call made.
+    """
+
+    calls: int = 1
 
 
 class TransientInferenceError(InferenceError):

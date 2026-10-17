@@ -12,8 +12,11 @@ transient error is raised instead. ``ask`` forwards no reply deltas, so a retry 
 output a caller already saw. The lane's trigger-level retry (two attempts for a live agent) is
 only for outages longer than this policy's waits.
 
-An answer after a retry counts the failed attempts in ``calls`` (one call each), so a decision's
-cost basis shows the calls that were made, not only the one that answered.
+An answer after a retry adds the engine calls of the failed attempts to ``calls`` (each failure's
+``InferenceError.calls``: 1, or 2 when the adapter's one re-ask was the call that failed), so a
+decision's cost basis shows every call that was made. A retry asks the whole question again,
+including a first call that already answered before its re-ask failed; the extra spend is in
+``calls``, not hidden.
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
-from ppma.hyper_agent.ports import AskAnswer, AskRequest, is_transient
+from ppma.hyper_agent.ports import AskAnswer, AskRequest, InferenceError, is_transient
 
 if TYPE_CHECKING:
     from ppma.hyper_agent.ports import Agent
@@ -84,12 +87,14 @@ class CallPolicyAgent:
     async def ask(self, request: AskRequest) -> AskAnswer:
         """Ask the inner agent, retrying a transient failure within the policy and deadline."""
         attempt = 1
+        failed_calls = 0
         while True:
             try:
                 answer = await self._inner.ask(request)
             except Exception as exc:
                 if not is_transient(exc) or attempt >= self._policy.max_attempts:
                     raise
+                failed_calls += exc.calls if isinstance(exc, InferenceError) else 1
                 delay = self._policy.delay(attempt)
                 if not self._fits(request, delay):
                     raise
@@ -104,9 +109,9 @@ class CallPolicyAgent:
                 await self._sleep(delay)
                 attempt += 1
                 continue
-            if attempt == 1:
+            if failed_calls == 0:
                 return answer
-            return replace(answer, calls=answer.calls + attempt - 1)
+            return replace(answer, calls=answer.calls + failed_calls)
 
     def _fits(self, request: AskRequest, delay: float) -> bool:
         """Whether a retry after ``delay`` seconds still starts before the request's deadline."""

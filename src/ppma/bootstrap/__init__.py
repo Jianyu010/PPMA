@@ -93,7 +93,8 @@ LLM_LANE_RETRY = RetryPolicy(max_attempts=2, base_delay=60.0)
 A short network drop (the ssh tunnel to the model needs 5-30 s to reconnect) is covered by the
 call policy around each engine call (``agents.call_policy``: five attempts, 30 s of waits;
 ADR-0028 §6). The lane only covers an outage longer than that, so the worst case for one ask is
-two lane attempts of five engine calls each, with about 90 s of waiting (PPMA#200, #331).
+two lane attempts of five policy attempts each, an attempt being one engine call or two (the one
+re-ask), with about 90 s of waiting (PPMA#200, #331).
 """
 
 
