@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import zipfile
+from pathlib import Path
 
 from scripts.ci_upgrade import (
     Result,
@@ -20,6 +21,7 @@ from scripts.ci_upgrade import (
     seeded_enough,
     snapshot,
     ulid,
+    set_version as give_candidate_version,
 )
 
 
@@ -98,3 +100,17 @@ def test_events_are_namespaced_app_events_with_ulids() -> None:
     assert len(message["id"]) == 26
     assert set(message["id"]) <= set("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
     assert ulid() != ulid()
+
+
+def test_upgrade_candidate_versions_project_and_lock_together(tmp_path: Path) -> None:
+    source = tmp_path / "candidate"
+    source.mkdir()
+    (source / "pyproject.toml").write_text(
+        '[project]\nname = "ppma"\nversion = "0.0.0"\n', encoding="utf-8"
+    )
+    (source / "uv.lock").write_text(
+        '[[package]]\nname = "ppma"\nversion = "0.0.0"\n', encoding="utf-8"
+    )
+    give_candidate_version(source, "0.1.0")
+    assert 'version = "0.1.0"' in (source / "pyproject.toml").read_text()
+    assert 'version = "0.1.0"' in (source / "uv.lock").read_text()
