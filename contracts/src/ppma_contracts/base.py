@@ -48,6 +48,6 @@ MessageType = Annotated[str, Field(pattern=MESSAGE_TYPE_PATTERN)]
 """Dotted, namespaced message type or tool name: ``notes.page_saved``, ``ui.notify``."""
 
 RESERVED_NAMESPACES: frozenset[str] = frozenset(
-    {"ppma", "command", "user", "policy", "ui", "resources", "converse", "import"}
+    {"ppma", "command", "user", "policy", "ui", "resources", "converse", "import", "app"}
 )
 """Namespaces owned by the contract itself (docs/contract.md §4); apps may not declare them."""

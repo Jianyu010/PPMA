@@ -100,7 +100,8 @@ async def test_link_restart_status_and_offline_revoke(
     assert "app-specific-test-token" not in path.read_text(encoding="utf-8")
     assert "owner-test" not in path.read_text(encoding="utf-8")
     restored = BridgeService(path, tmp_path / "discovery")
-    assert (await restored.list_links())[0].status == "connected"
+    assert (await restored.list_links())[0].status == "disconnected"
+    assert not any(call[0] == "GET" and call[1].endswith("/connection") for call in native["calls"])
     await restored.link(LinkRequest(candidate_id="demo"), "http://127.0.0.1:8765", "owner-test")
     assert sum(call[0] == "POST" for call in native["calls"]) == 1
     native["connected"] = False  # Reachable HTTP alone is insufficient for a green card.

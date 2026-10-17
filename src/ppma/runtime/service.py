@@ -45,6 +45,7 @@ from ppma.runtime.lanes import (
     RetryPolicy,
 )
 from ppma.runtime.observe.activity import ActivityBoard
+from ppma.runtime.observe.liveness import Liveness
 from ppma.runtime.observe.owed import OwedAnswers
 from ppma.runtime.timers.activation import Sleeper, default_sleep
 from ppma.runtime.timers.backup import BackupTimer
@@ -183,6 +184,7 @@ class Runtime:
         )
         self.doorbell = Doorbell(core, router, lanes)
         self.delivery = Delivery(ledger)
+        self.liveness = Liveness(ledger, self.delivery, self.doorbell, clock)
         self._owed = owed
         if owed is not None:
             self.doorbell.on_outcome = owed.answered
@@ -231,6 +233,17 @@ class Runtime:
         self.delivery.open()
         for lane in self._lanes.values():
             await lane.start()
+        known_spaces = (
+            [
+                record.key.removeprefix(records.SPACES_PREFIX)
+                for record in await self._state.list(
+                    records.SYSTEM_SPACE, prefix=records.SPACES_PREFIX
+                )
+            ]
+            if self._state is not None
+            else []
+        )
+        await self.liveness.start(known_spaces)
         if self._scheduler is not None and self._state is not None:
             # v0 marks every space it commits to (``spaces/`` in SYSTEM_SPACE).
             marked = await self._state.list(records.SYSTEM_SPACE, prefix=records.SPACES_PREFIX)
@@ -317,6 +330,20 @@ class Runtime:
         quiet = 0
         while quiet < SETTLE_QUIET_CHECKS:
             await asyncio.sleep(0)
+            # Observe connections already open before declaring the accepted work quiet;
+            # otherwise the periodic observer can enqueue their first record just after us.
+            try:
+                # Observing can wait on a durable append, so bound it by what is left of the
+                # deadline: a stall then reports unsettled instead of hanging past it.
+                async with asyncio.timeout(max(0.0, deadline - loop.time())):
+                    await self.liveness.poll()
+            except Exception:
+                logger.exception("Could not record app availability during settle; retrying")
+                quiet = 0
+                if loop.time() >= deadline:
+                    return False
+                await asyncio.sleep(SETTLE_POLL_S)
+                continue
             if self.busy():
                 quiet = 0
                 if loop.time() >= deadline:
@@ -334,6 +361,7 @@ class Runtime:
 
     async def stop(self) -> None:
         """Stop every lane's worker pool, then cancel and await any outstanding dispatch tasks."""
+        await self.liveness.stop()
         self.delivery.close()
         if self.backups is not None:
             await self.backups.stop()  # a run in progress finishes before the stores close
