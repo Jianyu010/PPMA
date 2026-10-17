@@ -82,7 +82,7 @@ def render_entry(entry: Entry, open_work: Sequence[OpenWorkItem] = ()) -> dict[s
         }
     if open_work:
         rendered["open_work"] = [_render_open_work(item) for item in open_work]
-    rendered["evidence_count"] = len(entry.evidence)
+    rendered["evidence_count"] = entry.evidence_count
     rendered["first_seen"] = entry.times.first_seen.isoformat()
     rendered["last_seen"] = entry.times.last_seen.isoformat()
     rendered["last_changed"] = entry.times.last_changed.isoformat()

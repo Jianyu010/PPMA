@@ -261,7 +261,11 @@ def add_evidence(entries: Entries, actor: Actor, entry_id: str, summary: str) ->
     entry = _changeable(entries, entry_id)
     evidence = Evidence(event_id=actor.event_id, at=actor.at, summary=summary)
     times = entry.times.model_copy(update={"last_seen": actor.at})
-    update = {"evidence": (*entry.evidence, evidence), "times": times}
+    update = {
+        "evidence": (*entry.evidence, evidence),
+        "evidence_count": entry.evidence_count + 1,
+        "times": times,
+    }
     return _put(entries, entry.model_copy(update={**update, "shaped_by": shaped(entry, actor)}))
 
 

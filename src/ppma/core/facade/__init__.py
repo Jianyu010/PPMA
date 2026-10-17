@@ -32,6 +32,7 @@ from ppma.core.facade.imports import IMPORT_IDLE, LATE_OPEN, Imports
 from ppma.core.facade.recovery import Recovery
 from ppma.core.facade.timers import Timers
 from ppma.core.facade.wake import Wake
+from ppma.core.history import legacy_deltas
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.plugins.records import PluginKind, plugin_key
 from ppma.core.plugins.registry import PluginRegistry
@@ -173,6 +174,7 @@ class EpistemicCore:
             for record in await self._state.list(SYSTEM_SPACE, prefix=SPACES_PREFIX)
         ]
         for space in spaces:
+            await self._externalise_history(space)
             await self._imports.restore(space)
             self._resumed.extend(await self._recovery.resume_dispatches(space))
         for seed in self._plugins:
@@ -183,6 +185,23 @@ class EpistemicCore:
         for space in spaces:
             await self._catch_up.run(space)
             await self._imports.resume_interrupted(space)
+
+    async def _externalise_history(self, space: str) -> None:
+        """Upgrade legacy inline history atomically, before recovery reads surfaces (#294)."""
+        if not await legacy_deltas(self._state, space):
+            return
+        decision_id = self._ids()
+
+        async def build(version: int) -> ActivationDecision:
+            return decision(
+                decision_id,
+                rationale="move inline evidence and skeleton links to independent history records",
+                basis=(BasisRef("migration", "core-history-v1"),),
+                deltas=await legacy_deltas(self._state, space),
+                expected_version=version,
+            )
+
+        await self._commit.apply(space, build, trigger="migration:core-history-v1")
 
     async def _seed(self, seed: PluginSeed) -> None:
         stored = await self._state.get(SYSTEM_SPACE, plugin_key(PluginKind(seed.kind), seed.name))

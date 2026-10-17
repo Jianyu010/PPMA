@@ -16,6 +16,7 @@ import logging
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import timedelta
 from typing import Any
+from urllib.parse import unquote
 
 from ppma.core.commander.plan_timers import timer_record
 from ppma.core.commit import PPMA_TRIGGER_FAILED, emitted_id
@@ -23,6 +24,7 @@ from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.facade.commits import Commit, decision
 from ppma.core.facade.timers import wake_delta
+from ppma.core.history import EVIDENCE
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.ingestor.proposal import SurfaceProposal
 from ppma.core.surface.chunking import DEFAULT_TARGET_CHARS, chunk
@@ -473,11 +475,16 @@ class Imports:
         """How many entries carry evidence from the session's events (created or reinforced)."""
         members = {message_id for part in chunks for message_id in part}
         entries = await self._commit.entries(space)
-        return sum(
-            1
+        touched = {
+            entry.entry_id
             for entry in entries.values()
             if any(replica.event_id in members for replica in entry.evidence)
-        )
+        }
+        for record in await self._commit.state.list(space, prefix=EVIDENCE):
+            if record.value["event_id"] in members:
+                # The first component is escaped, so an id containing '/' stays isolated.
+                touched.add(unquote(record.key.removeprefix(EVIDENCE).split("/", 1)[0]))
+        return len(touched)
 
     async def _chunk_commit(
         self,

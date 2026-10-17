@@ -31,6 +31,7 @@ from ppma.core.decisions import (
     Delta,
     StaleDecision,
 )
+from ppma.core.history import EVIDENCE, LINKS, externalise
 from ppma.core.liveness import STREAM_STATUS, StreamStatus
 from ppma.core.observations import (
     LedgerObserved,
@@ -376,7 +377,16 @@ class Committer:
                 f"expected {len(decision.commands)} calibrated confidences, got {len(confidences)}"
             )
 
-        changes: list[StateChange] = [_to_change(delta) for delta in decision.deltas]
+        changes: list[StateChange] = []
+        for delta in externalise(decision.deltas):
+            # Edges never change: preserving their first version also preserves explain order.
+            if delta.key.startswith((EVIDENCE, LINKS)):
+                existing = await self._state.get(space, delta.key)
+                if existing is not None:
+                    if delta.key.startswith(EVIDENCE) and existing.value != delta.value:
+                        raise ValueError(f"evidence is immutable: {delta.key}")
+                    continue
+            changes.append(_to_change(delta))
         views = _touched_views(decision.deltas)
         now = self._clock()
         for view in views:
