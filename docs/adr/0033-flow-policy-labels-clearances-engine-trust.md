@@ -1,6 +1,6 @@
 # ADR-0033: Flow policy: sensitivity labels, clearances and engine trust
 
-- Status: Proposed
+- Status: Accepted (owner, 2026-10-17)
 - Date: 2026-10-17
 - Issues: #178 (green light for real personal data), #137 phase 3 (flow policy), #159 (engine
   trust levels), #164 (missions outside PPMA's process)

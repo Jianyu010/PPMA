@@ -440,6 +440,9 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   (`general` only; a local model too, until the owner says `--agent-trust local`), so a live
   install refuses health context until the owner clears it. `make soak` clears all labels (synthetic data). An ingest commit now retries
   as often as any model-free handler (8, was 3: a user's event could be recorded as failed).
+- 2026-10-17 — **ADR-0033 accepted (owner)**: flow policy, sensitivity labels, clearances and
+  engine trust are decided; #178 (green light for real personal data) is closed. Left for later:
+  the bridge's outbound re-check (#137), ask-once in the inbox (#286), `limited` clearances.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
