@@ -499,6 +499,16 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   daily schedule) and releases when `contracts/pyproject.toml` names an untagged version newer than
   the newest `contracts-v*` tag with a dated CHANGELOG section (`verify_release.py --plan`); a
   released version does nothing. Not yet: the bot-opened release PR and suite pin bumps.
+- 2026-10-17 — **Personal data at rest (ADR-0035 accepted, owner; #435, answers #114)**: the first
+  stage is a personal install, so backup, export and the cassette location are decided. Backup is
+  automatic: about every 5 minutes when something was committed, one copy (online SQLite copy,
+  content-addressed files, manifest) written next to the old one, checked, then swapped in, in
+  `~/.local/share/ppma-backup/` by default (configurable); across an upgrade the previous
+  version's copy is kept until the new version has run 7 days and backed up, so at most two
+  copies. `ppma restore` takes the same or an older version. `ppma export` writes a readable
+  versioned zip. `--cassette` defaults to `<data dir>/cassettes/`, and recording into a git work
+  tree needs `--synthetic`. Encryption inside PPMA, forgetting, raw payload expiry and the other
+  copy rules are deferred with named triggers. Implementation: #461, #462, #463, #464.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
