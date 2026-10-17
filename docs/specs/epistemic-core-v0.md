@@ -520,8 +520,9 @@ These hold whatever the model answers. They are the guarantee tests (§17).
 13. **A command never carries a label its target is not cleared for** (ADR-0033). Every entry
     records the `(app, type)` of the events that shaped it (`shaped_by`, never rendered). A
     command's flow is that of the entries it binds (`about`, `premises`, and what they link to)
-    and of the entries that woke the decision, or of the whole external surface when it binds
-    nothing; a plan's effect steps are checked at install and at every fire. A command with a
+    and of the entries that woke the decision, plus every answer the Commander saw, or of the
+    whole external surface when it binds nothing; a plan keeps its install-time flow and its
+    effect steps are checked at install and inside the commit of every fire. A command with a
     `(source app, label)` its target is not cleared for (not its own app, not `general`, not
     pinned `full` by the owner) is withheld as unmet; an undecided pair is recorded as a pending
     flow. The rule 2 acknowledgement then carries the Core's own words instead of the review.

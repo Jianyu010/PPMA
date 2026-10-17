@@ -52,9 +52,12 @@ Alternatives considered:
 
 3. **A command's flow.** The `(source app, label)` pairs of the entries it binds (`about`,
    `premises`), of the entries and answered work that woke the Commander (the wake is the Core's
-   fact, not the model's claim), and, when the command binds no entry, of the whole external
-   surface. A plan's effect step carries its plan's `about` and is checked when the plan is
-   installed and again each time a step fires.
+   fact, not the model's claim), of every answer the Commander saw (an answered query is its
+   app's information; a mission report carries its dispatch's entries), and, when the command
+   binds no entry, of the whole external surface. A plan keeps what the decision that installed
+   it carried beyond its `about` (`flow_sources`); each effect step is checked at install and
+   again inside the commit of every fire, against the plan's entries as they are then plus that
+   kept flow. An entry with no or an empty provenance record counts as unknown.
 
 4. **Clearances.** Per space, per `(label, target app)`: `full`, `deny` or `ask`. `ask` is the
    default and means "not decided". A clearance is user-pinned state: set only by the owner
