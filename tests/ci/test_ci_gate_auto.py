@@ -435,6 +435,13 @@ def test_an_http_error_near_the_deadline_stays_an_error(monkeypatch: pytest.Monk
         gh.call("GET", "/pulls/7")
 
 
+def test_a_graphql_read_is_bounded_by_the_deadline() -> None:
+    gh = GitHub("o/r", "t")
+    gh.deadline = time.monotonic() - 1
+    with pytest.raises(BudgetSpent):
+        gh.call("POST", "https://api.github.com/graphql", {"query": "{viewer{login}}"})
+
+
 def test_a_status_write_lands_after_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[tuple[str, float]] = []
 
