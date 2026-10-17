@@ -286,3 +286,22 @@ def test_the_release_is_dispatched_once_per_run() -> None:
         "/pulls/6/merge",
         "/actions/workflows/release-contracts.yml/dispatches",
     ]
+
+
+def test_a_ready_removed_since_the_plan_stops_a_person_pr() -> None:
+    """F6: for a PR only a person may pass, ``ready`` is re-read before merging."""
+    gh = FakeGitHub([_api_pull(5)])
+    assert ci_merge.still_mergeable(gh, 5, _sha(5), needs_ready=True) == "`ready` removed"
+    assert ci_merge.still_mergeable(gh, 5, _sha(5)) is None
+    (step,) = plan([_pull(5, labels=(LABEL,), person="ADR")])
+    assert step.needs_ready
+
+
+def test_a_tier1_run_failing_since_the_plan_stops_the_merge() -> None:
+    """F7: the re-check reads the tier-1 runs, as facts does (#500)."""
+    gh = FakeGitHub([_api_pull(5, checks={"check": "failure", "hygiene": "success"})])
+    apply(gh, [Step("merge", 5, _sha(5), "green")], "run", required=REQUIRED)
+    assert gh.writes == []
+    assert ci_merge.still_mergeable(gh, 5, _sha(5), required=REQUIRED) == (
+        "`check` concluded failure"
+    )

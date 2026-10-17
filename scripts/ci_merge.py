@@ -105,6 +105,8 @@ class Step:
     number: int
     sha: str
     reason: str
+    needs_ready: bool = False
+    """A merge only a person's ``ready`` may pass: re-checked before merging."""
 
 
 def plan(pulls: list[Pull]) -> list[Step]:
@@ -120,7 +122,9 @@ def plan(pulls: list[Pull]) -> list[Step]:
             steps.append(Step("conflict", pull.number, pull.sha, "conflicts with main"))
     for pull in ordered:
         if pull.blocked() is None and pull.gate == "success":
-            steps.append(Step("merge", pull.number, pull.sha, f"`{CONTEXT}` green"))
+            steps.append(
+                Step("merge", pull.number, pull.sha, f"`{CONTEXT}` green", pull.needs_person)
+            )
     return steps
 
 
@@ -155,12 +159,22 @@ def gate_state(gh: GitHub, sha: str) -> str:
     return str(newest.get("state") or "missing")
 
 
-def still_mergeable(gh: GitHub, number: int, sha: str) -> str | None:
+def still_mergeable(
+    gh: GitHub,
+    number: int,
+    sha: str,
+    *,
+    needs_ready: bool = False,
+    required: list[str] | None = None,
+    checks: GitHub | None = None,
+) -> str | None:
     """Why a PR planned for merging may no longer merge (``None`` when it still may).
 
     One run merges several PRs, so the snapshot ``facts`` read can be old by the time a later PR's
-    turn comes: a ``hold`` or a draft conversion since, a new push, or a gate that is no longer
-    green (a ``ready`` removed, a failed re-run) stops that merge.
+    turn comes: a ``hold`` or a draft conversion since, a new push, a ``ready`` removed from a PR
+    only a person may pass (``needs_ready``), a gate that is no longer green, or a ``required``
+    tier-1 check on the head that is running again or failed (read with ``checks``, as ``facts``
+    does) stops that merge.
     """
     pull = gh.call("GET", f"/pulls/{number}") or {}
     labels = {label.get("name") for label in pull.get("labels") or []}
@@ -170,11 +184,16 @@ def still_mergeable(gh: GitHub, number: int, sha: str) -> str | None:
         return "a draft now"
     if HOLD in labels:
         return f"`{HOLD}` added"
+    if needs_ready and LABEL not in labels:
+        return f"`{LABEL}` removed"
     if (pull.get("head") or {}).get("sha", sha) != sha:
         return "pushed since"
     gate = gate_state(gh, sha)
     if gate != "success":
         return f"`{CONTEXT}` is {gate} now"
+    problems = tier1_problems((checks or gh).check_runs(sha), required) if required else []
+    if problems:
+        return problems[0]
     return None
 
 
@@ -228,7 +247,15 @@ def _comment_once(gh: GitHub, number: int, mark: str, text: str) -> None:
         gh.comment(number, f"{text}\n\n{mark}")
 
 
-def apply(gh: GitHub, steps: list[Step], run_url: str, *, dispatch_release: bool = True) -> None:
+def apply(
+    gh: GitHub,
+    steps: list[Step],
+    run_url: str,
+    *,
+    dispatch_release: bool = True,
+    required: list[str] | None = None,
+    checks: GitHub | None = None,
+) -> None:
     """Take the planned steps; a refused merge is commented once per head, not raised.
 
     A merge that an earlier merge of the run put in conflict (GitHub: not mergeable) or whose head
@@ -251,7 +278,9 @@ def apply(gh: GitHub, steps: list[Step], run_url: str, *, dispatch_release: bool
                 if exc.code != 404:
                     raise
         elif step.action == "merge":
-            why = still_mergeable(gh, n, step.sha)
+            why = still_mergeable(
+                gh, n, step.sha, needs_ready=step.needs_ready, required=required, checks=checks
+            )
             if why:
                 print(f"merge: #{n} skipped ({why})")
                 continue
@@ -316,7 +345,14 @@ def main(argv: list[str] | None = None) -> int:
     if not steps:
         print("merge: nothing to do")
     if not args.dry_run:
-        apply(gh, steps, run_url, dispatch_release=not merge_token)
+        apply(
+            gh,
+            steps,
+            run_url,
+            dispatch_release=not merge_token,
+            required=required,
+            checks=checks,
+        )
     return 0
 
 
