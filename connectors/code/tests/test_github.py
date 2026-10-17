@@ -1,0 +1,142 @@
+"""GitHub: polled items become events once; the tools write only to PPMA's own pending review."""
+
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ppma_code.changes import compare
+from ppma_code.github import Item
+from ppma_code.sensor import Sensor
+from ppma_code.tools import Tools
+
+NOW = datetime(2026, 10, 19, 9, 0, tzinfo=UTC)
+ME = "owner"
+
+
+def pr(**changes: Any) -> Item:
+    fields: dict[str, Any] = {
+        "repo": "o/r",
+        "number": 7,
+        "kind": "pr",
+        "title": "T",
+        "url": "u",
+        "state": "open",
+        "author": ME,
+        "updated_at": "1",
+        "comments": 0,
+        "head": "a",
+        "checks": "pending",
+    }
+    return Item(**{**fields, **changes})
+
+
+def kinds(before: Item | None, after: Item) -> list[str]:
+    return [c.type.removeprefix("code.") for c in compare(before, after, ME, NOW)]
+
+
+def test_transitions() -> None:
+    assert kinds(None, pr()) == ["pr_opened"]  # history
+    old = pr(created_at="2026-10-01T00:00:00Z")
+    assert [c.type for c in compare(None, old, ME, NOW, new_since="2026-10-19T08:00:00Z")] == [
+        "code.pr_updated"  # first seen, but not new
+    ]
+    assert kinds(None, pr(requested=True)) == ["pr_opened", "review_requested"]
+    assert kinds(pr(), pr(state="merged")) == ["pr_merged"]
+    assert kinds(pr(state="closed"), pr()) == ["pr_reopened"]
+    assert kinds(pr(), pr(title="New")) == ["pr_updated"]
+    assert kinds(pr(), pr(checks="failing", failing=("lint",))) == ["checks_failed"]
+    assert kinds(pr(checks="failing"), pr(checks="passing")) == ["checks_passed"]
+    assert kinds(pr(), pr(comments=2)) == ["commented"]
+    assert kinds(pr(), pr(reviews=((1, "alice", "APPROVED"),))) == ["review_submitted"]
+    assert kinds(pr(), pr(reviews=((1, ME, "COMMENTED"),))) == []  # the user's own review
+    assert kinds(pr(), pr(updated_at="2")) == []
+
+
+def test_a_failing_payload_names_the_checks() -> None:
+    (change,) = compare(pr(), pr(checks="failing", failing=("lint", "test")), ME, NOW)
+    assert change.payload["failing"] == ["lint", "test"]
+    assert change.payload["mine"] is True
+
+
+@pytest.mark.anyio
+async def test_poll_reports_history_then_updates_and_check_results(
+    github: Any, tmp_path: Path
+) -> None:
+    github.hit(7, title="Add thing")
+    github.hit(8, pr=False, title="Bug", author="alice")
+    github.hit(9, state="closed", merged=True)
+    watch = Sensor([], github.client(), lambda: NOW)
+    changes, adopt = await watch.observe(first=True)
+    adopt()
+    assert sorted((c.payload["number"], c.type, c.payload["state"]) for c in changes) == [
+        (7, "code.pr_opened", "open"),
+        (8, "code.issue_opened", "open"),
+        (9, "code.pr_updated", "merged"),  # history of a merged PR: read from the hit alone
+    ]
+
+    assert (await watch.observe(first=False))[0] == []  # nothing updated
+    github.checks["sha7"] = [{"name": "lint", "status": "completed", "conclusion": "failure"}]
+    changes, adopt = await watch.observe(first=False)  # CI changed, updated_at did not
+    adopt()
+    assert [(c.type, c.payload["failing"]) for c in changes] == [("code.checks_failed", ["lint"])]
+
+    github.hit(
+        8, pr=False, title="Bug", author="alice", state="closed", updated="2026-10-19T08:30:00Z"
+    )
+    changes, _ = await watch.observe(first=False)
+    assert [c.type for c in changes] == ["code.issue_closed"]
+
+
+@pytest.mark.anyio
+async def test_drafts_go_into_ppmas_own_pending_review_only(github: Any) -> None:
+    github.hit(7)
+    tools = Tools(github.client())
+    args = {"repo": "o/r", "number": 7, "body": "Consider a test for the empty case."}
+    status, result = await tools.run("draft_review_comment", args)
+    assert (status, result["pending"]) == ("executed", True)
+    status, _ = await tools.run(
+        "draft_review_comment", {**args, "body": "Line note.", "path": "a.py", "line": 3}
+    )
+    assert status == "executed"
+    assert [w[0] for w in github.writes] == ["start", "thread"]
+    assert github.reviews[7][0]["state"] == "PENDING"  # never submitted
+
+    status, _ = await tools.run("discard_draft_review", {"repo": "o/r", "number": 7})
+    assert status == "executed"
+    assert github.reviews[7] == []
+
+
+@pytest.mark.anyio
+async def test_the_users_own_pending_review_is_left_alone(github: Any) -> None:
+    github.hit(7)
+    github.reviews[7].append(
+        {"id": 5, "node_id": "R5", "state": "PENDING", "user": {"login": ME}, "body": "my notes"}
+    )
+    tools = Tools(github.client())
+    status, reason = await tools.run(
+        "draft_review_comment", {"repo": "o/r", "number": 7, "body": "x"}
+    )
+    assert status == "rejected"
+    assert "your own pending review" in reason
+    status, _ = await tools.run("discard_draft_review", {"repo": "o/r", "number": 7})
+    assert status == "rejected"
+    assert github.writes == []
+
+
+@pytest.mark.anyio
+async def test_pr_status_reads(github: Any) -> None:
+    github.hit(7)
+    github.checks["sha7"] = [{"name": "test", "status": "in_progress", "conclusion": None}]
+    status, result = await Tools(github.client()).run("pr_status", {"repo": "o/r", "number": 7})
+    assert (status, result["checks"], result["state"]) == ("executed", "pending", "open")
+
+
+@pytest.mark.anyio
+async def test_history_skips_long_closed_items(github: Any) -> None:
+    github.hit(1, state="closed", updated="2026-10-02T00:00:00Z")  # closed 17 days ago
+    github.hit(2, state="closed", updated="2026-10-18T00:00:00Z")
+    watch = Sensor([], github.client(), lambda: NOW)
+    changes, _ = await watch.observe(first=True)
+    assert [c.payload["number"] for c in changes] == [2]

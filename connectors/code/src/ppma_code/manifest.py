@@ -1,0 +1,162 @@
+"""What the connector tells PPMA it can do (docs/contract.md §5).
+
+Senses: the user's local Git activity and the GitHub issues and pull requests that involve them.
+Acts as drafts only (PPMA#430): it adds to a pending review it created, which only the user sees
+until they submit it, and it can discard that review. It never submits, sends, merges, labels,
+closes or comments in public. Every event is ``personal`` for the flow policy (ADR-0033) until a
+label for work data exists.
+
+Thresholds (ADR-0006): drafting runs at 0.5, the confidence an uncalibrated PPMA gives every
+command (a draft is invisible to others and can be discarded); discarding needs 0.7.
+"""
+
+from typing import Any
+
+from ppma_contracts.flow import Sensitivity
+from ppma_contracts.manifest import AppManifest, EventTypeDecl, ToolDecl, ToolEffect
+
+APP = "code"
+VERSION = "0.1.0"
+
+
+def _object(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": False,
+    }
+
+
+_S = {"type": "string"}
+_SN = {"type": ["string", "null"]}
+_N = {"type": "integer"}
+_B = {"type": "boolean"}
+_REPO = {"type": "string", "description": "owner/name on GitHub, or the folder name locally."}
+
+LOCAL = _object(
+    {
+        "repo": _REPO,
+        "worktree": {"type": "string", "description": "Worktree folder name; main for the repo."},
+        "branch": _SN,
+        "sha": _S,
+        "subject": {"type": "string", "description": "What the reflog says (commit subject)."},
+        "from": _SN,
+        "to": _SN,
+    },
+    ["repo", "worktree", "sha", "subject"],
+)
+ITEM = _object(
+    {
+        "repo": _REPO,
+        "number": _N,
+        "kind": {"enum": ["pr", "issue"]},
+        "title": _S,
+        "url": _S,
+        "state": {"enum": ["open", "closed", "merged"]},
+        "author": _S,
+        "mine": {**_B, "description": "Opened by the user."},
+        "draft": _B,
+        "head": _SN,
+        "checks": {"enum": ["passing", "failing", "pending", None]},
+        "failing": {"type": "array", "items": _S},
+        "reviewer": _S,
+        "review": {"enum": ["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"]},
+        "new_comments": _N,
+    },
+    ["repo", "number", "kind", "title", "url", "state"],
+)
+
+
+def _events(schema: dict[str, Any], verbs: dict[str, str]) -> list[EventTypeDecl]:
+    return [
+        EventTypeDecl(
+            type=f"{APP}.{verb}",
+            description=text,
+            payload_schema=schema,
+            sensitivity=Sensitivity.PERSONAL,
+        )
+        for verb, text in verbs.items()
+    ]
+
+
+LOCAL_EVENTS = {
+    "commit_made": "A commit was made in a local repo.",
+    "branch_switched": "A local worktree switched branch.",
+    "merged": "A merge happened in a local repo.",
+    "rebased": "A rebase finished in a local repo.",
+    "pulled": "A pull updated a local branch.",
+}
+GITHUB_EVENTS = {
+    "pr_opened": "A pull request involving the user was opened.",
+    "pr_updated": "A pull request's title, draft state or head commit changed.",
+    "pr_merged": "A pull request was merged.",
+    "pr_closed": "A pull request was closed without merging.",
+    "pr_reopened": "A pull request was reopened.",
+    "issue_opened": "An issue involving the user was opened.",
+    "issue_updated": "An issue's title changed.",
+    "issue_closed": "An issue was closed.",
+    "issue_reopened": "An issue was reopened.",
+    "review_requested": "Someone asked the user to review a pull request.",
+    "review_submitted": "Someone submitted a review on a pull request involving the user.",
+    "checks_failed": "Checks on a pull request's head commit failed.",
+    "checks_passed": "Checks on a pull request's head commit passed.",
+    "commented": "New comments arrived on an issue or pull request (count, not text).",
+}
+
+
+def _tool(
+    name: str,
+    description: str,
+    properties: dict[str, Any],
+    required: list[str],
+    effect: ToolEffect,
+    *,
+    threshold: float,
+    reversible: bool = True,
+) -> ToolDecl:
+    return ToolDecl(
+        name=f"{APP}.{name}",
+        description=description,
+        input_schema=_object(properties, required),
+        effect=effect,
+        reversible=reversible,
+        default_threshold=threshold,
+    )
+
+
+_PR = {"repo": _REPO, "number": _N}
+MANIFEST = AppManifest(
+    app=APP,
+    version=VERSION,
+    display_name="Git & GitHub",
+    emits=(*_events(LOCAL, LOCAL_EVENTS), *_events(ITEM, GITHUB_EVENTS)),
+    tools=(
+        _tool(
+            "draft_review_comment",
+            "Add a comment to the user's pending review on a pull request (only they see it "
+            "until they submit). With path and line it is a line comment.",
+            {**_PR, "body": _S, "path": _S, "line": _N},
+            ["repo", "number", "body"],
+            ToolEffect.CREATE,
+            threshold=0.5,
+        ),
+        _tool(
+            "discard_draft_review",
+            "Delete the pending review this connector created on a pull request.",
+            _PR,
+            ["repo", "number"],
+            ToolEffect.DELETE,
+            threshold=0.7,
+            reversible=False,
+        ),
+        _tool(
+            "pr_status",
+            "A pull request's state, head, checks and reviews, now.",
+            _PR,
+            ["repo", "number"],
+            ToolEffect.NONE,
+            threshold=0.0,
+        ),
+    ),
+)
