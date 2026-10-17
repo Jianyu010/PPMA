@@ -567,6 +567,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `--synthetic` marks the run's data as made up, which the cassette's header records (`synthetic`;
   a real run reusing it makes it real). `replay` still names its cassette; the fake profile still
   needs one to record. `make soak` passes `--synthetic`.
+- 2026-10-17 — **Backup and export in the app (#464, ADR-0035)**: gear → *Backup and export*.
+  *Export as zip* downloads `/_local/export` as the owner and says the zip is not encrypted;
+  *Automatic backup* shows the last run (worked, or failed with why and which copy stands) and the
+  location from `/_local/status`'s `backup`, and whether it shares a disk with the data
+  directory. The desktop app's *Move to another disk…* (folder picker, `desktop/backup.js`) puts
+  the backup in `<picked>/ppma-backup`, writes `backup_dir` into `desktop.json` and restarts the
+  sidecar (the old folder comes back if PPMA does not start). Preview shows no backup and exports
+  nothing. Restore stays `ppma restore` (server stopped). No contract change.
 
 ## 3. Read before working
 

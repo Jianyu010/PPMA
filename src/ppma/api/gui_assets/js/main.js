@@ -3,6 +3,7 @@
 
 import { onSourceChange, setSetupToken, sources } from "./client.js";
 import { renderApps } from "./apps.js";
+import { renderBackup } from "./backup.js";
 import { fill, h, icon } from "./dom.js";
 import { renderFeed } from "./feed.js";
 import { renderImport } from "./imports.js";
@@ -14,6 +15,7 @@ const PAGES = {
   apps: { title: "Link your apps", render: renderApps },
   privacy: { title: "Privacy", render: renderPrivacy },
   import: { title: "Import", render: renderImport },
+  backup: { title: "Backup and export", render: renderBackup },
 };
 
 async function boot() {
@@ -60,6 +62,7 @@ async function boot() {
     menuItem("link", "Link your apps", "Connect apps through the bridge", () => openSheet("apps")),
     menuItem("shield", "Privacy", "What apps and engines may see", () => openSheet("privacy")),
     menuItem("import", "Import", "Bring in what you already have", () => openSheet("import")),
+    menuItem("archive", "Backup and export", "Keep a copy, take your data out", () => openSheet("backup")),
   );
 
   function menuItem(iconName, label, sub, onclick) {
