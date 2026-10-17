@@ -29,7 +29,6 @@ from ppma_contracts.memory import (
     Statement,
     StatementOrigin,
 )
-
 from ppma_contracts.standard import UI_DELIVER_BRIEF, UI_NOTIFY
 
 ENTRIES_PREFIX = "surface/entries/"
