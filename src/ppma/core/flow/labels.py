@@ -1,0 +1,113 @@
+"""Sensitivity labels from provenance (ADR-0033 decisions 1-3).
+
+An event's labels come from the owner's setting for its type in the space, else from its app's
+manifest, else it is unlabelled, which counts as every sensitive label. An entry's sources are
+the events that shaped it (``Entry.shaped_by``) plus those of every entry it links to,
+transitively; an entry stored before ``shaped_by`` existed is an unknown source. Pure: the
+caller hands in the manifests and the owner's labels.
+"""
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+
+from ppma.core.surface.entry import UNKNOWN_SOURCE, Entry, EventSource
+from ppma_contracts.manifest import AppManifest
+
+GENERAL = "general"
+"""The label that needs no clearance."""
+
+SENSITIVE = frozenset({"health", "financial", "personal"})
+"""What an unlabelled source counts as: every label that does need a clearance."""
+
+Pair = tuple[str | None, str]
+"""``(source app, label)``: one piece of a flow. The app is ``None`` when PPMA does not know it."""
+
+
+@dataclass(frozen=True, slots=True)
+class Labeller:
+    """Resolves event sources to labels from the manifests and the owner's labels."""
+
+    manifests: Mapping[str, AppManifest]
+    owner_labels: Mapping[str, str]
+
+    def labels(self, source: EventSource) -> frozenset[str]:
+        """The labels one source carries; unlabelled or unknown counts as ``SENSITIVE``."""
+        if source.type is not None:
+            owned = self.owner_labels.get(source.type)
+            if owned is not None:
+                return frozenset({owned})
+            manifest = self.manifests.get(source.app) if source.app is not None else None
+            if manifest is not None:
+                for declared in manifest.emits:
+                    if declared.type == source.type and declared.sensitivity is not None:
+                        return frozenset({declared.sensitivity.value})
+        return SENSITIVE
+
+    def pairs(self, sources: Iterable[EventSource]) -> frozenset[Pair]:
+        """Every ``(app, label)`` the sources carry, ``general`` included."""
+        return frozenset((source.app, label) for source in sources for label in self.labels(source))
+
+    def sensitivity(self, sources: Iterable[EventSource]) -> frozenset[str]:
+        """The union of the sources' labels (what an engine must be cleared for)."""
+        found: set[str] = set()
+        for source in sources:
+            found |= self.labels(source)
+        return frozenset(found)
+
+
+def entry_sources(entries: Mapping[str, Entry], ids: Iterable[str]) -> frozenset[EventSource]:
+    """The sources of the entries ``ids`` name and of everything they link to, transitively.
+
+    An id naming no entry, or an entry with no or an empty ``shaped_by`` record, contributes the
+    unknown source: what PPMA cannot trace counts as sensitive.
+    """
+    found: set[EventSource] = set()
+    seen: set[str] = set()
+    todo = list(ids)
+    while todo:
+        entry_id = todo.pop()
+        if entry_id in seen:
+            continue
+        seen.add(entry_id)
+        entry = entries.get(entry_id)
+        if entry is None or not entry.shaped_by:
+            # Nothing traced (no record, or an empty one) is not nothing carried: fail closed.
+            found.add(UNKNOWN_SOURCE)
+            continue
+        found.update(entry.shaped_by)
+        todo.extend(link.to for link in entry.links)
+    return frozenset(found)
+
+
+def sorted_sources(entries: Mapping[str, Entry], ids: Iterable[str]) -> tuple[EventSource, ...]:
+    """``entry_sources`` in a stable order, for an actor that carries them onto entries."""
+    return tuple(
+        sorted(
+            entry_sources(entries, ids), key=lambda source: (source.app or "", source.type or "")
+        )
+    )
+
+
+def flow_of(
+    labeller: Labeller,
+    entries: Mapping[str, Entry],
+    *,
+    bound: Iterable[str],
+    woke: Iterable[str] = (),
+    surface: Iterable[str] = (),
+    also: Iterable[EventSource] = (),
+) -> frozenset[Pair]:
+    """The flow of something PPMA sends (ADR-0033 decision 3).
+
+    The entries it is ``bound`` to (its ``about`` and premises) and the entries that ``woke``
+    the decision; when it binds nothing, the whole ``surface`` the decision saw stands in.
+    ``also`` adds sources no entry holds: the answers the decision saw, a plan's install-time flow.
+    """
+    ids = list(bound) or list(surface)
+    return labeller.pairs((*entry_sources(entries, [*ids, *woke]), *also))
+
+
+def active_sources(entries: Mapping[str, Entry]) -> frozenset[EventSource]:
+    """The sources of every active entry and what they link to: both surfaces, as a model that
+    is shown them whole sees them."""
+    return entry_sources(entries, [e.entry_id for e in entries.values() if e.active])

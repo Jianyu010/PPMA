@@ -103,3 +103,152 @@ async def test_apps_routes_are_live_owner_only_and_local(
             app, "GET", "/_local/apps", headers=headers, client=("192.168.1.5", 123)
         )
         assert result.status == 403
+
+
+@pytest.mark.anyio
+async def test_apps_router_remains_usable_without_observer(tmp_path: Path) -> None:
+    from fastapi import FastAPI
+    from ppma_bridge.service import BridgeService
+
+    from ppma.api.apps import apps_router
+
+    service = BridgeService(tmp_path / "links.json", tmp_path / "discovery")
+    app = FastAPI()
+    app.include_router(apps_router(service, []))
+    result = await helpers.request(app, "GET", "/_local/apps", headers={"host": "localhost"})
+    assert result.status == 200
+    assert result.json() == []
+
+
+@pytest.mark.anyio
+async def test_post_link_reports_the_recorded_stream_status(tmp_path: Path) -> None:
+    """A just-linked card agrees with the next GET although the bridge reports metadata only."""
+    from datetime import UTC, datetime
+
+    from fastapi import FastAPI
+    from ppma_bridge.models import AppCandidate, AppLink, LinkRequest
+
+    from ppma.api.apps import apps_router
+
+    class MetadataOnly:
+        """An app service that never probes the app, as the bridge's does."""
+
+        def __init__(self, card: AppLink) -> None:
+            self._card = card
+
+        async def available(self) -> list[AppCandidate]:
+            return []
+
+        async def list_links(self) -> list[AppLink]:
+            return [self._card.model_copy(deep=True)]
+
+        async def link(self, selection: LinkRequest, ppma_url: str, owner: str) -> AppLink:
+            return self._card.model_copy(deep=True)
+
+        async def unlink(self, app_id: str, ppma_url: str, owner: str) -> None:
+            return None
+
+    built = helpers.build_app(tmp_path)
+    runtime = built.runtime
+    await runtime.start()
+    try:
+        await runtime.liveness.stop()  # Drive the observer explicitly.
+        runtime.delivery._streams[("me", "notes")] = 1
+        await runtime.liveness.poll()
+        card = AppLink(
+            app_id="notes",
+            name="Notes",
+            shares=[],
+            status_detail="Linked; waiting for the App command stream.",
+            contract_version="0.1",
+            linked_at=datetime.now(UTC),
+        )
+        app = FastAPI()
+        app.include_router(apps_router(MetadataOnly(card), [], liveness=runtime.liveness))
+        headers = {"host": "localhost"}
+        posted = await helpers.request(
+            app,
+            "POST",
+            "/_local/apps",
+            headers={**headers, **helpers.JSON_HEADERS},
+            body=helpers.json_body({"candidate_id": "notes"}),
+        )
+        listed = await helpers.request(app, "GET", "/_local/apps", headers=headers)
+        assert posted.status == 201
+        assert posted.json()["status"] == "connected"
+        assert posted.json() == listed.json()[0]
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_a_failed_ledger_read_degrades_a_card_instead_of_the_route(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A transient ledger read costs a card its freshness, not the Apps page its answer (F11)."""
+    from datetime import UTC, datetime
+    from typing import Any
+
+    from fastapi import FastAPI
+    from ppma_bridge.models import AppCandidate, AppLink, LinkRequest
+
+    from ppma.api.apps import apps_router
+
+    card = AppLink(
+        app_id="notes",
+        name="Notes",
+        shares=[],
+        status_detail="Linked; waiting for the App command stream.",
+        contract_version="0.1",
+        linked_at=datetime.now(UTC),
+    )
+
+    class MetadataOnly:
+        """An app service that never probes the app, as the bridge's does."""
+
+        async def available(self) -> list[AppCandidate]:
+            return []
+
+        async def list_links(self) -> list[AppLink]:
+            return [card.model_copy(deep=True)]
+
+        async def link(self, selection: LinkRequest, ppma_url: str, owner: str) -> AppLink:
+            return card.model_copy(deep=True)
+
+        async def unlink(self, app_id: str, ppma_url: str, owner: str) -> None:
+            return None
+
+    built = helpers.build_app(tmp_path)
+    runtime = built.runtime
+    await runtime.start()
+    try:
+        await runtime.liveness.stop()  # Drive the observer explicitly.
+        runtime.delivery._streams[("me", "notes")] = 1
+        await runtime.liveness.poll()
+        app = FastAPI()
+        app.include_router(apps_router(MetadataOnly(), [], liveness=runtime.liveness))
+        headers = {"host": "localhost"}
+        listed = await helpers.request(app, "GET", "/_local/apps", headers=headers)
+        assert listed.status == 200
+        assert listed.json()[0]["status"] == "connected"
+
+        async def unavailable(*args: Any, **kwargs: Any) -> Any:
+            raise OSError("the ledger is unavailable")
+
+        monkeypatch.setattr(runtime.liveness.ledger, "read", unavailable)
+        degraded = await helpers.request(app, "GET", "/_local/apps", headers=headers)
+        assert degraded.status == 200
+        # The bridge's own metadata stands when the projection cannot be read.
+        assert degraded.json()[0]["status"] == "disconnected"
+        posted = await helpers.request(
+            app,
+            "POST",
+            "/_local/apps",
+            headers={**headers, **helpers.JSON_HEADERS},
+            body=helpers.json_body({"candidate_id": "notes"}),
+        )
+        assert posted.status == 201, "a link that happened is not reported as failed"
+        assert posted.json()["status"] == "disconnected"
+    finally:
+        await runtime.stop()

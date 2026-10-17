@@ -119,6 +119,10 @@ def test_fake_connector_link_status_disconnect_recover_unlink(
     )
     connector.connect()
     card(owner, connector.app_id, "connected")
+    # The reader was healthy through the outage and the reconnect. Unlink revokes the credential
+    # first, which ends the open stream on purpose, so a stream error after this point is the
+    # teardown the test asked for, not a fixture failure.
+    assert not connector.errors
     unlinked = owner.delete(f"/_local/apps/{connector.app_id}")
     assert unlinked.status_code == 204, unlinked.text
     assert all(link["app_id"] != connector.app_id for link in owner.get("/_local/apps").json())
@@ -133,7 +137,6 @@ def test_fake_connector_link_status_disconnect_recover_unlink(
         )
     assert response.status_code == 401
     assert connector.connection is None
-    assert not connector.errors
 
 
 def test_suite_native_app_links_reports_fact_and_unlinks(owner: httpx.Client) -> None:

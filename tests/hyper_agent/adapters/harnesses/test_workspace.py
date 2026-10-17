@@ -1,0 +1,161 @@
+"""``WorkspaceHarness``: a mission runs in its own process, made for its workspace (#164).
+
+The answer's files become artifacts; the mission ask is the one ``AskHarness`` puts, with the
+workspace framing. A mission past its wall time is killed with everything it started: the agent
+here is ``ClaudeCodeAgent`` over a stand-in ``claude`` script (no real CLI, invariant 12) that
+starts a grandchild and sleeps.
+"""
+
+import asyncio
+import os
+import subprocess
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from ppma.bootstrap.wiring import MISSION_TOOLS
+from ppma.hyper_agent.adapters.agents._sandbox import SandboxUnavailable, confined
+from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.adapters.harnesses.ask import FRAMING
+from ppma.hyper_agent.adapters.harnesses.workspace import WorkspaceHarness
+from ppma.hyper_agent.ports import Budget, DispatchEnvelope, DispatchOutcome
+from ppma.hyper_agent.ports.ask import Agent
+from ppma.missions.worker import run_dispatch
+
+NOW = datetime(2026, 10, 17, 9, 0, tzinfo=UTC)
+
+
+def _clock() -> datetime:
+    return NOW
+
+
+def _envelope(workspace: Path, seconds: int = 60) -> DispatchEnvelope:
+    return DispatchEnvelope(
+        dispatch_id="d-1",
+        goal="Summarise the week's runs into a file",
+        completion_criteria=(),
+        context=(),
+        tool_scope=(),
+        budget=Budget(max_wall_seconds=seconds),
+        deadline=None,
+        stop_conditions=(),
+        workspace=workspace,
+    )
+
+
+def test_the_answer_s_files_become_artifacts_of_an_agent_made_for_the_workspace(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "summary.md").write_text("three runs")
+    agent = FakeAgent(
+        {
+            "mission.run": {
+                "outcome": "completed",
+                "report": "Wrote the summary.",
+                "artifacts": [{"path": "summary.md", "description": "the week's runs"}],
+            }
+        },
+        clock=_clock,
+    )
+    made_for: list[Path] = []
+
+    def agent_for(workspace: Path) -> Agent:
+        made_for.append(workspace)
+        return agent
+
+    harness = WorkspaceHarness(agent_for, clock=_clock)
+    result = asyncio.run(run_dispatch(harness, _envelope(tmp_path), clock=_clock))
+
+    assert made_for == [tmp_path]
+    assert result.outcome is DispatchOutcome.COMPLETED
+    assert [(a.path, a.description) for a in result.artifacts] == [
+        (Path("summary.md"), "the week's runs")
+    ]
+    assert result.provenance.adapter == "workspace:fake"
+    request = agent.requests[-1]
+    assert request.task == "mission.run"
+    assert request.instructions.startswith(FRAMING)
+    assert "current directory" in request.instructions
+    assert "artifacts" in request.shape.schema["properties"]  # type: ignore[union-attr]
+
+
+def test_a_file_outside_the_workspace_fails_the_mission(tmp_path: Path) -> None:
+    agent = FakeAgent(
+        {"mission.run": {"outcome": "completed", "artifacts": [{"path": "../escape"}]}},
+        clock=_clock,
+    )
+    harness = WorkspaceHarness(lambda _: agent, clock=_clock)
+    result = asyncio.run(run_dispatch(harness, _envelope(tmp_path), clock=_clock))
+    assert result.outcome is DispatchOutcome.FAILED
+    assert result.artifacts == ()
+
+
+_FAKE_CLAUDE = """#!/bin/sh
+sleep 60 &
+echo $$ $! > "$PWD/pids"
+wait
+"""
+
+
+def _sandbox_for(workspace: Path):  # type: ignore[no-untyped-def]
+    """The mission sandbox when this host has one, else none (the kill is what is tested)."""
+    try:
+        probe = confined(("true",), (), writable=(workspace,), environ={})
+        usable = subprocess.run(probe, capture_output=True, check=False).returncode == 0
+    except SandboxUnavailable:
+        usable = False
+
+    def sandbox(
+        argv: Sequence[str], hidden: Sequence[Path], *, environ: Mapping[str, str]
+    ) -> tuple[str, ...]:
+        if not usable:
+            return tuple(argv)
+        return confined(argv, hidden, writable=(workspace,), environ={})
+
+    return sandbox
+
+
+def _gone(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+@pytest.mark.anyio
+async def test_a_mission_past_its_wall_time_is_killed_with_what_it_started(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    script = tmp_path / "bin" / "claude"
+    script.parent.mkdir()
+    script.write_text(_FAKE_CLAUDE)
+    script.chmod(0o755)
+
+    def agent_for(path: Path) -> Agent:
+        return ClaudeCodeAgent(
+            command=str(script),
+            clock=_clock,
+            hidden=(),
+            cwd=path,
+            tools=MISSION_TOOLS,
+            environ={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+            sandbox=_sandbox_for(path),
+        )
+
+    harness = WorkspaceHarness(agent_for, clock=_clock)
+    result = await run_dispatch(harness, _envelope(workspace, seconds=1))
+
+    assert result.outcome is DispatchOutcome.TIMED_OUT
+    pids = [int(pid) for pid in (workspace / "pids").read_text().split()]
+    assert len(pids) == 2  # the stand-in CLI and the process it started
+    for _ in range(100):  # an orphan is reaped by init a moment after it dies
+        if all(_gone(pid) for pid in pids):
+            break
+        await asyncio.sleep(0.02)
+    assert all(_gone(pid) for pid in pids)

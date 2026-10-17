@@ -17,13 +17,14 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from ppma.core.asking import Cost
 from ppma.core.decisions import BasisRef, DecisionKind, Delta
-from ppma.core.ingestor.applying import USER_REQUEST, Pending
+from ppma.core.ingestor.applying import USER_REQUEST, Pending, UnplacedEvent
 from ppma.core.ingestor.surfaces import Surfaces, entry_key, wake_key
 from ppma.core.skeleton.links import node_key, skeleton_deltas
 from ppma.core.skeleton.nodes import Node, decision_node, entry_node, event_node
 from ppma.core.surface.entry import AwareUtc, Entry
 from ppma.core.surface.primitives import Actor
 from ppma.storage.ports.read import StateReader
+from ppma_contracts.base import RESERVED_NAMESPACES
 from ppma_contracts.envelope import Message
 
 TIMER_PREFIX = "scheduler/timers/"
@@ -34,6 +35,18 @@ UNPLACED_WAKE = "unplaced"
 UNPLACED_REF_PREFIX = "unplaced:"
 """Wake ref of an entry that became unplaced in this commit: the one wake the Core tells the user
 on (rule 12). The Commander's ``wakes.UNPLACED_REF_PREFIX`` reads it."""
+EVENT_APP_REF_PREFIX = "from:"
+"""Wake ref of an app an event of this commit came in: where the user may be told about it
+(ADR-0033 amendment 1). The Commander's ``wakes.EVENT_APP_REF_PREFIX`` reads it."""
+
+
+def event_app_refs(messages: Iterable[Message]) -> tuple[str, ...]:
+    """``from:<app>`` for each app the messages came in, once; never a reserved namespace
+    (``ppma``'s own reports name no app the user can be told in)."""
+    apps = (
+        m.source.app for m in messages if m.source.app and m.source.app not in RESERVED_NAMESPACES
+    )
+    return tuple(dict.fromkeys(f"{EVENT_APP_REF_PREFIX}{app}" for app in apps))
 
 
 def until_timer_id(entry_id: str) -> str:
@@ -77,9 +90,9 @@ class Replay:
     """Basis refs computed over the entries as they stand after applying (trim's ``size``)."""
     may_wake: bool = True
     """False during batch intake: the facade wakes the Commander once when the batch ends."""
-    unplaced: tuple[Message, Actor, tuple[str, ...]] | None = None
-    """An app event, its actor and what jurisdiction said it presupposes that PPMA has no record
-    of (rule 12, #262); the run marks the entries it created."""
+    unplaced: UnplacedEvent | None = None
+    """An app event jurisdiction said presupposes something PPMA has no record of (rule 12,
+    #262); the run marks the entries it created and applies no verb to an existing entry."""
 
 
 @dataclass(frozen=True)
@@ -218,6 +231,7 @@ async def build(
             *changed,
             *(message.id for message in replay.events),
             *(f"{UNPLACED_REF_PREFIX}{entry_id}" for entry_id in newly_unplaced),
+            *event_app_refs(replay.events),
         )
         wake = WakeNote(kinds=tuple(kinds), refs=refs, at=now)
         deltas.append(Delta(key=wake_key(replay.decision_id), value=wake.model_dump(mode="json")))
