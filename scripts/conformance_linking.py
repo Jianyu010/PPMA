@@ -74,16 +74,19 @@ def serving(address: str, child: subprocess.Popen[bytes]) -> bool:
 
 def start_suite_app(
     suite: Path, env: dict[str, str], root: Path, log: BinaryIO, flags: int
-) -> tuple[subprocess.Popen[bytes], str]:
+) -> tuple[subprocess.Popen[bytes], str] | None:
     """Start the suite Health App on a port it really bound, retrying one lost to a race.
 
     ``free_port()`` releases the port as soon as it closes the socket, so another process can
     take it before the App binds; the App then exits instead of serving. Retry on a fresh port
-    rather than letting the tests wait out a stream-loss timeout against nobody.
+    rather than letting the tests wait out a stream-loss timeout against nobody. Returns ``None``
+    when the App cannot serve, with the reason in ``log`` so the runner reports it like any other
+    failed start instead of a traceback that hides the App's own output.
     """
     python = suite / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     if not python.is_file():
-        raise RuntimeError("The suite needs its installed Python environment.")
+        log.write(b"The suite needs its installed Python environment.\n")
+        return None
     for _ in range(BIND_ATTEMPTS):
         port = free_port()
         address = f"http://127.0.0.1:{port}"
@@ -109,7 +112,8 @@ def start_suite_app(
         if serving(address, child):
             return child, address
         stop(child)
-    raise RuntimeError("The suite App did not serve on any free port; see servers.log.")
+    log.write(b"The suite App did not serve on any free port; see its output above.\n")
+    return None
 
 
 def run(root: Path, suite: Path | None, log: BinaryIO) -> int:
@@ -165,7 +169,10 @@ def run(root: Path, suite: Path | None, log: BinaryIO) -> int:
         if backend is None:
             return 1
         if suite is not None:
-            app, address = start_suite_app(suite, env, root, log, flags)
+            started = start_suite_app(suite, env, root, log, flags)
+            if started is None:
+                return 1
+            app, address = started
             children.append(app)
             env["PPMA_CONFORMANCE_SUITE_HEALTH_URL"] = address
         return subprocess.call(
