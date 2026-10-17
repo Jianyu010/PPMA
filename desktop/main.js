@@ -296,8 +296,10 @@ function createTray() {
         { label: `Running on 127.0.0.1:${PORT}${sidecar ? ` (${AUTH} auth)` : " (attached)"}`, enabled: false },
         { label: versionLabel(INSTALL), enabled: false },
         process.platform !== "win32" && {
-          label: updating ? "Updating PPMA…" : updateLabel(INSTALL),
-          enabled: !updating && fs.existsSync(INSTALLER),
+          // Only for the PPMA this shell started: quitting the app does not stop an attached one,
+          // which would keep running from the environment the installer replaces.
+          label: updating ? "Updating PPMA…" : sidecar ? updateLabel(INSTALL) : "Update (quit the attached PPMA first)",
+          enabled: !updating && sidecar !== null && fs.existsSync(INSTALLER),
           click: updatePpma,
         },
         // Login items are a macOS/Windows API; Linux autostart (XDG) is not wired yet.
@@ -329,24 +331,29 @@ let updating = false;
  * left behind. install.log holds the last update's output only.
  */
 async function updatePpma() {
-  if (updating) return;
+  if (updating || sidecar === null) return;
   updating = true; // before the dialog, so a second click cannot start a second installer
-  refreshTray();
-  const { response } = await dialog.showMessageBox({
-    type: "question",
-    buttons: ["Update and restart", "Cancel"],
-    defaultId: 0,
-    cancelId: 1,
-    message: updateLabel(INSTALL).replace("…", "?"),
-    detail:
-      `Installed: ${versionLabel(INSTALL)}.\n` +
-      "PPMA quits, installs, and opens again in a minute or two. Your data and settings are kept.",
-  });
   const failed = (detail) => {
     updating = false;
     refreshTray();
-    if (detail) dialog.showMessageBox({ type: "error", message: "PPMA couldn't update.", detail });
+    if (detail) dialog.showMessageBox({ type: "error", message: "PPMA couldn't update.", detail }).catch(() => {});
   };
+  let response;
+  try {
+    refreshTray();
+    ({ response } = await dialog.showMessageBox({
+      type: "question",
+      buttons: ["Update and restart", "Cancel"],
+      defaultId: 0,
+      cancelId: 1,
+      message: updateLabel(INSTALL).replace("…", "?"),
+      detail:
+        `Installed: ${versionLabel(INSTALL)}.\n` +
+        "PPMA quits, installs, and opens again in a minute or two. Your data and settings are kept.",
+    }));
+  } catch (error) {
+    return failed(String(error?.message ?? error));
+  }
   if (response !== 0) return failed(null);
   const logPath = path.join(app.getPath("logs"), "install.log");
   let script = null;
