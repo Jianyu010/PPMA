@@ -112,6 +112,7 @@ class BridgeProcess:
                 "LANG",
                 "LC_ALL",
                 "PPMA_NATIVE_DIR",
+                "PPMA_GOOGLE_PROXY",
                 "HTTP_PROXY",
                 "HTTPS_PROXY",
                 "ALL_PROXY",
