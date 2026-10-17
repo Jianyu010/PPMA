@@ -166,6 +166,8 @@ def _entry_line(entry: Entry) -> dict[str, Any]:
         line["reason"] = entry.lifecycle.reason
     if entry.unplaced is not None:
         line["unplaced"] = entry.unplaced.presupposes
+        if entry.unplaced.app is not None:
+            line["came_in"] = entry.unplaced.app
     return line
 
 

@@ -93,8 +93,8 @@ def render_tools(manifests: Mapping[str, AppManifest], usage: Mapping[str, str])
         "apps": apps,
         "standard_commands": standard,
         "note": (
-            "Every app listed accepts the standard commands; `target` is the app id and `type` "
-            "the tool or standard command name."
+            "Every app listed accepts the standard commands; `target` is always the app id, "
+            "never a command name, and `type` the tool or standard command name."
         ),
     }
     return json.dumps(block, ensure_ascii=False, sort_keys=True)
@@ -110,6 +110,12 @@ def check_command(
     """
     manifest = manifests.get(target)
     if manifest is None:
+        if target in STANDARD_TYPES or target.partition(".")[0] in RESERVED_NAMESPACES:
+            # #428: the command went into `target`; say so, so the next wake can fix it
+            return (
+                f"no app '{target}' is registered: `target` is an app id from TOOLS, "
+                f"and '{target}' is a command (`type`)"
+            )
         return f"no app '{target}' is registered"
     standard = STANDARD_TYPES.get(type_)
     if (
