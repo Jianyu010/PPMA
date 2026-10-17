@@ -4,14 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
 
-@pytest.mark.parametrize(("name", "job"), [("ci.yml", "check"), ("hygiene.yml", "hygiene")])
-def test_checkout_network_preflight_is_bounded_and_precedes_fetch(name: str, job: str) -> None:
+def _assert_checkout_network_preflight(name: str, job: str) -> None:
     source = (WORKFLOWS / name).read_text(encoding="utf-8")
     marker = "- name: GitHub connectivity preflight"
     checkout = "- uses: actions/checkout@v7"
@@ -27,6 +24,14 @@ def test_checkout_network_preflight_is_bounded_and_precedes_fetch(name: str, job
     assert "exit 1" not in preflight
     assert f"  {job}:\n" in source
     assert "fetch-depth: 0" in source
+
+
+def test_ci_checkout_network_preflight() -> None:
+    _assert_checkout_network_preflight("ci.yml", "check")
+
+
+def test_hygiene_checkout_network_preflight() -> None:
+    _assert_checkout_network_preflight("hygiene.yml", "hygiene")
 
 
 def test_gate_merger_wakes_only_for_pr_success_and_existing_explicit_paths() -> None:
