@@ -186,10 +186,9 @@ class Ingestor:
         notes.extend(f"unplaced: {line}" for line in answer.unplaced)
         fallback = (message, actor) if message.type == USER_REQUEST else None
         said = "; ".join(record.text for record in extracted.records if record.text.strip())
+        presupposes = tuple(line.strip() for line in answer.unplaced if line.strip())
         unplaced = (
-            UnplacedEvent(message, actor, tuple(answer.unplaced), said or summary)
-            if answer.unplaced
-            else None
+            UnplacedEvent(message, actor, presupposes, said or summary) if presupposes else None
         )
         return await runner.finish(
             surfaces,

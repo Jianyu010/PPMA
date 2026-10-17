@@ -336,7 +336,7 @@ async def test_a_ui_command_may_name_the_unplaced_entry_as_its_premise(tmp_path:
                     "target": "notes",
                     "type": UI_ASK,
                     "args": {"question": "I have no record of this invitation. Is it on?"},
-                    "about": ids,
+                    "about": [],
                     "premises": ids,
                     "confidence": 0.8,
                     "reason": "only the user knows",
@@ -442,3 +442,36 @@ async def test_the_episode_of_an_unplaced_response_says_what_the_event_said(
         body = notice.payload["body"]
         assert body.count("no record of") == 1
         assert PRESUPPOSES in body
+
+
+@pytest.mark.anyio
+async def test_a_blank_unplaced_answer_changes_nothing(tmp_path: Path) -> None:
+    """``unplaced: [" "]`` names nothing: the event is placed, and its reinforce still applies."""
+
+    def jurisdiction(request: AskRequest) -> dict[str, Any]:
+        existing = [e["id"] for e in v0.surface_entries(request)]
+        if not existing:
+            return v0.jurisdiction(v0.observe(0, confidence=0.8))
+        reinforce = {"verb": "reinforce", "args": {"entry": existing[0], "record": 0}}
+        return {"apply": [{**reinforce, "reason": "more"}], "deviations": [], "unplaced": [" "]}
+
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract(v0.record("Tennis with Alex")),
+            "ingest.jurisdiction": jurisdiction,
+            "command.decide": v0.SILENT_DECIDE,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Tennis"}))
+
+        async def evidence(count: int) -> bool:
+            entries = await v0.records(app, "surface/entries/")
+            return any(len(e["evidence"]) == count for e in entries.values())
+
+        await v0.wait_for(lambda: evidence(1))
+        await v0.post(app, v0.event(REPLY, payload={"text": "2pm works"}))
+        await v0.wait_for(lambda: evidence(2))
+        assert not await _unplaced_entries(app)

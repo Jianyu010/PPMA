@@ -80,6 +80,8 @@ class _Assembly:
             if entry.active and entry.unplaced is not None
         }
         self.woken_unplaced = tuple(ref for ref in woke_by.plain_refs if ref in self.unplaced)
+        self.told: set[str] = set()
+        """Unplaced entries an issued ``ui.*`` command names in ``about`` or ``premises``."""
 
     def bind(self, ids: Iterable[str]) -> tuple[str, ...]:
         """The ``about`` ids that name an entry of the space, recorded for the basis."""
@@ -162,6 +164,9 @@ class _Assembly:
         if reason is not None:
             self.miss(ref, reason)
             return False
+        if to_user:
+            named = (*answered.about, *answered.premises)
+            self.told.update(entry_id for entry_id in named if entry_id in self.unplaced)
         self.commands.append(
             CommandDraft(
                 target=answered.target,
@@ -258,15 +263,9 @@ class _Assembly:
     def tell_unplaced(self) -> None:
         """Rule 12: a ``ui.notify`` for each entry that became unplaced in the commit that woke us
         (never again on a later wake) and that no ``ui.*`` command names."""
-        told = {
-            entry_id
-            for draft in self.commands
-            if draft.type.startswith(UI_PREFIX)
-            for entry_id in draft.about
-        }
         by_app: dict[str, list[str]] = {}
         for entry_id in self._woke_by.newly_unplaced:
-            if entry_id not in self.unplaced or entry_id in told:
+            if entry_id not in self.unplaced or entry_id in self.told:
                 continue
             app = self.unplaced[entry_id].app
             if app is None or app not in self._view.manifests:

@@ -142,6 +142,16 @@ class Applications:
         return found
 
 
+def touches_existing(verb: Verb) -> bool:
+    """Whether ``verb`` may change an entry other than the one it creates: it takes an entry, or
+    one of its effects targets anything but ``$new`` (rule 12 keeps only verbs that do neither)."""
+    if any(spec.type == "entry_id" for spec in verb.args):
+        return True
+    return any(
+        "entry_id" in effect.args and effect.args["entry_id"] != "$new" for effect in verb.effects
+    )
+
+
 def apply_all(
     entries: Entries,
     pending: Sequence[Pending],
@@ -165,7 +175,7 @@ def apply_all(
         if verb is None:
             results.append(Dropped(item.application.verb, "not a registered verb"))
             continue
-        if new_only and any(spec.type == "entry_id" for spec in verb.args):
+        if new_only and touches_existing(verb):
             results.append(Dropped(item.application.verb, RULE_12_DROP))
             continue
         for spec in verb.args:
