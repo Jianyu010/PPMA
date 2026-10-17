@@ -4,13 +4,20 @@
 # - check: tier 1 (`make check`) on main, reusing ci.yml.
 # - soak: the live-model soak (`make soak`, #330) on main (ADR-0021 Amendment 3 point 3, #442).
 #   OFF until the owner turns it on: the repository variable SOAK_NIGHTLY=true runs it every night;
-#   a dispatch with `soak: true` runs it once. Off, the job only says so and succeeds. Settings
-#   (repository variables, defaults in brackets): SOAK_AGENT [claude-code], SOAK_MODEL
-#   [claude-sonnet-5-5], SOAK_MAX_CALLS [300] (the night's cap on model calls: past it asks are
-#   refused and the night fails on `call_cap`), SOAK_DIR [$HOME/ppma-soak] (reports and cassettes
-#   stay on the box, 30 days; each night is compared with the previous one of the same agent and
-#   model), SOAK_RUNNER (a JSON list of runner labels) [["self-hosted","ppma-gate"]], and for
-#   SOAK_AGENT=openai, SOAK_LLM_BASE_URL. A failed night's summary goes into the issue below.
+#   a dispatch with `soak: true` runs it once. Off, the job only says so and succeeds. The agent is
+#   `openai` through the box's model gateway, with no `claude` login (ADR-0021 Amendment 3 point
+#   3). By default it goes through the csi-relay on 127.0.0.1:18081 (the one the OpenCode reviewer
+#   uses), which adds the API key. Or the owner points SOAK_LLM_BASE_URL at the gateway itself and
+#   puts PPMA_LLM_API_KEY in the ppma-gate runner's environment: this workflow never sets
+#   PPMA_LLM_API_KEY, the job inherits it. Settings (repository variables, defaults in brackets):
+#   SOAK_AGENT [openai], SOAK_LLM_BASE_URL [http://127.0.0.1:18081/v1], SOAK_MODEL [PPMA's
+#   DEFAULT_LLM_MODEL, openai only; unset, the meal photo checks no picture path (a warning says
+#   so): set one that can see pictures; another SOAK_AGENT needs SOAK_MODEL set],
+#   SOAK_MAX_CALLS [300] (the night's cap on model calls: past it asks are refused and the night
+#   fails on `call_cap`), SOAK_DIR [$HOME/ppma-soak] (reports and cassettes stay on the box, 30
+#   days; each night is compared with the previous one of the same agent and model), SOAK_RUNNER
+#   (a JSON list of runner labels) [["self-hosted","ppma-gate"]]. A failed night's summary goes
+#   into the issue below.
 # - report: one `nightly-failure` issue, opened or updated on failure, closed on green
 #   (scripts/ci_nightly.py).
 # The fixture scenario takes were removed with the fixture backend (#278).
@@ -72,14 +79,26 @@ jobs:
         if: ${{ env.SOAK_ON == 'true' }}
         shell: bash
         env:
-          SOAK_AGENT: ${{ vars.SOAK_AGENT || 'claude-code' }}
-          SOAK_MODEL: ${{ vars.SOAK_MODEL || 'claude-sonnet-5-5' }}
+          SOAK_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
+          SOAK_MODEL: ${{ vars.SOAK_MODEL }}
           SOAK_MAX_CALLS: ${{ vars.SOAK_MAX_CALLS || '300' }}
           SOAK_DIR_VAR: ${{ vars.SOAK_DIR }}
-          PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL }}
+          PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
         run: |
           out="${SOAK_DIR_VAR:-$HOME/ppma-soak}"
           mkdir -p "$out"
+          # No SOAK_MODEL: PPMA's own default, named so the report compares like with like. That
+          # default is a gateway model, so it only pairs with the openai agent, and nothing says it
+          # can see pictures: the night's meal photo is then not a check of the picture path.
+          if [ -z "$SOAK_MODEL" ]; then
+            if [ "$SOAK_AGENT" != "openai" ]; then
+              echo "::error::SOAK_AGENT=$SOAK_AGENT needs SOAK_MODEL set to one of its models"
+              exit 2
+            fi
+            SOAK_MODEL=$(uv run ${PPMA_UV_LOCK:---locked} python -c \
+              'from ppma.bootstrap import DEFAULT_LLM_MODEL; print(DEFAULT_LLM_MODEL)')
+            echo "::warning::SOAK_MODEL unset: PPMA's default $SOAK_MODEL; set SOAK_MODEL to a model that can see pictures to check the meal photo"
+          fi
           export PPMA_LLM_MODEL="$SOAK_MODEL"
           set +e
           make soak SOAK_ARGS="--agent $SOAK_AGENT --agent-model $SOAK_MODEL --max-calls $SOAK_MAX_CALLS --out $out" \
