@@ -39,6 +39,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--agent-model", default=None, help="model for claude-code")
     parser.add_argument("--inference", choices=("record", "replay", "live"), default="record")
     parser.add_argument("--cassette", type=Path, default=None, help="default: next to the report")
+    parser.add_argument(
+        "--synthetic",
+        action="store_true",
+        help="the night's data is made up: record next to the report, in the checkout (#463)",
+    )
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="report directory")
     parser.add_argument("--previous", type=Path, default=None, help="default: newest in --out")
     # Above two 120 s asks (one re-ask) plus a lane backoff, so one slow answer is not a stall.
@@ -68,6 +73,7 @@ async def night(args: argparse.Namespace, *, report_path: Path) -> dict[str, Any
             agent_model=args.agent_model,
             inference=args.inference,
             cassette=cassette if args.inference != "live" else None,
+            synthetic=args.synthetic and args.inference == "record",
             # The night's data is synthetic: the engine may see every label (ADR-0033).
             agent_clear=("health", "financial", "personal"),
             max_calls=args.max_calls,

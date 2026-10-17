@@ -8,6 +8,7 @@ an empty one (#461).
 import argparse
 import asyncio
 import logging
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -23,7 +24,7 @@ from ppma.bootstrap.backups import (
     restore_into,
 )
 from ppma.bootstrap.data_dir import DataDir, DataDirInUse, default_data_dir
-from ppma.bootstrap.export import NoDataDir, export_space
+from ppma.bootstrap.export import export_space
 from ppma.bootstrap.trust import TRUST_LEVELS, parse_cleared
 from ppma.bootstrap.wiring import AGENTS
 from ppma.runtime.observe.export import PLAINTEXT_NOTICE
@@ -154,7 +155,22 @@ def main(argv: list[str] | None = None) -> int:
         choices=INFERENCE_MODES,
         help="Live agent calls, or a live agent recorded into / replayed from --cassette.",
     )
-    serve.add_argument("--cassette", type=Path, help="Cassette file to record into or replay from.")
+    serve.add_argument(
+        "--cassette",
+        type=Path,
+        help=(
+            "Cassette file to record into or replay from. record defaults to "
+            "<data dir>/cassettes/<UTC stamp>.json; replay needs it."
+        ),
+    )
+    serve.add_argument(
+        "--synthetic",
+        action="store_true",
+        help=(
+            "With --inference record, the run's data is made up: the cassette may be inside a "
+            "git work tree, and its header says synthetic (default: refused there)."
+        ),
+    )
     serve.add_argument(
         "--cassette-reuse",
         action="store_true",
@@ -202,14 +218,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "serve":
         if args.data_dir is not None and args.profile == "fake":
             parser.error("--data-dir applies to the default path; the fake profile keeps nothing")
-        if args.inference in {"record", "replay"} and args.cassette is None:
-            parser.error("--cassette is required with --inference record or replay")
+        if args.inference == "replay" and args.cassette is None:
+            parser.error("--cassette is required with --inference replay")
+        if args.inference == "record" and args.cassette is None and args.profile == "fake":
+            parser.error("--cassette is required with --inference record on the fake profile")
         if args.backup_dir is not None and args.profile == "fake":
             parser.error("--backup-dir applies to the default path; the fake profile keeps nothing")
         if args.backup_interval <= 0:
             parser.error("--backup-interval must be a positive number of seconds")
         if args.cassette_reuse and args.inference != "record":
             parser.error("--cassette-reuse is only valid with --inference record")
+        if args.synthetic and args.inference != "record":
+            parser.error("--synthetic is only valid with --inference record")
         try:
             agent_clear = parse_cleared(args.agent_clear)
         except ValueError as exc:
@@ -235,6 +255,7 @@ def main(argv: list[str] | None = None) -> int:
             inference=args.inference,
             cassette=args.cassette,
             cassette_reuse=args.cassette_reuse,
+            synthetic=args.synthetic,
             calibration=args.calibration,
             agent=args.agent or ("fake" if args.profile == "fake" else "configured"),
             agent_model=args.agent_model,
@@ -256,7 +277,8 @@ def _export(args: argparse.Namespace) -> int:
         manifest = asyncio.run(
             export_space(args.path, space=args.space, data_dir=args.data_dir, overwrite=args.force)
         )
-    except (NoDataDir, FileExistsError) as exc:
+    # No data, an existing or directory target, unwritable, disk full; a corrupt database.
+    except (OSError, sqlite3.Error) as exc:
         print(f"ppma export: {exc}", file=sys.stderr)
         return 1
     counts = manifest["counts"]

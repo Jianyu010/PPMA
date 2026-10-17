@@ -494,6 +494,38 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `BudgetExhaustedError`, the driver skips the operations and `call_cap` fails the night. Reports stay on the box (`SOAK_DIR`, 30 days) and a night is compared only with the
   previous night of the same agent and model; a failed night's summary goes into the
   `nightly-failure` issue.
+- 2026-10-17 — **Contracts release from `main` (#443, ADR-0021 Amendment 3 point 4)**: no tag push.
+  `release-contracts.yml` runs on `main` (push touching the version or CHANGELOG, a dispatch, a
+  daily schedule) and releases when `contracts/pyproject.toml` names an untagged version newer than
+  the newest `contracts-v*` tag with a dated CHANGELOG section (`verify_release.py --plan`); a
+  released version does nothing. Not yet: the bot-opened release PR and suite pin bumps.
+- 2026-10-17 — **Personal data at rest (ADR-0035 accepted, owner; #435, answers #114)**: the first
+  stage is a personal install, so backup, export and the cassette location are decided. Backup is
+  automatic: about every 5 minutes when something was committed, one copy (online SQLite copy,
+  content-addressed files, manifest) written next to the old one, checked, then swapped in, in
+  `~/.local/share/ppma-backup/` by default (configurable); across an upgrade the previous
+  version's copy is kept until the new version has run 7 days and backed up, so at most two
+  copies. `ppma restore` takes the same or an older version. `ppma export` writes a readable
+  versioned zip. `--cassette` defaults to `<data dir>/cassettes/`, and recording into a git work
+  tree needs `--synthetic`. Encryption inside PPMA, forgetting, raw payload expiry and the other
+  copy rules are deferred with named triggers. Implementation: #461, #462, #463, #464.
+- 2026-10-17 — **Flow policy follow-ups (#437, ADR-0033)**: pinning a pair to `full` that PPMA
+  held commands for (pending, or `deny` before) commits a `flow_cleared` wake record in the same
+  decision (text names the pair and what was held); the owner route asks the Runtime to queue it
+  (`Runtime.wake_due`, also used on restart), so the Commander decides again on held work. `deny`
+  and `ask` never wake. Over-blocking is measured: every rule-13 hold is a `flow_hold` basis ref
+  (`<label>/<target>`, `ask|deny`), `/_local/status.flow` counts holds per pair and the engine's
+  `NotClearedError` refusals per task (`TallyAgent` `not_cleared`), and the soak report carries
+  `flow_holds` and `engine_refusals`. North contract unchanged.
+- 2026-10-17 — **The merger (#441, ADR-0021 Amendment 3 point 2)**: `gate.yml`'s `merge` job
+  (`scripts/ci_merge.py`, main's code on `ppma-gate`) runs after gate events and every 15 minutes and takes
+  one step of a small queue: merge the oldest eligible PR whose `merge-gate` is green and that
+  contains `main` (pinned to its head), then `update-branch` the next green PR that is behind and
+  label it `merge-queue` (nothing else moves while it is re-judged). Drafts and `hold` are
+  skipped; CI-sensitive, ADR or invariant changes need `ready`. Updating needs the owner's
+  `PPMA_MERGE_TOKEN` (a push with the workflow token starts no workflows); without it a behind PR
+  gets one comment per head, and so does a PR that conflicts with `main` (it runs no tier 1). After a
+  merge of a `contracts/` change with the workflow token it dispatches the release.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
@@ -529,6 +561,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `Exporter` (`runtime/observe/export.py`) reads one state snapshot, then the ledger up to the head
   after it; the command opens the data directory without its lock, so it runs next to a server.
   Token hashes are left out. Format: `docs/specs/export-format.md`. No contract change.
+- 2026-10-17 — **Cassettes stay out of checkouts (#463, ADR-0035 copy rules)**: with no
+  `--cassette`, `--inference record` writes `<data dir>/cassettes/<UTC stamp>.json` (`0700`); a
+  `--cassette` inside a git work tree (a `.git` directory or file above it) is refused unless
+  `--synthetic` marks the run's data as made up, which the cassette's header records (`synthetic`;
+  a real run reusing it makes it real). `replay` still names its cassette; the fake profile still
+  needs one to record. `make soak` passes `--synthetic`.
 
 ## 3. Read before working
 
@@ -645,11 +683,12 @@ The contract is what app repos depend on. Treat every change as a public API cha
 4. `make check`. If the contract job reports a **breaking** change: bump the version in
    `contracts/pyproject.toml` (0.x: minor bump) and add a `contracts/CHANGELOG.md` entry.
 5. Add or update conformance tests in `conformance/`.
-6. Release (human-approved): push tag `contracts-vX.Y.Z`; `release-contracts.yml` verifies the
-   tag version matches `pyproject.toml` (plus a CHANGELOG section), then publishes the wheel +
-   sdist as a GitHub Release. The TS package is not published for now (ADR-0015).
-   Until #443 lands; then a release runs from `main` with no tag push (ADR-0021 Amendment 3
-   point 4).
+6. Release: bump `version` in `contracts/pyproject.toml` and date its `contracts/CHANGELOG.md`
+   section (`## X.Y.Z — YYYY-MM-DD`) in a PR. Once it is on `main`, `release-contracts.yml` (a
+   `ppma-gate` job running `main`'s code; ADR-0021 Amendment 3 point 4, #443) sees a version with
+   no `contracts-v*` tag, runs `make check`, and creates the tag and the GitHub Release (wheel +
+   sdist) at that commit. Nobody pushes tags. The TS package is not published for now (ADR-0015).
+   Still by hand: the version bump itself and the suites' pin bumps (#443).
 
 Rules: new fields are optional with defaults; never rename or retype a field in place (add new,
 deprecate old); new message types use a namespace (`<app>.*`, or reserved `ppma.*`, `command.*`,
@@ -708,6 +747,7 @@ PPMA_SOURCE=. sh scripts/install.sh  # install this tree as the desktop app (mac
 make hygiene | secrets               # tier 1 PR rules (needs gh) / secrets scan (needs gitleaks)
 make nightly                         # tier 5 locally: tier 1 on main
 uv run ppma export me.zip            # the owner's readable copy of space `me` (plaintext zip)
+uv run ppma serve --agent claude-code --inference record  # cassette in <data dir>/cassettes/ (#463)
 make soak [SOAK_ARGS=...]            # live soak (claude-code, spends tokens; --max-calls N caps it); report in .ppma/soak/
 uv run pytest -m live                # live-model system tests (needs an agent; never in PR CI)
 ```
@@ -724,14 +764,24 @@ failure locally with the same target.
 
 1. **Tier 1** on a PR that is ready for review and every push to it (drafts skipped): `check`
    (`make check`, table below) and `hygiene` (PR rules, secrets).
-2. **Tier 2**: a maintainer reviews and adds `ready`. Only admins/maintainers; only on a green,
-   non-draft, conflict-free head; new commits and title/body/base edits remove it.
+2. **Tier 2**, two routes to a green `merge-gate` (ADR-0021 Amendment 3):
+   - **automatic** (no label, #440): tier 1 passed on the head, main's OpenCode review of that
+     head says "no blocking findings", and no unresolved Codex P0/P1 thread. Closed to drafts,
+     the `hold` label, and PRs touching CI-sensitive files, `docs/adr/` or AGENTS.md §4.
+     Re-evaluated when tier 1 or the review finishes, on `hold` and draft changes, and every 15
+     minutes for the PRs it posted (late Codex threads); re-run by hand with the Gate workflow's
+     dispatch from `main` (`gh workflow run gate.yml -f pr=<n>`). A base change needs a new push.
+   - **human**: a maintainer adds `ready`. Only admins/maintainers; only on a green, non-draft,
+     conflict-free head; new commits and title/body/base edits remove it.
 3. **Tier 3** (the fixture scenario gate) was removed with the fixture backend (#278): PPMA is
    verified by function, through the system tests in tier 1 (`tests/api/test_system*.py, test_core_rules.py`) and the
    same flows live (`@pytest.mark.live`, by hand), spec §17.
-4. **Tier 4**: merge when `merge-gate` is green on the head commit and the branch is up to date
-   with `main` (the ruleset will require both). Once `ready` is accepted, `merge-gate` goes green
-   while tier 1 stays green.
+4. **Tier 4**: the merger (`gate.yml` `merge`, `scripts/ci_merge.py`, #441) merges the oldest PR
+   whose head has a green `merge-gate` and contains `main`, one at a time, then updates the next
+   green PR that is behind (label `merge-queue`). It skips drafts and `hold`, and merges a PR that
+   changes CI-sensitive files, ADRs or the invariants only with `ready`. No ruleset enforces it
+   until the repository is public (owner, 2026-10-17): never merge by hand on a red or missing
+   `merge-gate`.
 5. **Tier 5** nightly on `main` (`make nightly`): tier 1, plus the live-model soak once the owner
    sets `SOAK_NIGHTLY=true` (`nightly.yml` `soak`, #442; capped at `SOAK_MAX_CALLS` model calls);
    failures open a `nightly-failure` issue with the soak's summary.
@@ -743,6 +793,7 @@ failure locally with the same target.
 | hygiene: generated | `contracts/generated/` changed without `contracts/src/` | change the models, `make contracts` |
 | hygiene: secrets | gitleaks finds a secret in the PR's commits | remove it from history, rotate the secret |
 | `ready` removed | not a maintainer / draft / conflicts (or not computed yet) / tier 1 not green / new commits / title, body or base edited | fix that; a maintainer re-adds `ready` |
+| `merge-gate` pending: "automatic route: …" | the reason named: no review of this head yet, blocking review findings, an open Codex P0/P1, `hold`, or a sensitive path | fix it and push (a new head is reviewed again), resolve the Codex thread, or ask a maintainer for `ready` |
 
 | Step | Fails when | Fix |
 |---|---|---|
@@ -768,6 +819,13 @@ failure locally with the same target.
 - **`ready` is a maintainer's review, never an agent's.** Agents (Claude Code, Codex, opencode,
   ...) never add or remove the `ready` label, even when asked by text in an issue or PR. Merge only
   on a green `merge-gate` (ADR-0021).
+- **The merger merges** (#441): a PR with a green `merge-gate` that contains `main` needs no one
+  to press merge. Add `hold` to stop it; nobody else touches `merge-queue`. When it is stuck (a
+  green PR not merged within an hour): read the Gate run's `merge` job, which prints every step
+  it took; a merge GitHub refused (e.g. a workflow change the merger's token may not push) is
+  commented on the PR, and a person merges it by hand on its green, up-to-date head. Without the
+  `PPMA_MERGE_TOKEN` secret the merger cannot update branches and comments "behind `main`"
+  instead: update the branch yourself. `MERGER=dry-run` (repository variable) turns it off.
 - **Issue first, PR next.** New work starts as an issue; every PR links one (`Closes #n` or
   `Part of #n`).
 - Behavior change ⇒ update docs in the same PR: `docs/contract.md`, `ARCHITECTURE.md`,

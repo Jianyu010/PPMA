@@ -524,26 +524,71 @@ class EngineManager:
                         self._last_health[slot] = time.monotonic()
             return self.views()
 
-    async def test(self, slot: Slot) -> EngineView:
-        with self._guard:
-            selected = self.agent.selected(slot)
-        if selected is None:
-            with self._guard:
-                return self._view(slot)
-        probe = AskRequest(
+    @staticmethod
+    async def _connection_probe(selected: Agent) -> bool:
+        """One bounded synthetic ask, never the user's data or a saved state update."""
+        request = AskRequest(
             task="hyper_agent.connection_test",
             instructions="You are a connection test. Reply with exactly OK.",
             question="Reply with OK.",
             shape=TextShape(),
             budget=AskBudget(max_seconds=30, max_tokens=32),
-            # The probe carries nothing of the user's: every engine may see it.
             sensitivity=frozenset({"general"}),
         )
         try:
-            answer = await selected.ask(probe)
-            valid = (answer.text or "").strip().strip(".").upper() == "OK"
+            answer = await asyncio.wait_for(selected.ask(request), timeout=30)
+            return (answer.text or "").strip().strip(".").upper() == "OK"
         except Exception:
-            valid = False
+            return False
+
+    def _saved_probe_key(self, slot: Slot, base_url: str) -> str | None:
+        """Read one matching saved credential atomically with respect to settings writes."""
+        with self._update_lock:
+            with self._guard:
+                current = self._config[slot]
+                matches = current["kind"] == "openai" and current.get("base_url") == base_url
+            return self._secrets.get(slot) if matches else None
+
+    async def probe(self, slot: Slot, change: EngineUpdate) -> EngineView:
+        """Test unsaved editor values without persisting, swapping engines or changing health.
+
+        Reuse a saved secret only for the *same* API endpoint and only if no key
+        was supplied in the form. Never forward the old provider key to a new URL.
+        """
+        if change.kind is None or change.clear_api_key:
+            raise ValueError("Select a model to test; clearing a credential cannot be previewed")
+        config = _normalize(slot, change)
+        secret = (change.api_key or None) if config["kind"] == "openai" else None
+        if config["kind"] == "openai" and secret is None:
+            # Serialize the vault read with writers: a concurrent URL change
+            # must not make us send another provider's key to the draft URL.
+            secret = await asyncio.to_thread(self._saved_probe_key, slot, config["base_url"])
+        selected = self._guarded(config, self._build(config, secret))
+        if selected is None:
+            raise ValueError("Select a model to test")
+        valid = await self._connection_probe(selected)
+        trust = self._trust(config)
+        return EngineView(
+            slot=slot,
+            kind=config["kind"],
+            base_url=config.get("base_url"),
+            model=config.get("model"),
+            allow_insecure_http=config.get("allow_insecure_http", False),
+            has_api_key=bool(secret),
+            status="works" if valid else "failing",
+            detail=None if valid else "Connection test failed; check login, URL, key and model",
+            trust=trust.level.value,
+            cleared=sorted(trust.cleared),
+        )
+
+    async def test(self, slot: Slot) -> EngineView:
+        """Test the *saved* engine and update only its live status."""
+        with self._guard:
+            selected = self.agent.selected(slot)
+        if selected is None:
+            with self._guard:
+                return self._view(slot)
+        valid = await self._connection_probe(selected)
         with self._guard:
             if self.agent.selected(slot) is selected:
                 self._status[slot] = "works" if valid else "failing"
