@@ -450,6 +450,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   separate). They have uv, CPython 3.12, gitleaks and oasdiff pre-installed and install packages
   from a mirror, so they set `PPMA_UV_LOCK=--frozen` (same pins; uv.lock freshness is not
   checked there). A temporary bridge: the dedicated machine of ADR-0021 Amendment 2 replaces it.
+- 2026-10-17 — **First real-app connector (#402)**: `connectors/eventkit` makes macOS Calendar
+  and Reminders one PPMA app (`eventkit`), linked through *Link your apps* like a native app
+  until #391's App SDK exists. It senses every calendar and list (metadata only), imports 30 days
+  back and 60 ahead on link, and writes only to a "PPMA" calendar and list (add/move/remove blocks,
+  add/complete/remove reminders, free time). PPMA's own items never return as news (a later edit
+  names the creating command as `causation_id`). Thresholds: 0.5 to create/move (the uncalibrated
+  default), 0.7 to delete. Connectors import only `ppma_contracts` (import-linter both ways).
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
@@ -549,6 +556,9 @@ src/ppma/            one directory per component (ADR-0023); ARCHITECTURE.md §3
   common/            boundary types and Protocols (empty until #152)
   bootstrap/         composition root: config → adapters (data_dir.py, suite_guide.py)
   cli.py             `ppma` command
+bridge/              dist `ppma-bridge` — links apps from the GUI (#290, #391); imports only ppma_contracts
+connectors/          one dist per existing app (#391 layout); imports only ppma_contracts
+  eventkit/            macOS Calendar + Reminders (#402): senses all, writes only the PPMA calendar/list
 desktop/             Electron shell for PPMA's GUI (ADR-0027); installed by scripts/install.sh
 tests/               tests for src/ppma (fake adapters only); test_layout.py guards the component list
 .github/             workflows/ci.yml, pull_request_template.md
