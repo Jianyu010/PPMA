@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import BinaryIO
 
@@ -27,7 +28,10 @@ def reap(child: subprocess.Popen[bytes]) -> None:
         child.wait(timeout=10)
     except subprocess.TimeoutExpired:
         child.kill()
-        child.wait(timeout=5)
+        with suppress(subprocess.TimeoutExpired):
+            # The wait after the kill is guarded too: a process stuck in uninterruptible I/O can
+            # outlive SIGKILL, and ``stop`` must never raise out of the runner's ``finally``.
+            child.wait(timeout=5)
 
 
 def stop(child: subprocess.Popen[bytes]) -> None:

@@ -44,3 +44,22 @@ def test_stop_reaps_a_child_that_outlives_the_grace(monkeypatch: pytest.MonkeyPa
         assert commands == [["taskkill", "/PID", "4711", "/T", "/F"]]
     else:
         assert commands == []
+
+
+class _TreeThatNeverDies(_UnkillableTree):
+    """A child still alive after the kill, as one stuck in uninterruptible I/O leaves it."""
+
+    def wait(self, timeout: float | None = None) -> int:
+        self.waits += 1
+        raise subprocess.TimeoutExpired(cmd="conformance child", timeout=timeout or 0)
+
+
+def test_stop_survives_a_child_that_outlives_even_the_kill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The wait after the kill is guarded, so stop never raises out of the runner's finally."""
+    child = _TreeThatNeverDies()
+    monkeypatch.setattr(subprocess, "run", lambda command, **kwargs: None)
+    stop(child)  # type: ignore[arg-type]
+    assert child.killed
+    assert child.waits == 2
