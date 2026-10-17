@@ -346,9 +346,9 @@ class EpistemicCore:
         raise TypeError(f"unhandled trigger type: {type(trigger).__name__}")
 
     async def _event(self, space: str, message: Message, seq: int) -> Handled:
-        # Every event, the session markers included, takes the space's ingest lock: two
-        # background workers reach it in ledger order, so a session's ``import.finished`` never
-        # runs before its ``import.started`` has committed the session record.
+        # Every event, the session markers included, takes the space's ingest lock, so an open
+        # and a close never interleave. The lock does not order them: a finish that gets it first
+        # opens the session from the ledger itself (``Imports.finished``, #384).
         async with self._ingest_lock(space):
             if message.type == IMPORT_STARTED:
                 return await self._imports.started(space, message, seq=seq)

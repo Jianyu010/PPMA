@@ -17,6 +17,7 @@ import pytest
 from fastapi import FastAPI
 
 from ppma.bootstrap import build
+from ppma.core.facade import EpistemicCore
 from ppma.core.facade.imports import Imports
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
@@ -260,6 +261,34 @@ async def test_a_slow_open_never_lets_the_finish_overtake_it(
         assert response.status == 202
         assert await app.state.runtime.settle(10.0)
         assert [j["status"] for j in await _jobs(app)] == ["done"]
+
+
+@pytest.mark.anyio
+async def test_a_finish_that_gets_the_lock_first_still_closes_the_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review on #387: the lock serialises, it does not order. If ``import.finished`` reaches
+    the lock first (``import.started`` held up before it, e.g. by a retry), the finish opens the
+    session from the ledger and closes it; the late ``import.started`` then changes nothing."""
+    event = EpistemicCore._event
+
+    async def late_start(self: EpistemicCore, space: str, message: Any, seq: int) -> Any:
+        if message.type == IMPORT_STARTED:
+            await asyncio.sleep(0.2)
+        return await event(self, space, message, seq)
+
+    monkeypatch.setattr(EpistemicCore, "_event", late_start)
+    agent = FakeAgent(
+        {"ingest.batch_extract": _one_record_per_event, "command.decide": v0.SILENT_DECIDE},
+        clock=v0.utcnow,
+    )
+    async with serving(tmp_path / "data", agent) as app:
+        response = await _upload(app, [("a.txt", "text/plain", b"a")])
+        assert response.status == 202
+        assert await app.state.runtime.settle(10.0)
+        jobs = await _jobs(app)
+        assert [(j["status"], j["events"]) for j in jobs] == [("done", 1)]
+        assert not app.state.core.import_open(SPACE)
 
 
 @pytest.mark.anyio

@@ -158,8 +158,19 @@ class Imports:
 
     # ------------------------------------------------------------------ open
     async def started(self, space: str, message: Message, *, seq: int) -> Handled:
-        """Open the session: its record and the idle timer (one commit)."""
+        """Open the session: its record and the idle timer (one commit). A session that already
+        has a record (its finish ran first and opened it, #384) is left as it is."""
         payload = ImportStartedPayload.model_validate(message.payload)
+        existing = await self._commit.state.get(space, import_key(payload.import_id))
+        if existing is not None:
+            return await self._small_commit(
+                space,
+                [],
+                rationale=(
+                    f"import session {payload.import_id} is already {existing.value.get('status')}"
+                ),
+                trigger=message.id,
+            )
         now = self._commit.clock()
         self._open[space] = payload.import_id
         value: dict[str, Any] = {
@@ -210,6 +221,13 @@ class Imports:
         """``import.finished``: close the session at this message's ledger position."""
         import_id = str(message.payload.get("import_id", ""))
         self._release(space, import_id)
+        if await self._commit.state.get(space, import_key(import_id)) is None:
+            # Its ``import.started`` is recorded but not handled yet (the lock serialises the
+            # two, it does not order them): open the session from the ledger first (#384).
+            opening = await self._started_entry(space, import_id, before=seq)
+            if opening is not None:
+                await self.started(space, opening.message, seq=opening.seq)
+                self._release(space, import_id)
         return await self.close(
             space, import_id, close_seq=seq, trigger=message.id, causation=message
         )
@@ -512,6 +530,23 @@ class Imports:
                     members.append(message)
             after = page[-1].seq
         return members
+
+    async def _started_entry(
+        self, space: str, import_id: str, *, before: int
+    ) -> LedgerEntry | None:
+        """The ``import.started`` of ``import_id`` recorded before ``before``, scanning back."""
+        upper = before - 1
+        while upper > 0:
+            lower = max(0, upper - PAGE)
+            page = await self._ledger.read(space, after=lower, limit=upper - lower)
+            for entry in reversed(page):
+                message = entry.message
+                if message.type == IMPORT_STARTED and (
+                    str(message.payload.get("import_id", "")) == import_id
+                ):
+                    return entry
+            upper = lower
+        return None
 
     async def _newest_member(
         self, space: str, *, started_seq: int, head: int
