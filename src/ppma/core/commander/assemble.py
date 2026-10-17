@@ -25,6 +25,8 @@ Rule 13 (ADR-0033): a command whose flow carries a label its target is not clear
 withheld as unmet, with the label, its source apps and the owner's answer named; an undecided
 pair is recorded as pending for the owner. A command's flow is that of the entries it binds and
 of the entries that woke the Commander, or of the whole external surface when it binds nothing.
+A ``ui.*`` command to an app the waking event came in is not checked: the user is told where
+they are (ADR-0033 amendment 1).
 A plan's effect steps are checked the same way at install; a dispatch carries its flow's sources
 to the mission (the engine check is HyperAgent's).
 """
@@ -219,7 +221,7 @@ class _Assembly:
             reason = self._premise_note(answered.premises, to_user=to_user)
         if reason is None and not to_user:
             reason = self._effect_note(answered.about)
-        if reason is None and not fixed_text:
+        if reason is None and not fixed_text and not self._back_to_event_app(answered):
             reason = self._flow_note(
                 answered.target, answered.type, (*answered.about, *answered.premises)
             )
@@ -242,6 +244,11 @@ class _Assembly:
             )
         )
         return True
+
+    def _back_to_event_app(self, answered: CommandAnswer) -> bool:
+        """A ``ui.*`` command to an app the waking event came in: the user is told where they
+        are, so rule 13 does not apply (ADR-0033 amendment 1, #428)."""
+        return answered.type.startswith(UI_PREFIX) and answered.target in self._woke_by.event_apps
 
     def dispatch(self, answered: DispatchAnswer | None) -> DispatchRequest | None:
         if answered is None:

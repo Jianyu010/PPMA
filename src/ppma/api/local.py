@@ -12,6 +12,8 @@ changes state.
 - ``POST /_local/settle`` — wait until the work accepted so far has settled (lanes empty, no
   running task, no command a listening app still owes an answer to); ``504`` if it has not within
   ``timeout`` seconds. No clock moves: a timer due later is not waited for.
+- ``GET /_local/flow/event-types`` — every event type the registered manifests declare, with its
+  declared sensitivity label: what the app's Privacy area offers to relabel (ADR-0033, #433).
 
 These replace the demo profile's ``/_demo/ledger``, ``/_demo/status`` and ``/_demo/drain``
 (ADR-0031).
@@ -27,6 +29,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.params import Depends
 from pydantic import BaseModel, ConfigDict, Field
 
+from ppma.core.views import Views
 from ppma.runtime.observe.activity import ActivityBoard
 from ppma.runtime.observe.tap import LedgerTap
 from ppma.runtime.service import Runtime
@@ -138,5 +141,10 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
         tap = _local(request).tap
         head, _ = tap.snapshot(space, after=10**12, limit=1)
         return {"space": space, "head": head, "issued": tap.issued(space), "now": _now()}
+
+    @router.get("/_local/flow/event-types")
+    async def event_types(request: Request) -> list[dict[str, Any]]:
+        """The event types of the registered manifests and their declared labels."""
+        return await cast(Views, request.app.state.views).event_types()
 
     return router
