@@ -435,6 +435,32 @@ def test_an_http_error_near_the_deadline_stays_an_error(monkeypatch: pytest.Monk
         gh.call("GET", "/pulls/7")
 
 
+def test_a_status_write_lands_after_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[tuple[str, float]] = []
+
+    class Answer:
+        def __enter__(self) -> Answer:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return b""
+
+    def urlopen(request: urllib.request.Request, timeout: float) -> Answer:
+        sent.append((request.get_method(), timeout))
+        return Answer()
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    gh.deadline = time.monotonic() - 1  # reads are refused ...
+    gh.status(
+        SHA, "pending", "automatic route: a blocking finding"
+    )  # ... a fail-closed write is not
+    assert sent == [("POST", 10.0)]
+
+
 def test_a_clipped_call_that_times_out_is_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     def slow(*args: Any, **kwargs: Any) -> Any:
         raise TimeoutError("timed out")

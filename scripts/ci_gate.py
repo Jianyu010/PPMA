@@ -117,7 +117,12 @@ class GitHub:
         request.add_header("Accept", "application/vnd.github+json")
         request.add_header("X-GitHub-Api-Version", "2022-11-28")
         timeout = 30.0
-        if self.deadline is not None:
+        if method != "GET":
+            # A write is never held back by the deadline: a fail-closed status must land. Under a
+            # deadline its own short timeout keeps the sweep inside the job (150 s + 10 s < 180 s).
+            if self.deadline is not None:
+                timeout = WRITE_TIMEOUT_S
+        elif self.deadline is not None:
             timeout = min(timeout, self.deadline - time.monotonic())
             if timeout <= 0:
                 raise BudgetSpent(f"{method} {path}")
@@ -128,7 +133,8 @@ class GitHub:
             raise  # GitHub answered: a real error, whatever the time left
         except (TimeoutError, urllib.error.URLError) as exc:
             # A call clipped to the time left that runs out is the budget, not a GitHub failure.
-            if self.deadline is not None and time.monotonic() >= self.deadline - 1:
+            late = self.deadline is not None and time.monotonic() >= self.deadline - 1
+            if method == "GET" and late:
                 raise BudgetSpent(f"{method} {path}") from exc
             raise
         return json.loads(raw) if raw else None
@@ -533,6 +539,7 @@ BASE_CHANGED = "the PR's base changed; push to run tier 1 again"
 # SWEEP_BUDGET_S, and no API call is made after SWEEP_BUDGET_S + SWEEP_GRACE_S (150 s < 180 s).
 SWEEP_BUDGET_S = 120.0
 SWEEP_GRACE_S = 30.0
+WRITE_TIMEOUT_S = 10.0
 SWEEP_SLOT_S = 900  # the schedule's interval; the starting PR moves on by one each slot
 
 
