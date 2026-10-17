@@ -1,6 +1,7 @@
 """Owned-process bookkeeping for the local Bridge demo; never kill by port alone."""
 
 import ctypes
+import errno
 import json
 import os
 import signal
@@ -16,6 +17,10 @@ from typing import Any, Iterator
 
 _CHILDREN: dict[int, subprocess.Popen[Any]] = {}
 _CHILD_IDENTITIES: dict[int, str] = {}
+
+
+class LauncherBusy(RuntimeError):
+    """A non-blocking launcher coordination lock is already held."""
 
 
 def identity(pid: int) -> str | None:
@@ -114,6 +119,13 @@ def save(path: Path, value: Any) -> None:
             os.unlink(temp_name)
 
 
+def _lock_is_busy(exc: OSError) -> bool:
+    """Recognize the ordinary non-blocking lock-contention errors on POSIX/Windows."""
+    return exc.errno in {errno.EACCES, errno.EAGAIN, errno.EDEADLK} or getattr(
+        exc, "winerror", None
+    ) == 33
+
+
 @contextmanager
 def launcher_lock(path: Path, *, blocking: bool = False) -> Iterator[None]:
     """Lock a launcher coordination file; optionally wait for short state critical sections."""
@@ -138,7 +150,9 @@ def launcher_lock(path: Path, *, blocking: bool = False) -> Iterator[None]:
                 flags = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
                 fcntl.flock(stream.fileno(), flags)
         except OSError as exc:
-            raise RuntimeError("Another demo launcher command is already running.") from exc
+            if not blocking and _lock_is_busy(exc):
+                raise LauncherBusy("Another demo launcher command is already running.") from exc
+            raise RuntimeError("Could not acquire the demo launcher lock.") from exc
         locked = True
         yield
     finally:
@@ -158,11 +172,23 @@ def launcher_lock(path: Path, *, blocking: bool = False) -> Iterator[None]:
         stream.close()
 
 
+def _windows_startup_info() -> Any | None:
+    """Create a hidden private console so services outlive the launcher's console."""
+    if sys.platform != "win32":
+        return None
+    startupinfo_factory = getattr(subprocess, "STARTUPINFO", None)
+    if startupinfo_factory is None:
+        raise RuntimeError("Windows STARTUPINFO support is unavailable.")
+    startupinfo = startupinfo_factory()
+    startupinfo.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 0)
+    startupinfo.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+    return startupinfo
+
+
 def spawn(name: str, args: list[str], cwd: Path, env: dict[str, str], root: Path) -> dict[str, Any]:
     """Launch with logs and a verifiable process identity."""
-    creationflags = (
-        getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if sys.platform == "win32" else 0
-    )
+    creationflags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0) if sys.platform == "win32" else 0
+    startupinfo = _windows_startup_info()
     with (root / "logs" / f"{name}.log").open("ab") as log:
         process = subprocess.Popen(
             args,
@@ -171,6 +197,7 @@ def spawn(name: str, args: list[str], cwd: Path, env: dict[str, str], root: Path
             stdout=log,
             stderr=log,
             creationflags=creationflags,
+            startupinfo=startupinfo,
             start_new_session=sys.platform != "win32",
         )
     _CHILDREN[process.pid] = process
@@ -184,16 +211,58 @@ def spawn(name: str, args: list[str], cwd: Path, env: dict[str, str], root: Path
     return {"name": name, "pid": process.pid, "identity": stamp}
 
 
+_WINDOWS_BREAK_HELPER = r"""
+import ctypes
+import sys
+import time
+from ctypes import wintypes
+
+pid = int(sys.argv[1])
+kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+kernel.AttachConsole.argtypes = [wintypes.DWORD]
+kernel.AttachConsole.restype = wintypes.BOOL
+kernel.FreeConsole.restype = wintypes.BOOL
+kernel.GenerateConsoleCtrlEvent.argtypes = [wintypes.DWORD, wintypes.DWORD]
+kernel.GenerateConsoleCtrlEvent.restype = wintypes.BOOL
+HANDLER = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+kernel.SetConsoleCtrlHandler.argtypes = [HANDLER, wintypes.BOOL]
+kernel.SetConsoleCtrlHandler.restype = wintypes.BOOL
+
+if not kernel.AttachConsole(pid):
+    raise SystemExit(2)
+
+@HANDLER
+def ignore_break(_ctrl_type):
+    return True
+
+if not kernel.SetConsoleCtrlHandler(ignore_break, True):
+    kernel.FreeConsole()
+    raise SystemExit(3)
+try:
+    if not kernel.GenerateConsoleCtrlEvent(1, 0):
+        raise SystemExit(4)
+    time.sleep(0.1)
+finally:
+    kernel.SetConsoleCtrlHandler(ignore_break, False)
+    kernel.FreeConsole()
+"""
+
+
 def _graceful_windows_stop(pid: int) -> bool:
-    """Ask a Windows process group to stop via CTRL_BREAK_EVENT when available."""
-    event = getattr(signal, "CTRL_BREAK_EVENT", None)
-    if event is None:
+    """Send CTRL_BREAK from a helper temporarily attached to the service's private console."""
+    if getattr(signal, "CTRL_BREAK_EVENT", None) is None:
         return False
     try:
-        os.kill(pid, event)
-        return True
-    except (OSError, ValueError):
+        result = subprocess.run(
+            [sys.executable, "-c", _WINDOWS_BREAK_HELPER, str(pid)],
+            capture_output=True,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            timeout=2,
+        )
+    except (OSError, subprocess.TimeoutExpired):
         return False
+    return result.returncode == 0
 
 
 def stop(records: list[dict[str, Any]]) -> None:

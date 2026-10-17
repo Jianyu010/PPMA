@@ -14,7 +14,15 @@ import pytest
 
 from scripts import bridge_demo as demo
 from scripts import bridge_demo_process as process_demo
-from scripts.bridge_demo_process import alive, check_ports, launcher_lock, save, spawn, stop
+from scripts.bridge_demo_process import (
+    LauncherBusy,
+    alive,
+    check_ports,
+    launcher_lock,
+    save,
+    spawn,
+    stop,
+)
 
 
 def test_ports_in_use_are_reported_before_another_app_is_started() -> None:
@@ -56,7 +64,7 @@ def test_posix_port_probe_enables_reuseaddr(monkeypatch: pytest.MonkeyPatch) -> 
 def test_launcher_lock_rejects_overlapping_lifecycle_commands(tmp_path: Path) -> None:
     lock = tmp_path / "launcher.lock"
     with launcher_lock(lock):
-        with pytest.raises(RuntimeError, match="already running"):
+        with pytest.raises(LauncherBusy, match="already running"):
             with launcher_lock(lock):
                 pass
     with launcher_lock(lock):
@@ -111,6 +119,46 @@ def test_linux_process_identity_uses_start_ticks() -> None:
     assert value.removeprefix("linux:").isdigit()
 
 
+def test_windows_spawn_uses_hidden_private_console(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "logs").mkdir()
+    popen_kwargs: dict[str, Any] = {}
+
+    class StartupInfo:
+        def __init__(self) -> None:
+            self.dwFlags = 0
+            self.wShowWindow = None
+
+    class Process:
+        pid = 123
+
+        def poll(self) -> None:
+            return None
+
+    def popen(*_: Any, **kwargs: Any) -> Process:
+        popen_kwargs.update(kwargs)
+        return Process()
+
+    monkeypatch.setattr(process_demo.sys, "platform", "win32")
+    monkeypatch.setattr(process_demo.subprocess, "STARTUPINFO", StartupInfo, raising=False)
+    monkeypatch.setattr(process_demo.subprocess, "STARTF_USESHOWWINDOW", 1, raising=False)
+    monkeypatch.setattr(process_demo.subprocess, "SW_HIDE", 0, raising=False)
+    monkeypatch.setattr(process_demo.subprocess, "CREATE_NEW_CONSOLE", 16, raising=False)
+    monkeypatch.setattr(process_demo.subprocess, "Popen", popen)
+    monkeypatch.setattr(process_demo, "identity", lambda _: "test")
+
+    record = spawn("test", ["python", "-c", "pass"], tmp_path, {}, tmp_path)
+    assert record == {"name": "test", "pid": 123, "identity": "test"}
+    assert popen_kwargs["creationflags"] == 16
+    startupinfo = popen_kwargs["startupinfo"]
+    assert startupinfo.dwFlags & 1
+    assert startupinfo.wShowWindow == 0
+    assert popen_kwargs["start_new_session"] is False
+    process_demo._CHILDREN.pop(123, None)
+    process_demo._CHILD_IDENTITIES.pop(123, None)
+
+
 def test_windows_stop_tries_graceful_tree_shutdown_before_force(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -136,6 +184,32 @@ def test_windows_stop_tries_graceful_tree_shutdown_before_force(
     stop([{"pid": 123, "identity": "test", "name": "test"}])
     assert graceful_calls == [123]
     assert forced_calls == [["taskkill", "/PID", "123", "/T", "/F"]]
+
+
+def test_graceful_windows_stop_uses_attach_console_helper(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[list[str], dict[str, Any]]] = []
+
+    class Result:
+        returncode = 0
+
+    def run(args: list[str], **kwargs: Any) -> Result:
+        calls.append((args, kwargs))
+        return Result()
+
+    monkeypatch.setattr(process_demo.signal, "CTRL_BREAK_EVENT", 1, raising=False)
+    monkeypatch.setattr(process_demo.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    monkeypatch.setattr(process_demo.subprocess, "run", run)
+
+    assert process_demo._graceful_windows_stop(123)
+    args, kwargs = calls[0]
+    assert args[:3] == [sys.executable, "-c", process_demo._WINDOWS_BREAK_HELPER]
+    assert args[3] == "123"
+    assert "AttachConsole" in process_demo._WINDOWS_BREAK_HELPER
+    assert "GenerateConsoleCtrlEvent(1, 0)" in process_demo._WINDOWS_BREAK_HELPER
+    assert kwargs["creationflags"] == 0x08000000
+    assert kwargs["timeout"] == 2
 
 
 def test_graceful_windows_stop_is_safe_without_ctrl_break(
@@ -216,7 +290,7 @@ def test_stop_demo_requests_cancel_when_start_lock_is_busy(
     def fake_lock(lock_path: Path, *, blocking: bool = False) -> Iterator[None]:
         events.append((lock_path.name, blocking))
         if lock_path.name == "startup.lock" and not blocking:
-            raise RuntimeError("Another demo launcher command is already running.")
+            raise LauncherBusy("Another demo launcher command is already running.")
         if lock_path.name == "startup.lock" and blocking:
             assert (tmp_path / "stop-requested.json").exists()
         yield
@@ -226,6 +300,23 @@ def test_stop_demo_requests_cancel_when_start_lock_is_busy(
     demo.stop_demo(path)
     assert ("startup.lock", False) in events
     assert ("startup.lock", True) in events
+    assert not (tmp_path / "stop-requested.json").exists()
+
+
+def test_stop_demo_does_not_misclassify_other_lock_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "settings.json"
+
+    @contextmanager
+    def failed_lock(_: Path, *, blocking: bool = False) -> Iterator[None]:
+        del blocking
+        raise RuntimeError("lock backend failed")
+        yield
+
+    monkeypatch.setattr(demo, "launcher_lock", failed_lock)
+    with pytest.raises(RuntimeError, match="lock backend failed"):
+        demo.stop_demo(path)
     assert not (tmp_path / "stop-requested.json").exists()
 
 

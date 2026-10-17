@@ -13,7 +13,15 @@ from typing import Any
 
 import httpx
 
-from scripts.bridge_demo_process import alive, check_ports, launcher_lock, save, spawn, stop
+from scripts.bridge_demo_process import (
+    LauncherBusy,
+    alive,
+    check_ports,
+    launcher_lock,
+    save,
+    spawn,
+    stop,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 APPS = {"calendar": 8001, "diet": 8002, "workout": 8003, "health": 8004, "mail": 8005}
@@ -99,9 +107,7 @@ def start(path: Path, *, open_pages: bool) -> None:
             print(f"Demo browser warning: {exc}", file=sys.stderr)
 
 
-def _start_serialized(
-    path: Path, root: Path
-) -> tuple[str, int, dict[str, int], str]:
+def _start_serialized(path: Path, root: Path) -> tuple[str, int, dict[str, int], str]:
     """Start one stack while a separate startup-only lock prevents overlapping starts."""
     config = json.loads(path.read_text(encoding="utf-8"))
     state = root / "processes.json"
@@ -310,9 +316,8 @@ def stop_demo(path: Path) -> None:
             cancel.unlink(missing_ok=True)
             _stop_owned_snapshot(root)
             return
-    except RuntimeError as exc:
-        if str(exc) != "Another demo launcher command is already running.":
-            raise
+    except LauncherBusy:
+        pass
 
     # A start owns startup.lock. Ask it to abort; its readiness/launch checkpoints see
     # this marker, clean up their partial records, and release startup.lock. Then wait
