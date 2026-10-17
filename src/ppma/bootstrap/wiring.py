@@ -135,8 +135,14 @@ def check_agent_sandbox() -> None:
     _run_probe(probe)
 
 
-PROBE_SHELL = "/bin/sh"
-"""What the startup probe runs inside a mission's sandbox: outside the home on every host."""
+def probe_shell() -> str:
+    """The POSIX shell the startup probe runs inside a mission's sandbox: a system one, outside
+    the home the sandbox closes (``/bin/sh``, else ``/usr/bin/sh``, else the one on PATH, as on
+    NixOS)."""
+    for candidate in ("/bin/sh", "/usr/bin/sh"):
+        if os.path.exists(candidate):
+            return candidate
+    return shutil.which("sh") or "/bin/sh"
 
 
 def check_mission_sandbox(workspace_root: Path, hidden: Sequence[Path]) -> None:
@@ -149,7 +155,7 @@ def check_mission_sandbox(workspace_root: Path, hidden: Sequence[Path]) -> None:
     probe_file = workspace_root / ".ppma-sandbox-probe"
     # A system shell, with the path as its argument, not in the script: no shell parses the data
     # dir's name. Not PPMA's own Python: it lives under the home, which a mission may not read.
-    write = (PROBE_SHELL, "-c", 'echo ok > "$1"', "probe", str(probe_file))
+    write = (probe_shell(), "-c", 'echo ok > "$1"', "probe", str(probe_file))
     try:
         probe = mission_sandbox(workspace_root, engine_reads())(write, hidden, environ=os.environ)
     except SandboxUnavailable as exc:
