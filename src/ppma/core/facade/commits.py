@@ -16,7 +16,7 @@ from ppma.core import records
 from ppma.core.calibration import Calibrator
 from ppma.core.commander.plan_timers import timer_record
 from ppma.core.commander.work import WorkRecord, parse_work
-from ppma.core.commit import Applied, Committer, emitted_id
+from ppma.core.commit import Committer, emitted_id
 from ppma.core.core import Handled
 from ppma.core.decisions import (
     ActivationDecision,
@@ -209,13 +209,13 @@ class Commit:
             return Handled(decision=built, applied=applied, dispatch_id=dispatch_id)
         raise AssertionError("unreachable")
 
-    async def announce(self, space: str, applied: Applied, *, trigger: str) -> None:
+    async def announce(self, space: str, version: int, *, trigger: str) -> None:
         """Tell the apps ``about_me`` changed (rule 7); idempotent per trigger and version."""
         await self.committer.emit(
             space,
             PPMA_MEMORY_UPDATED,
-            {"view": ABOUT_ME, "version": applied.version},
-            message_id=emitted_id(trigger, PPMA_MEMORY_UPDATED, applied.version),
+            {"view": ABOUT_ME, "version": version},
+            message_id=emitted_id(trigger, PPMA_MEMORY_UPDATED, version),
         )
 
     # ------------------------------------------------------------------ surface reads

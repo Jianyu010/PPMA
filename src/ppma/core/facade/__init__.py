@@ -124,7 +124,13 @@ class EpistemicCore:
         self._timers = Timers(commit, ingestor, commander, self._wake, ids=ids)
         self._catch_up = CatchUp(commit, self._timers)
         self._imports = Imports(
-            commit, ingestor, ledger, ids=ids, idle=import_idle, after_entries=self._after_entries
+            commit,
+            ingestor,
+            ledger,
+            ids=ids,
+            idle=import_idle,
+            after_entries=self._after_entries,
+            owed_hooks=self._owed_hooks,
         )
         self._ingest_locks: dict[str, asyncio.Lock] = {}
         self._command_locks: dict[str, asyncio.Lock] = {}
@@ -396,6 +402,9 @@ class EpistemicCore:
 
     async def _after_entries(self, space: str, handled: Handled, trigger: str) -> Handled:
         return await self._events.after_entries(space, handled, trigger=trigger)
+
+    async def _owed_hooks(self, space: str, version: int, trigger: str) -> None:
+        await self._events.owed(space, version=version, trigger=trigger)
 
     def _ingest_lock(self, space: str) -> asyncio.Lock:
         return self._ingest_locks.setdefault(space, asyncio.Lock())

@@ -335,6 +335,9 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   basis has one `model` ref per agent that answered its asks (`record:claude_code/claude-sonnet-5-5`,
   `replay:…`, `fake`), so `explain` and the ledger show whether a decision came from a live model,
   a replayed take or the fake agent (invariant 9).
+- 2026-10-17 — **Import resume pays owed hooks (#373)**: each chunk commit records `hooks_owed`
+  (its trigger and version) on the import session; a close resumed after a restart first sends that
+  chunk's `ppma.memory_updated` (same id, so never twice) and runs the size check.
 - Remote: `git@github.com:ThinkFlowLab/PPMA.git` (private; `Jianyu010/PPMA` redirects). The repos
   moved to the ThinkFlowLab organisation on 2026-10-12. "PR + green `merge-gate` before merge" is a
   convention until the `main` ruleset is turned on (planned 2026-10-16, ADR-0021).

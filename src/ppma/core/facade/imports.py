@@ -6,7 +6,9 @@ the idle timer) closes it: the members are the app events recorded between the s
 and its close, chunked once and stored on the session record, then ingested one chunk per commit
 with the chunk count written alongside, so a lane retry resumes where it stopped. Each chunk's
 commit is followed by the ordinary post-entry hooks (the ``about_me`` announcement, the size
-check; rules 6 and 7). The last commit closes the session, discards the idle timer and leaves one
+check; rules 6 and 7). The chunk's commit records those hooks as owed (``hooks_owed``: its trigger
+and version), so a close a restart interrupted between the two runs them first (#373). The last
+commit closes the session, discards the idle timer and leaves one
 ``batch_finished`` wake record.
 """
 
@@ -80,6 +82,7 @@ class Imports:
         idle: timedelta = timedelta(minutes=10),
         target_chars: int = DEFAULT_TARGET_CHARS,
         after_entries: Callable[[str, Handled, str], Awaitable[Handled]] | None = None,
+        owed_hooks: Callable[[str, int, str], Awaitable[None]] | None = None,
     ) -> None:
         self._commit = commit
         self._ingestor = ingestor
@@ -89,6 +92,8 @@ class Imports:
         self._target_chars = target_chars
         # ``(space, handled, trigger)``: the facade's post-entry hooks, run after each chunk.
         self._after_entries = after_entries
+        # ``(space, version, trigger)``: the same hooks for a chunk commit a restart cut off.
+        self._owed_hooks = owed_hooks
         self._open: dict[str, str] = {}
 
     # ------------------------------------------------------------------ the flag
@@ -170,6 +175,7 @@ class Imports:
             "events": 0,
             "entries_created": 0,
             "failures": [],
+            "hooks_owed": None,
         }
         deltas = [
             Delta(key=import_key(payload.import_id), value=value),
@@ -338,6 +344,11 @@ class Imports:
             value["chunks"] = chunks
             value["events"] = len(members)
         done = int(value.get("chunks_done", 0))
+        owed = value.get("hooks_owed")
+        if isinstance(owed, dict) and self._owed_hooks is not None:
+            # The previous attempt committed a chunk and stopped before its hooks ran (#373).
+            await self._owed_hooks(space, int(owed["version"]), str(owed["trigger"]))
+        value["hooks_owed"] = None
         handled: Handled | None = None
         for index in range(done, len(chunks)):
             messages = await self._messages(space, chunks[index])
@@ -370,12 +381,16 @@ class Imports:
                 handled = await self._chunk_commit(
                     space,
                     proposal,
-                    Delta(key=record.key, value=dict(value)),
+                    record.key,
+                    dict(value),
                     decision_id=decision_id,
                     trigger=trigger,
+                    owes_hooks=self._after_entries is not None,
                 )
                 if self._after_entries is not None:
                     handled = await self._after_entries(space, handled, trigger)
+                # Persisted by the next chunk's commit or the close.
+                value["hooks_owed"] = None
             await self._commit.committer.emit(
                 space,
                 PPMA_IMPORT_PROGRESS,
@@ -430,12 +445,18 @@ class Imports:
         self,
         space: str,
         proposal: SurfaceProposal,
-        session: Delta,
+        session_key: str,
+        session: dict[str, Any],
         *,
         decision_id: str,
         trigger: str,
+        owes_hooks: bool,
     ) -> Handled:
-        """Commit one chunk's proposal with the session record; reapply on a newer version."""
+        """Commit one chunk's proposal with the session record; reapply on a newer version.
+
+        With ``owes_hooks`` the session record names the hooks this commit owes: its trigger and
+        the version it commits (one more than the version it is built on).
+        """
         current = proposal
 
         async def build(version: int) -> ActivationDecision:
@@ -444,11 +465,13 @@ class Imports:
                 current = await self._ingestor.reapply(
                     current, fresh=await self._commit.entries(space)
                 )
+            owed = {"trigger": trigger, "version": version + 1} if owes_hooks else None
+            record = Delta(key=session_key, value={**session, "hooks_owed": owed})
             return decision(
                 decision_id,
                 rationale=current.rationale,
                 basis=current.basis,
-                deltas=(*current.deltas, session),
+                deltas=(*current.deltas, record),
                 expected_version=version,
             )
 
