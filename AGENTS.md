@@ -472,6 +472,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   before merge" is a convention: a private repo on a personal Free account has no rulesets (ADR-0021).
 
 - 2026-10-17 — **GUI engine wiring (#289)**: `ppma serve` selects saved main/S1 engines through a stable `Agent.ask` proxy on the durable default path. Local owner-only settings/test routes, native keychain credentials (including an explicit WSL-to-Windows vault transport), live hot switching and offline Core/import regression tests are wired. The fake profile remains offline. Details: `docs/specs/hyperagent-runtime-settings.md`.
+- 2026-10-17 — **Privacy in the app (#433, ADR-0033)**: gear → *Privacy* asks each pending flow
+  once ("Allow health details in Calendar?" *Allow fully* / *Never*), edits clearances and the
+  per-space labels of the manifests' event types (`GET /_local/flow/event-types`) on the owner
+  routes, and pins each configured engine's trust (`PUT /_local/engines/{slot}/trust`). Each
+  engine slot sits behind its own `ClearedAgent`; an unpinned slot takes `--agent-trust`/
+  `--agent-clear`, else cloud; a pin is dropped when the slot's kind or base URL changes.
 
 ## 3. Read before working
 

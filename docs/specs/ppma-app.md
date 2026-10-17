@@ -1,7 +1,7 @@
 # PPMA app: the GUI shell and the seams it expects
 
-Status: shell built (feed, model setup, linked apps, import); import is live (#354), the other
-backends are pending. Tracker #283.
+Status: shell built (feed, model setup, linked apps, privacy, import); import (#354) and privacy
+(#433) are live, the other backends are pending. Tracker #283.
 Screens: #286 feed, #287 model setup, #288 apps, #345 import. Backends: #289 HyperAgent v0 (PR #325),
 #290 bridge v0, #137 bridge inbox. Shell decision: ADR-0027. Install: #284 (`scripts/install.sh`).
 
@@ -15,10 +15,11 @@ these routes answer with these shapes, and the GUI works with no GUI change.**
 | **Feed** (home) | opening PPMA | PPMA's notices, questions and briefs, newest first, questions that need you on top. Answer, dismiss, "Why?". Empty state on day one: "PPMA is listening" + *Link your apps*. |
 | **Configure your model** | gear (bottom-left) → first item | Main agent: *Claude Code*, *Codex*, *opencode* (logged-in local CLIs) or *API: URL + API key* (+ model). Save, Test connection, status light. Checkbox *Include a System-1 model* → its own URL + key + model. |
 | **Link your apps** | gear → second item | Gray dashed `+` tile. `+` lists compatible apps (this computer, network, bridge connectors) or *Add by address*. Each linked app is a tile with a light: 🟢 connected, 🟠 disconnected, 🔴 not supported. Tile → details, Unlink. |
-| **Import** | gear → third item | A dashed drop zone (or *choose a file*) and the formats PPMA reads (calendar, spreadsheet, notes, PPMA backup), then past imports with status (queued / importing / done / failed) and how many facts came in. |
+| **Privacy** | gear → third item | *Questions for you*: each pending flow as an ask-once question ("Allow health details in Calendar?" *Allow fully* / *Never*). *What each app may receive*: the pinned clearances (Allowed / Never / Ask me) and *Add*. *How sensitive each event is*: every registered event type with its label (the app's, or the owner's choice). *What your AI engines may see*: per configured engine, its trust level and cleared labels. |
+| **Import** | gear → fourth item | A dashed drop zone (or *choose a file*) and the formats PPMA reads (calendar, spreadsheet, notes, PPMA backup), then past imports with status (queued / importing / done / failed) and how many facts came in. |
 
 The title bar shows **Connected / Partly connected / Preview**: how many of the three areas below
-a live backend answered (hover for which): engines, apps, feed and imports.
+a live backend answered (hover for which): engines, apps, feed, imports and flow.
 
 ## 2. How it is built
 
@@ -173,11 +174,42 @@ ImportJob    { import_id, file_name, format_id, status: queued | importing | don
 - Refused before anything is posted: a file PPMA can't read (`415`), a file over 20 MB, more
   than 98 files or an upload over 100 MB (`413`). The `detail` names the file. Uploads to one
   space run one at a time, so two import sessions never interleave.
+### 3.5 Privacy — flow policy and engine trust (#433, ADR-0033)
+
+Until the ask-once inbox (#286) and the bridge's re-check (#137) exist, the owner sets flow policy
+here. The page is the owner (ADR-0030): it sends the owner token as the bearer, like every area.
+The space is `me` (`ppma.api.local.LOCAL_SPACE`).
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/v0/spaces/me/flow` | — | `FlowPolicy` (contract; the area's probe) |
+| PUT | `/v0/spaces/me/flow/clearances/{label}/{target}` | `{level}` | `Clearance` (contract) |
+| PUT | `/v0/spaces/me/flow/labels/{type}` | `{sensitivity}` | `LabelSetting` (contract) |
+| GET | `/_local/flow/event-types` | — | `EventType[]` (local, loopback, owner) |
+| PUT | `/_local/engines/{slot}/trust` | `TrustUpdate` | `EngineView` (local, setup token) |
+
+```text
+EventType    { app, app_name, type, description, declared: health|financial|personal|general|null }
+TrustUpdate  { trust: local | approved-cloud | cloud | null, cleared?: label[] }
+EngineView  += { trust, cleared, trust_source: owner | default }
+```
+
+- A pending flow's answer is `full` (*Allow fully*) or `deny` (*Never*); `ask` puts a pair back
+  to undecided. General information and information back to its own app need no clearance, so
+  the page never asks about them.
+- There is no "unset" for an owner's label (the contract has none); the select shows the
+  owner's label, else the manifest's, else *Unlabelled* (counts as every sensitive label).
+- Engine trust: `trust: null` drops the owner's pin, so the slot takes the install default
+  (cloud, or `--agent-trust`/`--agent-clear`). `cleared` omitted takes the level's defaults.
+  PPMA never infers `local` from an address (ADR-0033 decision 6). A pin is dropped when the
+  slot's kind or base URL changes.
+- Like engine settings, a privacy choice is never "saved" to a preview: writes need the live Core.
+
 - Open (#345): import exports of other apps as their own events (the bridge, #137), progress
   within a big file, undo per import, a stable id per file so a re-import dedupes.
 
 ## 4. Not in v0
 
 Native OS notifications for urgent cards (#285 follow-up), "What PPMA knows" (memory views),
-engine trust levels / routing / budgets (#156, #157, #159), onboarding beyond the empty state,
+engine routing / budgets (#156, #157), onboarding beyond the empty state,
 Windows installer and a signed `.dmg` (#284 step 2).

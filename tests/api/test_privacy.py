@@ -1,0 +1,146 @@
+"""#433: the app's Privacy area — the manifests' event types, and the page's owner calls.
+
+The route test runs the default path with the fake agent. The page test runs ``privacy.js`` in
+node against a stubbed ``fetch`` (skipped without node).
+"""
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from ppma.api.gui import ASSETS
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from tests.api import helpers
+from tests.api import system_helpers as v0
+from tests.api.test_flow_policy import _manifest
+
+
+@pytest.mark.anyio
+async def test_event_types_list_every_manifests_events_with_their_declared_label(
+    tmp_path: Path,
+) -> None:
+    async with v0.v0_backend(tmp_path, FakeAgent(clock=v0.utcnow)) as app:
+        await v0.register(app, _manifest("diet", "diet.meal_logged", "health"))
+        await v0.register(app, _manifest("calendar", "calendar.block_added", None))
+        response = await helpers.request(
+            app, "GET", "/_local/flow/event-types", headers=helpers.AUTH
+        )
+        assert response.status == 200, response.body
+        assert response.json() == [
+            {
+                "app": "calendar",
+                "app_name": "Calendar",
+                "type": "calendar.block_added",
+                "description": "An event.",
+                "declared": None,
+            },
+            {
+                "app": "diet",
+                "app_name": "Diet",
+                "type": "diet.meal_logged",
+                "description": "An event.",
+                "declared": "health",
+            },
+        ]
+
+
+PAGE = """
+class TestNode {
+  constructor(tag, text = null) {
+    this.tag = tag; this.text = text; this.children = []; this.events = {}; this.attrs = {};
+    this.isConnected = true;
+  }
+  setAttribute(k, v) { this.attrs[k] = v; }
+  addEventListener(name, cb) { this.events[name] = cb; }
+  append(child) { this.children.push(child); }
+  replaceChildren() { this.children = []; }
+  closest() { return null; }
+  flatten() { return [this, ...this.children.flatMap((n) => n.flatten ? n.flatten() : [])]; }
+  get textContent() { return this.text ?? this.children.map((c) => c.textContent).join(""); }
+}
+globalThis.Node = TestNode;
+globalThis.document = {
+  createElement: (tag) => new TestNode(tag),
+  createTextNode: (text) => new TestNode("text", text),
+};
+globalThis.window = { location: { search: "" } };
+const calls = [];
+const policy = {
+  space: "me", clearances: [], labels: [],
+  pending: [{ label: "health", target: "calendar", first_held_at: "2026-10-17T08:00:00Z",
+    last_held_at: "2026-10-17T09:00:00Z", held: 2, example: "calendar.add_block" }],
+};
+const engine = { slot: "main", kind: "claude-code", model: null, status: "works",
+  trust: "cloud", cleared: [], trust_source: "default" };
+globalThis.fetch = async (path, init) => {
+  calls.push({ path, method: init.method, body: init.body ?? null,
+    bearer: init.headers.Authorization ?? null });
+  let body = null;
+  if (path === "/v0/spaces/me/flow") body = policy;
+  else if (path === "/_local/flow/event-types")
+    body = [{ app: "calendar", app_name: "Calendar", type: "calendar.block_added",
+      description: "A block.", declared: null }];
+  else if (path === "/_local/engines") body = [engine, { slot: "system1", kind: null }];
+  else if (path.startsWith("/v0/spaces/me/flow/clearances/")) {
+    policy.pending = [];
+    body = { label: "health", target: "calendar", level: "full", set_at: "2026-10-17T10:00:00Z" };
+  } else if (path === "/_local/engines/main/trust")
+    body = { ...engine, trust: "local", cleared: ["financial", "health", "personal"],
+      trust_source: "owner" };
+  return new Response(JSON.stringify(body), { status: 200 });
+};
+const settle = () => new Promise((r) => setTimeout(r, 0));
+const client = await import(__CLIENT__);
+client.setSetupToken("owner-token");
+const { renderPrivacy } = await import(__PRIVACY__);
+const root = new TestNode("root");
+renderPrivacy(root);
+await settle(); await settle();
+const text = () => root.textContent;
+const button = (label) => root.flatten().find((n) => n.tag === "button" && n.textContent === label);
+const asked = text().includes("Allow health details in Calendar?");
+await button("Allow fully").events.click();
+await settle();
+const answered = text().includes("Calendar may now receive health details.");
+const trust = root.flatten().find((n) => n.tag === "select"
+  && n.children.some((o) => o.attrs && o.attrs.value === "approved-cloud"));
+await trust.events.change({ target: { value: "local" } });
+const save = root.flatten().filter((n) => n.tag === "button" && n.textContent === "Save").pop();
+await save.events.click();
+await settle();
+console.log(JSON.stringify({ asked, answered, calls,
+  saved: text().includes("Main agent: local, may see financial, health, personal.") }));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_the_page_asks_pending_flows_once_and_pins_engine_trust_as_the_owner() -> None:
+    script = PAGE.replace("__CLIENT__", json.dumps((ASSETS / "js" / "client.js").as_uri())).replace(
+        "__PRIVACY__", json.dumps((ASSETS / "js" / "privacy.js").as_uri())
+    )
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    seen = json.loads(result.stdout)
+    assert seen["asked"], seen
+    assert seen["answered"], seen
+    assert seen["saved"], seen
+    writes = [(c["method"], c["path"], c["body"]) for c in seen["calls"] if c["method"] == "PUT"]
+    assert writes == [
+        ("PUT", "/v0/spaces/me/flow/clearances/health/calendar", '{"level":"full"}'),
+        (
+            "PUT",
+            "/_local/engines/main/trust",
+            '{"trust":"local","cleared":["financial","health","personal"]}',
+        ),
+    ]
+    assert {c["bearer"] for c in seen["calls"]} == {"Bearer owner-token"}

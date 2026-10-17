@@ -47,12 +47,25 @@ credential at the same endpoint; changing the endpoint clears it unless a new
 key is supplied. Disconnect removes the credential. Remote HTTP endpoints require
 the GUI's explicit insecure-HTTP checkbox; HTTPS is the default requirement.
 
+## Engine trust per slot (#433, ADR-0033)
+
+Each slot's engine sits behind its own `ClearedAgent`: a request carrying a label the engine is
+not cleared for is refused before anything is sent. `PUT /_local/engines/{slot}/trust` takes
+`{"trust": "local" | "approved-cloud" | "cloud" | null, "cleared": [labels]?}`; the pin is saved
+in `engines.json` next to the slot (`trust`, `cleared`) and applies to the next ask without
+rebuilding the engine. `trust: null` drops it. A slot with no pin takes the install default: cloud
+(general only), or `--agent-trust`/`--agent-clear` when the server was started with them. Local
+is never inferred from an address, and a pin is dropped when the slot's kind or base URL changes,
+like its API key. `EngineView` reports `trust`, `cleared` and `trust_source` (`owner` or
+`default`). The connection test carries nothing of the user's, so it passes any trust.
+
 ## Local API
 
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/_local/engines` | Main/S1 settings and connection state |
 | PUT | `/_local/engines/{slot}` | Save, replace or disconnect an engine |
+| PUT | `/_local/engines/{slot}/trust` | Pin what the slot's engine may see (#433) |
 | POST | `/_local/engines/{slot}/test` | Make a real bounded model probe |
 
 All require the install owner token in `X-PPMA-Setup-Token`, loopback peer/Host

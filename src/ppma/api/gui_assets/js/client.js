@@ -5,6 +5,8 @@
 //   apps     ->  bridge       /_local/apps               (#290, proposed here)
 //   feed     ->  bridge inbox /_local/feed               (#137/#286, megaentrance FeedItem shape)
 //   imports  ->  bridge       /_local/imports            (#345, proposed here)
+//   flow     ->  Core         /v0/spaces/me/flow         (ADR-0033, owner routes of the contract)
+//                             /_local/flow/event-types   (#433, the manifests' event types)
 //
 // Each area is "live" when PPMA answers its collection route, and falls back to "preview" (in-memory
 // stand-in, labelled in the UI) when that route is missing (404/405) or PPMA is unreachable. Only
@@ -39,6 +41,7 @@ export const sources = {
   apps: { mode: "preview", reason: "not checked yet" },
   feed: { mode: "preview", reason: "not checked yet" },
   imports: { mode: "preview", reason: "not checked yet" },
+  flow: { mode: "preview", reason: "not checked yet" },
 };
 
 const listeners = new Set();
@@ -158,11 +161,51 @@ export const engines = {
     }
     return call("PUT", `/_local/engines/${slot}`, change);
   },
+  /** Pin what this slot's engine may see: { trust: "local"|"approved-cloud"|"cloud"|null, cleared? }. */
+  setTrust: async (slot, change) => {
+    if (sources.engines.mode !== "live") {
+      throw new PpmaError(503, "HyperAgent is not connected. Open PPMA from its desktop app and retry.");
+    }
+    return call("PUT", `/_local/engines/${slot}/trust`, change);
+  },
   test: async (slot) => {
     if (sources.engines.mode !== "live") {
       throw new PpmaError(503, "HyperAgent is not connected. Save to the live backend before testing.");
     }
     return call("POST", `/_local/engines/${slot}/test`);
+  },
+};
+
+// ------------------------------------------------------------------ flow policy (Core, ADR-0033)
+//
+// FlowPolicy   { space, clearances: [{label, target, level: "full"|"deny"|"ask", set_at}],
+//                labels: [{type, sensitivity, set_at}],
+//                pending: [{label, target, first_held_at, last_held_at, held, example}] }
+// EventType    { app, app_name, type, description, declared: Sensitivity|null }
+// The page is the owner (ADR-0030). Like engine settings, a privacy choice is never "saved" to a
+// preview: writes need the live Core.
+
+export const FLOW_SPACE = "me"; // ppma.api.local.LOCAL_SPACE
+const flowPath = `/v0/spaces/${FLOW_SPACE}/flow`;
+
+async function liveFlow() {
+  if (sources.flow.mode === "preview") await flow.get();
+  if (sources.flow.mode !== "live") {
+    throw new PpmaError(503, "PPMA is not connected. Open PPMA from its desktop app and retry.");
+  }
+}
+
+export const flow = {
+  get: () => live("flow", () => call("GET", flowPath), preview.flow.get, PROBE),
+  eventTypes: () => live("flow", () => call("GET", "/_local/flow/event-types"), preview.flow.eventTypes),
+  setClearance: async (label, target, level) => {
+    await liveFlow();
+    const path = `${flowPath}/clearances/${encodeURIComponent(label)}/${encodeURIComponent(target)}`;
+    return call("PUT", path, { level });
+  },
+  setLabel: async (type, sensitivity) => {
+    await liveFlow();
+    return call("PUT", `${flowPath}/labels/${encodeURIComponent(type)}`, { sensitivity });
   },
 };
 

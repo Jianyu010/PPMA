@@ -3,6 +3,12 @@
 Only non-secret selection metadata is written to disk. Credentials stay in the
 operating system credential store. The Core is given a stable RuntimeAgent port;
 this module never changes Core state or the North Contract.
+
+Each slot's engine sits behind its own ``ClearedAgent`` (ADR-0033 decision 6, #433): the owner
+pins a trust level and cleared labels per slot in the app; a slot with no pin takes the install's
+default (cloud unless ``--agent-trust`` says otherwise). A pin is dropped when the slot's kind or
+base URL changes, like its API key: a trust given to one endpoint never follows the slot to
+another. Local is never inferred from an address.
 """
 
 from __future__ import annotations
@@ -33,8 +39,10 @@ from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.ports.ask import Agent, AskBudget, AskRequest, TextShape
-from ppma.hyper_agent.ports.settings import EngineUpdate, EngineView, Slot
+from ppma.hyper_agent.ports.settings import EngineUpdate, EngineView, Slot, TrustUpdate
+from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 
 SLOTS: tuple[Slot, ...] = ("main", "system1")
 KEYCHAIN_SERVICE = "PPMA HyperAgent"
@@ -203,6 +211,24 @@ def _url(value: str, *, allow_insecure_http: bool) -> str:
     return url
 
 
+def _pinned(value: TrustUpdate) -> dict[str, Any]:
+    """The persisted form of the owner's trust pin: none, or the level and its labels."""
+    if value.trust is None:
+        if value.cleared is not None:
+            raise ValueError("Cleared labels need a trust level")
+        return {}
+    trust = EngineTrust.of(TrustLevel(value.trust), value.cleared)
+    return {"trust": trust.level.value, "cleared": sorted(trust.cleared)}
+
+
+def _same_endpoint(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    """Whether a pin may stay: the slot still names the same kind and base URL."""
+    return old["kind"] is not None and (old["kind"], old.get("base_url")) == (
+        new["kind"],
+        new.get("base_url"),
+    )
+
+
 def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
     if slot == "system1" and value.kind in {"claude-code", "codex", "opencode"}:
         raise ValueError("System-1 supports OpenAI-compatible APIs only")
@@ -234,8 +260,10 @@ class EngineManager:
         files: FileResolver | None = None,
         secrets: SecretStore | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        default_trust: EngineTrust | None = None,
     ) -> None:
         self.path = path or DEFAULT_PATH
+        self._default_trust = default_trust or EngineTrust.of(TrustLevel.CLOUD)
         self.setup_token = owner_token(self.path.with_name("setup-token"))
         self._files = files
         self._secrets: SecretStore = secrets if secrets is not None else OSKeychain(self.path)
@@ -276,6 +304,16 @@ class EngineManager:
         client = LLMClient(base_url=value["base_url"], model=value["model"], api_key=secret)
         return OpenAIAgent(client, clock=self._clock, files=self._files)
 
+    def _trust(self, value: dict[str, Any]) -> EngineTrust:
+        """The slot's pinned trust, else the install's default."""
+        if "trust" not in value:
+            return self._default_trust
+        return EngineTrust.of(TrustLevel(value["trust"]), value.get("cleared", ()))
+
+    def _guarded(self, value: dict[str, Any], agent: Agent | None) -> Agent | None:
+        """``agent`` behind the slot's trust check; nothing reaches an engine around it."""
+        return None if agent is None else ClearedAgent(agent, self._trust(value))
+
     def _load(self) -> None:
         if not self.path.exists():
             return
@@ -299,12 +337,16 @@ class EngineManager:
                         allow_insecure_http=raw.get("allow_insecure_http", False),
                     ),
                 )
+                if config["kind"] is not None:
+                    config |= _pinned(
+                        TrustUpdate(trust=raw.get("trust"), cleared=raw.get("cleared"))
+                    )
                 self._config[slot] = config
                 if config["kind"] is not None:
                     try:
                         secret = self._secrets.get(slot) if config["kind"] == "openai" else None
                         self._has_key[slot] = bool(secret)
-                        self.agent.replace(slot, self._build(config, secret))
+                        self.agent.replace(slot, self._guarded(config, self._build(config, secret)))
                         self._status[slot] = "untested"
                     except RuntimeError:
                         self._status[slot] = "failing"
@@ -341,6 +383,9 @@ class EngineManager:
             allow_insecure_http=current.get("allow_insecure_http", False),
             status=self._status[slot],
             detail=self._detail[slot],
+            trust=self._trust(current).level.value,
+            cleared=sorted(self._trust(current).cleared),
+            trust_source="owner" if "trust" in current else "default",
         )
 
     def views(self) -> list[EngineView]:
@@ -356,6 +401,8 @@ class EngineManager:
                     raise ValueError("Specify api_key or clear_api_key, not both")
                 config = _normalize(slot, change)
                 old = dict(self._config[slot])
+                if "trust" in old and _same_endpoint(old, config):
+                    config |= {"trust": old["trust"], "cleared": old.get("cleared", [])}
                 next_config = dict(self._config)
                 next_config[slot] = config
             old_secret = self._secrets.get(slot) if old["kind"] == "openai" else None
@@ -371,7 +418,7 @@ class EngineManager:
                 if config["kind"] == "openai" and not change.clear_api_key
                 else None
             )
-            replacement = self._build(config, new_secret)
+            replacement = self._guarded(config, self._build(config, new_secret))
             changed_key = old_secret != new_secret
             try:
                 if changed_key:
@@ -397,6 +444,32 @@ class EngineManager:
                 self._detail[slot] = None
                 self._last_health[slot] = 0.0
                 self.agent.replace(slot, replacement)
+                return self._view(slot)
+
+    def set_trust(self, slot: Slot, change: TrustUpdate) -> EngineView:
+        """Pin (or unpin) the trust of ``slot``'s engine; the next ask uses it.
+
+        The engine itself is kept (no credential or rebuild): only its trust check is replaced.
+        """
+        with self._update_lock:
+            with self._guard:
+                current = self._config[slot]
+                if current["kind"] is None:
+                    raise ValueError("Configure an engine in this slot before setting its trust")
+                pin = _pinned(change)
+                base = {
+                    key: item for key, item in current.items() if key not in {"trust", "cleared"}
+                }
+                config = base | pin
+                next_config = dict(self._config)
+                next_config[slot] = config
+                selected = self.agent.selected(slot)
+            inner = selected.inner if isinstance(selected, ClearedAgent) else selected
+            self._persist(next_config)
+            with self._guard:
+                self._config = next_config
+                if inner is not None and self.agent.selected(slot) is selected:
+                    self.agent.replace(slot, ClearedAgent(inner, self._trust(config)))
                 return self._view(slot)
 
     def _record(self, slot: str, ok: bool) -> None:
@@ -462,6 +535,8 @@ class EngineManager:
             question="Reply with OK.",
             shape=TextShape(),
             budget=AskBudget(max_seconds=30, max_tokens=32),
+            # The probe carries nothing of the user's: every engine may see it.
+            sensitivity=frozenset({"general"}),
         )
         try:
             answer = await selected.ask(probe)

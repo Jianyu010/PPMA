@@ -71,6 +71,8 @@ def _ask(*, s1: bool = False) -> AskRequest:
         question="test",
         shape=OptionsShape(("yes", "no")) if s1 else TextShape(),
         budget=AskBudget(max_seconds=1),
+        # General information: every engine may see it, whatever its trust (ADR-0033).
+        sensitivity=frozenset({"general"}),
     )
 
 

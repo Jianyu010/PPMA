@@ -8,6 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 Slot = Literal["main", "system1"]
 Kind = Literal["openai", "claude-code", "codex", "opencode"]
+Trust = Literal["local", "approved-cloud", "cloud"]
+Label = Literal["health", "financial", "personal"]
 
 
 class EngineUpdate(BaseModel):
@@ -34,6 +36,25 @@ class EngineView(BaseModel):
     has_api_key: bool = False
     status: Literal["not_configured", "untested", "works", "failing"]
     detail: str | None = None
+    trust: Trust = "cloud"
+    """The engine's trust level (ADR-0033 decision 6): what it may see is ``cleared``."""
+    cleared: list[Label] = Field(default_factory=list)
+    """The sensitive labels this engine is cleared for; ``general`` always goes through."""
+    trust_source: Literal["owner", "default"] = "default"
+    """``owner``: pinned in the app for this engine; ``default``: the install's default."""
+
+
+class TrustUpdate(BaseModel):
+    """The owner's trust for one slot's engine; ``cleared`` omitted means the level's defaults.
+
+    ``trust`` ``None`` drops the pin, so the slot falls back to the install's default (cloud
+    unless ``--agent-trust`` says otherwise). Never inferred from an engine's address.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    trust: Trust | None
+    cleared: list[Label] | None = None
 
 
 class EngineSettings(Protocol):
@@ -42,6 +63,8 @@ class EngineSettings(Protocol):
     def views(self) -> list[EngineView]: ...
 
     def update(self, slot: Slot, change: EngineUpdate) -> EngineView: ...
+
+    def set_trust(self, slot: Slot, change: TrustUpdate) -> EngineView: ...
 
     async def test(self, slot: Slot) -> EngineView: ...
 
