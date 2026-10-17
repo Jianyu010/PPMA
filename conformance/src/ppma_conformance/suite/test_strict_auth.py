@@ -91,6 +91,20 @@ def test_an_app_token_is_refused_on_cross_app_reads_and_converse(
         _error("converse", response, 403, FORBIDDEN)
 
 
+def test_an_app_token_cannot_read_or_change_the_flow_policy(
+    app_client: ConformanceClient,
+) -> None:
+    space = new_space()
+    _error("get_flow_policy", app_client.get_flow_policy(space), 403, FORBIDDEN)
+    _error("set_clearance", app_client.set_clearance(space, "health", APP, "full"), 403, FORBIDDEN)
+    _error(
+        "set_flow_label",
+        app_client.set_flow_label(space, f"{APP}.thing_done", "general"),
+        403,
+        FORBIDDEN,
+    )
+
+
 def test_an_app_token_cannot_mint_or_revoke(app_client: ConformanceClient) -> None:
     _error("issue_app_token", app_client.issue_app_token(APP), 403, FORBIDDEN)
     _error("revoke_app_token", app_client.revoke_app_token(APP), 403, FORBIDDEN)

@@ -18,6 +18,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import cast
 
 from ppma.api.auth import OWNER_TOKEN_PATH
 from ppma.core.calibration import Calibrator
@@ -39,6 +40,7 @@ from ppma.hyper_agent.adapters.agents._sandbox import (
 )
 from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
+from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent, CliKind
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
@@ -54,13 +56,13 @@ from ppma.storage.ports.read import EventLedgerReader, StateReader
 
 logger = logging.getLogger(__name__)
 
-AGENTS = ("fake", "claude-code", "openai")
+AGENTS = ("fake", "claude-code", "codex", "opencode", "openai")
 """The agents ``--agent`` can name; Codex and opencode are follow-ups (spec §13.2)."""
 
 DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5"
 """The model the headless Claude Code agent asks for unless ``--agent-model`` says otherwise."""
 
-LIVE_AGENTS = frozenset({"claude-code", "openai"})
+LIVE_AGENTS = frozenset({"claude-code", "codex", "opencode", "openai"})
 
 
 def is_live(agent: str, inference_mode: str) -> bool:
@@ -210,6 +212,11 @@ def build_agent(
             clock=clock,
             hidden=hidden,
             files=files,
+        )
+    elif kind in {"codex", "opencode"}:
+        check_agent_sandbox()
+        inner = CliAgent(
+            cast(CliKind, kind), model=model, clock=clock, hidden=AGENT_HIDDEN_PATHS, files=files
         )
     else:
         if client is None:
