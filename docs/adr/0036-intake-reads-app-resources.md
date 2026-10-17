@@ -1,6 +1,6 @@
 # ADR-0036: Intake reads an event's app resources before asking the model
 
-- Status: Proposed
+- Status: Accepted (owner, 2026-10-18)
 - Date: 2026-10-18
 - Issues: #535; Jianyu010/ppma-health-suite#206 (Diet names its photo by reference)
 - Amends: ADR-0026 (the Ingestor commits entries and the skeleton only)

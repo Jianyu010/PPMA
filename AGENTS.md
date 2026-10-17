@@ -563,7 +563,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   cleared for what it refused, and afterwards offers *Read again*: `POST
   /_local/imports/{id}/again` re-reads an import's kept files as a new session (`ImportJob`
   gains `can_read_again`). No north-contract change.
-- 2026-10-18 — **Intake reads an event's own pictures first (#535, ADR-0036 Proposed)**: an app
+- 2026-10-18 — **Intake reads an event's own pictures first (#535, ADR-0036 accepted)**: an app
   event naming an `image/*` or PDF resource of its own app gets `resources.read` (at most 4, a
   2-minute deadline) and a hold (`intake/held/<event_id>`), with no model call and no work record;
   each answer is kept in the file store, and once all are in (answered, failed or silent) the
