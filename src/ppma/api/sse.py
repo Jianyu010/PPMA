@@ -30,19 +30,31 @@ async def with_heartbeats(
     *,
     interval: float,
     is_disconnected: Callable[[], Awaitable[bool]] | None = None,
+    stop: asyncio.Event | None = None,
 ) -> AsyncIterator[bytes]:
     """Yield ``source``'s frames, emitting ``HEARTBEAT`` every ``interval`` seconds of silence.
 
     The in-flight ``anext(source)`` is raced against a timer rather than wrapped in a timeout, so a
     heartbeat never cancels the source generator (a cancelled async generator is dead). When
     ``is_disconnected`` is provided it is awaited on every heartbeat; a truthy result stops the
-    stream so a dropped client connection terminates instead of blocking forever.
+    stream so a dropped client connection terminates instead of blocking forever. Setting ``stop``
+    (the server is shutting down) ends the stream at once; the client reconnects with its
+    ``Last-Event-ID``.
     """
+    if stop is not None and stop.is_set():
+        return
     item: asyncio.Future[Any] = asyncio.ensure_future(source.__anext__())
     timer: asyncio.Future[Any] = asyncio.ensure_future(asyncio.sleep(interval))
+    stopped: asyncio.Future[Any] = asyncio.ensure_future(
+        stop.wait() if stop is not None else asyncio.Event().wait()
+    )
     try:
         while True:
-            done, _ = await asyncio.wait({item, timer}, return_when=asyncio.FIRST_COMPLETED)
+            done, _ = await asyncio.wait(
+                {item, timer, stopped}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if stopped in done:
+                return
             if item in done:
                 timer.cancel()
                 try:
@@ -61,4 +73,5 @@ async def with_heartbeats(
     finally:
         item.cancel()
         timer.cancel()
-        await asyncio.gather(item, timer, return_exceptions=True)
+        stopped.cancel()
+        await asyncio.gather(item, timer, stopped, return_exceptions=True)

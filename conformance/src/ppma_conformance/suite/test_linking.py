@@ -112,7 +112,8 @@ def test_fake_connector_link_status_disconnect_recover_unlink(
     assert (
         sum(
             entry.get("type") == "ppma.app_stream_status"
-            and entry.get("payload", {}).get("state") == "disconnected"
+            and entry.get("payload", {}).get("app") == connector.app_id
+            and entry["payload"]["state"] == "disconnected"
             for entry in outage["entries"]
         )
         == 1

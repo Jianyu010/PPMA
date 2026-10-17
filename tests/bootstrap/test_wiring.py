@@ -43,6 +43,55 @@ async def test_plugins_are_seeded_once_across_restarts(tmp_path: Path) -> None:
             assert guide["body"] == {"text": "Reply in one sentence.\n"}
 
 
+class _BridgeThatWillNotClose:
+    """A Bridge host whose teardown raises, as one whose child refuses to stop leaves it."""
+
+    def __init__(self, data_dir: Path | None) -> None:
+        self.data_dir = data_dir
+
+    async def endpoint(self) -> tuple[str, str]:
+        raise AssertionError("no management call is made here")
+
+    async def close(self) -> None:
+        raise RuntimeError("the Bridge child did not stop")
+
+
+@pytest.mark.anyio
+async def test_a_bridge_that_will_not_close_still_stops_the_runtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Shutdown runs both of its cleanups: the Bridge failing must not strand a running Runtime."""
+    monkeypatch.setattr(bootstrap, "BridgeProcess", _BridgeThatWillNotClose)
+    app = build("default", data_dir=tmp_path / "data")
+    runtime = app.state.runtime
+    stop = runtime.stop
+    stops: list[int] = []
+
+    async def recording_stop() -> None:
+        stops.append(1)
+        await stop()
+
+    monkeypatch.setattr(runtime, "stop", recording_stop)
+    with pytest.raises(RuntimeError, match="did not stop"):
+        async with app.router.lifespan_context(app):
+            pass
+    assert stops == [1], "the Runtime is stopped even though the Bridge could not be closed"
+
+
+@pytest.mark.anyio
+async def test_environment_only_suite_guide_is_seeded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "suite-guide.md"
+    path.write_text("For diet.meal_logged, send ui.notify.\n", encoding="utf-8")
+    monkeypatch.setenv("PPMA_SUITE_GUIDE", str(path))
+    app = build("default", data_dir=tmp_path / "data")
+    async with app.router.lifespan_context(app):
+        guide = await _guide(app)
+        assert guide is not None
+        assert guide["body"] == {"text": path.read_text(encoding="utf-8")}
+
+
 def test_a_live_agent_gets_the_long_lane_retry(tmp_path: Path) -> None:
     fake = build("fake", agent="fake")
     live = build("fake", agent="claude-code")
@@ -99,8 +148,6 @@ def test_build_wires_the_core_on_the_fake_agent(tmp_path: Path) -> None:
 def test_cli_serve_defaults_to_the_default_path_on_configured_engines(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import uvicorn
-
     import ppma.cli as cli
 
     seen: dict[str, Any] = {}
@@ -110,7 +157,7 @@ def test_cli_serve_defaults_to_the_default_path_on_configured_engines(
         return object()
 
     monkeypatch.setattr(cli, "build", fake_build)
-    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "_run_server", lambda *a, **k: None)
     assert cli.main(["serve"]) == 0
     assert seen["profile"] == "default"
     assert seen["agent"] == "configured"
@@ -258,3 +305,45 @@ def test_claude_engine_state_keeps_original_posix_temp_path(
         Path.home() / ".claude",
         Path("/tmp") / "claude-1234",
     )
+
+
+def test_the_mission_probe_runs_in_the_real_sandbox_with_the_home_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The probe must run inside the mission's own sandbox, where the home is closed: PPMA's own
+    interpreter (under the home) cannot be the probe (found by a live run, 2026-10-17).
+
+    A host whose sandbox cannot run at all (no tool, or bubblewrap without user namespaces) is
+    skipped by running a plain system command through the same sandbox first; after that, any
+    failure of the probe is the bug this test is for.
+    """
+    import shutil
+    import subprocess
+
+    from ppma.bootstrap.wiring import (
+        check_mission_sandbox,
+        engine_reads,
+        mission_sandbox,
+        probe_shell,
+    )
+    from ppma.hyper_agent.adapters.agents._sandbox import SANDBOX_ENV, SandboxUnavailable
+
+    monkeypatch.delenv(SANDBOX_ENV, raising=False)  # the conftest turns it off for offline tests
+    monkeypatch.delenv("PPMA_OWNER_TOKEN", raising=False)
+    data = Path.home() / f".ppma-test-{os.getpid()}"
+    try:
+        workspace = data / "sandbox"
+        workspace.mkdir(parents=True)
+        try:
+            plain = mission_sandbox(workspace, engine_reads())(
+                (probe_shell(), "-c", "exit 0"), (data,), environ=os.environ
+            )
+        except SandboxUnavailable as exc:
+            pytest.skip(str(exc))
+        ran = subprocess.run(plain, capture_output=True, check=False, timeout=30)
+        if ran.returncode != 0:
+            pytest.skip(f"the sandbox does not run here: {ran.stderr.decode(errors='replace')}")
+        check_mission_sandbox(workspace, (data,))
+        assert not (workspace / ".ppma-sandbox-probe").exists()
+    finally:
+        shutil.rmtree(data, ignore_errors=True)

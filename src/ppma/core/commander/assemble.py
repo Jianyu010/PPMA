@@ -135,6 +135,7 @@ class _Assembly:
         if not found:
             return None
         self.flow_pending.extend(flow_check.pending(found, type_))
+        self.unmet_refs.extend(flow_check.hold_refs(found))
         return flow_check.reason(found)
 
     def bind(self, ids: Iterable[str]) -> tuple[str, ...]:

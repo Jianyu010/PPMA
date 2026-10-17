@@ -170,8 +170,6 @@ async def test_no_demo_routes_remain(tmp_path: Path) -> None:
 
 
 def _capture(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    import uvicorn
-
     seen: dict[str, Any] = {}
 
     def fake_build(profile: str, **kwargs: Any) -> Any:
@@ -180,7 +178,7 @@ def _capture(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return object()
 
     monkeypatch.setattr(cli, "build", fake_build)
-    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "_run_server", lambda *a, **k: None)
     return seen
 
 

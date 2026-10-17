@@ -59,11 +59,7 @@ class HostedConnector:
             trust_env=False,
         )
         self.runtime = AppRuntime(manifest, self.placeholder, directory / "app.db")
-        try:
-            self.sensor = definition.build(self.runtime, http, spec.options)
-        except BaseException:
-            self.runtime.close()
-            raise
+        self.sensor = definition.build(self.runtime, http, spec.options)
         self.socket = socket.socket()
         self.socket.bind(("127.0.0.1", 0))
         self.address = f"http://127.0.0.1:{self.socket.getsockname()[1]}"
@@ -92,6 +88,26 @@ class HostedConnector:
 
         self.server = ConnectorServer(uvicorn.Config(self.app, log_level="error", access_log=False))
         self.tasks: list[asyncio.Task[None]] = []
+
+    @classmethod
+    async def create(
+        cls,
+        definition: ConnectorDefinition,
+        spec: ConnectorSpec,
+        directory: Path,
+        vault: Vault,
+        tokens: Tokens,
+        *,
+        webhook_key: str | None = None,
+    ) -> "HostedConnector":
+        """Release partial construction, including async clients, before a catalog retry."""
+        host = cls.__new__(cls)
+        try:
+            cls.__init__(host, definition, spec, directory, vault, tokens, webhook_key=webhook_key)
+        except BaseException:
+            await host.stop()
+            raise
+        return host
 
     async def start(self) -> None:
         self.tasks.append(asyncio.create_task(self.server.serve(sockets=[self.socket])))
@@ -155,18 +171,21 @@ class HostedConnector:
                 await asyncio.wait_for(self.wake.wait(), timeout=delay)
 
     async def stop(self) -> None:
-        for task in self.tasks[1:]:
+        tasks = getattr(self, "tasks", [])
+        for task in tasks[1:]:
             task.cancel()
-        await asyncio.gather(*self.tasks[1:], return_exceptions=True)
-        self.server.should_exit = True
-        if self.tasks:
+        await asyncio.gather(*tasks[1:], return_exceptions=True)
+        if hasattr(self, "server"):
+            self.server.should_exit = True
+        if tasks:
             try:
-                await asyncio.wait_for(
-                    asyncio.gather(self.tasks[0], return_exceptions=True), timeout=5
-                )
+                await asyncio.wait_for(asyncio.gather(tasks[0], return_exceptions=True), timeout=5)
             except TimeoutError:
-                self.tasks[0].cancel()
-                await asyncio.gather(self.tasks[0], return_exceptions=True)
-        self.socket.close()
-        self.runtime.close()
-        await self.placeholder.aclose()
+                tasks[0].cancel()
+                await asyncio.gather(tasks[0], return_exceptions=True)
+        if hasattr(self, "socket"):
+            self.socket.close()
+        if hasattr(self, "runtime"):
+            self.runtime.close()
+        if hasattr(self, "placeholder"):
+            await self.placeholder.aclose()

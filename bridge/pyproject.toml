@@ -13,7 +13,7 @@ dependencies = [
 
 [project.optional-dependencies]
 host = [
-    "ppma-contracts>=0.5.0", "uvicorn>=0.30", "filelock>=3.16",
+    "ppma-contracts>=0.6.0", "uvicorn>=0.30", "filelock>=3.16",
     "cryptography>=44", "keyring>=25",
 ]
 
