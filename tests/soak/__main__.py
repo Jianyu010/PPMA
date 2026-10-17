@@ -1,11 +1,14 @@
-"""``python -m tests.soak``: one soak night, by hand (``make soak``; #330).
+"""``python -m tests.soak``: one soak night (``make soak``; #330, #442).
 
 Builds the default-path app in process (SQLite in a temporary data directory) on the chosen
 agent (default ``claude-code``) with recording on, plays the scenario, writes the JSON report and
-compares it with the previous one.
+compares it with the previous night of the same agent and model.
 The exit code is 0 when every check passed, 1 when one failed; metric breaches never change it.
+``--max-calls`` caps the night's live model calls: past it asks are refused, the driver skips the
+phases still to come, and the ``call_cap`` check fails the night.
 
-Nothing schedules this. It is run by hand during development, and it is not wired into any CI.
+It runs by hand during development, and nightly on hp-laptop when the owner turns it on
+(``nightly.yml``'s ``soak`` job, ADR-0021 Amendment 3 point 3); never in PR CI.
 The night's answers are recorded (``--inference record``), so they can be read later; a replay
 of a whole night no longer matches, since the default path's ids and times are fresh on every run
 (ADR-0031).
@@ -42,6 +45,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--stall-seconds", type=float, default=600.0)
     parser.add_argument("--phase-timeout", type=float, default=3600.0)
     parser.add_argument("--drain-timeout", type=float, default=1800.0)
+    parser.add_argument(
+        "--max-calls", type=int, default=None, help="cap on the night's live model calls"
+    )
     return parser
 
 
@@ -50,7 +56,9 @@ async def night(args: argparse.Namespace, *, report_path: Path) -> dict[str, Any
     cassette = args.cassette or report_path.with_name(report_path.stem + ".cassette.json")
     if args.inference == "replay" and args.cassette is None:
         raise SystemExit("--inference replay needs --cassette")
-    previous = args.previous or previous_report(report_path.parent, before=report_path)
+    previous = args.previous or previous_report(
+        report_path.parent, before=report_path, agent=args.agent, agent_model=args.agent_model
+    )
     started = datetime.now(UTC)
     with tempfile.TemporaryDirectory(prefix="ppma-soak-") as data:
         app = build(
@@ -62,6 +70,7 @@ async def night(args: argparse.Namespace, *, report_path: Path) -> dict[str, Any
             cassette=cassette if args.inference != "live" else None,
             # The night's data is synthetic: the engine may see every label (ADR-0033).
             agent_clear=("health", "financial", "personal"),
+            max_calls=args.max_calls,
         )
         async with app.router.lifespan_context(app):
             seen = await driver.play(
@@ -75,6 +84,7 @@ async def night(args: argparse.Namespace, *, report_path: Path) -> dict[str, Any
         "finished_at": datetime.now(UTC).isoformat(),
         "agent": args.agent,
         "agent_model": args.agent_model,
+        "max_calls": args.max_calls,
         "inference": args.inference,
         "cassette": str(cassette) if args.inference != "live" else None,
         "git_head": git_head(),

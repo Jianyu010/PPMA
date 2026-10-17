@@ -484,6 +484,16 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `<data dir>/sandbox/<dispatch>/`; a dispatch re-queued after a restart keeps it until its last
   attempt ends. On start, before any lane runs, workspaces of final or unknown (ULID-named)
   dispatches are removed, so older installs are cleaned too.
+- 2026-10-17 — **Nightly soak, off until the owner turns it on (#442, ADR-0021 Amendment 3
+  point 3)**: `nightly.yml` has a `soak` job on `main` (default pool `ppma-gate`, `SOAK_RUNNER`
+  overrides) that runs `make soak` when the repository variable `SOAK_NIGHTLY` is `true` (or a
+  dispatch says `soak: true`); off, it only says so. Defaults: `claude-code`,
+  `claude-sonnet-5-5`, 300 model calls a night (`SOAK_AGENT`, `SOAK_MODEL`, `SOAK_MAX_CALLS`).
+  The cap is a `CallCap` (`build(max_calls=…)`, `--max-calls`) under the call policy, so every
+  attempt counts, failed ones and retries included: past it attempts are refused with
+  `BudgetExhaustedError`, the driver skips the operations and `call_cap` fails the night. Reports stay on the box (`SOAK_DIR`, 30 days) and a night is compared only with the
+  previous night of the same agent and model; a failed night's summary goes into the
+  `nightly-failure` issue.
 - 2026-10-17 — **Personal data at rest (ADR-0035 accepted, owner; #435, answers #114)**: the first
   stage is a personal install, so backup, export and the cassette location are decided. Backup is
   automatic: about every 5 minutes when something was committed, one copy (online SQLite copy,
@@ -510,6 +520,16 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   stdout/stderr through `desktop/logfile.js` instead of handing it the file, and rotates `ppma.log`
   at 5 MB, keeping 5 files (`ppma.log`, `.1`…`.4`); a log already past the limit rotates on start.
   Same location and content; no new dependency.
+- 2026-10-17 — **Automatic backup and `ppma restore` (#461, ADR-0035 §2)**: `ppma serve` backs the
+  default path up into `<data dir>-backup` (`~/.local/share/ppma-backup`; `--backup-dir DIR|none`,
+  desktop `backup_dir`) every `--backup-interval` (300 s) when something was committed since the
+  last copy. One copy, create then swap: a new copy (SQLite online backup, the file store with
+  unchanged blobs hard-linked, a manifest of version, schema, spaces and hashes) is checked, then
+  made current by replacing `state.json`; a failed run keeps the old copy. After a version change
+  the previous version's copy stays until the new one ran 7 days with a backup. `ppma backup
+  <path>` copies elsewhere; `ppma restore <path>` fills an empty data dir no server holds and
+  refuses a newer PPMA's backup. Storage makes the copy (`storage.adapters.backup`), the Runtime's
+  `runtime.timers.backup` says when; `/_local/status` has `backup`. Agents cannot read the backup.
 
 - 2026-10-17 — **Export (#462, ADR-0035 point 1)**: `ppma export <path> [--space me]` and the
   loopback, owner-only `GET /_local/export` write a space as a plaintext zip of JSON and files:
@@ -692,12 +712,13 @@ make contracts                       # re-export contracts/generated/ (contracts
 uv run ppma serve                    # the real path: SQLite in ~/.local/share/ppma (--data-dir DIR)
 uv run ppma serve --agent claude-code --agent-clear health,personal  # what the engine may see (ADR-0033)
 uv run ppma serve --profile fake     # local backend: v0 Core on the fake agent (app-dev mock)
+uv run ppma backup DIR | restore DIR  # copy the data dir / restore into an empty one (#461)
 open http://127.0.0.1:8765/app/      # PPMA's GUI, served by that backend (?sample=1 for samples)
 PPMA_SOURCE=. sh scripts/install.sh  # install this tree as the desktop app (macOS/Linux)
 make hygiene | secrets               # tier 1 PR rules (needs gh) / secrets scan (needs gitleaks)
 make nightly                         # tier 5 locally: tier 1 on main
 uv run ppma export me.zip            # the owner's readable copy of space `me` (plaintext zip)
-make soak [SOAK_ARGS=...]            # live soak by hand (claude-code, spends tokens); report in .ppma/soak/
+make soak [SOAK_ARGS=...]            # live soak (claude-code, spends tokens; --max-calls N caps it); report in .ppma/soak/
 uv run pytest -m live                # live-model system tests (needs an agent; never in PR CI)
 ```
 
@@ -721,7 +742,9 @@ failure locally with the same target.
 4. **Tier 4**: merge when `merge-gate` is green on the head commit and the branch is up to date
    with `main` (the ruleset will require both). Once `ready` is accepted, `merge-gate` goes green
    while tier 1 stays green.
-5. **Tier 5** nightly on `main` (`make nightly`): tier 1; failures open a `nightly-failure` issue.
+5. **Tier 5** nightly on `main` (`make nightly`): tier 1, plus the live-model soak once the owner
+   sets `SOAK_NIGHTLY=true` (`nightly.yml` `soak`, #442; capped at `SOAK_MAX_CALLS` model calls);
+   failures open a `nightly-failure` issue with the soak's summary.
 
 | Step | Fails when | Fix |
 |---|---|---|
