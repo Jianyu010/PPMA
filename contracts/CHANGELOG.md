@@ -5,6 +5,13 @@ fields and message types (tolerant reader), so additive changes are non-breaking
 
 ## Unreleased
 
+## 0.6.0 — 2026-10-17
+Minor bump (0.x): app availability (#391, #290), released after contracts-v0.5.0.
+- `app.status {state: ok | degraded | disconnected, reason, since}` reports upstream
+  availability through ordinary app-authenticated ingress.
+- Reserve `app` as a standard namespace; an app id of `app` is no longer accepted.
+  Transport observations remain PPMA-internal events.
+
 ## 0.5.0 — 2026-10-17
 Minor bump (0.x): flow policy (ADR-0033, PPMA#178); new owner routes, as 0.4.0 did for its routes.
 Every addition is additive for a tolerant reader.
@@ -15,12 +22,6 @@ Every addition is additive for a tolerant reader.
   ask|full|deny}` → `Clearance`); `PUT /v0/spaces/{space}/flow/labels/{type}` (`LabelRequest` →
   `LabelSetting`). New models: `Sensitivity`, `ClearanceLevel`, `ClearanceRequest`, `Clearance`,
   `LabelRequest`, `LabelSetting`, `PendingFlow`, `FlowPolicy`. An app token gets 403.
-
-### 0.5.0
-- `app.status {state: ok | degraded | disconnected, reason, since}` reports upstream
-  availability through ordinary app-authenticated ingress (#391, #290).
-- Reserve `app` as a standard namespace; an app id of `app` is no longer accepted
-  (0.x minor bump). Transport observations remain PPMA-internal events.
 
 ## 0.4.0 — 2026-10-17
 Minor bump (0.x): auth v0 (ADR-0030, PPMA#332). Every addition is additive for a tolerant reader;
