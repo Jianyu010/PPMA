@@ -61,7 +61,8 @@ class Commander:
         space_view = await call.view(self._state, self._registry, space)
         blocks = call.decide_blocks(space_view, woke_by, now=now)
         try:
-            answer, raw = await self._asks.json(
+            asks = self._asks.labelled(call.decide_labels(space_view, woke_by))
+            answer, raw = await asks.json(
                 prompts.DECIDE_TASK,
                 prompts.DECIDE_FRAMING,
                 prompts.DECIDE_QUESTION,
