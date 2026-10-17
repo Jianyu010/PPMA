@@ -2,8 +2,8 @@
 
 - Status: Accepted (owner, 2026-10-17)
 - Date: 2026-10-17
-- Amended: 2026-10-17 (Amendment 1, #262 live check: a `ui.*` premise and existing entries; for
-  the owner to confirm)
+- Amended: 2026-10-17 (Amendment 1, owner, #262 live check: a `ui.*` premise, existing entries,
+  one Core notice per wake)
 
 ## Context
 
@@ -82,6 +82,8 @@ decide answers did), so the user got the Core fallback instead of the model's qu
    noun phrase of what the event takes for granted; the reasoning goes in the rationale. The
    notice reads "<claim>. PPMA has no record of <presupposes>. Did you do this yourself?".
 
-Open for the owner: two responses on one thread are two events, two wakes and, when the model
-stays silent, two Core notices. Whether the Core should send one notice per beat (skip while a
-rule 12 notice to the same app is still open work) or one per response is not decided here.
+4. **One Core notice per wake (owner, for now).** The Core's notice is a backstop for a silent
+   model. It already groups the entries newly unplaced in one wake into one notice per app; it
+   does not merge across wakes, so two responses ingested as two wakes may give two notices.
+   Batching across events (batched processing and batched notices) is later work, to be
+   decided from real use.
