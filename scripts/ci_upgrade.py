@@ -202,10 +202,14 @@ def fetch(repo: str, token: str, ref: str, dest: Path, api: str = "https://api.g
 
 def set_version(src: Path, version: str) -> None:
     """Give the tree's ``[project] version`` the release's version, as its release PR will."""
-    from scripts.ci_release import set_version as edit
+    from scripts.ci_release import set_lock_version, set_version as edit
 
     path = src / "pyproject.toml"
     path.write_text(edit(path.read_text(encoding="utf-8"), version), encoding="utf-8")
+    lock = src / "uv.lock"
+    lock.write_text(
+        set_lock_version(lock.read_text(encoding="utf-8"), version), encoding="utf-8"
+    )
 
 
 def install(src: Path, venv: Path) -> Path:
