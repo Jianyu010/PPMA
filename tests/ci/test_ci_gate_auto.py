@@ -416,6 +416,22 @@ def test_a_success_that_cannot_be_re_checked_does_not_stand() -> None:
     assert UNCHECKED in gh.posted[-1][2]
 
 
+class _ReadFailsAfterWrite(FakeGitHub):
+    """GitHub fails the read that checks a success write."""
+
+    def pull(self, number: int, wait: bool = True) -> dict[str, Any]:
+        if self.posted:
+            raise urllib.error.URLError("connection reset")
+        return super().pull(number, wait)
+
+
+def test_a_success_whose_check_fails_is_set_back_and_the_error_raised() -> None:
+    gh = _ReadFailsAfterWrite()
+    with pytest.raises(urllib.error.URLError):
+        auto(gh, 7, REQUIRED, "run")
+    assert [state for _, state, _ in gh.posted] == ["success", "pending"]
+
+
 def test_a_conflict_seen_before_the_write_posts_no_success() -> None:
     gh = FakeGitHub()
     gh.later = {"mergeable": False}

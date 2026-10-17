@@ -489,7 +489,7 @@ def auto(gh: GitHub, number: int, required: list[str], run_url: str, wait: bool 
 
 
 CHANGED = "the PR changed while it was judged; the next event or sweep judges it again"
-UNCHECKED = "the sweep ran out of time before re-checking; the next sweep judges it again"
+UNCHECKED = "the success could not be re-checked; the next event or sweep judges it again"
 
 
 def _changed(now: dict[str, Any], judged: dict[str, Any]) -> bool:
@@ -518,8 +518,10 @@ def _post(
     gh.status(sha, state, description, run_url)
     try:
         after = gh.pull(number, wait=False)
-    except BudgetSpent:
-        if state == "success":  # unchecked success does not stand; this write is fail-closed
+    except Exception:
+        # An unchecked success does not stand, whatever stopped the check (the deadline, GitHub);
+        # this write is fail-closed, so it goes out even past the deadline.
+        if state == "success":
             gh.status(sha, "pending", f"{AUTO_PENDING}{UNCHECKED}", run_url)
         raise
     if after["head"]["sha"] != sha:
