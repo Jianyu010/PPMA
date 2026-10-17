@@ -163,6 +163,19 @@ is sequential, so each decision sees the surface the previous one committed.
 - The model chooses confidence, tier (override), `until` and links.
 - The Core validates each verb against the primitives (§7.1) and applies the valid ones. An
   invalid verb application is dropped with its reason in the decision; the rest still apply.
+- **Same identity reinforces** (#389): before applying an `observe`, the Core compares the
+  record's identity with the entries held. A category's `identity_hint` fields, normalised
+  (`identity.identity_key`), are matched against an active entry of the same category; a match
+  turns the application into a `reinforce` of that entry instead of a new one, unless a field
+  outside the hint that both carry has another value (a moved detail is a new observation, not
+  more evidence). Only categories whose default tier is profile are matched: an `episode`'s or a
+  `commitment`'s hint names a kind of thing, so two lunches share it. A record that would make an
+  app or user entry stronger than the held one (an app's own record of what PPMA only inferred)
+  keeps its observe, so that authority is not dropped. The evidence is added whoever the held entry came from (another app's or the user's record; only adding
+  evidence is open to every actor), the observe's links are dropped, and a proposed confidence
+  above an inferred or extracted entry's is kept. The match is against the working entries, so
+  two observes of one identity in one answer make one entry. The model is told the same rule; the
+  Core applies it whatever the answer.
 - **Responses PPMA cannot place** (#262, ADR-0032): single-event jurisdiction also answers
   `unplaced`, what the event takes for granted that PPMA did (a reply to an invitation, an answer
   to a question) when neither surface nor the open work shows it. On an app event (never a

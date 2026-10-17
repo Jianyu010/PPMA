@@ -419,6 +419,17 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   (no `~/.ssh`, no Documents). A timeout or a mission's deadline kills the agent's whole
   process group. Every agent child now also cannot read the data dir. Record/replay and the other
   agents keep `AskHarness`.
+- 2026-10-17 — **Same identity reinforces (#389)**: before applying an `observe`, the Core compares
+  the record's normalised `identity_hint` fields with the active entries of its category and, on a
+  match with no other shared field that differs, reinforces that entry instead of observing a
+  duplicate — another app's or the user's record included, since adding evidence is open to every
+  actor. Profile categories only (two lunches share an `episode` hint), and never when the record
+  would make an app or user entry stronger than the held one (an app's own record of an
+  inference). `core.surface.identity` holds the pure key and match; `ingestor.applying` does the
+  redirect against the working entries, so two observes of one identity in one answer make one
+  entry (the observe's links are dropped). The jurisdiction framing and spec §6.3 carry the same
+  rule; no contract change. An unplaced response (rule 12, `new_only`)
+  is never redirected onto a held entry.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
