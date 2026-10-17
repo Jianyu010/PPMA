@@ -20,12 +20,24 @@ the south. Details: [`ARCHITECTURE.md`](ARCHITECTURE.md) §2.
 
 One step installs **PPMA itself** (the `ppma` package: API, Runtime, Epistemic Core, HyperAgent,
 Storage, the same code as `uv run ppma serve`) **and the desktop app** that runs it and shows its GUI.
-On **macOS or Linux** (Windows: #336). While the repo is private this needs your GitHub
+On **macOS or Linux**; the Windows PowerShell installer is available for early testing (Windows 11 smoke still required for #336). While the repo is private this needs your GitHub
 access, through `gh auth login` or an ssh key:
 
 ```bash
 gh api repos/Jianyu010/PPMA/contents/scripts/install.sh -H 'Accept: application/vnd.github.raw' | sh
 ```
+
+On **Windows 11**, open PowerShell after `gh auth login` (required while private):
+
+```powershell
+gh api repos/Jianyu010/PPMA/contents/scripts/install.ps1 -H "Accept: application/vnd.github.raw" | Set-Content -Encoding UTF8 "$env:TEMP\\ppma-install.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\\ppma-install.ps1"
+```
+
+The Windows script installs PPMA plus Electron, adds a Start-menu shortcut and
+preserves your settings/data on upgrade or `-Uninstall`. It verifies Electron's
+SHA-256. **This is an unsigned development installer**, not the release `.exe`
+or `.msi`, and clean Windows x64/arm64 validation is still outstanding.
 
 From a checkout: `sh scripts/install.sh`, or `PPMA_SOURCE=. sh scripts/install.sh` to install that
 tree. Needs `curl`, `unzip` and `gh` or git; it brings its own Python (through `uv`) and needs no Node.
