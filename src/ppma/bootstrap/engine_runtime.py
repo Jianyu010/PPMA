@@ -33,7 +33,7 @@ from urllib.parse import urlsplit
 from ppma.api.auth import owner_token
 from ppma.hyper_agent.adapters.agents._media import FileResolver
 from ppma.hyper_agent.adapters.agents._sandbox import SandboxUnavailable, sandboxed
-from ppma.hyper_agent.adapters.agents._subprocess import scrub_env
+from ppma.hyper_agent.adapters.agents._subprocess import scrub_env, windows_cli_argv
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
@@ -94,7 +94,7 @@ def _cli_ready(kind: str, hidden: Path) -> tuple[bool, str | None]:
     try:
         argv = sandboxed(command, (hidden,), environ=os.environ)
         result = subprocess.run(
-            argv,
+            windows_cli_argv(argv),
             capture_output=True,
             check=False,
             timeout=HEALTH_CLI_TIMEOUT,

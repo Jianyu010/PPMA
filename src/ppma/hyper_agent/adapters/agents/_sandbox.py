@@ -245,6 +245,13 @@ def _refuse_exposed_secrets(environ: Mapping[str, str]) -> None:
 
 
 def _unavailable(platform: str) -> SandboxUnavailable:
+    if platform.startswith("win"):
+        return SandboxUnavailable(
+            "native Windows has no approved PPMA CLI process sandbox. "
+            "For trusted local testing, run scripts/serve-windows-cli.ps1 "
+            "-AllowUnsandboxedCli; this explicitly starts an unisolated CLI. "
+            "Without that opt-in PPMA refuses to run the subprocess."
+        )
     return SandboxUnavailable(
         f"no sandbox for the agent process on {platform} (macOS: sandbox-exec; Linux: install "
         f"bubblewrap); set {SANDBOX_ENV}=off to run it unsandboxed"
