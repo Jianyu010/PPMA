@@ -1,0 +1,141 @@
+// What PPMA set aside (#530): a card above the feed when the privacy gate kept PPMA from thinking.
+//
+// An engine refuses a request it is not cleared for (ADR-0033), and nothing is sent. The card shows
+// while an engine is still not cleared for a label it had to refuse: what was set aside, why, and
+// a button to Privacy. Once the owner clears the engine it changes to offering to read the
+// refused imports again (the kept files, as a new import). Read-only until a button is pressed.
+
+import { engines, imports, refusals } from "./client.js";
+import { ago, fill, h } from "./dom.js";
+
+const POLL_MS = 15_000;
+const SLOT_TEXT = { main: "Your main agent", system1: "Your System-1 model" };
+const LABEL_TEXT = { health: "health", financial: "financial", personal: "personal" };
+
+/** Render the card into ``root``; ``openPrivacy()`` opens Privacy at the engines. */
+export function renderBlocks(root, { openPrivacy }) {
+  let refused = [];
+  let views = [];
+  let jobs = [];
+  let busy = null;
+  let message = null;
+  let shown = null;
+
+  const refresh = async () => {
+    const [r, e, j] = await Promise.allSettled([refusals(), engines.list(), imports.list()]);
+    if (r.status === "fulfilled") refused = r.value;
+    if (e.status === "fulfilled") views = e.value.filter((view) => view.kind);
+    if (j.status === "fulfilled") jobs = j.value;
+    const json = JSON.stringify([refused, views.map((v) => [v.slot, v.cleared]), jobs.map((x) => [x.import_id, x.can_read_again])]);
+    if (json !== shown) {
+      shown = json;
+      draw();
+    }
+  };
+
+  // A refusal still applies while the engine that refused it (or, unmatched, any engine) is not
+  // cleared for one of the labels it was missing.
+  const stillBlocked = () => {
+    const blocked = [];
+    for (const item of refused) {
+      const own = views.filter((view) => sameEngine(view, item.engine));
+      const candidates = own.length ? own : views;
+      const view = candidates.find((v) => item.missing.some((label) => !v.cleared.includes(label)));
+      if (view) blocked.push({ ...item, view, labels: item.missing.filter((label) => !view.cleared.includes(label)) });
+    }
+    return blocked;
+  };
+
+  const draw = () => {
+    const blocked = stillBlocked();
+    const again = jobs.filter((job) => job.can_read_again);
+    if (blocked.length === 0 && again.length === 0) {
+      fill(root);
+      return;
+    }
+    fill(root, blocked.length ? blockedCard(blocked) : againCard(again));
+  };
+
+  const blockedCard = (blocked) => {
+    const bySlot = new Map();
+    for (const item of blocked) {
+      const entry = bySlot.get(item.view.slot) ?? new Set();
+      for (const label of item.labels) entry.add(label);
+      bySlot.set(item.view.slot, entry);
+    }
+    const latest = blocked.map((item) => item.at).sort().at(-1);
+    return h(
+      "article",
+      { class: "card notice-card", "data-blocks": "blocked" },
+      h("h3", { class: "card-title" }, "PPMA set some things aside"),
+      [...bySlot].map(([slot, labels]) =>
+        h(
+          "p",
+          { class: "card-body" },
+          `${SLOT_TEXT[slot] ?? slot} may not see ${list([...labels].sort().map((l) => LABEL_TEXT[l] ?? l), "or")} details, so nothing was sent to it.`,
+        ),
+      ),
+      h(
+        "p",
+        { class: "card-body muted" },
+        `${blocked.length === 1 ? "Once" : `${blocked.length} times`} since PPMA started, latest ${ago(latest)}. Your apps' events and imports are kept; PPMA just couldn't think about them.`,
+      ),
+      h(
+        "div",
+        { class: "card-actions" },
+        h("button", { class: "btn btn-primary", type: "button", onclick: openPrivacy }, "Choose what it may see"),
+      ),
+    );
+  };
+
+  const againCard = (again) =>
+    h(
+      "article",
+      { class: "card notice-card", "data-blocks": "again" },
+      h("h3", { class: "card-title" }, again.length === 1 ? "Read this import again?" : "Read these imports again?"),
+      h("p", { class: "card-body" }, "Parts of them couldn't be read before. PPMA still has the files, so nothing needs uploading."),
+      again.map((job) =>
+        h(
+          "div",
+          { class: "again-row" },
+          h("span", { class: "again-name" }, job.file_name, h("span", { class: "rule-sub" }, job.detail)),
+          h(
+            "button",
+            { class: "btn", type: "button", disabled: busy !== null, onclick: () => readAgain(job) },
+            busy === job.import_id ? "Reading…" : "Read again",
+          ),
+        ),
+      ),
+      message && h("p", { class: `message ${message.tone}` }, message.text),
+    );
+
+  const readAgain = async (job) => {
+    busy = job.import_id;
+    message = null;
+    draw();
+    try {
+      await imports.again(job.import_id);
+      message = { tone: "ok", text: `Reading ${job.file_name} again. What PPMA learns shows in What PPMA knows.` };
+    } catch (error) {
+      message = { tone: "error", text: String(error?.message ?? error) };
+    }
+    busy = null;
+    shown = null;
+    await refresh();
+    draw();
+  };
+
+  refresh();
+  const timer = setInterval(refresh, POLL_MS);
+  return () => clearInterval(timer);
+}
+
+/** The tally names an engine by its agent id (``claude_code``); a slot's view by its kind. */
+function sameEngine(view, engine) {
+  const norm = (text) => String(text ?? "").replaceAll("-", "_").toLowerCase();
+  return Boolean(engine) && norm(view.kind) === norm(engine);
+}
+
+function list(items, word) {
+  return items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} ${word} ${items.at(-1)}`;
+}

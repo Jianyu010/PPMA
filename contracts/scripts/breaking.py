@@ -2,6 +2,7 @@
 
 Usage:
     uv run python contracts/scripts/breaking.py          # `make contracts-breaking`
+    uv run python contracts/scripts/breaking.py --tags-dir DIR   # tier 1 CI, no git (#518)
 
 Compares ``contracts/generated/openapi.json`` against the previous ``contracts-v*`` release (the
 highest-version tag reachable from HEAD that does not point at HEAD itself) using
@@ -9,10 +10,16 @@ highest-version tag reachable from HEAD that does not point at HEAD itself) usin
 added response enum value is additive, ADR-0024). Exits 0 when there is no previous release to
 compare against, when there are no breaking changes, or when a breaking change is accompanied by a
 MINOR version bump and a ``CHANGELOG.md`` section (0.x rule, AGENTS.md §6).
+
+``--tags-dir DIR`` reads the tags from files instead of git, for a tree fetched without git
+history (``scripts/ci_api.py contract-tags`` writes them): ``merged.txt`` and ``points_at.txt``
+(one tag per line, as ``git tag --merged HEAD`` / ``--points-at HEAD`` print them) and
+``<tag>.openapi.json`` for the base tag.
 """
 
 from __future__ import annotations
 
+import argparse
 import re
 import shutil
 import subprocess
@@ -163,21 +170,58 @@ def select_previous_tag(merged: list[str], points_at: list[str]) -> str | None:
     return max(candidates)[1]
 
 
-def main() -> int:
+def _git_tags() -> tuple[list[str], list[str]] | None:
+    """``(merged, points_at)`` from git, or ``None`` (reported) when git cannot list them."""
     merged_run = _run(["git", "tag", "--merged", "HEAD", "--list", "contracts-v*"])
     if merged_run.returncode != 0:
         print("could not list merged contracts-v* tags", file=sys.stderr)
-        return 1
+        return None
     merged = merged_run.stdout.split()
     if not merged:
-        print("no contracts-v* tag yet; skipping breaking-change check")
-        return 0
-
+        return [], []
     points_run = _run(["git", "tag", "--points-at", "HEAD"])
     if points_run.returncode != 0:
         print("could not list tags pointing at HEAD", file=sys.stderr)
+        return None
+    return merged, points_run.stdout.split()
+
+
+def _git_openapi(tag: str) -> str | None:
+    show = _run(["git", "show", f"{tag}:contracts/generated/openapi.json"])
+    return show.stdout if show.returncode == 0 else None
+
+
+def _dir_tags(tags_dir: Path) -> tuple[list[str], list[str]] | None:
+    try:
+        merged = (tags_dir / "merged.txt").read_text(encoding="utf-8").split()
+        points_at = (tags_dir / "points_at.txt").read_text(encoding="utf-8").split()
+    except OSError as exc:
+        print(f"could not read the tag lists in {tags_dir}: {exc}", file=sys.stderr)
+        return None
+    return merged, points_at
+
+
+def _dir_openapi(tags_dir: Path, tag: str) -> str | None:
+    try:
+        return (tags_dir / f"{tag}.openapi.json").read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the gate; ``argv`` are the options (none when called from code)."""
+    parser = argparse.ArgumentParser(prog="breaking", description="contract breaking-change gate")
+    parser.add_argument("--tags-dir", type=Path, help="read the tags from files, not git")
+    args = parser.parse_args([] if argv is None else argv)
+    tags_dir: Path | None = args.tags_dir
+
+    tags = _git_tags() if tags_dir is None else _dir_tags(tags_dir)
+    if tags is None:
         return 1
-    points_at = points_run.stdout.split()
+    merged, points_at = tags
+    if not merged:
+        print("no contracts-v* tag yet; skipping breaking-change check")
+        return 0
 
     tag = select_previous_tag(merged, points_at)
     if tag is None:
@@ -186,8 +230,8 @@ def main() -> int:
 
     tag_version = tag[len(TAG_PREFIX) :]
 
-    show = _run(["git", "show", f"{tag}:contracts/generated/openapi.json"])
-    if show.returncode != 0:
+    base_openapi = _git_openapi(tag) if tags_dir is None else _dir_openapi(tags_dir, tag)
+    if base_openapi is None:
         print(f"could not read {tag}:contracts/generated/openapi.json", file=sys.stderr)
         return 1
 
@@ -197,7 +241,7 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp) / "base-openapi.json"
-        base.write_text(show.stdout)
+        base.write_text(base_openapi)
         # `--fail-on ERR` exits non-zero only when ERR-level (breaking) changes exist.
         result = subprocess.run(
             [
@@ -245,4 +289,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

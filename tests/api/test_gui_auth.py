@@ -79,6 +79,17 @@ def test_the_sidecar_starts_with_strict_auth_unless_told_otherwise() -> None:
     ]
 
 
+def test_a_desktop_json_that_is_not_an_object_reads_as_no_settings() -> None:
+    # `null` used to make `config.port` throw while Electron loaded the main process.
+    assert _sidecar('s.parseConfig("null")') == {}
+    assert _sidecar('s.parseConfig("[1, 2]")') == {}
+    assert _sidecar("s.parseConfig('\"strict\"')") == {}
+    assert _sidecar('s.parseConfig("{not json")') == {}
+    assert _sidecar("s.parseConfig('{\"port\": 9000}')") == {"port": 9000}
+    # No settings is a new install, so its sidecar starts with strict auth.
+    assert _sidecar('s.authMode(s.parseConfig("null"), {})') == "strict"
+
+
 def test_the_sidecar_runs_the_default_path_with_the_configured_agent() -> None:
     args = _sidecar(
         's.serveArgs({ port: 8765, auth: "strict", agent: "claude-code", agentModel: "m" })'

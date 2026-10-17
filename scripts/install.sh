@@ -115,7 +115,16 @@ fi
 [ -f "$SRC/desktop/main.js" ] || die "$SRC has no desktop/ shell (is PPMA_REF older than the desktop app?)"
 
 say "Installing the ppma command"
-uv tool install --force --quiet --python 3.12 --with "keyring>=25.0" "$SRC"
+# Install from wheels, not the source tree: the bridge is a path source outside the workspace
+# (apps pin their own contract release), and uv installs path sources editable, which would
+# point the installed command into $SRC, deleted when this script exits. The local packages are
+# named as files, so a same-named package on an index can never stand in for them.
+for pkg in "$SRC" "$SRC/contracts" "$SRC/bridge"; do
+  uv build --quiet --wheel --python 3.12 --out-dir "$WORK/wheels" "$pkg"
+done
+uv tool install --force --quiet --python 3.12 --with "keyring>=25.0" \
+  --with "$WORK"/wheels/ppma_contracts-*.whl --with "$WORK"/wheels/ppma_bridge-*.whl \
+  "$WORK"/wheels/ppma-[0-9]*.whl
 PPMA_BIN="$(uv tool dir --bin)/ppma"
 [ -x "$PPMA_BIN" ] || die "ppma was not installed where expected ($PPMA_BIN)"
 
