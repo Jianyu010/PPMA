@@ -14,6 +14,7 @@ from typing import Any
 
 
 _CHILDREN: dict[int, subprocess.Popen[Any]] = {}
+_CHILD_IDENTITIES: dict[int, str] = {}
 
 
 def identity(pid: int) -> str | None:
@@ -44,10 +45,15 @@ def identity(pid: int) -> str | None:
             return str((created.dwHighDateTime << 32) | created.dwLowDateTime)
         finally:
             kernel.CloseHandle(handle)
-    child = _CHILDREN.get(pid)
-    if child is not None and child.poll() is not None:
-        _CHILDREN.pop(pid, None)
-        return None
+    if sys.platform.startswith("linux"):
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+            # /proc/<pid>/stat field 22 is starttime in clock ticks. Split after the
+            # final ')' because the process name itself may contain spaces/parentheses.
+            tail = stat[stat.rfind(")") + 2 :].split()
+            return f"linux:{tail[19]}"
+        except (OSError, IndexError):
+            return None
     result = subprocess.run(
         ["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, check=False
     )
@@ -56,7 +62,15 @@ def identity(pid: int) -> str | None:
 
 def alive(record: dict[str, Any]) -> bool:
     """Whether a saved process is still the same instance."""
-    return bool(identity(int(record["pid"])) == record["identity"])
+    pid = int(record["pid"])
+    child = _CHILDREN.get(pid)
+    if child is not None:
+        if child.poll() is not None:
+            _CHILDREN.pop(pid, None)
+            _CHILD_IDENTITIES.pop(pid, None)
+            return False
+        return _CHILD_IDENTITIES.get(pid) == record["identity"]
+    return bool(identity(pid) == record["identity"])
 
 
 def check_ports(ports: list[int]) -> None:
@@ -68,7 +82,18 @@ def check_ports(ports: list[int]) -> None:
     for port in ports:
         with socket.socket() as sock:
             try:
-                sock.bind(("127.0.0.1", port))
+                if sys.platform == "win32":
+                    # A connect probe distinguishes a live TCP listener from stale
+                    # TIME_WAIT state without using unsafe SO_REUSEADDR semantics.
+                    if sock.connect_ex(("127.0.0.1", port)) == 0:
+                        raise RuntimeError(
+                            f"Port {port} is occupied. Stop the previous demo first."
+                        )
+                else:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    sock.bind(("127.0.0.1", port))
+            except RuntimeError:
+                raise
             except OSError as exc:
                 raise RuntimeError(
                     f"Port {port} is occupied. Stop the previous demo first."
@@ -107,6 +132,7 @@ def spawn(name: str, args: list[str], cwd: Path, env: dict[str, str], root: Path
         process.wait(timeout=5)
         _CHILDREN.pop(process.pid, None)
         raise RuntimeError(f"{name} did not start; check {root / 'logs' / (name + '.log')}")
+    _CHILD_IDENTITIES[process.pid] = stamp
     return {"name": name, "pid": process.pid, "identity": stamp}
 
 

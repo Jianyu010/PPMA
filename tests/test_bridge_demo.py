@@ -28,6 +28,29 @@ def test_duplicate_configured_ports_are_rejected_before_binding() -> None:
         check_ports([8765, 8001, 8001, 8099])
 
 
+def test_posix_port_probe_enables_reuseaddr(monkeypatch: pytest.MonkeyPatch) -> None:
+    if sys.platform == "win32":
+        pytest.skip("POSIX-specific socket probe")
+    calls: list[tuple[Any, ...]] = []
+
+    class Probe:
+        def __enter__(self) -> "Probe":
+            return self
+
+        def __exit__(self, *_: Any) -> None:
+            pass
+
+        def setsockopt(self, *args: Any) -> None:
+            calls.append(args)
+
+        def bind(self, address: tuple[str, int]) -> None:
+            calls.append(("bind", address))
+
+    monkeypatch.setattr(process_demo.socket, "socket", lambda: Probe())
+    check_ports([8765])
+    assert (socket.SOL_SOCKET, socket.SO_REUSEADDR, 1) in calls
+
+
 def test_stop_refuses_reused_pid_and_stops_its_own_child(tmp_path: Path) -> None:
     (tmp_path / "logs").mkdir()
     record = spawn(
@@ -44,6 +67,36 @@ def test_stop_refuses_reused_pid_and_stops_its_own_child(tmp_path: Path) -> None
     finally:
         stop([record])
     assert not alive(record)
+
+
+def test_tracked_child_liveness_does_not_spawn_ps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "logs").mkdir()
+    record = spawn(
+        "test",
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        tmp_path,
+        dict(os.environ),
+        tmp_path,
+    )
+    try:
+        monkeypatch.setattr(
+            process_demo.subprocess,
+            "run",
+            lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("ps should not run")),
+        )
+        assert alive(record)
+    finally:
+        stop([record])
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux /proc process identity")
+def test_linux_process_identity_uses_start_ticks() -> None:
+    value = process_demo.identity(os.getpid())
+    assert value is not None
+    assert value.startswith("linux:")
+    assert value.removeprefix("linux:").isdigit()
 
 
 def test_windows_stop_tries_graceful_tree_shutdown_before_force(
