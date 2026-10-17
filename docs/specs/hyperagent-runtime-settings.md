@@ -163,6 +163,18 @@ manual **Test connection** still performs an actual inference. Successful
 discovery/login is not a guarantee that a later full inference will succeed.
 No automatic 1-Hz paid inference is performed.
 
+**CLI evidence precedence (#536):** CLI auth-status checks are only non-generating
+readiness hints; they can fail in situations where the actual model invocation
+works. Once a saved CLI adapter has completed a real ask or explicit
+**Test connection**, that result (success *or* failure) takes precedence over
+the weaker poll until the next real ask, explicit test, or engine replacement.
+An in-flight old poll cannot replace a newer real result. Switching providers
+invalidates the evidence. The connection test accepts any non-empty text from
+the real adapter, rather than requiring the model to reproduce `OK` exactly:
+a successful inference may include harmless formatting. Draft tests do not
+change saved runtime health. This retains the one-second UI cadence without
+running billable inference every second.
+
 
 ### Review follow-up: removing Main without a Disconnect button
 
