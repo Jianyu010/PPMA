@@ -193,7 +193,9 @@ def test_browser_can_supply_local_owner_token_without_persisting_it() -> None:
     assert 'type: "password"' in model
     assert 'autocomplete: "off"' in model
     assert "setSetupToken(tokenDraft.trim())" in model
-    assert "await load();" in model
+    assert "if (!(await load()))" in model
+    assert "setSetupToken(null);" in model
+    assert "if (pollTimer !== null) window.clearInterval(pollTimer);" in model
     assert "export function hasSetupToken()" in client
     assert "setupToken = token || null" in client
     assert "localStorage" not in model
