@@ -1,0 +1,146 @@
+"""Saved demo configuration, startup failures and owned-process cleanup (PPMA#378)."""
+
+import json
+import os
+import socket
+import sys
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from scripts import bridge_demo as demo
+from scripts.bridge_demo_process import alive, check_ports, save, spawn, stop
+
+
+def test_ports_in_use_are_reported_before_another_app_is_started() -> None:
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        with pytest.raises(RuntimeError, match="occupied"):
+            check_ports([listener.getsockname()[1]])
+
+
+def test_stop_refuses_reused_pid_and_stops_its_own_child(tmp_path: Path) -> None:
+    (tmp_path / "logs").mkdir()
+    record = spawn(
+        "test",
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        tmp_path,
+        dict(os.environ),
+        tmp_path,
+    )
+    try:
+        assert alive(record)
+        stop([{**record, "identity": "a different process"}])
+        assert alive(record)
+    finally:
+        stop([record])
+    assert not alive(record)
+
+
+def test_saved_setup_uses_environment_once_and_does_not_echo_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("PPMA_LLM_BASE_URL", "http://model.test/v1")
+    monkeypatch.setenv("PPMA_LLM_MODEL", "test-model")
+    monkeypatch.setenv("PPMA_LLM_API_KEY", "test-secret-value")
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr("scripts.bridge_demo.getpass.getpass", lambda _: "")
+    path = tmp_path / "settings.json"
+    demo.setup(path)
+    assert json.loads(path.read_text(encoding="utf-8"))["api_key"] == "test-secret-value"
+    assert "test-secret-value" not in capsys.readouterr().out
+
+
+def test_stop_reports_an_owned_service_that_did_not_exit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("scripts.bridge_demo_process.alive", lambda _: True)
+    monkeypatch.setattr("scripts.bridge_demo_process.subprocess.run", lambda *args, **kwargs: None)
+    monkeypatch.setattr("scripts.bridge_demo_process.os.killpg", lambda *args: None, raising=False)
+    monkeypatch.setattr("scripts.bridge_demo_process.time.sleep", lambda _: None)
+    with pytest.raises(RuntimeError, match="Could not stop owned services: test"):
+        stop([{"pid": 123, "identity": "test", "name": "test"}])
+
+
+@pytest.fixture
+def startup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    suite = tmp_path / "suite"
+    for name in (*demo.APPS, "megaentrance"):
+        ui = suite / "apps" / name / "ui" / "dist"
+        ui.mkdir(parents=True)
+        (ui / "index.html").touch()
+    (suite / "guide").mkdir()
+    (suite / "guide" / "bridge-user-demo.md").touch()
+    path = tmp_path / "run" / "settings.json"
+    save(
+        path,
+        {
+            "suite": str(suite),
+            "agent": "openai",
+            "base_url": "http://model.test",
+            "model": "test-model",
+            "api_key": "model-secret",
+        },
+    )
+    monkeypatch.setattr(demo, "python_at", lambda _: "test-python")
+    monkeypatch.setattr(demo, "check_ports", lambda _: None)
+    monkeypatch.setattr(demo, "alive", lambda _: True)
+    state: dict[str, Any] = {"path": path, "children": [], "requests": [], "stopped": []}
+
+    def spawned(name: str, args: Any, cwd: Any, env: Any, root: Any) -> dict[str, Any]:
+        state["children"].append((name, dict(env)))
+        return {"name": name, "pid": len(state["children"]), "identity": "test"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        state["requests"].append(request)
+        if request.url.path.endswith("/token"):
+            return httpx.Response(200, json={"token": "feed-only-token"})
+        return httpx.Response(200, json=[])
+
+    client_class = httpx.Client
+
+    def client(**kwargs: Any) -> httpx.Client:
+        return client_class(**kwargs, transport=httpx.MockTransport(handler))
+
+    monkeypatch.setattr(demo, "spawn", spawned)
+    monkeypatch.setattr(demo, "stop", lambda records: state["stopped"].extend(records))
+    monkeypatch.setattr("scripts.bridge_demo.httpx.Client", client)
+    return state
+
+
+def test_start_keeps_owner_and_model_secrets_out_of_apps(startup: dict[str, Any]) -> None:
+    demo.start(startup["path"], open_pages=False)
+    children = dict(startup["children"])
+    assert children["ppma"]["PPMA_LLM_API_KEY"] == "model-secret"
+    for name in (*demo.APPS, "megaentrance"):
+        assert "PPMA_OWNER_TOKEN" not in children[name]
+        assert "PPMA_LLM_API_KEY" not in children[name]
+    assert children["megaentrance"]["PPMA_TOKEN"] == "feed-only-token"
+    for request in startup["requests"]:
+        if request.url.port != 8765:
+            assert "authorization" not in request.headers
+    records = json.loads((startup["path"].parent / "processes.json").read_text())
+    assert len(records) == 7
+    assert "model-secret" not in json.dumps(records)
+
+
+def test_partial_startup_failure_cleans_up_owned_services(
+    startup: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failed(*_: Any) -> None:
+        raise RuntimeError("test startup failed")
+
+    monkeypatch.setattr(demo, "ready", failed)
+    with pytest.raises(RuntimeError, match="startup failed"):
+        demo.start(startup["path"], open_pages=False)
+    assert len(startup["stopped"]) == 1
+    assert (startup["path"].parent / "processes.json").read_text().strip() == "[]"
+
+
+def test_missing_suite_guide_fails_before_starting_services(startup: dict[str, Any]) -> None:
+    guide = startup["path"].parent.parent / "suite" / "guide" / "bridge-user-demo.md"
+    guide.unlink()
+    with pytest.raises(RuntimeError, match="Update the suite"):
+        demo.start(startup["path"], open_pages=False)
+    assert startup["children"] == []

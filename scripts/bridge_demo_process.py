@@ -1,0 +1,116 @@
+"""Owned-process bookkeeping for the local Bridge demo; never kill by port alone."""
+
+import ctypes
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+
+def identity(pid: int) -> str | None:
+    """Process creation identity prevents stale PID files from stopping unrelated apps."""
+    if sys.platform == "win32":
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [
+            ctypes.POINTER(wintypes.FILETIME)
+        ] * 4
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return None
+        created, exited, system, user = (wintypes.FILETIME() for _ in range(4))
+        try:
+            code = wintypes.DWORD()
+            if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != 259:
+                return None
+            if not kernel.GetProcessTimes(
+                handle, *(ctypes.byref(value) for value in (created, exited, system, user))
+            ):
+                return None
+            return str((created.dwHighDateTime << 32) | created.dwLowDateTime)
+        finally:
+            kernel.CloseHandle(handle)
+    result = subprocess.run(
+        ["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, check=False
+    )
+    return result.stdout.strip() or None
+
+
+def alive(record: dict[str, Any]) -> bool:
+    """Whether a saved process is still the same instance."""
+    return bool(identity(int(record["pid"])) == record["identity"])
+
+
+def check_ports(ports: list[int]) -> None:
+    """Refuse occupied ports instead of silently launching apps which immediately exit."""
+    for port in ports:
+        with socket.socket() as sock:
+            try:
+                sock.bind(("127.0.0.1", port))
+            except OSError as exc:
+                raise RuntimeError(
+                    f"Port {port} is occupied. Stop the previous demo first."
+                ) from exc
+
+
+def save(path: Path, value: Any) -> None:
+    """Write private local settings/bookkeeping; callers never print credentials."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temp = path.with_suffix(".tmp")
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        json.dump(value, stream, indent=2)
+    temp.replace(path)
+
+
+def spawn(name: str, args: list[str], cwd: Path, env: dict[str, str], root: Path) -> dict[str, Any]:
+    """Launch without a visible console, retaining logs and a verifiable process identity."""
+    with (root / "logs" / f"{name}.log").open("ab") as log:
+        process = subprocess.Popen(
+            args,
+            cwd=cwd,
+            env=env,
+            stdout=log,
+            stderr=log,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            start_new_session=sys.platform != "win32",
+        )
+    stamp = identity(process.pid)
+    if stamp is None:
+        process.terminate()
+        process.wait(timeout=5)
+        raise RuntimeError(f"{name} did not start; check {root / 'logs' / (name + '.log')}")
+    return {"name": name, "pid": process.pid, "identity": stamp}
+
+
+def stop(records: list[dict[str, Any]]) -> None:
+    """Stop only owned instances (and their children, including Windows venv launchers)."""
+    remaining = []
+    for record in reversed(records):
+        if not alive(record):
+            continue
+        pid = int(record["pid"])
+        if sys.platform == "win32":
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False
+            )
+        else:
+            os.killpg(pid, signal.SIGTERM)
+        for _ in range(30):
+            if not alive(record):
+                break
+            time.sleep(0.1)
+        if alive(record):
+            remaining.append(str(record["name"]))
+    if remaining:
+        raise RuntimeError("Could not stop owned services: " + ", ".join(remaining))

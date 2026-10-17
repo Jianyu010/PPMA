@@ -1,0 +1,238 @@
+"""Configure once, then start/stop the local native-App demo with one command (PPMA#378)."""
+
+import argparse
+import getpass
+import json
+import os
+import secrets
+import sys
+import time
+import webbrowser
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from scripts.bridge_demo_process import alive, check_ports, save, spawn, stop
+
+ROOT = Path(__file__).resolve().parents[1]
+APPS = {"calendar": 8001, "diet": 8002, "workout": 8003, "health": 8004, "mail": 8005}
+
+
+def python_at(root: Path) -> str:
+    """Use each checkout's own installed environment."""
+    path = root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if not path.is_file():
+        raise RuntimeError(f"Run uv sync --locked in {root} first.")
+    return str(path)
+
+
+def setup(path: Path) -> None:
+    """Persist model configuration once, with the API key entered without echo."""
+    old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    endpoint = old.get("base_url") or os.environ.get("PPMA_LLM_BASE_URL", "")
+    model = old.get("model") or os.environ.get("PPMA_LLM_MODEL", "")
+    endpoint = input(f"Model base URL [{endpoint}]: ").strip() or endpoint
+    model = input(f"Model name [{model}]: ").strip() or model
+    if not endpoint or not model:
+        raise RuntimeError("A model URL and name are required.")
+    key = getpass.getpass("API key (blank keeps saved/environment key): ")
+    key = key or old.get("api_key") or os.environ.get("PPMA_LLM_API_KEY", "")
+    config = {
+        **old,
+        "agent": "openai",
+        "base_url": endpoint,
+        "model": model,
+        "api_key": key,
+        "suite": str(ROOT.parent / "ppma-health-suite"),
+        "port": old.get("port", 8765),
+    }
+    save(path, config)
+    print(f"Saved local configuration in {path}. Do not share this file.")
+
+
+def ready(client: httpx.Client, url: str, records: list[dict[str, Any]]) -> None:
+    """Require a real successful API read and fail early when a launched process exits."""
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if any(not alive(record) for record in records):
+            raise RuntimeError("A service exited during startup; see the demo logs.")
+        try:
+            if client.get(url).is_success:
+                return
+        except httpx.HTTPError:
+            pass
+        time.sleep(0.2)
+    raise RuntimeError(f"Startup timed out at {url}; see the demo logs.")
+
+
+def start(path: Path, *, open_pages: bool) -> None:
+    """Start real native apps in pairing mode; no model questions are sent by startup."""
+    if not path.exists():
+        raise RuntimeError("Run python -m scripts.bridge_demo setup once first.")
+    config = json.loads(path.read_text(encoding="utf-8"))
+    root = path.parent
+    state = root / "processes.json"
+    previous = json.loads(state.read_text(encoding="utf-8")) if state.exists() else []
+    if any(alive(record) for record in previous):
+        raise RuntimeError("This demo is already running. Use status or stop first.")
+    suite = Path(config["suite"]).resolve()
+    ppma_python, suite_python = python_at(ROOT), python_at(suite)
+    port = int(config.get("port", 8765))
+    app_ports = {
+        name: int(config.get("app_ports", {}).get(name, default)) for name, default in APPS.items()
+    }
+    feed_port = int(config.get("feed_port", 8099))
+    check_ports([port, *app_ports.values(), feed_port])
+    for name in (*APPS, "megaentrance"):
+        if not (suite / "apps" / name / "ui" / "dist" / "index.html").is_file():
+            raise RuntimeError(f"Build the suite UI first: cd {suite}; pnpm build")
+    guide = suite / "guide" / "bridge-user-demo.md"
+    if not guide.is_file():
+        raise RuntimeError(
+            "Update the suite to include native pairing and guide/bridge-user-demo.md."
+        )
+    (root / "logs").mkdir(parents=True, exist_ok=True)
+    owner_file = root / "owner-token.json"
+    owner = (
+        json.loads(owner_file.read_text(encoding="utf-8"))
+        if owner_file.exists()
+        else secrets.token_urlsafe(32)
+    )
+    save(owner_file, owner)
+    base = f"http://127.0.0.1:{port}"
+    env = {**os.environ, "PPMA_NATIVE_DIR": str(root / "native"), "PYTHONUTF8": "1"}
+    ppma_env = {
+        **env,
+        "PPMA_OWNER_TOKEN": owner,
+        "PPMA_LLM_BASE_URL": config.get("base_url", ""),
+        "PPMA_LLM_MODEL": config.get("model", ""),
+        "PPMA_LLM_API_KEY": config.get("api_key", ""),
+    }
+    app_env = {
+        key: value
+        for key, value in env.items()
+        if key not in {"PPMA_OWNER_TOKEN", "PPMA_LLM_API_KEY", "PPMA_TOKEN"}
+    }
+    app_env.update(
+        PPMA_LINK_MODE="bridge", PPMA_SPACE="me", PPMA_URL=base, PPMA_SUITE_DATA=str(root / "apps")
+    )
+    records: list[dict[str, Any]] = []
+
+    def launch(name: str, args: list[str], cwd: Path, environment: dict[str, str]) -> None:
+        records.append(spawn(name, args, cwd, environment, root))
+        save(state, records)
+
+    try:
+        launch(
+            "ppma",
+            [
+                ppma_python,
+                "-m",
+                "ppma.cli",
+                "serve",
+                "--auth",
+                "strict",
+                "--agent",
+                config.get("agent", "openai"),
+                "--port",
+                str(port),
+                "--data-dir",
+                str(root / "ppma"),
+                "--suite-guide",
+                str(guide),
+                "--calibration",
+                str(suite / "guide" / "calibration.toml"),
+            ],
+            ROOT,
+            ppma_env,
+        )
+        with httpx.Client(
+            trust_env=False, timeout=4, headers={"Authorization": f"Bearer {owner}"}
+        ) as client:
+            ready(client, base + "/_local/apps", records)
+            for name, app_port in app_ports.items():
+                launch(
+                    name,
+                    [suite_python, "-m", f"{name}_app.main"],
+                    suite,
+                    {**app_env, f"{name.upper()}_PORT": str(app_port)},
+                )
+            receipt = client.put(
+                base + "/v0/apps/megaentrance/manifest",
+                json={"app": "megaentrance", "version": "0.1.0", "display_name": "Mega-entrance"},
+            )
+            receipt.raise_for_status()
+            credential = client.post(
+                base + "/v0/apps/megaentrance/token", json={"revoke_previous": True}
+            )
+            credential.raise_for_status()
+            launch(
+                "megaentrance",
+                [suite_python, "-m", "megaentrance_app.app"],
+                suite,
+                {
+                    **app_env,
+                    "PPMA_TOKEN": credential.json()["token"],
+                    "MEGAENTRANCE_PORT": str(feed_port),
+                },
+            )
+            # Readiness probes must not forward the owner's bearer to an App.
+            with httpx.Client(trust_env=False, timeout=4) as app_client:
+                ready(app_client, f"http://127.0.0.1:{feed_port}/api/feed", records)
+                for app_port in app_ports.values():
+                    ready(app_client, f"http://127.0.0.1:{app_port}/docs", records)
+        print("Demo is ready. Link apps in PPMA; existing links resume automatically.")
+        print(f"PPMA: {base}/app/ | Feed: http://127.0.0.1:{feed_port}/")
+        print(f"Logs: {root / 'logs'}")
+        if open_pages:
+            webbrowser.open(base + "/app/#token=" + owner)
+            for app_port in (app_ports["diet"], app_ports["calendar"], feed_port):
+                webbrowser.open(f"http://127.0.0.1:{app_port}/")
+    except BaseException:
+        stop(records)
+        save(state, [])
+        raise
+
+
+def main() -> int:
+    """One local entrypoint for saved configuration and process lifecycle."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("setup", "start", "stop", "status"))
+    parser.add_argument(
+        "--config", type=Path, default=ROOT / ".ppma/user-experience-demo/settings.json"
+    )
+    parser.add_argument("--no-open", action="store_true")
+    args = parser.parse_args()
+    try:
+        path = args.config.resolve()
+        if args.action == "setup":
+            setup(path)
+        elif args.action == "start":
+            start(path, open_pages=not args.no_open)
+        else:
+            state = path.parent / "processes.json"
+            records = json.loads(state.read_text(encoding="utf-8")) if state.exists() else []
+            if args.action == "stop":
+                stop(records)
+                save(state, [])
+                print("Stopped services owned by this launcher. Data/configuration kept.")
+            else:
+                if not records:
+                    print("No services managed by this launcher (manual starts are not tracked).")
+                for record in records:
+                    print(f"{record['name']}: {'running' if alive(record) else 'stopped'}")
+        return 0
+    except (OSError, ValueError, RuntimeError, httpx.HTTPError) as exc:
+        # Do not print model URLs/keys or response bodies from configuration.
+        print(
+            f"Demo error: {exc}"
+            if not isinstance(exc, httpx.HTTPError)
+            else "Demo API startup failed; check the logs.",
+            file=sys.stderr,
+        )
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
