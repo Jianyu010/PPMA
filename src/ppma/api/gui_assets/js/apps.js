@@ -124,12 +124,14 @@ export function renderApps(root) {
   const openPicker = async () => {
     state.view = "pick";
     state.candidates = null;
+    state.candidatesFailed = false;
     state.message = null;
     draw();
     try {
       state.candidates = await apps.available();
     } catch (error) {
       state.candidates = [];
+      state.candidatesFailed = true;
       state.message = describe(error);
     }
     draw();
@@ -146,6 +148,7 @@ export function renderApps(root) {
       h("h3", { class: "sub-title" }, "Compatible apps"),
       state.candidates === null && h("p", { class: "muted" }, "Looking for apps…"),
       state.candidates?.length === 0 &&
+        !state.candidatesFailed &&
         h(
           "p",
           { class: "muted" },

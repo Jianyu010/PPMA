@@ -1,7 +1,7 @@
 // App frame: the feed fills the window; a gear in the bottom-left corner opens the settings menu,
 // and each item opens a settings sheet over the feed.
 
-import { onSourceChange, setSetupToken, sources } from "./client.js";
+import { memory, onSourceChange, setSetupToken, sources } from "./client.js";
 import { renderApps } from "./apps.js";
 import { renderBackup } from "./backup.js";
 import { fill, h, icon } from "./dom.js";
@@ -159,6 +159,9 @@ async function boot() {
   };
   onSourceChange(drawStatus);
   drawStatus();
+  // Probe the two areas only the ☰ panel reads, so the light can say Connected without opening it.
+  memory.aboutMe().catch(() => {});
+  memory.dispatches().catch(() => {});
 
   // With an app linked, the home screen splits: the orbit of linked apps left, the feed right.
   let linked = null; // unknown until the orbit's first app list
