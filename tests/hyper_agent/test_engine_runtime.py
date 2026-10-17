@@ -676,7 +676,10 @@ def test_unsaved_probe_api_is_owner_only_and_never_leaks_credentials(
     with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 123)) as client:
         assert client.post(path, json=payload).status_code == 401
         client.headers["X-PPMA-Setup-Token"] = manager.setup_token
-        assert client.post(path, json=payload, headers={"origin": "https://evil.test"}).status_code == 403
+        assert (
+            client.post(path, json=payload, headers={"origin": "https://evil.test"}).status_code
+            == 403
+        )
         result = client.post(path, json=payload)
         assert result.status_code == 200
         assert result.headers["cache-control"] == "no-store"
