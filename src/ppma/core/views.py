@@ -7,11 +7,12 @@ version. ``explain`` reads the skeleton for the readable summary and steps. Disp
 manifests read their state records.
 """
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
 from ppma.core import records
+from ppma.core.commander.tools import load_manifests
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.skeleton.explain import explain
 from ppma.core.surface.entry import Entry, Origin
@@ -73,7 +74,16 @@ class Views:
         entries = await self.external_surface(space)
         if not entries and not await self._state.list(space, prefix=ENTRIES_PREFIX):
             return None
-        statements = [
+        return self.about_me(entries, await self._state.version(space))
+
+    async def thresholds(self) -> dict[str, float]:
+        """Per-category surface thresholds (plug-in overrides; the rest use the default)."""
+        return await self._registry.thresholds()
+
+    @staticmethod
+    def statements(entries: Iterable[Entry]) -> list[Statement]:
+        """Entries as the owner reads them, oldest change first (``about_me``'s statements)."""
+        return [
             Statement(
                 id=entry.entry_id,
                 text=entry.claim.text,
@@ -84,12 +94,15 @@ class Views:
             )
             for entry in sorted(entries, key=lambda entry: entry.times.last_changed)
         ]
-        updated_at = max((entry.times.last_changed for entry in entries), default=None)
+
+    @classmethod
+    def about_me(cls, external: Sequence[Entry], version: int) -> MemoryView:
+        """``about_me`` for the external surface ``external`` at space ``version``."""
         return MemoryView(
             view=ABOUT_ME,
-            version=await self._state.version(space),
-            statements=tuple(statements),
-            updated_at=updated_at,
+            version=version,
+            statements=tuple(cls.statements(external)),
+            updated_at=max((entry.times.last_changed for entry in external), default=None),
         )
 
     async def dispatches(self, space: str) -> DispatchList:
@@ -123,6 +136,27 @@ class Views:
         if record is None:
             return None
         return AppManifest.model_validate(dict(record.value))
+
+    async def event_types(self) -> list[dict[str, Any]]:
+        """Every event type the registered manifests declare, with its declared label (ADR-0033).
+
+        One row per ``(app, type)``, sorted: ``app``, ``app_name``, ``type``, ``description`` and
+        ``declared`` (the manifest's ``sensitivity``, ``None`` when unlabelled). The owner's
+        per-space label lives in the flow policy, not here.
+        """
+        rows: list[dict[str, Any]] = []
+        for app, manifest in sorted((await load_manifests(self._state)).items()):
+            for declared in manifest.emits:
+                rows.append(
+                    {
+                        "app": app,
+                        "app_name": manifest.display_name,
+                        "type": declared.type,
+                        "description": declared.description,
+                        "declared": declared.sensitivity.value if declared.sensitivity else None,
+                    }
+                )
+        return sorted(rows, key=lambda row: (row["app"], row["type"]))
 
     @staticmethod
     def _dispatch_view(record: StateRecord) -> DispatchView:
