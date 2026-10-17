@@ -182,7 +182,7 @@ def test_engine_preview_cannot_claim_successful_save_or_test() -> None:
     assert 'return call("POST", `/_local/engines/${slot}/test`);' in client
     assert "preview.engines.update(slot, change)" not in client
     assert "preview.engines.test(slot)" not in client
-    assert "settings cannot be saved or tested" in model
+    assert "PPMA is not ready to save model settings" in model
     assert 'error.message.includes("Unable to save engine settings or OS keychain")' in model
 
 
