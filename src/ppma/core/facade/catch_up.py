@@ -7,8 +7,8 @@ space and never asks a model:
   plan step's record becomes ``missed`` and a recurring step is re-armed at its first occurrence
   after now; an ``until`` check (one record per entry) is re-armed a day later with ``missed_at``
   naming the deadline it missed, so the entry is still re-examined.
-- a **command expiry** records the app's silence (label ``no_outcome``, work settled) as its timer
-  handler would.
+- a **command expiry** records the app's silence (label ``no_outcome``, work ``silent``) as its
+  timer handler would.
 - one wake record names everything above (kinds ``missed`` and ``outcome``), so the Runtime's
   restart recovery wakes the Commander once for the space instead of once per timer.
 

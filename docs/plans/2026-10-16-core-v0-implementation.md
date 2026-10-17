@@ -555,7 +555,7 @@ Constructor: `EpistemicCoreV0(committer, state, ledger: EventLedgerReader, inges
 | `EventTrigger` `command.outcome` | under `ingest_lock`: label delta (as today), `surface/work/<command_id>` → `answered` with the outcome's `result`/`status`, `scheduler/timers/expiry:<command_id>` discarded; then `ingestor.ingest(skip_gate=True)`; the wake record carries kind `answer`; one commit |
 | other `EventTrigger` | under `ingest_lock`: `ingestor.ingest(skip_gate=<rule 1>)`; one commit (`apply`); then rule 6 |
 | `UserMessageTrigger` | `converse.reply` ask (prompts doc §10) over the external surface and open work; NOOP with `reply` |
-| `TimerTrigger command_expiry` | label `no_outcome` (as today), `surface/work/<id>` settled, timer completed; wake record kind `outcome` |
+| `TimerTrigger command_expiry` | label `no_outcome` (as today), `surface/work/<id>` `silent` (#377; was settled), timer completed; wake record kind `outcome` |
 | `TimerTrigger plan_step` | under `command_lock`: stale → `discarded`; effect → calibrated command commit (+ work record, next occurrence's timer, this record completed); review → `commander.wake` with kind `plan_step` and the step's question (same commit as the record's completion) |
 | `TimerTrigger plan_end` | plan `ended`, pending timers of that version discarded, record completed |
 | `TimerTrigger until` | under `ingest_lock`: stale (entry retired or `until` moved later) → `discarded`; else `commander.exit_check`: `keep` → `ingestor.keep` (new `until`, new timer); `let_go` → `ingestor.let_go`; `act` → `ingestor.keep` with `until` + 24 h and a wake record of kind `until`; the record is completed in the same commit. A failed check is recorded and the entry re-checked 24 h later |
@@ -609,7 +609,7 @@ All in the user space; every datetime is ISO 8601 UTC text.
 | Key | Value |
 |---|---|
 | `surface/entries/<entry_id>` | `Entry.model_dump(mode="json")` (§4.1) |
-| `surface/work/<id>` | `{"kind": "command" \| "dispatch", "id", "about": [entry ids], "target", "type" (command) \| "goal" (dispatch), "title", "issued_at", "status": "open" \| "answered" \| "settled", "answer": <outcome payload / mission report> \| null, "answered_at": ... \| null, "decision_id", "expires_at": ... \| null}`. Rendered into `OPEN_WORK` and each entry's `open_work` (`render.OpenWorkItem`) while `status != "settled"`; `settled` = the deadline passed with no outcome |
+| `surface/work/<id>` | `{"kind": "command" \| "dispatch", "id", "about": [entry ids], "target", "type" (command) \| "goal" (dispatch), "title", "issued_at", "status": "open" \| "answered" \| "silent" \| "settled", "answer": <outcome payload / mission report> \| null, "answered_at": ... \| null, "decision_id", "expires_at": ... \| null}`. Rendered into `OPEN_WORK` and each entry's `open_work` (`render.OpenWorkItem`) while `status != "settled"`; `silent` = the deadline passed with no outcome; a Commander decision settles the finished records it saw (#377) |
 | `surface/plans/<plan_id>` | `Plan.model_dump(mode="json")` (§8.1); active plans render into `OPEN_WORK` as `kind: "plan"` |
 | `surface/wake/<decision_id>` | `WakeNote.model_dump(mode="json")` (§7): `{"kinds": [...], "refs": [...], "at"}` |
 | `imports/<import_id>` | `{"status": "open" \| "closed" \| "failed", "source", "expected", "started_seq", "started_app", "started_at", "closed_at", "chunks": [[message ids], ...], "chunks_done": n, "events": n, "entries_created": n, "failures": [str]}` |

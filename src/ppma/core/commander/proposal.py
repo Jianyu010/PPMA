@@ -14,6 +14,7 @@ from datetime import datetime
 
 from ppma.core.asking import Cost
 from ppma.core.commander.plans import Plan, PlanOp
+from ppma.core.commander.work import WorkRecord
 from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
 from ppma.core.skeleton.nodes import Node, command_node, decision_node, mission_node, plan_node
 
@@ -40,6 +41,9 @@ class CommandProposal:
     """The plug-in versions in force (the decision node's ``used`` links)."""
     about: tuple[str, ...] = ()
     """Every entry id the commands, dispatch and plan ops are bound to (distinct, in order)."""
+    work: tuple[WorkRecord, ...] = ()
+    """The open work the Commander saw (its keys are in ``relied_on``): the facade settles the
+    finished records among it (``work.closed``, #377)."""
 
     @property
     def acts(self) -> bool:

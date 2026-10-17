@@ -2,7 +2,8 @@
 
 ``Wake.run`` reads the space's wake records, asks the Commander once, and commits the decision:
 calibrated commands with their open-work records and durable expiry timers, the dispatch, the
-plan deltas, the skeleton nodes, and the deletion of the wake records it consumed. Before the
+plan deltas, the skeleton nodes, the deletion of the wake records it consumed, and the closing of
+the finished work it saw (``work.closed``, #377). Before the
 commit it re-reads the keys the Commander relied on; a key that changed reruns the ask (at most
 three times), any other newer version only rebuilds the deltas. A failed ask is recorded and the
 wake records are consumed, so a dead wake never loops.
@@ -17,7 +18,7 @@ from ppma.core.commander.plan_ops import apply_ops
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.tools import MANIFESTS_PREFIX
 from ppma.core.commander.wakes import WAKE_PREFIX, woke_by_from
-from ppma.core.commander.work import WorkRecord
+from ppma.core.commander.work import WorkRecord, closed
 from ppma.core.commit import PPMA_TRIGGER_FAILED, command_id
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, DecisionKind, Delta
@@ -128,6 +129,8 @@ class Wake:
         extra: WakeInput,
     ) -> Handled:
         consumed = tuple(Delta(key=record.key, value=None) for record in wakes)
+        # A failed ask decided nothing, so the finished work it read stays open: the next decision
+        # that sees it settles it (#377), instead of the silence or answer vanishing unseen.
         if proposal.skipped is not None:
             return await self._record_failure(
                 space, proposal, consumed, trigger=trigger, extra=extra
@@ -160,6 +163,10 @@ class Wake:
                 # An app re-registered while the model was thinking: its tools may have changed.
                 raise ReliedOnChanged
             deltas: list[Delta] = [*extra.deltas, *consumed, *plan_result.deltas]
+            seen = {record.id: record for record in proposal.work}
+            deltas.extend(
+                self._commit.work_delta(record) for record in closed(seen.values(), seen, at=now)
+            )
             for issued_id, draft in zip(command_ids, issued.commands, strict=True):
                 deltas.append(
                     self._commit.work_delta(
