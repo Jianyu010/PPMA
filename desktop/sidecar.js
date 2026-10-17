@@ -26,14 +26,23 @@ function authMode(config, env) {
   return AUTH_MODES.includes(wanted) ? wanted : "strict";
 }
 
+/** Legacy desktop.json files had an installer-pinned fake/Claude selection.
+ * Treat only saved defaults as legacy; PPMA_AGENT remains an explicit override.
+ */
+function desktopAgent(config, env) {
+  if (env.PPMA_AGENT) return env.PPMA_AGENT;
+  const saved = config.agent;
+  return ["fake", "claude-code", "configured"].includes(saved) ? null : saved || null;
+}
+
 /**
  * The `ppma` arguments of a sidecar: the default path (kept in ~/.local/share/ppma, ADR-0031),
  * always loopback, with the configured agent when there is one (else PPMA's own default).
  */
 function serveArgs({ port, auth, agent, agentModel }) {
   const args = ["serve", "--host", "127.0.0.1", "--port", String(port), "--auth", auth];
-  if (agent) args.push("--agent", agent);
-  if (agentModel) args.push("--agent-model", agentModel);
+  if (agent && agent !== "configured") args.push("--agent", agent);
+  if (agent && agent !== "configured" && agentModel) args.push("--agent-model", agentModel);
   return args;
 }
 
@@ -62,4 +71,4 @@ function ownerToken(configDir, env) {
   }
 }
 
-module.exports = { AUTH_MODES, authMode, serveArgs, sidecarPath, ownerToken };
+module.exports = { AUTH_MODES, authMode, desktopAgent, serveArgs, sidecarPath, ownerToken };

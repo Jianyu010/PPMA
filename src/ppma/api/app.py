@@ -24,12 +24,14 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ppma.api.apps import Apps, apps_router
 from ppma.api.auth import Authenticator, Principal, Role
+from ppma.api.engine_settings import router_for
 from ppma.api.gui import mount_gui
 from ppma.api.imports import imports_router
 from ppma.api.local import LocalState, local_router, loopback_only
 from ppma.api.sse import frame, with_heartbeats
 from ppma.core.core import Core
 from ppma.core.views import Views
+from ppma.hyper_agent.ports.settings import EngineSettings
 from ppma.runtime.ingress.doorbell import IngestRejected
 from ppma.runtime.service import Runtime
 from ppma_contracts.base import APP_ID_PATTERN
@@ -390,6 +392,8 @@ def create_app(
     heartbeat_interval: float = 15.0,
     lifespan: Callable[[FastAPI], AbstractAsyncContextManager[None]] | None = None,
     local: LocalState | None = None,
+    engine_settings: EngineSettings | None = None,
+    setup_token: str | None = None,
     apps: Apps | None = None,
 ) -> FastAPI:
     """Build the contract API, mounting handlers onto ``ppma_contracts.http.ROUTES``.
@@ -438,4 +442,8 @@ def create_app(
         if apps is not None:
             app.include_router(apps_router(apps, guards))
     mount_gui(app)
+    if engine_settings is not None:
+        if setup_token is None:
+            raise ValueError("Engine settings require the install owner token")
+        app.include_router(router_for(engine_settings, setup_token=setup_token))
     return app
