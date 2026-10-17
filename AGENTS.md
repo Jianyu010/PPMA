@@ -563,6 +563,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   cleared for what it refused, and afterwards offers *Read again*: `POST
   /_local/imports/{id}/again` re-reads an import's kept files as a new session (`ImportJob`
   gains `can_read_again`). No north-contract change.
+- 2026-10-18 — **Intake reads an event's own pictures first (#535, ADR-0036 accepted)**: an app
+  event naming an `image/*` or PDF resource of its own app gets `resources.read` (at most 4, a
+  2-minute deadline) and a hold (`intake/held/<event_id>`), with no model call and no work record;
+  each answer is kept in the file store, and once all are in (answered, failed or silent) the
+  `intake_resume` timer runs the normal intake with the picture attached as `files://`. A silent
+  read never wakes the Commander, also not in the start-up catch-up. Contract: binary
+  `resources.read` content is base64 in `text` (documented, no shape change).
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`

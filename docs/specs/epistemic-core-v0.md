@@ -124,6 +124,16 @@ evidence        replicas: event id, when, a one-line summary   ← never rendere
 One event at a time per space, in ledger order. Gate calls may run ahead in parallel; jurisdiction
 is sequential, so each decision sees the surface the previous one committed.
 
+### 6.0 Reading the event's own resources first (ADR-0036)
+
+Before the gate, an app event that names a picture or PDF of its *own* app (`{app}://…` with an
+`image/*` or `application/pdf` type, from the reference or the manifest's `ResourceDecl`) is not
+read yet. The Core issues one `resources.read` per such resource (at most 4, a 2-minute deadline)
+and holds the event (`intake/held/<event_id>`); no model is asked and no work record is written.
+Each answer is kept in the file store (`files://sha256/<hex>`); a failed or silent read is noted.
+When every read is in, a resume timer (`intake_resume:<event_id>`, due now) runs §6.1 to §6.4 on
+the event with each read resource re-pointed to its stored file, and deletes the hold.
+
 ### 6.1 Gate
 
 - **In:** the event (with attachments, §13.3) and both surfaces.

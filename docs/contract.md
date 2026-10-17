@@ -116,7 +116,7 @@ answers on the importing app's `/stream` with `ppma.import_progress` (per chunk)
 | `ui.notify` | `{title, body, link?, severity?}` | `severity ∈ info\|warning\|critical`, default `info`. PPMA maps its priority bands: high → `warning`, medium/low → `info`; `critical` is reserved for an app's own anomaly severity. Consumers that ignore the field keep working (tolerant reader, §3). |
 | `ui.ask` | `{question, options?, allow_free_text}` | Answer comes back in `command.outcome.result`. |
 | `ui.deliver_brief` | `{title, body_markdown, resources?}` | Dispatch results, digests. |
-| `resources.read` | `{uri}` | Effect `none`, never asked. `result` = inline text or a short-lived URL. |
+| `resources.read` | `{uri}` | Effect `none`, never asked. `result` = inline text or a short-lived URL. Binary content (a `mime_type` that is not `text/*` or JSON) is base64 in `text` (ADR-0036). |
 | `policy.set_threshold` | `{tool, threshold, always_ask}` | PPMA's learned update. App rejects it for pinned entries. |
 
 ## 5. Manifest (MCP-shaped)

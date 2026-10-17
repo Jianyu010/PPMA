@@ -29,6 +29,7 @@ from ppma.core.facade.commits import Commit, decision
 from ppma.core.facade.events import PPMA_MISSION_REPORTED, Events, mission_message
 from ppma.core.facade.flow import Flows
 from ppma.core.facade.imports import IMPORT_IDLE, LATE_OPEN, Imports
+from ppma.core.facade.reads import INTAKE_RESUME, IntakeReads
 from ppma.core.facade.recovery import Recovery
 from ppma.core.facade.timers import Timers
 from ppma.core.facade.wake import Wake
@@ -133,10 +134,19 @@ class EpistemicCore:
             horizon=horizon or clock,
         )
         self._commit = commit
-        self._events = Events(commit, ingestor, agent, ids=ids, trim_threshold=trim_threshold)
+        reads = IntakeReads(commit, ingestor)
+        self._events = Events(
+            commit,
+            ingestor,
+            agent,
+            ids=ids,
+            trim_threshold=trim_threshold,
+            ledger=ledger,
+            reads=reads,
+        )
         self._wake = Wake(commit, commander, ids=ids)
         self._flows = Flows(commit, ids=ids)
-        self._timers = Timers(commit, ingestor, commander, self._wake, ids=ids)
+        self._timers = Timers(commit, ingestor, commander, self._wake, ids=ids, reads=reads)
         self._catch_up = CatchUp(commit, self._timers)
         self._imports = Imports(
             commit,
@@ -401,6 +411,9 @@ class EpistemicCore:
         if kind == IMPORT_IDLE:
             async with self._ingest_lock(space):
                 return await self._imports.idle(trigger)
+        if kind == INTAKE_RESUME:
+            async with self._ingest_lock(space):
+                return await self._events.resume(trigger)
         return await self._noop(
             space,
             f"timer {trigger.timer_id} has no v0 rule",

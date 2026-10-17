@@ -66,6 +66,7 @@ class CatchUp:
         refs: list[str] = []
         basis: list[BasisRef] = []
         missed = silent = 0
+        reads: list[str] = []
         for key, value, kind in overdue:
             payload = dict(value["payload"])
             basis.append(BasisRef("timer", str(value.get("timer_id", key))))
@@ -77,8 +78,7 @@ class CatchUp:
                     continue
                 deltas.extend(silence)
                 silent += 1
-                _add(kinds, "outcome")
-                _add(refs, command)
+                reads.append(command)
                 continue
             missed += 1
             _add(kinds, MISSED)
@@ -106,6 +106,15 @@ class CatchUp:
             upcoming = _after(step, at, now)
             if upcoming is not None:
                 deltas.append(step_timer(plan, step, upcoming))
+        # An intake read's silence resumes its held event (ADR-0036), one hold delta per event;
+        # any other silent command wakes the Commander as before.
+        held = await self._timers.intake_reads_silent(space, reads)
+        held_reads = {read for delta in held for read in dict((delta.value or {}).get("reads", {}))}
+        for command in reads:
+            if command not in held_reads:
+                _add(kinds, "outcome")
+                _add(refs, command)
+        deltas.extend(held)
         decision_id = self._timers.new_id()
         if kinds:
             # Nothing to report (only expiries whose outcomes were in): no wake, no model call.
