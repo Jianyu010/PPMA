@@ -330,3 +330,111 @@ def test_model_setup_recovers_automatically_and_saves_real_engine() -> None:
         "clears": 1,
         "methods": ["PUT", "POST"],
     }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_unsaved_api_selection_hides_previous_cli_health_and_keeps_key_on_failed_save() -> None:
+    """#482: a stale CLI login failure is not a selected API health result."""
+    model = (ASSETS / "js" / "model.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = """
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = [];
+          this.events = {}; this.attrs = {}; this.isConnected = true;
+        }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener(k, fn) { this.events[k] = fn; }
+        append(c) { this.children.push(c); }
+        replaceChildren() { this.children = []; }
+        closest() { return null; }
+        querySelector(selector) {
+          const slot = selector.match(/main|system1/)?.[0];
+          return this.flatten().find(n => n.attrs["data-engine-status"] === slot) || null;
+        }
+        flatten() { return [this, ...this.children.flatMap(n =>
+          typeof n.flatten === "function" ? n.flatten() : [])]; }
+        set textContent(v) { this.text = v; this.children = []; }
+        get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = {
+        createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text),
+      };
+      let tick;
+      globalThis.window = {
+        location: {search:""},
+        setInterval: fn => { tick = fn; return 1; },
+        clearInterval: () => {},
+      };
+      const saved = {
+        slot: "main", kind: "claude-code", status: "failing",
+        detail: "CLI login check unavailable or timed out", has_api_key: false,
+      };
+      let puts = 0;
+      globalThis.fetch = async (url, options = {}) => {
+        if (url === "/_local/engines" || url === "/_local/engines/health") {
+          return new Response(JSON.stringify([
+            saved, {slot: "system1", kind: null, status: "not_configured"},
+          ]), {status: 200});
+        }
+        if (url === "/_local/engines/main" && options.method === "PUT") {
+          puts++;
+          return new Response(JSON.stringify({
+            detail:"Unable to save engine settings or OS keychain credential",
+          }), {status:503});
+        }
+        throw new Error("Unexpected request: " + url);
+      };
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("synthetic-test-token");
+      const {renderModel} = await import(__MODEL__);
+      const root = new TestNode("root");
+      renderModel(root);
+      await new Promise(r => setImmediate(r));
+      const find = (tag, predicate = () => true) =>
+        root.flatten().find(n => n.tag === tag && predicate(n));
+      const select = find("select", n => n.attrs.id === "main-kind");
+      select.events.change({target:{value:"openai"}});
+      const before = root.textContent;
+      const pill = root.querySelector('[data-engine-status="main"]').textContent;
+      for (const [name, value] of [
+        ["base_url", "https://api.example.test/v1"],
+        ["model", "synthetic-test-model"],
+        ["api_key", "synthetic-not-a-real-key"],
+      ]) {
+        find("input", n => n.attrs.name === name).events.input({target:{value}});
+      }
+      await tick();
+      const afterPoll = root.textContent;
+      const save = find("button", n => n.textContent === "Save");
+      await save.events.click();
+      const afterSave = root.textContent;
+      const keyInput = find("input", n => n.attrs.name === "api_key");
+      const modelInput = find("input", n => n.attrs.name === "model");
+      const testButton = find("button", n => n.textContent === "Test connection");
+      console.log(JSON.stringify({
+        pill, before, afterPoll, afterSave, key: keyInput.attrs.value,
+        model: modelInput.attrs.value, testDisabled: "disabled" in testButton.attrs, puts,
+      }));
+    """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    observed = json.loads(result.stdout)
+    assert observed["pill"] == "Not saved"
+    for stage in ("before", "afterPoll", "afterSave"):
+        assert "CLI login check" not in observed[stage]
+        assert "Not saved" in observed[stage]
+    assert "PPMA couldn't save your model settings" in observed["afterSave"]
+    assert observed["key"] == "synthetic-not-a-real-key"
+    assert observed["model"] == "synthetic-test-model"
+    assert observed["testDisabled"]
+    assert observed["puts"] == 1
