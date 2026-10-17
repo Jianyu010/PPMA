@@ -173,6 +173,25 @@ fi
 COMMIT="$(git -C "$SRC" rev-parse HEAD 2>/dev/null || true)"
 VERSION="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "$SRC/pyproject.toml" | head -n 1)"
 
+# Quit the running app first: it stops its sidecar, which must not keep serving from the tool
+# environment `uv tool install --force` is about to replace (also when the tray started this).
+quit_app() {
+  if [ "$PLATFORM" = darwin ]; then
+    osascript -e 'quit app "PPMA"' >/dev/null 2>&1 || true
+    pattern="$APP_DIR/Contents/MacOS/"
+  else
+    pkill -TERM -f "$APP_DIR/electron" 2>/dev/null || true
+    pattern="$APP_DIR/electron"
+  fi
+  # The app waits up to 8 s for its sidecar to stop (#495); give it a little more.
+  i=0
+  while pgrep -f "$pattern" >/dev/null 2>&1 && [ "$i" -lt 12 ]; do
+    sleep 1
+    i=$((i + 1))
+  done
+}
+quit_app
+
 say "Installing the ppma command"
 uv tool install --force --quiet --python 3.12 --with "keyring>=25.0" "$SRC"
 PPMA_BIN="$(uv tool dir --bin)/ppma"
@@ -211,7 +230,6 @@ copy_shell() { # $1 = resources dir
 }
 
 if [ "$PLATFORM" = darwin ]; then
-  osascript -e 'quit app "PPMA"' >/dev/null 2>&1 || true
   mkdir -p "$HOME/Applications"
   rm -rf "$APP_DIR"
   mv "$WORK/electron/Electron.app" "$APP_DIR"
@@ -236,7 +254,6 @@ if [ "$PLATFORM" = darwin ]; then
   xattr -dr com.apple.quarantine "$APP_DIR" 2>/dev/null || true
   touch "$APP_DIR"
 else
-  pkill -TERM -f "$APP_DIR/electron" 2>/dev/null && sleep 2 || true
   rm -rf "$APP_DIR"
   mkdir -p "$(dirname "$APP_DIR")"
   mv "$WORK/electron" "$APP_DIR"

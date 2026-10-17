@@ -323,11 +323,15 @@ let updating = false;
 
 /**
  * Update within the channel: re-run the installer this install came with, detached, so it
- * outlives the app. The installer quits PPMA (which stops the sidecar), replaces the app and the
- * `ppma` command, and opens PPMA again; data and settings stay. Its output goes to install.log.
+ * outlives the app. The installer quits PPMA (which stops the sidecar), replaces the `ppma`
+ * command and the app, and opens PPMA again; data and settings stay. The script is fed on stdin
+ * (as with `curl … | sh`), so the installer may replace the folder it lives in and no copy is
+ * left behind. install.log holds the last update's output only.
  */
 async function updatePpma() {
   if (updating) return;
+  updating = true; // before the dialog, so a second click cannot start a second installer
+  refreshTray();
   const { response } = await dialog.showMessageBox({
     type: "question",
     buttons: ["Update and restart", "Cancel"],
@@ -338,32 +342,29 @@ async function updatePpma() {
       `Installed: ${versionLabel(INSTALL)}.\n` +
       "PPMA quits, installs, and opens again in a minute or two. Your data and settings are kept.",
   });
-  if (response !== 0) return;
-  updating = true;
-  refreshTray();
-  try {
-    // A copy, since the installer replaces the folder this one lives in.
-    const script = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "ppma-update-")), "install.sh");
-    fs.copyFileSync(INSTALLER, script);
-    const logPath = path.join(app.getPath("logs"), "install.log");
-    fs.mkdirSync(path.dirname(logPath), { recursive: true });
-    const out = fs.openSync(logPath, "a");
-    const env = updateEnv(INSTALL, { ...process.env, PATH: sidecarPath(os.homedir(), process.env.PATH, config.path) });
-    const child = spawn("/bin/sh", [script], { detached: true, stdio: ["ignore", out, out], env });
-    fs.closeSync(out);
-    child.on("exit", (code) => {
-      // Reached only if the installer ended without quitting the app: it failed.
-      updating = false;
-      refreshTray();
-      if (code !== 0) {
-        dialog.showMessageBox({ type: "error", message: "PPMA couldn't update.", detail: `See ${logPath}.` });
-      }
-    });
-    child.unref();
-  } catch (error) {
+  const failed = (detail) => {
     updating = false;
     refreshTray();
-    dialog.showMessageBox({ type: "error", message: "PPMA couldn't update.", detail: String(error.message ?? error) });
+    if (detail) dialog.showMessageBox({ type: "error", message: "PPMA couldn't update.", detail });
+  };
+  if (response !== 0) return failed(null);
+  const logPath = path.join(app.getPath("logs"), "install.log");
+  let script = null;
+  let out = null;
+  try {
+    fs.mkdirSync(path.dirname(logPath), { recursive: true });
+    script = fs.openSync(INSTALLER, "r");
+    out = fs.openSync(logPath, "w");
+    const env = updateEnv(INSTALL, { ...process.env, PATH: sidecarPath(os.homedir(), process.env.PATH, config.path) });
+    const child = spawn("/bin/sh", ["-s"], { detached: true, stdio: [script, out, out], env });
+    // Reached only if the installer ends without quitting the app; a non-zero exit is a failure.
+    child.on("exit", (code) => failed(code === 0 ? null : `See ${logPath}.`));
+    child.on("error", (error) => failed(String(error.message ?? error)));
+    child.unref();
+  } catch (error) {
+    failed(String(error.message ?? error));
+  } finally {
+    for (const fd of [script, out]) if (fd !== null) fs.closeSync(fd);
   }
 }
 
