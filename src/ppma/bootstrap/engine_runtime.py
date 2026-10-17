@@ -345,7 +345,7 @@ class EngineManager:
                 self._config[slot] = config
                 if config["kind"] is not None:
                     try:
-                        secret = await asyncio.to_thread(self._secrets.get, slot) if config["kind"] == "openai" else None
+                        secret = self._secrets.get(slot) if config["kind"] == "openai" else None
                         self._has_key[slot] = bool(secret)
                         self.agent.replace(slot, self._guarded(config, self._build(config, secret)))
                         self._status[slot] = "untested"
@@ -559,7 +559,7 @@ class EngineManager:
             and previous["kind"] == "openai"
             and previous.get("base_url") == config["base_url"]
         ):
-            secret = self._secrets.get(slot)
+            secret = await asyncio.to_thread(self._secrets.get, slot)
         selected = self._guarded(config, self._build(config, secret))
         if selected is None:
             raise ValueError("Select a model to test")
