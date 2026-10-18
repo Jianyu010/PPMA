@@ -21,6 +21,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-18 — **Google connectors use the system proxy (#709, part of #658)**: with
+  `PPMA_GOOGLE_PROXY` unset, the bridge sends its calls to Google's official hosts (sign-in code
+  exchange, token refresh, the gmail/gcal APIs) through the macOS system proxy, as #581 does for
+  the CLI agents; `PPMA_GOOGLE_PROXY=direct` turns that off, and the environment's `HTTPS_PROXY`
+  is still never used. Before, a network that reaches Google only through the system proxy
+  finished the browser sign-in and then failed the exchange on a timeout, shown as "unusable
+  credentials": a network failure now says PPMA could not reach Google and names the proxy; only
+  a bad token answer says "unusable credentials". No contract change.
 - 2026-10-18 — **PPMA writes times in the user's timezone (#668)**: reports said "11:56 UTC" to
   a user in Shanghai. Storage stays UTC; each space holds `settings/timezone` (detected by the
   PPMA app on every load, so it follows the user when they travel; a zone the owner pins in

@@ -5,6 +5,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import secrets
 import threading
 import time
@@ -18,10 +19,22 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import httpx
 
 from ppma_bridge.google.auth import TOKEN_URL, AuthorizationError, GoogleCredentials
-from ppma_bridge.google.transport import google_transport
+from ppma_bridge.google.transport import UNREACHABLE_STATUSES, google_transport
 from ppma_bridge.vault import Vault
 
+logger = logging.getLogger(__name__)
+
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+
+UNREACHABLE = (
+    "PPMA could not reach Google (oauth2.googleapis.com) to finish the sign-in. Try again in a"
+    " minute; if it keeps failing and your network needs a proxy, turn on the system proxy"
+    " (System Settings → Network → Proxies) or set PPMA_GOOGLE_PROXY."
+)
+"""The browser may reach Google through a proxy the bridge does not use (#709); the code
+exchange then fails on the network, which is not a credentials problem. A 502/503/504 may also be
+Google's own, so the text asks for a retry first. At most 300 characters."""
+UNUSABLE = "Google authorization returned unusable credentials."
 
 DECLINED = "Google authorization was declined."
 TIMED_OUT = (
@@ -154,6 +167,11 @@ async def authorize(
                         "client_secret": client_secret,
                     },
                 )
+            if response.status_code in UNREACHABLE_STATUSES:
+                logger.warning(
+                    "Google token exchange got HTTP %s from the network.", response.status_code
+                )
+                raise AuthorizationError(UNREACHABLE)
             if response.status_code != 200:
                 raise AuthorizationError("Google did not authorize the requested connector.")
             tokens = response.json()
@@ -173,8 +191,12 @@ async def authorize(
             )
             credential.require_scope(scope)
             vault.put(account, credential.stored())
+        except httpx.TransportError as exc:
+            logger.warning("Google token exchange failed on the network (%s).", type(exc).__name__)
+            raise AuthorizationError(UNREACHABLE) from exc
         except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
-            raise AuthorizationError("Google authorization returned unusable credentials.") from exc
+            logger.warning("Google token answer was unusable (%s).", type(exc).__name__)
+            raise AuthorizationError(UNUSABLE) from exc
     finally:
         # A cancelled sign-in (#658) must not leave the waiting thread to its timeout.
         done.set()
