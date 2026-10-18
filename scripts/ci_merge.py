@@ -259,7 +259,17 @@ def apply(
                 if exc.code != 404:
                     raise
         elif step.action == "merge":
-            why = still_mergeable(gh, n, step.sha, required=required, checks=checks)
+            try:
+                why = still_mergeable(gh, n, step.sha, required=required, checks=checks)
+            except Exception as exc:
+                # All re-reads are advisory to eligibility, not permission to merge.
+                # A failed GitHub/GraphQL read must stop this PR without aborting the other
+                # candidates in the queue. Include the type for gate-run diagnostics.
+                print(
+                    f"merge: #{n} skipped (eligibility re-check failed: "
+                    f"{type(exc).__name__}: {str(exc)[:180]})"
+                )
+                continue
             if why:
                 print(f"merge: #{n} skipped ({why})")
                 continue
