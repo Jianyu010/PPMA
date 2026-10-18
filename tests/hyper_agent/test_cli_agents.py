@@ -219,3 +219,36 @@ def test_cli_rejects_oversized_answer_and_missing_codex_completion() -> None:
     incomplete = b'{"type":"item.completed","item":{"type":"agent_message","text":"OK"}}'
     with pytest.raises(PermanentInferenceError, match="no completed model answer"):
         parse_events("codex", incomplete)
+
+
+@pytest.mark.anyio
+async def test_cli_callback_error_remains_fatal_if_runner_swallows_it() -> None:
+    async def runner(call: Invocation) -> CompletedRun:
+        assert call.stdout_line is not None
+        # Custom runners are allowed, but must never turn bad JSONL into success.
+        for line in (b"not JSONL", b'{"type":"text","part":{"text":"OK"}}'):
+            try:
+                call.stdout_line(line)
+            except PermanentInferenceError:
+                pass
+        return CompletedRun(0, b"", b"")
+
+    agent = CliAgent(
+        "opencode",
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=runner,
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+    )
+    with pytest.raises(PermanentInferenceError, match="invalid JSONL"):
+        await agent.ask(_request())
+
+
+def test_tool_heavy_jsonl_does_not_count_as_answer_fragments() -> None:
+    from ppma.hyper_agent.adapters.agents.cli_agents import _EventCollector
+
+    events = _EventCollector("opencode")
+    for _ in range(100_001):
+        events.feed(b'{"type":"tool.stdout","data":"ignored"}')
+    events.feed(b'{"type":"text","part":{"text":"OK"}}')
+    assert events.result() == ("OK", None)
