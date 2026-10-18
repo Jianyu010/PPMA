@@ -9,6 +9,7 @@
 //                             /_local/flow/event-types   (#433, the manifests' event types)
 //   backup   ->  Runtime      /_local/status, /_local/export  (ADR-0035, #461, #462, #464)
 //   timezone ->  Core         /_local/timezone          (#668, the user's zone)
+//   holding  ->  Core         /v0/spaces/me/holding     (ADR-0039, #735: take_open per app)
 //
 // Each area is "live" when PPMA answers its collection route, and falls back to "preview" (in-memory
 // stand-in, labelled in the UI) when that route is missing (404/405) or PPMA is unreachable. Only
@@ -46,6 +47,7 @@ export const sources = {
   flow: { mode: "preview", reason: "not checked yet" },
   backup: { mode: "preview", reason: "not checked yet" },
   timezone: { mode: "preview", reason: "not checked yet" },
+  holding: { mode: "preview", reason: "not checked yet" },
   memory: { mode: "preview", reason: "not checked yet" },
   work: { mode: "preview", reason: "not checked yet" },
 };
@@ -239,6 +241,27 @@ export const flow = {
   setLabel: async (type, sensitivity) => {
     await liveFlow();
     return call("PUT", `${flowPath}/labels/${encodeURIComponent(type)}`, { sensitivity });
+  },
+};
+
+// ------------------------------------------------------------------ who holds the work (Core, ADR-0039)
+//
+// HoldingPolicy   { space, default_take_open: boolean,
+//                   apps: [{app, take_open, pinned, set_at, acts_as: "user"|"own_account"|null}] }
+// take_open true is a teammate (PPMA may claim work nobody holds), false a delegate (only what
+// the user hands over). The owner pins it per app; preview shows the shape and saves nothing.
+
+const holdingPath = `/v0/spaces/${FLOW_SPACE}/holding`;
+
+export const holding = {
+  get: () => live("holding", () => call("GET", holdingPath), preview.holding.get, PROBE),
+  /** Pin whether PPMA may take open work in `app`. Needs the live Core: preview saves nothing. */
+  setTakeOpen: async (app, takeOpen) => {
+    if (sources.holding.mode !== "live") await holding.get();
+    if (sources.holding.mode !== "live") {
+      throw new PpmaError(503, "PPMA is not connected, so nothing was saved. Open PPMA from its desktop app and retry.");
+    }
+    return call("PUT", `${holdingPath}/${encodeURIComponent(app)}`, { take_open: takeOpen });
   },
 };
 
