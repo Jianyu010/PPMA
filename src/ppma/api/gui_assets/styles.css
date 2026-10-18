@@ -85,6 +85,26 @@ button, input, select { font: inherit; color: inherit; }
 .light.orange, .tone-orange .light, .status-untested .light { background: var(--orange); }
 .tone-red .light, .status-failing .light { background: var(--red); }
 
+.usage-alert-host {
+  max-width: 720px;
+  padding: 0 24px;
+  margin: 12px auto 0;
+}
+.usage-alert {
+  padding: 10px 14px;
+  border: 1px solid var(--orange);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+}
+.usage-alert strong { color: var(--orange); }
+.usage-alert .btn { margin-left: auto; }
+
 /* ---------------------------------------------------------------- feed */
 
 .feed { max-width: 660px; margin: 0 auto; padding: 28px 24px 120px; }

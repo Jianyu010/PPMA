@@ -190,6 +190,13 @@ export const engines = {
   },
 };
 
+// ------------------------------------------------------------------ inference usage (read-only status, #677)
+// The existing owner-only local status route reports completed live calls and tokens.
+// Reading it costs no model tokens and changes no Core state.
+export const inference = {
+  tally: async () => (await call("GET", "/_local/status?space=me"))?.inference ?? null,
+};
+
 // ------------------------------------------------------------------ flow policy (Core, ADR-0033)
 //
 // FlowPolicy   { space, clearances: [{label, target, level: "full"|"deny"|"ask", set_at}],

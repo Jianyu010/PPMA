@@ -4,6 +4,7 @@
 
 import { engines, PpmaError, sources } from "./client.js";
 import { fill, h } from "./dom.js";
+import { usageThreshold, setUsageThreshold, WARNING_LEVELS } from "./usage.js";
 
 export const MAIN_KINDS = [
   {
@@ -67,7 +68,7 @@ export function renderModel(root) {
     // Re-authentication must not discard unsaved URL, model, key or kind.
     if (!kindTouched && live) {
       form.main.kind = state.main?.kind ?? "claude-code";
-      form.main.model = state.main?.model ?? "";
+      if (form.main.model === undefined) form.main.model = state.main?.model ?? "";
     }
     else if (!state.loaded) form.main.kind = "claude-code";
     state.loaded = true;
@@ -142,8 +143,30 @@ export function renderModel(root) {
       sources.engines.mode === "preview" && previewNote(),
       slotCard("main", "Main agent", "Answers every question PPMA asks today.", main),
       s1Card(),
+      usageSettings(),
     );
   };
+
+  const usageSettings = () =>
+    h(
+      "section",
+      { class: "slot" },
+      h("h3", { class: "slot-title" }, "Usage warning"),
+      h("p", { class: "slot-sub" },
+        "Warn on the home screen after completed live model calls use this many tokens."),
+      h("label", { class: "field" },
+        h("span", { class: "field-label" }, "Tokens since PPMA started"),
+        h("select", {
+          class: "input",
+          "data-usage-threshold": "",
+          onchange: (event) => setUsageThreshold(Number(event.target.value)),
+        }, WARNING_LEVELS.map(({ tokens, label }) =>
+          h("option", { value: tokens, selected: tokens === usageThreshold() }, label))),
+      ),
+      h("p", { class: "hint" },
+        "An advisory only: no model call limit, dollar estimate, or usage history. " +
+        "Failed calls may be missing; totals reset on PPMA restart."),
+    );
 
   const previewNote = () =>
     h(

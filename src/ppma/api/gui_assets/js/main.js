@@ -12,6 +12,7 @@ import { renderKnows } from "./knows.js";
 import { renderModel } from "./model.js";
 import { renderOrbit } from "./orbit.js";
 import { renderPrivacy } from "./privacy.js";
+import { renderUsageWarning } from "./usage.js";
 
 const FIRST_LIST_WAIT_MS = 3000;
 
@@ -44,6 +45,7 @@ async function boot() {
   const orbitRoot = h("aside", { class: "orbit-side" });
   const blocksRoot = h("div", { class: "blocks", role: "status" });
   const home = h("div", { class: "home" }, orbitRoot, feedRoot);
+  const usageRoot = h("div", { class: "usage-alert-host" });
   const status = h("div", { class: "conn", role: "status" });
   const menu = h("div", { class: "menu", role: "menu", hidden: true });
   const gear = h("button", { class: "gear", type: "button", "aria-label": "Settings", "aria-haspopup": "menu", "aria-expanded": "false" }, icon("gear", 20));
@@ -57,6 +59,7 @@ async function boot() {
 
   fill(app, 
     h("div", { class: "titlebar" }, knowsButton, h("span", { class: "wordmark" }, "PPMA"), status),
+    usageRoot,
     home,
     gear,
     menu,
@@ -164,6 +167,8 @@ async function boot() {
   // Probe the two areas only the ☰ panel reads, so the light can say Connected without opening it.
   memory.aboutMe().catch(() => {});
   memory.dispatches().catch(() => {});
+
+  renderUsageWarning(usageRoot, () => openSheet("model"));
 
   // With an app linked, the home screen splits: the orbit of linked apps left, the feed right.
   let linked = null; // unknown until the orbit's first app list
