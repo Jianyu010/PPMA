@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from ppma.core.commander.assemble import ACKNOWLEDGEMENT, RESULT_TITLE, RULE_2_RATIONALE
+from ppma.core.commander.assemble import ACKNOWLEDGEMENT, RULE_2_RATIONALE
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.wakes import APP_REF_PREFIX
 from ppma.core.records import INBOX_APP, OWNER_SPACE
@@ -281,21 +281,13 @@ async def _inbox_wake(review: str) -> CommandProposal:
     return await commander(state, agent).wake(OWNER_SPACE, woke(("user_request",), refs))
 
 
-def test_rule_2_in_the_inbox_is_the_review_never_an_acknowledgement() -> None:
-    """#695: the feed showed the request when it came, so rule 2 sends only the model's review
-    (to the owner's inbox: rule 13 does not apply, even over the health app's entry)."""
-    proposal = asyncio.run(_inbox_wake("Heart rate is high; nothing to do yet."))
-    (draft,) = proposal.commands
-    assert (draft.target, draft.type) == (INBOX_APP, "ui.notify")
-    assert draft.args["title"] == RESULT_TITLE
-    assert draft.args["body"] == "Heart rate is high; nothing to do yet."
-    assert draft.rationale == RULE_2_RATIONALE
-
-
-def test_rule_2_in_the_inbox_adds_nothing_without_a_review() -> None:
-    proposal = asyncio.run(_inbox_wake("  "))
+@pytest.mark.parametrize("review", ["Heart rate is high; nothing to do yet.", "  "])
+def test_rule_2_in_the_inbox_adds_nothing(review: str) -> None:
+    """#695, ADR-0040: the inbox showed the request when it came and answered it from memory
+    beside its intake, so the Core sends no acknowledgement and no copy of the review."""
+    proposal = asyncio.run(_inbox_wake(review))
     assert proposal.commands == ()
-    assert "the PPMA inbox showed the request" in proposal.review
+    assert "the PPMA inbox answered the request" in proposal.review
 
 
 def test_rule_2_fallback_is_not_added_when_a_ui_command_answers() -> None:

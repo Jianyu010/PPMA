@@ -670,10 +670,11 @@ true now.
   accepts it (no model, no decision, no *Why?*; `working` until a decision names it and the
   Commander consumed its wake, then `done`; the inbox keeps the newest 20 in memory). Rule 2's
   Core notice to the PPMA inbox is the review ("About your request") or nothing, never a bare
-  "Request received"; the decide framing says not to spend a command on one. Measured offline at
+  "Request received" (since #662, nothing); the decide framing says not to spend a command on one. Measured offline at
   2 s per ask: a delivered notice's outcome no longer goes to extract and jurisdiction
   (`executed`, `auto`, no result), an inbox notice is listed once issued, and the space's ingest
-  lock lets `urgent` (interactive) events in before queued background intake (`UrgentFirstLock`):
+  lock lets `urgent` (interactive) events in before queued background intake (`UrgentFirstLock`),
+  also between two chunks of an import's close (a request waited for the whole import, #662):
   request to visible reply 10.1 → 6.0 s idle, 22.0 → 11.9 s behind three background events. No
   contract change.
 - 2026-10-18 — **What the user answered, dismissed or left silent is not asked again (#690)**:

@@ -28,6 +28,17 @@ one **Since the last nightly** entry, through a PR, and moves them verbatim to
 `docs/status-log.md`; the ten newest summaries stay here. Each entry describes what was true on
 its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-18 — **The request box answers first from memory (#662, ADR-0040 accepted by the owner)**: each
+  request is also asked as a converse turn (interactive lane, no ingest lock, one model call over
+  the external surface, a framing for the box), and the reply lands as an `answer` item under it
+  with *Why?* (the converse decision, now with `cost` and `model` refs). The `user.request` is
+  recorded and acted on as before; rule 2's Core notice to the inbox is gone (the answer is it).
+  ☰ *Work at hand* lists requests PPMA is still taking in; a request no intake took in turns
+  `failed`. The receipt's progress reads the event's skeleton node and the pending wakes instead
+  of every decision, and a request posted during a feed read is no longer lost to that window's
+  cache (#720 review). Also lands #720's second commit, which missed its merge: an import's close
+  lets a waiting user in between chunks. No contract change.
+
 - 2026-10-19 — **Who holds the work (ADR-0039 accepted, owner; #718)**: apps report who holds a
   piece of their work (`app.holder`: `user`, `ppma`, `other`, `none`, `unknown`; `hard` or
   `soft`), tools may be tagged `holding: claim | release`, and a manifest says how PPMA appears
