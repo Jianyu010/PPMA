@@ -46,6 +46,11 @@ class FakeGitHub(al.GitHub):
         return [c for c in self.calls if c[0] != "GET"]
 
 
+def _bot_comment(text: str, labels: str = "") -> dict[str, Any]:
+    body = f"{al.MARKER}\n{al.RECORD}{labels} -->\n{text}"
+    return {"id": 99, "body": body, "user": {"login": al.BOT_LOGIN}}
+
+
 def _answer(**fields: Any) -> str:
     base = {"type": ["type/bug"], "source": ["source/user"], "priority": "priority/high"}
     return "```json\n" + json.dumps({**base, "reason": "it crashes", **fields}) + "\n```"
@@ -89,8 +94,8 @@ def test_validate_drops_unknown_and_human_only_labels() -> None:
         ALLOWED,
     )
     assert labels == ["type/bug", "source/user", "priority/medium", "area/core", "size/s"]
-    assert any("type/invented" in n for n in notes)
-    assert any("agent/ok" in n for n in notes)
+    assert any("outside the standard" in n for n in notes)
+    assert not any("agent/ok" in n for n in notes)  # names from the model are never echoed
 
 
 def test_validate_defaults_priority_and_source_and_keeps_one_size() -> None:
@@ -127,7 +132,7 @@ def test_apply_labels_comments_once_and_clears_triage() -> None:
 
 
 def test_a_rerun_updates_the_comment_instead_of_posting_again() -> None:
-    gh = FakeGitHub([], comments=[{"id": 99, "body": al.MARKER + "\nold"}])
+    gh = FakeGitHub([], comments=[_bot_comment("old")])
     al.run(gh, 7, MANIFEST, lambda _m: _answer(), settle=lambda: None)
     assert [c[:2] for c in gh.writes() if "comments" in c[1]] == [("PATCH", "/issues/comments/99")]
 
@@ -180,3 +185,49 @@ def test_meets_lint_mirrors_the_lint_rules() -> None:
     assert al.meets_lint(["type/bug", "source/user", "priority/low"])
     assert not al.meets_lint(["type/bug", "source/user"])
     assert not al.meets_lint(["type/bug", "source/user", "priority/low", "priority/high"])
+
+
+def test_a_rerun_replaces_the_labels_the_bot_set_earlier() -> None:
+    earlier = "type/docs,source/user,priority/low"
+    gh = FakeGitHub(earlier.split(","), comments=[_bot_comment("old", earlier)])
+    out = al.run(gh, 7, MANIFEST, lambda _m: _answer(), settle=lambda: None)
+    assert out.startswith("applied")
+    assert [c[1] for c in gh.writes() if c[0] == "DELETE"][:1] == ["/issues/7/labels/type%2Fdocs"]
+    assert gh.writes()[0][:2] == ("PATCH", "/issues/comments/99")
+
+
+def test_a_look_alike_comment_from_a_person_is_never_edited() -> None:
+    fake = {"id": 5, "body": al.MARKER + "\nmine", "user": {"login": "someone"}}
+    gh = FakeGitHub([], comments=[fake])
+    al.run(gh, 7, MANIFEST, lambda _m: _answer(), settle=lambda: None)
+    assert gh.writes()[0][:2] == ("POST", "/issues/7/comments")
+
+
+def test_model_text_is_made_inert() -> None:
+    nasty = "@org/team see [x](https://evil.example/a) `rm` <img src=x>"
+    labels, notes, reason = al.validate(
+        {"type": ["type/bug", "@everyone"], "reason": nasty}, ALLOWED
+    )
+    for bad in ("@", "http", "`", "<", "[", "]"):
+        assert bad not in reason
+    assert not any("everyone" in n for n in notes)
+    assert "type/bug" in labels
+
+
+def test_an_existing_size_label_is_not_doubled() -> None:
+    labels, _, _ = al.validate(
+        {"type": ["type/bug"], "size": "size/s"}, ALLOWED, existing=["size/l"]
+    )
+    assert not any(n.startswith("size/") for n in labels)
+
+
+def test_a_person_labeling_during_the_model_call_stops_the_write() -> None:
+    gh = FakeGitHub(["status/triage"])
+
+    def ask(_m: list[dict[str, str]]) -> str:
+        gh.labels.append("priority/low")  # a maintainer labels while we wait
+        return _answer()
+
+    out = al.run(gh, 7, MANIFEST, ask, settle=lambda: None)
+    assert out.startswith("skipped")
+    assert not gh.writes()

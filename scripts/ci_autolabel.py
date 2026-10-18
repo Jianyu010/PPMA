@@ -20,9 +20,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
@@ -30,6 +32,8 @@ from typing import Any
 
 API = "https://api.github.com"
 MARKER = "<!-- auto-label -->"
+RECORD = "<!-- auto-labels: "  # second line of the comment: what the bot set, for a re-run
+BOT_LOGIN = "github-actions[bot]"
 TRIAGE = "status/triage"
 AXES = ("type", "source", "priority", "area", "size")
 HUMAN_ONLY = frozenset({"blocker", "priority/critical"})
@@ -120,9 +124,22 @@ def _as_list(value: Any) -> list[str]:
     return []
 
 
-def validate(answer: dict[str, Any], allowed: dict[str, str]) -> tuple[list[str], list[str], str]:
-    """Return ``(labels, notes, reason)``; ``notes`` lists what the guardrails changed."""
+def plain(text: str, limit: int = 300) -> str:
+    """Model text made inert for a comment: no mentions, links, markup or line breaks."""
+    cleaned = re.sub(r"https?://\S+|www\.\S+", "", text)
+    cleaned = re.sub(r"[^A-Za-z0-9 ,.;:()'/_-]", " ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()[:limit]
+
+
+def validate(
+    answer: dict[str, Any], allowed: dict[str, str], existing: list[str] | None = None
+) -> tuple[list[str], list[str], str]:
+    """Return ``(labels, notes, reason)``; ``notes`` lists what the guardrails changed.
+
+    ``existing`` are the issue's current labels: a ``size/*`` already there is kept, not doubled.
+    """
     notes: list[str] = []
+    dropped: list[str] = []
 
     def keep(raw: list[str], prefix: str) -> list[str]:
         out: list[str] = []
@@ -131,13 +148,15 @@ def validate(answer: dict[str, Any], allowed: dict[str, str]) -> tuple[list[str]
             if name in allowed and name.startswith(prefix) and name not in out:
                 out.append(name)
             elif name:
-                notes.append(f"dropped `{name}`")
+                dropped.append(name)
         return out
 
     types = keep(_as_list(answer.get("type")), "type/")
     sources = keep(_as_list(answer.get("source")), "source/")
     areas = keep(_as_list(answer.get("area")), "area/")
     sizes = keep(_as_list(answer.get("size")), "size/")[:1]
+    if any(n.startswith("size/") for n in existing or []):
+        sizes = []
     priorities = keep(_as_list(answer.get("priority")), "priority/")
     if not types:
         notes.append("no valid type from the model")
@@ -149,7 +168,9 @@ def validate(answer: dict[str, Any], allowed: dict[str, str]) -> tuple[list[str]
     if not sources:
         sources = [DEFAULT_SOURCE]
         notes.append(f"no source from the model; set `{DEFAULT_SOURCE}`")
-    reason = str(answer.get("reason") or "").strip().replace("\n", " ")[:300]
+    if dropped:
+        notes.append(f"{len(dropped)} label(s) outside the standard were dropped")
+    reason = plain(str(answer.get("reason") or ""))
     return [*types, *sources, priority, *areas, *sizes], notes, reason
 
 
@@ -180,7 +201,26 @@ def comment_body(labels: list[str], notes: list[str], reason: str, mode: str) ->
             "adds them (or others), and `status/triage` stays until then."
         )
     tail = "".join(f"\n- {n}" for n in notes)
-    return f"{MARKER}\n{head}" + (f"\n\nGuardrails:{tail}" if tail else "")
+    record = f"{RECORD}{','.join(labels)} -->"
+    return f"{MARKER}\n{record}\n{head}" + (f"\n\nGuardrails:{tail}" if tail else "")
+
+
+def recorded_labels(text: str) -> list[str]:
+    """The labels a marker comment says the bot set (empty when it records none)."""
+    for line in text.splitlines()[:3]:
+        if line.startswith(RECORD) and line.rstrip().endswith("-->"):
+            raw = line[len(RECORD) : line.rstrip().rfind("-->")]
+            return [x.strip() for x in raw.split(",") if x.strip()]
+    return []
+
+
+def bot_comment(comments: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The bot's own marker comment; a participant's look-alike is never taken for it."""
+    for c in comments:
+        author = (c.get("user") or {}).get("login")
+        if author == BOT_LOGIN and str(c.get("body", "")).startswith(MARKER):
+            return c
+    return None
 
 
 class GitHub:
@@ -193,13 +233,24 @@ class GitHub:
     def call(self, method: str, path: str, body: Any = None) -> Any:
         """One REST call; returns parsed JSON (None for an empty body)."""
         data = json.dumps(body).encode() if body is not None else None
-        request = urllib.request.Request(f"{API}/repos/{self.repo}{path}", data, method=method)
-        request.add_header("Authorization", f"Bearer {self.token}")
-        request.add_header("Accept", "application/vnd.github+json")
-        request.add_header("X-GitHub-Api-Version", "2022-11-28")
-        with urllib.request.urlopen(request, timeout=30) as response:
-            raw = response.read()
-        return json.loads(raw) if raw else None
+        tries = 3 if method in ("GET", "DELETE") else 1  # a write is never repeated blindly
+        for attempt in range(tries):
+            request = urllib.request.Request(f"{API}/repos/{self.repo}{path}", data, method=method)
+            request.add_header("Authorization", f"Bearer {self.token}")
+            request.add_header("Accept", "application/vnd.github+json")
+            request.add_header("X-GitHub-Api-Version", "2022-11-28")
+            try:
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    raw = response.read()
+                return json.loads(raw) if raw else None
+            except urllib.error.HTTPError as exc:
+                if exc.code < 500 or attempt == tries - 1:
+                    raise
+            except (urllib.error.URLError, TimeoutError):
+                if attempt == tries - 1:
+                    raise
+            time.sleep(2 * (attempt + 1))
+        raise AssertionError("unreachable")
 
     def examples(self, skip: int) -> list[dict[str, Any]]:
         """A few issues that carry type, source and priority, newest first, for the prompt."""
@@ -256,18 +307,31 @@ def run(
     issue = gh.call("GET", f"/issues/{number}")
     if "pull_request" in issue:
         return "skipped: a pull request"
-    names = [label["name"] for label in issue.get("labels", [])]
-    if human_labeled(names):
+    comments = gh.call("GET", f"/issues/{number}/comments?per_page=100") or []
+    mine = bot_comment(comments)
+    # A re-run (the bot's comment exists) may replace what the bot itself set earlier.
+    earlier = recorded_labels(str(mine["body"])) if mine else []
+
+    def by_human(current: dict[str, Any]) -> bool:
+        return human_labeled(
+            [x["name"] for x in current.get("labels", []) if x["name"] not in earlier]
+        )
+
+    if by_human(issue):
         return "skipped: already labeled by a human"
     allowed = allowed_labels(parse_manifest(manifest_text))
-    messages = build_prompt(
-        issue["title"], issue.get("body") or "", allowed, gh.examples(skip=number)
-    )
-    labels, notes, reason = validate(extract_json(ask(messages)), allowed)
+    existing = [x["name"] for x in issue.get("labels", [])]
+    try:
+        examples = gh.examples(skip=number)
+    except (urllib.error.URLError, TimeoutError):
+        examples = []  # only a hint for the prompt
+    messages = build_prompt(issue["title"], issue.get("body") or "", allowed, examples)
+    keep_existing = [n for n in existing if n not in earlier]
+    labels, notes, reason = validate(extract_json(ask(messages)), allowed, keep_existing)
     if not any(n.startswith("type/") for n in labels):
         return "skipped: the model gave no usable type; status/triage stays for a human"
-    comments = gh.call("GET", f"/issues/{number}/comments?per_page=100") or []
-    mine = next((c for c in comments if str(c.get("body", "")).startswith(MARKER)), None)
+    if by_human(gh.call("GET", f"/issues/{number}")):  # a person labeled it while we asked
+        return "skipped: labeled by a human meanwhile"
     body = comment_body(labels, notes, reason, mode)
     if mine is not None:
         gh.call("PATCH", f"/issues/comments/{mine['id']}", {"body": body})
@@ -275,6 +339,9 @@ def run(
         gh.call("POST", f"/issues/{number}/comments", {"body": body})
     if mode != "apply":
         return f"suggested {', '.join(labels)}"
+    for old in earlier:
+        if old not in labels and old in existing:
+            gh.call("DELETE", f"/issues/{number}/labels/{urllib.parse.quote(old, safe='')}")
     gh.call("POST", f"/issues/{number}/labels", {"labels": labels})
     _clear_triage(gh, number)
     settle()  # label-lint may still be running on the same event: look again afterwards
@@ -317,7 +384,7 @@ def main(argv: list[str] | None = None) -> int:
             lambda messages: ask_model(base, model, messages, key),
             mode,
         )
-    except (RuntimeError, ValueError) as exc:
+    except (RuntimeError, ValueError, urllib.error.URLError, TimeoutError) as exc:
         print(f"auto-label failed for #{args.issue}: {exc}", file=sys.stderr)
         return 1
     print(f"#{args.issue}: {result}")
