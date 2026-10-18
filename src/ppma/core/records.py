@@ -30,7 +30,7 @@ INBOX_APP = "inbox"
 """The app id of the PPMA app's own feed (``api.inbox``, #599): it shows the standard ``ui.*``
 commands sent to it and answers them like any app."""
 
-BUILT_IN_APPS = frozenset({INBOX_APP})
+BUILT_IN_APPS = frozenset({IMPORTER_APP, INBOX_APP})
 """App ids PPMA's own server claims: no linked app may register their manifest or hold a token,
 so no other app can read their stream or answer for them (#607)."""
 

@@ -87,6 +87,7 @@ class Inbox:
         self._lock = asyncio.Lock()
         self._tasks: set[asyncio.Task[None]] = set()
         self._seen = 0  # the last ledger seq the follower handled
+        self._expiries: dict[str, asyncio.Task[None]] = {}  # an open question's expiry wait
 
     async def start(self) -> None:
         """Take the ``inbox`` id back from any earlier app, register it, follow the stream."""
@@ -101,6 +102,7 @@ class Inbox:
         await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks.clear()
         self._open.clear()
+        self._expiries.clear()
 
     async def answer(self, command_id: str, answer: UiAskResult) -> None:
         """Report the user's answer to an open question; ``UnfitAnswer`` if it does not fit."""
@@ -133,10 +135,11 @@ class Inbox:
 
     # ---------------------------------------------------------------- stream
 
-    def _spawn(self, work: Any) -> None:
+    def _spawn(self, work: Any) -> asyncio.Task[None]:
         task: asyncio.Task[None] = asyncio.create_task(work)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
 
     async def _follow(self) -> None:
         while True:
@@ -176,7 +179,8 @@ class Inbox:
         elif command.type == UI_ASK:
             self._open[command.id] = command
             if command.expires_at is not None:
-                self._spawn(self._expire_at(command.id, command.expires_at))
+                waiting = self._spawn(self._expire_at(command.id, command.expires_at))
+                self._expiries[command.id] = waiting
         else:
             await self._report(
                 command,
@@ -214,6 +218,9 @@ class Inbox:
             except BaseException:
                 self._open[command_id] = command  # not recorded: still open
                 raise
+            waiting = self._expiries.pop(command_id, None)
+            if waiting is not None and waiting is not asyncio.current_task():
+                waiting.cancel()  # closed before its deadline
 
     async def _report(self, command: Message, outcome: CommandOutcomePayload) -> None:
         message = Message(
@@ -237,7 +244,7 @@ def _check_answer(command: Message, answer: UiAskResult) -> None:
     raw = command.payload.get("options")
     options = [str(option) for option in raw] if isinstance(raw, list) else []
     if answer.option_index is not None:
-        if answer.option_index >= len(options):
+        if not 0 <= answer.option_index < len(options):
             raise UnfitAnswer(f"option {answer.option_index} is not one of the question's options")
         if answer.answer != options[answer.option_index]:
             raise UnfitAnswer("the answer differs from the option it names")

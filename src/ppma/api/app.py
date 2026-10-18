@@ -501,7 +501,8 @@ def create_app(
         f"{set(HANDLERS) ^ {route.operation_id for route in ROUTES}}"
     )
 
-    inbox = Inbox(core, runtime, views) if local is not None else None
+    # Only where it runs: with no lifespan nothing would start it, and its answers would 409.
+    inbox = Inbox(core, runtime, views) if local is not None and lifespan is not None else None
     app = FastAPI(openapi_url=None, lifespan=_with_inbox(lifespan, inbox))
     app.state.runtime = runtime
     app.state.core = core

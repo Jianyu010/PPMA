@@ -120,29 +120,34 @@ def feed_router(
             raise HTTPException(status_code=404, detail="No such feed item.")
         return item
 
-    async def _closing(item_id: str) -> Inbox:
+    async def _closing(item_id: str) -> tuple[Inbox, dict[str, Any]]:
         item = await _item(item_id)
         if inbox is None or item["kind"] != "question" or item["status"] != "pending":
             raise HTTPException(status_code=409, detail="This item takes no answer.")
         await inbox.wait_open(item_id)  # listed before the follower reached it (a restart)
-        return inbox
+        return inbox, item
+
+    # The outcome is recorded asynchronously, so a fresh read would still say ``pending``: the
+    # response is the item as the outcome leaves it, and the feed's stream carries the record.
 
     @router.post("/_local/feed/{item_id}/answer", status_code=202)
     async def answer(item_id: str, body: UiAskResult) -> dict[str, Any]:
         try:
-            await (await _closing(item_id)).answer(item_id, body)
+            closing, item = await _closing(item_id)
+            await closing.answer(item_id, body)
         except NotOpen as exc:
             raise HTTPException(status_code=409, detail="This question is closed.") from exc
         except UnfitAnswer as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return await _item(item_id)
+        return item | {"status": "answered", "answer": body.model_dump(mode="json")}
 
     @router.post("/_local/feed/{item_id}/dismiss", status_code=202)
     async def dismiss(item_id: str) -> dict[str, Any]:
         try:
-            await (await _closing(item_id)).dismiss(item_id)
+            closing, item = await _closing(item_id)
+            await closing.dismiss(item_id)
         except NotOpen as exc:
             raise HTTPException(status_code=409, detail="This question is closed.") from exc
-        return await _item(item_id)
+        return item | {"status": "dismissed"}
 
     return router

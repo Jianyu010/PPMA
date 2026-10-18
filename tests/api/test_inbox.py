@@ -16,7 +16,7 @@ from fastapi import FastAPI
 
 from ppma.api import inbox as inbox_module
 from ppma.api.local import LOCAL_SPACE
-from ppma.core.records import INBOX_APP
+from ppma.core.records import IMPORTER_APP, INBOX_APP
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma_contracts.flow import Sensitivity
@@ -130,6 +130,7 @@ async def test_an_answer_in_the_feed_is_the_questions_outcome(tmp_path: Path) ->
             body=b'{"answer": "Sat 31 Oct", "option_index": 1}',
         )
         assert response.status == 202, response.body
+        assert response.json()["status"] == "answered"  # the item as the answer leaves it
         answered = await v0.wait_for(lambda: _question(app, "answered"))
         assert answered["answer"] == {"answer": "Sat 31 Oct", "option_index": 1}
         # the answer woke the Commander, as any app's answer does
@@ -155,6 +156,7 @@ async def test_a_dismissed_question_is_dismissed(tmp_path: Path) -> None:
             app, "POST", f"/_local/feed/{question['id']}/dismiss", headers=helpers.AUTH
         )
         assert response.status == 202, response.body
+        assert response.json()["status"] == "dismissed"
         await v0.wait_for(lambda: _question(app, "dismissed"))
         assert await _outcomes(app) == [{"status": "dismissed", "path": "asked"}]
 
@@ -183,14 +185,15 @@ async def test_a_notice_is_not_answered_twice_after_a_restart(tmp_path: Path) ->
 
 
 @pytest.mark.anyio
-async def test_the_inbox_app_id_is_reserved(tmp_path: Path) -> None:
-    """No linked app can claim ``inbox``: its manifest and tokens are PPMA's own (Codex P1)."""
-    claimed = AppManifest(app=INBOX_APP, version="1.0.0", display_name="Inbox")
+@pytest.mark.parametrize("built_in", [INBOX_APP, IMPORTER_APP])
+async def test_the_built_in_app_ids_are_reserved(tmp_path: Path, built_in: str) -> None:
+    """No linked app can claim ``inbox`` or ``files``: they are PPMA's own (Codex P1, F6)."""
+    claimed = AppManifest(app=built_in, version="1.0.0", display_name="Claimed")
     async with v0.v0_backend(tmp_path, _agent(_ask)) as app:
         manifest = await helpers.request(
             app,
             "PUT",
-            f"/v0/apps/{INBOX_APP}/manifest",
+            f"/v0/apps/{built_in}/manifest",
             headers={**helpers.AUTH, **helpers.JSON_HEADERS},
             body=helpers.json_body(claimed),
         )
@@ -198,7 +201,7 @@ async def test_the_inbox_app_id_is_reserved(tmp_path: Path) -> None:
         token = await helpers.request(
             app,
             "POST",
-            f"/v0/apps/{INBOX_APP}/token",
+            f"/v0/apps/{built_in}/token",
             headers={**helpers.AUTH, **helpers.JSON_HEADERS},
             body=b"{}",
         )
