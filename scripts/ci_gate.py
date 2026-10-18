@@ -55,6 +55,8 @@ reason two open PRs with one head would share it, so the gate never passes such 
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import json
 import os
 import re
@@ -63,6 +65,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from typing import Any
 
 LABEL = "ready"
@@ -74,6 +77,9 @@ WAITING = "waiting for tier 1 and the AI review on this commit"
 REVIEW_WORKFLOW = "opencode-review.yml"
 REVIEW_AUTHOR = "github-actions[bot]"
 REVIEW_MARKER = re.compile(r"<!--\s*opencode-review:sha=([0-9a-f]{40})\s*-->")
+REVIEW_STATE = re.compile(r"<!--\s*opencode-review:state=([A-Za-z0-9+/=_-]+)\s*-->")
+REVIEW_FINDING = re.compile(r"<!--\s*opencode-review:finding=(F[1-9][0-9]*)\s*-->")
+FINDING_REPLY = re.compile(r"(?m)^\s*(?:Re:\s*)?(F[1-9][0-9]*)\s*[:-]\s*\S", re.I)
 REVIEW_HEADING = "### OpenCode review"
 REVIEW_CLEAN = "**Verdict: ✅ no blocking findings.**"
 CODEX = "chatgpt-codex-connector"
@@ -194,7 +200,7 @@ class GitHub:
             "query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:"
             "$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$after)"
             "{pageInfo{hasNextPage endCursor} nodes{isResolved "
-            "comments(first:1){nodes{author{login} body}}}}}}}"
+            "comments(first:100){pageInfo{hasNextPage} nodes{author{login} body}}}}}}}"
         )
         threads: list[dict[str, Any]] = []
         after: str | None = None
@@ -204,19 +210,39 @@ class GitHub:
             pull = ((data or {}).get("data") or {}).get("repository", {}).get("pullRequest") or {}
             found = pull.get("reviewThreads") or {}
             for node in found.get("nodes") or []:
-                first = ((node.get("comments") or {}).get("nodes") or [{}])[0] or {}
+                comments = node.get("comments") or {}
+                # Missing late replies never creates false success: without an eligible
+                # reply in the visible comments, the finding remains unanswered. Resolved
+                # or unrelated long threads must not hold the whole PR.
+                incomplete = bool((comments.get("pageInfo") or {}).get("hasNextPage"))
+                nodes = comments.get("nodes") or []
+                first = nodes[0] if nodes else {}
                 threads.append(
                     {
                         "resolved": bool(node.get("isResolved")),
                         "author": str((first.get("author") or {}).get("login") or ""),
                         "body": str(first.get("body") or ""),
+                        "incomplete": incomplete,
+                        "replies": [
+                            {
+                                "author": str((c.get("author") or {}).get("login") or ""),
+                                "body": str(c.get("body") or ""),
+                            }
+                            for c in nodes[1:]
+                        ],
                     }
                 )
             info = found.get("pageInfo") or {}
             if not info.get("hasNextPage"):
                 return threads
             after = info.get("endCursor")
-        raise RuntimeError(f"PR #{number} has more review threads than the gate reads")
+        # Even at the extreme pagination limit, unrelated PRs must continue progressing.
+        threads.append({"resolved": False, "author": "", "body": "", "missing_roots": True})
+        return threads
+
+    def issue_comments(self, number: int, since: str) -> list[dict[str, Any]]:
+        """Conversation replies after a review, for findings without inline threads."""
+        return self.pages(f"/issues/{number}/comments?since={urllib.parse.quote(since, safe=':')}")
 
     def labeled_by(self, number: int) -> str:
         """Who added ``ready`` most recently ("" if nobody)."""
@@ -346,6 +372,119 @@ def review_problems(
     return []
 
 
+def _open_findings(body: str) -> set[str] | None:
+    """Open finding IDs in the reviewer's bounded, structured ledger.
+
+    None means missing or invalid evidence when the review reported findings. An unstructured
+    review with no findings remains compatible with reviews posted before the ledger existed.
+    """
+    markers = REVIEW_STATE.findall(body)
+    if not markers:
+        if "New findings:" in body or "Still open from earlier rounds" in body:
+            return None
+        return set()
+    try:
+        encoded = markers[-1].replace("-", "+").replace("_", "/")
+        encoded += "=" * (-len(encoded) % 4)
+        packed = base64.b64decode(encoded, validate=True)
+        if len(packed) > 100_000:
+            return None
+        decoder = zlib.decompressobj()
+        raw = decoder.decompress(packed, 250_001)
+        if not decoder.eof or decoder.unconsumed_tail or len(raw) > 250_000:
+            return None
+        state = json.loads(raw)
+        findings = state["findings"]
+        if not isinstance(findings, list) or len(findings) > 200:
+            return None
+        ids: set[str] = set()
+        for finding in findings:
+            if not isinstance(finding, dict):
+                return None
+            fid = finding.get("id")
+            if not isinstance(fid, str) or not re.fullmatch(r"F[1-9][0-9]*", fid):
+                return None
+            # Unknown future statuses are outstanding, never silently closed. The author
+            # can still acknowledge the finding, so a producer change cannot deadlock all PRs.
+            if finding.get("status") not in {"fixed", "answered", "dismissed", "gone"}:
+                ids.add(fid)
+        return ids
+    except (ValueError, KeyError, TypeError, zlib.error, binascii.Error):
+        return None
+
+
+def review_finding_problems(
+    gh: GitHub,
+    pull: dict[str, Any],
+    reviews: list[dict[str, Any]],
+    threads: list[dict[str, Any]],
+) -> list[str]:
+    """Require an explicit answer or resolved thread for every open OpenCode finding.
+
+    The review is authenticated separately by review_problems. The reviewer's own ledger
+    identifies F1/F2 across rounds; random PR text or a verdict line cannot erase findings.
+    Thread replies must come from the PR author or repository owner; body-only findings are
+    answered by a conversation comment beginning with 'F2: <reason or fix>'.
+    """
+    sha, number = pull["head"]["sha"], int(pull["number"])
+    own = [
+        r
+        for r in reviews
+        if (r.get("user") or {}).get("login") == REVIEW_AUTHOR
+        and sha in REVIEW_MARKER.findall(str(r.get("body") or ""))
+    ]
+    if not own:
+        return ["no OpenCode review of this commit yet"]
+    latest = max(own, key=lambda r: str(r.get("submitted_at") or ""))
+    outstanding = _open_findings(str(latest.get("body") or ""))
+    if outstanding is None:
+        return [
+            "OpenCode finding ledger is missing or invalid; re-run the review, "
+            "or push a new head if the review remains malformed"
+        ]
+    if not outstanding:
+        return []
+
+    author = str((pull.get("user") or {}).get("login") or "").lower()
+    actors = {author, gh.repo.split("/")[0].lower()} - {""}
+    answered: set[str] = set()
+    for thread in threads:
+        if str(thread.get("author") or "").lower() not in {
+            REVIEW_AUTHOR.lower(),
+            "github-actions",
+        }:
+            continue
+        match = REVIEW_FINDING.search(str(thread.get("body") or ""))
+        if not match or match.group(1) not in outstanding:
+            continue
+        fid = match.group(1)
+        if thread.get("resolved") or any(
+            str(reply.get("author") or "").lower() in actors
+            and str(reply.get("body") or "").strip()
+            for reply in thread.get("replies") or []
+        ):
+            answered.add(fid)
+
+    if outstanding - answered:
+        since = str(latest.get("submitted_at") or "")
+        for comment in gh.issue_comments(number, since):
+            if str((comment.get("user") or {}).get("login") or "").lower() not in actors:
+                continue
+            if str(comment.get("created_at") or "") < since:
+                continue
+            matches = FINDING_REPLY.findall(str(comment.get("body") or ""))
+            answered.update(fid.upper() for fid in matches)
+    missing = sorted(outstanding - answered, key=lambda fid: int(fid[1:]))
+    return (
+        [
+            f"{len(missing)} unanswered OpenCode finding(s): {', '.join(missing[:8])}; "
+            "reply with the fix or reason, or resolve each inline thread"
+        ]
+        if missing
+        else []
+    )
+
+
 def verdict(body: str) -> str:
     """The review's verdict line: the first non-empty line after its heading ("" if none).
 
@@ -359,7 +498,10 @@ def verdict(body: str) -> str:
 
 
 def codex_problems(threads: list[dict[str, Any]]) -> list[str]:
-    """Unresolved Codex threads with a P0 or P1 finding."""
+    """Unresolved Codex P0/P1 threads, or missing roots after the thread-page limit."""
+    if any(t.get("missing_roots") for t in threads):
+        # Missing roots can hide a P0/P1, unlike truncated replies on known threads.
+        return ["review thread roots could not be fully read; this PR stays pending"]
     open_findings = [
         t
         for t in threads
@@ -398,8 +540,13 @@ def auto_problems(gh: GitHub, pull: dict[str, Any], required: list[str]) -> list
     ):
         return ["tier 1 ran before the PR's base changed; push to run it again"]
     problems = tier1_problems(runs, required)
-    problems += review_problems(sha, gh.reviews(number), gh.review_runs(sha), since)
-    problems += codex_problems(gh.threads(number))
+    reviews = gh.reviews(number)
+    review_issues = review_problems(sha, reviews, gh.review_runs(sha), since)
+    problems += review_issues
+    threads = gh.threads(number)
+    if not review_issues:
+        problems += review_finding_problems(gh, pull, reviews, threads)
+    problems += codex_problems(threads)
     return problems
 
 
@@ -544,9 +691,9 @@ SWEEP_SLOT_S = 900  # the schedule's interval; the starting PR moves on by one e
 def sweep(gh: GitHub, required: list[str], run_url: str, budget_s: float = SWEEP_BUDGET_S) -> None:
     """Re-evaluate every open PR whose ``merge-gate`` the automatic route posted.
 
-    A Codex thread opened or resolved after the gate was posted wakes no trusted workflow (review
-    events run the PR's own workflow file), so a scheduled sweep on main's code catches it. The
-    sweep never waits for ``mergeable``, starts no PR after ``budget_s`` seconds and makes no API
+    A review reply or Codex thread change wakes no trusted workflow (review events run the PR's
+    own workflow file), so a scheduled sweep on main's code catches it. The sweep never waits
+    for ``mergeable``, starts no PR after ``budget_s`` seconds and makes no API
     call after ``SWEEP_GRACE_S`` more, so it ends inside its job's timeout. It starts one PR
     further along each 15-minute slot, so when the budget runs out the same PRs are not the ones
     left over every time.

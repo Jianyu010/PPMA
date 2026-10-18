@@ -317,11 +317,14 @@ failure locally with the same target.
    (`make check`, table below) and `hygiene` (PR rules, secrets).
 2. **Tier 2**, two routes to a green `merge-gate` (ADR-0021 Amendment 3):
    - **automatic** (no label, #440): tier 1 passed on the head, main's OpenCode review of that
-     head says "no blocking findings", and no unresolved Codex P0/P1 thread. Closed only to
-     drafts and the `pr/hold` label: CI files, ADRs, AGENTS.md §4 and the release PR take it too
+     head says "no blocking findings", **every open finding in that review's ledger has an
+     explicit author/owner reply or its inline thread is resolved**, and no unresolved Codex
+     P0/P1 thread. A non-blocking suggestion still needs an answer: verdict severity alone
+     cannot grant an unattended merge (#670). Closed only to drafts and the `pr/hold` label:
+     CI files, ADRs, AGENTS.md §4 and the release PR take it too
      (Amendment 6, #545).
      Re-evaluated when tier 1 or the review finishes, on `pr/hold` and draft changes, and every 15
-     minutes for the PRs it posted (late Codex threads); re-run by hand with the Gate queue
+     minutes for the PRs it posted (late replies and Codex threads); re-run by hand with the Gate queue
      workflow's dispatch from `main` (`gh workflow run gate-queue.yml -f pr=<n>`). A base change needs a new push.
    - **human** (optional, never required): a maintainer adds `ready`. Only admins/maintainers;
      only on a green, non-draft, conflict-free head; new commits and title/body/base edits remove it.
@@ -348,7 +351,7 @@ failure locally with the same target.
 | hygiene: generated | `contracts/generated/` changed without `contracts/src/` | change the models, `make contracts` |
 | hygiene: secrets | gitleaks finds a secret in the PR's commits | remove it from history, rotate the secret |
 | `ready` removed | not a maintainer / draft / conflicts (or not computed yet) / tier 1 not green / new commits / title, body or base edited | nothing to do: the automatic route judges the PR; fix what it names and push |
-| `merge-gate` pending: "automatic route: …" | the reason named: no review of this head yet, blocking review findings, an open Codex P0/P1, or `pr/hold` | fix it and push (a new head is reviewed again), or fix or resolve the Codex thread |
+| `merge-gate` pending: "automatic route: …" | the reason named: no review of this head yet, blocking or unanswered OpenCode findings, an open Codex P0/P1, or `pr/hold` | fix must-fix findings and push; answer every suggestion in its inline thread, or for body-only findings post a PR conversation comment starting `F2: <fix or reason>`; resolving an inline thread also counts. The 15-minute gate sweep picks up replies. For Codex, fix or resolve the blocking thread. |
 
 | Step | Fails when | Fix |
 |---|---|---|
@@ -392,8 +395,13 @@ failure locally with the same target.
      check is still queued or broken: find out which (the run's log, the runner), never read it
      as "nothing ran". The billing-blocked Actions of early October are gone: CI runs on the
      self-hosted runners (#342).
-  3. Answers every OpenCode review finding on the PR: fixes each must-fix finding and pushes (the
-     new head is reviewed again), replies to each suggestion with the fix or the reason not to.
+  3. Answers every OpenCode review finding **before automatic merge** (#670): fixes each must-fix
+     finding and pushes (the new head is reviewed again); for every suggestion replies in its
+     inline finding thread with the fix or reason not to, or resolves the thread. A finding
+     listed only in the review body needs a PR conversation comment starting with its ID,
+     e.g. `F2: not applicable because …`. The author/owner's response is recorded, even for
+     suggestions that the reviewer considers non-blocking. An unanswered finding keeps the
+     automatic `merge-gate` pending; re-evaluate via the periodic sweep or Gate queue dispatch.
   4. Never merges by hand: no `gh pr merge`, no web merge button, no `--admin`, no merging on a
      red or missing `merge-gate`. The merger merges a green PR on its own. When it is stuck, the
      agent reads the Gate queue run's `merge` job and tells the owner; only a person merges by

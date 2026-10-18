@@ -50,7 +50,11 @@ from scripts.ci_gate import (
     CONTEXT,
     HOLD,
     HOLD_NAMES,
+    LABEL,
     GitHub,
+    codex_problems,
+    review_finding_problems,
+    review_problems,
     tier1_problems,
 )
 
@@ -158,6 +162,20 @@ def still_mergeable(
     problems = tier1_problems((checks or gh).check_runs(sha), required) if required else []
     if problems:
         return problems[0]
+    if required and LABEL not in labels:
+        # A newer OpenCode review or reply may have arrived after the gate went green,
+        # before its next sweep. The merger must not race past that finding.
+        reviews = gh.reviews(number)
+        review_issues = review_problems(
+            sha, reviews, gh.review_runs(sha), gh.base_changed_at(number)
+        )
+        if review_issues:
+            return review_issues[0]
+        threads = gh.threads(number)
+        findings = review_finding_problems(gh, pull, reviews, threads)
+        findings += codex_problems(threads)
+        if findings:
+            return findings[0]
     return None
 
 
@@ -232,6 +250,7 @@ def apply(
     merge with the merge token pushes to ``main`` and so starts the release's own push trigger.
     """
     release: set[str] = set()
+    failed_rechecks: list[int] = []
     for step in steps:
         n = step.number
         if step.action == "unqueue":
@@ -241,7 +260,18 @@ def apply(
                 if exc.code != 404:
                     raise
         elif step.action == "merge":
-            why = still_mergeable(gh, n, step.sha, required=required, checks=checks)
+            try:
+                why = still_mergeable(gh, n, step.sha, required=required, checks=checks)
+            except Exception as exc:
+                # Fail closed for this candidate while processing later PRs. Record a
+                # nonzero job outcome below: repeated auth/API failures must never look
+                # like a healthy, successful merge sweep (#670 F7/F8).
+                failed_rechecks.append(n)
+                print(
+                    f"merge: #{n} skipped (eligibility re-check failed: "
+                    f"{type(exc).__name__}: {str(exc)[:180]})"
+                )
+                continue
             if why:
                 print(f"merge: #{n} skipped ({why})")
                 continue
@@ -283,6 +313,11 @@ def apply(
             gh.call("POST", f"/actions/workflows/{workflow}/dispatches", {"ref": BASE})
         except urllib.error.HTTPError as exc:  # the daily schedule releases it anyway
             print(f"merge: could not dispatch {workflow} ({exc.code})")
+    if failed_rechecks:
+        # Other eligible PRs and their release dispatches were processed. Report
+        # the errors after the loop so an expired token/outage cannot yield green.
+        failed = ", ".join(f"#{number}" for number in failed_rechecks)
+        raise RuntimeError(f"merge: eligibility re-check failed for {failed}; job is not green")
 
 
 def _reason(exc: urllib.error.HTTPError) -> str:

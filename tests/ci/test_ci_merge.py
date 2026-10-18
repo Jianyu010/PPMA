@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import io
+import json
 import urllib.error
+import zlib
 from email.message import Message
 from pathlib import Path
 from typing import Any
@@ -11,7 +14,7 @@ from typing import Any
 import pytest
 
 from scripts import ci_merge
-from scripts.ci_gate import HOLD, GitHub
+from scripts.ci_gate import HOLD, REVIEW_CLEAN, GitHub
 from scripts.ci_merge import QUEUE, Pull, Step, apply, facts, plan
 
 REQUIRED = ["check", "hygiene"]
@@ -304,6 +307,130 @@ def test_a_tier1_run_failing_since_the_plan_stops_the_merge() -> None:
     assert ci_merge.still_mergeable(gh, 5, _sha(5), required=REQUIRED) == (
         "`check` concluded failure"
     )
+
+
+def test_merger_rechecks_a_late_unanswered_review_even_on_a_green_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A new suggestion after gate success must not race the merger (#670)."""
+    sha = _sha(5)
+    state = {"findings": [{"id": "F1", "status": "open"}]}
+    marker = base64.b64encode(zlib.compress(json.dumps(state).encode())).decode()
+    review = {
+        "user": {"login": "github-actions[bot]"},
+        "body": (
+            f"### OpenCode review\n\n{REVIEW_CLEAN}"
+            f"\n<!-- opencode-review:sha={sha} -->"
+            f"\n<!-- opencode-review:state={marker} -->"
+        ),
+        "submitted_at": "2026-10-17T08:05:00Z",
+    }
+    gh = FakeGitHub([_api_pull(5, user={"login": "dev"})])
+    monkeypatch.setattr(gh, "reviews", lambda _number: [review])
+    monkeypatch.setattr(
+        gh,
+        "review_runs",
+        lambda _sha: [
+            {
+                "event": "pull_request_target",
+                "head_sha": sha,
+                "conclusion": "success",
+                "run_started_at": "2026-10-17T08:00:00Z",
+                "updated_at": "2026-10-17T08:10:00Z",
+            }
+        ],
+    )
+    monkeypatch.setattr(gh, "base_changed_at", lambda _number: "")
+    monkeypatch.setattr(gh, "threads", lambda _number: [])
+    replies: list[dict[str, Any]] = []
+    monkeypatch.setattr(gh, "issue_comments", lambda _number, _since: replies)
+
+    steps = [Step("merge", 5, sha, "green")]
+    apply(gh, steps, "run", required=REQUIRED, dispatch_release=False)
+    assert gh.writes == []
+    replies.append(
+        {
+            "user": {"login": "dev"},
+            "body": "F1: Reviewed and not applicable to this API.",
+            "created_at": "2026-10-17T08:06:00Z",
+        }
+    )
+    apply(gh, steps, "run", required=REQUIRED, dispatch_release=False)
+    assert gh.writes == [("PUT", "/pulls/5/merge", {"merge_method": "merge", "sha": sha})]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        urllib.error.URLError("temporary connection reset"),
+        urllib.error.HTTPError("url", 503, "unavailable", Message(), None),
+        RuntimeError("incomplete review threads"),
+    ],
+)
+def test_merge_recheck_failure_skips_only_affected_pr(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: Exception,
+) -> None:
+    """#670 F7: a failed review API read must not merge that PR or abort later merges."""
+    gh = FakeGitHub([_api_pull(5), _api_pull(6)])
+    original = ci_merge.still_mergeable
+
+    def recheck(
+        client: GitHub,
+        number: int,
+        sha: str,
+        *,
+        required: list[str] | None = None,
+        checks: GitHub | None = None,
+    ) -> str | None:
+        if number == 5:
+            # Simulates an HTTP, GraphQL, or malformed-response failure during
+            # the extra review/findings read in still_mergeable().
+            raise error
+        return original(client, number, sha, required=None, checks=checks)
+
+    monkeypatch.setattr(ci_merge, "still_mergeable", recheck)
+    steps = [Step("merge", n, _sha(n), "green") for n in (5, 6)]
+    with pytest.raises(RuntimeError, match=r"eligibility re-check failed for #5"):
+        apply(gh, steps, "run", required=REQUIRED, dispatch_release=False)
+    assert [path for method, path, _ in gh.writes if method == "PUT"] == ["/pulls/6/merge"]
+    assert "merge: #5 skipped (eligibility re-check failed:" in capsys.readouterr().out
+
+
+def test_merge_recheck_does_not_treat_unknown_exceptions_as_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The conservative boundary must never call PUT when the read failed."""
+    gh = FakeGitHub([_api_pull(5)])
+
+    def broke(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("API response shape changed")
+
+    monkeypatch.setattr(ci_merge, "still_mergeable", broke)
+    with pytest.raises(RuntimeError, match=r"eligibility re-check failed for #5"):
+        apply(gh, [Step("merge", 5, _sha(5), "green")], "run", required=REQUIRED)
+    assert gh.writes == []
+
+
+def test_global_auth_failure_never_looks_like_a_green_merge_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#670 F8: isolate each candidate, but fail the overall job after the sweep."""
+    gh = FakeGitHub([_api_pull(5), _api_pull(6)])
+
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        raise urllib.error.HTTPError("url", 403, "bad credentials", Message(), None)
+
+    monkeypatch.setattr(ci_merge, "still_mergeable", forbidden)
+    with pytest.raises(RuntimeError, match=r"eligibility re-check failed for #5, #6"):
+        apply(
+            gh,
+            [Step("merge", n, _sha(n), "green") for n in (5, 6)],
+            "run",
+            required=REQUIRED,
+        )
+    assert gh.writes == []
 
 
 def test_a_merged_release_pr_dispatches_the_ppma_release() -> None:
