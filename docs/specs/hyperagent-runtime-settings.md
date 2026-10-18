@@ -197,6 +197,28 @@ claim cheaper prompts, reuse a Claude session across requests, or implement
 usage alarms / cross-request cache accounting. Those require separate,
 bounded work that preserves per-request trust and context isolation.
 
+### Token usage warning (#677 phase 2)
+
+The home screen checks the existing owner-only `GET /_local/status?space=me`
+once at load and at most every 30 seconds after each response. This is a
+read-only, non-generating request: it never calls a provider. When the tally's
+**completed live** input + output tokens since the PPMA process started reach
+the configured threshold, a warning appears above the home screen with the
+count and an **Adjust warning** shortcut to model settings.
+
+The model settings sheet offers **Off**, 10k, 20k (default), 50k and 100k
+tokens. This is a browser-local UI preference; a second browser can have
+another threshold. Missing/malformed/unreachable inference data never claims
+usage is safe or triggers an alert. Warnings are advisory only: **no billing
+forecast, hard budget, paid health probe or automatic rate limit** is added.
+Counters reset when PPMA restarts and can omit failed/in-flight calls; they
+must not be interpreted as a subscription quota or a daily sum. Do not use
+cassette replay token counts as real current spend. Per-space durable budgets
+and retry-aware accounting remain tracked under #157.
+
+The #682 follow-up also preserves an unsaved CLI/API model edit during a
+settings reload; persisted values seed only a field that has not been edited.
+
 ### Review follow-up: removing Main without a Disconnect button
 
 The Main provider selector includes **Not configured (remove saved model)**.
