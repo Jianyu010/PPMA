@@ -161,6 +161,12 @@ FeedItem { id, kind: notification | question | brief | request, title, body,
   and the inbox's questions with their state. It is read from the Core's records, never from the
   app. Which app a `ui.*` goes to is the Commander's choice, and rule 13 (flow policy) applies to
   `inbox` like any app: a notice about labelled information needs a clearance for `inbox`.
+- In the GUI, *Why?* displays each identical `(kind, ref, note)` basis once (#683);
+  evidence with distinct references remains visible and the persisted decision is unchanged.
+  A question's free-text answer uses a growing multiline field (#686). On Send, the GUI
+  immediately shows the submitted text as sending and disables resubmission/dismissal;
+  after the 202 response it reports accepted but awaits the recorded outcome. A lagging
+  Feed snapshot must not restore the input; if sending fails the draft remains editable.
 - The GUI reads the stream with `fetch` (not `EventSource`, which can't send headers), so the
   `X-PPMA-Setup-Token` header goes along like on every other route. Heartbeat comments are fine.
   If the stream drops, the GUI polls `GET /_local/feed` every 5 s and reconnects.
