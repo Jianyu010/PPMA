@@ -257,6 +257,13 @@ async def test_cli_verified_result_is_not_overwritten_by_auth_status_poll(
         ("opencode", 0, b"", b"", (False, "No authenticated opencode provider")),
         ("claude-code", 1, b"not logged in.\n", b"", (False, "claude is not logged in")),
         (
+            "claude-code",
+            1,
+            b'warning: config refreshed\n{"loggedIn":false}\n',
+            b"",
+            (False, "claude is not logged in"),
+        ),
+        (
             "codex",
             1,
             b"warning: status output\nNOT LOGGED IN!\n",
