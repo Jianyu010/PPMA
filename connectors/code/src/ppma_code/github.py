@@ -239,9 +239,10 @@ class GitHub:
                 )
                 new = [raw for raw in batch if str(raw["created_at"]) > after]
                 own = [raw for raw in new if (raw.get("user") or {}).get("login") == login]
-                # PPMA's own claim comment, written with the user's token, is not their work
-                own = [raw for raw in own if CLAIM_MARK not in str(raw.get("body") or "")]
-                mine = max([mine, *(str(raw["created_at"]) for raw in own)])
+                # PPMA's own claim comment, written with the user's token, is neither news
+                # nor the user's work
+                theirs = [raw for raw in own if CLAIM_MARK not in str(raw.get("body") or "")]
+                mine = max([mine, *(str(raw["created_at"]) for raw in theirs)])
                 found += [_comment(raw, kind) for raw in new if raw not in own]
                 if len(batch) < 100:
                     break

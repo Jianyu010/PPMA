@@ -266,9 +266,10 @@ async def test_ppmas_claim_comment_is_not_the_users_work(github: Any) -> None:
         8, "PPMA is working on this issue.\n\n<!-- ppma-claim command=c1 -->", at=NOW_ISO, author=ME
     )
     github.hit(8, pr=False, title="Bug", author="alice", comments=1, updated=NOW_ISO)
-    _, adopt = await watch.observe(first=False)
+    changes, adopt = await watch.observe(first=False)
     adopt()
     assert watch.items["o/r#8"].mine_at == ""
+    assert [c for c in changes if c.payload.get("comments")] == []  # and no news either
 
 
 @pytest.mark.anyio
