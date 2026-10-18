@@ -70,18 +70,26 @@ class Sensor:
         known = self.roots if self.roots is not None else self._legacy_roots(repos)
         cursors = dict(self.cursors)
         kept = {str(log.path) for root in repos for log in reflog.logs(root)}
+        if self.roots is None:
+            # Which repositories the old state watched is not on record: keep the cursors of
+            # the ones still listed, so one removed while stopped leaves none behind.
+            cursors = {key: value for key, value in cursors.items() if key in kept}
         removed = (known | {str(root) for root in self.repos}) - {str(root) for root in repos}
         for gone in removed:
             for log in reflog.logs(Path(gone)):
                 if str(log.path) not in kept:
                     cursors.pop(str(log.path), None)
+        # A log a still-known repository shares (two roots of one repo) keeps its cursor; any
+        # other cursor of a new one is replaced, so a repository added back starts from now too.
+        shared = {
+            str(log.path) for root in repos if str(root) in known for log in reflog.logs(root)
+        }
         for root in repos:
             if from_now and str(root) not in known:
                 for log in reflog.logs(root):
-                    stat = log.path.stat()
-                    cursors.setdefault(
-                        str(log.path), {"inode": stat.st_ino, "offset": stat.st_size}
-                    )
+                    if str(log.path) not in shared:
+                        stat = log.path.stat()
+                        cursors[str(log.path)] = {"inode": stat.st_ino, "offset": stat.st_size}
         self.repos = list(repos)
         self.cursors = cursors
         self.roots = {str(root) for root in repos}

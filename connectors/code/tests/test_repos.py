@@ -310,3 +310,26 @@ def test_edits_from_two_processes_never_lose_one(tmp_path: Path) -> None:
     ]
     assert [worker.wait(timeout=60) for worker in workers] == [0] * len(workers)
     assert sorted(config.load_repos(data)) == sorted(root.resolve() for root in roots)
+
+
+@pytest.mark.anyio
+async def test_a_repository_removed_and_added_back_starts_from_now(tmp_path: Path) -> None:
+    one, two = Repo(tmp_path / "one"), Repo(tmp_path / "two")
+    one.commit("one: old")
+    two.commit("two: old")
+    data = tmp_path / "data"
+    config.save_repos(data, [one.root, two.root])
+    north, client, runtime, app = build(tmp_path, repos=[one.root, two.root])
+    app.first = False  # a pre-#663 connector after its first report: no roots on record
+    app.sensor.roots = None
+    await linked_poll(app, client)
+    await close(runtime, client)
+
+    # Stopped: `--remove-repo two`, which gets commits it is not watched for; started again.
+    two.commit("two: while removed")
+    north, client, runtime, app = build(tmp_path, repos=[one.root])
+    await RepoList(data, app).add(str(two.root))
+    two.commit("two: back")
+    await linked_poll(app, client)
+    assert commits(north) == ["two: back"]
+    await close(runtime, client)
