@@ -218,7 +218,6 @@ def test_the_cap_refuses_attempts_past_max_calls() -> None:
     assert snapshot["live"]["calls"] == 2
 
 
-
 def test_trust_refusal_does_not_spend_call_cap() -> None:
     """#157: an unsent trust refusal must not consume the take's engine-call budget."""
     cap = CallCap(1)
