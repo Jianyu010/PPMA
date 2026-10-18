@@ -14,6 +14,9 @@ Additive (ADR-0039, PPMA#732): who holds the work.
   `HoldingPolicy{space, default_take_open, apps[TakeOpenSetting]}`; `PUT
   /v0/spaces/{space}/holding/{app}` (`TakeOpenRequest{take_open}` → `TakeOpenSetting{app,
   take_open, pinned, set_at?, acts_as?}`). An app token gets 403.
+- `AppManifest.ui_commands` (optional list of `ui.*` types, PPMA#738): the standard `ui.*`
+  commands the app shows its user. Absent means all of them, as before; PPMA sends an app no
+  `ui.*` it does not list. Additive.
 
 ## 0.6.0 — 2026-10-17
 Minor bump (0.x): app availability (#391, #290), released after contracts-v0.5.0.

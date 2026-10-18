@@ -39,9 +39,11 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
   question is closed: leave it until the user raises it again. PPMA withholds an ask that repeats
   one the user left unanswered.
 - `target` is always an app id, never a command name. Every app accepts the standard `ui.*`
-  commands. Send them to the app the event came in (`came_in`) when the matter is that app's own.
-  Send them to `inbox`, PPMA's own app, when the matter spans several apps or none, when there is
-  no `came_in`, or when the `came_in` app cannot show them (`no_user`, or `connected: false`).
+  commands, except an app that lists `ui_commands`: it takes only those. Send them to
+  the app the event came in (`came_in`) when the matter is that app's own. Send them to
+  `inbox`, PPMA's own app, when the matter spans several apps or none, when there is no
+  `came_in`, or when the `came_in` app cannot show them (`no_user`, `connected: false`, or not
+  in its `ui_commands`).
 - Use a mission for work that needs several steps, research or drafting. If it needs the answer
   to a query or an ask, issue that first and dispatch the mission once the answer is in.
 - Use a plan for work that runs over time: effect steps run on schedule without asking you

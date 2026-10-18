@@ -7,7 +7,8 @@ instructions (a plug-in), and the standard ``ui.*`` commands every app accepts. 
 standard command whose arguments its payload model rejects is an unmet capability; a manifest
 tool passes as declared (arg shape is the app's concern). Any command to an app no user sees
 (``records.NO_USER_APPS``: the importer, which reads no ``/stream``) is unmet too, and TOOLS
-marks that app (#508).
+marks that app (#508). An app whose manifest lists ``ui_commands`` takes only those
+``ui.*``; TOOLS shows the list and any other ``ui.*`` to it is unmet, pointing to ``inbox`` (#738).
 """
 
 import json
@@ -86,6 +87,11 @@ def render_tools(
                     and streams.get(app) != "ok"
                     else {}
                 ),
+                **(
+                    {"ui_commands": list(manifest.ui_commands)}
+                    if manifest.ui_commands is not None
+                    else {}
+                ),
                 "tools": [
                     {
                         "name": tool.name,
@@ -111,7 +117,9 @@ def render_tools(
         "standard_commands": standard,
         "note": (
             "Every app listed accepts the standard commands, except an app marked `no_user` "
-            "(no user sees it; it takes no commands at all); an app marked `connected: false` "
+            "(no user sees it; it takes no commands at all) and an app that lists "
+            "`ui_commands` (it takes only those; send any other `ui.*` to `inbox`); an app "
+            "marked `connected: false` "
             "is not reading its commands now, so a `ui.*` to it waits unseen; `target` is always "
             "the app id, never a command name, and `type` the tool or standard command name."
         ),
@@ -149,6 +157,12 @@ def check_command(
         and standard.kind is Kind.COMMAND
         and standard.direction is Direction.PPMA_TO_APP
     ):
+        if type_.startswith("ui.") and not manifest.takes_ui(type_):
+            # it would reject it and the user would never see it (#738)
+            return (
+                f"app '{target}' does not take '{type_}' (its `ui_commands` list what it "
+                f"shows); send '{type_}' to `inbox`, PPMA's own app"
+            )
         try:
             standard.payload_model.model_validate(dict(args))
         except ValidationError as exc:
