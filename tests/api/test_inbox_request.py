@@ -7,14 +7,19 @@ request itself at once, as a ``request`` item (#695): no model call, no decision
 """
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi import FastAPI
 
+from ppma.api import inbox as inbox_module
 from ppma.api.local import LOCAL_SPACE
 from ppma.bootstrap import build
+from ppma.core.facade.events import Events
 from ppma.core.records import INBOX_APP
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
@@ -94,15 +99,17 @@ async def test_a_request_is_a_user_request_from_the_inbox(tmp_path: Path) -> Non
         decided = await v0.wait_for(lambda: v0.requests_for(agent, DECIDE))
         assert INBOX_APP in v0.block(decided[0], "WOKE_BY")["came_in"]
 
-        # The model stays silent and its review is the result (rule 2 for the inbox): never a
-        # second "Request received", the request item already said that.
+        # The answer comes from the converse turn beside the intake (ADR-0040); the Commander
+        # stays silent and the Core adds no notice of its own (rule 2 in the inbox).
         async def answered() -> list[dict[str, Any]]:
-            return [i for i in await _feed(app) if i["kind"] == "notification"]
+            return [i for i in await _feed(app) if i["kind"] == "answer"]
 
-        (result,) = await v0.wait_for(answered)
-        assert result["title"] != "Request received"
-        assert result["body"] == v0.SILENT_DECIDE["review"]
-        assert isinstance(result["decision_id"], str)
+        (answer,) = await v0.wait_for(answered)
+        assert answer["request_id"] == accepted["id"]
+        assert isinstance(answer["decision_id"], str)
+        await v0.wait_for(lambda: len(v0.requests_for(agent, DECIDE)) >= 1)
+        assert await app.state.runtime.settle(10.0)
+        assert [i for i in await _feed(app) if i["kind"] == "notification"] == []
 
 
 @pytest.mark.anyio
@@ -221,3 +228,241 @@ async def test_a_request_goes_before_queued_background_intake(tmp_path: Path) ->
         background = [i for i, (t, k) in enumerate(agent.order) if t == "ingest.gate"]
         assert len(background) == 2
         assert asked(USER_REQUEST)[0] < background[1]
+
+
+@pytest.mark.anyio
+async def test_a_working_request_is_not_found_by_listing_every_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #720 (F2): the feed is polled every 2 s by every open client; a working
+    request's state is read from its event node and the pending wakes, not from ``decisions/``."""
+    agent = Held()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        state = v0.state_of(app)
+        listed: list[str] = []
+        original = state.list
+
+        async def counting(space: str, *, prefix: str = "") -> Any:
+            listed.append(prefix)
+            return await original(space, prefix=prefix)
+
+        monkeypatch.setattr(state, "list", counting)
+        assert (await _ask(app, b'{"text": "Plan my week"}')).status == 202
+        for _ in range(3):
+            assert [i["status"] for i in await _feed(app) if i["kind"] == "request"] == ["working"]
+        agent.go.set()
+
+        async def done() -> list[dict[str, Any]]:
+            return [i for i in await _feed(app) if i["kind"] == "request" and i["status"] == "done"]
+
+        await v0.wait_for(done)
+        assert "decisions/" not in listed
+
+
+class ExtractHeld(FakeAgent):
+    """Intake's extract waits for ``go``; converse answers from the surface at once."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            {
+                "ingest.extract": v0.extract_title,
+                "converse.reply": "You run three times a week.",
+                DECIDE: v0.SILENT_DECIDE,
+            },
+            clock=v0.utcnow,
+        )
+        self.go = asyncio.Event()
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        if request.task == "ingest.extract":
+            await self.go.wait()
+        return await super().ask(request)
+
+
+@pytest.mark.anyio
+async def test_a_question_is_answered_while_the_request_is_taken_in(tmp_path: Path) -> None:
+    """#662, ADR-0040: one model call over what PPMA holds answers the request at once; the
+    intake and the Commander run beside it, and the answer's decision explains it."""
+    agent = ExtractHeld()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        response = await _ask(app, b'{"text": "what do you know about me"}')
+        request_id = response.json()["id"]
+
+        async def answered() -> list[dict[str, Any]]:
+            return [i for i in await _feed(app) if i["kind"] == "answer"]
+
+        (answer,) = await v0.wait_for(answered)
+        assert answer["body"] == "You run three times a week."
+        (request,) = [i for i in await _feed(app) if i["kind"] == "request"]
+        assert (request["id"], request["status"]) == (request_id, "working")
+        assert v0.requests_for(agent, DECIDE) == []  # the Commander has not even woken
+        (turn,) = v0.requests_for(agent, "converse.reply")
+        assert "also went to PPMA as a request" in turn.instructions
+        assert v0.block(turn, "TURN") == "what do you know about me"
+
+        why = await helpers.request(
+            app, "GET", f"/_local/feed/{answer['id']}/why", headers=helpers.AUTH
+        )
+        assert why.status == 200, why.body
+        explained = why.json()
+        assert explained["decision_id"] == answer["decision_id"]
+        kinds = [ref["kind"] for ref in explained["basis"]]
+        assert "cost" in kinds  # like every other decision (#367)
+        assert "model" in kinds  # (#368)
+
+        agent.go.set()
+
+        async def done() -> list[dict[str, Any]]:
+            return [i for i in await _feed(app) if i["kind"] == "request" and i["status"] == "done"]
+
+        await v0.wait_for(done)
+
+
+@pytest.mark.anyio
+async def test_a_request_no_intake_could_take_in_shows_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lane that gives up on the request records the failure and no intake: the item must not
+    say ``working`` for ever."""
+    monkeypatch.setattr(inbox_module, "FAILED_CHECK_SECONDS", 0.0)
+    ingest = Events.ingest
+
+    async def broken(self: Events, space: str, message: Any) -> Any:
+        if message.type == USER_REQUEST:
+            raise RuntimeError("intake broke")
+        return await ingest(self, space, message)
+
+    monkeypatch.setattr(Events, "ingest", broken)
+    async with v0.v0_backend(tmp_path, _silent()) as app:
+        assert (await _ask(app, b'{"text": "Plan my week"}')).status == 202
+
+        async def failed() -> list[dict[str, Any]]:
+            items = await _feed(app)
+            return [i for i in items if i["kind"] == "request" and i["status"] == "failed"]
+
+        await v0.wait_for(failed)
+
+
+def _batch_extract_one(request: AskRequest) -> dict[str, Any]:
+    chunk = v0.block(request, "CHUNK")
+    events = chunk if isinstance(chunk, list) else []
+    return v0.extract(
+        *(
+            {"event_id": e["id"], "category": "fact", "text": f"{e['type']} {e['id'][-4:]}"}
+            for e in events
+            if isinstance(e, dict)
+        )
+    )
+
+
+class FirstChunkHeld(FakeAgent):
+    """The first chunk's batch extract waits for ``go``; every ask is noted by task."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            {
+                "ingest.batch_extract": _batch_extract_one,
+                "ingest.extract": v0.extract_title,
+                DECIDE: v0.SILENT_DECIDE,
+            },
+            clock=v0.utcnow,
+        )
+        self.go = asyncio.Event()
+        self.tasks: list[str] = []
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        self.tasks.append(request.task)
+        if self.tasks.count("ingest.batch_extract") == 1 and request.task == "ingest.batch_extract":
+            await self.go.wait()
+        return await super().ask(request)
+
+
+@pytest.mark.anyio
+async def test_a_request_does_not_wait_for_a_whole_import(tmp_path: Path) -> None:
+    """#688, #662: an import's close ingested every chunk under one hold of the space's lock, so
+    a request waited for the whole import (eight chunks of two minutes each, live). Now it goes
+    in after the chunk that is running."""
+    agent = FirstChunkHeld()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest("notes"))
+        history = [
+            v0.event(
+                "notes.page_saved",
+                payload={"title": f"day {day}", "body": "x" * 40_000},
+                occurred_at=datetime(2026, 10, day, 9, tzinfo=UTC),
+                correlation_id="imp",
+                space=LOCAL_SPACE,
+            )
+            for day in (1, 2, 3)
+        ]
+        marker = {"import_id": "imp", "source": "notes history"}
+        await v0.post(
+            app,
+            v0.event("import.started", payload=marker, correlation_id="imp", space=LOCAL_SPACE),
+            *history,
+            v0.event(
+                "import.finished",
+                payload={"import_id": "imp"},
+                correlation_id="imp",
+                space=LOCAL_SPACE,
+            ),
+            space=LOCAL_SPACE,
+        )
+        await v0.wait_for(lambda: "ingest.batch_extract" in agent.tasks)
+        assert (await _ask(app, b'{"text": "Plan my week"}')).status == 202
+        await asyncio.sleep(0.2)
+        agent.go.set()
+
+        await v0.wait_for(lambda: agent.tasks.count("ingest.batch_extract") >= 3)
+        await v0.wait_for(lambda: "ingest.extract" in agent.tasks)
+        chunks = [i for i, task in enumerate(agent.tasks) if task == "ingest.batch_extract"]
+        assert agent.tasks.index("ingest.extract") < chunks[1]
+
+
+@pytest.mark.anyio
+async def test_a_restart_keeps_the_request_and_its_answer(tmp_path: Path) -> None:
+    """Review of #725 (F1): rule 2's notice no longer stands in the feed for the inbox, so the
+    request and its answer are read back from the ledger when the inbox starts again."""
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract_title,
+            "converse.reply": "You run three times a week.",
+            DECIDE: v0.SILENT_DECIDE,
+        },
+        clock=v0.utcnow,
+    )
+    data = tmp_path / "data"
+    async with serving(data, agent) as app:
+        request_id = (await _ask(app, b'{"text": "what do you know about me"}')).json()["id"]
+
+        async def answered() -> list[dict[str, Any]]:
+            return [i for i in await _feed(app) if i["kind"] == "answer"]
+
+        (before,) = await v0.wait_for(answered)
+        assert await app.state.runtime.settle(10.0)
+
+    async with serving(data, agent) as app:
+        (after,) = await v0.wait_for(answered)
+        assert after["id"] == before["id"]
+        assert after["body"] == "You run three times a week."
+        assert after["decision_id"] == before["decision_id"]
+        (request,) = [i for i in await _feed(app) if i["kind"] == "request"]
+        assert (request["id"], request["body"]) == (request_id, "what do you know about me")
+        await v0.wait_for(
+            lambda: _statuses(app, request_id), timeout=10.0
+        )  # done again once its progress is read
+        why = await helpers.request(
+            app, "GET", f"/_local/feed/{after['id']}/why", headers=helpers.AUTH
+        )
+        assert why.status == 200, why.body
+
+
+async def _statuses(app: FastAPI, request_id: str) -> bool:
+    return any(i["id"] == request_id and i["status"] == "done" for i in await _feed(app))
+
+
+@asynccontextmanager
+async def serving(data: Path, agent: Any) -> AsyncIterator[FastAPI]:
+    app = build("default", data_dir=data, agent_instance=agent)
+    async with app.router.lifespan_context(app):
+        yield app

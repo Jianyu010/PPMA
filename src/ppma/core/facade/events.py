@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
-from ppma.core.asking import Asks, now_block, text_block
+from ppma.core.asking import Asks, Cost, now_block, text_block
 from ppma.core.commander.tools import awaits_answer, holding_tool, load_manifests
 from ppma.core.commander.wakes import APP_REF_PREFIX
 from ppma.core.commander.work import WorkRecord
@@ -29,7 +29,7 @@ from ppma.core.flow.labels import SENSITIVE
 from ppma.core.ingestor.ingestor import Ingestor, event_summary
 from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote, event_app_refs
 from ppma.core.ingestor.surfaces import wake_key
-from ppma.core.records import flow_sources
+from ppma.core.records import INBOX_APP, flow_sources
 from ppma.core.surface.entry import UNKNOWN_SOURCE, JsonValue
 from ppma.core.surface.render import render_surface, split
 from ppma.core.triggers import TimerTrigger
@@ -70,6 +70,15 @@ CONVERSE_FRAMING = (
     "work show. Do not promise actions: PPMA acts through its own decisions, not through this "
     "reply. Say what you do not know."
 )
+
+REQUEST_BOX_FRAMING = (
+    "The user typed this into PPMA's own app. It also went to PPMA as a request, which PPMA takes "
+    "in and may act on separately. If it asks something, answer in a few sentences from what the "
+    "surface shows. If it asks PPMA to do something, say in one or two sentences what you know "
+    "that bears on it; never say it is done or promise it. Say what you do not know."
+)
+"""The converse framing for the PPMA app's request box (ADR-0040): the answer comes first, the
+request's intake and the Commander run beside it."""
 
 
 def skip_gate(message: Message) -> bool:
@@ -479,9 +488,9 @@ class Events:
         rationale = "Answered in conversation"
         try:
             # The turn is the user's own words, unlabelled: it carries every sensitive label.
-            text, _answer = await self._asks.labelled(SENSITIVE).text(
+            text, answer = await self._asks.labelled(SENSITIVE).text(
                 Task.CONVERSE_REPLY,
-                CONVERSE_FRAMING,
+                REQUEST_BOX_FRAMING if request.app == INBOX_APP else CONVERSE_FRAMING,
                 "Reply to the user's turn.",
                 context=[
                     now_block(self._commit.clock()),
@@ -489,6 +498,8 @@ class Events:
                     text_block("TURN", request.text),
                 ],
             )
+            # What it cost and which agent wrote it, like every decision (#367, #368).
+            basis.extend(Cost().plus(answer).refs())
         except TransientInferenceError:
             raise
         except InferenceError as exc:

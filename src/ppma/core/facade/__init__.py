@@ -167,6 +167,7 @@ class EpistemicCore:
             idle=import_idle,
             after_entries=self._after_entries,
             owed_hooks=self._owed_hooks,
+            between_chunks=self._let_urgent_in,
         )
         self._ingest_locks: dict[str, UrgentFirstLock] = {}
         self._command_locks: dict[str, asyncio.Lock] = {}
@@ -573,6 +574,9 @@ class EpistemicCore:
 
     def _ingest_lock(self, space: str) -> UrgentFirstLock:
         return self._ingest_locks.setdefault(space, UrgentFirstLock())
+
+    async def _let_urgent_in(self, space: str) -> None:
+        await self._ingest_lock(space).let_urgent_in()
 
     def _command_lock(self, space: str) -> asyncio.Lock:
         return self._command_locks.setdefault(space, asyncio.Lock())
