@@ -20,9 +20,10 @@ a live agent the lane then tries once more (``bootstrap.LLM_LANE_RETRY``).
 
 import asyncio
 import logging
-import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from hashlib import sha256
+from time import monotonic
 
 from ppma.core.core import Handled
 from ppma.core.triggers import (
@@ -81,17 +82,18 @@ def _retrieve_outcome(future: asyncio.Future[Handled]) -> None:
         future.exception()
 
 
-def _trigger_id(trigger: Trigger) -> str | None:
-    """Identify queued work without logging event content or model prompts."""
+def _trigger_token(trigger: Trigger) -> str | None:
+    """Hash untrusted trigger ids to keep payloads and log-injection text out of diagnostics."""
+    raw: str | None = None
     if isinstance(trigger, EventTrigger):
-        return trigger.message.id
-    if isinstance(trigger, UserMessageTrigger):
-        return trigger.turn_id
-    if isinstance(trigger, TimerTrigger):
-        return trigger.timer_id
-    if isinstance(trigger, DispatchResultTrigger):
-        return trigger.dispatch_id
-    return None
+        raw = str(trigger.message.id)
+    elif isinstance(trigger, UserMessageTrigger):
+        raw = trigger.turn_id
+    elif isinstance(trigger, TimerTrigger):
+        raw = trigger.timer_id
+    elif isinstance(trigger, DispatchResultTrigger):
+        raw = trigger.dispatch_id
+    return sha256(raw.encode("utf-8")).hexdigest()[:16] if raw is not None else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,7 +143,7 @@ class Lane:
         future: asyncio.Future[Handled] = asyncio.get_running_loop().create_future()
         self._pending.add(future)
         future.add_done_callback(self._pending.discard)
-        self._queue.put_nowait((item, future, time.monotonic()))
+        self._queue.put_nowait((item, future, monotonic()))
         return future
 
     @property
@@ -213,16 +215,19 @@ class Lane:
         while True:
             item, future, queued_at = await self._queue.get()
             try:
-                wait_s = max(0.0, time.monotonic() - queued_at)
-                if self._name == "interactive" or wait_s >= 1.0:
-                    # No user text, prompts, payloads or exception messages in this diagnostic.
-                    logger.info(
-                        "lane dequeued lane=%s trigger=%s trigger_id=%s wait_s=%.3f",
-                        self._name,
-                        type(item.trigger).__name__,
-                        _trigger_id(item.trigger),
-                        wait_s,
-                    )
+                try:
+                    wait_s = max(0.0, monotonic() - queued_at)
+                    if self._name == "interactive" or wait_s >= 1.0:
+                        logger.info(
+                            "lane dequeued lane=%s trigger=%s token=%s wait_s=%.3f",
+                            self._name,
+                            type(item.trigger).__name__,
+                            _trigger_token(item.trigger),
+                            wait_s,
+                        )
+                except Exception:
+                    # Observability must never terminate a worker or strand its future.
+                    pass
                 try:
                     result = await self._attempt(item)
                 except Exception as exc:
