@@ -721,6 +721,7 @@ def test_usage_warning_is_token_only_configurable_and_never_invokes_model() -> N
       const stored = new Map();
       const listeners = new Map();
       globalThis.window = {
+        location: { search: "" },
         localStorage: {
           getItem: key => stored.get(key) ?? null,
           setItem: (key, value) => stored.set(key, value),
