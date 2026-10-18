@@ -33,6 +33,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   the App SDK fills from the `ui.*` handlers the app registered. TOOLS lists it, and a `ui.*` the
   target does not list is unmet with a reason that names `inbox`; the decide framing says to send
   it there. Contracts: additive (`contracts/CHANGELOG.md` Unreleased).
+- 2026-10-19 — **A Google rate limit is a throttle, not a sign-in (#747)**: Google answers its
+  per-user rate limit with a 403 (`RATE_LIMIT_EXCEEDED`, `rateLimitExceeded`,
+  `userRateLimitExceeded`) as well as a 429. `GoogleHTTP` now raises those as
+  `ProviderError(429)`, so the link is `degraded` ("Google is rate-limiting this account") and
+  backs off, instead of `disconnected` "needs renewed consent". A throttled Gmail page keeps the
+  mail it read in order before the throttle. Before, it dropped the whole page and re-read the
+  same burst every poll, so a first import stalled for good (the owner's stopped at 300
+  messages). No contract change.
 - 2026-10-18 — **Google connectors use the system proxy (#709, part of #658)**: with
   `PPMA_GOOGLE_PROXY` unset, the bridge sends its calls to Google's official hosts (sign-in code
   exchange, token refresh, the gmail/gcal APIs) through the macOS system proxy, as #581 does for

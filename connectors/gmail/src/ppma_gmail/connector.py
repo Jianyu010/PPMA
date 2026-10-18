@@ -75,7 +75,9 @@ class GmailConnector:
                         f"SELECT id FROM gmail_seen WHERE id IN ({placeholders})", batch
                     ).fetchall()
                 )
-        result, failed, finished = [], {}, list(seen)
+        result: list[Mail] = []
+        failed: dict[str, int] = {}
+        finished = list(seen)
         unread = [identifier for identifier in dict.fromkeys(identifiers) if identifier not in seen]
         limit = asyncio.Semaphore(8)
         throttled = asyncio.Event()
@@ -97,6 +99,9 @@ class GmailConnector:
         for identifier, answer in zip(unread, answers, strict=True):
             if isinstance(answer, ProviderError):
                 if answer.status == 429:
+                    # Keep the in-order prefix read before the throttle, so the next poll
+                    # starts past it; dropping it re-read the same burst forever (#747).
+                    self._commit(result, None, {}, finished)
                     raise answer
                 if answer.status == 404:
                     finished.append(identifier)
