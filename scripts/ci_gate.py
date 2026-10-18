@@ -655,7 +655,7 @@ def _post(
 # A base move makes GitHub recompute `mergeable` for a while, and no event ends that: judge again.
 REJUDGES = 2
 REJUDGE_DELAY_S = 30.0
-AUTO_SUCCESS = "tier 1 passed and all review findings answered (automatic)"
+AUTO_SUCCESS = "tier 1 passed and the AI review is clean (automatic)"
 AUTO_PENDING = "automatic route: "
 BASE_CHANGED = "the PR's base changed; push to run tier 1 again"
 # The sweep's job has 5 minutes and its script fetch may take 2: no PR is started after
