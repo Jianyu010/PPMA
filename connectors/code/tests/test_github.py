@@ -331,6 +331,7 @@ async def test_a_held_item_that_cannot_be_fetched_never_stops_the_poll(github: A
     watch = Sensor([], github.client(), lambda: NOW + timedelta(hours=1))
     watch.since = NOW
     watch.unread = {"o/r#99": 1}  # gone: its fetch is a 404
+    watch.items["o/r#99"] = pr(number=99, updated_at="2026-10-01T00:00:00Z")
     github.hit(8, pr=False, updated=(NOW + timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ"))
     changes, adopt = await watch.observe(first=False)
     adopt()
@@ -339,9 +340,10 @@ async def test_a_held_item_that_cannot_be_fetched_never_stops_the_poll(github: A
         _, adopt = await watch.observe(first=False)
         adopt()
         assert watch.unread == {"o/r#99": tries}
-    _, adopt = await watch.observe(first=False)
+    changes, adopt = await watch.observe(first=False)
     adopt()
     assert watch.unread == {}
+    assert [(c.payload["number"], c.payload["unread"]) for c in changes] == [(99, True)]
 
 
 @pytest.mark.anyio
@@ -387,3 +389,22 @@ async def test_the_users_own_comments_are_not_news(github: Any) -> None:
     github.hit(8, pr=False, updated=later, comments=1)
     changes, _ = await watch.observe(first=False)
     assert changes == []
+
+
+@pytest.mark.anyio
+async def test_a_checks_refresh_keeps_a_held_item_held(github: Any) -> None:
+    github.hit(7)
+    watch = Sensor([], github.client(), lambda: NOW)
+    _, adopt = await watch.observe(first=True)
+    adopt()
+    github.hit(7, updated="2026-10-19T09:00:00Z")  # a line comment
+    github.fail_comments = True
+    watch.clock = lambda: NOW + timedelta(hours=1)
+    _, adopt = await watch.observe(first=False)
+    adopt()
+    github.hits = []  # the by-number fetch fails (404), the checks refresh runs
+    github.checks["sha7"] = [{"name": "t", "status": "completed", "conclusion": "success"}]
+    changes, adopt = await watch.observe(first=False)
+    adopt()
+    assert [c.type for c in changes] == ["code.checks_passed"]
+    assert watch.unread == {"o/r#7": 2}
