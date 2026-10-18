@@ -85,11 +85,14 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     draw();
     try {
       const sent = await feed.ask(text);
-      asking.draft = "";
-      asking.failed = false;
-      asking.note = sent?.preview
-        ? "Preview: not sent. Open PPMA from its desktop app to ask it."
-        : "Sent. PPMA's answer will show up here.";
+      if (sent?.preview) {
+        asking.failed = true; // nothing left: keep the text, like a failed send
+        asking.note = "Preview: not sent. Open PPMA from its desktop app to ask it.";
+      } else {
+        asking.draft = "";
+        asking.failed = false;
+        asking.note = "Sent. PPMA's answer will show up here.";
+      }
     } catch (error) {
       asking.failed = true;
       asking.note = `Not sent: ${error?.message ?? error}`;
