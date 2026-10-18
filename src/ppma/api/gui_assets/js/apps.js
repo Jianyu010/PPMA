@@ -14,6 +14,15 @@ const STATUS = {
 // Display names for the connectors PPMA ships; another one shows its app id.
 const CONNECTOR_NAMES = { gcal: "Google Calendar", gmail: "Gmail" };
 
+// Why connectors can't be downloaded from this version's release (#543), in the owner's words.
+const DOWNLOAD_NOTE = {
+  rolling: "This is the rolling version: only the connectors that came with it can be added.",
+  no_release: "This version's release has no connectors to download.",
+  no_access: "Downloading connectors is unavailable: PPMA's releases are private, so sign in with \"gh auth login\" first.",
+  offline: "Downloading connectors is unavailable right now: GitHub can't be reached.",
+  unverified: "Downloads are turned away: this release's connector list did not verify.",
+};
+
 const SOURCE_LABEL = { this_machine: "On this computer", network: "On your network", bridge: "Bridge connector" };
 
 const stableLinks = (links) =>
@@ -36,6 +45,7 @@ export function renderApps(root) {
     view: "grid",
     candidates: null,
     offers: [],
+    downloads: null,
     // Per added connector: its account status from the bridge, and the connect form's values.
     accounts: {},
     drafts: {},
@@ -148,7 +158,7 @@ export function renderApps(root) {
       state.candidatesFailed = true;
       state.message = describe(error);
     }
-    state.offers = await loadOffers();
+    [state.offers, state.downloads] = await Promise.all([loadOffers(), loadDownloads()]);
     draw();
   };
 
@@ -158,6 +168,7 @@ export function renderApps(root) {
     await loadAccounts(offers);
     return offers;
   };
+  const loadDownloads = () => connectors.downloads().catch(() => null);
 
   const loadAccounts = async (offers) => {
     const linked = new Set(state.links.map((l) => l.app_id));
@@ -297,19 +308,21 @@ export function renderApps(root) {
     );
   };
 
-  // Connectors this install ships (#543): Add installs one in the bridge, Connect account signs it
-  // in. It appears among the apps above once its account is connected; until then it can be
-  // removed again.
+  // Connectors this install ships, or its own release offers as a signed download (#543): Add
+  // installs one in the bridge, Connect account signs it in. It appears among the apps above once
+  // its account is connected; until then it can be removed again.
   const offerList = () => {
     const linked = new Set(state.links.map((l) => l.app_id));
     const listed = listedApps();
     const toAdd = state.offers.filter((o) => !o.installed);
     const waiting = state.offers.filter((o) => o.installed && !linked.has(o.app) && !listed.has(o.app));
-    if (toAdd.length === 0 && waiting.length === 0) return null;
+    const note = DOWNLOAD_NOTE[state.downloads?.state] ?? null;
+    if (toAdd.length === 0 && waiting.length === 0 && note === null) return null;
     return h(
       "div",
       { class: "pick-group" },
       h("p", { class: "section-title" }, "Add a connector"),
+      note === null ? null : h("p", { class: "hint", "data-downloads": state.downloads.state }, note),
       toAdd.map((offer) =>
         h(
           "button",
@@ -325,8 +338,11 @@ export function renderApps(root) {
             { class: "pick-text" },
             h("span", { class: "pick-name" }, offerName(offer)),
             h("span", { class: "pick-desc" }, offer.compatible ? offer.description : offer.reason),
+            offer.source === "download"
+              ? h("span", { class: "pick-desc" }, `Downloaded from ${state.downloads?.release ?? "this version's release"} and checked against its signature.`)
+              : null,
           ),
-          offer.compatible ? icon("plus", 18) : h("span", { class: "status-chip red" }, "Not supported"),
+          offer.compatible ? icon(offer.source === "download" ? "import" : "plus", 18) : h("span", { class: "status-chip red" }, "Not supported"),
         ),
       ),
       waiting.map((offer) => addedRow(offer)),
@@ -588,7 +604,7 @@ export function renderApps(root) {
     } catch (error) {
       state.message = describe(error);
     }
-    state.offers = await loadOffers();
+    [state.offers, state.downloads] = await Promise.all([loadOffers(), loadDownloads()]);
     try {
       state.candidates = await apps.available();
     } catch {

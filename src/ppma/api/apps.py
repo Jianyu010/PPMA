@@ -13,6 +13,7 @@ from ppma.api.app_links import (
     AppCandidate,
     AppLink,
     ConnectorOffer,
+    DownloadState,
     LinkRequest,
 )
 from ppma.api.bridge_proxy import BridgeError, local_url
@@ -37,6 +38,7 @@ class Connectors(Protocol):
     """The connectors this install ships: added, removed and their accounts connected (#543)."""
 
     async def connectors(self) -> list[ConnectorOffer]: ...
+    async def connector_downloads(self) -> DownloadState: ...
     async def add_connector(self, app_id: str) -> ConnectorOffer: ...
     async def remove_connector(self, app_id: str) -> None: ...
     async def account(self, app_id: str) -> AccountStatus: ...
@@ -118,6 +120,13 @@ def apps_router(
         async def offered() -> list[ConnectorOffer]:
             try:
                 return await connectors.connectors()
+            except BridgeError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+
+        @router.get("/_local/connectors/downloads")
+        async def downloads() -> DownloadState:
+            try:
+                return await connectors.connector_downloads()
             except BridgeError as exc:
                 raise HTTPException(exc.status, str(exc)) from exc
 

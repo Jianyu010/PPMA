@@ -1,4 +1,4 @@
-"""Install the connectors the owner adds from the GUI, from the wheels this install ships (#543).
+"""Install the connectors the owner adds from the GUI (#543).
 
 Code still comes only from distributions the installer put in place: ``install.sh`` copies each
 connector's wheel into a fixed offer directory inside the tool environment, and a request names a
@@ -6,8 +6,13 @@ connector, never a path. An added connector is unpacked into its own directory u
 data directory, outside the tool environment, so ``uv tool install --force`` (an upgrade) never
 removes it; on the next start the Bridge reinstalls it from the new version's offer.
 
+A connector this install does not ship may come from its own release instead
+(``connector_download``): a wheel whose signed index and sha256 verify, built for exactly this
+PPMA version. It is installed the same way, and a copy downloaded for another version is not
+activated until this version's release replaces it.
+
 Only pure-Python wheels with no dependencies beyond what PPMA's own environment already has are
-installed: nothing is resolved or downloaded here.
+installed: nothing is resolved here.
 """
 
 import configparser
@@ -21,6 +26,7 @@ from dataclasses import dataclass
 from email.parser import HeaderParser
 from importlib.metadata import PackageNotFoundError, entry_points, version
 from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Literal
 
 from filelock import FileLock
 from packaging.requirements import InvalidRequirement, Requirement
@@ -29,6 +35,9 @@ from pydantic import BaseModel, TypeAdapter
 from ppma_bridge.local import BridgeError
 from ppma_bridge.models import ConnectorOffer
 from ppma_bridge.sdk.files import write_private
+
+if TYPE_CHECKING:
+    from ppma_bridge.connector_download import Downloads, Listed
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +59,7 @@ class Offered:
     version: str
     description: str
     requires: tuple[str, ...]
+    source: Literal["shipped", "download"] = "shipped"
 
 
 class Installed(BaseModel):
@@ -58,6 +68,8 @@ class Installed(BaseModel):
     distribution: str
     version: str
     sha256: str
+    ppma: str | None = None
+    """The PPMA version a downloaded copy was built for; None for a shipped wheel's."""
 
 
 _STATE = TypeAdapter(dict[str, Installed])
@@ -66,9 +78,14 @@ _STATE = TypeAdapter(dict[str, Installed])
 class Installer:
     """Add and remove connectors, one directory each under ``<bridge data>/site/<app>/``."""
 
-    def __init__(self, directory: Path, offer: Path = OFFER) -> None:
+    def __init__(
+        self, directory: Path, offer: Path = OFFER, *, downloads: "Downloads | None" = None
+    ) -> None:
         self.directory = directory
         self.offer = offer
+        self.downloads = downloads
+        self.version = downloads.installed if downloads is not None else _ppma_version()
+        """The installed PPMA version; a downloaded copy runs only on the one it was built for."""
         self.site = directory / "site"
         self.state_path = directory / "installed.json"
         self.lock = FileLock(directory / "installed.lock")
@@ -111,30 +128,50 @@ class Installer:
                 names.add(entry.name)
         return names
 
+    def downloadable(self) -> "dict[str, Listed]":
+        """This version's release's signed connectors (none when downloads are unavailable)."""
+        return self.downloads.offered() if self.downloads is not None else {}
+
+    def stale(self, held: Installed) -> bool:
+        """A downloaded copy built for another PPMA version: kept, never activated."""
+        return held.ppma is not None and held.ppma != self.version
+
     def listing(self) -> list[ConnectorOffer]:
         offered = self.offered()
         installed = self.installed()
         bundled = self.bundled() - set(installed)
+        remote = {app: row for app, row in self.downloadable().items() if app not in offered}
         rows = []
-        for app in sorted(set(offered) | set(installed)):
+        for app in sorted(set(offered) | set(remote) | set(installed)):
             offer = offered.get(app)
+            listed = remote.get(app)
             held = installed.get(app)
             reason = None
             if app in bundled:
                 reason = "Already installed with PPMA."
             elif offer is not None:
-                reason = unmet(offer)
-            source: Offered | Installed = offer if offer is not None else installed[app]
+                reason = unmet(offer.requires)
+            elif listed is not None:
+                reason = unmet(tuple(listed.requires))
+            elif held is not None and self.stale(held):
+                reason = f"Downloaded for PPMA {held.ppma}; this version has no copy of it yet."
+            source: Offered | Installed | Listed
+            source = offer or listed or installed[app]
             rows.append(
                 ConnectorOffer(
                     app=app,
-                    distribution=source.distribution,
+                    distribution=source.distribution or app,
                     version=source.version,
-                    description=offer.description if offer is not None else "",
+                    description=offer.description
+                    if offer
+                    else listed.description
+                    if listed
+                    else "",
                     installed=held is not None,
                     installed_version=held.version if held is not None else None,
                     compatible=reason is None,
                     reason=reason,
+                    source="shipped" if offer is not None or listed is None else "download",
                 )
             )
         return rows
@@ -143,22 +180,54 @@ class Installer:
 
     def install(self, app: str) -> ConnectorOffer:
         with self.lock:
-            offer = self.offered().get(app)
-            if offer is None:
-                raise BridgeError("This connector is not offered by this install.", 404)
             if app in self.bundled() - set(self.installed()):
                 raise BridgeError("This connector is already installed with PPMA.", 409)
-            reason = unmet(offer)
-            if reason is not None:
-                raise BridgeError(reason, 409)
-            self._unpack(offer)
-            state = self.installed()
-            state[app] = Installed(
-                distribution=offer.distribution, version=offer.version, sha256=offer.sha256
-            )
-            self._save(state)
+            offer = self.offered().get(app)
+            if offer is None and app in self.downloadable():
+                offer = self._download(app)
+            if offer is None:
+                raise BridgeError("This connector is not offered by this install.", 404)
+            try:
+                self._put(offer, self.installed())
+            finally:
+                if offer.source == "download":
+                    offer.path.unlink(missing_ok=True)
         self.activate()
         return next(row for row in self.listing() if row.app == app)
+
+    def _put(self, offer: Offered, state: dict[str, Installed]) -> None:
+        reason = unmet(offer.requires)
+        if reason is not None:
+            raise BridgeError(reason, 409)
+        self._unpack(offer)
+        state[offer.app] = Installed(
+            distribution=offer.distribution,
+            version=offer.version,
+            sha256=offer.sha256,
+            ppma=self.version if offer.source == "download" else None,
+        )
+        self._save(state)
+
+    def _download(self, app: str) -> Offered:
+        """The verified wheel of ``app`` from this version's release (``connector_download``)."""
+        from ppma_bridge.connector_download import Unavailable
+
+        assert self.downloads is not None
+        try:
+            listed, path = self.downloads.fetch(app)
+        except Unavailable as exc:
+            logger.warning("Connector %s was not downloaded: %s", app, exc)
+            # 424, not 502: PPMA's proxy says 502 when the bridge itself is unreachable.
+            raise BridgeError(str(exc), 424 if exc.state == "unverified" else 503) from exc
+        try:
+            offer = _read_wheel(path, source="download")
+        except (OSError, ValueError, zipfile.BadZipFile) as exc:
+            path.unlink(missing_ok=True)
+            raise BridgeError(f"The downloaded wheel is not a connector ({exc}).", 424) from exc
+        if (offer.app, offer.version) != (listed.app, listed.version):
+            path.unlink(missing_ok=True)
+            raise BridgeError("The downloaded wheel is not the connector its index names.", 424)
+        return offer
 
     def remove(self, app: str) -> None:
         with self.lock:
@@ -172,11 +241,14 @@ class Installer:
             shutil.rmtree(target, ignore_errors=True)
         importlib.invalidate_caches()
 
-    def reconcile(self) -> None:
+    def reconcile(self, *, remote: bool = True) -> None:
         """On start: bring every added connector to the wheel this version offers, then activate.
 
-        A connector this version no longer offers keeps the copy it has; one whose unpacked copy
-        went missing is unpacked again. Directories nothing added are removed.
+        A connector this version no longer ships keeps the copy it has; one whose unpacked copy
+        went missing is unpacked again. A downloaded copy built for another PPMA version is
+        replaced from this version's release (or a shipped wheel); until that works it stays on
+        disk, not activated. Directories nothing added are removed. ``remote=False`` asks
+        GitHub nothing (the start, before the bridge is announced); a later pass downloads.
         """
         with self.lock:
             state = self.installed()
@@ -184,21 +256,27 @@ class Installer:
             for app, held in list(state.items()):
                 offer = offered.get(app)
                 present = (self.site / app).is_dir()
+                if offer is None and (self.stale(held) or (not present and held.ppma)):
+                    if not remote:
+                        continue
+                    try:
+                        offer = self._download(app) if app in self.downloadable() else None
+                    except BridgeError as exc:
+                        logger.warning("Connector %s cannot be updated: %s", app, exc)
                 if offer is None:
                     if not present:
                         logger.warning("Connector %s is no longer offered and was removed.", app)
                         del state[app]
                     continue
-                if present and offer.sha256 == held.sha256:
+                if present and offer.sha256 == held.sha256 and not self.stale(held):
                     continue
-                reason = unmet(offer)
-                if reason is not None:
-                    logger.warning("Connector %s cannot be updated: %s", app, reason)
-                    continue
-                self._unpack(offer)
-                state[app] = Installed(
-                    distribution=offer.distribution, version=offer.version, sha256=offer.sha256
-                )
+                try:
+                    self._put(offer, state)
+                except BridgeError as exc:
+                    logger.warning("Connector %s cannot be updated: %s", app, exc)
+                finally:
+                    if offer.source == "download":
+                        offer.path.unlink(missing_ok=True)
             self._save(state)
             if self.site.is_dir():
                 for child in self.site.iterdir():
@@ -208,8 +286,14 @@ class Installer:
 
     def activate(self) -> None:
         """Put every added connector's directory on ``sys.path`` so entry points find it."""
-        for app in self.installed():
+        for app, held in self.installed().items():
             path = str(self.site / app)
+            if self.stale(held):
+                logger.warning(
+                    "Connector %s was downloaded for PPMA %s; not activated.", app, held.ppma
+                )
+                _deactivate(self.site / app)
+                continue
             if (self.site / app).is_dir() and path not in sys.path:
                 sys.path.append(path)
         importlib.invalidate_caches()
@@ -240,9 +324,9 @@ class Installer:
         write_private(self.state_path, {app: item.model_dump() for app, item in state.items()})
 
 
-def unmet(offer: Offered) -> str | None:
-    """Why this environment cannot run the connector without installing more, or None."""
-    for text in offer.requires:
+def unmet(requires: tuple[str, ...]) -> str | None:
+    """Why this environment cannot run a connector requiring this without installing more."""
+    for text in requires:
         try:
             requirement = Requirement(text)
         except InvalidRequirement:
@@ -261,7 +345,7 @@ def unmet(offer: Offered) -> str | None:
     return None
 
 
-def _read_wheel(path: Path) -> Offered:
+def _read_wheel(path: Path, source: Literal["shipped", "download"] = "shipped") -> Offered:
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     with zipfile.ZipFile(path) as wheel:
         names = wheel.namelist()
@@ -296,6 +380,7 @@ def _read_wheel(path: Path) -> Offered:
         version=metadata["Version"],
         description=metadata.get("Summary", ""),
         requires=tuple(metadata.get_all("Requires-Dist") or ()),
+        source=source,
     )
 
 
@@ -310,3 +395,10 @@ def _deactivate(path: Path) -> None:
     text = str(path)
     while text in sys.path:
         sys.path.remove(text)
+
+
+def _ppma_version() -> str | None:
+    try:
+        return version("ppma")
+    except PackageNotFoundError:
+        return None

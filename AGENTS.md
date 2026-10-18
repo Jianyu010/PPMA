@@ -741,6 +741,21 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   from the new version's wheel. *Remove* is refused while the connector is linked; its
   configuration and vault entries stay. Still to come on #543: signed downloads from release
   assets, and signing a connector's account in from the GUI (until then, `ppma-bridge connect`).
+- 2026-10-18 — **Signed connector downloads (#543, part 2)**: a stable release also carries each
+  connector's wheel, `connectors.json` (`{app, version, wheel, sha256, ppma, …}` per connector)
+  and `connectors.json.sig`, an Ed25519 signature over the index's bytes made by
+  `scripts/ci_connectors.py` in `release-ppma.yml` on `ppma-gate` with the secret
+  `PPMA_CONNECTOR_SIGNING_KEY` (unset: nothing attached, the release goes ahead). The bridge
+  (`ppma_bridge.connector_download`) ships the public key and offers a download only when
+  `install.sh`'s record (`share/ppma/install.json`) says this install is exactly
+  `ppma-v<installed version>`; it verifies the signature, then that the index and the entry name
+  this version, then the wheel's sha256, and installs it like a shipped wheel. The URL is fixed
+  (repository + version); while the repository is private it uses `gh`'s token if one is logged
+  in. *Add a connector* marks downloadable ones and says why downloads are unavailable
+  (`GET /_local/connectors/downloads`). A downloaded copy runs only on the PPMA version it was
+  built for: after an upgrade the bridge replaces it from the new release (in the background, once
+  it is serving), or keeps it inactive. Each run repairs the newest 5 releases without an index,
+  and refuses a signing key whose public half is not the one the bridge ships.
 - 2026-10-18 — **A connector's account is connected from the GUI (#543, part 3)**: an added
   connector shows *Connect account* in *Link your apps*. The owner chooses the Google Desktop
   OAuth client JSON (owner: the owner supplies it; the bridge keeps it in its vault as

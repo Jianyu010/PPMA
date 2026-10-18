@@ -314,6 +314,8 @@ async def test_connector_routes_follow_the_bridge_and_its_refusals() -> None:
     }
 
     def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/connectors/downloads":
+            return httpx.Response(200, json={"state": "rolling", "release": None})
         if request.method == "GET":
             return httpx.Response(200, json=[offer])
         if request.method == "POST":
@@ -333,6 +335,9 @@ async def test_connector_routes_follow_the_bridge_and_its_refusals() -> None:
     refused = await helpers.request(app, "DELETE", "/_local/connectors/gcal", headers=local)
     assert refused.status == 409
     assert refused.json()["detail"] == "Unlink this connector before removing it."
+    state = await helpers.request(app, "GET", "/_local/connectors/downloads", headers=local)
+    assert state.status == 200
+    assert state.json() == {"state": "rolling", "release": None}
     bad = await helpers.request(app, "POST", "/_local/connectors/Not%20An%20App", headers=local)
     assert bad.status == 422
 

@@ -51,7 +51,7 @@ class AppLink(BridgeModel):
 
 
 class ConnectorOffer(BridgeModel):
-    """A connector this install ships, and whether the owner added it (#543)."""
+    """A connector this install offers, and whether the owner added it (#543)."""
 
     app: AppId
     distribution: str
@@ -61,6 +61,14 @@ class ConnectorOffer(BridgeModel):
     installed_version: str | None = None
     compatible: bool
     reason: str | None = None
+    source: Literal["shipped", "download"] = "shipped"
+
+
+class DownloadState(BridgeModel):
+    """Whether connectors can be downloaded from this install's own signed release (#543)."""
+
+    state: Literal["available", "rolling", "no_release", "no_access", "offline", "unverified"]
+    release: str | None = None
 
 
 class AccountRequest(BridgeModel):

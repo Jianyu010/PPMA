@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import logging
 import os
 import socket
 import sys
@@ -10,10 +11,16 @@ import threading
 import webbrowser
 from contextlib import suppress
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ppma_bridge.host import create_host
 from ppma_bridge.local import LinkStore, discovery_root
 from ppma_bridge.service import BridgeService
+
+if TYPE_CHECKING:
+    from ppma_bridge.connector_install import Installer
+
+logger = logging.getLogger(__name__)
 
 ANNOUNCE_ENV = "PPMA_BRIDGE_ANNOUNCE"
 """The per-start token the supervisor sets, and the announcement below echoes back."""
@@ -57,6 +64,7 @@ async def serve(
 
     from ppma_bridge.accounts import Accounts
     from ppma_bridge.catalog import Catalog
+    from ppma_bridge.connector_download import Downloads
     from ppma_bridge.connector_install import Installer
 
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -64,9 +72,10 @@ async def serve(
         path = directory / "links.json"
         service = BridgeService(path, discovery_root())
         # Before the catalog discovers anything: an upgrade brings added connectors to the wheels
-        # the new version ships (#543).
-        installer = Installer(directory)
-        installer.reconcile()
+        # the new version ships (#543). GitHub is asked only once the bridge is serving: the
+        # supervisor waits a few seconds for the announcement, and a download may take longer.
+        installer = Installer(directory, downloads=Downloads.for_install(directory))
+        installer.reconcile(remote=False)
         if not path.exists() and legacy is not None and legacy.is_file():
             # Native metadata contains no bearer tokens. Copy only validated records and
             # leave the previous install's file intact so a rollback keeps working.
@@ -113,6 +122,12 @@ async def serve(
 
             watcher = asyncio.create_task(parent_closed()) if parent_stdin else None
             connectors = asyncio.create_task(Catalog(directory).run())
+            # Downloaded copies built for the previous version, from this version's release; the
+            # catalog finds them on its next scan. A daemon thread, so a slow GitHub never holds
+            # up shutdown (``asyncio.to_thread`` would be joined on the way out).
+            threading.Thread(
+                target=_reconcile, args=(installer,), name="downloads", daemon=True
+            ).start()
             try:
                 await server.serve(sockets=[listener])
             finally:
@@ -124,6 +139,13 @@ async def serve(
                     await asyncio.gather(watcher, return_exceptions=True)
         finally:
             listener.close()
+
+
+def _reconcile(installer: "Installer") -> None:
+    try:
+        installer.reconcile()
+    except Exception:  # a background pass: the bridge keeps serving with what it has
+        logger.exception("Updating downloaded connectors failed.")
 
 
 def main() -> int:

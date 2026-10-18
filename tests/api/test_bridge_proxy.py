@@ -143,3 +143,34 @@ async def test_account_connect_forwards_the_client_and_names_known_refusals() ->
         await proxy.account("gmail")
     assert refused.value.status == 422
     assert "daemon text" not in str(refused.value)
+
+
+@pytest.mark.anyio
+async def test_connector_downloads_report_their_state_and_name_download_refusals() -> None:
+    """Download refusals reach the GUI in PPMA's words, not the daemon's (#543)."""
+
+    async def endpoint() -> tuple[str, str]:
+        return "http://127.0.0.1:8787", "host-key"
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/connectors/downloads":
+            return httpx.Response(200, json={"state": "no_access", "release": "ppma-v1.2.0"})
+        if request.url.path.endswith("/down"):
+            raise httpx.ConnectError("bridge restarting")
+        status = 424 if request.url.path.endswith("/bad") else 503
+        return httpx.Response(status, json={"detail": "daemon text with a token"})
+
+    proxy = BridgeProxy(endpoint, transport=httpx.MockTransport(respond))
+    state = await proxy.connector_downloads()
+    assert (state.state, state.release) == ("no_access", "ppma-v1.2.0")
+    # An unreachable bridge is the proxy's own 502, never a failed verification.
+    with pytest.raises(BridgeError) as down:
+        await proxy.add_connector("down")
+    assert down.value.status == 502
+    assert "verify" not in str(down.value)
+    for app, status, words in (("bad", 424, "did not verify"), ("gone", 503, "could not download")):
+        with pytest.raises(BridgeError) as refused:
+            await proxy.add_connector(app)
+        assert refused.value.status == status
+        assert words in str(refused.value)
+        assert "token" not in str(refused.value)

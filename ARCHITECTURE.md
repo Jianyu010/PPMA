@@ -86,6 +86,8 @@ app uses, native or bridged. The *bridge host* is one process that runs connecto
 independent app with its own manifest and app id. Connectors are packages the bridge discovers
 through the `ppma.connectors` entry-point group. An install ships their wheels without installing
 them, and the owner adds one from the GUI, which installs it into the bridge's data directory (#543).
+A stable install can also add the connectors its own release carries, signed (Ed25519, key on the
+release runner) and checked against the public key the bridge ships.
 
 ### 2.3 Interfaces between components
 

@@ -16,6 +16,7 @@ from ppma_bridge.models import (
     AppCandidate,
     AppLink,
     ConnectorOffer,
+    DownloadState,
     LinkRequest,
 )
 from ppma_bridge.service import BridgeService
@@ -95,7 +96,7 @@ def create_host(
         return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
     if installer is not None:
-        # The owner adds connectors this install ships (#543); a name, never a path or a URL.
+        # The owner adds connectors this install offers (#543); a name, never a path or a URL.
         connectors = installer
         lock = asyncio.Lock()
 
@@ -103,6 +104,14 @@ def create_host(
         async def offered(response: Response) -> list[ConnectorOffer]:
             response.headers["Cache-Control"] = "no-store"
             return await asyncio.to_thread(connectors.listing)
+
+        @app.get("/connectors/downloads")
+        async def downloads(response: Response) -> DownloadState:
+            response.headers["Cache-Control"] = "no-store"
+            if connectors.downloads is None:
+                return DownloadState(state="rolling")
+            status = await asyncio.to_thread(connectors.downloads.status)
+            return DownloadState(state=status.state, release=status.release)
 
         @app.post("/connectors/{app_id}", status_code=201)
         async def add(app_id: AppId, response: Response) -> ConnectorOffer:
