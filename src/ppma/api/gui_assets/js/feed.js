@@ -13,6 +13,8 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
   const reasons = new Map(); // id -> Promise<Explanation>, so redraws don't refetch
   const drafts = new Map(); // id -> free-text answer being typed, so redraws don't lose it
   const submitting = new Map(); // id -> { answer, state }, held until the outcome reaches the feed
+  const confirmed = new Map(); // id -> terminal answer; older snapshots cannot reopen it
+  const answerTimers = new Map(); // id -> bounded wait for the asynchronous command outcome
   const errors = new Map(); // id -> why the last answer/dismiss failed
   let shown = null; // the item list last drawn, as JSON
   let wanted = null; // the item a desktop notification's click asked to see (#629)
@@ -272,19 +274,37 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     field.style.height = `${Math.min(field.scrollHeight, 180)}px`;
   };
 
-  // A 202 accepts the answer before the outcome is written. Keep the submitted value visible
-  // while a stale feed snapshot still says "pending"; never send it a second time (#686).
+  const clearSubmitting = (id) => {
+    submitting.delete(id);
+    if (answerTimers.has(id)) window.clearTimeout(answerTimers.get(id));
+    answerTimers.delete(id);
+  };
+
+  // A 202 accepts the answer before the durable outcome arrives. Hold the reply through stale
+  // snapshots, but do not lock the form indefinitely if the outcome never reaches the Feed.
   const submitAnswer = async (id, answer) => {
-    if (submitting.has(id)) return;
+    if (submitting.has(id) || confirmed.has(id)) return;
     errors.delete(id);
     submitting.set(id, { answer, state: "sending" });
     draw();
     try {
       await feed.answer(id, answer);
       drafts.delete(id);
-      submitting.set(id, { answer, state: "accepted" });
+      if (!confirmed.has(id)) {
+        submitting.set(id, { answer, state: "accepted" });
+        const timer = window.setTimeout(() => {
+          if (submitting.get(id)?.state !== "accepted") return;
+          clearSubmitting(id);
+          drafts.set(id, answer.answer);
+          errors.set(id, "PPMA accepted your reply but has not confirmed it. Check before sending again.");
+          draw();
+        }, 30000);
+        answerTimers.set(id, timer);
+      } else {
+        clearSubmitting(id);
+      }
     } catch (error) {
-      submitting.delete(id);
+      clearSubmitting(id);
       errors.set(id, `Not sent: ${error?.message ?? error}`);
     }
     draw();
@@ -331,12 +351,22 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     const json = JSON.stringify(next);
     if (!force && json === shown) return; // a poll with no news: leave the page alone
     shown = json;
-    // A successful answer is accepted before the durable outcome arrives; the next server read
-    // may still show a pending question. Clear the local pending state only at a terminal state.
-    for (const id of submitting.keys()) {
-      if (!next.some((item) => item.id === id && item.status === "pending")) submitting.delete(id);
+    // The Feed is eventually consistent: a terminal answer beats an older pending frame,
+    // and a temporarily missing item is not proof that an accepted reply failed.
+    for (const item of next) {
+      if (item.kind !== "question" || item.status === "pending") continue;
+      if (item.status === "answered") confirmed.set(item.id, item);
+      clearSubmitting(item.id);
     }
-    items = next;
+    const displayed = next.map((item) =>
+      item.status === "pending" && confirmed.has(item.id) ? confirmed.get(item.id) : item);
+    for (const id of submitting.keys()) {
+      if (!displayed.some((item) => item.id === id)) {
+        const previous = items.find((item) => item.id === id);
+        if (previous) displayed.push(previous);
+      }
+    }
+    items = displayed;
     draw();
   };
 
@@ -348,7 +378,11 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     shown = null; // the next read draws, even with no news
     refresh();
   };
-  return { redraw: draw, dispose: unsubscribe, focus };
+  const dispose = () => {
+    unsubscribe();
+    for (const id of answerTimers.keys()) clearSubmitting(id);
+  };
+  return { redraw: draw, dispose, focus };
 }
 
 function labelFor(item) {
