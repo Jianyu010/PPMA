@@ -306,7 +306,7 @@ def test_cancelled_capped_call_keeps_conservative_reask_reservation() -> None:
         first.cancel()
         with pytest.raises(asyncio.CancelledError):
             await first
-        with pytest.raises(BudgetExhaustedError):
+        with pytest.raises(BudgetExhaustedError, match="retained unknown-egress attempts"):
             await agent.ask(_request("after cancel"))
         assert cap.render() == {"max_calls": 1, "sent": 1, "refused": 2}
 
@@ -374,6 +374,46 @@ def test_same_cap_is_charged_once_through_intermediate_trust_wrapper() -> None:
     answer = asyncio.run(asyncio.wait_for(outer.ask(_request()), timeout=2))
     assert answer.calls == 1
     assert cap.render() == {"max_calls": 2, "sent": 1, "refused": 0}
+
+
+def test_same_cap_nested_through_retry_policy_counts_each_engine_attempt() -> None:
+    """#681 F6: each policy retry pays, even though outer cap is shared."""
+    from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent
+
+    async def no_sleep(_: float) -> None:
+        return None
+
+    cap = CallCap(3)
+    engine = _Down()
+    policy = CallPolicyAgent(
+        CappedAgent(engine, cap),
+        clock=lambda: FIXED_TIME,
+        policy=CallPolicy(max_attempts=5, base_delay=0, max_delay=0),
+        sleep=no_sleep,
+    )
+    agent = CappedAgent(policy, cap)
+    with pytest.raises(BudgetExhaustedError):
+        asyncio.run(agent.ask(_request()))
+    assert engine.attempts == 3, "every retry must meet the same engine-side cap"
+    assert cap.render() == {"max_calls": 3, "sent": 3, "refused": 1}
+
+
+def test_unknown_failure_retains_cap_but_does_not_claim_in_flight() -> None:
+    """#681 F7: a failed unknown-egress attempt is no longer running."""
+
+    class UnknownFailure:
+        name = "unknown"
+
+        async def ask(self, request: AskRequest) -> AskAnswer:
+            raise RuntimeError("unknown transport state")
+
+    cap = CallCap(1)
+    agent = CappedAgent(UnknownFailure(), cap)
+    with pytest.raises(RuntimeError, match="unknown transport state"):
+        asyncio.run(agent.ask(_request()))
+    with pytest.raises(BudgetExhaustedError, match="retained unknown-egress attempts"):
+        asyncio.run(agent.ask(_request("again")))
+    assert cap.render() == {"max_calls": 1, "sent": 1, "refused": 1}
 
 
 def test_replay_miss_refunds_known_zero_egress(tmp_path: Path) -> None:
