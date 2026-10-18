@@ -21,6 +21,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-19 — **Who may take open work, in the app (#735, ADR-0039 point 7)**: *Link your
+  apps* → an app's details show *Work in this app*: how PPMA appears there (`acts_as`: "PPMA acts
+  as you" / "as its own account") and *Take open work* (teammate) or *Only what I hand over*
+  (delegate), marked default or pinned. The page reads `GET /v0/spaces/me/holding` and pins with
+  `PUT …/holding/{app}` as the owner; preview saves nothing. GUI only; no contract change.
 - 2026-10-19 — **No `ui.*` to an app that cannot show it (#738)**: three `ui.ask` to the `code`
   connector (`came_in: code`) came back `rejected` and the user never saw them: `code` handles
   only `ui.notify`. The manifest gains `ui_commands` (optional; absent means every `ui.*`), which
