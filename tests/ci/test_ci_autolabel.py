@@ -147,7 +147,12 @@ def test_suggest_mode_posts_only_and_leaves_triage() -> None:
 def test_an_issue_a_human_labeled_is_skipped(existing: str) -> None:
     gh = FakeGitHub([existing, "status/triage"])
     called: list[Any] = []
-    out = al.run(gh, 7, MANIFEST, lambda m: called.append(m) or _answer(), settle=lambda: None)
+
+    def ask(messages: list[dict[str, str]]) -> str:
+        called.append(messages)
+        return _answer()
+
+    out = al.run(gh, 7, MANIFEST, ask, settle=lambda: None)
     assert out.startswith("skipped")
     assert not called
     assert not gh.writes()
