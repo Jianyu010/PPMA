@@ -10,6 +10,7 @@ import asyncio
 import itertools
 from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import Any
 
 from ppma.core import records
 from ppma.core.commit import Committer
@@ -30,6 +31,7 @@ from ppma_contracts.dispatches import DispatchList, DispatchStatus, DispatchView
 from ppma_contracts.explain import Explanation
 from ppma_contracts.manifest import AppManifest
 from ppma_contracts.memory import MemoryView, StatementOrigin
+from tests.api import helpers
 from tests.core.surface.helpers import T0, at
 
 _NOW = datetime(2026, 10, 9, 12, 0, 0, tzinfo=UTC)
@@ -362,3 +364,35 @@ def test_a_pending_wake_is_traced_to_its_event_once() -> None:
     done, read = asyncio.run(run())
     assert done == set()  # its wake is still pending
     assert read.count("decisions/d1") == 1
+
+
+def test_the_latest_requests_are_read_back_from_near_the_head() -> None:
+    """Review of #725 (F4): an install's ledger only grows; reading the newest requests back on a
+    start reads back from the head, not the whole history."""
+
+    async def run() -> tuple[list[str], list[int]]:
+        ledger = InMemoryEventLedger()
+        for n in range(3000):
+            await ledger.append("me", helpers.event("me", "notes.page_saved", payload={"n": n}))
+        asked = [
+            helpers.event("me", "user.request", app="inbox", payload={"text": f"q{n}"})
+            for n in range(3)
+        ]
+        for message in asked:
+            await ledger.append("me", message)
+        starts: list[int] = []
+        read = ledger.read
+
+        async def counting(space: str, *, after: int = 0, limit: int = 100) -> Any:
+            starts.append(after)
+            return await read(space, after=after, limit=limit)
+
+        ledger.read = counting  # type: ignore[method-assign]  # count the reads, change nothing
+        found = await Views(InMemoryStateStore(), ledger=ledger).recent_requests(
+            "me", "inbox", limit=2
+        )
+        return [m.payload["text"] for m, _ in found], starts
+
+    texts, starts = asyncio.run(run())
+    assert texts == ["q1", "q2"]
+    assert min(starts) > 0, "the first 2000+ events were never read"

@@ -41,6 +41,8 @@ from ppma_contracts.standard import IMPORT_ITEM, UI_ASK, USER_REQUEST, UiAskResu
 ENTRIES_PREFIX = "surface/entries/"
 WAKE_PREFIX = "surface/wake/"
 NODES_PREFIX = "skeleton/nodes/"
+RECENT_WINDOW = 1000
+"""How many of the newest ledger entries ``recent_requests`` reads first; it doubles as needed."""
 _DISPATCHES_PREFIX = "dispatches/"
 
 _ORIGINS: Mapping[Origin, StatementOrigin] = {
@@ -237,15 +239,32 @@ class Views:
 
         Read from the ledger (the request, the user turn and the reply that share its id as
         correlation, ADR-0040) and, for the decision ids, the decisions once: for a start, never
-        for a poll.
+        for a poll. The ledger only grows, so it is read back from its head in a window that
+        doubles until it holds ``limit`` requests or reaches the start (#725 review); a request's
+        turns come after it, so they are inside the same window.
         """
-        if self._ledger is None:
+        if self._ledger is None or limit <= 0:
             return []
+        head = await self._ledger.head(space)
+        window = RECENT_WINDOW
+        while True:
+            start = max(0, head - window)
+            requests, turns, replies = await self._requests_since(space, app, start, head)
+            if len(requests) >= limit or start == 0:
+                break
+            window *= 2
+        return await self._with_decisions(space, requests, turns, replies, limit)
+
+    async def _requests_since(
+        self, space: str, app: str, start: int, head: int
+    ) -> tuple[dict[str, Message], dict[str, str], dict[str, tuple[str, datetime]]]:
+        """The requests, user turns and replies recorded after ``start`` up to ``head``."""
+        assert self._ledger is not None
         requests: dict[str, Message] = {}
         turns: dict[str, str] = {}  # the user turn's id -> the request's id
         replies: dict[str, tuple[str, datetime]] = {}  # the request's id -> (reply, recorded at)
-        after = 0
-        while True:
+        after = start
+        while after < head:
             page = await self._ledger.read(space, after=after, limit=500)
             if not page:
                 break
@@ -261,7 +280,18 @@ class Views:
                         if isinstance(text, str):
                             replies[message.correlation_id] = (text, entry.recorded_at)
             after = page[-1].seq
-        kept = list(requests.values())[-limit:] if limit > 0 else []
+        return requests, turns, replies
+
+    async def _with_decisions(
+        self,
+        space: str,
+        requests: dict[str, Message],
+        turns: dict[str, str],
+        replies: dict[str, tuple[str, datetime]],
+        limit: int,
+    ) -> list[tuple[Message, tuple[str, str | None, datetime] | None]]:
+        """The newest ``limit`` requests with their answers and the answers' decision ids."""
+        kept = list(requests.values())[-limit:]
         wanted = {m.id for m in kept}
         decided: dict[str, str] = {}  # the request's id -> its converse decision
         if any(turns[turn] in wanted for turn in turns):

@@ -31,6 +31,7 @@ export function renderKnows(root) {
     else errors.push(`Couldn't read PPMA's work: ${dispatches.reason?.message ?? dispatches.reason}`);
     // The owner's requests PPMA is still on (#662): shown as work until PPMA has decided on them.
     if (items.status === "fulfilled") state.requests = (items.value ?? []).filter((i) => i.kind === "request" && i.status === "working");
+    else errors.push(`Couldn't read your requests: ${items.reason?.message ?? items.reason}`);
     state.error = errors.length ? errors.join(" ") : null;
     state.loaded = true;
     draw();
