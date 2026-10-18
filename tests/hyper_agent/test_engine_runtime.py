@@ -1046,14 +1046,16 @@ def test_cli_model_discovery_only_parses_bounded_opencode_model_ids(
     from ppma.bootstrap import engine_runtime
 
     commands: list[tuple[str, ...]] = []
+    payload = tmp_path / "model-catalog.bin"
+    payload.write_bytes(output)
 
     def harmless_cli(
         command: tuple[str, ...], hidden: object, **kwargs: object
     ) -> tuple[str, ...]:
         commands.append(command)
-        # A local Python fixture generates bytes; no actual model CLI or network is invoked.
-        code = f"import sys;sys.stdout.buffer.write(bytes.fromhex('{output.hex()}'))"
-        return (sys.executable, "-c", code)
+        # Use a local fixture file; even large outputs cannot exceed Windows argv limits.
+        code = "from pathlib import Path;import sys;sys.stdout.buffer.write(Path(sys.argv[1]).read_bytes())"
+        return (sys.executable, "-c", code, str(payload))
 
     monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/opencode")
     monkeypatch.setattr(engine_runtime, "sandboxed", harmless_cli)
@@ -1070,11 +1072,10 @@ def test_cli_model_discovery_never_guesses_unlisted_providers(
     """Neither Claude nor Codex starts a model session to discover choices."""
     from ppma.bootstrap import engine_runtime
 
-    monkeypatch.setattr(
-        subprocess,
-        "Popen",
-        lambda *args, **kwargs: pytest.fail("model inference must not run"),
-    )
+    async def refuse_subprocess(*args: object, **kwargs: object) -> None:
+        pytest.fail("model inference must not run")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", refuse_subprocess)
     for kind in ("claude-code", "codex", "openai"):
         models, detail = engine_runtime._cli_models(kind, tmp_path)
         assert models == []
@@ -1101,6 +1102,32 @@ def test_cli_model_discovery_fails_closed_without_sandbox_or_on_timeout(
     )
     monkeypatch.setattr(engine_runtime, "HEALTH_CLI_TIMEOUT", 0.05)
     models, detail = engine_runtime._cli_models("opencode", tmp_path)
+    assert models == []
+    assert "timed out" in detail
+
+
+def test_catalog_timeout_even_when_a_descendant_holds_stdout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A launcher can exit while a helper retains stdout: the deadline still applies."""
+    import time
+
+    from ppma.bootstrap import engine_runtime
+
+    monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/opencode")
+    code = (
+        "import subprocess,sys;"
+        "subprocess.Popen([sys.executable,'-c','import time;time.sleep(2)'],"
+        "stdout=sys.stdout)"
+    )
+    monkeypatch.setattr(
+        engine_runtime, "sandboxed",
+        lambda cmd, hidden, **kw: (sys.executable, "-c", code),
+    )
+    monkeypatch.setattr(engine_runtime, "HEALTH_CLI_TIMEOUT", 0.05)
+    started = time.monotonic()
+    models, detail = engine_runtime._cli_models("opencode", tmp_path)
+    assert time.monotonic() - started < 1.0
     assert models == []
     assert "timed out" in detail
 
