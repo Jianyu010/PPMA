@@ -2,8 +2,10 @@
 
 There is no model call here: whether an app event matters is the Core's question (the
 Ingestor's gate, spec §16). ``user.*`` events go straight to the interactive lane: a user is
-waiting, so they outrank app facts and are never triaged away. Standard types (``command.outcome``,
-``import.*``, …) go to the background lane; an app event or an ``import.item`` recorded while the
+waiting, so they outrank app facts and are never triaged away. Human answers or dismissals
+(``command.outcome`` from the built-in inbox, ``path: asked``) use that lane too; automatic
+outcomes, failures and expiries still use the background lane. Other standard types
+(``import.*``, …) go to the background lane; an app event or an ``import.item`` recorded while the
 space has an open import session goes to **no lane** (record only: batch intake reads it from the
 ledger when the session closes); every other app event goes to the background lane.
 """
@@ -11,10 +13,19 @@ ledger when the session closes); every other app event goes to the background la
 from typing import Protocol
 
 from ppma.core.liveness import STREAM_STATUS
+from ppma.core.records import INBOX_APP
 from ppma.core.triggers import BACKGROUND as BACKGROUND_PROFILE
 from ppma.core.triggers import INTERACTIVE as INTERACTIVE_PROFILE
 from ppma_contracts.envelope import Message
-from ppma_contracts.standard import IMPORT_FINISHED, IMPORT_ITEM, IMPORT_STARTED, STANDARD_TYPES
+from ppma_contracts.standard import (
+    COMMAND_OUTCOME,
+    IMPORT_FINISHED,
+    IMPORT_ITEM,
+    IMPORT_STARTED,
+    STANDARD_TYPES,
+    OutcomePath,
+    OutcomeStatus,
+)
 
 _USER_NAMESPACE = "user."
 _IMPORT_NAMESPACE = "import."
@@ -37,8 +48,9 @@ class ImportSessions(Protocol):
 class Router:
     """Lane routing by message kind; holds an open import session's members for batch intake.
 
-    ``user.*`` events go to the interactive lane; standard types (``command.outcome``,
-    ``import.*``, …) to the background lane; an app event recorded while the space has an open
+    ``user.*`` events and the inbox's human answers or dismissals go to the interactive lane;
+    other standard types (``command.outcome``, ``import.*``, …) to the background lane;
+    an app event recorded while the space has an open
     import session goes to **no lane** (record only: batch intake reads it from the ledger when
     the session closes, plan §9.1); every other app event to the background lane.
 
@@ -55,6 +67,17 @@ class Router:
     async def route(self, message: Message) -> str | None:
         space = message.space
         if message.type.startswith(_USER_NAMESPACE):
+            return INTERACTIVE_PROFILE.name
+        # Inbox answers are human input, not the automatic outcome traffic that may build up
+        # in the background queue. Use only validated envelope fields: the doorbell has already
+        # checked the payload, and expired/failed outcomes must not outrank live user work.
+        if (
+            message.type == COMMAND_OUTCOME
+            and message.source.app == INBOX_APP
+            and message.payload.get("path") == OutcomePath.ASKED
+            and message.payload.get("status")
+            in (OutcomeStatus.EXECUTED, OutcomeStatus.DISMISSED)
+        ):
             return INTERACTIVE_PROFILE.name
         if message.type == IMPORT_STARTED:
             self._opening[space] = str(message.payload.get("import_id", ""))
