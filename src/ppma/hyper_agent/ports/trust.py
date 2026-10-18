@@ -72,9 +72,9 @@ def request_labels(request: AskRequest) -> frozenset[str]:
     constructed requests must carry explicit constituent labels too: a bare
     outer "general" stamp cannot silently downgrade an unstamped attachment.
     """
-    found: set[str] = set() if request.sensitivity is not None else set(SENSITIVE)
-    if request.sensitivity is not None:
-        found.update(request.sensitivity)
+    if request.sensitivity is None and not (request.context or request.attachments):
+        return SENSITIVE
+    found: set[str] = set(request.sensitivity or ())
     for block in request.context:
         found.update(_labels(block.sensitivity))
     for attachment in request.attachments:
