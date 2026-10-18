@@ -10,7 +10,6 @@ import pytest
 
 from scripts import ci_issue_autonomy as queue
 
-
 BUG = """## Scope
 Only adjust the chat UI timeout for this one path.
 ## Reproduction
