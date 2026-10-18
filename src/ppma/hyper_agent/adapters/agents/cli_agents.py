@@ -26,8 +26,8 @@ from ppma.hyper_agent.adapters.agents._subprocess import (
     CompletedRun,
     Invocation,
     Runner,
+    child_env,
     run_subprocess,
-    scrub_env,
 )
 from ppma.hyper_agent.adapters.agents.openai_compat import _within_text_budget
 from ppma.hyper_agent.ports import (
@@ -209,7 +209,7 @@ class CliAgent:
                     argv=argv,
                     stdin=text.encode(),
                     timeout=remaining(),
-                    env=scrub_env(os.environ),
+                    env=child_env(os.environ),
                     cwd=workdir,
                     stdout_line=events.feed,
                 )
