@@ -25,7 +25,7 @@ then the answer shape. Context blocks are JSON unless noted.
 | `RECORDS` | extract's output |
 | `VERBS` | the descriptions and arguments of the registered verbs |
 | `WOKE_BY` | what woke the Commander: `came_in`, the apps the waking events came in; the changed entries (an unplaced one with its `unplaced` phrase and its own `came_in`), the outcome or answer, the due plan step, the entry whose `until` passed; after a restart, kind `missed` names the plans and entries whose timers fell due while PPMA was down (ADR-0031); kind `flow_cleared` with a `text` naming the pair (and what was held) when the owner cleared a flow PPMA had withheld commands for (rule 13, #437) |
-| `TOOLS` | per app: its tools with their argument schemas and the app's usage instructions; plus the standard `ui.*` commands |
+| `TOOLS` | per app: its tools with their argument schemas and the app's usage instructions, `no_user` for an app no user sees, `connected: false` for one with no `ok` stream record in the space (#609); plus the standard `ui.*` commands |
 | `GUIDE` | the suite guide (plain text) |
 | `OPEN_WORK` | commands and dispatches not yet settled (`open`, `answered` or `silent`, with answers so far) and active plans |
 
@@ -187,8 +187,9 @@ Context: `NOW`, `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_WORK`, `TOOLS`, `GUIDE`.
 >   `type`. Read each app's usage instructions. If what you want no app can do, say so in `unmet`.
 > - Ask the user (`ui.ask`) when the decision is theirs or you lack something only they know.
 > - `target` is always an app id, never a command name. Every app accepts the standard `ui.*`
->   commands: send them to the app the event came in (`came_in`); with no `came_in`, to the app
->   the guide names for talking to the user.
+>   commands. Send them to the app the event came in (`came_in`) when the matter is that app's own.
+>   Send them to `inbox`, PPMA's own app, when the matter spans several apps or none, when there is
+>   no `came_in`, or when the `came_in` app cannot show them (`no_user`, or `connected: false`).
 > - Use a mission for work that needs several steps, research or drafting. If it needs the answer
 >   to a query or an ask, issue that first and dispatch the mission once the answer is in.
 > - Use a plan for work that runs over time: effect steps run on schedule without asking you

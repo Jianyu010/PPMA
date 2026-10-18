@@ -26,6 +26,11 @@ SYSTEM_SPACE = "_ppma"
 IMPORTER_APP = "files"
 """The source app id of the PPMA app's importer (``api.imports``, #354)."""
 
+OWNER_SPACE = "me"
+"""The space the PPMA app (the GUI, its importer and its inbox) uses: v0 keeps one living memory
+per user. The inbox follows only this space, so only here is a ``ui.*`` to it shown to the
+owner."""
+
 INBOX_APP = "inbox"
 """The app id of the PPMA app's own feed (``api.inbox``, #599): it shows the standard ``ui.*``
 commands sent to it and answers them like any app."""
@@ -44,6 +49,17 @@ target."""
 
 
 # ------------------------------------------------------------------ keys
+STREAMS_PREFIX = "streams/"
+"""Prefix of the per-space stream records (``streams/<app>``: ``{state, since}``), the Core's copy
+of PPMA's latest ``ppma.app_stream_status`` for that app (#609). TOOLS marks an app with none,
+or one whose state is not ``ok``, as ``connected: false``."""
+
+
+def stream_key(app: str) -> str:
+    """``streams/<app>``: whether ``app`` holds its ``/stream`` in this space, as PPMA saw it."""
+    return f"{STREAMS_PREFIX}{app}"
+
+
 def manifest_key(app: str) -> str:
     """``apps/<app>/manifest`` in ``SYSTEM_SPACE``."""
     return f"apps/{app}/manifest"

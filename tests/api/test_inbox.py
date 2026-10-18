@@ -16,7 +16,7 @@ from fastapi import FastAPI
 
 from ppma.api import inbox as inbox_module
 from ppma.api.local import LOCAL_SPACE
-from ppma.core.records import IMPORTER_APP, INBOX_APP
+from ppma.core.records import IMPORTER_APP, INBOX_APP, stream_key
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma_contracts.flow import Sensitivity
@@ -106,6 +106,11 @@ async def test_a_notice_to_the_inbox_is_in_the_feed(tmp_path: Path) -> None:
         assert item["title"] == "Tennis noted"
         assert item["status"] == "delivered"
         assert await _outcomes(app) == [{"status": "executed", "path": "auto"}]
+
+
+async def _stream_record(app: FastAPI, app_id: str) -> object:
+    record = await v0.state_of(app).get(LOCAL_SPACE, stream_key(app_id))
+    return record is not None and record.value["state"] == "ok"
 
 
 async def _first(app: FastAPI) -> dict[str, Any] | None:

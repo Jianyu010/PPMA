@@ -61,9 +61,15 @@ async def load_manifests(state: StateReader) -> dict[str, AppManifest]:
     return found
 
 
-def render_tools(manifests: Mapping[str, AppManifest], usage: Mapping[str, str]) -> str:
+def render_tools(
+    manifests: Mapping[str, AppManifest],
+    usage: Mapping[str, str],
+    streams: Mapping[str, str] | None = None,
+) -> str:
     """The ``TOOLS`` block: JSON text, apps by id with their tools and usage, then the standard
-    commands every app accepts."""
+    commands every app accepts. With ``streams`` (the space's stream records), an app with a
+    user that does not hold its stream now, or never did, is marked ``connected: false``: a
+    ``ui.*`` to it would wait for its expiry (#609)."""
     apps: list[dict[str, Any]] = []
     for app in sorted(manifests):
         manifest = manifests[app]
@@ -73,6 +79,13 @@ def render_tools(manifests: Mapping[str, AppManifest], usage: Mapping[str, str])
                 "display_name": manifest.display_name,
                 "usage": usage.get(app, ""),
                 **({"no_user": True} if app in records.NO_USER_APPS else {}),
+                **(
+                    {"connected": False}
+                    if streams is not None
+                    and app not in records.NO_USER_APPS
+                    and streams.get(app) != "ok"
+                    else {}
+                ),
                 "tools": [
                     {
                         "name": tool.name,
@@ -98,8 +111,9 @@ def render_tools(manifests: Mapping[str, AppManifest], usage: Mapping[str, str])
         "standard_commands": standard,
         "note": (
             "Every app listed accepts the standard commands, except an app marked `no_user` "
-            "(no user sees it; it takes no commands at all); `target` is always the app id, "
-            "never a command name, and `type` the tool or standard command name."
+            "(no user sees it; it takes no commands at all); an app marked `connected: false` "
+            "is not reading its commands now, so a `ui.*` to it waits unseen; `target` is always "
+            "the app id, never a command name, and `type` the tool or standard command name."
         ),
     }
     return json.dumps(block, ensure_ascii=False, sort_keys=True)

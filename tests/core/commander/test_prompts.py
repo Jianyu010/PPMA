@@ -22,3 +22,6 @@ def test_the_decide_framing_says_where_ui_commands_go() -> None:
     framing = prompts.DECIDE_FRAMING
     assert "never a command name" in framing
     assert "the app the event came in" in framing
+    # #609: a matter of several apps, or one `came_in` cannot show, goes to PPMA's own app
+    assert "`inbox`, PPMA's own app" in framing
+    assert "`connected: false`" in framing

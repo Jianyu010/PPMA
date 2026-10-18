@@ -24,11 +24,11 @@ from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.dispatch_diagnostics import failure_fields
 from ppma.core.facade.commits import Commit, decision, label_delta
 from ppma.core.facade.reads import IntakeReads, complete, held_key, repointed
+from ppma.core.facade.streams import stream_delta, stream_status
 from ppma.core.flow.labels import SENSITIVE
 from ppma.core.ingestor.ingestor import Ingestor, event_summary
 from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote, event_app_refs
 from ppma.core.ingestor.surfaces import wake_key
-from ppma.core.liveness import STREAM_STATUS, StreamStatus
 from ppma.core.records import flow_sources
 from ppma.core.surface.entry import UNKNOWN_SOURCE, JsonValue
 from ppma.core.surface.render import render_surface, split
@@ -173,12 +173,10 @@ class Events:
     # ------------------------------------------------------------------ intake
     async def ingest(self, space: str, message: Message) -> Handled:
         """A plain app or user event: gate (unless rule 1), extract, jurisdiction, one commit."""
-        if (
-            message.source.app == "ppma"
-            and message.type == STREAM_STATUS
-            and (status := StreamStatus.model_validate(message.payload)).initial
-            and status.state == "ok"
-        ):
+        status = stream_status(message)
+        # The Core's copy of the app's stream state, in the same commit (TOOLS reads it, #609).
+        streams = (stream_delta(status),) if status is not None else ()
+        if status is not None and status.initial and status.state == "ok":
             # Establishing transport alone says nothing new about the user's world.
             # Keep its skeleton/provenance, using the existing model-free record seam.
             # A confirmed outage and recovery do go through ordinary memory intake.
@@ -196,7 +194,9 @@ class Events:
             proposal = await self._ingestor.ingest(
                 space, message, skip_gate=skip_gate(message), decision_id=self._ids()
             )
-        handled = await self._commit_proposal(space, message, proposal, decision_id=None)
+        handled = await self._commit_proposal(
+            space, message, proposal, decision_id=None, extra=streams
+        )
         return await self.after_entries(space, handled, trigger=message.id)
 
     async def resume(self, trigger: TimerTrigger) -> Handled:
