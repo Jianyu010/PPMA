@@ -115,9 +115,7 @@ class CappedAgent:
     @staticmethod
     def _has_inner_cap(agent: Agent, cap: CallCap) -> bool:
         visited: set[int] = set()
-        while isinstance(
-            agent, (CappedAgent, ClearedAgent, CallPolicyAgent, TallyAgent, _Counted)
-        ):
+        while isinstance(agent, (CappedAgent, ClearedAgent, CallPolicyAgent, TallyAgent, _Counted)):
             if id(agent) in visited:
                 break
             visited.add(id(agent))
@@ -154,6 +152,7 @@ class CappedAgent:
             raise
         self._cap.charge(answer.calls - 1)
         return answer
+
 
 @dataclass(slots=True)
 class _Side:
