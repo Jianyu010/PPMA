@@ -15,7 +15,7 @@ A thin Electron window around the GUI PPMA serves at `/app/` (ADR-0027). The GUI
 | `inbox.js` | PPMA's inbox as notifications (ADR-0038 point 4, #629): reads `/_local/feed` as the owner every 5 s, announces each new open question or delivered notice once (newest seen per space in `~/.local/share/ppma-desktop/inbox-seen.json`, 0600), a click opens the window at the item; never answers a question. Plain node, tested by `tests/api/test_desktop_inbox.py` |
 | `askpage.js` | the question window's page: the kind as the title, the whole matter, *Why?* (the decision's `explain`, read by the shell as the owner), one button per choice with what it does, *Ask me later*; tested by the same file |
 | `askpreload.js` | exposes `window.ppmaAsk` = `{ choose(i), text(v), later(), why() }` to a question window; nothing else |
-| `preload.js` | exposes `window.ppmaShell` = `{ platform, setupToken(), backupDisk(location), moveBackup() }` to the page; nothing else |
+| `preload.js` | exposes `window.ppmaShell` = `{ platform, setupToken(), backupDisk(location), moveBackup(), onOpenItem(callback) }` to the page (`onOpenItem`: the feed item whose notification was clicked, #629); nothing else |
 | `icons.py` | draws `icon.png` and the tray template PNGs (stdlib only) |
 
 Config: `~/.config/ppma/desktop.json` (a file that is not a JSON object reads as no settings) (`ppma`, `port`, `auth`, `agent`, optional `agent_model`,
