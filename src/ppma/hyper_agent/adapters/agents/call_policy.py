@@ -8,7 +8,8 @@ not retry on their own, so this is the only place one engine call is tried again
 Bounds: the entire retry sequence (including backoff and shape re-asks) shares one
 ``AskBudget.max_seconds`` wall-clock limit and the optional absolute ``deadline``.
 Each attempt receives the remaining time; cost/token limits remain adapter-enforced.
-No retry starts when the backoff would consume the remaining time. ``ask`` forwards no reply deltas, so a retry never repeats
+No retry starts when the backoff would consume the remaining time. ``ask`` forwards
+no reply deltas, so a retry never repeats
 output a caller already saw. The lane's trigger-level retry (two attempts for a live agent) is
 only for outages longer than this policy's waits.
 
@@ -94,8 +95,9 @@ class CallPolicyAgent:
             raise TransientInferenceError("ask time budget exhausted")
 
         expires = loop.time() + limit
+        timeout_scope = asyncio.timeout_at(expires)
         try:
-            async with asyncio.timeout_at(expires):
+            async with timeout_scope:
                 attempt = 1
                 failed_calls = 0
                 while True:
@@ -132,6 +134,8 @@ class CallPolicyAgent:
                         return answer
                     return replace(answer, calls=answer.calls + failed_calls)
         except TimeoutError as exc:
+            if not timeout_scope.expired():
+                raise  # Preserve a bare adapter TimeoutError as permanent.
             raise TransientInferenceError("ask time budget exhausted") from exc
 
     def _fits(self, request: AskRequest, delay: float) -> bool:
