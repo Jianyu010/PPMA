@@ -11,9 +11,10 @@ import pytest
 from ppma.core.commit import Applied
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, DecisionKind
-from ppma.core.triggers import BACKGROUND, Profile, TimerTrigger, Trigger
+from ppma.core.triggers import BACKGROUND, EventTrigger, Profile, TimerTrigger, Trigger
 from ppma.hyper_agent.ports import TransientInferenceError
 from ppma.runtime.lanes import Lane, LaneItem, RetryPolicy
+from tests.runtime import helpers
 
 _NOW = datetime(2026, 10, 9, 12, 0, 0, tzinfo=UTC)
 
@@ -70,8 +71,7 @@ async def test_interactive_queue_wait_is_logged_without_private_content(
         profile: Profile,
         on_delta: Callable[[str], Awaitable[None]] | None,
     ) -> Handled:
-        assert isinstance(trigger, TimerTrigger)
-        if trigger.timer_id == "first":
+        if isinstance(trigger, TimerTrigger) and trigger.timer_id == "first":
             first_started.set()
             await release_first.wait()
         return _handled("ok")
@@ -82,7 +82,12 @@ async def test_interactive_queue_wait_is_logged_without_private_content(
         with caplog.at_level(logging.INFO, logger="ppma.runtime.lanes"):
             first = lane.submit(_item("first"))
             await first_started.wait()
-            second = lane.submit(_item("second"))
+            private_event = helpers.event(
+                "s1", "notes.page_saved", payload={"text": "private diary entry"}
+            )
+            second = lane.submit(
+                LaneItem(EventTrigger(space="s1", seq=2, message=private_event))
+            )
             await asyncio.sleep(0.03)
             release_first.set()
             await asyncio.gather(first, second)
@@ -92,10 +97,10 @@ async def test_interactive_queue_wait_is_logged_without_private_content(
 
     messages = [record.getMessage() for record in caplog.records if record.name == "ppma.runtime.lanes"]
     assert len(messages) == 2
-    assert "lane=interactive trigger=TimerTrigger trigger_id=second wait_s=" in messages[1]
+    assert f"lane=interactive trigger=EventTrigger trigger_id={private_event.id} wait_s=" in messages[1]
     wait_s = float(messages[1].split("wait_s=")[1])
     assert wait_s >= 0.02
-    assert "private" not in "\n".join(messages)
+    assert "private diary entry" not in "\n".join(messages)
 
 
 @pytest.mark.anyio
