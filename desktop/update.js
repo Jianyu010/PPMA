@@ -5,7 +5,8 @@
 // installed_at } and copies itself next to this file. Updating re-runs that copy for the same
 // channel: `stable` (the newest ppma-v* tag), `main` (the rolling version), `ref` (the pinned
 // branch or tag again) or `source` (the same local checkout). An install made before channels
-// fetched `main`, so it keeps updating from `main`.
+// fetched `main`, so it keeps updating from `main`. The copy fetches the new version and hands
+// over to that version's own installer (#659), so new install steps apply on this update.
 
 "use strict";
 
@@ -49,7 +50,9 @@ function versionLabel(info) {
 /** The installer's environment for an update within the channel, on top of `env`. */
 function updateEnv(info, env) {
   const next = { ...env };
-  for (const name of ["PPMA_CHANNEL", "PPMA_REF", "PPMA_SOURCE", "PPMA_NO_OPEN"]) delete next[name];
+  // The installer's hand-over state (#659) belongs to one run; an app opened by it must not pass it on.
+  const internal = ["PPMA_HANDED_OVER", "PPMA_HANDOVER_SRC", "PPMA_HANDOVER_CHANNEL", "PPMA_HANDOVER_REF"];
+  for (const name of ["PPMA_CHANNEL", "PPMA_REF", "PPMA_SOURCE", "PPMA_NO_OPEN", ...internal]) delete next[name];
   if (info.channel === "ref" && info.ref) next.PPMA_REF = info.ref;
   else if (info.channel === "source" && info.source) next.PPMA_SOURCE = info.source;
   else next.PPMA_CHANNEL = info.channel === "stable" ? "stable" : "main";
