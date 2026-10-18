@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -9,7 +10,11 @@ from typing import Literal
 import pytest
 
 from ppma.hyper_agent.adapters.agents._subprocess import CompletedRun, Invocation
-from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent, parse_events
+from ppma.hyper_agent.adapters.agents.cli_agents import (
+    MAX_CLI_ANSWER_CHARS,
+    CliAgent,
+    parse_events,
+)
 from ppma.hyper_agent.ports import AskBudget, AskRequest, PermanentInferenceError, TextShape
 
 
@@ -21,6 +26,14 @@ def _request() -> AskRequest:
         shape=TextShape(),
         budget=AskBudget(max_seconds=3),
     )
+
+
+def _streamed(call: Invocation, payload: bytes, *, dropped: int = 0) -> CompletedRun:
+    """Fake a streaming runner: emit callbacks instead of buffering stdout."""
+    assert call.stdout_line is not None
+    for line in payload.splitlines():
+        call.stdout_line(line)
+    return CompletedRun(0, b"", b"", dropped_events=dropped)
 
 
 @pytest.mark.anyio
@@ -40,7 +53,7 @@ async def test_cli_agent_uses_stdin_not_argv_and_scrubs_owner_token(
 
     async def fake_runner(call: Invocation) -> CompletedRun:
         invocations.append(call)
-        return CompletedRun(0, ("\n".join(json.dumps(e) for e in events)).encode(), b"")
+        return _streamed(call, ("\n".join(json.dumps(e) for e in events)).encode())
 
     agent = CliAgent(
         kind,
@@ -81,7 +94,7 @@ async def test_cli_prompt_uses_shared_text_attachment_cap() -> None:
 
     async def runner(call: Invocation) -> CompletedRun:
         calls.append(call)
-        return CompletedRun(0, b'{"type":"text","part":{"text":"OK"}}', b"")
+        return _streamed(call, b'{"type":"text","part":{"text":"OK"}}')
 
     agent = CliAgent(
         "opencode",
@@ -116,9 +129,7 @@ async def test_cli_reask_uses_remaining_budget_not_the_original_timeout() -> Non
             response = "invalid"
         else:
             response = '{"ok":true}'
-        return CompletedRun(
-            0, json.dumps({"type": "text", "part": {"text": response}}).encode(), b""
-        )
+        return _streamed(call, json.dumps({"type": "text", "part": {"text": response}}).encode())
 
     agent = CliAgent(
         "opencode",
@@ -138,3 +149,105 @@ async def test_cli_reask_uses_remaining_budget_not_the_original_timeout() -> Non
     assert len(calls) == 2
     assert calls[1].timeout < calls[0].timeout
     assert calls[1].timeout <= 3.0
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["codex", "opencode"])
+async def test_cli_streaming_keeps_answer_without_tool_stdout(
+    kind: Literal["codex", "opencode"],
+) -> None:
+    async def runner(call: Invocation) -> CompletedRun:
+        assert call.stdout_line is not None
+        for _ in range(8):
+            call.stdout_line(json.dumps({"type": "tool.stdout", "data": "x" * 131072}).encode())
+        if kind == "codex":
+            call.stdout_line(
+                b'{"type":"item.completed","item":{"type":"agent_message","text":"OK"}}'
+            )
+            call.stdout_line(b'{"type":"turn.completed"}')
+        else:
+            call.stdout_line(b'{"type":"text","part":{"text":"OK"}}')
+        return CompletedRun(0, b"", b"")
+
+    agent = CliAgent(
+        kind,
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=runner,
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+    )
+    assert (await agent.ask(_request())).text == "OK"
+
+
+@pytest.mark.anyio
+async def test_cli_dropped_events_fail_closed_even_when_answer_present() -> None:
+    async def runner(call: Invocation) -> CompletedRun:
+        return _streamed(call, b'{"type":"text","part":{"text":"OK"}}', dropped=1)
+
+    agent = CliAgent(
+        "opencode",
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=runner,
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+    )
+    with pytest.raises(PermanentInferenceError, match="incomplete JSONL stream"):
+        await agent.ask(_request())
+
+
+@pytest.mark.anyio
+async def test_cli_streaming_rejects_malformed_jsonl() -> None:
+    async def runner(call: Invocation) -> CompletedRun:
+        return _streamed(call, b"not JSONL")
+
+    agent = CliAgent(
+        "codex",
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=runner,
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+    )
+    with pytest.raises(PermanentInferenceError, match="invalid JSONL"):
+        await agent.ask(_request())
+
+
+def test_cli_rejects_oversized_answer_and_missing_codex_completion() -> None:
+    oversized = json.dumps(
+        {"type": "text", "part": {"text": "x" * (MAX_CLI_ANSWER_CHARS + 1)}}
+    ).encode()
+    with pytest.raises(PermanentInferenceError, match="exceeds size limit"):
+        parse_events("opencode", oversized)
+    incomplete = b'{"type":"item.completed","item":{"type":"agent_message","text":"OK"}}'
+    with pytest.raises(PermanentInferenceError, match="no completed model answer"):
+        parse_events("codex", incomplete)
+
+
+@pytest.mark.anyio
+async def test_cli_callback_error_remains_fatal_if_runner_swallows_it() -> None:
+    async def runner(call: Invocation) -> CompletedRun:
+        assert call.stdout_line is not None
+        # Custom runners are allowed, but must never turn bad JSONL into success.
+        for line in (b"not JSONL", b'{"type":"text","part":{"text":"OK"}}'):
+            with suppress(PermanentInferenceError):
+                call.stdout_line(line)
+        return CompletedRun(0, b"", b"")
+
+    agent = CliAgent(
+        "opencode",
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=runner,
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+    )
+    with pytest.raises(PermanentInferenceError, match="invalid JSONL"):
+        await agent.ask(_request())
+
+
+def test_tool_heavy_jsonl_does_not_count_as_answer_fragments() -> None:
+    from ppma.hyper_agent.adapters.agents.cli_agents import _EventCollector
+
+    events = _EventCollector("opencode")
+    for _ in range(100_001):
+        events.feed(b'{"type":"tool.stdout","data":"ignored"}')
+    events.feed(b'{"type":"text","part":{"text":"OK"}}')
+    assert events.result() == ("OK", None)
