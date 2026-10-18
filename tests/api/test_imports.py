@@ -340,9 +340,11 @@ async def test_a_finish_with_no_start_reads_no_ledger(
 
     async def counting(self: Imports, space: str, message: Any, *, seq: int) -> Any:
         read = self._ledger.read
+        finishing = asyncio.current_task()
 
         async def spy(*args: Any, **kwargs: Any) -> Any:
-            reads.append(1)
+            if asyncio.current_task() is finishing:  # not another follower of the ledger (#599)
+                reads.append(1)
             return await read(*args, **kwargs)
 
         monkeypatch.setattr(self._ledger, "read", spy)

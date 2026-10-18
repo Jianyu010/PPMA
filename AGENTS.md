@@ -780,6 +780,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   re-adds `ready`". Removing `ready`, a refused `ready`, or a scenario gate whose `ready` was
   removed hands the PR to the automatic route instead of failing the gate. The Codex P0/P1 block
   stays.
+- 2026-10-18 — **The PPMA app is an app: `inbox` (#599)**: the home feed no longer needs the
+  suite's mega-entrance. `api/inbox.py` registers an app `inbox` ("PPMA", empty manifest, so
+  the standard `ui.*` are in TOOLS), follows its stream in space `me` and posts
+  `command.outcome` through the doorbell: notices and briefs `executed` on receipt, a `ui.ask`
+  answered, dismissed or expired from the feed (`POST /_local/feed/{id}/answer|dismiss`).
+  `core/feed.py` lists both apps' delivered notices and the inbox's questions. No Commander,
+  Runtime or contract change; which app a `ui.*` goes to stays the Commander's choice, and rule
+  13 applies to `inbox` like any app.
 
 ## 3. Read before working
 

@@ -8,11 +8,14 @@ manifests read their state records.
 """
 
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
+
+from pydantic import ValidationError
 
 from ppma.core import records
 from ppma.core.commander.tools import load_manifests
+from ppma.core.feed import feed_items
 from ppma.core.flow.import_labels import import_label
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.skeleton.explain import explain
@@ -32,7 +35,7 @@ from ppma_contracts.memory import (
     Statement,
     StatementOrigin,
 )
-from ppma_contracts.standard import IMPORT_ITEM, UI_DELIVER_BRIEF, UI_NOTIFY
+from ppma_contracts.standard import IMPORT_ITEM, UI_ASK, UiAskResult
 
 ENTRIES_PREFIX = "surface/entries/"
 _DISPATCHES_PREFIX = "dispatches/"
@@ -162,62 +165,51 @@ class Views:
                 found.extend(entry.message.resources)
         return found
 
-    async def feed_items(self, space: str) -> list[dict[str, Any]]:
-        """Project successful UI commands onto the owner's notification feed.
+    async def feed_items(self, space: str, *, now: datetime | None = None) -> list[dict[str, Any]]:
+        """The PPMA app's home feed (``core.feed``): delivered notices and the inbox's questions.
 
-        Issued is not delivered. A matching executed outcome proves that the
-        destination accepted the command, without trusting unauthenticated
-        remote App feed contents or manufacturing user-visible messages.
+        Issued is not delivered. A matching executed outcome proves that the destination
+        accepted the command, without trusting unauthenticated remote App feed contents or
+        manufacturing user-visible messages. An answered question's answer is read from its
+        ``command.outcome`` on the ledger.
         """
         commands = await self._state.list(space, prefix="commands/")
         labels = {
             row.key.removeprefix("calibration/labels/"): row.value
             for row in await self._state.list(space, prefix="calibration/labels/")
         }
-        items: list[dict[str, Any]] = []
+        answers: dict[str, Mapping[str, Any]] = {}
         for record in commands:
             value = record.value
-            kind = value.get("type")
-            command_id = value.get("command_id")
-            if (
-                kind not in (UI_NOTIFY, UI_DELIVER_BRIEF)
-                or value.get("target") != "megaentrance"
-                or not isinstance(command_id, str)
-                or labels.get(command_id, {}).get("status") != "executed"
-            ):
+            label = labels.get(str(value.get("command_id")), {})
+            if value.get("type") != UI_ASK or label.get("status") not in ("executed", "modified"):
                 continue
-            args = value.get("args")
-            if not isinstance(args, Mapping):
-                continue
-            title = args.get("title")
-            body = args.get("body") if kind == UI_NOTIFY else args.get("body_markdown")
-            if not isinstance(title, str) or not isinstance(body, str):
-                continue
-            severity = args.get("severity", "info") if kind == UI_NOTIFY else "info"
-            if severity not in ("info", "warning", "critical"):
-                severity = "info"
-            created = value.get("issued_at")
-            decision = value.get("decision_id")
-            link = args.get("link")
-            items.append(
-                {
-                    "id": command_id,
-                    "kind": "notification" if kind == UI_NOTIFY else "brief",
-                    "title": title,
-                    "body": body,
-                    "status": "delivered",
-                    "severity": severity,
-                    "decision_id": decision if isinstance(decision, str) else None,
-                    "created_at": (
-                        created if isinstance(created, str) else record.updated_at.isoformat()
-                    ),
-                    "options": None,
-                    "allow_free_text": False,
-                    "link": link if isinstance(link, str) else None,
-                    "answer": None,
-                }
-            )
-        return sorted(items, key=lambda item: (item["created_at"], item["id"]))[-200:]
+            answer = await self._ask_answer(space, str(label.get("outcome_id") or ""))
+            if answer is not None:
+                answers[str(value["command_id"])] = answer
+        return feed_items(
+            [(record.value, record.updated_at) for record in commands],
+            labels,
+            answers,
+            now if now is not None else datetime.now(UTC),
+        )
+
+    async def has_outcome(self, space: str, command_id: str) -> bool:
+        """Whether the Core recorded an outcome (or app silence) for the command."""
+        return await self._state.get(space, records.label_key(command_id)) is not None
+
+    async def _ask_answer(self, space: str, outcome_id: str) -> dict[str, Any] | None:
+        """The ``UiAskResult`` a ``command.outcome`` carries, or ``None``."""
+        if self._ledger is None or not outcome_id:
+            return None
+        entry = await self._ledger.get(space, outcome_id)
+        if entry is None:
+            return None
+        try:
+            result = UiAskResult.model_validate(entry.message.payload.get("result"))
+        except ValidationError:
+            return None
+        return result.model_dump(mode="json")
 
     async def manifest(self, app: str) -> AppManifest | None:
         """An app's manifest from the reserved ``SYSTEM_SPACE``, or ``None`` if unregistered."""

@@ -1,8 +1,8 @@
 """Owner-only PPMA home feed: read confirmed commands, do not invent replies.
 
-The Core decides whether to send ui.notify; this projects only successful
-commands targeted to the Megaentrance notification App. Interactive questions
-and action inbox semantics remain in scope of #286.
+The Core decides whether to send ``ui.*``; this lists what the feed apps confirmed
+(``core.feed``) and the PPMA app's own questions. Answers and dismissals go to the ``inbox``
+app (``api.inbox``, #599), which reports them as ``command.outcome`` like any app.
 """
 
 import asyncio
@@ -15,8 +15,10 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.params import Depends
 from fastapi.responses import StreamingResponse
 
+from ppma.api.inbox import Inbox, NotOpen
 from ppma.api.local import LOCAL_SPACE
 from ppma.core.views import Views
+from ppma_contracts.standard import UiAskResult
 
 FEED_REFRESH_SECONDS = 2.0
 
@@ -63,7 +65,9 @@ async def _waited_out_the_interval(stopping: asyncio.Event) -> bool:
     return True
 
 
-def feed_router(views: Views, dependencies: Sequence[Depends]) -> APIRouter:
+def feed_router(
+    views: Views, dependencies: Sequence[Depends], inbox: Inbox | None = None
+) -> APIRouter:
     """Use the same loopback and owner guards as the other local GUI routes."""
     router = APIRouter(tags=["local"], dependencies=list(dependencies))
     snapshot = _Snapshot()
@@ -108,5 +112,34 @@ def feed_router(views: Views, dependencies: Sequence[Depends]) -> APIRouter:
         if explanation is None:
             raise HTTPException(status_code=404, detail="The decision is not available.")
         return explanation.model_dump(mode="json")
+
+    async def _item(item_id: str) -> dict[str, Any]:
+        found = (item for item in await views.feed_items(LOCAL_SPACE) if item["id"] == item_id)
+        item = next(found, None)
+        if item is None:
+            raise HTTPException(status_code=404, detail="No such feed item.")
+        return item
+
+    async def _closing(item_id: str) -> Inbox:
+        item = await _item(item_id)
+        if inbox is None or item["kind"] != "question" or item["status"] != "pending":
+            raise HTTPException(status_code=409, detail="This item takes no answer.")
+        return inbox
+
+    @router.post("/_local/feed/{item_id}/answer", status_code=202)
+    async def answer(item_id: str, body: UiAskResult) -> dict[str, Any]:
+        try:
+            await (await _closing(item_id)).answer(item_id, body)
+        except NotOpen as exc:
+            raise HTTPException(status_code=409, detail="This question is closed.") from exc
+        return await _item(item_id)
+
+    @router.post("/_local/feed/{item_id}/dismiss", status_code=202)
+    async def dismiss(item_id: str) -> dict[str, Any]:
+        try:
+            await (await _closing(item_id)).dismiss(item_id)
+        except NotOpen as exc:
+            raise HTTPException(status_code=409, detail="This question is closed.") from exc
+        return await _item(item_id)
 
     return router

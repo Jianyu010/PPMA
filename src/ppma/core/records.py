@@ -26,6 +26,13 @@ SYSTEM_SPACE = "_ppma"
 IMPORTER_APP = "files"
 """The source app id of the PPMA app's importer (``api.imports``, #354)."""
 
+INBOX_APP = "inbox"
+"""The app id of the PPMA app's own feed (``api.inbox``, #599): it shows the standard ``ui.*``
+commands sent to it and answers them like any app."""
+
+FEED_APPS = ("megaentrance", INBOX_APP)
+"""Apps whose delivered notices the PPMA app's home feed lists (``Views.feed_items``)."""
+
 NO_USER_APPS = frozenset({IMPORTER_APP})
 """Apps no user sees: they read no ``/stream``, so a ``ui.*`` command to one is never shown or
 answered and would wait for its expiry (#508). They are never ``came_in`` and never a ``ui.*``

@@ -15,7 +15,7 @@ posts, streams and updates its manifest only as itself, and the doorbell checks 
 import asyncio
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Annotated, Any, cast
 
 from fastapi import Depends, FastAPI, Request
@@ -29,6 +29,7 @@ from ppma.api.engine_settings import owner_proof_router, router_for
 from ppma.api.feed import feed_router
 from ppma.api.gui import mount_gui
 from ppma.api.imports import imports_router
+from ppma.api.inbox import Inbox
 from ppma.api.local import LocalState, local_router, loopback_only
 from ppma.api.sse import frame, with_heartbeats
 from ppma.core.commander.wakes import FLOW_CLEARED
@@ -447,6 +448,26 @@ async def _http_exception_handler(request: Request, exc: Exception) -> JSONRespo
 # ------------------------------------------------------------------ app factory
 
 
+def _with_inbox(
+    lifespan: Callable[[FastAPI], AbstractAsyncContextManager[None]] | None,
+    inbox: Inbox | None,
+) -> Callable[[FastAPI], AbstractAsyncContextManager[None]] | None:
+    """Run the PPMA app's ``inbox`` while the Runtime runs (inside the caller's lifespan)."""
+    if inbox is None or lifespan is None:
+        return lifespan
+
+    @asynccontextmanager
+    async def running(app: FastAPI) -> AsyncIterator[None]:
+        async with lifespan(app):
+            await inbox.start()
+            try:
+                yield
+            finally:
+                await inbox.stop()
+
+    return running
+
+
 def create_app(
     runtime: Runtime,
     views: Views,
@@ -472,7 +493,8 @@ def create_app(
         f"{set(HANDLERS) ^ {route.operation_id for route in ROUTES}}"
     )
 
-    app = FastAPI(openapi_url=None, lifespan=lifespan)
+    inbox = Inbox(core, runtime, views) if local is not None else None
+    app = FastAPI(openapi_url=None, lifespan=_with_inbox(lifespan, inbox))
     app.state.runtime = runtime
     app.state.core = core
     app.state.views = views
@@ -504,7 +526,7 @@ def create_app(
         guards = [Depends(loopback_only), Depends(_authenticate), Depends(_owner_only)]
         app.include_router(local_router(guards))
         app.include_router(imports_router(guards))
-        app.include_router(feed_router(views, guards))
+        app.include_router(feed_router(views, guards, inbox))
         if apps is not None:
             app.include_router(apps_router(apps, guards, liveness=runtime.liveness))
     mount_gui(app)
