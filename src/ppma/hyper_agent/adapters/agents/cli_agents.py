@@ -23,6 +23,7 @@ from ppma.hyper_agent.adapters.agents._render import (
 from ppma.hyper_agent.adapters.agents._sandbox import Sandboxer, SandboxUnavailable, sandboxed
 from ppma.hyper_agent.adapters.agents._subprocess import (
     CompletedRun,
+    MAX_STDOUT_LINE,
     Invocation,
     Runner,
     run_subprocess,
@@ -42,7 +43,7 @@ CliKind = Literal["codex", "opencode"]
 
 
 MAX_CLI_ANSWER_CHARS = 1024 * 1024
-MAX_CLI_EVENTS = 100_000
+MAX_CLI_ANSWER_EVENTS = 100_000
 
 
 class _EventCollector:
@@ -55,13 +56,24 @@ class _EventCollector:
         self.count = 0
         self.request_id: str | None = None
         self.completed = False
+        self.error: PermanentInferenceError | None = None
 
     def feed(self, line: bytes) -> None:
+        # Remember failures even when an injected runner incorrectly swallows
+        # an exception raised by the stdout callback.
+        if self.error is not None:
+            raise self.error
+        try:
+            self._parse_line(line)
+        except PermanentInferenceError as exc:
+            self.error = exc
+            raise
+
+    def _parse_line(self, line: bytes) -> None:
         if not line.strip():
             return
-        self.count += 1
-        if self.count > MAX_CLI_EVENTS:
-            raise PermanentInferenceError(f"{self.kind}: too many JSONL events")
+        if len(line) > MAX_STDOUT_LINE:
+            raise PermanentInferenceError(f"{self.kind}: JSONL event exceeds stream limit")
         try:
             event = json.loads(line)
         except (ValueError, UnicodeDecodeError):
@@ -90,12 +102,17 @@ class _EventCollector:
             self.request_id = str(event["sessionID"]) if event.get("sessionID") else self.request_id
 
     def _add(self, text: str) -> None:
+        self.count += 1
+        if self.count > MAX_CLI_ANSWER_EVENTS:
+            raise PermanentInferenceError(f"{self.kind}: too many answer events")
         self.size += len(text)
         if self.size > MAX_CLI_ANSWER_CHARS:
             raise PermanentInferenceError(f"{self.kind}: model answer exceeds size limit")
         self.parts.append(text)
 
     def result(self, *, dropped_events: int = 0) -> tuple[str, str | None]:
+        if self.error is not None:
+            raise self.error
         # A dropped line could have contained an answer event. Do not claim a
         # complete answer when stream truncation makes that unverifiable.
         if dropped_events:
