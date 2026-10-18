@@ -86,9 +86,12 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
         createTextNode: text => new TestNode("text", text),
       };
       globalThis.CSS = {escape: value => value};
+      const timers = new Map();
+      let timerId = 0;
       globalThis.window = {
         location: {search:""},
-        setTimeout: () => 1, clearTimeout: () => {},
+        setTimeout: fn => { timers.set(++timerId, fn); return timerId; },
+        clearTimeout: id => { timers.delete(id); },
       };
 
       const question = {
@@ -153,10 +156,29 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
       assert.ok(root.textContent.includes("Reply submitted"),
         "a stale pending read cannot restore the input");
       assert.equal(find("textarea"), undefined);
+      // An incomplete/empty frame also cannot clear the accepted-reply guard.
+      upstream = [];
+      assert.ok(streamController);
+      streamController.enqueue(new TextEncoder().encode("data: []\\n\\n"));
+      await flush(); await flush();
+      assert.ok(root.textContent.includes("Reply submitted"));
+      assert.equal(find("textarea"), undefined);
+      // Missing durable outcome cannot leave the question locked forever.
+      assert.equal(timers.size, 1);
+      [...timers.values()][0]();
+      assert.ok(root.textContent.includes("has not confirmed"));
+      assert.equal(find("textarea").value, area.value, "retry retains the original draft");
+      assert.equal(posts, 1, "a timeout never auto-resends");
       upstream = [{...question,status:"answered",answer:sentBody}];
       assert.ok(streamController, "live feed stream connected");
       streamController.enqueue(new TextEncoder().encode(
         "data: " + JSON.stringify(upstream) + "\\n\\n"));
+      await flush(); await flush();
+      assert.ok(root.textContent.includes("You answered:"));
+      assert.equal(find("textarea"), undefined);
+      // A late stale pending frame must not roll back an observed terminal answer.
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify([question]) + "\\n\\n"));
       await flush(); await flush();
       assert.ok(root.textContent.includes("You answered:"));
       assert.equal(find("textarea"), undefined);
