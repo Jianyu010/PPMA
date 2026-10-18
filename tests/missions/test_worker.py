@@ -267,7 +267,9 @@ def test_run_dispatch_tokens_over_budget_is_budget_exceeded(tmp_path: Path) -> N
 def test_run_dispatch_budget_exceeded_preserves_usage_and_provenance(tmp_path: Path) -> None:
     at = datetime(2026, 10, 9, 12, 0, 0, tzinfo=UTC)
     provenance = ModelProvenance(adapter="stub", model="sonnet", at=at, request_id="req-1")
-    harness: Harness = StubHarness(_result(usage=Usage(cost_usd=0.5, cost_known=True), provenance=provenance))
+    harness: Harness = StubHarness(
+        _result(usage=Usage(cost_usd=0.5, cost_known=True), provenance=provenance)
+    )
     envelope = _envelope(tmp_path, budget=Budget(max_wall_seconds=60, max_cost_usd=0.1))
     result = asyncio.run(run_dispatch(harness, envelope))
     assert result.outcome is DispatchOutcome.BUDGET_EXCEEDED
