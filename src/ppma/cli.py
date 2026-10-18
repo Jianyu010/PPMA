@@ -28,6 +28,7 @@ from ppma.bootstrap.backups import (
 )
 from ppma.bootstrap.data_dir import DataDir, DataDirInUse, default_data_dir
 from ppma.bootstrap.export import export_space
+from ppma.bootstrap.host_zone import host_zone
 from ppma.bootstrap.trust import TRUST_LEVELS, parse_cleared
 from ppma.bootstrap.wiring import AGENTS
 from ppma.runtime.observe.export import PLAINTEXT_NOTICE
@@ -269,6 +270,7 @@ def main(argv: list[str] | None = None) -> int:
             engine_settings_path=args.engine_settings,
             backup_dir=backup_dir,
             backup_interval=args.backup_interval,
+            default_zone=host_zone(),
         )
         _run_server(app, host=args.host, port=args.port)
     return 0

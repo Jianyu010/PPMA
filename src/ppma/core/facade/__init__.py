@@ -35,6 +35,7 @@ from ppma.core.facade.streams import MIGRATION as STREAMS_MIGRATION
 from ppma.core.facade.streams import backfill as backfill_streams
 from ppma.core.facade.timers import Timers
 from ppma.core.facade.wake import Wake
+from ppma.core.facade.zones import Zones
 from ppma.core.history import legacy_deltas
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.plugins.records import PluginKind, plugin_key
@@ -51,6 +52,7 @@ from ppma.core.triggers import (
     Trigger,
     UserMessageTrigger,
 )
+from ppma.core.user_zone import USER_ZONE, UserZone
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.storage.ports.read import (
     EventLedgerReader,
@@ -120,6 +122,7 @@ class EpistemicCore:
         trim_threshold: int = DEFAULT_TRIM_THRESHOLD,
         import_idle: timedelta = timedelta(minutes=10),
         plugins: Sequence[PluginSeed] = (),
+        default_zone: str = "UTC",
     ) -> None:
         self._committer = committer
         self._state = state
@@ -149,6 +152,7 @@ class EpistemicCore:
         )
         self._wake = Wake(commit, commander, ids=ids)
         self._flows = Flows(commit, ids=ids)
+        self._zones = Zones(commit, ids=ids, default=default_zone)
         self._timers = Timers(commit, ingestor, commander, self._wake, ids=ids, reads=reads)
         self._catch_up = CatchUp(commit, self._timers)
         self._imports = Imports(
@@ -296,6 +300,18 @@ class EpistemicCore:
         """Set the label ``event_type`` carries in ``space`` (owner only)."""
         return await self._flows.set_label(space, event_type, sensitivity)
 
+    async def timezone(self, space: str) -> UserZone:
+        """The user's timezone in ``space``: pinned, else detected, else the host's (#668)."""
+        return await self._zones.get(space)
+
+    async def detect_timezone(self, space: str, name: str) -> UserZone:
+        """Record the zone the PPMA app detected (``ValueError``: not an IANA zone)."""
+        return await self._zones.detect(space, name)
+
+    async def pin_timezone(self, space: str, name: str | None) -> UserZone:
+        """Pin the user's zone in ``space`` (``None`` unpins; owner only)."""
+        return await self._zones.pin(space, name)
+
     async def label_import(
         self, space: str, messages: Sequence[Message], sensitivity: Sensitivity
     ) -> None:
@@ -398,7 +414,23 @@ class EpistemicCore:
         *,
         on_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> Handled:
-        """Route one trigger to its handler; one commit per handle (plan §9.1 rule 1)."""
+        """Route one trigger to its handler; one commit per handle (plan §9.1 rule 1).
+
+        Every model question asked on the way shows times in the space's zone (#668).
+        """
+        zone = USER_ZONE.set((await self._zones.get(trigger.space)).info())
+        try:
+            return await self._route(trigger, profile, on_delta=on_delta)
+        finally:
+            USER_ZONE.reset(zone)
+
+    async def _route(
+        self,
+        trigger: Trigger,
+        profile: Profile,
+        *,
+        on_delta: Callable[[str], Awaitable[None]] | None,
+    ) -> Handled:
         space = trigger.space
         match trigger:
             case EventTrigger(message=message, seq=seq):

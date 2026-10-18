@@ -1,7 +1,7 @@
 // The home screen: PPMA's feed (#286). Questions that need you on top, everything else below.
 
 import { feed, sources } from "./client.js";
-import { ago, fill, h, icon } from "./dom.js";
+import { ago, fill, h, icon, inZone } from "./dom.js";
 
 const KIND_ICON = { notification: "bell", question: "ask", brief: "brief" };
 
@@ -38,13 +38,13 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
 
   const header = () => {
     const today = new Date();
-    const hour = today.getHours();
+    const hour = Number(new Intl.DateTimeFormat("en-US", inZone({ hour: "numeric", hourCycle: "h23" })).format(today));
     const greeting = hour < 5 ? "Good night" : hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
     const pending = items.filter((i) => i.kind === "question" && i.status === "pending").length;
     return h(
       "header",
       { class: "feed-head" },
-      h("p", { class: "eyebrow" }, today.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })),
+      h("p", { class: "eyebrow" }, today.toLocaleDateString(undefined, inZone({ weekday: "long", month: "long", day: "numeric" }))),
       h("h1", { class: "greeting" }, greeting + "."),
       h(
         "p",

@@ -73,8 +73,32 @@ const ICONS = {
   import: ["M12 3v12", "M7 10l5 5 5-5", "M5 21h14"],
   archive: ["M3 4h18v4H3z", "M5 8v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8", "M10 12h4"],
   file: ["M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z", "M14 3v5h5"],
+  clock: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z", "M12 7v5l3 2"],
   cpu: ["M9 3v2M15 3v2M9 19v2M15 19v2M3 9h2M3 15h2M19 9h2M19 15h2", "M7 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z", "M9 9h6v6H9z"],
 };
+
+// The zone the page shows times in (#668): the browser's own, unless the owner pinned another in
+// Settings → Timezone (then PPMA writes in that zone, and so does the page).
+let displayZone;
+
+/** Show times in `zone` (an IANA name); null goes back to the browser's own zone. */
+export function setDisplayZone(zone) {
+  displayZone = zone || undefined;
+}
+
+/** `Intl` date options in the zone the page shows times in. */
+export function inZone(options = {}) {
+  return displayZone ? { ...options, timeZone: displayZone } : options;
+}
+
+/** The browser's IANA zone (what PPMA follows when the user travels), or null. */
+export function browserZone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  } catch {
+    return null;
+  }
+}
 
 /** "just now", "12 min ago", "3 h ago", or a date. */
 export function ago(iso) {
@@ -83,5 +107,5 @@ export function ago(iso) {
   if (seconds < 60) return "just now";
   if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
   if (seconds < 86400) return `${Math.floor(seconds / 3600)} h ago`;
-  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return new Date(iso).toLocaleDateString(undefined, inZone({ month: "short", day: "numeric" }));
 }

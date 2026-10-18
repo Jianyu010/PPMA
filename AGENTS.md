@@ -21,6 +21,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-18 — **PPMA writes times in the user's timezone (#668)**: reports said "11:56 UTC" to
+  a user in Shanghai. Storage stays UTC; each space holds `settings/timezone` (detected by the
+  PPMA app on every load, so it follows the user when they travel; a zone the owner pins in
+  Settings → *Timezone* wins; else the host's zone, `bootstrap.host_zone`). Every model request
+  shows its times in that zone with the offset, and the instructions say to write times for the
+  user in it (`core.asking.in_user_zone`; UTC requests are unchanged). Owner-only loopback
+  `GET`/`PUT /_local/timezone`, `POST /_local/timezone/detected`; the GUI shows times in the
+  pinned zone, else the browser's. Missions' own `NOW` stays UTC for now. No contract change.
 - 2026-10-18 — **Connect account says what Google needs, and a sign-in can be cancelled
   (part of #658)**: the form lists the Cloud Console steps in order (enable the connector's API;
   on Google Auth Platform → Audience keep Testing and add the address you sign in with under

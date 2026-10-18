@@ -298,6 +298,27 @@ BackupStatus { location, interval_s, last: {at, outcome: ok | failed, copy, ppma
 - Open (#345): import exports of other apps as their own events (the bridge, #137), progress
   within a big file, undo per import, a stable id per file so a re-import dedupes.
 
+### 3.7 Timezone — the Core's per-space setting (#668)
+
+PPMA writes times for the user in their timezone. On every load the page reports the browser's
+zone (`Intl.DateTimeFormat().resolvedOptions().timeZone`), so PPMA follows the user when they
+travel; Settings → *Timezone* offers *Automatic (detected: X)* or one pinned zone, which wins over
+detection. The page shows its own times in the pinned zone, else the browser's. Loopback, owner,
+space `me`; an unknown IANA name is a 422 and commits nothing.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/_local/timezone` | — | `UserZone` (the area's probe) |
+| POST | `/_local/timezone/detected` | `{zone}` | `UserZone` (a zone already held commits nothing) |
+| PUT | `/_local/timezone` | `{zone}` (`null`: automatic) | `UserZone` |
+
+```text
+UserZone { zone, source: pinned | detected | default, detected, detected_at, pinned, pinned_at }
+```
+
+`default` is the host's zone (`TZ`, else `/etc/localtime`; `bootstrap.host_zone`), UTC when
+neither names one.
+
 ## 4. Not in v0
 
 Native OS notifications for urgent cards (#285 follow-up), editing a statement in "What PPMA knows",

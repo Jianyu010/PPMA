@@ -12,6 +12,7 @@ import { renderKnows } from "./knows.js";
 import { renderModel } from "./model.js";
 import { renderOrbit } from "./orbit.js";
 import { renderPrivacy } from "./privacy.js";
+import { renderTimezone, reportZone } from "./timezone.js";
 import { renderUsageWarning } from "./usage.js";
 
 const FIRST_LIST_WAIT_MS = 3000;
@@ -23,6 +24,7 @@ const PAGES = {
   privacy: { title: "Privacy", render: renderPrivacy },
   import: { title: "Import", render: renderImport },
   backup: { title: "Backup and export", render: renderBackup },
+  timezone: { title: "Timezone", render: renderTimezone },
 };
 
 async function boot() {
@@ -39,6 +41,9 @@ async function boot() {
       history.replaceState(null, "", window.location.pathname + window.location.search);
     }
   }
+
+  // Tell PPMA the zone this computer is in (#668): it follows the user when they travel.
+  reportZone();
 
   const app = document.getElementById("app");
   const feedRoot = h("main", { class: "feed", id: "feed" });
@@ -80,6 +85,7 @@ async function boot() {
     menuItem("shield", "Privacy", "What apps and engines may see", () => openSheet("privacy")),
     menuItem("import", "Import", "Bring in what you already have", () => openSheet("import")),
     menuItem("archive", "Backup and export", "Keep a copy, take your data out", () => openSheet("backup")),
+    menuItem("clock", "Timezone", "The time PPMA writes in", () => openSheet("timezone")),
   );
 
   function menuItem(iconName, label, sub, onclick) {

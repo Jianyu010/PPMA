@@ -341,6 +341,12 @@ modules and their record shapes; its §12 lists where the code deviates from the
   `Core` seam the Runtime and the API hold. `core/asking.py` is the Core's side of `ask`: the
   preamble, typed JSON asks, and the cost and answering agents per decision (`cost` and `model`
   basis refs, #368).
+- **The user's timezone** (`core/user_zone.py`, `core/facade/zones.py`, #668) ─ storage stays
+  UTC; each space holds `settings/timezone` (the zone the PPMA app detected, reported on every
+  load so PPMA follows the user when they travel, and the zone the owner pinned, which wins; with
+  neither, the host's zone). `handle` sets the space's zone for its trigger and `core/asking.py`
+  writes every instant a model sees in that zone with its offset and tells the model to write
+  times for the user in it. Owner routes: `/_local/timezone` (`api/timezone.py`).
 - **Agents** (`hyper_agent/adapters/agents/`) ─ `fake` (scriptable per task; every test),
   headless Claude Code (`claude -p`, the development agent), OpenAI-compatible, record/replay, a
   routing table by task and media class; missions run as one `mission.run` ask (`AskHarness`), or,

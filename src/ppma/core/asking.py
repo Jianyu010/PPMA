@@ -20,6 +20,7 @@ from pydantic import BaseModel, ValidationError
 
 from ppma.common.trace import TRACE_TOKEN
 from ppma.core.decisions import BasisRef
+from ppma.core.user_zone import USER_ZONE, instruction, is_utc, localise
 from ppma.hyper_agent.ports.ask import (
     Agent,
     AskAnswer,
@@ -70,8 +71,25 @@ def text_block(label: str, text: str) -> ContextBlock:
 
 
 def now_block(now: datetime) -> ContextBlock:
-    """The ``NOW`` block: the current time as ISO 8601 UTC."""
+    """The ``NOW`` block: the current time as ISO 8601 (in the user's zone once sent, #668)."""
     return ContextBlock(label="NOW", content=json.dumps(now.isoformat()))
+
+
+def in_user_zone(request: AskRequest, now: datetime) -> AskRequest:
+    """``request`` as the model sees it in the user's zone (``USER_ZONE``, #668): every instant
+    in the question and the context blocks written in that zone with its offset, and the
+    instructions saying which zone it is. Unchanged when the zone is UTC or unknown."""
+    tz = USER_ZONE.get()
+    if tz is None or is_utc(tz):
+        return request
+    return replace(
+        request,
+        instructions=f"{request.instructions}\n\n{instruction(tz, now)}",
+        question=localise(request.question, tz),
+        context=tuple(
+            replace(block, content=localise(block.content, tz)) for block in request.context
+        ),
+    )
 
 
 def _stamp_context(
@@ -188,6 +206,7 @@ class Asks:
 
     async def _ask(self, request: AskRequest) -> AskAnswer:
         """Time one agent call without logging prompt, context, attachments or error text."""
+        request = in_user_zone(request, self._clock())
         started = time.monotonic()
         try:
             answer = await self._agent.ask(request)
