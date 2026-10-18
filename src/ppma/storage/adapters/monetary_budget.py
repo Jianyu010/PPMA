@@ -90,8 +90,12 @@ class BudgetBalance:
 
 
 def _amount(amount: int, *, allow_zero: bool = False) -> int:
-    if (isinstance(amount, bool) or not isinstance(amount, int) or amount < int(not allow_zero)
-            or amount > MAX_MICRO_USD):
+    if (
+        isinstance(amount, bool)
+        or not isinstance(amount, int)
+        or amount < int(not allow_zero)
+        or amount > MAX_MICRO_USD
+    ):
         raise ValueError("budget amounts must be integer micro-USD within SQLite signed range")
     return amount
 
@@ -104,8 +108,11 @@ def _name(value: str, field: str) -> str:
 
 def _reservation(row: tuple[Any, ...]) -> MoneyReservation:
     return MoneyReservation(
-        attempt_id=str(row[0]), dispatch_id=str(row[1]), space=str(row[2]),
-        utc_day=str(row[3]), reserved=int(row[4]),
+        attempt_id=str(row[0]),
+        dispatch_id=str(row[1]),
+        space=str(row[2]),
+        utc_day=str(row[3]),
+        reserved=int(row[4]),
         actual=int(row[5]) if row[5] is not None else None,
         status=cast(Status, str(row[6])),
     )
@@ -114,7 +121,8 @@ def _reservation(row: tuple[Any, ...]) -> MoneyReservation:
 def _lookup(conn: sqlite3.Connection, attempt_id: str) -> MoneyReservation | None:
     row = conn.execute(
         "SELECT attempt_id, dispatch_id, space, utc_day, reserved, actual, status "
-        "FROM budget_reservations WHERE attempt_id = ?", (attempt_id,)
+        "FROM budget_reservations WHERE attempt_id = ?",
+        (attempt_id,),
     ).fetchone()
     return _reservation(row) if row is not None else None
 
@@ -129,16 +137,20 @@ def _used(conn: sqlite3.Connection, where: str, params: tuple[str, ...]) -> int:
     return int(row[0]) if row is not None else 0
 
 
-def _balance(conn: sqlite3.Connection, where: str, params: tuple[str, ...], ceiling: int
-             ) -> BudgetBalance:
+def _balance(
+    conn: sqlite3.Connection, where: str, params: tuple[str, ...], ceiling: int
+) -> BudgetBalance:
     rows = conn.execute(
         "SELECT status, COALESCE(SUM(CASE WHEN actual IS NULL THEN reserved ELSE actual END), 0) "
-        "FROM budget_reservations WHERE " + where + " GROUP BY status", params
+        "FROM budget_reservations WHERE " + where + " GROUP BY status",
+        params,
     ).fetchall()
     amounts = {str(status): int(amount) for status, amount in rows}
     return BudgetBalance(
-        ceiling=ceiling, settled=amounts.get("settled", 0),
-        pending=amounts.get("pending", 0), unknown=amounts.get("unknown", 0),
+        ceiling=ceiling,
+        settled=amounts.get("settled", 0),
+        pending=amounts.get("pending", 0),
+        unknown=amounts.get("unknown", 0),
     )
 
 
@@ -152,14 +164,25 @@ class SqliteMonetaryBudget(SqliteStoreBase):
 
     _SCHEMA_SQL = _SCHEMA
 
-    def __init__(self, path: str | os.PathLike[str] | None = None, *,
-                 connection: sqlite3.Connection | None = None,
-                 busy_timeout: float = 5.0) -> None:
+    def __init__(
+        self,
+        path: str | os.PathLike[str] | None = None,
+        *,
+        connection: sqlite3.Connection | None = None,
+        busy_timeout: float = 5.0,
+    ) -> None:
         super().__init__(path, connection=connection, busy_timeout=busy_timeout)
 
     async def reserve(
-        self, space: str, dispatch_id: str, attempt_id: str, *,
-        at: datetime, daily_ceiling: int, dispatch_ceiling: int, amount: int,
+        self,
+        space: str,
+        dispatch_id: str,
+        attempt_id: str,
+        *,
+        at: datetime,
+        daily_ceiling: int,
+        dispatch_ceiling: int,
+        amount: int,
     ) -> MoneyReservation:
         """Atomically reserve one liability under *both* ceilings, or refuse with no mutation.
 
@@ -173,37 +196,59 @@ class SqliteMonetaryBudget(SqliteStoreBase):
         _amount(dispatch_ceiling, allow_zero=True)
         _amount(amount)
         day = utc(at).date().isoformat()
-        return await self._run(self._sync_reserve, space, dispatch_id, attempt_id, day,
-                               daily_ceiling, dispatch_ceiling, amount)
+        return await self._run(
+            self._sync_reserve,
+            space,
+            dispatch_id,
+            attempt_id,
+            day,
+            daily_ceiling,
+            dispatch_ceiling,
+            amount,
+        )
 
     @staticmethod
     def _sync_reserve(
-        conn: sqlite3.Connection, space: str, dispatch_id: str, attempt_id: str, day: str,
-        daily_ceiling: int, dispatch_ceiling: int, amount: int,
+        conn: sqlite3.Connection,
+        space: str,
+        dispatch_id: str,
+        attempt_id: str,
+        day: str,
+        daily_ceiling: int,
+        dispatch_ceiling: int,
+        amount: int,
     ) -> MoneyReservation:
         conn.execute("BEGIN IMMEDIATE")
         try:
             previous = _lookup(conn, attempt_id)
             if previous is not None:
                 if (previous.space, previous.dispatch_id, previous.utc_day, previous.reserved) != (
-                    space, dispatch_id, day, amount
+                    space,
+                    dispatch_id,
+                    day,
+                    amount,
                 ):
                     raise MonetaryBudgetConflict("attempt_id reused with different reservation")
                 # Do not silently change policy ceilings on idempotent replay either.
-                SqliteMonetaryBudget._check_limits(conn, space, dispatch_id, day,
-                                                 daily_ceiling, dispatch_ceiling)
+                SqliteMonetaryBudget._check_limits(
+                    conn, space, dispatch_id, day, daily_ceiling, dispatch_ceiling
+                )
                 conn.execute("COMMIT")
                 return previous
-            conn.execute("INSERT OR IGNORE INTO budget_days VALUES (?, ?, ?)",
-                         (space, day, daily_ceiling))
-            conn.execute("INSERT OR IGNORE INTO budget_dispatches VALUES (?, ?, ?)",
-                         (dispatch_id, space, dispatch_ceiling))
-            SqliteMonetaryBudget._check_limits(conn, space, dispatch_id, day,
-                                             daily_ceiling, dispatch_ceiling)
-            if (_used(conn, "space = ? AND utc_day = ?", (space, day)) + amount
-                    > daily_ceiling or
-                    _used(conn, "dispatch_id = ?", (dispatch_id,)) + amount
-                    > dispatch_ceiling):
+            conn.execute(
+                "INSERT OR IGNORE INTO budget_days VALUES (?, ?, ?)", (space, day, daily_ceiling)
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO budget_dispatches VALUES (?, ?, ?)",
+                (dispatch_id, space, dispatch_ceiling),
+            )
+            SqliteMonetaryBudget._check_limits(
+                conn, space, dispatch_id, day, daily_ceiling, dispatch_ceiling
+            )
+            if (
+                _used(conn, "space = ? AND utc_day = ?", (space, day)) + amount > daily_ceiling
+                or _used(conn, "dispatch_id = ?", (dispatch_id,)) + amount > dispatch_ceiling
+            ):
                 raise MonetaryBudgetExhausted("S2 dispatch or space/day cost budget exhausted")
             conn.execute(
                 "INSERT INTO budget_reservations "
@@ -220,15 +265,16 @@ class SqliteMonetaryBudget(SqliteStoreBase):
             raise
 
     @staticmethod
-    def _check_limits(conn: sqlite3.Connection, space: str, dispatch_id: str, day: str,
-                      daily: int, dispatch: int) -> None:
+    def _check_limits(
+        conn: sqlite3.Connection, space: str, dispatch_id: str, day: str, daily: int, dispatch: int
+    ) -> None:
         dispatch_row = conn.execute(
             "SELECT space, ceiling FROM budget_dispatches WHERE dispatch_id = ?", (dispatch_id,)
         ).fetchone()
         day_row = conn.execute(
             "SELECT ceiling FROM budget_days WHERE space = ? AND utc_day = ?", (space, day)
         ).fetchone()
-        if (dispatch_row != (space, dispatch) or day_row != (daily,)):
+        if dispatch_row != (space, dispatch) or day_row != (daily,):
             raise MonetaryBudgetConflict("dispatch ownership or ceiling changed")
 
     async def mark_unknown(self, attempt_id: str) -> MoneyReservation:
@@ -249,8 +295,9 @@ class SqliteMonetaryBudget(SqliteStoreBase):
         return await self._run(self._sync_finalize, _name(attempt_id, "attempt_id"), "unsent", 0)
 
     @staticmethod
-    def _sync_finalize(conn: sqlite3.Connection, attempt_id: str, status: Status,
-                       amount: int | None) -> MoneyReservation:
+    def _sync_finalize(
+        conn: sqlite3.Connection, attempt_id: str, status: Status, amount: int | None
+    ) -> MoneyReservation:
         conn.execute("BEGIN IMMEDIATE")
         try:
             previous = _lookup(conn, attempt_id)
@@ -283,8 +330,9 @@ class SqliteMonetaryBudget(SqliteStoreBase):
 
     async def daily(self, space: str, *, at: datetime) -> BudgetBalance | None:
         """Read UTC-day spend, pending and unknown amounts for one Space."""
-        return await self._run(self._sync_balance, "daily", _name(space, "space"),
-                               utc(at).date().isoformat())
+        return await self._run(
+            self._sync_balance, "daily", _name(space, "space"), utc(at).date().isoformat()
+        )
 
     async def dispatch(self, dispatch_id: str) -> BudgetBalance | None:
         """Read all-day charges/liabilities of one Dispatch."""
@@ -293,16 +341,19 @@ class SqliteMonetaryBudget(SqliteStoreBase):
         )
 
     @staticmethod
-    def _sync_balance(conn: sqlite3.Connection, kind: str, key: str,
-                      day: str) -> BudgetBalance | None:
+    def _sync_balance(
+        conn: sqlite3.Connection, kind: str, key: str, day: str
+    ) -> BudgetBalance | None:
         if kind == "daily":
             row = conn.execute(
                 "SELECT ceiling FROM budget_days WHERE space = ? AND utc_day = ?", (key, day)
             ).fetchone()
-            return (_balance(conn, "space = ? AND utc_day = ?", (key, day), int(row[0]))
-                    if row is not None else None)
+            return (
+                _balance(conn, "space = ? AND utc_day = ?", (key, day), int(row[0]))
+                if row is not None
+                else None
+            )
         row = conn.execute(
             "SELECT ceiling FROM budget_dispatches WHERE dispatch_id = ?", (key,)
         ).fetchone()
-        return (_balance(conn, "dispatch_id = ?", (key,), int(row[0]))
-                if row is not None else None)
+        return _balance(conn, "dispatch_id = ?", (key,), int(row[0])) if row is not None else None
