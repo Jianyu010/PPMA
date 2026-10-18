@@ -111,7 +111,12 @@ class CappedAgent:
         # Reentrant wrappers forwarding the same request via trust/tally are one
         # logical invocation. A retry using a replaced request is NOT exempt.
         active = self._cap._active_call.get()
-        if current is not None and active is not None and active[0] is current and active[1] is request:
+        if (
+            current is not None
+            and active is not None
+            and active[0] is current
+            and active[1] is request
+        ):
             return await self._inner.ask(request)
         token = self._cap._active_call.set((current, request))
         try:
