@@ -22,8 +22,9 @@ answer or the error), so a take can end at most one call over its cap but never 
 A ``TallyAgent`` given the cap reports it and puts a mission's own agent (``over``) under it too.
 Each admitted ask reserves one potential shape re-ask until it settles. Multiple asks may
 run concurrently without exceeding the documented one-extra-call bound (for adapters that
-make at most one shape re-ask per attempt). A cancelled/unknown in-flight ask retains its
-potential extra-call reservation because actual egress cannot be confirmed.
+make at most one shape re-ask per attempt). While reservations are pending, a new attempt
+may be conservatively refused even if final usage proves smaller. A cancelled/unknown
+in-flight ask retains its reservation because actual egress cannot be confirmed.
 """
 
 from collections import deque
@@ -66,8 +67,9 @@ class CallCap:
         """Count one attempt about to be sent; raise ``BudgetExhaustedError`` once spent."""
         if self.sent + self._pending_reasks >= self.max_calls:
             self.refused += 1
+            state = "reserved by in-flight attempts" if self.sent < self.max_calls else "spent"
             error = BudgetExhaustedError(
-                f"the take's cap of {self.max_calls} model calls is spent; nothing was sent"
+                f"the take's cap of {self.max_calls} model calls is {state}; nothing was sent"
             )
             error.calls = 0
             raise error
@@ -90,6 +92,9 @@ class CappedAgent:
     def __init__(self, inner: Agent, cap: CallCap) -> None:
         self._inner = inner
         self._cap = cap
+        # TallyAgent.over() can receive an already-capped mission agent.
+        # Do not reserve or charge the same physical invocation twice.
+        self._already_capped = isinstance(inner, CappedAgent) and inner._cap is cap
 
     @property
     def name(self) -> str:
@@ -98,11 +103,18 @@ class CappedAgent:
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         """Reserve an attempt, then reconcile its actual calls (including zero-call refusal)."""
+        # A duplicate wrapper with the same cap delegates to the existing guard.
+        if self._already_capped:
+            return await self._inner.ask(request)
         # admit() and charge() do not await: within one take's event loop each
         # updates reservations atomically, while engine calls may run concurrently.
         self._cap.admit()
         try:
             answer = await self._inner.ask(request)
+        except ReplayMiss:
+            # Replay misses are known zero-egress even though they aren't InferenceError.
+            self._cap.charge(-1)
+            raise
         except InferenceError as exc:
             self._cap.charge(exc.calls - 1)
             raise
