@@ -141,7 +141,7 @@ async def test_a_mission_past_its_wall_time_is_killed_with_what_it_started(
 ) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    script = tmp_path / "bin" / "claude"
+    script = workspace / ".bin" / "claude"  # inside the sandbox: Linux bwrap hides the rest of /tmp
     script.parent.mkdir()
     script.write_text(_FAKE_CLAUDE)
     script.chmod(0o755)
