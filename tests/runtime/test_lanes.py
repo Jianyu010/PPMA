@@ -85,9 +85,7 @@ async def test_interactive_queue_wait_is_logged_without_private_content(
             private_event = helpers.event(
                 "s1", "notes.page_saved", payload={"text": "private diary entry"}
             )
-            second = lane.submit(
-                LaneItem(EventTrigger(space="s1", seq=2, message=private_event))
-            )
+            second = lane.submit(LaneItem(EventTrigger(space="s1", seq=2, message=private_event)))
             await asyncio.sleep(0.03)
             release_first.set()
             await asyncio.gather(first, second)
@@ -97,7 +95,10 @@ async def test_interactive_queue_wait_is_logged_without_private_content(
 
     messages = [record.getMessage() for record in caplog.records if record.name == "ppma.runtime.lanes"]
     assert len(messages) == 2
-    assert f"lane=interactive trigger=EventTrigger trigger_id={private_event.id} wait_s=" in messages[1]
+    assert (
+        f"lane=interactive trigger=EventTrigger trigger_id={private_event.id} wait_s="
+        in messages[1]
+    )
     wait_s = float(messages[1].split("wait_s=")[1])
     assert wait_s >= 0.02
     assert "private diary entry" not in "\n".join(messages)
