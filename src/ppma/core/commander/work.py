@@ -59,6 +59,8 @@ class WorkRecord(BaseModel):
     asks_in_row: int = 0
     """For a ``ui.ask``: its place in a chain of asks each decided on the previous one's answer
     (``CommandDraft.asks_in_row``, #494); ``0`` on records written before it."""
+    question: str = ""
+    """For a ``ui.ask``: its question, kept for the ``ASKED`` block once it is settled (#690)."""
 
     @property
     def key(self) -> str:
@@ -107,8 +109,9 @@ class WorkRecord(BaseModel):
         )
 
 
-def parse_work(records: Iterable[StateRecord]) -> dict[str, WorkRecord]:
-    """The open work records among ``records``, by id; one that does not parse is skipped."""
+def parse_all(records: Iterable[StateRecord]) -> dict[str, WorkRecord]:
+    """Every work record among ``records`` (settled ones included), by id; one that does not
+    parse is skipped."""
     found: dict[str, WorkRecord] = {}
     for record in records:
         try:
@@ -116,9 +119,13 @@ def parse_work(records: Iterable[StateRecord]) -> dict[str, WorkRecord]:
         except ValidationError as exc:
             logger.warning("Work record %r does not parse; skipped: %s", record.key, exc)
             continue
-        if work.open:
-            found[work.id] = work
+        found[work.id] = work
     return found
+
+
+def parse_work(records: Iterable[StateRecord]) -> dict[str, WorkRecord]:
+    """The open work records among ``records``, by id; one that does not parse is skipped."""
+    return {work_id: work for work_id, work in parse_all(records).items() if work.open}
 
 
 async def load_work(state: StateReader, space: str) -> dict[str, WorkRecord]:

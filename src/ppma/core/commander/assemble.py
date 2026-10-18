@@ -35,6 +35,11 @@ longest such chain that woke the Commander. Past ``MAX_ASKS_IN_ROW`` it is withh
 answer that does not settle the question is not asked again without bound (each round costs an
 extract, a jurisdiction and a decide); the question stays as the user left it until something
 else wakes the Commander.
+
+Asked before (#690): a ``ui.ask`` that repeats a recent ask the user left unanswered (dismissed,
+expired or silent; ``asked.repeated``: it serves an entry that ask served, or asks nearly the
+same) is withheld as unmet with the earlier ask named. Silence is an answer: it never brings the
+same question back.
 """
 
 import logging
@@ -43,6 +48,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from ppma.core.asking import Cost
+from ppma.core.commander import asked
 from ppma.core.commander.answers import CommandAnswer, CommanderAnswer, DispatchAnswer
 from ppma.core.commander.call import SpaceView, entry_key
 from ppma.core.commander.plan_ops import validate_op
@@ -237,6 +243,8 @@ class _Assembly:
                 f"withheld: the user has answered {asks_in_row - 1} asks in a row on this "
                 "question; do not ask again, decide with what the answers say or leave it open"
             )
+        if reason is None and answered.type == UI_ASK:
+            reason = self._asked_before(answered)
         if reason is None and not fixed_text and not self._skips_rule_13(answered):
             reason = self._flow_note(
                 answered.target, answered.type, (*answered.about, *answered.premises)
@@ -261,6 +269,19 @@ class _Assembly:
             )
         )
         return True
+
+    def _asked_before(self, answered: CommandAnswer) -> str | None:
+        """Why a new ``ui.ask`` repeats one the user left unanswered, or ``None`` (#690)."""
+        question = str(answered.args.get("question", ""))
+        recent = asked.recent(self._view.asked, self._settings.now)
+        earlier = asked.repeated(question, answered.about, recent)
+        if earlier is None:
+            return None
+        return (
+            f"withheld: it repeats ask {earlier.id} ({earlier.question!r}), which the user left "
+            f"{earlier.ended} on {earlier.asked_at.date().isoformat()}; silence or a dismissal "
+            "is an answer, do not ask it again"
+        )
 
     def _asks_in_row(self) -> int:
         """A new ``ui.ask``'s place in its chain: one more than the longest chain of an answered

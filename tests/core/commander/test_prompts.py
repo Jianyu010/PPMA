@@ -25,3 +25,11 @@ def test_the_decide_framing_says_where_ui_commands_go() -> None:
     # #609: a matter of several apps, or one `came_in` cannot show, goes to PPMA's own app
     assert "`inbox`, PPMA's own app" in framing
     assert "`connected: false`" in framing
+
+
+def test_the_decide_framing_keeps_answered_and_silent_asks_closed() -> None:
+    # #690: an answer that put the matter off, then silence, and the same question came back
+    framing = prompts.DECIDE_FRAMING
+    assert "`ASKED`" in framing
+    assert "silence is an answer" in framing
+    assert "don't worry about it" in framing

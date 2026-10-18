@@ -21,6 +21,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-18 — **What the user answered, dismissed or left silent is not asked again (#690)**:
+  a `ui.ask`'s work record keeps its question, and every decide carries `ASKED` (the asks of the
+  last 14 days, settled ones included, with how each ended: `answered`, `dismissed`, `expired`,
+  `silent`; `core/commander/asked.py`). The decide framing says silence is an answer and an
+  answer that puts a matter off closes it. The Core withholds as unmet a `ui.ask` that repeats a
+  dismissed or silent one (same `about` entry, or half its question's words). Before, a settled
+  ask vanished from view, so its silence woke the Commander into asking the same again. No
+  contract change.
 - 2026-10-18 — **Connect account says what Google needs, and a sign-in can be cancelled
   (part of #658)**: the form lists the Cloud Console steps in order (enable the connector's API;
   on Google Auth Platform → Audience keep Testing and add the address you sign in with under
