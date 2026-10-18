@@ -1,0 +1,253 @@
+"""The PPMA app's own feed app, ``inbox`` (docs/specs/ppma-app.md §3.3; #599).
+
+An app like any other, built into the server the way the importer is (``api.imports``): it
+registers a manifest (no tools of its own; every app accepts the standard ``ui.*`` commands), so
+the Commander sees it in TOOLS, follows its own stream and answers on the one ingestion path (the
+doorbell behind ``POST /v0/spaces/{space}/messages``, as ``inbox``). It **never writes memory**:
+
+- ``ui.notify`` and ``ui.deliver_brief`` are shown by the feed, so they are ``executed`` on
+  receipt (``path: auto``);
+- ``ui.ask`` waits for the user: an answer is ``executed`` with a ``UiAskResult`` (``path:
+  asked``), a dismissal ``dismissed``; one still open at its ``expires_at`` is ``expired``;
+- anything else (``resources.read``, another app's tool) is ``rejected``: the inbox has nothing.
+
+What the feed shows is read back from the Core's records (``Views.feed_items``). The stream is
+read from the start on every server start; a command that already has an outcome is skipped. A
+command whose handling fails is retried (``RETRY_DELAYS``) before the stream moves on, and a
+stream that fails is followed again from the last command handled.
+
+``inbox`` is a built-in app id (``records.BUILT_IN_APPS``): the API refuses its manifest and its
+tokens to every caller, and ``start`` revokes any token an earlier linked app of that name held.
+"""
+
+import asyncio
+import contextlib
+import logging
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
+
+from ppma.api.local import LOCAL_SPACE
+from ppma.core.commit import PPMA_VERSION
+from ppma.core.core import Core
+from ppma.core.records import INBOX_APP
+from ppma.core.views import Views
+from ppma.runtime.service import Runtime
+from ppma_contracts.envelope import Kind, Message, Source
+from ppma_contracts.ids import new_ulid
+from ppma_contracts.ingest import MessageBatch
+from ppma_contracts.manifest import AppManifest
+from ppma_contracts.standard import (
+    COMMAND_OUTCOME,
+    UI_ASK,
+    UI_DELIVER_BRIEF,
+    UI_NOTIFY,
+    CommandOutcomePayload,
+    OutcomePath,
+    OutcomeStatus,
+    UiAskResult,
+)
+
+logger = logging.getLogger(__name__)
+
+MANIFEST = AppManifest(app=INBOX_APP, version=PPMA_VERSION, display_name="PPMA")
+"""No events, tools or resources: the inbox takes the standard ``ui.*`` commands only."""
+
+SHOWN = (UI_NOTIFY, UI_DELIVER_BRIEF)
+
+RETRY_DELAYS = (0.5, 1.0, 2.0, 4.0, 8.0)
+"""Seconds between attempts at one command before the inbox logs it and moves on."""
+
+FOLLOW_AGAIN_SECONDS = 5.0
+"""The wait before a failed stream is followed again."""
+
+OPEN_WAIT_SECONDS = 5.0
+"""How long an answer waits for a question the feed lists but the follower has not opened yet."""
+
+
+class NotOpen(LookupError):
+    """No open question with that id: never asked here, already answered, or expired."""
+
+
+class UnfitAnswer(ValueError):
+    """An answer the question does not allow: an unknown option, or free text it refuses."""
+
+
+class Inbox:
+    """Follows the ``inbox`` stream of one space and reports each command's outcome."""
+
+    def __init__(
+        self, core: Core, runtime: Runtime, views: Views, *, space: str = LOCAL_SPACE
+    ) -> None:
+        self._core = core
+        self._runtime = runtime
+        self._views = views
+        self._space = space
+        self._open: dict[str, Message] = {}  # open questions by command id
+        self._lock = asyncio.Lock()
+        self._tasks: set[asyncio.Task[None]] = set()
+        self._seen = 0  # the last ledger seq the follower handled
+        self._expiries: dict[str, asyncio.Task[None]] = {}  # an open question's expiry wait
+
+    async def start(self) -> None:
+        """Take the ``inbox`` id back from any earlier app, register it, follow the stream."""
+        await self._core.revoke_app_tokens(INBOX_APP)
+        await self._core.register_manifest(MANIFEST)
+        self._spawn(self._follow())
+
+    async def stop(self) -> None:
+        """Stop following and drop the expiry waits (a restart re-reads the stream)."""
+        for task in list(self._tasks):
+            task.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+        self._tasks.clear()
+        self._open.clear()
+        self._expiries.clear()
+
+    async def answer(self, command_id: str, answer: UiAskResult) -> None:
+        """Report the user's answer to an open question; ``UnfitAnswer`` if it does not fit."""
+        await self._close(
+            command_id,
+            CommandOutcomePayload(
+                status=OutcomeStatus.EXECUTED,
+                path=OutcomePath.ASKED,
+                result=answer.model_dump(mode="json"),
+            ),
+            check=lambda command: _check_answer(command, answer),
+        )
+
+    async def dismiss(self, command_id: str) -> None:
+        """Report that the user closed an open question without answering."""
+        await self._close(
+            command_id,
+            CommandOutcomePayload(status=OutcomeStatus.DISMISSED, path=OutcomePath.ASKED),
+        )
+
+    async def wait_open(self, command_id: str, timeout: float = OPEN_WAIT_SECONDS) -> bool:
+        """Whether the question is open here, waiting while the follower may still reach it."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while command_id not in self._open:
+            if loop.time() >= deadline:
+                return False
+            await asyncio.sleep(0.05)
+        return True
+
+    # ---------------------------------------------------------------- stream
+
+    def _spawn(self, work: Any) -> asyncio.Task[None]:
+        task: asyncio.Task[None] = asyncio.create_task(work)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    async def _follow(self) -> None:
+        while True:
+            try:
+                stream = self._runtime.delivery.stream(self._space, INBOX_APP, after=self._seen)
+                async for entry in stream:
+                    if entry.message.kind is Kind.COMMAND:
+                        await self._handle(entry.message)
+                    self._seen = entry.seq
+                return  # the Runtime closed delivery: the server is stopping
+            except Exception:
+                logger.exception("inbox: the stream failed; following it again")
+            await asyncio.sleep(FOLLOW_AGAIN_SECONDS)
+
+    async def _handle(self, command: Message) -> None:
+        for delay in (*RETRY_DELAYS, None):
+            try:
+                await self._received(command)
+                return
+            except Exception:
+                if delay is None:
+                    logger.exception("inbox: could not handle command %s", command.id)
+                    return
+                logger.warning("inbox: command %s failed; again in %ss", command.id, delay)
+            await asyncio.sleep(delay)
+
+    async def _received(self, command: Message) -> None:
+        if command.id in self._open:
+            return
+        if await self._views.has_outcome(self._space, command.id):
+            return  # answered before (a re-read after a restart)
+        if command.type in SHOWN:
+            await self._report(
+                command,
+                CommandOutcomePayload(status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO),
+            )
+        elif command.type == UI_ASK:
+            self._open[command.id] = command
+            if command.expires_at is not None:
+                waiting = self._spawn(self._expire_at(command.id, command.expires_at))
+                self._expiries[command.id] = waiting
+        else:
+            await self._report(
+                command,
+                CommandOutcomePayload(
+                    status=OutcomeStatus.REJECTED,
+                    path=OutcomePath.AUTO,
+                    detail=f"the PPMA app shows ui.* commands only; it cannot run {command.type}",
+                ),
+            )
+
+    async def _expire_at(self, command_id: str, expires_at: datetime) -> None:
+        await asyncio.sleep(max(0.0, (expires_at - datetime.now(UTC)).total_seconds()))
+        with contextlib.suppress(NotOpen):
+            await self._close(
+                command_id,
+                CommandOutcomePayload(status=OutcomeStatus.EXPIRED, path=OutcomePath.ASKED),
+            )
+
+    async def _close(
+        self,
+        command_id: str,
+        outcome: CommandOutcomePayload,
+        *,
+        check: Callable[[Message], None] | None = None,
+    ) -> None:
+        async with self._lock:
+            command = self._open.get(command_id)
+            if command is None:
+                raise NotOpen(command_id)
+            if check is not None:
+                check(command)
+            del self._open[command_id]
+            try:
+                await self._report(command, outcome)
+            except BaseException:
+                self._open[command_id] = command  # not recorded: still open
+                raise
+            waiting = self._expiries.pop(command_id, None)
+            if waiting is not None and waiting is not asyncio.current_task():
+                waiting.cancel()  # closed before its deadline
+
+    async def _report(self, command: Message, outcome: CommandOutcomePayload) -> None:
+        message = Message(
+            id=new_ulid(),
+            kind=Kind.EVENT,
+            type=COMMAND_OUTCOME,
+            space=self._space,
+            source=Source(app=INBOX_APP, app_version=PPMA_VERSION),
+            occurred_at=datetime.now(UTC),
+            causation_id=command.id,
+            correlation_id=command.correlation_id,
+            payload=outcome.model_dump(mode="json", exclude_none=True),
+        )
+        await self._runtime.doorbell.ingest(
+            self._space, MessageBatch(messages=[message]), source_app=INBOX_APP
+        )
+
+
+def _check_answer(command: Message, answer: UiAskResult) -> None:
+    """Refuse an answer the ``ui.ask`` does not offer (tolerant of a malformed payload)."""
+    raw = command.payload.get("options")
+    options = [str(option) for option in raw] if isinstance(raw, list) else []
+    if answer.option_index is not None:
+        if not 0 <= answer.option_index < len(options):
+            raise UnfitAnswer(f"option {answer.option_index} is not one of the question's options")
+        if answer.answer != options[answer.option_index]:
+            raise UnfitAnswer("the answer differs from the option it names")
+        return
+    if command.payload.get("allow_free_text", True) is False and answer.answer not in options:
+        raise UnfitAnswer("this question takes one of its options only")

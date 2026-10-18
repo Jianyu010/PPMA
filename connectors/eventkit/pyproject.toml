@@ -16,6 +16,11 @@ dependencies = [
 [project.scripts]
 ppma-eventkit = "ppma_eventkit.main:main"
 
+# A standalone App SDK connector (#627, ADR-0037): scripts/install.sh installs it as its own tool
+# when asked (PPMA_CONNECTORS) and its `--login on|off|refresh` keeps it running at login.
+[tool.ppma-connector]
+kind = "standalone"
+
 [tool.uv.sources]
 ppma-bridge = { path = "../../bridge", editable = true }
 

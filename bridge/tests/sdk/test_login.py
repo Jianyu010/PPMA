@@ -1,0 +1,104 @@
+"""A standalone app's LaunchAgent: the plist and the launchctl commands, never run for real."""
+
+import plistlib
+from collections.abc import Sequence
+from pathlib import Path
+
+import pytest
+from ppma_bridge.sdk.login import (
+    LoginAgent,
+    LoginError,
+    agent_path,
+    install,
+    installed,
+    proxy_environment,
+    remove,
+)
+
+
+class Recorder:
+    """A ``Runner`` that records each command and answers with scripted statuses."""
+
+    def __init__(self, statuses: dict[str, int] | None = None) -> None:
+        self.commands: list[list[str]] = []
+        self.statuses = statuses or {}
+
+    def __call__(self, argv: Sequence[str]) -> int:
+        self.commands.append(list(argv))
+        return self.statuses.get(argv[1], 0)
+
+
+def _agent(tmp_path: Path) -> LoginAgent:
+    return LoginAgent(
+        label="com.example.app.login",
+        arguments=("/opt/py dir/python", "-m", "example"),
+        log=tmp_path / "Logs" / "example.log",
+        environment={"HTTPS_PROXY": "http://proxy:3128"},
+        associated_bundle="com.example.app",
+    )
+
+
+def test_the_plist_runs_at_load_restarts_and_logs(tmp_path: Path) -> None:
+    info = plistlib.loads(_agent(tmp_path).plist())
+    assert info["Label"] == "com.example.app.login"
+    assert info["ProgramArguments"] == ["/opt/py dir/python", "-m", "example"]
+    assert info["RunAtLoad"] is True
+    assert info["KeepAlive"] is True
+    assert info["ThrottleInterval"] == 30
+    assert (
+        info["StandardOutPath"]
+        == info["StandardErrorPath"]
+        == str(tmp_path / "Logs" / "example.log")
+    )
+    assert info["EnvironmentVariables"] == {"HTTPS_PROXY": "http://proxy:3128"}
+    assert info["AssociatedBundleIdentifiers"] == ["com.example.app"]
+
+
+def test_a_plain_agent_names_no_environment_or_bundle(tmp_path: Path) -> None:
+    info = plistlib.loads(LoginAgent("x", ("/bin/true",), tmp_path / "x.log").plist())
+    assert "EnvironmentVariables" not in info
+    assert "AssociatedBundleIdentifiers" not in info
+
+
+def test_install_writes_the_plist_then_reloads_it_in_the_gui_session(tmp_path: Path) -> None:
+    run = Recorder({"bootout": 3})  # not loaded yet: bootout fails, which is fine
+    path = install(_agent(tmp_path), home=tmp_path, uid=501, run=run, platform="darwin")
+    assert path == tmp_path / "Library" / "LaunchAgents" / "com.example.app.login.plist"
+    assert plistlib.loads(path.read_bytes())["Label"] == "com.example.app.login"
+    assert path.stat().st_mode & 0o777 == 0o644
+    assert (tmp_path / "Logs").is_dir()
+    assert run.commands == [
+        ["/bin/launchctl", "bootout", "gui/501/com.example.app.login"],
+        ["/bin/launchctl", "bootstrap", "gui/501", str(path)],
+    ]
+    assert installed("com.example.app.login", tmp_path)
+
+
+def test_a_refused_load_is_an_error(tmp_path: Path) -> None:
+    run = Recorder({"bootstrap": 5})
+    with pytest.raises(LoginError, match="exit 5"):
+        install(_agent(tmp_path), home=tmp_path, uid=501, run=run, platform="darwin")
+
+
+def test_remove_unloads_and_deletes(tmp_path: Path) -> None:
+    install(_agent(tmp_path), home=tmp_path, uid=501, run=Recorder(), platform="darwin")
+    run = Recorder()
+    assert remove("com.example.app.login", home=tmp_path, uid=501, run=run, platform="darwin")
+    assert run.commands == [["/bin/launchctl", "bootout", "gui/501/com.example.app.login"]]
+    assert not agent_path("com.example.app.login", tmp_path).exists()
+    assert not remove("com.example.app.login", home=tmp_path, uid=501, run=run, platform="darwin")
+
+
+def test_other_systems_are_refused_before_anything_runs(tmp_path: Path) -> None:
+    run = Recorder()
+    with pytest.raises(LoginError, match="macOS only"):
+        install(_agent(tmp_path), home=tmp_path, uid=1000, run=run, platform="linux")
+    with pytest.raises(LoginError):
+        remove("x", home=tmp_path, uid=1000, run=run, platform="linux")
+    assert run.commands == []
+    assert not (tmp_path / "Library").exists()
+
+
+def test_only_set_proxy_variables_are_handed_on() -> None:
+    env = {"HTTPS_PROXY": "http://p:1", "no_proxy": "localhost", "HTTP_PROXY": "", "HOME": "/x"}
+    assert proxy_environment(env) == {"HTTPS_PROXY": "http://p:1", "no_proxy": "localhost"}

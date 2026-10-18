@@ -103,25 +103,41 @@ def _cli_ready(kind: str, hidden: Path) -> tuple[bool, str | None]:
         )
     except (OSError, subprocess.TimeoutExpired, SandboxUnavailable):
         return False, "CLI login check unavailable or timed out"
-    # A generic non-zero exit might mean a crash, bad config or temporary auth
-    # service failure. Only an affirmative logged-out result can revoke a
-    # previously successful model call (#376, #536).
+    # Only a well-defined status line or structured response may revoke a
+    # real, verified CLI call; a status-command error is merely inconclusive.
+    logged_out_line = any(
+        re.fullmatch(
+            rb"(?:error:\s*)?not logged in(?:[.!]|\s+-\s+run codex login)?",
+            line.strip(),
+            flags=re.IGNORECASE,
+        )
+        for stream in (result.stdout, result.stderr)
+        for line in stream.splitlines()
+    )
     if kind == "claude-code":
-        try:
-            status = json.loads(result.stdout)
-        except ValueError:
-            status = {}
-        if isinstance(status, dict) and status.get("loggedIn") is False:
+        # Accept machine-readable logout on either stream, including a JSON
+        # line after diagnostics, but never infer logout from an exit code.
+        for stream in (result.stdout, result.stderr):
+            for payload in (stream, *stream.splitlines()):
+                try:
+                    status = json.loads(payload)
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                if isinstance(status, dict) and status.get("loggedIn") is False:
+                    return False, "claude is not logged in"
+        if logged_out_line:
             return False, "claude is not logged in"
-    if kind == "codex":
-        output = (result.stdout + b"\n" + result.stderr).decode("utf-8", errors="replace")
-        if re.search(r"\bnot logged in\b", output, flags=re.IGNORECASE):
-            return False, "codex is not logged in"
+    if kind == "codex" and logged_out_line:
+        return False, "codex is not logged in"
     if kind == "opencode":
-        # Only explicit zero/no-credential reports prove logout. Neither
-        # "10 credentials" nor empty output is evidence of revoked auth.
         listed = result.stdout.decode("utf-8", errors="replace").strip().lower()
-        if re.search(r"\b(?:0|no) credentials\b", listed):
+        # Real CLI listings can prefix the zero count with tree punctuation,
+        # e.g. "— 0 credentials". Do not match counts such as "10 credentials"
+        # or diagnostic prose such as "error: no credentials file found".
+        if any(
+            re.fullmatch(r"\W*(?:0|no) credentials[.!]?", line.strip())
+            for line in listed.splitlines()
+        ):
             return False, "No authenticated opencode provider"
         if not listed:
             return False, "CLI login check unavailable or failed"

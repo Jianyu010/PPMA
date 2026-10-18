@@ -38,6 +38,26 @@ def test_tools_block_names_every_tool_usage_and_the_standard_commands() -> None:
     assert "body_markdown" in standard["ui.deliver_brief"]["args"]["properties"]
 
 
+def test_tools_marks_apps_that_do_not_read_their_commands() -> None:
+    """#609: an app with no stream record, or one not ``ok``, is ``connected: false``; without
+    stream records (no space read) nothing is marked."""
+    files = AppManifest(app="files", version="1", display_name="Files")
+    manifests = {**MANIFESTS, "files": files}
+
+    def flags(streams: dict[str, str] | None) -> dict[str, object]:
+        block = json.loads(render_tools(manifests, {}, streams))
+        return {app["app"]: app.get("connected") for app in block["apps"]}
+
+    assert flags({HEALTH: "ok", SHELL: "disconnected"}) == {
+        HEALTH: None,
+        SHELL: False,
+        "files": None,  # no_user says it already
+    }
+    assert flags({})[HEALTH] is False
+    assert flags(None) == {HEALTH: None, SHELL: None, "files": None}
+    assert "`connected: false`" in json.loads(render_tools(manifests, {}, {}))["note"]
+
+
 def test_check_command_rules() -> None:
     assert check_command(HEALTH, RECORD_ECG, {"lead": "I"}, MANIFESTS) is None
     assert check_command(HEALTH, RECORD_ECG, {"anything": 1}, MANIFESTS) is None  # app's concern

@@ -31,6 +31,8 @@ from ppma.core.facade.flow import Flows
 from ppma.core.facade.imports import IMPORT_IDLE, LATE_OPEN, Imports
 from ppma.core.facade.reads import INTAKE_RESUME, IntakeReads
 from ppma.core.facade.recovery import Recovery
+from ppma.core.facade.streams import MIGRATION as STREAMS_MIGRATION
+from ppma.core.facade.streams import backfill as backfill_streams
 from ppma.core.facade.timers import Timers
 from ppma.core.facade.wake import Wake
 from ppma.core.history import legacy_deltas
@@ -161,6 +163,7 @@ class EpistemicCore:
         self._ingest_locks: dict[str, asyncio.Lock] = {}
         self._command_locks: dict[str, asyncio.Lock] = {}
         self._recovery = Recovery(committer, state, ledger)
+        self._ledger = ledger
         self._rewake: set[str] = set()
         self._resumed: list[ResumedDispatch] = []
 
@@ -185,6 +188,7 @@ class EpistemicCore:
         ]
         for space in spaces:
             await self._externalise_history(space)
+            await self._backfill_streams(space)
             await self._imports.restore(space)
             self._resumed.extend(await self._recovery.resume_dispatches(space))
         for seed in self._plugins:
@@ -219,6 +223,24 @@ class EpistemicCore:
             )
 
         await self._commit.apply(space, build, trigger="migration:core-history-v1")
+
+    async def _backfill_streams(self, space: str) -> None:
+        """Fill the stream records the space's ledger implies once (#609, ``facade.streams``)."""
+        deltas = await backfill_streams(self._state, self._ledger, space)
+        if not deltas:
+            return
+        decision_id = self._ids()
+
+        async def build(version: int) -> ActivationDecision:
+            return decision(
+                decision_id,
+                rationale="copy each app's latest stream state from the ledger",
+                basis=(BasisRef("migration", STREAMS_MIGRATION),),
+                deltas=deltas,
+                expected_version=version,
+            )
+
+        await self._commit.apply(space, build, trigger=f"migration:{STREAMS_MIGRATION}")
 
     async def _seed(self, seed: PluginSeed) -> None:
         stored = await self._state.get(SYSTEM_SPACE, plugin_key(PluginKind(seed.kind), seed.name))

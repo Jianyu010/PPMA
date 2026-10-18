@@ -237,7 +237,7 @@ class _Assembly:
                 f"withheld: the user has answered {asks_in_row - 1} asks in a row on this "
                 "question; do not ask again, decide with what the answers say or leave it open"
             )
-        if reason is None and not fixed_text and not self._back_to_event_app(answered):
+        if reason is None and not fixed_text and not self._skips_rule_13(answered):
             reason = self._flow_note(
                 answered.target, answered.type, (*answered.about, *answered.premises)
             )
@@ -275,9 +275,11 @@ class _Assembly:
         ]
         return 1 + max(chains, default=0)
 
-    def _back_to_event_app(self, answered: CommandAnswer) -> bool:
-        """A ``ui.*`` command to an app the waking event came in: the user is told where they
-        are, so rule 13 does not apply (ADR-0033 amendment 1, #428)."""
+    def _skips_rule_13(self, answered: CommandAnswer) -> bool:
+        """A ``ui.*`` command to an app the waking event came in (the user is told where they
+        are; ADR-0033 Amendment 1, #428) or to the PPMA app's inbox (Amendment 2, #609)."""
+        if flow_check.to_owner(answered.target, answered.type, self._view.space):
+            return True
         return answered.type.startswith(UI_PREFIX) and answered.target in self._woke_by.event_apps
 
     def dispatch(self, answered: DispatchAnswer | None) -> DispatchRequest | None:
@@ -354,6 +356,8 @@ class _Assembly:
         """Rule 13 for each effect step's command of a plan being installed or amended."""
         for step in op.steps:
             if step.kind == "effect" and step.command is not None:
+                if flow_check.to_owner(step.command.target, step.command.type, self._view.space):
+                    continue
                 note = self._flow_note(step.command.target, step.command.type, op.about)
                 if note is not None:
                     return f"step {step.step_id}: {note}"

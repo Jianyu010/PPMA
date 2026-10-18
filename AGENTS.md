@@ -21,6 +21,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-18 — **Standalone connectors install and start at login (part of #627, ADR-0037
+  Proposed)**: `PPMA_CONNECTORS="eventkit code" sh scripts/install.sh` installs each connector
+  marked `[tool.ppma-connector] kind = "standalone"` as its own `uv tool`
+  (`scripts/install-connectors.sh`), and upgrades installed ones on every re-run. Core `ppma`
+  depends on none of them. `ppma-<name> --login on|off|refresh` writes and loads a per-user
+  LaunchAgent (`ppma_bridge.sdk.login`). eventkit's agent runs `open -W` on its bundle, so the
+  macOS grant still applies. code's agent runs its saved repos. Connector data and links stay in
+  their own data directories.
 - 2026-10-18 — **Merger checks its stop label (#615)**: `ci_merge.py` fails the run (`::error::`,
   no merge) when the repository has no `pr/hold` label, and a test keeps `LABELING.md` listing it.
 - 2026-10-18 — **Auto-label new issues (#616)**: `auto-label.yml` (on `issues: opened`, or by hand
@@ -808,6 +816,23 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   re-adds `ready`". Removing `ready`, a refused `ready`, or a scenario gate whose `ready` was
   removed hands the PR to the automatic route instead of failing the gate. The Codex P0/P1 block
   stays.
+- 2026-10-18 — **The PPMA app is an app: `inbox` (#599)**: the home feed no longer needs the
+  suite's mega-entrance. `api/inbox.py` registers an app `inbox` ("PPMA", empty manifest, so
+  the standard `ui.*` are in TOOLS), follows its stream in space `me` and posts
+  `command.outcome` through the doorbell: notices and briefs `executed` on receipt, a `ui.ask`
+  answered, dismissed or expired from the feed (`POST /_local/feed/{id}/answer|dismiss`).
+  `core/feed.py` lists both apps' delivered notices and the inbox's questions. No Commander,
+  Runtime or contract change; which app a `ui.*` goes to stays the Commander's choice, and rule
+  13 applies to `inbox` like any app.
+- 2026-10-18 — **`ui.*` may go to the PPMA inbox (#609, ADR-0033 Amendment 2)**: a `ui.*`
+  command or plan step to `inbox` in the owner's space (`records.OWNER_SPACE`, `me`: the only
+  one the inbox follows) skips rule 13 (`flow.check.to_owner`; nothing leaves PPMA).
+  The decide framing sends `ui.*` to `came_in` for that app's own matter, and to `inbox` when
+  the matter spans apps or none, has no `came_in`, or `came_in` cannot show it. TOOLS marks
+  `connected: false` for an app with no `ok` stream record: the Core now keeps
+  `streams/<app>` per space from `ppma.app_stream_status`, in the same commit, and on start
+  fills them once from a ledger kept before they existed (`core/facade/streams.py`). The Core's
+  own notices keep their target.
 
 ## 3. Read before working
 
