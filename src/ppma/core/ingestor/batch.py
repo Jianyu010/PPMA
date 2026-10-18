@@ -120,9 +120,10 @@ async def ingest_chunk(
     notes = [
         f"import {import_id}: chunk of {len(ordered)} events, {len(extracted.records)} records",
         *extracted.notes,
-        *(("batch jurisdiction omitted: no valid extracted records",) if not extracted.records else ()),
         *(f"deviation: {line}" for line in answer.deviations),
     ]
+    if not extracted.records:
+        notes.append("batch jurisdiction omitted: no valid extracted records")
     return await runner.finish(
         surfaces,
         registered,
