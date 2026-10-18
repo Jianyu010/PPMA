@@ -49,7 +49,18 @@ def _budget_violation(envelope: DispatchEnvelope, result: DispatchResult) -> str
         # Postflight safety only: unknown spending cannot authorize a COMPLETED
         # proposal. Hard money enforcement still requires a trustworthy cap
         # reserved *before* each provider attempt (#157 Stage B2).
-        if not usage.cost_known or not math.isfinite(usage.cost_usd) or usage.cost_usd < 0:
+        try:
+            valid_cost = (
+                usage.cost_known
+                and isinstance(usage.cost_usd, (int, float))
+                and not isinstance(usage.cost_usd, bool)
+                and math.isfinite(usage.cost_usd)
+                and usage.cost_usd >= 0
+            )
+        except OverflowError:
+            # A malformed provider may hand us an integer too large for float.
+            valid_cost = False
+        if not valid_cost:
             return "cost budget unverified (provider did not report complete valid spend)"
         if usage.cost_usd > budget.max_cost_usd:
             return f"cost budget exceeded (used {usage.cost_usd} of {budget.max_cost_usd})"
