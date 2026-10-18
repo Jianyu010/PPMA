@@ -358,8 +358,6 @@ def test_surface_wake_correlates_only_when_single_cause() -> None:
     user = helpers.event("s1", "user.request", payload={"text": "private"})
     event = EventTrigger(space="s1", seq=1, message=user)
     single = SurfaceChangedTrigger("s1", ("surface/wake/1",), _NOW, 1, (str(user.id),))
-    multiple = SurfaceChangedTrigger(
-        "s1", ("surface/wake/1",), _NOW, 1, (str(user.id), "other")
-    )
+    multiple = SurfaceChangedTrigger("s1", ("surface/wake/1",), _NOW, 1, (str(user.id), "other"))
     assert _trigger_token(single) == _trigger_token(event)
     assert _trigger_token(multiple) is None
