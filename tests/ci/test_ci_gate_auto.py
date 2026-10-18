@@ -297,6 +297,25 @@ def test_all_open_findings_need_acknowledgment_not_just_one() -> None:
     assert _state(gh) == "success"
 
 
+def test_unknown_future_status_is_outstanding_and_answerable() -> None:
+    gh = FakeGitHub()
+    review = _review()
+    payload = {"findings": [{"id": "F1", "status": "new-reviewer-state"}]}
+    marker = base64.b64encode(zlib.compress(json.dumps(payload).encode())).decode()
+    review["body"] += f"\n<!-- opencode-review:state={marker} -->"
+    gh.review_list = [review]
+    assert "F1" in _reason(gh)
+    gh.discussion_list = [_comment("F1: assessed; no functional issue.")]
+    assert _state(gh) == "success"
+
+
+def test_finding_helper_fails_closed_without_an_authenticated_review() -> None:
+    gh = FakeGitHub()
+    assert ci_gate.review_finding_problems(gh, gh.pr, [], []) == [
+        "no OpenCode review of this commit yet"
+    ]
+
+
 def test_invalid_or_legacy_unstructured_findings_do_not_bypass_the_gate() -> None:
     gh = FakeGitHub()
     review = _review()
@@ -323,11 +342,18 @@ def test_a_urlsafe_unpadded_finding_ledger_is_accepted() -> None:
     assert _state(gh) == "success"
 
 
-def test_truncated_thread_holds_just_this_pr_without_throwing() -> None:
+def test_truncated_replies_do_not_hold_unrelated_or_resolved_threads() -> None:
     gh = FakeGitHub()
     gh.thread_list = [{**_thread("F1", resolved=False), "incomplete": True}]
-    assert "comments could not be fully read" in _reason(gh)
-    assert _state(FakeGitHub()) == "success"
+    assert _state(gh) == "success"  # review has no open finding
+    gh.review_list = [_findings_review("F1")]
+    assert "F1" in _reason(gh)  # hidden reply cannot silently pass
+    gh.thread_list = [{**_thread("F1", resolved=True), "incomplete": True}]
+    assert _state(gh) == "success"
+
+    gh = FakeGitHub()
+    gh.thread_list = [{"missing_roots": True, "resolved": False, "author": "", "body": ""}]
+    assert "roots could not be fully read" in _reason(gh)
 
 
 def test_sweep_rechecks_unanswered_findings_after_a_reply() -> None:
@@ -837,7 +863,7 @@ def test_review_threads_with_too_many_replies_return_an_incomplete_flag() -> Non
     threads = Truncated("o/r", "t").threads(7)
     assert len(threads) == 1
     assert threads[0]["incomplete"] is True
-    assert "could not be fully read" in ci_gate.codex_problems(threads)[0]
+    assert ci_gate.codex_problems(threads) == []  # root is present and not Codex P0/P1
 
 
 def test_review_threads_are_read_page_by_page() -> None:
