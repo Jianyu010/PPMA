@@ -1112,7 +1112,8 @@ def test_model_discovery_route_is_owner_only_and_non_mutating(
 
     manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
     monkeypatch.setattr(
-        engine_runtime, "_cli_models",
+        engine_runtime,
+        "_cli_models",
         lambda kind, hidden: (["anthropic/claude-sonnet"], "CLI models only"),
     )
     app = FastAPI()
