@@ -365,7 +365,6 @@ def test_double_wrapped_cap_does_not_double_charge_or_deadlock() -> None:
     assert cap.sent == 2
 
 
-
 def test_replay_miss_refunds_known_zero_egress(tmp_path: Path) -> None:
     """#157: a known replay miss cannot strand a possible re-ask reservation."""
     store = CassetteStore.open(tmp_path / "empty.json", mode="replay")
