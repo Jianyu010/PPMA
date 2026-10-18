@@ -76,16 +76,19 @@ class _EventCollector:
             raise PermanentInferenceError(f"{self.kind}: JSONL event exceeds stream limit")
         try:
             event = json.loads(line)
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError, RecursionError):
             raise PermanentInferenceError(f"{self.kind}: invalid JSONL response") from None
         if not isinstance(event, dict):
             raise PermanentInferenceError(f"{self.kind}: invalid event")
-        if event.get("type") in {"turn.failed", "error", "session.error"}:
+        event_type = event.get("type")
+        if not isinstance(event_type, str):
+            raise PermanentInferenceError(f"{self.kind}: invalid event")
+        if event_type in {"turn.failed", "error", "session.error"}:
             raise PermanentInferenceError(f"{self.kind}: provider reported failure")
         if self.kind == "codex":
-            if event.get("type") == "turn.completed":
+            if event_type == "turn.completed":
                 self.completed = True
-            if event.get("type") == "item.completed":
+            if event_type == "item.completed":
                 item = event.get("item")
                 if isinstance(item, dict) and item.get("type") == "agent_message":
                     answer = item.get("text")
@@ -94,7 +97,7 @@ class _EventCollector:
                     self._add(answer)
                     self.request_id = str(item["id"]) if item.get("id") else self.request_id
         else:
-            if event.get("type") == "text":
+            if event_type == "text":
                 part = event.get("part")
                 if not isinstance(part, dict) or not isinstance(part.get("text"), str):
                     raise PermanentInferenceError("opencode: malformed text event")
