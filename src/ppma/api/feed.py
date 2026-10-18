@@ -10,6 +10,7 @@ box (``POST /_local/requests``, #653) has the same app post the owner's text as 
 import asyncio
 import json
 import time
+import unicodedata
 from collections.abc import AsyncIterator, Sequence
 from typing import Any, cast
 
@@ -24,8 +25,10 @@ from ppma_contracts.standard import UiAskResult, UserRequestPayload
 
 FEED_REFRESH_SECONDS = 2.0
 
-INVISIBLE = "\u200b\u200c\u200d\u2060\ufeff"
-"""Characters ``str.strip`` keeps that still leave a request with nothing to read."""
+
+def _readable(text: str) -> bool:
+    """Whether ``text`` holds a character to read: not only spaces, controls or format marks."""
+    return any(not c.isspace() and not unicodedata.category(c).startswith("C") for c in text)
 
 
 class _Snapshot:
@@ -159,8 +162,8 @@ def feed_router(
     async def request(body: UserRequestPayload) -> dict[str, Any]:
         if inbox is None:
             raise HTTPException(status_code=409, detail="This server has no PPMA inbox.")
-        text = body.text.strip().strip(INVISIBLE).strip()
-        if not text:
+        text = body.text.strip()
+        if not _readable(text):
             raise HTTPException(status_code=422, detail="Say what PPMA should do.")
         message = await inbox.request(body.model_copy(update={"text": text}))
         return {"id": message.id, "text": message.payload["text"]}

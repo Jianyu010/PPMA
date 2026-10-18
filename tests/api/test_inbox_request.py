@@ -81,7 +81,13 @@ async def test_a_request_is_a_user_request_from_the_inbox(tmp_path: Path) -> Non
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "body",
-    [b'{"text": ""}', b'{"text": "   "}', b"{}", b'{"text": " \\ufeff\\u200b "}'],
+    [
+        b'{"text": ""}',
+        b'{"text": "   "}',
+        b"{}",
+        b'{"text": " \\ufeff\\u200b "}',
+        b'{"text": "\\u2063\\u180e\\u0007"}',
+    ],
 )
 async def test_an_empty_request_is_refused(tmp_path: Path, body: bytes) -> None:
     async with v0.v0_backend(tmp_path, _silent()) as app:
