@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import shutil
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -230,9 +231,27 @@ async def test_cli_verified_result_is_not_overwritten_by_auth_status_poll(
 @pytest.mark.parametrize(
     ("kind", "returncode", "stdout", "stderr", "expected"),
     [
-        ("claude-code", 1, b"unexpected CLI error", b"", (False, "CLI login check unavailable or failed")),
-        ("codex", 1, b"", b"Error checking login status: failed", (False, "CLI login check unavailable or failed")),
-        ("opencode", 1, b"", b"unexpected CLI error", (False, "CLI login check unavailable or failed")),
+        (
+            "claude-code",
+            1,
+            b"unexpected CLI error",
+            b"",
+            (False, "CLI login check unavailable or failed"),
+        ),
+        (
+            "codex",
+            1,
+            b"",
+            b"Error checking login status: failed",
+            (False, "CLI login check unavailable or failed"),
+        ),
+        (
+            "opencode",
+            1,
+            b"",
+            b"unexpected CLI error",
+            (False, "CLI login check unavailable or failed"),
+        ),
         ("claude-code", 1, b'{"loggedIn":false}', b"", (False, "claude is not logged in")),
         ("codex", 1, b"", b"Not logged in\n", (False, "codex is not logged in")),
         ("opencode", 0, b"", b"", (False, "No authenticated opencode provider")),
@@ -251,13 +270,13 @@ def test_cli_auth_status_uses_explicit_logout_evidence(
     """A failing CLI status command cannot impersonate a confirmed logout."""
     from ppma.bootstrap import engine_runtime
 
-    monkeypatch.setattr(engine_runtime.shutil, "which", lambda command: "/usr/bin/fake-cli")
+    monkeypatch.setattr(shutil, "which", lambda command: "/usr/bin/fake-cli")
     monkeypatch.setattr(
         engine_runtime, "sandboxed", lambda argv, hidden, *, environ: tuple(argv)
     )
     monkeypatch.setattr(engine_runtime, "windows_cli_argv", lambda argv: argv)
     monkeypatch.setattr(
-        engine_runtime.subprocess,
+        subprocess,
         "run",
         lambda argv, **kwargs: subprocess.CompletedProcess(argv, returncode, stdout, stderr),
     )
