@@ -1,6 +1,7 @@
 """The Core's typed asks: preamble, context blocks, parsing and cost accounting."""
 
 import json
+import logging
 from datetime import UTC, datetime
 
 import pytest
@@ -154,3 +155,41 @@ async def test_labelled_asks_stamp_nested_content_without_downgrading_explicit_l
         frozenset({"general"}),
         frozenset({"financial"}),
     ]
+
+
+@pytest.mark.anyio
+async def test_ask_latency_logs_tasks_not_prompts_or_private_context(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    agent = FakeAgent(
+        {"ingest.gate": {"verdict": "digest", "reason": "new"}, "converse.reply": "ok"},
+        clock=_clock,
+    )
+    asks = Asks(agent, clock=_clock)
+    with caplog.at_level(logging.INFO, logger="ppma.core.asking"):
+        await asks.json("ingest.gate", "secret instructions", "private question", Verdict)
+        await asks.text("converse.reply", "secret instructions", "private question")
+
+    logged = [record.getMessage() for record in caplog.records if record.name == "ppma.core.asking"]
+    assert len(logged) == 2
+    assert "core ask completed task=ingest.gate wall_s=" in logged[0]
+    assert "core ask completed task=converse.reply wall_s=" in logged[1]
+    assert all("calls=1 input_tokens=" in line and "output_tokens=" in line for line in logged)
+    assert not any("secret" in line or "private question" in line for line in logged)
+
+
+@pytest.mark.anyio
+async def test_ask_failure_logs_only_exception_type_and_preserves_exception(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    failure = TimeoutError("private response details")
+    agent = FakeAgent({"converse.reply": failure}, clock=_clock)
+    with caplog.at_level(logging.WARNING, logger="ppma.core.asking"):
+        with pytest.raises(TimeoutError) as exc:
+            await Asks(agent, clock=_clock).text("converse.reply", "secret", "private question")
+    assert exc.value is failure
+    messages = [record.getMessage() for record in caplog.records if record.name == "ppma.core.asking"]
+    assert len(messages) == 1
+    assert "core ask failed task=converse.reply wall_s=" in messages[0]
+    assert "error_type=TimeoutError" in messages[0]
+    assert "private" not in messages[0]
