@@ -31,7 +31,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.params import Depends
 from fastapi.responses import JSONResponse
 
-from ppma.api.import_jobs import SOURCE_PREFIX, superseded
+from ppma.api.import_jobs import SOURCE_PREFIX, offers
 from ppma.api.import_jobs import job as _job
 from ppma.api.local import LOCAL_SPACE
 from ppma.core.commit import PPMA_VERSION
@@ -161,6 +161,9 @@ def imports_router(dependencies: Sequence[Depends]) -> APIRouter:
     registered: set[int] = set()
     uploading: dict[str, asyncio.Lock] = {}
     registering = asyncio.Lock()
+    # #611: read-again import id → the import it reads again, per space. Lets the old import stop
+    # offering before the new session's record exists; after a restart the kept files decide.
+    again_of: dict[str, dict[str, str]] = {}
 
     @router.get("/_local/imports/formats")
     async def formats() -> list[dict[str, Any]]:
@@ -174,15 +177,20 @@ def imports_router(dependencies: Sequence[Depends]) -> APIRouter:
             for import_id, record in await views.import_sessions(space)
             if record.get("started_app") == IMPORTER
         ]
-        files: dict[str, list[ResourceRef] | None] = {}
         for job in sessions:
             job["sensitivity"] = await views.import_label(space, job["import_id"])
-            files[job["import_id"]] = await views.import_items(space, job["import_id"])
-        # #611: once the same files were read again, only the newer import may offer it.
-        again = superseded(sessions, files)
-        for job in sessions:
-            if job["import_id"] in again:
-                job["can_read_again"] = False
+        # #611: once the same files were read again, only the newer import may offer it. The
+        # files are read only when something offers, and only of it and the imports after it.
+        candidates = [job for job in sessions if job["can_read_again"]]
+        if candidates:
+            oldest = min(str(job["created_at"] or "") for job in candidates)
+            files: dict[str, list[ResourceRef] | None] = {}
+            for job in sessions:
+                if job["can_read_again"] or str(job["created_at"] or "") > oldest:
+                    files[job["import_id"]] = await views.import_items(space, job["import_id"])
+            offered = offers(sessions, files, again_of.get(space, {}))
+            for job in candidates:
+                job["can_read_again"] = job["import_id"] in offered
         sessions.sort(key=lambda job: str(job["created_at"] or ""), reverse=True)
         return JSONResponse(sessions, headers={"Cache-Control": "no-store"})
 
@@ -213,6 +221,7 @@ def imports_router(dependencies: Sequence[Depends]) -> APIRouter:
                 if sensitivity is not None
                 else await views.import_label(space, import_id),
             )
+            again_of.setdefault(space, {})[str(job["import_id"])] = import_id
         return JSONResponse(job, status_code=202, headers={"Cache-Control": "no-store"})
 
     @router.post("/_local/imports", status_code=202)

@@ -5,8 +5,9 @@ Its ``detail`` is written for the owner: how much PPMA learned from the files, a
 its agent did not read, why in plain words (an engine refusal names the kinds of details the agent
 may not see). The Core's own failure text is kept in ``reasons``.
 
-``superseded`` says which imports were read again later: reading again posts a new session for the
-same kept files, so only the newest import of those files may offer to read them again (#611).
+Reading again posts a new session for the
+same kept files, so only the newest import of those files may offer to read them again (#611);
+``offers`` says which ones may.
 """
 
 import re
@@ -36,7 +37,9 @@ def _words(items: Sequence[str], word: str = "and") -> str:
 def _parts(numbers: Sequence[int], total: int) -> str:
     shown = sorted(set(numbers))
     noun = "part" if len(shown) == 1 else "parts"
-    return f"{noun} {_words([str(n) for n in shown])} of {total}" if total else noun
+    if not shown:
+        return "some parts"
+    return f"{noun} {_words([str(n) for n in shown])}" + (f" of {total}" if total else "")
 
 
 def _why(failures: Sequence[str], total: int) -> str:
@@ -57,7 +60,7 @@ def _why(failures: Sequence[str], total: int) -> str:
             loose += 1
     sentences = []
     for (engine, labels), numbers in refused.items():
-        skipped = _parts([n for n in numbers if n], total) if any(numbers) else "some parts"
+        skipped = _parts([n for n in numbers if n], total)
         sentences.append(
             f"PPMA's agent ({engine}) may not see {_words(labels, 'or')} details, so PPMA "
             f"skipped {skipped} of these files. Nothing was sent."
@@ -65,8 +68,12 @@ def _why(failures: Sequence[str], total: int) -> str:
     if other:
         skipped = _parts(other, total)
         sentences.append(f"PPMA's agent could not read {skipped}: it ran into an error.")
-    if loose and not sentences:
-        sentences.append("PPMA's agent could not read these files: it ran into an error.")
+    if loose:
+        sentences.append(
+            "Then the import stopped on an error."
+            if sentences
+            else "PPMA's agent could not read these files: it ran into an error."
+        )
     return " ".join(sentences)
 
 
@@ -77,7 +84,7 @@ def job(import_id: str, record: dict[str, Any]) -> dict[str, Any]:
     failures = [str(f) for f in record.get("failures") or []]
     if status == "closed":
         state, events = "done", record.get("events")
-        detail = _things(int(record.get("entries_created", 0)))
+        detail = _things(int(record.get("entries_created") or 0))
         if failures:
             detail = f"{detail} {_why(failures, len(chunks))}"
     elif status == "failed":
@@ -102,38 +109,48 @@ def job(import_id: str, record: dict[str, Any]) -> dict[str, Any]:
         "created_at": record.get("started_at"),
         "finished_at": record.get("closed_at"),
         # #530: parts that could not be read (an engine refused them, say) can be read again;
-        # #611: unless the same files were read again since (see ``superseded``).
+        # #611: unless the same files were read again since (see ``offers``).
         "can_read_again": state in ("done", "failed") and bool(failures),
     }
 
 
-def superseded(
-    jobs: Sequence[dict[str, Any]], files: Mapping[str, Sequence[ResourceRef] | None]
+def offers(
+    jobs: Sequence[dict[str, Any]],
+    files: Mapping[str, Sequence[ResourceRef] | None],
+    again_of: Mapping[str, str],
 ) -> set[str]:
-    """The ids of the imports whose files a later import read again (#611).
+    """The ids of the imports that may offer to read their files again (#530, #611).
 
-    Two imports hold the same files when their kept files (``files``: the ``import.item``
-    resources, by URI) are the same set; while either one is not split into parts yet, when they
-    list the same file names. Only the newest import of a set of files may offer to read them
-    again, so a read-again's card goes away at once and comes back only if that read fails too.
+    An import with parts that could not be read offers it while it has kept files (``files``:
+    its ``import.item`` resources) and no later import holds the same files: the same set of
+    ``files://`` URIs, or a read-again of it (``again_of``: new import id → the import read again)
+    that is still on its way or has files of its own. So reading again moves the offer to the new
+    import at once, and the offer comes back only if that read fails too. A read-again that ended
+    before it was split into parts has no files to read again, so the import it read stays the one
+    that offers.
     """
+    by_id = {str(item["import_id"]): item for item in jobs}
 
-    def key(item: dict[str, Any]) -> tuple[str, ...] | None:
-        refs = files.get(str(item["import_id"]))
+    def key(import_id: str) -> tuple[str, ...] | None:
+        refs = files.get(import_id)
         return tuple(sorted(ref.uri for ref in refs)) if refs else None
 
-    ordered = sorted(jobs, key=lambda item: str(item.get("created_at") or ""))
+    def replaces(newer: str, older: str) -> bool:
+        if again_of.get(newer) == older:
+            item = by_id.get(newer)
+            ended = item is not None and item["status"] in ("done", "failed")
+            return not ended or key(newer) is not None
+        mine, theirs = key(older), key(newer)
+        later = str(by_id[newer].get("created_at") or "") > str(
+            by_id[older].get("created_at") or ""
+        )
+        return later and mine is not None and mine == theirs
+
     found: set[str] = set()
-    for index, older in enumerate(ordered):
-        mine = key(older)
-        for newer in ordered[index + 1 :]:
-            theirs = key(newer)
-            same = (
-                mine == theirs
-                if mine is not None and theirs is not None
-                else older["file_name"] == newer["file_name"]
-            )
-            if same:
-                found.add(str(older["import_id"]))
-                break
+    for import_id, item in by_id.items():
+        if not item["can_read_again"] or key(import_id) is None:
+            continue
+        newer = {*by_id, *(new for new, old in again_of.items() if old == import_id)}
+        if not any(replaces(other, import_id) for other in newer - {import_id}):
+            found.add(import_id)
     return found

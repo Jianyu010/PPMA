@@ -183,10 +183,12 @@ ImportJob    { import_id, file_name, format_id, status: queued | importing | don
   health or personal details, so PPMA skipped part 1 of 1 of these files. Nothing was sent.").
   `reasons` keeps the Core's own failure text (the GUI shows it on hover).
 - **Read again** (#530, #611): `can_read_again` is true for a `done` or `failed` import with parts
-  that could not be read, unless a later import holds the same files (the same set of kept
-  `files://` URIs; while either is not split into parts yet, the same file names). So reading
-  again moves the offer to the new import at once, and it is offered again only if that read
-  fails too. The home card hides a row as soon as *Read again* is pressed and shows a one-line
+  that could not be read and kept files, unless a later import holds the same files (the same
+  set of kept `files://` URIs) or reads it again (the server notes each read-again it posts, so
+  the offer moves before the new session is even recorded). So reading again moves the offer to
+  the new import at once, and it is offered again only if that read fails too; a read-again that
+  ended before it was split into parts leaves the offer on the import it read. The files are
+  looked up only while some import offers. The home card hides a row as soon as *Read again* is pressed and shows a one-line
   status; a failed request brings the row back.
 - Refused before anything is posted: a file PPMA can't read (`415`), a file over 20 MB, more
   than 98 files or an upload over 100 MB (`413`). The `detail` names the file. Uploads to one

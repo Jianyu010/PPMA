@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from ppma.api.import_jobs import job, superseded
+from ppma.api.import_jobs import job, offers
 from ppma_contracts.envelope import ResourceRef
 
 REFUSED = (
@@ -60,15 +60,44 @@ def _ref(digest: str) -> ResourceRef:
     return ResourceRef(uri=f"files://sha256/{digest}", mime_type="application/json")
 
 
+def _job(import_id: str, hour: int, status: str = "done", offer: bool = True) -> dict[str, Any]:
+    return {
+        "import_id": import_id,
+        "file_name": "a.json",
+        "status": status,
+        "created_at": f"2026-10-18T{hour:02d}:00:00+00:00",
+        "can_read_again": offer,
+    }
+
+
 def test_only_the_newest_import_of_the_same_files_offers_to_read_them_again() -> None:
-    jobs = [
-        {"import_id": "old", "file_name": "a.json", "created_at": "2026-10-18T09:00:00+00:00"},
-        {"import_id": "new", "file_name": "a.json", "created_at": "2026-10-18T10:00:00+00:00"},
-        {"import_id": "other", "file_name": "b.json", "created_at": "2026-10-18T11:00:00+00:00"},
-    ]
-    files = {"old": [_ref("aa")], "new": [_ref("aa")], "other": [_ref("bb")]}
-    assert superseded(jobs, files) == {"old"}
+    jobs = [_job("old", 9), _job("new", 10)]
+    assert offers(jobs, {"old": [_ref("aa")], "new": [_ref("aa")]}, {}) == {"new"}
     # A same-named file with other content is a different import.
-    assert superseded(jobs, {**files, "new": [_ref("cc")]}) == set()
-    # A read-again not split into parts yet already takes the offer over, by its file names.
-    assert superseded(jobs, {**files, "new": None}) == {"old"}
+    assert offers(jobs, {"old": [_ref("aa")], "new": [_ref("cc")]}, {}) == {"old", "new"}
+    # Read-again that went through: neither offers.
+    done = [_job("old", 9), _job("new", 10, offer=False)]
+    assert offers(done, {"old": [_ref("aa")], "new": [_ref("aa")]}, {}) == set()
+
+
+def test_a_read_again_takes_the_offer_over_before_its_session_is_recorded() -> None:
+    files = {"old": [_ref("aa")]}
+    assert offers([_job("old", 9)], files, {"new": "old"}) == set()
+    queued = [_job("old", 9), _job("new", 10, status="queued", offer=False)]
+    assert offers(queued, {**files, "new": None}, {"new": "old"}) == set()
+
+
+def test_a_read_again_that_ended_with_no_files_leaves_the_offer_where_it_was() -> None:
+    jobs = [_job("old", 9), _job("new", 10, status="failed")]
+    assert offers(jobs, {"old": [_ref("aa")], "new": None}, {"new": "old"}) == {"old"}
+    # An import with no kept files has nothing to read again.
+    assert offers([_job("old", 9)], {"old": None}, {}) == set()
+
+
+def test_mixed_and_unnumbered_failures_are_all_said() -> None:
+    failures = [REFUSED, "the batch failed for good"]
+    seen = job("01A", {"status": "failed", "chunks": [["a"]], "failures": failures})
+    assert seen["detail"].endswith("Nothing was sent. Then the import stopped on an error.")
+    no_chunks = job("01A", {"status": "failed", "failures": ["chunk 2: boom"]})
+    assert no_chunks["detail"] == "PPMA's agent could not read part 2: it ran into an error."
+    assert job("01A", _closed(entries_created=None))["detail"].startswith("PPMA learned nothing")
