@@ -226,7 +226,7 @@ class Lane:
                     "lane dequeued lane=%s trigger=%s token=%s wait_s=%.3f",
                     self._name,
                     type(item.trigger).__name__,
-                    _trigger_token(item.trigger),
+                    _trigger_token(item.trigger) or "none",
                     wait_s,
                 )
         except Exception:
