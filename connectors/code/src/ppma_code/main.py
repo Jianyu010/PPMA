@@ -19,6 +19,7 @@ from typing import Any
 
 import uvicorn
 from fastapi import FastAPI
+from keyring.errors import KeyringError
 from ppma_bridge.client import ContractClient
 from ppma_bridge.local import DEFAULT_SPACE
 from ppma_bridge.sdk import AppRuntime, SystemClock
@@ -151,7 +152,10 @@ def main() -> None:
         token = sys.stdin.readline().strip()
         if not token:
             sys.exit("No token on stdin; try `gh auth token | ppma-code --set-token`.")
-        credentials.set_token(token)
+        try:
+            credentials.set_token(token)
+        except KeyringError as exc:
+            sys.exit(f"Could not save the token: no usable keyring ({type(exc).__name__}).")
         print("Saved the GitHub token in the keyring.")
         return
     if args.forget_token:

@@ -237,17 +237,35 @@ class CodeApp:
         return await self.confirm_pending()
 
     async def confirm_pending(self) -> int:
-        """Show each new asked command once; return how many dialogs were shown."""
+        """Show each asked command not on screen yet; return how many dialogs were shown.
+
+        Only a decision (Allow or Don't allow) settles a command. A dialog closed without a
+        choice, timed out, not showable or failing in any other way leaves it asked, and it is
+        shown again on a later pass until the SDK expires it. Ids no longer pending are forgotten.
+        """
+        pending = self.runtime.pending_confirmations()
+        self._shown &= {item.command_id for item in pending}
         shown = 0
-        for pending in self.runtime.pending_confirmations():
-            if pending.command_id in self._shown:
+        for item in pending:
+            if item.command_id in self._shown:
                 continue
-            self._shown.add(pending.command_id)
+            self._shown.add(item.command_id)
             shown += 1
-            await self._ask(pending)
+            try:
+                decided = await self._ask(item)
+            except KeyError:
+                # It expired (or was answered elsewhere) while the dialog was open.
+                logger.info("Confirmation %s was no longer pending.", item.command_id)
+                continue
+            except Exception:
+                logger.exception("Asking about %s failed; asking again later.", item.command_id)
+                decided = False
+            if not decided:
+                self._shown.discard(item.command_id)
         return shown
 
-    async def _ask(self, pending: Confirmation) -> None:
+    async def _ask(self, pending: Confirmation) -> bool:
+        """Show one confirmation; ``True`` when the person decided and the runtime has it."""
         tool = MANIFEST.tool(pending.tool)
         description = tool.description if tool is not None else pending.tool
         title = f"PPMA wants to: {description}"
@@ -263,13 +281,14 @@ class CodeApp:
             )
         except NoAnswer:
             # Timed out (a dialog waits at most an hour) or no dialogs here: nobody answered.
-            # Show it again on a later pass; the SDK expires it at its deadline.
-            self._shown.discard(pending.command_id)
-            return
+            return False
         if answer == "Allow":
             await self.runtime.confirm(pending.command_id, accept)
-        elif answer == "Don't allow":
+            return True
+        if answer == "Don't allow":
             await self.runtime.confirm(pending.command_id, reject)
+            return True
+        return False  # closed without a choice: silence is not a refusal
 
     def _seconds_left(self, expires_at: datetime | None) -> float:
         if expires_at is None:
