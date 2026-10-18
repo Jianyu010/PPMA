@@ -91,7 +91,8 @@ def test_unstamped_nested_content_fails_closed_without_request_stamp() -> None:
     engine = FakeAgent({"ingest.extract": "ok"})
     agent = ClearedAgent(engine, EngineTrust.of(TrustLevel.CLOUD))
     request = replace(
-        _request(None), context=(ContextBlock("UNKNOWN", "SECRET"),),
+        _request(None),
+        context=(ContextBlock("UNKNOWN", "SECRET"),),
     )
     with pytest.raises(NotClearedError) as raised:
         asyncio.run(agent.ask(request))
