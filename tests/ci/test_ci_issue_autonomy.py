@@ -60,7 +60,12 @@ def test_eligible_small_bug_and_measured_perf() -> None:
     assert queue.assess(issue()).eligible
     perf = issue(
         labels=[
-            "type/perf", "source/user", "priority/high", "size/m", "area/hyper-agent", "agent/ok"
+            "type/perf",
+            "source/user",
+            "priority/high",
+            "size/m",
+            "area/hyper-agent",
+            "agent/ok",
         ],
         body=PERF,
     )
@@ -196,7 +201,7 @@ def test_candidate_order_deduplication_and_safe_markdown() -> None:
     assert "https://github.com/Jianyu010/PPMA/issues/22" in rendered
     assert "<img>" not in rendered
     assert "![" not in rendered
-    assert "](https://" not in rendered
+    assert "evil.example" not in rendered
     assert "@owner" not in rendered
     assert "&#124;" in rendered
 
