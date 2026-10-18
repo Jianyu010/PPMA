@@ -707,19 +707,16 @@ export function renderApps(root) {
 
   const loadFolders = async (appId) => {
     let folders = null;
-    let message = null;
     try {
       folders = await apps.folders(appId);
-    } catch (error) {
-      // 404: this app has no folders PPMA can change; 503: it isn't running, and an app that
-      // never had folders answers the same then. Either way the section stays away.
-      if (!(error instanceof PpmaError && (error.status === 404 || error.status === 503))) {
-        message = describe(error);
-      }
+    } catch {
+      // No folders to show: the app has none PPMA can change (404), or it can't be reached now
+      // (stopped, crashed, slow), which an app that never had folders cannot be told apart
+      // from. Either way the section stays away; only a failed edit says why.
     }
     if (!stillSelected(appId)) return;
     state.folders = folders;
-    state.folderMessage = message;
+    state.folderMessage = null;
     draw();
   };
 
