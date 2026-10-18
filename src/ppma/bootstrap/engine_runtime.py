@@ -645,9 +645,7 @@ class EngineManager:
                         _model_ready, config["base_url"], config["model"], key
                     )
             else:
-                result = await asyncio.to_thread(
-                    _cli_ready, config["kind"], self.path.parent
-                )
+                result = await asyncio.to_thread(_cli_ready, config["kind"], self.path.parent)
         except Exception:
             result = (False, "Readiness probe failed")
         with self._guard:
