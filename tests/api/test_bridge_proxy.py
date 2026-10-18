@@ -174,3 +174,18 @@ async def test_connector_downloads_report_their_state_and_name_download_refusals
         assert refused.value.status == status
         assert words in str(refused.value)
         assert "token" not in str(refused.value)
+
+
+@pytest.mark.anyio
+async def test_removing_during_a_sign_in_names_why() -> None:
+    async def endpoint() -> tuple[str, str]:
+        return "http://127.0.0.1:8787", "host-key"
+
+    proxy = BridgeProxy(
+        endpoint,
+        transport=httpx.MockTransport(lambda _: httpx.Response(423, json={"detail": "daemon"})),
+    )
+    with pytest.raises(BridgeError) as refused:
+        await proxy.remove_connector("gcal")
+    assert refused.value.status == 423
+    assert str(refused.value).startswith("A sign-in to this connector is still running.")

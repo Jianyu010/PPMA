@@ -102,7 +102,7 @@ def test_a_sign_in_the_bridge_stops_answering_for_is_shown_unreachable() -> None
     assert json.loads(result.stdout) == {
         "firstMiss": ["waiting", 0],
         "justBefore": "waiting",
-        "lost": ["unreachable", None, False],
+        "lost": ["unreachable", None, True],
         "lostIsNotWatched": 0,
         "reset": None,
         "afterReset": ["waiting", 12000],

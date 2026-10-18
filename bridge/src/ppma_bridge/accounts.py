@@ -107,6 +107,11 @@ class Accounts:
             )
         return AccountStatus(app=app, state="none", has_client=has_client)
 
+    def signing_in(self, app: str) -> bool:
+        """Whether a sign-in to this connector is still running."""
+        job = self.jobs.get(app)
+        return job is not None and job.task is not None and not job.task.done()
+
     async def connect(self, app: str, request: AccountRequest) -> AccountStatus:
         """Check what can be checked now, then start the sign-in and say it is waiting."""
         self._known(app)
