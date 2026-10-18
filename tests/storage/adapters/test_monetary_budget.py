@@ -300,10 +300,14 @@ def test_sqlite_lock_cancellation_does_not_drop_reservation(
 
     original = SqliteMonetaryBudget._sync_reserve
     entered = threading.Event()
+    finished = threading.Event()
 
     def synchronized_reserve(conn: sqlite3.Connection, *args: Any) -> MoneyReservation:
         entered.set()
-        return original(conn, *args)
+        try:
+            return original(conn, *args)
+        finally:
+            finished.set()
 
     monkeypatch.setattr(SqliteMonetaryBudget, "_sync_reserve", staticmethod(synchronized_reserve))
 
@@ -319,6 +323,7 @@ def test_sqlite_lock_cancellation_does_not_drop_reservation(
                 await pending
             holder.execute("COMMIT")
             holder.close()
+            assert await asyncio.wait_for(asyncio.to_thread(finished.wait), timeout=5)
         async with SqliteMonetaryBudget(path) as recovered:
             attempt = await recovered.get("a")
             assert attempt is not None
@@ -328,3 +333,27 @@ def test_sqlite_lock_cancellation_does_not_drop_reservation(
             assert balance.available == 10
 
     asyncio.run(scenario())
+
+
+def test_connection_with_sqlite_row_factory_admits_existing_limits(tmp_path: Path) -> None:
+    """Injected SQLite Row must compare ceiling values, not row objects against tuples."""
+    import sqlite3
+
+    path = str(tmp_path / "ppma.sqlite")
+    connection = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+    connection.row_factory = sqlite3.Row
+
+    async def scenario() -> None:
+        async with SqliteMonetaryBudget(connection=connection) as ledger:
+            first = await _reserve(ledger, "a", amount=30)
+            assert first.status == "pending"
+            second = await _reserve(ledger, "b", amount=30)
+            assert second.status == "pending"
+            balance = await ledger.daily("s1", at=NOW)
+            assert balance is not None
+            assert balance.pending == 60
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        connection.close()
