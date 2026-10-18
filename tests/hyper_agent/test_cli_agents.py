@@ -250,11 +250,7 @@ async def test_cli_callback_error_remains_fatal_if_runner_swallows_it() -> None:
     [
         (b'{"type":[]}', "invalid event"),
         (
-            b'{"type":"tool.stdout","payload":'
-            + b"[" * 10_000
-            + b"0"
-            + b"]" * 10_000
-            + b"}",
+            b'{"type":"tool.stdout","payload":' + b"[" * 10_000 + b"0" + b"]" * 10_000 + b"}",
             "invalid JSONL response",
         ),
     ],
