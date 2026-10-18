@@ -126,7 +126,7 @@ labels describe state.
 | `area/storage` | `src/ppma/storage` (ports, SQLite, backup) |
 | `area/hyper-agent` | `src/ppma/hyper_agent` (`ask`, engines, call policy, trust) |
 | `area/bridge` | `bridge/` (ppma-bridge, App SDK) |
-| `area/connectors` | `connectors/*` (eventkit, gcal, gmail, code; notify was removed, #629) |
+| `area/connectors` | `connectors/*` (eventkit, gcal, gmail, notify, code) |
 | `area/contracts` | `contracts/`, `conformance/`, `docs/contract.md` |
 | `area/desktop` | `desktop/`, `scripts/install.*`, the app shell |
 

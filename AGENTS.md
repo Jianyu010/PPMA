@@ -622,13 +622,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `ppma_bridge.sdk.dialogs` (`DesktopAsker`, `osascript` fallback); the connectors' copies are gone.
   `Confirmation`/`Question` carry `decision_id` and `space`. notify retires once the inbox lands
   (#629). No contract change.
-- 2026-10-18 — **The inbox is announced; notify is gone (#629, ADR-0038 point 4)**: the desktop
+- 2026-10-18 — **The desktop app announces the inbox (#629, ADR-0038 point 4)**: the desktop
   app reads `/_local/feed` as the owner every 5 s (`desktop/inbox.js`) and shows each new open
   question or delivered notice once as a PPMA notification (the newest item seen per space is kept
   in `~/.local/share/ppma-desktop/inbox-seen.json`, so a restart repeats nothing); a click opens
   the window at that card. A notification never answers: the feed owns the one
-  answer per command. `connectors/notify` (#548) is removed; `ui.*` to PPMA itself go to the
-  `inbox` app. No contract change.
+  answer per command. This replaces the `notify` connector (#548; removed in #650). No contract
+  change.
 - 2026-10-18 — **The ppma-gate hook is in the repo (#624)**: `tools/ci/gate-job-started` is the
   job-started hook of the `ppma-gate` runners (it admits only named workflows at `refs/heads/main`
   and contracts releases). A workflow that moves onto `ppma-gate` must be listed there, and the file

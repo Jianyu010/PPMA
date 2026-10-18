@@ -50,7 +50,7 @@ OS surface, or to keep it as a standalone app.
    **Done (#629, 2026-10-18):** `desktop/inbox.js` reads `/_local/feed` as the owner every 5 s
    and announces each new open question or delivered notice once (the newest item seen is kept
    per space in `~/.local/share/ppma-desktop/inbox-seen.json`, so a restart repeats nothing); a
-   click opens PPMA at that item. `connectors/notify` is removed.
+   click opens PPMA at that item. `connectors/notify` is removed in #650.
 5. **App-side confirmations stay the app's.** When an app's execution policy says "ask", the app
    asks (ARCHITECTURE.md, the execution policy is app-side). A connector without a window of its
    own borrows the desktop app's question window, which names the app ("From Code").
@@ -68,5 +68,5 @@ nothing needs that setup.
 - One copy of the dialog code to fix; the three connectors' `dialogs.py` and tests are gone.
 - The notices token is a second local secret. It sits beside the setup token's rules: loopback
   only, file mode 0600, one per run, compared in constant time.
-- Follow-ups: #552 (asked
+- Follow-ups: notify's removal (#650); #552 (asked
   commands nobody answers) can build on the shared asker.

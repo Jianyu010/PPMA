@@ -151,7 +151,7 @@ FeedItem { id, kind: notification | question | brief, title, body,
   kept per space, so a restart repeats nothing; more than three at once become two and "N more").
   A click opens the window and tells the page the item's id over IPC (`ppmaShell.onOpenItem`), and
   the feed scrolls to that card. The notification never answers: the feed is the one place a question is answered.
-  This replaces the `notify` connector (#548), which is removed.
+  This replaces the `notify` connector (#548), which #650 removes.
 
 ### 3.4 Imports — built into PPMA (#345, #354)
 
