@@ -376,6 +376,33 @@ def test_same_cap_is_charged_once_through_intermediate_trust_wrapper() -> None:
     assert cap.render() == {"max_calls": 2, "sent": 1, "refused": 0}
 
 
+def test_nested_custom_retry_cannot_reuse_one_cap_exemption() -> None:
+    """#681 F6: a composite reusing the *same* request must fail closed."""
+
+    class SameRequestRetries:
+        name = "repeat"
+
+        def __init__(self, inner: CappedAgent) -> None:
+            self._inner = inner
+
+        async def ask(self, request: AskRequest) -> AskAnswer:
+            for _ in range(6):
+                result = await self._inner.ask(request)
+            return result
+
+    cap = CallCap(3)
+    engine = _Costly()
+    inner = CappedAgent(engine, cap)
+    outer = CappedAgent(SameRequestRetries(inner), cap)
+    with pytest.raises(BudgetExhaustedError):
+        asyncio.run(outer.ask(_request()))
+    # Unknown composites are not assumed to forward only once; they may be
+    # conservatively double charged but never get unlimited free retries.
+    assert len(engine._inner.requests) == 1
+    assert cap.sent <= cap.max_calls
+    assert cap.refused == 1
+
+
 def test_same_cap_nested_through_retry_policy_counts_each_engine_attempt() -> None:
     """#681 F6: each policy retry pays, even though outer cap is shared."""
     from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent
