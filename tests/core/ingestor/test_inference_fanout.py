@@ -119,12 +119,8 @@ async def test_single_event_fanout_budget(
 
 
 async def test_user_request_skips_gate_but_never_jurisdiction() -> None:
-    ingestor, agent, _ = build(
-        {"ingest.extract": extract(), "ingest.jurisdiction": jurisdiction()}
-    )
-    proposal = await ingestor.ingest(
-        SPACE, user_request(), skip_gate=True, decision_id=DECISION
-    )
+    ingestor, agent, _ = build({"ingest.extract": extract(), "ingest.jurisdiction": jurisdiction()})
+    proposal = await ingestor.ingest(SPACE, user_request(), skip_gate=True, decision_id=DECISION)
     assert tasks(agent) == ["ingest.extract", "ingest.jurisdiction"]
     assert proposal.cost.calls == 2
     assert proposal.skipped is None
