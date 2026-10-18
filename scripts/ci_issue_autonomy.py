@@ -200,6 +200,7 @@ def render_markdown(issues: list[dict[str, Any]], repo: str, max_results: int) -
         num = issue["number"]
         title = str(issue.get("title") or "")[:140]
         title = html.escape(" ".join(title.split()).replace("@", "(at)"), quote=True)
+        title = re.sub(r"[\[\]!*()]", " ", title)
         title = title.replace("|", "&#124;").replace(chr(96), "&#96;")
         labels = set(_labels(issue))
         priority = next(n for n in ALLOWED_PRIORITIES if n in labels)
