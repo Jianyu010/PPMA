@@ -68,3 +68,5 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
 
 Tests run offline (`connectors/code/tests`): real temp Git repos, a fake GitHub behind an
 `httpx.MockTransport`, and a fake PPMA backend for the App SDK runtime.
+
+<!-- Live check of the draft-review tool (throwaway PR, never merged). -->
