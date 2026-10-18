@@ -117,7 +117,10 @@ def _cli_models(kind: str, hidden: Path) -> tuple[list[str], str]:
     names: list[str] = []
     for raw in result.stdout.decode("utf-8", errors="replace").splitlines():
         name = raw.strip()
-        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}/[A-Za-z0-9][A-Za-z0-9_./:-]{0,159}", name):
+        if re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}/[A-Za-z0-9][A-Za-z0-9_./:-]{0,159}",
+            name,
+        ):
             if name not in names:
                 names.append(name)
         if len(names) >= 100:
