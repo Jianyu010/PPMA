@@ -21,6 +21,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-18 — **Auto-label new issues (#616)**: `auto-label.yml` (on `issues: opened`, or by hand
+  for one issue) asks a model on the ppma-gate runner for labels; `scripts/ci_autolabel.py`
+  validates them (manifest `type/source/priority/area/size` only, never `agent/*`, `blocker` or
+  `priority/critical`, `priority/medium` by default, human-labeled issues skipped), applies them,
+  posts one comment and clears `status/triage`. Repository variable `AUTOLABEL_MODE`:
+  `apply` (default), `suggest` or `off`.
 - 2026-10-18 — **Labeling standard (#598)**: `LABELING.md` defines the label axes (`type/*`,
   `source/*`, `priority/*`, optional `area/*`, `size/*`, `agent/*`, `status/*`, and PR labels
   `pr/*`, `gate/*-failed`). `label-lint.yml` enforces them on issues (`status/triage`);
