@@ -1045,8 +1045,9 @@ failure locally with the same target.
   variable) turns it off.
 - **CI protocol for agents: never skip CI** (#556). Every agent, on every PR:
   1. Runs `make check` locally before pushing. Never `--no-verify`, never skip, xfail or delete a
-     failing test, never add an import-linter ignore (§4: none at all), and a `# type: ignore[code]`
-     only with a reason comment (§11).
+     failing test, never add an import-linter ignore (§4; the one existing `ignore_imports`, which
+     lets `ppma.core.commit` reach the write port, *is* invariant 3 and stays), and a
+     `# type: ignore[code]` only with a reason comment (§11).
   2. Converts the PR from draft to "Ready for review" so tier 1 runs (drafts get no CI); this is
      not the `ready` label, which only a maintainer adds. Then waits for tier 1. A red
      check is a real failure: reproduce it with its `make` target and fix it. A missing or pending
