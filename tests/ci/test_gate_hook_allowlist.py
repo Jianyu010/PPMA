@@ -29,8 +29,11 @@ def test_every_ppma_gate_workflow_is_allowlisted() -> None:
     )
 
 
-def test_allowlist_names_only_existing_workflows_and_only_main_or_release_tags() -> None:
+def test_allowlist_names_only_existing_workflows_and_only_main() -> None:
+    """These workflows run main's code on non-tag triggers: `refs/heads/main` is the one ref."""
     text = HOOK.read_text(encoding="utf-8")
     assert _allowed() <= {p.name for p in WORKFLOWS.glob("*.yml")}
-    refs = re.findall(r'\.yml@(refs/\S+?)"', text)
-    assert all(r == "refs/heads/main" or r == "refs/tags/contracts-v" for r in refs)
+    assert set(re.findall(r'\.yml@(refs/[^")\s]+)"', text)) == {"refs/heads/main"}
+    for name in _allowed():
+        source = (WORKFLOWS / name).read_text(encoding="utf-8")
+        assert not re.search(r"(?m)^\s+tags:", source), f"{name} triggers on tags"
