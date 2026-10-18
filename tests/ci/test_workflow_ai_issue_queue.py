@@ -10,7 +10,8 @@ def test_daily_queue_is_read_only_and_runs_trusted_main_only() -> None:
     assert 'cron: "0 0 * * *"' in workflow
     assert "runs-on: ubuntu-latest" in workflow
     assert "github.ref == 'refs/heads/main'" in workflow
-    assert "issues: read" in workflow and "contents: read" in workflow
+    assert "issues: read" in workflow
+    assert "contents: read" in workflow
     assert "issues: write" not in workflow and "contents: write" not in workflow
     assert "pull-requests: write" not in workflow
     assert "pull_request_target:" not in workflow
