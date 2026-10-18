@@ -68,6 +68,31 @@ def test_eligible_small_bug_and_measured_perf() -> None:
     assert queue.assess(issue(labels=[*names(issue()), "type/perf"], body=BUG + PERF)).eligible
 
 
+def test_perf_accepts_common_time_and_size_units() -> None:
+    perf_labels = [
+        "type/perf",
+        "source/user",
+        "priority/medium",
+        "size/s",
+        "area/api",
+        "agent/ok",
+    ]
+    for baseline, target in [
+        ("780 milliseconds", "200 milliseconds"),
+        ("3 minutes", "30 seconds"),
+        ("500 ns", "200 ns"),
+        ("2 KB", "1 KB"),
+        ("50%", "20%"),
+    ]:
+        evidence = PERF.replace("780 ms", baseline).replace("200 ms", target)
+        assert queue.assess(issue(labels=perf_labels, body=evidence)).eligible
+    evidence = PERF.replace("780 ms", "780").replace("200 ms", "200")
+    assert_rejected(
+        issue(labels=perf_labels, body=evidence),
+        "missing-measured-baseline-or-target",
+    )
+
+
 @pytest.mark.parametrize(
     ("extra", "reason"),
     [
