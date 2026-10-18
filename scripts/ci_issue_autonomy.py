@@ -194,12 +194,12 @@ def render_markdown(issues: list[dict[str, Any]], repo: str, max_results: int) -
         "",
     ]
     if not selected:
-        return "\n".join(rows + ["No eligible issues today.\n"])
+        return "\n".join([*rows, "No eligible issues today.\n"])
     rows.extend(["| Issue | Title | Priority | Size |", "|---|---|---|---|"])
     for issue in selected:
         num = issue["number"]
         title = str(issue.get("title") or "")[:140]
-        title = html.escape(" ".join(title.split()).replace("@", "＠"), quote=True)
+        title = html.escape(" ".join(title.split()).replace("@", "(at)"), quote=True)
         title = title.replace("|", "&#124;").replace(chr(96), "&#96;")
         labels = set(_labels(issue))
         priority = next(n for n in ALLOWED_PRIORITIES if n in labels)
@@ -232,7 +232,10 @@ def main(argv: list[str] | None = None) -> int:
             issues = fetch_opted_in(args.repo, os.environ.get("GITHUB_TOKEN", ""))
         selected = candidates(issues)[: args.max_results]
         if args.format == "json":
-            compact = [{"number": item["number"], "title": item.get("title", "")} for item in selected]
+            compact = [
+                {"number": item["number"], "title": item.get("title", "")}
+                for item in selected
+            ]
             print(json.dumps(compact))
         else:
             if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.repo):
