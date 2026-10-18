@@ -280,6 +280,17 @@ def test_expired_deadline_is_permanent_without_engine_call() -> None:
     clock = _Clock()
     inner = _Flaky()
     request = _request(NOW - timedelta(seconds=1))
-    with pytest.raises(BudgetExhaustedError):
+    with pytest.raises(BudgetExhaustedError) as info:
         asyncio.run(_policy_agent(inner, clock).ask(request))
     assert inner.calls == 0
+    assert info.value.calls == 0
+
+
+def test_zero_seconds_budget_is_permanent_and_does_not_bill_a_call() -> None:
+    clock = _Clock()
+    inner = _Flaky()
+    request = replace(_request(), budget=AskBudget(max_seconds=0.0))
+    with pytest.raises(BudgetExhaustedError) as info:
+        asyncio.run(_policy_agent(inner, clock).ask(request))
+    assert inner.calls == 0
+    assert info.value.calls == 0
