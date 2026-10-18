@@ -603,7 +603,6 @@ def test_cli_kinds_are_accepted_by_config_and_excluded_from_system1(
         manager.update("system1", EngineUpdate(kind="codex"))
 
 
-
 @pytest.mark.parametrize("kind", ["claude-code", "codex", "opencode"])
 def test_cli_model_choice_survives_restart_and_reaches_invocation(
     tmp_path: Path, kind: Kind
