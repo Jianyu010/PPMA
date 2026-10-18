@@ -84,6 +84,7 @@ These are reserved and defined by the contract:
 | `user.correction` | `{text, statement_id?, structured?}` | User asserts something about themselves/project. **User authority: PPMA must accept**, then propagate. |
 | `user.request` | `{text, resources?}` | Explicit user ask. PPMA decides what it becomes (answer, command, dispatch). |
 | `app.status` | `{state, reason, since}` | Upstream availability: `ok`, `degraded` or `disconnected`; `since` is timezone-aware. The authenticated source identifies the app. |
+| `app.holder` | `{work, title?, holder, strength?, who?, offered?, closed?, until?, since?}` | Who holds one piece of the app's work now (ADR-0039): `holder` `user` \| `ppma` \| `other` \| `none` \| `unknown`, `strength` `hard` (default) \| `soft`; `who` only for `other`, `until` only for `soft`. Each report is the work's whole current state; an app that adopts it reports every open item it wants gated, `none` included. A hold caused by PPMA's claim names that command as `causation_id`. The source app is authoritative only for its own `work` URIs. |
 | `policy.changed` | `{tool, threshold, always_ask, pinned}` | User edited an execution-policy entry in the app. |
 | `import.started` | `{import_id, source, expected?}` | Opens an import session (below). `source` says what is imported, free text; `expected` is the item count if known. `correlation_id` = `import_id`. |
 | `import.item` | `{text?}` | Material with no app event type (an uploaded file, a note, an export). The material travels in the envelope's `resources` (`ResourceRef`: URI + media type); `text` is an optional inline note. Inside a session it is a member like an app event and is read by batch intake. |
@@ -132,8 +133,10 @@ AppManifest {
   emits:     [ { type, description, payload_schema, sensitivity? } ],
   tools:     [ { name, description, input_schema, output_schema?,
                  effect: none|create|update|delete|external,
-                 reversible, requires_confirmation, default_threshold } ],
+                 reversible, requires_confirmation, default_threshold,
+                 holding?: claim|release } ],
   resources: [ { uri_template, name, description, mime_type? } ],
+  acts_as?:  user|own_account,
   ui_commands?: [ "ui.notify", … ],
 }
 ```
@@ -146,6 +149,11 @@ AppManifest {
   event type carries, for flow policy (§6a). An event type without one is unlabelled, which PPMA
   treats as `health`, `financial` and `personal` at once: a connector or app that wants its
   data to reach other apps declares it.
+- `holding` (optional) marks a tool that claims a piece of work for PPMA or releases it
+  (ADR-0039). Its args name the work's URI; the app settles a race and answers `rejected` when
+  the claim lost. A holding tool's `effect` is never `none`.
+- `acts_as` (default `user`) says how PPMA's writes appear in the app: with the user's
+  credential (`user`), or as PPMA's own account (`own_account`).
 - `ui_commands` (optional) lists the standard `ui.*` commands the app shows its user. Absent, the
   app takes every one of them. PPMA sends an app no `ui.*` it does not list (it goes to PPMA's own
   inbox instead). The App SDK fills it from the `ui.*` handlers the app registered.

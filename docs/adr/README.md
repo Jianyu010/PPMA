@@ -44,4 +44,4 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0036](0036-intake-reads-app-resources.md) | Intake reads an event's app resources before asking the model | Accepted |
 | [0037](0037-standalone-connectors-install-and-login.md) | Standalone connectors: installed on request, kept running by a LaunchAgent | Proposed |
 | [0038](0038-the-desktop-app-is-ppmas-voice-on-the-computer.md) | The desktop app is PPMA's voice on the computer; notify retires | Accepted |
-| [0039](0039-who-holds-the-work.md) | Who holds the work: holders on commitments, claims, and taking open work | Proposed |
+| [0039](0039-who-holds-the-work.md) | Who holds the work: holders on commitments, claims, and taking open work | Accepted |

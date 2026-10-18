@@ -4,6 +4,12 @@ Semver. While on 0.x, a breaking change bumps the minor version. Consumers must 
 fields and message types (tolerant reader), so additive changes are non-breaking.
 
 ## Unreleased
+Additive (ADR-0039, PPMA#732): who holds the work.
+- `app.holder {work, title?, holder: user | ppma | other | none | unknown, strength?: hard |
+  soft, who?, offered?, closed?, until?, since?}`: an app reports who holds one piece of its work.
+- `ToolDecl.holding` (optional `claim | release`): a tool that claims a piece of work for PPMA
+  or releases it; its `effect` is never `none`.
+- `AppManifest.acts_as` (`user`, default, or `own_account`): how PPMA's writes appear in the app.
 - `AppManifest.ui_commands` (optional list of `ui.*` types, PPMA#738): the standard `ui.*`
   commands the app shows its user. Absent means all of them, as before; PPMA sends an app no
   `ui.*` it does not list. Additive.
