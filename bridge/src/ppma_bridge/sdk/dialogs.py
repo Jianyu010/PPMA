@@ -472,15 +472,15 @@ class MacAsker:
         why: Why | None = None,
         app: str | None = None,
     ) -> str | None:
-        """Show a buttons dialog (at most three); ``None`` when closed before choosing.
+        """Show a buttons dialog; ``None`` when closed before choosing.
 
-        *Ask me later* is added while there is room for a third button.
+        *Ask me later* is always offered: as the third button when there is room, else the
+        choices go to a list dialog with it as the last option.
         """
         labels = [choice.label for choice in choices]
-        if len(labels) > MAX_BUTTONS:
+        if len(labels) >= MAX_BUTTONS:
             return await self.pick(heading, prompt, choices, timeout_s, kind=kind, why=why)
-        if len(labels) < MAX_BUTTONS:
-            labels.append(LATER)
+        labels.append(LATER)
         argv = self.choose_argv(
             KIND_TITLES[kind], dialog_text(heading, prompt, why), labels, timeout_s
         )
@@ -511,9 +511,11 @@ class MacAsker:
         why: Why | None = None,
         app: str | None = None,
     ) -> str | None:
-        """Show a ``choose from list`` dialog; ``None`` when closed before choosing."""
+        """Show a ``choose from list`` dialog, *Ask me later* last; ``None`` when closed."""
         argv = self.pick_argv(
-            KIND_TITLES[kind], dialog_text(heading, prompt, why), [c.label for c in choices]
+            KIND_TITLES[kind],
+            dialog_text(heading, prompt, why),
+            [*(c.label for c in choices), LATER],
         )
         return await self._run(argv, timeout_s)
 

@@ -139,6 +139,24 @@ async def test_more_than_three_choices_become_a_list_on_the_mac(
     choices = [Choice(label) for label in "abcd"]
     assert await MacAsker().choose("Which?", "", choices, 60.0) == "c"
     assert seen[0][2] == PICK_SCRIPT
+    assert seen[0][-5:] == ["a", "b", "c", "d", LATER]
+
+
+async def test_three_choices_fill_the_buttons_so_a_list_keeps_ask_me_later(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Review F3: the fallback always offers *Ask me later*, like the desktop window.
+    seen: list[list[str]] = []
+
+    async def run(self: MacAsker, argv: list[str], timeout_s: float) -> str | None:
+        seen.append(argv)
+        return LATER
+
+    monkeypatch.setattr(MacAsker, "_run", run)
+    choices = [Choice(label) for label in "abc"]
+    assert await MacAsker().choose("Which?", "", choices, 60.0) == LATER
+    assert seen[0][2] == PICK_SCRIPT
+    assert seen[0][-4:] == ["a", "b", "c", LATER]
 
 
 async def test_null_asker_logs_and_can_ask_nothing() -> None:

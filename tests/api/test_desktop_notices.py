@@ -82,6 +82,36 @@ def test_bad_questions_and_notifications_are_refused_or_clamped() -> None:
     assert out[4]["kind"] == "update"
 
 
+def test_too_many_choices_are_refused_not_cut_short() -> None:
+    # Review F2: a 422 sends the connector to its list dialog, which shows every choice.
+    out = _node(
+        """
+        const many = (k) => Array.from({length: k}, (_, i) => ({label: `option ${i}`}));
+        console.log(JSON.stringify([
+          n.parseAsk({heading: "h", choices: many(51)}),
+          n.parseAsk({heading: "h", choices: many(50)}).choices.length,
+        ]));
+        """
+    )
+    assert out == [None, 50]
+
+
+def test_a_discovery_file_that_cannot_be_written_rejects_the_start(tmp_path: Path) -> None:
+    # Review F1: main.js logs "Connector notices are off" instead of hanging on the await.
+    blocker = tmp_path / "file"
+    blocker.write_text("in the way")
+    out = _node(
+        f"""
+        n.startNotices({{
+          discovery: {json.dumps(str(blocker / "ppma-desktop" / "notices.json"))},
+          notify: async () => true, ask: async () => null,
+        }}).then(() => console.log(JSON.stringify("started")),
+                 () => console.log(JSON.stringify("rejected")));
+        """
+    )
+    assert out == "rejected"
+
+
 def test_the_page_shows_the_whole_matter_effects_and_why_and_escapes_everything() -> None:
     hostile = dict(ASK, prompt='<img src=x onerror="alert(1)">')
     html = _node(f"console.log(JSON.stringify(p.askPage(n.parseAsk({json.dumps(hostile)}))));")

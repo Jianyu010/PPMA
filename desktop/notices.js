@@ -27,7 +27,7 @@ const path = require("node:path");
 const DEFAULT_DISCOVERY = path.join(os.homedir(), ".local", "share", "ppma-desktop", "notices.json");
 const MAX_BODY = 256 * 1024;
 const MAX_TIMEOUT_S = 3600;
-const MAX_CHOICES = 12;
+const MAX_CHOICES = 50; // more is refused (422), so the connector falls back to a list dialog
 const KINDS = ["decision", "question", "update", "attention"];
 const KIND_TITLES = {
   decision: "PPMA needs your decision",
@@ -56,7 +56,9 @@ function parseAsk(body) {
     item && typeof item === "object" && text(item.label, 200).trim()
       ? { label: text(item.label, 200).trim(), effect: text(item.effect, 600) }
       : null;
-  const choices = (Array.isArray(body.choices) ? body.choices : []).map(choice).filter(Boolean).slice(0, MAX_CHOICES);
+  const given = Array.isArray(body.choices) ? body.choices : [];
+  if (given.length > MAX_CHOICES) return null; // never drop a choice the person could have picked
+  const choices = given.map(choice).filter(Boolean);
   const freeText = body.free_text === true || choices.length === 0;
   const why = body.why && typeof body.why === "object"
     ? {
@@ -165,7 +167,14 @@ function startNotices({ notify, ask, discovery = DEFAULT_DISCOVERY, host = "127.
     server.once("error", reject);
     server.listen(0, host, () => {
       const { port } = server.address();
-      writeDiscovery(discovery, port, token);
+      try {
+        writeDiscovery(discovery, port, token);
+      } catch (error) {
+        // No file, no connector can find us: stop listening and let the caller say so.
+        server.close();
+        reject(error);
+        return;
+      }
       resolve({
         port,
         token,
