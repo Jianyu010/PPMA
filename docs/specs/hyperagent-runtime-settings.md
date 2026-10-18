@@ -210,7 +210,7 @@ The status request has a five-second cancellation deadline. Turning warnings
 off immediately removes the banner and aborts any in-flight read; changing the
 threshold during a read applies the new level without waiting for the next
 periodic poll. Use **Refresh saved settings** in the model sheet to reload
-provider configuration without discarding unsaved model edits.
+provider configuration without discarding unsaved model edits. A model field never edited in this sheet adopts the new server value on refresh; the refresh action is disabled while a read is outstanding. Deliberately aborted polling requests are not connectivity failures.
 
 The model settings sheet offers **Off**, 10k, 20k (default), 50k and 100k
 tokens. This is a browser-local UI preference; a second browser can have
