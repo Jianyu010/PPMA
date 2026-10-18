@@ -11,6 +11,10 @@ doorbell behind ``POST /v0/spaces/{space}/messages``, as ``inbox``). It **never 
   asked``), a dismissal ``dismissed``; one still open at its ``expires_at`` is ``expired``;
 - anything else (``resources.read``, another app's tool) is ``rejected``: the inbox has nothing.
 
+The owner's request box (#653) is the inbox's one event of its own: ``request`` posts the text as
+a ``user.request`` on the same path, so the Commander wakes with ``came_in: inbox`` and its
+acknowledgement and replies land in the feed. Converse stays answer-only (ADR-0020).
+
 What the feed shows is read back from the Core's records (``Views.feed_items``). The stream is
 read from the start on every server start; a command that already has an outcome is skipped. A
 command whose handling fails is retried (``RETRY_DELAYS``) before the stream moves on, and a
@@ -42,10 +46,12 @@ from ppma_contracts.standard import (
     UI_ASK,
     UI_DELIVER_BRIEF,
     UI_NOTIFY,
+    USER_REQUEST,
     CommandOutcomePayload,
     OutcomePath,
     OutcomeStatus,
     UiAskResult,
+    UserRequestPayload,
 )
 
 logger = logging.getLogger(__name__)
@@ -122,6 +128,20 @@ class Inbox:
             command_id,
             CommandOutcomePayload(status=OutcomeStatus.DISMISSED, path=OutcomePath.ASKED),
         )
+
+    async def request(self, request: UserRequestPayload) -> Message:
+        """Post the owner's request as a ``user.request`` from ``inbox``; the recorded message."""
+        message = Message(
+            id=new_ulid(),
+            kind=Kind.EVENT,
+            type=USER_REQUEST,
+            space=self._space,
+            source=Source(app=INBOX_APP, app_version=PPMA_VERSION),
+            occurred_at=datetime.now(UTC),
+            payload=request.model_dump(mode="json", exclude_defaults=True),
+        )
+        await self._ingest(message)
+        return message
 
     async def wait_open(self, command_id: str, timeout: float = OPEN_WAIT_SECONDS) -> bool:
         """Whether the question is open here, waiting while the follower may still reach it."""
@@ -234,6 +254,9 @@ class Inbox:
             correlation_id=command.correlation_id,
             payload=outcome.model_dump(mode="json", exclude_none=True),
         )
+        await self._ingest(message)
+
+    async def _ingest(self, message: Message) -> None:
         await self._runtime.doorbell.ingest(
             self._space, MessageBatch(messages=[message]), source_app=INBOX_APP
         )

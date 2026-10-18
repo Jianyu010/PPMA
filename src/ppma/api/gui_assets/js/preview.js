@@ -309,6 +309,7 @@ export const feed = {
     emit();
     return clone(item);
   },
+  ask: async (text) => ({ id: null, text, preview: true }),
   why: async (id) => ({
     decision_id: items.find((i) => i.id === id)?.decision_id ?? id,
     rationale:

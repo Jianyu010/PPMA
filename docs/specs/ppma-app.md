@@ -13,7 +13,7 @@ these routes answer with these shapes, and the GUI works with no GUI change.**
 
 | Screen | How you get there | What it does |
 |---|---|---|
-| **Feed** (home) | opening PPMA | PPMA's notices, questions and briefs, newest first, questions that need you on top. Answer, dismiss, "Why?". Empty state on day one: "PPMA is listening" + *Link your apps*. Once an app is linked (#480), the home splits: left, the listening dot with each linked app floating around it on a line (dashed and flowing when connected, red with a cross when not; a new app grows out of the dot, an unlinked one sinks into it, the rest glide to new places); right, the feed. Below 900 px the orbit stacks above the feed; reduced motion keeps the apps still. Under the greeting, *PPMA set some things aside* (#530) shows while an engine is still not cleared for a label it refused (`/_local/status` `flow.refused.recent`: the tally's last 50 refusals with task, engine, level and missing labels), with *Choose what it may see* (Privacy, at the engines); once cleared, it offers *Read again* for imports with `can_read_again`. |
+| **Feed** (home) | opening PPMA | PPMA's notices, questions and briefs, newest first, questions that need you on top. Answer, dismiss, "Why?". Under the greeting, a request box (*Ask PPMA to do something…*, #653): the text goes in as a `user.request` from the PPMA app, and PPMA's acknowledgement and replies come back as cards. Empty state on day one: "PPMA is listening" + *Link your apps*. Once an app is linked (#480), the home splits: left, the listening dot with each linked app floating around it on a line (dashed and flowing when connected, red with a cross when not; a new app grows out of the dot, an unlinked one sinks into it, the rest glide to new places); right, the feed. Below 900 px the orbit stacks above the feed; reduced motion keeps the apps still. Under the greeting, *PPMA set some things aside* (#530) shows while an engine is still not cleared for a label it refused (`/_local/status` `flow.refused.recent`: the tally's last 50 refusals with task, engine, level and missing labels), with *Choose what it may see* (Privacy, at the engines); once cleared, it offers *Read again* for imports with `can_read_again`. |
 | **What PPMA knows** | ☰ (top-left) | Read-only (#480): *What you told PPMA* (`about_me` statements with origin `user`), *What PPMA has worked out* (origin `app`, tagged "From your apps", and `inferred`, tagged "Noticed", each with a confidence bar), *Work at hand* (dispatches queued/running/reviewing) and *Work done* (the last 10 finished). Owner routes `GET /v0/spaces/me/memory/views[/about_me]` and `GET /v0/spaces/me/dispatches`. |
 | **Configure your model** | gear (bottom-left) → first item | Main agent: *Claude Code*, *Codex*, *opencode* (logged-in local CLIs) or *API: URL + API key* (+ model). Save, Test connection, status light. Checkbox *Include a System-1 model* → its own URL + key + model. |
 | **Link your apps** | gear → second item | Gray dashed `+` tile. `+` lists compatible apps by name (this computer, network, bridge connectors); a description that is only event types reads as words ("Tells PPMA when: event added, …"). Linking by address is folded away as *Can't find your app? Link it by address (for developers)* (#478). Each linked app is a tile with a light: 🟢 connected, 🟠 disconnected, 🔴 not supported. Tile → details, Unlink. |
@@ -123,6 +123,7 @@ mega-entrance feed (`apps/megaentrance/ui/src/api.ts`).
 | POST | `/_local/feed/{id}/answer` | `{answer, option_index}` | `FeedItem` (202; 409 if not an open question) |
 | POST | `/_local/feed/{id}/dismiss` | — | `FeedItem` (202; 409 if not an open question) |
 | GET | `/_local/feed/{id}/why` | — | `Explanation` (north contract `explain`) |
+| POST | `/_local/requests` | `{text}` (`UserRequestPayload`) | `{id, text}` (202; 422 if `text` is empty or blank) |
 
 ```text
 FeedItem { id, kind: notification | question | brief, title, body,
@@ -138,6 +139,12 @@ FeedItem { id, kind: notification | question | brief, title, body,
   waits: answered → `executed` with the `UiAskResult`, dismissed → `dismissed`, still open at
   `expires_at` → `expired`; any other command is `rejected`. An answer wakes the Commander like
   any app's.
+- The request box (#653) is the inbox's one event of its own: `POST /_local/requests` (owner-only,
+  loopback, like every feed route) has `inbox` post the text, trimmed, as a `user.request` in space
+  `me` through the doorbell. The Commander wakes with `came_in: inbox`, so its replies and rule 2's
+  acknowledgement go to the feed. This is the owner's way to ask PPMA to act when no linked app
+  takes requests (a personal install with only real connectors). `converse` stays answer-only
+  (ADR-0020); whether it should act later is open.
 - The feed (`core/feed.py`) lists notices and briefs to `inbox` or `megaentrance` once executed,
   and the inbox's questions with their state. It is read from the Core's records, never from the
   app. Which app a `ui.*` goes to is the Commander's choice, and rule 13 (flow policy) applies to
