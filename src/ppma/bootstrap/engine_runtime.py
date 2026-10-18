@@ -134,8 +134,7 @@ def _cli_ready(kind: str, hidden: Path) -> tuple[bool, str | None]:
         # Match a complete no-credentials status, not "10 credentials" or
         # "error: no credentials file found".
         if any(
-            re.fullmatch(r"(?:0|no) credentials[.!]?", line.strip())
-            for line in listed.splitlines()
+            re.fullmatch(r"(?:0|no) credentials[.!]?", line.strip()) for line in listed.splitlines()
         ):
             return False, "No authenticated opencode provider"
         if not listed:
