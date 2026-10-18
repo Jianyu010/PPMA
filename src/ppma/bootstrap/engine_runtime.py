@@ -267,7 +267,7 @@ def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
     if value.kind in {"claude-code", "codex", "opencode"}:
         if value.api_key or value.base_url:
             raise ValueError("CLI models use local login, not an API URL or key")
-        return {"kind": value.kind, "model": value.model or None}
+        return {"kind": value.kind, "model": value.model.strip() or None if value.model else None}
     if not value.base_url or not value.model or not value.model.strip():
         raise ValueError("OpenAI-compatible engines require a base URL and model")
     return {
