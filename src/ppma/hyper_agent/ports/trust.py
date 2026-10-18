@@ -84,7 +84,7 @@ def request_labels(request: AskRequest) -> frozenset[str]:
                 found.update(attachment.sensitivity)
         return frozenset(found)
 
-    found: set[str] = set()
+    found = set()
     for block in request.context:
         found.update(_labels(block.sensitivity))
     for attachment in request.attachments:
