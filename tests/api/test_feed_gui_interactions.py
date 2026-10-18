@@ -100,7 +100,7 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
         decision_id: "decision-1", created_at: "2026-10-18T11:00:00Z",
       };
       let upstream = [question], posts = 0, postResolve, streamController;
-      let sentBody;
+      let sentBody, stuckPosts = 0, dismissPosts = 0, dismissResolve;
       globalThis.fetch = async (url, options) => {
         if (url === "/_local/feed") return Response.json(upstream);
         if (url === "/_local/feed/ask-1/why") return Response.json({
@@ -117,6 +117,14 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
         if (url === "/_local/feed/ask-1/answer") {
           posts++; sentBody = JSON.parse(options.body);
           return await new Promise(resolve => { postResolve = resolve; });
+        }
+        if (url === "/_local/feed/ask-2/answer") {
+          stuckPosts++;
+          return await new Promise(() => {}); // a hung server
+        }
+        if (url === "/_local/feed/ask-3/dismiss") {
+          dismissPosts++;
+          return await new Promise(resolve => { dismissResolve = resolve; });
         }
         throw Error("Unexpected " + url);
       };
@@ -175,6 +183,8 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
         "data: " + JSON.stringify(upstream) + "\\n\\n"));
       await flush(); await flush();
       assert.ok(root.textContent.includes("You answered:"));
+      assert.ok(!root.textContent.includes("has not confirmed"),
+        "late confirmation clears the stale warning");
       assert.equal(find("textarea"), undefined);
       // A late stale pending frame must not roll back an observed terminal answer.
       streamController.enqueue(new TextEncoder().encode(
@@ -182,6 +192,50 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
       await flush(); await flush();
       assert.ok(root.textContent.includes("You answered:"));
       assert.equal(find("textarea"), undefined);
+
+      // The HTTP sending phase is also bounded, even when the POST never settles.
+      const ask2 = {...question, id:"ask-2"};
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify([ask2]) + "\\n\\n"));
+      await flush(); await flush();
+      const second = find("textarea");
+      assert.ok(second);
+      second.value = "still awaiting HTTP";
+      second.events.input({target:second});
+      find("form", "free-text").events.submit({preventDefault() {}});
+      assert.equal(stuckPosts, 1);
+      assert.ok(root.textContent.includes("Sending your reply"));
+      assert.equal(timers.size, 1);
+      [...timers.values()][0]();
+      assert.ok(root.textContent.includes("Reply status unknown"));
+      assert.equal(find("textarea").value, second.value);
+      assert.equal(stuckPosts, 1, "timeout does not retry the request");
+
+      // Dismiss uses the same guarded pending lifecycle; stale frames cannot reopen it.
+      const ask3 = {...question, id:"ask-3"};
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify([ask3]) + "\\n\\n"));
+      await flush(); await flush();
+      const dismiss = root.flatten().find(n => n.tag === "button" &&
+        n.textContent === "Dismiss");
+      assert.ok(dismiss);
+      dismiss.events.click();
+      dismiss.events.click();
+      assert.equal(dismissPosts, 1, "rapid dismiss clicks are idempotently suppressed");
+      assert.ok(root.textContent.includes("Dismissing this question"));
+      dismissResolve(Response.json({...ask3,status:"dismissed"}, {status:202}));
+      await flush(); await flush();
+      assert.ok(root.textContent.includes("Dismissal submitted"));
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify([{...ask3,status:"dismissed"}]) + "\\n\\n"));
+      await flush(); await flush();
+      assert.equal(find("textarea"), undefined);
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify([ask3]) + "\\n\\n"));
+      await flush(); await flush();
+      assert.equal(find("textarea"), undefined, "dismissed cannot re-open on a stale frame");
+      assert.ok(!root.flatten().some(n => n.tag === "button" &&
+        n.textContent === "Dismiss"), "dismissed stays non-actionable");
       app.dispose();
       streamController.close();
       console.log("ok");
