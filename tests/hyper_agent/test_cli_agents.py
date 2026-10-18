@@ -243,6 +243,62 @@ async def test_cli_callback_error_remains_fatal_if_runner_swallows_it() -> None:
         await agent.ask(_request())
 
 
+@pytest.mark.parametrize("kind", ["codex", "opencode"])
+def test_cli_untyped_diagnostic_frames_do_not_break_a_valid_answer(
+    kind: Literal["codex", "opencode"],
+) -> None:
+    """Ignore benign untyped frames without losing malformed-type rejection."""
+    ending = (
+        b'{"type":"item.completed","item":{"type":"agent_message","text":"OK"}}'
+        b'\n{"type":"turn.completed"}'
+        if kind == "codex"
+        else b'{"type":"text","part":{"text":"OK"}}'
+    )
+    assert parse_events(kind, b'{}\n{"type":null}\n' + ending)[0] == "OK"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["codex", "opencode"])
+@pytest.mark.parametrize(
+    ("malformed", "expected_error"),
+    [
+        (b'{"type":[]}', "invalid event"),
+        (
+            b'{"type":"tool.stdout","payload":' + b"[" * 10_000 + b"0" + b"]" * 10_000 + b"}",
+            "invalid JSONL response",
+        ),
+    ],
+)
+async def test_cli_malformed_event_after_completion_remains_fatal_if_runner_swallows(
+    kind: Literal["codex", "opencode"], malformed: bytes, expected_error: str
+) -> None:
+    """Decoder errors cannot turn a completed answer into a false success."""
+
+    async def runner(call: Invocation) -> CompletedRun:
+        assert call.stdout_line is not None
+        if kind == "codex":
+            call.stdout_line(
+                b'{"type":"item.completed","item":{"type":"agent_message","text":"OK"}}'
+            )
+            call.stdout_line(b'{"type":"turn.completed"}')
+        else:
+            call.stdout_line(b'{"type":"text","part":{"text":"OK"}}')
+        # Mimic an injected runner that accidentally discards a callback failure.
+        with suppress(Exception):
+            call.stdout_line(malformed)
+        return CompletedRun(0, b"", b"")
+
+    agent = CliAgent(
+        kind,
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=runner,
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+    )
+    with pytest.raises(PermanentInferenceError, match=expected_error):
+        await agent.ask(_request())
+
+
 def test_tool_heavy_jsonl_does_not_count_as_answer_fragments() -> None:
     from ppma.hyper_agent.adapters.agents.cli_agents import _EventCollector
 
