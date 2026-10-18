@@ -105,6 +105,7 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
       let upstream = [question], posts = 0, postResolve, streamController;
       let sentBody, stuckPosts = 0, dismissPosts = 0, dismissResolve;
       const optionBodies = [];
+      let rejectMissingAnswer;
       globalThis.fetch = async (url, options) => {
         if (url === "/_local/feed") return Response.json(upstream);
         if (url === "/_local/feed/ask-1/why") return Response.json({
@@ -139,6 +140,12 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
         }
         if (url === "/_local/feed/ask-6/answer") {
           return Response.json({id:"ask-6",status:"pending"}, {status:202});
+        }
+        if (url === "/_local/feed/ask-7/answer") {
+          return await new Promise((_, reject) => { rejectMissingAnswer = reject; });
+        }
+        if (/^\\/_local\\/feed\\/discard-\\d+\\/dismiss$/.test(url)) {
+          return Response.json({status:"dismissed"}, {status:202});
         }
         throw Error("Unexpected " + url);
       };
@@ -283,7 +290,8 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
       assert.ok(root.textContent.includes("Could not confirm dismissal"),
         "F11: the removed ghost card must leave a visible warning");
       assert.ok(root.flatten().some(n => n.attrs.role === "alert" &&
-        n.textContent.includes("ask-4") === false && n.textContent.includes("What should PPMA do?")),
+        n.textContent.includes("ask-4") === false &&
+        n.textContent.includes("What should PPMA do?")),
         "F11: an orphaned error is visible with the question title");
 
       // F12: choosing an option must not turn into free-text when its outcome times out.
@@ -325,6 +333,58 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
       await flush(); await flush();
       assert.equal(root.flatten().filter(n => n.tag === "textarea").length, 1,
         "F10: oldest cache entry evicts while recent terminal state remains guarded");
+
+      // F14: a POST failure after the Feed omits the card must leave a visible error.
+      const ask7 = {...question, id:"ask-7"};
+      upstream = [ask7];
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify(upstream) + "\\n\\n"));
+      await flush(); await flush();
+      const missingArea = find("textarea");
+      assert.ok(missingArea);
+      missingArea.value = "Keep this draft";
+      missingArea.events.input({target:missingArea});
+      find("form", "free-text").events.submit({preventDefault() {}});
+      assert.ok(rejectMissingAnswer);
+      upstream = [];
+      streamController.enqueue(new TextEncoder().encode("data: []\\n\\n"));
+      await flush(); await flush();
+      rejectMissingAnswer(new Error("offline"));
+      await flush(); await flush();
+      assert.ok(root.textContent.includes("Not sent: offline"),
+        "F14: the failed send warning survives a follow-up empty read");
+      assert.ok(root.flatten().some(n => n.attrs.role === "alert" &&
+        n.textContent.includes("Not sent: offline")));
+
+      // F15: evicting an orphan notice also evicts its unreachable error entry.
+      for (let i = 0; i < 22; i++) {
+        const gone = {...question, id:`discard-${i}`, title:`Dropped ${i}`};
+        upstream = [gone];
+        streamController.enqueue(new TextEncoder().encode(
+          "data: " + JSON.stringify(upstream) + "\\n\\n"));
+        await flush(); await flush();
+        const dismissButton = root.flatten().find(n => n.tag === "button" &&
+          n.textContent === "Dismiss");
+        assert.ok(dismissButton);
+        dismissButton.events.click();
+        await flush(); await flush();
+        upstream = [];
+        streamController.enqueue(new TextEncoder().encode("data: []\\n\\n"));
+        await flush(); await flush();
+        [...timers.values()].at(-1)();
+      }
+      assert.ok(!root.textContent.includes("Dropped 0:"),
+        "F15: first detached notice is evicted when the cache exceeds 20");
+      assert.ok(root.textContent.includes("Dropped 21:"));
+      const first = {...question, id:"discard-0", title:"Dropped 0"};
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify([first]) + "\\n\\n"));
+      await flush(); await flush();
+      const firstCard = root.flatten().find(n => n.tag === "article" &&
+        n.dataset.item === "discard-0");
+      assert.ok(firstCard);
+      assert.ok(!firstCard.textContent.includes("Could not confirm dismissal"),
+        "F15: the evicted item must not resurrect an orphaned error");
       app.dispose();
       streamController.close();
       console.log("ok");
