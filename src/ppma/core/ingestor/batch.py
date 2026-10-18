@@ -14,6 +14,7 @@ from ppma.core.asking import Cost
 from ppma.core.decisions import BasisRef
 from ppma.core.flow.import_labels import source_for
 from ppma.core.ingestor import prompts
+from ppma.core.ingestor.answers import JurisdictionAnswer
 from ppma.core.ingestor.applying import Pending, actor_for
 from ppma.core.ingestor.extract import run_batch_extract
 from ppma.core.ingestor.jurisdiction import run_batch_jurisdiction
@@ -75,17 +76,24 @@ async def ingest_chunk(
             categories=registered.categories,
         )
         cost = cost.add(spent)
-        stage = prompts.BATCH_JURISDICTION
-        answer, spent = await run_batch_jurisdiction(
-            runner.asks.labelled(seen),
-            now=now,
-            messages=ordered,
-            records=extracted.records,
-            surfaces=surfaces,
-            verbs=registered.verbs,
-            categories=registered.categories,
-        )
-        cost = cost.add(spent)
+        if extracted.records:
+            stage = prompts.BATCH_JURISDICTION
+            answer, spent = await run_batch_jurisdiction(
+                runner.asks.labelled(seen),
+                now=now,
+                messages=ordered,
+                records=extracted.records,
+                surfaces=surfaces,
+                verbs=registered.verbs,
+                categories=registered.categories,
+            )
+            cost = cost.add(spent)
+        else:
+            # Jurisdiction can only act on extracted evidence in a history chunk.
+            # Empty/invalid records cannot justify a new entry or a pattern.
+            # Unlike single-event jurisdiction, the batch task has no unplaced
+            # response check, so this saves one paid ask without losing it.
+            answer = JurisdictionAnswer()
     except PermanentInferenceError as exc:
         return skipped(f"{stage}: {exc}", basis=basis, cost=cost)
 
@@ -112,6 +120,7 @@ async def ingest_chunk(
     notes = [
         f"import {import_id}: chunk of {len(ordered)} events, {len(extracted.records)} records",
         *extracted.notes,
+        *(("batch jurisdiction omitted: no valid extracted records",) if not extracted.records else ()),
         *(f"deviation: {line}" for line in answer.deviations),
     ]
     return await runner.finish(
