@@ -18,6 +18,7 @@ import hashlib
 import importlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -114,15 +115,16 @@ def _cli_ready(kind: str, hidden: Path) -> tuple[bool, str | None]:
             return False, "claude is not logged in"
     if kind == "codex":
         output = (result.stdout + b"\n" + result.stderr).decode("utf-8", errors="replace")
-        if any(line.strip().casefold() == "not logged in" for line in output.splitlines()):
+        if re.search(r"\bnot logged in\b", output, flags=re.IGNORECASE):
             return False, "codex is not logged in"
     if kind == "opencode":
-        # Empty credentials are not a usable login. Never show credential output.
+        # Only explicit zero/no-credential reports prove logout. Neither
+        # "10 credentials" nor empty output is evidence of revoked auth.
         listed = result.stdout.decode("utf-8", errors="replace").strip().lower()
-        if "0 credentials" in listed or "no credentials" in listed:
+        if re.search(r"\b(?:0|no) credentials\b", listed):
             return False, "No authenticated opencode provider"
-        if result.returncode == 0 and not listed:
-            return False, "No authenticated opencode provider"
+        if not listed:
+            return False, "CLI login check unavailable or failed"
     if result.returncode != 0:
         return False, "CLI login check unavailable or failed"
     return True, None
