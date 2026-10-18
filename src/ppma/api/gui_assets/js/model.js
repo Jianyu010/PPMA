@@ -141,6 +141,10 @@ export function renderModel(root) {
     fill(root, 
       h("p", { class: "panel-intro" }, "Choose the AI that PPMA thinks with. You can change it any time; PPMA picks it up without a restart."),
       sources.engines.mode === "preview" && previewNote(),
+      h("button", {
+        class: "btn", type: "button", disabled: state.busy !== null,
+        "data-engine-refresh": "", onclick: () => load(),
+      }, "Refresh saved settings"),
       slotCard("main", "Main agent", "Answers every question PPMA asks today.", main),
       s1Card(),
       usageSettings(),
