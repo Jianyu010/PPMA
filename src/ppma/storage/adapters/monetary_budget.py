@@ -6,7 +6,8 @@ cannot be advertised as a hard monetary cap. Values are integer micro-USD, never
 
 Each reservation charges **both** its dispatch and its UTC admission day. An unresolved
 cancellation retains its liability, including across restarts; a reservation can be
-settled once with known positive cost, or explicitly released as known-unsent. All reads
+settled once with a known nonnegative cost (including confirmed zero-cost egress),
+or explicitly released as known-unsent. All reads
 and writes use SQLite's BEGIN IMMEDIATE / independent connections, not process locks.
 """
 
@@ -43,7 +44,7 @@ CREATE TABLE IF NOT EXISTS budget_reservations (
     status TEXT NOT NULL CHECK (status IN ('pending', 'unknown', 'settled', 'unsent')),
     CHECK (actual IS NULL OR actual >= 0),
     CHECK ((status IN ('pending', 'unknown') AND actual IS NULL)
-        OR (status = 'settled' AND actual > 0)
+        OR (status = 'settled' AND actual >= 0)
         OR (status = 'unsent' AND actual = 0))
 );
 CREATE INDEX IF NOT EXISTS budget_reservations_day
@@ -291,8 +292,8 @@ class SqliteMonetaryBudget(SqliteStoreBase):
         )
 
     async def settle(self, attempt_id: str, *, actual: int) -> MoneyReservation:
-        """Settle a known *positive* provider charge once (overage is recorded, not hidden)."""
-        _amount(actual)
+        """Settle verified provider cost, including zero (distinct from known-unsent)."""
+        _amount(actual, allow_zero=True)
         return await self._run(
             self._sync_finalize, _name(attempt_id, "attempt_id"), "settled", actual
         )
