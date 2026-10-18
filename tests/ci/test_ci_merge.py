@@ -246,7 +246,7 @@ def test_a_missing_hold_label_stops_the_run(
     monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
     monkeypatch.setenv("GITHUB_TOKEN", "t")
     assert ci_merge.main([]) == 1
-    assert "no `pr/hold` label (or legacy)" in capsys.readouterr().out
+    assert "no `pr/hold` (or legacy) label" in capsys.readouterr().out
     assert gh.writes == []
 
 
