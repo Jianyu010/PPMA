@@ -71,6 +71,8 @@ class FakeGitHub:
         self.next_id = 100
         self.fail_delete = False
         self.fail_comments = False
+        self.fetched: list[int] = []
+        """Items fetched by number (``/repos/o/r/issues/{n}``)."""
 
     def hit(
         self,
@@ -155,8 +157,9 @@ class FakeGitHub:
             found = [c for c in listed if c["updated_at"] > since]
             return httpx.Response(200, json=found)
         if method == "GET" and len(parts) == 5 and parts[3] == "issues":
-            hit = next(h for h in self.hits if h["number"] == int(parts[4]))
-            return httpx.Response(200, json=hit)
+            self.fetched.append(int(parts[4]))
+            hit = next((h for h in self.hits if h["number"] == int(parts[4])), None)
+            return httpx.Response(200, json=hit) if hit else httpx.Response(404)
         if len(parts) >= 5 and parts[3] == "pulls":
             number = int(parts[4])
             if len(parts) == 5:

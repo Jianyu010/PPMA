@@ -69,11 +69,12 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
 - **Sees, on GitHub:** issues and pull requests that involve the user (`involves:@me`), updated since
   the last poll: opened, updated, merged, closed, reopened, assignees (on every event, and
   `assignees_changed` when they change), review requested, review submitted (with its text),
-  checks passed or failed on the head, and new comments with their text: conversation comments and
-  a pull request's line comments (`path`, `line`, review), at most 20 per item and poll, each cut
-  to 2000 characters (#717). The user's own open
-  pull requests also get their checks refreshed each poll, since CI results do not move
-  `updated_at`.
+  checks passed or failed on the head, and new comments others wrote, with their text (the user's
+  own comments and reviews are not news): conversation comments and a pull request's line
+  comments (`path`, `line`, review), at most 20 per item and poll, each cut to 2000 characters
+  (#717). Comments that cannot be read hold the item back for up to five polls, then it goes out
+  as `commented` with `unread` and the conversation's count. The user's own open pull requests also get their checks refreshed each poll,
+  since CI results do not move `updated_at`.
 - **Acts as drafts only** — the three tools:
   - `draft_review_comment` (threshold 0.5) writes into a pending review the connector created
     (GitHub shows it to no one else until the user submits it). If the user already has their own

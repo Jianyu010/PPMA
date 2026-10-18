@@ -32,6 +32,8 @@ CLOSED_HISTORY = timedelta(days=7)
 not updated for this long is also dropped from the saved state."""
 MARGIN = timedelta(minutes=2)
 """Search overlap between polls, so an update landing during a poll is not missed."""
+COMMENT_TRIES = 5
+"""Polls an item waits for its new comments to be read; then its change goes out with a count."""
 
 
 def item_from_json(raw: dict[str, Any]) -> Item:
@@ -56,6 +58,9 @@ class Sensor:
         self.cursors: dict[str, dict[str, Any]] = {}
         self.items: dict[str, Item] = {}
         self.since: datetime | None = None
+        self.unread: dict[str, int] = {}
+        """Items whose new comments could not be read: key → failed polls. Each is held at its
+        old view and fetched again by number, since the search will not return it."""
         self.roots: set[str] | None = None
         """The repositories already tracked; ``None`` for state saved before #663."""
 
@@ -101,6 +106,7 @@ class Sensor:
         self.items = {k: item_from_json(v) for k, v in raw.get("items", {}).items()}
         since = raw.get("since")
         self.since = datetime.fromisoformat(since) if since else None
+        self.unread = {str(k): int(v) for k, v in raw.get("unread", {}).items()}
         roots = raw.get("roots")
         self.roots = set(roots) if isinstance(roots, list) else None
 
@@ -110,17 +116,19 @@ class Sensor:
             "items": {k: {**asdict(v), "review_text": []} for k, v in self.items.items()},
             "since": self.since.isoformat() if self.since else None,
             "roots": sorted(self.roots) if self.roots is not None else None,
+            "unread": dict(self.unread),
         }
 
     async def observe(self, first: bool) -> tuple[list[Change], Callable[[], None]]:
         now = self.clock()
         local, cursors = await asyncio.to_thread(self._local, first, now)
-        remote, items = await self._github(first, now)
+        remote, items, unread = await self._github(first, now)
         changes = sorted(local + remote, key=lambda change: change.occurred_at)
 
         def adopt() -> None:
             self.cursors = cursors
             self.items = items
+            self.unread = unread
             if self.github is not None:
                 self.since = now
 
@@ -155,10 +163,13 @@ class Sensor:
                 changes += [Change(e.type, e.payload, e.occurred_at) for e in found]
         return changes, cursors
 
-    async def _github(self, first: bool, now: datetime) -> tuple[list[Change], dict[str, Item]]:
+    async def _github(
+        self, first: bool, now: datetime
+    ) -> tuple[list[Change], dict[str, Item], dict[str, int]]:
         items = dict(self.items)
+        unread = {} if first else dict(self.unread)
         if self.github is None:
-            return [], items
+            return [], items, unread
         login = await self.github.me()
         since = now - HISTORY if first or self.since is None else self.since - MARGIN
         changes: list[Change] = []
@@ -171,9 +182,20 @@ class Sensor:
                 ]
                 # open items untouched for longer than the window are still current
                 hits += await self.github.involved(None, open_only=True)
+            listed = {_key(hit) for hit in hits}
+            for key in list(unread):
+                if key not in listed:
+                    repo, number = key.rsplit("#", 1)
+                    try:
+                        hits.append(await self.github.issue(repo, int(number)))
+                    except GitHubError as exc:  # gone, or not readable now: never the whole poll
+                        unread[key] += 1
+                        if unread[key] >= COMMENT_TRIES:
+                            logger.warning("Gave up on %s (%s).", key, exc)
+                            del unread[key]
             fresh = {}
             for hit in hits:
-                key = f"{'/'.join(hit['repository_url'].split('/')[-2:])}#{hit['number']}"
+                key = _key(hit)
                 known = items.get(key)
                 if key in fresh or (known is not None and known.updated_at == hit["updated_at"]):
                     continue
@@ -194,7 +216,7 @@ class Sensor:
         new_since = None if first else _iso(since)
         for key, item in fresh.items():
             before = None if first else items.get(key)
-            comments: list[dict[str, Any]] = []
+            comments: list[dict[str, Any]] | None = None
             read = 0
             conversation, lines = _may_have_comments(before, item)
             if conversation or lines:
@@ -205,17 +227,32 @@ class Sensor:
                         conversation=conversation,
                         lines=lines,
                     )
-                except GitHubError as exc:  # nothing adopted: the next poll reads them again
-                    logger.warning("GitHub poll failed (%s); trying again next time.", exc)
-                    raise
+                except GitHubError as exc:
+                    unread[key] = unread.get(key, 0) + 1
+                    if unread[key] < COMMENT_TRIES:  # held at its old view, read again next poll
+                        logger.info("Comments of %s not read (%s); next poll.", key, exc)
+                        continue
+                    logger.warning("Comments of %s not read (%s); reporting a count.", key, exc)
+            gave_up = unread.pop(key, 0) >= COMMENT_TRIES
             changes += compare(
-                before, item, login, now, new_since=new_since, comments=comments, read=read
+                before,
+                item,
+                login,
+                now,
+                new_since=new_since,
+                comments=comments,
+                read=read,
+                unread=gave_up,
             )
             items[key] = item
         # a closed item is kept a while (to see a reopen as one) and then forgotten
         gone = _iso(now - CLOSED_HISTORY)
         items = {k: v for k, v in items.items() if v.state == "open" or v.updated_at >= gone}
-        return changes, items
+        return changes, items, unread
+
+
+def _key(hit: dict[str, Any]) -> str:
+    return f"{'/'.join(hit['repository_url'].split('/')[-2:])}#{hit['number']}"
 
 
 def _may_have_comments(before: Item | None, after: Item) -> tuple[bool, bool]:

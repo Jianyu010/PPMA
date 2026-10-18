@@ -729,7 +729,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - 2026-10-18 — **The code connector sees assignees and what was said (#717)**: every GitHub event
   of `connectors/code` carries `assignees` and `assigned_to_me`, and a change is
   `code.assignees_changed` (`added`, `removed`); `code.review_submitted` carries the review's text,
-  and `code.commented` the new comments' text: conversation comments and a pull request's line
+  and `code.commented` the text of new comments others wrote: conversation comments and a pull request's line
   comments (`path`, `line`, review; these move `updated_at`, not the comment count), at most 20 per
   item and poll, 2000 characters each. `pr_status` lists assignees and review text. Still
   `personal` (ADR-0033). State saved before has no assignees and reports no change for them.
