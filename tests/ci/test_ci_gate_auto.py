@@ -205,7 +205,7 @@ def test_an_unresolved_codex_p0_or_p1_keeps_it_pending() -> None:
 def test_hold_draft_and_conflicts_close_the_route() -> None:
     gh = FakeGitHub()
     gh.pr["labels"] = [{"name": HOLD}]
-    assert "on `hold`" in _reason(gh)
+    assert "on `pr/hold`" in _reason(gh)
     gh = FakeGitHub()
     gh.pr["draft"] = True
     assert _state(gh) == "pending"

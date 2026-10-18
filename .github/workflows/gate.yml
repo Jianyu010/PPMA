@@ -10,7 +10,7 @@
 #
 # - guard: a new PR starts with `merge-gate` pending; new commits and title/body/base edits drop
 #   `ready`; `ready` from a non-maintainer, on a draft, on a conflicting PR or before tier 1 is
-#   green is removed with a comment (scripts/ci_gate.py). A `hold` change or a draft conversion
+#   green is removed with a comment (scripts/ci_gate.py). A `pr/hold` change or a draft conversion
 #   re-evaluates the automatic route.
 #   Its last step, finish, posts the `merge-gate` commit status once `ready` is accepted: success
 #   only for the reviewed, still-current head whose tier-1 checks still pass. The scenario gate

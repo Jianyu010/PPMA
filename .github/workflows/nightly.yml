@@ -22,7 +22,7 @@
 #   and model, under the same switch (ADR-0021 Amendment 4 point 3, #527). They run whether or not
 #   the soak passed. LIVE_MAX_CALLS [60] caps each test's engine calls. A failure's summary goes
 #   into the issue below. A green nightly (every job) makes `main`'s commit a release candidate.
-# - report: one `nightly-failure` issue, opened or updated on failure, closed on green
+# - report: one `source/nightly` issue, opened or updated on failure, closed on green
 #   (scripts/ci_nightly.py).
 # The fixture scenario takes were removed with the fixture backend (#278).
 name: Nightly

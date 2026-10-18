@@ -5,7 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from scripts.ci_nightly import LABEL, GitHub, collect_summaries, failed_jobs, run
+from scripts.ci_nightly import (
+    REPORT_LABELS,
+    TITLE_PREFIX,
+    GitHub,
+    collect_summaries,
+    failed_jobs,
+    run,
+)
 
 ENV = {"GITHUB_SERVER_URL": "https://gh", "GITHUB_RUN_ID": "9", "GITHUB_SHA": "f00dbeef1234"}
 GREEN = {"check": {"result": "success"}, "scenarios": {"result": "success"}}
@@ -44,19 +51,19 @@ def test_a_failed_night_opens_one_issue_with_the_commit_range() -> None:
     assert run(gh, RED, "", ENV) == "failed; opened #42"
     ((method, path, body),) = gh.writes()
     assert (method, path) == ("POST", "/issues")
-    assert body["labels"] == [LABEL]
+    assert body["labels"] == REPORT_LABELS
     assert "`scenarios`" in body["body"]
     assert "https://gh/o/r/compare/abc...f00dbeef1234" in body["body"]
 
 
 def test_a_second_failed_night_comments_instead_of_opening() -> None:
-    gh = FakeGitHub(issue={"number": 5})
+    gh = FakeGitHub(issue={"number": 5, "title": TITLE_PREFIX + "2026-10-17): check"})
     assert run(gh, RED, "", ENV) == "failed; commented on #5"
     assert [(m, p) for m, p, _ in gh.writes()] == [("POST", "/issues/5/comments")]
 
 
 def test_a_green_night_closes_the_issue() -> None:
-    gh = FakeGitHub(issue={"number": 5})
+    gh = FakeGitHub(issue={"number": 5, "title": TITLE_PREFIX + "2026-10-17): check"})
     assert run(gh, GREEN, "", ENV) == "green; closed #5"
     assert [(m, p) for m, p, _ in gh.writes()] == [
         ("POST", "/issues/5/comments"),
@@ -71,7 +78,9 @@ def test_a_green_night_without_an_issue_writes_nothing() -> None:
 
 
 def test_pull_requests_with_the_label_are_not_the_issue() -> None:
-    gh = FakeGitHub(issue={"number": 5, "pull_request": {}})
+    gh = FakeGitHub(
+        issue={"number": 5, "title": TITLE_PREFIX + "2026-10-17): check", "pull_request": {}}
+    )
     assert gh.open_issue() is None
 
 

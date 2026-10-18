@@ -13,7 +13,7 @@ a broken ``main`` from being released (``release-contracts.yml`` runs ``make che
 
 One run looks at every open PR into ``main``; the job's concurrency group keeps runs one at a time:
 
-- a PR is **eligible** when it is not a draft, has no ``hold`` label and does not conflict with
+- a PR is **eligible** when it is not a draft, has no ``pr/hold`` label and does not conflict with
   its base; what it changes does not matter (CI, ADRs and the invariants too, ADR-0021
   Amendment 6);
 - **merge**: every eligible PR whose head has a green ``merge-gate`` is merged with a merge commit,
@@ -22,7 +22,7 @@ One run looks at every open PR into ``main``; the job's concurrency group keeps 
   starts again on a green head (a re-run, a hygiene re-check after an edit) no longer sets the gate
   pending (#500), so the merger reads the checks itself. A PR that an earlier merge of the same run
   put in conflict is refused by GitHub and skipped; the next run reports the conflict;
-- **conflict**: a PR (not a draft, no ``hold``) that conflicts with ``main`` runs no tier 1 at
+- **conflict**: a PR (not a draft, no ``pr/hold``) that conflicts with ``main`` runs no tier 1 at
   all (GitHub starts no ``pull_request`` workflow for it), so it gets one comment per head asking
   for ``main`` to be merged in, whatever its gate says;
 - **unqueue**: the label ``merge-queue`` of the old one-at-a-time queue (#441) is removed.
@@ -134,8 +134,8 @@ def still_mergeable(
     """Why a PR planned for merging may no longer merge (``None`` when it still may).
 
     One run merges several PRs, so the snapshot ``facts`` read can be old by the time a later
-    PR's turn comes. Any of these since then stops that merge: a ``hold`` or a draft conversion, a
-    base other than ``main``, a new push, a gate that is no longer green, or a ``required`` tier-1
+    PR's turn comes. Any of these since then stops that merge: a ``pr/hold`` or a draft conversion,
+    a base other than ``main``, a new push, a gate that is no longer green, or a ``required`` tier-1
     check on the head that is running again or failed (read with ``checks``, as ``facts`` does).
     """
     pull = gh.call("GET", f"/pulls/{number}") or {}
@@ -160,7 +160,7 @@ def still_mergeable(
 
 
 def facts(gh: GitHub, required: list[str], checks: GitHub | None = None) -> list[Pull]:
-    """The open PRs into ``main``, with what ``plan`` needs (drafts and ``hold`` read cheaply).
+    """The open PRs into ``main``, with what ``plan`` needs (drafts and ``pr/hold`` read cheaply).
 
     A green ``merge-gate`` reads as ``pending`` while a ``required`` tier-1 check on the head is
     running again or did not pass: ``revoke`` only reacts to a run that ended without success.
@@ -222,8 +222,8 @@ def apply(
     A merge that an earlier merge of the run put in conflict (GitHub: not mergeable) or whose head
     moved (409) is skipped quietly: the next run sees the conflict, or the new head is judged again.
 
-    Each merge first re-reads its PR (``still_mergeable``), so a ``hold`` added while the run merges
-    earlier PRs still stops it.
+    Each merge first re-reads its PR (``still_mergeable``), so a ``pr/hold`` added while the run
+    merges earlier PRs still stops it.
 
     ``dispatch_release``: dispatch each release workflow once, after the run's merges, when one of
     them touched its path (``RELEASES``). Only a merge made with the workflow's token needs it; a
