@@ -49,9 +49,8 @@ class Router:
     """Lane routing by message kind; holds an open import session's members for batch intake.
 
     ``user.*`` events and the inbox's human answers or dismissals go to the interactive lane;
-    other standard types (``command.outcome``, ``import.*``, …) to the background lane;
-    an app event recorded while the space has an open
-    import session goes to **no lane** (record only: batch intake reads it from the ledger when
+    other standard types (``command.outcome``, ``import.*``, …) to the background lane; an app
+    event recorded during an open import session goes to **no lane** (record only: batch intake reads it from the ledger when
     the session closes, plan §9.1); every other app event to the background lane.
 
     The doorbell routes a whole batch before it records any of it, so the Core's flag lags the
@@ -75,8 +74,10 @@ class Router:
             message.type == COMMAND_OUTCOME
             and message.source.app == INBOX_APP
             and message.payload.get("path") == OutcomePath.ASKED
-            and message.payload.get("status")
-            in (OutcomeStatus.EXECUTED, OutcomeStatus.DISMISSED)
+            and message.payload.get("status") in (
+                OutcomeStatus.EXECUTED,
+                OutcomeStatus.DISMISSED,
+            )
         ):
             return INTERACTIVE_PROFILE.name
         if message.type == IMPORT_STARTED:
