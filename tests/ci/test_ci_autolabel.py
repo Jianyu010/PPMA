@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -231,3 +232,59 @@ def test_a_person_labeling_during_the_model_call_stops_the_write() -> None:
     out = al.run(gh, 7, MANIFEST, ask, settle=lambda: None)
     assert out.startswith("skipped")
     assert not gh.writes()
+
+
+def test_extract_json_handles_thinking_fences_and_stray_braces() -> None:
+    answer = (
+        '<think>maybe {"type": "no"} is it</think>Here {not json} you go:\n'
+        '```json\n{"type": ["type/bug"], "reason": "a {b} c"}\n```\nDone {'
+    )
+    assert al.extract_json(answer) == {"type": ["type/bug"], "reason": "a {b} c"}
+    assert al.extract_json('{"a": {"b": 1}} trailing') == {"a": {"b": 1}}
+
+
+def test_extract_json_rejects_an_unclosed_thinking_block_and_empty_text() -> None:
+    for text in ("", "<think>reasoning that never ends {", "[1, 2]", "{broken"):
+        with pytest.raises(ValueError, match="no JSON"):
+            al.extract_json(text)
+
+
+def test_an_unparseable_answer_is_retried_once() -> None:
+    answers = iter(["", _answer()])
+    gh = FakeGitHub(["status/triage"])
+    out = al.run(gh, 7, MANIFEST, lambda _m: next(answers), settle=lambda: None)
+    assert out.startswith("applied")
+
+
+def test_two_unparseable_answers_fail_with_a_bounded_snippet(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    gh = FakeGitHub(["status/triage"])
+    junk = "::error::x " + "y" * 1000
+    with pytest.raises(ValueError, match="no JSON object") as err:
+        al.run(gh, 7, MANIFEST, lambda _m: junk, settle=lambda: None)
+    assert len(str(err.value)) < 500
+    assert "'::error::" in capsys.readouterr().err  # quoted, so not a workflow command
+    assert not gh.writes()
+
+
+def test_ask_model_returns_empty_text_for_an_empty_content(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Response:
+        def __enter__(self) -> Response:
+            return self
+
+        def __exit__(self, *_a: object) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return json.dumps({"choices": [{"message": {"content": None}}]}).encode()
+
+    sent: list[Any] = []
+
+    def fake_open(request: Any, timeout: int) -> Response:
+        sent.append(json.loads(request.data))
+        return Response()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_open)
+    assert al.ask_model("http://x/v1", "m", [{"role": "user", "content": "q"}]) == ""
+    assert sent[0]["max_tokens"] >= 4000
