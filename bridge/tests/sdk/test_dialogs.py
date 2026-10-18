@@ -21,6 +21,7 @@ from ppma_bridge.sdk.dialogs import (
     KIND_TITLES,
     LATER,
     LATER_LABEL,
+    LATER_LABELS,
     NOTIFY_SCRIPT,
     NOTIFY_SUBTITLE_SCRIPT,
     PICK_SCRIPT,
@@ -365,10 +366,22 @@ async def test_a_real_choice_worded_ask_me_later_is_an_answer_not_a_snooze(
     monkeypatch.setattr(MacAsker, "_run", run)
     choices = [Choice(LATER_LABEL), Choice("Now")]
     assert await MacAsker().choose("When?", "", choices, 60.0) == LATER_LABEL
-    assert seen[0][-2:] == [LATER_LABEL, "Now"]  # no second "Ask me later" button
+    assert seen[0][-3:] == [LATER_LABEL, "Now", "Not now"]  # the snooze takes a free wording
     assert LATER != LATER_LABEL
 
 
 async def test_a_typed_answer_that_reads_ask_me_later_is_an_answer(tmp_path: Path) -> None:
     asker, _, _ = _desktop(tmp_path, {"status": "answered", "answer": LATER_LABEL})
     assert await asker.text("When?", "", 5.0) == LATER_LABEL
+
+
+async def test_the_desktop_snooze_button_never_shares_a_real_choices_wording(
+    tmp_path: Path,
+) -> None:
+    # Review F1 on #648: the desktop path used to send "Ask me later" anyway.
+    asker, _, seen = _desktop(tmp_path, {"status": "later"})
+    assert await asker.choose("When?", "", [Choice(LATER_LABEL), Choice("Now")], 5.0) == LATER
+    assert seen[-1][1]["later"]["label"] == "Not now"
+    taken = [Choice(label) for label in LATER_LABELS]
+    await asker.choose("When?", "", taken, 5.0)
+    assert seen[-1][1]["later"] is None  # no free wording: no snooze button at all

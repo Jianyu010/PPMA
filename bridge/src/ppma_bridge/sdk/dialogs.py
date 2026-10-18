@@ -52,6 +52,9 @@ KIND_TITLES: dict[str, str] = {
 LATER_LABEL = "Ask me later"
 """The button that puts a question off."""
 
+LATER_LABELS = (LATER_LABEL, "Not now", "Ask again later")
+"""Its wordings, first free one used: a real choice may already be worded like the first."""
+
 LATER = "\x00ppma:later"
 """What a question returns when it was put off: a marker no label or typed answer can equal, so a
 real choice worded "Ask me later" is still an answer."""
@@ -290,13 +293,14 @@ class DesktopAsker:
         why: Why | None,
         app: str | None,
     ) -> str | None:
+        later = _later_label(choices)
         body = {
             "kind": kind,
             "heading": heading,
             "prompt": prompt,
             "choices": [asdict(choice) for choice in choices],
             "free_text": free_text,
-            "later": asdict(Choice(_later_label(choices) or LATER_LABEL, LATER_EFFECT)),
+            "later": asdict(Choice(later, LATER_EFFECT)) if later else None,
             "why": asdict(why) if why is not None else None,
             "app": app,
             "timeout_s": max(1, math.ceil(timeout_s)),
@@ -642,8 +646,9 @@ class NullAsker:
 
 
 def _later_label(choices: Sequence[Choice]) -> str | None:
-    """The *Ask me later* button's label, or ``None`` when a real choice already has it."""
-    return None if any(c.label == LATER_LABEL for c in choices) else LATER_LABEL
+    """The *Ask me later* button's label: the first wording no real choice has, else ``None``."""
+    taken = {c.label for c in choices}
+    return next((label for label in LATER_LABELS if label not in taken), None)
 
 
 def _put_off(answer: str | None, later: str | None) -> str | None:
