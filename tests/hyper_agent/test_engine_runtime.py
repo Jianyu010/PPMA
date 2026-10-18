@@ -1041,8 +1041,6 @@ def test_cli_model_discovery_only_parses_bounded_opencode_model_ids(
     expected: list[str],
 ) -> None:
     """#677: never display arbitrary diagnostics as selectable models."""
-    import subprocess
-
     from ppma.bootstrap import engine_runtime
 
     commands: list[tuple[str, ...]] = []
@@ -1128,7 +1126,8 @@ def test_model_discovery_route_is_owner_only_and_non_mutating(
         assert response.status_code == 200
         assert response.headers["cache-control"] == "no-store"
         assert response.json() == {
-            "models": ["anthropic/claude-sonnet"], "detail": "CLI models only"
+            "models": ["anthropic/claude-sonnet"],
+            "detail": "CLI models only",
         }
         assert client.get("/_local/engines/models?kind=unknown").status_code == 422
         assert manager.views()[0].kind is None
