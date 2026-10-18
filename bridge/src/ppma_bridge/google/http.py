@@ -42,8 +42,14 @@ class ServiceDisabledError(AuthorizationError):
     """
 
 
-def service_disabled(content: bytes) -> ServiceDisabledError | None:
-    """The actionable reason of a 403 that says the API is not enabled, else ``None``."""
+RATE_LIMIT_REASONS = frozenset(
+    {"RATE_LIMIT_EXCEEDED", "rateLimitExceeded", "userRateLimitExceeded"}
+)
+"""Google answers a per-user rate limit with a 403 carrying one of these, as well as a 429."""
+
+
+def _reasons(content: bytes) -> tuple[set[Any], list[dict[str, Any]]]:
+    """The reasons and ``ErrorInfo`` details of a Google error body; empty when unreadable."""
     try:
         error = json.loads(content).get("error", {})
         details = [d for d in error.get("details", []) if isinstance(d, dict)]
@@ -51,7 +57,18 @@ def service_disabled(content: bytes) -> ServiceDisabledError | None:
             e.get("reason") for e in error.get("errors", []) if isinstance(e, dict)
         }
     except (ValueError, AttributeError, TypeError):
-        return None
+        return set(), []
+    return reasons, details
+
+
+def rate_limited(content: bytes) -> bool:
+    """Whether a 403 is Google's rate limit, which backs off like a 429 (#747)."""
+    return bool(_reasons(content)[0] & RATE_LIMIT_REASONS)
+
+
+def service_disabled(content: bytes) -> ServiceDisabledError | None:
+    """The actionable reason of a 403 that says the API is not enabled, else ``None``."""
+    reasons, details = _reasons(content)
     if not reasons & DISABLED_REASONS:
         return None
     metadata: dict[str, Any] = next(
@@ -137,6 +154,8 @@ class GoogleHTTP:
                         break
             if response.status_code == 403 and (disabled := service_disabled(bytes(content))):
                 raise disabled
+            if response.status_code == 403 and rate_limited(bytes(content)):
+                raise ProviderError(429, "Google rate limit reached (HTTP 403).")
             if response.status_code in {401, 403}:
                 raise AuthorizationError(
                     "Google access was denied; check authorization and account permissions."
