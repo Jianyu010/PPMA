@@ -146,6 +146,11 @@ async def test_first_poll_is_one_import_session_then_only_changes(
         session = next(iter(north.messages.values()))["correlation_id"]
         assert session
         assert {message["correlation_id"] for message in north.messages.values()} == {session}
+        markers = list(north.messages.values())
+        imported = len(markers) - 2
+        assert markers[0]["payload"]["source"] == "Git and GitHub history"
+        assert markers[0]["payload"]["expected"] == imported
+        assert markers[-1]["payload"] == {"import_id": session, "count": imported}
 
         north.messages.clear()
         north.attempts.clear()
