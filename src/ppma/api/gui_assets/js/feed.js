@@ -17,6 +17,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
   const reinserted = new Set(); // cards absent on wire, briefly retained during submission
   const answerTimers = new Map(); // id -> bounded wait for the asynchronous command outcome
   const errors = new Map(); // id -> why the last answer/dismiss failed
+  const detached = new Map(); // id -> title for a timed-out card omitted from the server Feed
   let shown = null; // the item list last drawn, as JSON
   let wanted = null; // the item a desktop notification's click asked to see (#629)
   const asking = { draft: "", sending: false, note: null, failed: false }; // the request box (#653)
@@ -121,12 +122,18 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
 
   const body = () => {
     const visible = items.filter((i) => i.status !== "dismissed").reverse();
-    if (visible.length === 0) return emptyState();
+    // A timed-out, re-inserted card must not become actionable again, but its error must
+    // remain visible even when the server has stopped listing the question (F11).
+    const notices = [...detached].filter(([id]) => errors.has(id)).map(([id, title]) =>
+      h("p", { class: "message error", role: "alert" }, `${title}: ${errors.get(id)}`));
+    if (visible.length === 0) return notices.length
+      ? h("div", { class: "feed-body" }, notices, emptyState()) : emptyState();
     const needs = visible.filter((i) => i.kind === "question" && i.status === "pending");
     const rest = visible.filter((i) => !needs.includes(i));
     return h(
       "div",
       { class: "feed-body" },
+      notices,
       needs.length > 0 && section("Needs you", needs),
       rest.length > 0 && section(needs.length > 0 ? "Earlier" : "Latest", rest),
     );
@@ -295,8 +302,17 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       clearSubmitting(id);
       // The backend stopped listing this item: do not turn a temporary retained card into
       // fresh answer/dismiss controls when the optimistic wait expires.
-      if (reinserted.delete(id)) items = items.filter((item) => item.id !== id);
-      if (pending.answer) drafts.set(id, pending.answer.answer);
+      if (reinserted.delete(id)) {
+        const previous = items.find((item) => item.id === id);
+        detached.set(id, previous?.title ?? id);
+        // Keep the detached warning bounded in long-running GUI sessions.
+        if (detached.size > 20) detached.delete(detached.keys().next().value);
+        items = items.filter((item) => item.id !== id);
+      }
+      // An option click has an option_index, not a free-text draft (F12).
+      if (pending.answer?.option_index == null && pending.answer) {
+        drafts.set(id, pending.answer.answer);
+      }
       errors.set(id, pending.state === "dismissing" || pending.state === "dismissed"
         ? "Could not confirm dismissal. Check before trying again."
         : pending.state === "accepted"
@@ -359,13 +375,24 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       .get(item.id)
       .then((explanation) => {
         const basis = distinctBasis(explanation.basis);
+        // Preserve distinct provenance: rows with matching visible notes must show their refs.
+        const count = new Map();
+        for (const b of basis) {
+          const key = JSON.stringify([b.kind, b.note ?? b.ref]);
+          count.set(key, (count.get(key) ?? 0) + 1);
+        }
         fill(panel,
           h("p", { class: "why-rationale" }, explanation.rationale),
           basis.length > 0 &&
             h(
               "ul",
               { class: "why-basis" },
-              basis.map((b) => h("li", {}, h("span", { class: "basis-kind" }, b.kind), b.note ?? b.ref)),
+              basis.map((b) => h("li", {},
+                h("span", { class: "basis-kind" }, b.kind),
+                b.note ?? b.ref,
+                count.get(JSON.stringify([b.kind, b.note ?? b.ref])) > 1 &&
+                  h("span", { class: "muted" }, ` (ref: ${b.ref ?? "unknown"})`),
+              )),
             ),
         );
       })
@@ -390,13 +417,17 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       // Feed retains ~200 cards. Bounded history protects recent stale frames without a leak.
       if (confirmed.size > 250) confirmed.delete(confirmed.keys().next().value);
       reinserted.delete(item.id);
+      detached.delete(item.id);
       errors.delete(item.id);
       drafts.delete(item.id);
       clearSubmitting(item.id);
     }
     const displayed = next.map((item) =>
       item.status === "pending" && confirmed.has(item.id) ? confirmed.get(item.id) : item);
-    for (const item of next) reinserted.delete(item.id);
+    for (const item of next) {
+      reinserted.delete(item.id);
+      detached.delete(item.id); // any visible wire item can now show its own error
+    }
     for (const id of submitting.keys()) {
       if (!displayed.some((item) => item.id === id)) {
         const previous = items.find((item) => item.id === id);
