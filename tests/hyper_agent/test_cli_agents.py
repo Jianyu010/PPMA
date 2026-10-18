@@ -26,6 +26,7 @@ def _request() -> AskRequest:
         budget=AskBudget(max_seconds=3),
     )
 
+
 def _streamed(call: Invocation, payload: bytes, *, dropped: int = 0) -> CompletedRun:
     """Fake a streaming runner: emit callbacks instead of buffering stdout."""
     assert call.stdout_line is not None
