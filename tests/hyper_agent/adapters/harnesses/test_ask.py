@@ -18,7 +18,12 @@ from ppma.hyper_agent.ports import (
     EngineTrust,
     TrustLevel,
 )
-from ppma.hyper_agent.ports.errors import PermanentInferenceError, TransientInferenceError
+from ppma.hyper_agent.ports.errors import (
+    BudgetExhaustedError,
+    PermanentInferenceError,
+    TransientInferenceError,
+)
+from ppma.missions.worker import run_dispatch
 
 NOW = datetime(2026, 10, 16, 9, 0, tzinfo=UTC)
 
@@ -86,6 +91,36 @@ def test_permanent_failure_is_a_failed_proposal(tmp_path: Path) -> None:
     assert result.outcome is DispatchOutcome.FAILED
     assert "boom" in result.log
     assert result.proposed_delta is None
+
+
+@pytest.mark.parametrize("calls", [0, 1])
+def test_explicit_budget_refusal_is_not_a_generic_failure(tmp_path: Path, calls: int) -> None:
+    """Preflight and post-egress budget refusals need one outcome for the Core."""
+    error = BudgetExhaustedError("ask cost budget exhausted")
+    error.calls = calls
+    agent = FakeAgent({"mission.run": error}, clock=_clock)
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path)))
+
+    assert result.outcome is DispatchOutcome.BUDGET_EXCEEDED
+    assert "BudgetExhaustedError: ask cost budget exhausted" in result.log
+    assert result.proposed_delta is None
+    assert result.report == ""
+    assert result.evidence == ()
+    assert result.artifacts == ()
+    assert agent.requests[-1].task == "mission.run"
+
+
+def test_budget_refusal_survives_the_dispatch_worker(tmp_path: Path) -> None:
+    """The worker must not turn a typed budget refusal back into FAILED/TIMED_OUT."""
+    agent = FakeAgent({"mission.run": BudgetExhaustedError("max tokens reached")}, clock=_clock)
+    harness = AskHarness(agent, clock=_clock)
+    envelope = replace(_envelope(tmp_path), deadline=None)
+    result = asyncio.run(run_dispatch(harness, envelope))
+
+    assert result.outcome is DispatchOutcome.BUDGET_EXCEEDED
+    assert "max tokens reached" in result.log
+    assert result.proposed_delta is None
+    assert result.artifacts == ()
 
 
 def test_answer_that_does_not_fit_is_failed(tmp_path: Path) -> None:

@@ -23,6 +23,7 @@ from ppma.hyper_agent.adapters.harnesses.ask import FRAMING
 from ppma.hyper_agent.adapters.harnesses.workspace import WorkspaceHarness
 from ppma.hyper_agent.ports import Budget, DispatchEnvelope, DispatchOutcome
 from ppma.hyper_agent.ports.ask import Agent
+from ppma.hyper_agent.ports.errors import BudgetExhaustedError
 from ppma.missions.worker import run_dispatch
 
 NOW = datetime(2026, 10, 17, 9, 0, tzinfo=UTC)
@@ -80,6 +81,21 @@ def test_the_answer_s_files_become_artifacts_of_an_agent_made_for_the_workspace(
     assert request.instructions.startswith(FRAMING)
     assert "current directory" in request.instructions
     assert "artifacts" in request.shape.schema["properties"]  # type: ignore[union-attr]
+
+
+def test_workspace_harness_preserves_budget_refusal(tmp_path: Path) -> None:
+    """The shared mission base must also classify a tool-using agent's budget refusal."""
+    agent = FakeAgent(
+        {"mission.run": BudgetExhaustedError("CLI spending limit reached")}, clock=_clock
+    )
+    harness = WorkspaceHarness(lambda _: agent, clock=_clock)
+    result = asyncio.run(run_dispatch(harness, _envelope(tmp_path), clock=_clock))
+
+    assert result.outcome is DispatchOutcome.BUDGET_EXCEEDED
+    assert "CLI spending limit reached" in result.log
+    assert result.proposed_delta is None
+    assert result.artifacts == ()
+    assert len(agent.requests) == 1
 
 
 def test_a_file_outside_the_workspace_fails_the_mission(tmp_path: Path) -> None:

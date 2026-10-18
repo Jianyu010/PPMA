@@ -3,8 +3,9 @@
 ``AskHarness`` keeps the Runtime ↔ Missions seam (``DispatchEnvelope`` → ``DispatchResult``) and
 implements it with one ``mission.run`` ask (prompts doc §8). The answer is a proposal: the report,
 its evidence and the commands or plan the mission suggests travel back in ``proposed_delta`` for
-the Epistemic Core to review (invariant 4). A shape failure or any error is a ``FAILED`` result,
-never an exception (the worker guards too). Nothing here executes a tool or writes a file.
+the Epistemic Core to review (invariant 4). Ordinary model/shape failures yield ``FAILED``;
+a typed budget refusal yields ``BUDGET_EXCEEDED``. Transient model failures propagate to the
+worker, which handles them as before. Nothing here executes a tool or writes a file.
 
 ``MissionHarness`` is the shared part (the request, the answer parsing, the result); a subclass
 names the agent for an envelope. ``WorkspaceHarness`` (``workspace``) is the other one: a fresh
@@ -35,7 +36,11 @@ from ppma.hyper_agent.ports.ask import (
     JsonShape,
     ToolSpec,
 )
-from ppma.hyper_agent.ports.errors import InferenceError, TransientInferenceError
+from ppma.hyper_agent.ports.errors import (
+    BudgetExhaustedError,
+    InferenceError,
+    TransientInferenceError,
+)
 from ppma.hyper_agent.ports.tasks import Task
 
 FRAMING = (
@@ -110,7 +115,7 @@ class MissionHarness:
         return ()
 
     async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
-        """Ask the agent for the mission's report; a failure becomes a ``FAILED`` proposal."""
+        """Ask for the mission report; preserve typed budget versus model failure outcomes."""
         if envelope.budget.max_wall_seconds <= 0:
             return self._failed(envelope, DispatchOutcome.TIMED_OUT, "dispatch budget is spent")
         request = self._request(envelope)
@@ -118,6 +123,10 @@ class MissionHarness:
             answer = await self._agent_for(envelope).ask(request)
         except TransientInferenceError:
             raise
+        except BudgetExhaustedError as exc:
+            return self._failed(
+                envelope, DispatchOutcome.BUDGET_EXCEEDED, f"{type(exc).__name__}: {exc}"
+            )
         except InferenceError as exc:
             return self._failed(envelope, DispatchOutcome.FAILED, f"{type(exc).__name__}: {exc}")
         try:
