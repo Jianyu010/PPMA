@@ -87,10 +87,13 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
       };
       globalThis.CSS = {escape: value => value};
       const timers = new Map();
+      const timerDelays = [];
       let timerId = 0;
       globalThis.window = {
         location: {search:""},
-        setTimeout: fn => { timers.set(++timerId, fn); return timerId; },
+        setTimeout: (fn, delay) => {
+          timerDelays.push(delay); timers.set(++timerId, fn); return timerId;
+        },
         clearTimeout: id => { timers.delete(id); },
       };
 
@@ -101,12 +104,13 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
       };
       let upstream = [question], posts = 0, postResolve, streamController;
       let sentBody, stuckPosts = 0, dismissPosts = 0, dismissResolve;
+      const optionBodies = [];
       globalThis.fetch = async (url, options) => {
         if (url === "/_local/feed") return Response.json(upstream);
         if (url === "/_local/feed/ask-1/why") return Response.json({
           rationale: "Needs an answer", basis: [
             {kind:"event",ref:"1",note:"same"}, {kind:"event",ref:"1",note:"same"},
-            {kind:"event",ref:"2",note:"other"},
+            {kind:"event",ref:"2",note:"same"},
           ],
         });
         if (url === "/_local/feed/events") {
@@ -129,6 +133,13 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
         if (url === "/_local/feed/ask-4/dismiss") {
           return Response.json({id:"ask-4",status:"dismissed"}, {status:202});
         }
+        if (url === "/_local/feed/ask-5/answer") {
+          optionBodies.push(JSON.parse(options.body));
+          return Response.json({id:"ask-5",status:"pending"}, {status:202});
+        }
+        if (url === "/_local/feed/ask-6/answer") {
+          return Response.json({id:"ask-6",status:"pending"}, {status:202});
+        }
         throw Error("Unexpected " + url);
       };
       const {setSetupToken} = await import(__CLIENT__);
@@ -145,8 +156,12 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
       assert.ok(why);
       why.events.click();
       await flush();
-      assert.equal(root.flatten().filter(n => n.tag === "li").length, 2,
-        "Why shows identical evidence once, but keeps distinct sources");
+      const evidence = root.flatten().filter(n => n.tag === "li");
+      assert.equal(evidence.length, 2, "Why keeps distinct refs, not repeated triples");
+      assert.ok(evidence[0].textContent.includes("ref: 1"));
+      assert.ok(evidence[1].textContent.includes("ref: 2"));
+      assert.notEqual(evidence[0].textContent, evidence[1].textContent,
+        "F13: same-note, distinct-ref evidence must not render identical rows");
 
       const area = find("textarea");
       assert.ok(area, "answer is a multiline textarea");
@@ -158,6 +173,7 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
       form.events.submit({preventDefault() {}});
       form.events.submit({preventDefault() {}});
       assert.equal(posts, 1, "double send is suppressed");
+      assert.equal(timerDelays.at(-1), 30000, "F9: HTTP send has a 30 s bound");
       assert.equal(find("textarea"), undefined, "answered field hides immediately");
       assert.ok(root.textContent.includes("Sending your reply"));
       assert.deepEqual(sentBody, {answer:area.value, option_index:null});
@@ -166,6 +182,8 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
       await flush(); await flush();
       assert.ok(root.textContent.includes("Reply submitted"),
         "a stale pending read cannot restore the input");
+      assert.equal(timerDelays.at(-1), 90000,
+        "F9: accepted outcome gets a separate 90 s window");
       assert.equal(find("textarea"), undefined);
       // An incomplete/empty frame also cannot clear the accepted-reply guard.
       upstream = [];
@@ -262,6 +280,51 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
       assert.ok(!root.textContent.includes("Dismissal submitted"),
         "timed-out reinjected ghost card disappears");
       assert.equal(find("textarea"), undefined);
+      assert.ok(root.textContent.includes("Could not confirm dismissal"),
+        "F11: the removed ghost card must leave a visible warning");
+      assert.ok(root.flatten().some(n => n.attrs.role === "alert" &&
+        n.textContent.includes("ask-4") === false && n.textContent.includes("What should PPMA do?")),
+        "F11: an orphaned error is visible with the question title");
+
+      // F12: choosing an option must not turn into free-text when its outcome times out.
+      const ask5 = {...question, id:"ask-5", options:["Approve", "Reject"]};
+      upstream = [ask5];
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify(upstream) + "\\n\\n"));
+      await flush(); await flush();
+      const approve = root.flatten().find(n => n.tag === "button" && n.textContent === "Approve");
+      assert.ok(approve);
+      approve.events.click();
+      await flush(); await flush();
+      assert.deepEqual(optionBodies, [{answer:"Approve", option_index:0}]);
+      assert.equal(timerDelays.at(-1), 90000);
+      assert.equal(timers.size, 1);
+      [...timers.values()][0]();
+      assert.equal(find("textarea").value, "",
+        "F12: option answers must not become a free-text draft after timeout");
+      assert.ok(root.textContent.includes("has not confirmed"));
+      const retryOption = root.flatten().find(n => n.tag === "button" &&
+        n.textContent === "Approve");
+      retryOption.events.click();
+      await flush(); await flush();
+      assert.deepEqual(optionBodies, [
+        {answer:"Approve", option_index:0}, {answer:"Approve", option_index:0},
+      ], "F12: a deliberate option retry keeps its original option_index");
+
+      // F10: recent terminal statuses stay protected but the cache cannot grow unbounded.
+      const terminal = Array.from({length:260}, (_, i) => ({
+        ...question, id:`closed-${i}`, status:"answered",
+        answer:{answer:"Recorded", option_index:null},
+      }));
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify(terminal) + "\\n\\n"));
+      await flush(); await flush();
+      const stale = [0, 259].map(i => ({...terminal[i], status:"pending"}));
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify(stale) + "\\n\\n"));
+      await flush(); await flush();
+      assert.equal(root.flatten().filter(n => n.tag === "textarea").length, 1,
+        "F10: oldest cache entry evicts while recent terminal state remains guarded");
       app.dispose();
       streamController.close();
       console.log("ok");
