@@ -18,6 +18,7 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
+from ppma.common.trace import TRACE_TOKEN
 from ppma.core.decisions import BasisRef
 from ppma.hyper_agent.ports.ask import (
     Agent,
@@ -194,19 +195,22 @@ class Asks:
             # Cancellation is BaseException on modern Python; keep its timing without
             # swallowing the cancellation or trapping process-exit signals.
             logger.warning(
-                "core ask failed task=%s wall_s=%.3f error_type=%s",
+                "core ask failed task=%s wall_s=%.3f error_type=%s token=%s",
                 request.task,
                 time.monotonic() - started,
                 type(exc).__name__,
+                TRACE_TOKEN.get() or "none",
             )
             raise
         logger.info(
-            "core ask completed task=%s wall_s=%.3f calls=%d input_tokens=%d output_tokens=%d",
+            "core ask completed task=%s wall_s=%.3f calls=%d "
+            "input_tokens=%d output_tokens=%d token=%s",
             request.task,
             time.monotonic() - started,
             answer.calls,
             answer.usage.input_tokens,
             answer.usage.output_tokens,
+            TRACE_TOKEN.get() or "none",
         )
         return answer
 

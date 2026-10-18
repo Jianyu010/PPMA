@@ -195,7 +195,10 @@ async def test_empty_valid_batch_extract_avoids_jurisdiction_ask(
     assert keys(proposal, "surface/entries/") == []
     assert keys(proposal, "surface/wake/") == []
     assert len(keys(proposal, "skeleton/nodes/")) == 4  # 3 events + 1 decision.
-    assert "batch jurisdiction omitted: no valid extracted records" in proposal.rationale
+    assert (
+        "batch jurisdiction omitted: no valid extracted records; no deviations inferred"
+        in proposal.rationale
+    )
     assert discarded is None or discarded in proposal.rationale
     assert ("import", IMPORT) in {(ref.kind, ref.ref) for ref in proposal.basis}
 

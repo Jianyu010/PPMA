@@ -270,13 +270,17 @@ ADR-0035) writes the owner's readable copy of a space (`GET /_local/export`, `pp
 versioned zip of JSON and files read from one state snapshot, the ledger up to the head after it
 and the files its events name (`docs/specs/export-format.md`). None of them writes state.
 
-**Inference timing (#688).** The Core's common `Asks` boundary logs one `core ask completed`
-INFO event per agent request with task key, monotonic wall seconds, physical call count and
-reported input/output token totals; exceptions (including cancelled asks) log `core ask failed` with task, elapsed seconds
-and exception **type only**. Neither log contains prompts, context, attachments, user text or
-exception messages. Together with `/_local/status` activity start/end times, these events help
-separate slow model calls from runtime queueing or inbox delivery. They are runtime diagnostics,
-not persisted provenance, and do not impose new model timeouts or affect retry semantics.
+**Inference timing (#688).** The Core's common `Asks` boundary logs `core ask completed`
+with task key, monotonic wall seconds, physical call count, input/output tokens, and an
+ephemeral `token`. Failures (including cancellations) log elapsed seconds, exception class and
+that same token. The Runtime sets it from the 16-hex SHA-256 trigger token logged by
+`lane dequeued` (#707). **Commander surface wakes always use `token=none`** because
+the Core may coalesce several pending causes after their triggers are queued: attributing
+`command.decide` to one user request would be misleading. Concurrent direct requests are
+isolated by `ContextVar`, cleared after Core handling. No prompt, context, attachment, user text, raw
+message ID or exception message is logged by these diagnostics. Together with
+`/_local/status` activity timings, this distinguishes lane queueing, model wall time and
+the remaining commit/delivery interval without changing inference, retries or persisted state.
 
 ### Epistemic Core — `src/ppma/core/` (built; `{surface,plugins,skeleton,ingestor,commander,v0}/`)
 

@@ -404,7 +404,8 @@ async def test_a_dispatch_cut_off_by_a_restart_runs_again_and_reports_once(
         runs = v0.requests_for(second, "mission.run")
         assert len(runs) == 1
         assert v0.block(runs[0], "GOAL") == "Check the plan for gaps"
-        assert [tool.name for tool in runs[0].tools] == ["notes.add_block"]
+        assert runs[0].tools == ()  # app commands are effects to propose (#693)
+        assert v0.block(runs[0], "EFFECTS") == ["notes.add_block"]
         record = (await v0.records(app, "dispatches/"))[f"dispatches/{dispatch_id}"]
         assert record["status"] == "completed"
         assert record["attempt"] == 2

@@ -174,13 +174,48 @@ Same answer shape as 3.
 
 **Zero-valid-record fast path (#677):** A completed batch extract with no retained, valid
 records does not ask `ingest.batch_jurisdiction`: there are no recognized records to
-bind a memory operation or pattern to. The chunk and its event skeleton nodes are still
-recorded, filtered-record notes survive, and the decision accounts for the single
+bind a memory operation or pattern to. This intentionally omits the batch
+jurisdiction `deviations` channel as well: the model might have commented on
+a broken pattern despite there being no recognized records, but that
+commentary is not produced in this fast path. The decision rationale makes
+this explicit. The chunk and its event skeleton nodes are still recorded,
+filtered-record notes survive, and the decision accounts for the single
 extract call. A chunk with any valid record still asks both stages. Single-event
 jurisdiction is unchanged, since its `unplaced` answer can identify an earlier
 PPMA action even when extraction returns no records. This is an input-conditional
 saving of one inference call per zero-record history chunk, not a claimed
 across-the-board reduction in model usage.
+
+### v0 single-event inference fan-out baseline (#677)
+
+The offline FakeAgent regression in `tests/core/ingestor/test_inference_fanout.py`
+pins the **number and order of model asks**, not the real-world frequency or
+dollar price of any route:
+
+| Event route | Model tasks | Calls |
+| --- | --- | ---: |
+| App event classified as noise | `ingest.gate` | 1 |
+| Ordinary app event, one extract pass | gate → extract → jurisdiction | 3 |
+| App event requiring another category pass | gate → extract → extract → jurisdiction | 4 |
+| Non-`ui.ask` command outcome with no further records | extract | 1 |
+| `ui.ask` answer | extract → jurisdiction | 2 |
+| User request (gate bypass) | extract → jurisdiction | 2 |
+| Ordinary event with no extract records | gate → extract → jurisdiction | 3 |
+
+The final row **must not** use the history batch shortcut: single-event
+jurisdiction can identify an unplaced earlier PPMA action or deviations even
+when extraction produced no records. Gate and jurisdiction see both surfaces;
+ordinary event extraction deliberately sees only the event and its attachment
+labels. Merging these tasks without protecting that privacy boundary is not
+a safe cost optimization.
+
+`Cost.calls` and each decision's `cost` basis count successful answered asks;
+`core ask completed task=… calls=… input_tokens=… output_tokens=…` is the existing
+no-prompt log for real agent usage. Offline FakeAgent returns zero usage tokens,
+so these tests **do not establish live token savings, spend, or total fan-out
+frequency**. Retries and model shape-reasks can increase live costs; measure
+their actual task counts on a representative, consented trace before
+changing the chain. No model inference is needed to run the regression.
 
 ## 5. Commander (`command.decide`)
 
@@ -259,13 +294,22 @@ Same answer shape as 3.
 ## 8. Mission (`mission.run`)
 
 Context: the dispatch's `goal`, its `context` (written by the Commander from the external
-surface), `NOW`, the allowed `tools` with their schemas, the deadline.
+surface), `NOW`, the deadline, and `EFFECTS`: the app commands the dispatch names. They are
+never offered as callable `tools`: a mission cannot act on apps (invariant 4), and an agent told
+it had tools it could not call reported a finished brief as failed (#693).
 
 > You are carrying out one task for PPMA. Work only toward the goal, with the context given and
 > the tools allowed. You cannot change PPMA's memory or act on apps directly: anything you want
 > done is a proposal PPMA will review.
 >
 > Report what you found and did, the evidence for it, and any commands or plan you propose.
+> The app commands under EFFECTS are not functions you can call: to have one run, propose it
+> under `proposed.commands` (`target` the app id, `type` the command name) and PPMA decides. Put
+> what the goal asks you to produce (a brief, a draft, an answer) in `report` or in the proposed
+> command's `args`.
+>
+> Answer `"completed"` when you produced what the goal asks for, even if delivering it needs a
+> proposed command; `"failed"` only when you could not produce it.
 
 ```json
 {"outcome": "completed | failed | stopped",
