@@ -109,7 +109,7 @@ PPMA holds the session's messages for batch intake instead of handling each on i
 answers on the importing app's `/stream` with `ppma.import_progress` (per chunk) and
 `ppma.import_finished` (once). `import` is a reserved namespace, so no app may use it as its id.
 
-**PPMA → App (commands)** — standard tools every app implements, plus its own manifest tools:
+**PPMA → App (commands)** — standard tools every app implements (the `ui.*` ones unless its manifest lists `ui_commands`, §5), plus its own manifest tools:
 
 | type | args | notes |
 |---|---|---|
@@ -134,6 +134,7 @@ AppManifest {
                  effect: none|create|update|delete|external,
                  reversible, requires_confirmation, default_threshold } ],
   resources: [ { uri_template, name, description, mime_type? } ],
+  ui_commands?: [ "ui.notify", … ],
 }
 ```
 
@@ -145,6 +146,9 @@ AppManifest {
   event type carries, for flow policy (§6a). An event type without one is unlabelled, which PPMA
   treats as `health`, `financial` and `personal` at once: a connector or app that wants its
   data to reach other apps declares it.
+- `ui_commands` (optional) lists the standard `ui.*` commands the app shows its user. Absent, the
+  app takes every one of them. PPMA sends an app no `ui.*` it does not list (it goes to PPMA's own
+  inbox instead). The App SDK fills it from the `ui.*` handlers the app registered.
 - **One tool per effect.** `calendar.add_block` and `calendar.delete_block`, not one tool with a
   mode flag — execution thresholds key on the tool name.
 - Resource reads travel over the command channel (`resources.read`), so an app needs no

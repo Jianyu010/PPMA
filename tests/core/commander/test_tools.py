@@ -125,3 +125,22 @@ def test_an_app_no_user_sees_takes_no_command_at_all() -> None:
         reason = check_command("files", type_, args, manifests)
         assert reason is not None
         assert "no user in front of it" in reason
+
+
+def test_an_app_that_lists_its_ui_commands_takes_no_other() -> None:
+    """#738: ``code`` handles only ``ui.notify``; a ``ui.ask`` to it was rejected and lost. TOOLS
+    lists an app's declared ``ui_commands``, and a ``ui.*`` it does not list is unmet with a
+    reason that sends it to ``inbox``. An app that lists none (older apps) takes all of them."""
+    code = AppManifest(app="code", version="1", display_name="Code", ui_commands=("ui.notify",))
+    manifests = {**MANIFESTS, "code": code}
+    apps = {app["app"]: app for app in json.loads(render_tools(manifests, {}))["apps"]}
+    assert apps["code"]["ui_commands"] == ["ui.notify"]
+    assert "ui_commands" not in apps[SHELL]
+    assert "`ui_commands`" in json.loads(render_tools(manifests, {}))["note"]
+
+    assert check_command("code", "ui.notify", {"title": "Hi", "body": ""}, manifests) is None
+    reason = check_command("code", "ui.ask", {"question": "Merge it?"}, manifests)
+    assert reason is not None
+    assert "does not take 'ui.ask'" in reason
+    assert "`inbox`" in reason
+    assert check_command(SHELL, "ui.ask", {"question": "Merge it?"}, manifests) is None

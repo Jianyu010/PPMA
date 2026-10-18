@@ -4,6 +4,9 @@ Semver. While on 0.x, a breaking change bumps the minor version. Consumers must 
 fields and message types (tolerant reader), so additive changes are non-breaking.
 
 ## Unreleased
+- `AppManifest.ui_commands` (optional list of `ui.*` types, PPMA#738): the standard `ui.*`
+  commands the app shows its user. Absent means all of them, as before; PPMA sends an app no
+  `ui.*` it does not list. Additive.
 
 ## 0.6.0 — 2026-10-17
 Minor bump (0.x): app availability (#391, #290), released after contracts-v0.5.0.

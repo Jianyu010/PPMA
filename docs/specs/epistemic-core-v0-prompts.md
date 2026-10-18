@@ -25,7 +25,7 @@ then the answer shape. Context blocks are JSON unless noted.
 | `RECORDS` | extract's output |
 | `VERBS` | the descriptions and arguments of the registered verbs |
 | `WOKE_BY` | what woke the Commander: `came_in`, the apps the waking events came in; the changed entries (an unplaced one with its `unplaced` phrase and its own `came_in`), the outcome or answer, the due plan step, the entry whose `until` passed; after a restart, kind `missed` names the plans and entries whose timers fell due while PPMA was down (ADR-0031); kind `flow_cleared` with a `text` naming the pair (and what was held) when the owner cleared a flow PPMA had withheld commands for (rule 13, #437) |
-| `TOOLS` | per app: its tools with their argument schemas and the app's usage instructions, `no_user` for an app no user sees, `connected: false` for one with no `ok` stream record in the space (#609); plus the standard `ui.*` commands |
+| `TOOLS` | per app: its tools with their argument schemas and the app's usage instructions, `no_user` for an app no user sees, `connected: false` for one with no `ok` stream record in the space (#609), `ui_commands` for an app that takes only those `ui.*` (#738); plus the standard `ui.*` commands |
 | `GUIDE` | the suite guide (plain text) |
 | `OPEN_WORK` | commands and dispatches not yet settled (`open`, `answered` or `silent`, with answers so far) and active plans |
 | `ASKED` | the `ui.ask` commands of the last 14 days (at most 10, newest first, settled ones included) with how each ended: `answered`, `dismissed`, `expired` or `silent`; left out when there are none (#690) |
@@ -270,9 +270,11 @@ lately), `TOOLS`, `GUIDE`.
 >   question is closed: leave it until the user raises it again. PPMA withholds an ask that repeats
 >   one the user left unanswered.
 > - `target` is always an app id, never a command name. Every app accepts the standard `ui.*`
->   commands. Send them to the app the event came in (`came_in`) when the matter is that app's own.
->   Send them to `inbox`, PPMA's own app, when the matter spans several apps or none, when there is
->   no `came_in`, or when the `came_in` app cannot show them (`no_user`, or `connected: false`).
+>   commands, except an app that lists `ui_commands`: it takes only those. Send them to
+>   the app the event came in (`came_in`) when the matter is that app's own. Send them to
+>   `inbox`, PPMA's own app, when the matter spans several apps or none, when there is no
+>   `came_in`, or when the `came_in` app cannot show them (`no_user`, `connected: false`, or not
+>   in its `ui_commands`).
 > - Use a mission for work that needs several steps, research or drafting. If it needs the answer
 >   to a query or an ask, issue that first and dispatch the mission once the answer is in.
 > - Use a plan for work that runs over time: effect steps run on schedule without asking you
