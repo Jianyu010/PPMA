@@ -1,12 +1,32 @@
 # Git & GitHub — the `code` connector
 
-Makes the user's local Git repos and their GitHub activity one PPMA app, `code` (PPMA#430).
-It imports only `ppma_contracts`; PPMA never imports it.
+Makes the user's local Git repos and their GitHub activity one PPMA app, `code` (PPMA#430). It
+runs standalone on the App SDK (`ppma_bridge.sdk`), imports only `ppma_contracts` and the SDK, and
+PPMA never imports it.
 
-**Status:** the sensing and the tools are built and tested offline, and the sensing was checked
-read-only against the owner's real repo and account. It is not runnable as an app yet: pairing,
-the outbox and the command loop come from the App SDK (#409), and this connector is wired onto it
-when that lands (then also loaded by the bridge host, #423).
+## Use it
+
+```bash
+gh auth token | uv run ppma-code --set-token          # once: keep the token in the OS keyring
+uv run ppma-code --repo ~/code/proj --repo ~/code/lib # serve, then link it in PPMA
+```
+
+`--repo PATH` is repeatable and replaces the saved list (kept in `<data dir>/config.json`, 0600).
+With none saved and none given, the connector exits with a clear message. Then open PPMA →
+*Link your apps* → **Git & GitHub** → Link. Linking imports the last 30 days of each reflog and
+every issue or pull request involving the user as one import session; after that it polls every
+`--poll` seconds (default 60).
+
+Without a token the connector runs local-only (reflogs only); GitHub is `None` and the draft tools
+report that a token is missing. `PPMA_CODE_GITHUB_TOKEN` overrides the keyring (tests and a live
+check). `--forget-token` deletes the saved token. The token is never written to a file and never
+logged.
+
+`--check` prints a counts-only report and exits, creating nothing: repos and reflogs found, whether
+a token is set, and — when one is — the GitHub login and how many items involve the user.
+
+Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma-suite/code`),
+`--no-dialogs` (log notifications and never ask; the default off a Mac).
 
 ## What PPMA can and cannot do here
 
@@ -18,21 +38,20 @@ when that lands (then also loaded by the bridge host, #423).
   checks passed or failed on the head, new comments (a count, not the text). The user's own open
   pull requests also get their checks refreshed each poll, since CI results do not move
   `updated_at`.
-- **Acts as drafts only:** `draft_review_comment` writes into a pending review the connector
-  created (GitHub shows it to no one else until the user submits it). If the user already has
-  their own pending review on that pull request, it refuses rather than touch it.
-  `discard_draft_review` deletes only a review it created. Which pending reviews are its own is
-  saved state (`Tools.dump`/`load`), since GitHub shows them as the user's. A line comment is on
-  the diff's new side unless `side` is `LEFT`. `pr_status` reads. Nothing is ever
-  submitted, sent, merged, labelled or closed.
-- **History on link:** the last 30 days of each reflog (200 lines per worktree at most), every open
-  item involving the user (however old), and items closed in the last 7 days (each search capped
-  at 500, newest first). Each reflog line names the branch it happened on, and a GitHub event is
-  dated by GitHub's `updated_at`. Closed items leave the saved state after 7 days.
-- **Token:** read from `GITHUB_TOKEN` or `gh auth token` in this process; it never reaches PPMA
-  (#137). The bridge vault (#423) takes it over.
+- **Acts as drafts only** — the three tools:
+  - `draft_review_comment` (threshold 0.5) writes into a pending review the connector created
+    (GitHub shows it to no one else until the user submits it). If the user already has their own
+    pending review on that pull request, it refuses rather than touch it. A line comment is on the
+    diff's new side unless `side` is `LEFT`.
+  - `discard_draft_review` (threshold 0.7) deletes only a review it created.
+  - `pr_status` (effect `none`) reads a pull request's state, head, checks and reviews.
+  Which pending reviews are its own is saved state (`Tools.dump`/`load`), since GitHub shows them as
+  the user's. Nothing is ever submitted, sent, merged, labelled or closed.
+- **Asked commands:** below a tool's threshold the App SDK holds the command and the connector
+  shows a dialog ("PPMA wants to: …", *Allow* / *Don't allow*). Allow executes it, Don't allow
+  rejects it, and a closed dialog leaves it for the SDK to expire.
 
-## Modules
+## How it is built
 
 | Module | Job |
 |---|---|
@@ -40,5 +59,12 @@ when that lands (then also loaded by the bridge host, #423).
 | `reflog.py` | find a repo's worktree logs, read new lines once (inode + offset), classify them |
 | `github.py` | the REST calls (search, PR, reviews, checks, pending review) |
 | `changes.py` | two views of an item → events (pure) |
-| `sensor.py` | `observe(first)` → changes + `adopt`, the shape the runtime saves with its outbox |
+| `sensor.py` | `observe(first)` → changes + `adopt`, the connector's own sensing contract |
 | `tools.py` | the draft tools and the own-review rule |
+| `app.py` | `CodeApp`: register the tools, poll and queue events, show confirmations |
+| `dialogs.py` | `Asker` (macOS `osascript`, or silent) |
+| `pairing.py` | the App SDK pairing, skipping one unreadable stream frame (#550) |
+| `credentials.py`, `config.py` | the keyring token, the saved repos, `main.py`'s CLI |
+
+Tests run offline (`connectors/code/tests`): real temp Git repos, a fake GitHub behind an
+`httpx.MockTransport`, and a fake PPMA backend for the App SDK runtime.

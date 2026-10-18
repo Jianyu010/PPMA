@@ -16,8 +16,10 @@ the latest ``RECENT_REFUSALS`` are kept with their task, engine, level and missi
 edge, under the call policy, so every attempt counts when it is sent: a failed attempt and each of
 the policy's retries included (a cassette hit too, which only ``replay`` has). Once ``max_calls``
 attempts were sent, every further attempt is refused with ``BudgetExhaustedError`` (permanent:
-nothing sent, no retry) and counted under ``cap.refused``. A ``TallyAgent`` given the cap reports
-it and puts a mission's own agent (``over``) under it too.
+nothing sent, no retry) and counted under ``cap.refused``. An adapter's shape re-ask (spec §15) is
+a second engine call inside one attempt: it is counted when the attempt returns (``calls`` on the
+answer or the error), so a take can end at most one call over its cap but never runs on past it.
+A ``TallyAgent`` given the cap reports it and puts a mission's own agent (``over``) under it too.
 """
 
 from collections import deque
@@ -32,6 +34,7 @@ from ppma.hyper_agent.ports import (
     AskAnswer,
     AskRequest,
     BudgetExhaustedError,
+    InferenceError,
     NotClearedError,
     TransientInferenceError,
 )
@@ -61,6 +64,10 @@ class CallCap:
             )
         self.sent += 1
 
+    def charge(self, calls: int) -> None:
+        """Count ``calls`` more engine calls an admitted attempt already made (a re-ask)."""
+        self.sent += max(calls, 0)
+
     def render(self) -> dict[str, int]:
         """JSON-ready: the cap, the attempts sent and the attempts refused."""
         return {"max_calls": self.max_calls, "sent": self.sent, "refused": self.refused}
@@ -79,9 +86,15 @@ class CappedAgent:
         return self._inner.name
 
     async def ask(self, request: AskRequest) -> AskAnswer:
-        """Admit the attempt, then ask the wrapped agent."""
+        """Admit the attempt, ask the wrapped agent, then count any re-ask it made."""
         self._cap.admit()
-        return await self._inner.ask(request)
+        try:
+            answer = await self._inner.ask(request)
+        except InferenceError as exc:
+            self._cap.charge(exc.calls - 1)
+            raise
+        self._cap.charge(answer.calls - 1)
+        return answer
 
 
 @dataclass(slots=True)

@@ -21,6 +21,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-17 — **Bounded Claude Code transcript (#388)**: stdout events are parsed as they
+  arrive; only the final answer and Read metadata are retained. Streaming diagnostics keep
+  64 KiB per pipe, a single event is capped at 32 MiB, and parse failures terminate the child
+  tree just like cancellation and timeout. Offline tests cover 20 MiB attachment echoes.
+
 - 2026-10-15 — **Failed dispatch diagnostics (#253):** rejected results keep a bounded harness
   report, evidence, worker log and Gate verdict in the dispatch record and demo ledger. Worker
   rejection removes effects while preserving diagnostic text. `/_demo/status.failed_dispatches`
@@ -734,6 +739,15 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `catalog.configure` writes the spec; it answers 202 at once and the GUI reads `GET …/account`
   (`waiting`, `connected`, `failed`) until the connector shows up as a link candidate. The proxy
   hands the GUI only a Google sign-in URL and its own refusal texts. The CLI stays.
+- 2026-10-18 — **Review follow-ups for the release, live tests and gate queue (#528, #529, #532,
+  #513, #436 reviews)**: the release commit also bumps `uv.lock`, takes only this repository's
+  `release-pr/` branch, pages release notes past 250 commits, leaves out the previous release PR,
+  opens the owed issue when no nightly since the last tag passed, and `prepare` runs after a
+  failed `publish`. `CappedAgent` counts an adapter's shape re-ask (a take ends at most one call
+  over its cap). The live tests' idle wait covers the lane's 60 s retry. The gate queue and the
+  release job fetch every script at one commit (`github.sha`) within the step's time, and a
+  draft's skipped Gate run wakes no merger. `ppma-eventkit --check` reports per-list open and
+  completed counts and still reports without calendar or reminders access.
 
 ## 3. Read before working
 
@@ -999,8 +1013,10 @@ failure locally with the same target.
   variable) turns it off.
 - **CI protocol for agents: never skip CI** (#556). Every agent, on every PR:
   1. Runs `make check` locally before pushing. Never `--no-verify`, never skip, xfail or delete a
-     failing test, never add an import-linter ignore or `# type: ignore` without a reason.
-  2. Marks the PR ready for review so tier 1 runs (drafts get no CI), then waits for it. A red
+     failing test, never add an import-linter ignore (§4: none at all), and a `# type: ignore[code]`
+     only with a reason comment (§11).
+  2. Converts the PR from draft to "Ready for review" so tier 1 runs (drafts get no CI); this is
+     not the `ready` label, which only a maintainer adds. Then waits for tier 1. A red
      check is a real failure: reproduce it with its `make` target and fix it. A missing or pending
      check is still queued or broken: find out which (the run's log, the runner), never read it
      as "nothing ran". The billing-blocked Actions of early October are gone: CI runs on the

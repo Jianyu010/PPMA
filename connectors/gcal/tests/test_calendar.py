@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 import pytest
 from ppma_bridge.client import ContractClient
+from ppma_bridge.connector_specs import IncompleteSync
 from ppma_bridge.google.http import GoogleHTTP, ProviderError
 from ppma_bridge.sdk import AppRuntime, ManualClock
 from ppma_bridge.sync import read_value, write_value
@@ -269,6 +270,106 @@ async def test_invalid_event_is_retained_while_other_facts_and_cursor_advance(
         }
         with runtime.transaction() as conn:
             assert conn.execute("SELECT count(*) FROM gcal_pending").fetchone()[0] == 0
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_pending_record_retains_the_actual_provider_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    north, upstream = North(), FakeCalendar()
+    upstream.edit("bad", start={"dateTime": "invalid"})
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+
+    async def unavailable(identifier: str) -> dict[str, Any]:
+        raise ProviderError(503, "Synthetic provider outage")
+
+    try:
+        with pytest.raises(ProviderError, match="queued for retry"):
+            await connector.sync()
+        upstream.edit("healthy", summary="Healthy change during per-record outage")
+        monkeypatch.setattr(connector.api, "get", unavailable)
+        with pytest.raises(ProviderError) as exc:
+            await connector.sync()
+        assert exc.value.status == 503
+        assert "HTTP 503" in str(exc.value)
+        await runtime.deliver_outbox()
+        assert {event["payload"]["upstream_id"] for event in north.messages.values()} == {"healthy"}
+        with runtime.transaction() as conn:
+            assert read_value(conn, "gcal/cursor") == f"c{upstream.sequence}"
+            assert conn.execute("SELECT count(*) FROM gcal_pending").fetchone()[0] == 1
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status", [404, 410])
+async def test_gone_retained_event_is_removed_without_resetting_history(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+) -> None:
+    north, upstream = North(), FakeCalendar()
+    upstream.edit("bad", start={"dateTime": "invalid"})
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    cursors: list[str | None] = []
+    original = connector.api.changes
+
+    async def gone(identifier: str) -> dict[str, Any]:
+        raise ProviderError(status, "Synthetic deleted event")
+
+    async def changes(cursor: str | None, page: str | None) -> dict[str, Any]:
+        cursors.append(cursor)
+        return await original(cursor, page)
+
+    try:
+        with pytest.raises(IncompleteSync):
+            await connector.sync()
+        upstream.edit("healthy", summary="Healthy change after deletion")
+        monkeypatch.setattr(connector.api, "get", gone)
+        monkeypatch.setattr(connector.api, "changes", changes)
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert cursors == ["c1"]
+        assert {event["payload"]["upstream_id"] for event in north.messages.values()} == {"healthy"}
+        with runtime.transaction() as conn:
+            assert conn.execute("SELECT count(*) FROM gcal_pending").fetchone()[0] == 0
+            assert read_value(conn, "gcal/cursor") == "c2"
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_retained_event_rate_limit_still_stops_further_provider_requests(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    north, upstream = North(), FakeCalendar()
+    upstream.edit("bad", start={"dateTime": "invalid"})
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+
+    async def limited(identifier: str) -> dict[str, Any]:
+        raise ProviderError(429, "Synthetic rate limit")
+
+    async def no_more_requests(cursor: str | None, page: str | None) -> dict[str, Any]:
+        raise AssertionError("rate limiting must back off before requesting another page")
+
+    try:
+        with pytest.raises(IncompleteSync):
+            await connector.sync()
+        monkeypatch.setattr(connector.api, "get", limited)
+        monkeypatch.setattr(connector.api, "changes", no_more_requests)
+        with pytest.raises(ProviderError) as exc:
+            await connector.sync()
+        assert exc.value.status == 429
+        assert not isinstance(exc.value, IncompleteSync)
+        with runtime.transaction() as conn:
+            assert conn.execute("SELECT count(*) FROM gcal_pending").fetchone()[0] == 1
+            assert read_value(conn, "gcal/cursor") == "c1"
     finally:
         runtime.close()
         await client.aclose()

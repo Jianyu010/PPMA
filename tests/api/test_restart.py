@@ -276,7 +276,14 @@ async def test_timers_due_while_down_are_missed_and_wake_the_commander_once(
 @pytest.mark.anyio
 async def test_an_import_interrupted_by_a_restart_resumes_without_redoing_chunks(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from unittest.mock import AsyncMock
+
+    from ppma.core.facade.imports import Imports
+
+    scan = AsyncMock(side_effect=AssertionError("new imports must not scan historical evidence"))
+    monkeypatch.setattr(Imports, "_touched", scan)
     data = tmp_path / "data"
     first = StuckOnChunkTwo({"ingest.batch_extract": _batch_extract_one}, clock=v0.utcnow)
     stuck = first.stuck
@@ -287,6 +294,7 @@ async def test_an_import_interrupted_by_a_restart_resumes_without_redoing_chunks
         session = await _session(app, "imp-r")
         assert session["status"] == "open"
         assert session["chunks_done"] == 1
+        assert session["touched_entries"]
         assert len(session["chunks"]) == 2
 
     second = FakeAgent(
@@ -308,6 +316,10 @@ async def test_an_import_interrupted_by_a_restart_resumes_without_redoing_chunks
         assert len(finished) == 1
         entries = await v0.records(app, "surface/entries/")
         assert len(entries) == len(_history("imp-r")), "no event ingested twice"
+        closed_session = await _session(app, "imp-r")
+        assert closed_session["entries_created"] == len(entries)
+        assert len(closed_session["touched_entries"]) == len(entries)
+        scan.assert_not_awaited()
 
 
 # ---------------------------------------------------------------- a cut-off dispatch

@@ -20,6 +20,7 @@ from fastapi import FastAPI
 
 import ppma.bootstrap.export as exporting
 import ppma.cli as cli
+from ppma.core.history import inline_history
 from ppma.storage.adapters.sqlite import SqliteEventLedger
 from tests.api import helpers
 from tests.api.test_imports import PDF, _upload
@@ -52,7 +53,12 @@ async def _check_round_trip(app: FastAPI, archive: zipfile.ZipFile) -> None:
     entries = await state.list(SPACE, prefix="surface/entries/")
     assert entries
     exported = {row["key"]: row["value"] for row in _lines(archive, "memory/entries.jsonl")}
-    assert exported == {record.key: dict(record.value) for record in entries}
+    snapshot = inline_history(await state.list(SPACE))
+    assert exported == {
+        record.key: dict(record.value)
+        for record in snapshot
+        if record.key.startswith("surface/entries/")
+    }
 
     events = _lines(archive, "ledger/events.jsonl")
     assert [e["message"]["id"] for e in events] == [r.message.id for r in ledger_rows]

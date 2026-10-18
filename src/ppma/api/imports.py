@@ -38,6 +38,7 @@ from ppma.core.records import IMPORTER_APP
 from ppma.core.views import Views
 from ppma.runtime.service import Runtime
 from ppma_contracts.envelope import Kind, Message, ResourceRef, Source
+from ppma_contracts.flow import Sensitivity
 from ppma_contracts.ids import new_ulid
 from ppma_contracts.ingest import MessageBatch
 from ppma_contracts.manifest import AppManifest, ResourceDecl
@@ -178,6 +179,7 @@ def _job(import_id: str, record: dict[str, Any]) -> dict[str, Any]:
         "import_id": import_id,
         "file_name": source.removeprefix(SOURCE_PREFIX),
         "format_id": None,
+        "sensitivity": record.get("sensitivity"),
         "status": state,
         "detail": detail,
         "events": events,
@@ -207,11 +209,18 @@ def imports_router(dependencies: Sequence[Depends]) -> APIRouter:
             for import_id, record in await views.import_sessions(space)
             if record.get("started_app") == IMPORTER
         ]
+        for job in sessions:
+            job["sensitivity"] = await views.import_label(space, job["import_id"])
         sessions.sort(key=lambda job: str(job["created_at"] or ""), reverse=True)
         return JSONResponse(sessions, headers={"Cache-Control": "no-store"})
 
     @router.post("/_local/imports/{import_id}/again", status_code=202)
-    async def again(request: Request, import_id: str, space: str = LOCAL_SPACE) -> JSONResponse:
+    async def again(
+        request: Request,
+        import_id: str,
+        space: str = LOCAL_SPACE,
+        sensitivity: Sensitivity | None = None,
+    ) -> JSONResponse:
         """Read a past import's kept files again as a new session (#530); nothing is uploaded."""
         views = cast(Views, request.app.state.views)
         resources = await views.import_items(space, import_id)
@@ -228,11 +237,16 @@ def imports_router(dependencies: Sequence[Depends]) -> APIRouter:
                 [(ref.title or ref.uri, ref) for ref in resources],
                 registered,
                 registering,
+                sensitivity=sensitivity
+                if sensitivity is not None
+                else await views.import_label(space, import_id),
             )
         return JSONResponse(job, status_code=202, headers={"Cache-Control": "no-store"})
 
     @router.post("/_local/imports", status_code=202)
-    async def upload(request: Request, space: str = LOCAL_SPACE) -> JSONResponse:
+    async def upload(
+        request: Request, space: str = LOCAL_SPACE, sensitivity: Sensitivity | None = None
+    ) -> JSONResponse:
         length = int(request.headers.get("content-length") or 0)
         if length > MAX_REQUEST_BYTES:
             raise HTTPException(status_code=413, detail="send at most 100 MB at a time")
@@ -274,7 +288,9 @@ def imports_router(dependencies: Sequence[Depends]) -> APIRouter:
         # One upload at a time per space: the Core holds one open import per space and reads its
         # members from the ledger range, so two sessions must never interleave.
         async with uploading.setdefault(space, asyncio.Lock()):
-            job = await _post(core, runtime, space, files, registered, registering)
+            job = await _post(
+                core, runtime, space, files, registered, registering, sensitivity=sensitivity
+            )
         return JSONResponse(job, status_code=202, headers={"Cache-Control": "no-store"})
 
     return router
@@ -287,6 +303,8 @@ async def _post(
     files: list[tuple[str, str, bytes]],
     registered: set[int],
     registering: asyncio.Lock,
+    *,
+    sensitivity: Sensitivity | None = None,
 ) -> dict[str, Any]:
     """Keep the files and post one import session for them; the job as first listed."""
     resources: list[tuple[str, ResourceRef]] = []
@@ -294,7 +312,9 @@ async def _post(
         stored = await core.store_file(space, data, mime_type=media, origin_uri=None)
         uri = f"{IMPORTER}://sha256/{stored.file_id}"
         resources.append((name, ResourceRef(uri=uri, mime_type=media, title=name)))
-    return await _post_session(core, runtime, space, resources, registered, registering)
+    return await _post_session(
+        core, runtime, space, resources, registered, registering, sensitivity=sensitivity
+    )
 
 
 async def _post_session(
@@ -304,6 +324,8 @@ async def _post_session(
     resources: list[tuple[str, ResourceRef]],
     registered: set[int],
     registering: asyncio.Lock,
+    *,
+    sensitivity: Sensitivity | None = None,
 ) -> dict[str, Any]:
     """Post one import session for files already kept; the job as first listed."""
     async with registering:
@@ -329,6 +351,8 @@ async def _post_session(
         ),
         _event(space, IMPORT_FINISHED, import_id, {"import_id": import_id}),
     ]
+    if sensitivity is not None:
+        await core.label_import(space, messages, sensitivity)
     await runtime.doorbell.ingest(space, MessageBatch(messages=messages), source_app=IMPORTER)
     job = _job(
         import_id,
@@ -336,6 +360,7 @@ async def _post_session(
             "status": "open",
             "source": f"{SOURCE_PREFIX}{names}",
             "started_at": _now().isoformat(),
+            "sensitivity": sensitivity.value if sensitivity is not None else None,
         },
     )
     return job

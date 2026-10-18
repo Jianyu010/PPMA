@@ -10,6 +10,7 @@ from ppma_bridge.sdk.calls import Handler, LocalHandler, ToolCall
 from ppma_bridge.sdk.clock import Clock, ManualClock, SystemClock
 from ppma_bridge.sdk.decisions import Decision, DecisionAction, accept, dismiss, modify, reject
 from ppma_bridge.sdk.ids import IdSource
+from ppma_bridge.sdk.imports import ImportItem, ImportSession
 from ppma_bridge.sdk.paths import DATA_ROOT_ENV, app_data_dir
 from ppma_bridge.sdk.runtime import AppRuntime, Confirmation, Question, ResourceReader
 from ppma_bridge.sdk.store import CommandState, Store
@@ -24,6 +25,8 @@ __all__ = [
     "DecisionAction",
     "Handler",
     "IdSource",
+    "ImportItem",
+    "ImportSession",
     "LocalHandler",
     "ManualClock",
     "Question",

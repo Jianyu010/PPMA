@@ -1,7 +1,10 @@
 """A bad optional connector does not stop Bridge discovery or its retry loop."""
 
+import asyncio
 import socket
+from collections.abc import Coroutine
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, NoReturn
 from urllib.parse import urlsplit
 
@@ -12,7 +15,7 @@ from ppma_bridge import connector_host
 from ppma_bridge.catalog import Catalog, configure
 from ppma_bridge.client import ContractClient
 from ppma_bridge.connector_registry import definitions
-from ppma_bridge.connector_specs import ConnectorSpec, oauth_account
+from ppma_bridge.connector_specs import ConnectorSpec, IncompleteSync, oauth_account
 from ppma_bridge.vault import Vault
 
 
@@ -108,3 +111,36 @@ async def test_partial_host_construction_closes_bound_socket_and_client(
     assert len(closed) == 1
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", urlsplit(address[0]).port))
+
+
+@pytest.mark.anyio
+async def test_retained_bad_records_do_not_back_off_healthy_polling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = connector_host.HostedConnector.__new__(connector_host.HostedConnector)
+    host.spec = ConnectorSpec(account="test", test_account=True, poll_interval=2)
+    host.wake = asyncio.Event()
+    statuses: list[tuple[str, str]] = []
+    delays: list[float] = []
+
+    async def incomplete() -> NoReturn:
+        raise IncompleteSync("Invalid records retained for retry.")
+
+    async def stop_wait(waiter: Coroutine[Any, Any, bool], *, timeout: float) -> NoReturn:
+        delays.append(timeout)
+        waiter.close()
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(
+        host,
+        "pairing",
+        SimpleNamespace(client=SimpleNamespace(stream_connected=True)),
+        raising=False,
+    )
+    monkeypatch.setattr(host, "sensor", SimpleNamespace(sync=incomplete), raising=False)
+    monkeypatch.setattr(host, "_status", lambda state, reason: statuses.append((state, reason)))
+    monkeypatch.setattr(asyncio, "wait_for", stop_wait)
+    with pytest.raises(asyncio.CancelledError):
+        await host._poll()
+    assert statuses == [("degraded", "Invalid records retained for retry.")]
+    assert delays == [2]

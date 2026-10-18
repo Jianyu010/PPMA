@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 import pytest
 from ppma_bridge.client import ContractClient
+from ppma_bridge.google.auth import AuthorizationError
 from ppma_bridge.google.http import GoogleHTTP, ProviderError
 from ppma_bridge.sdk import AppRuntime
 from ppma_bridge.sync import read_value
@@ -261,6 +262,36 @@ async def test_throttled_page_stops_queued_reads_without_committing_partial_stat
             assert conn.execute("SELECT count(*) FROM gmail_seen").fetchone()[0] == 0
         await runtime.deliver_outbox()
         assert messages == {}
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status", [401, 403])
+async def test_message_authorization_failure_is_mailbox_wide_not_pending(
+    tmp_path: Path,
+    status: int,
+) -> None:
+    upstream = FakeGmail()
+    upstream.receive("blocked", "Synthetic authorization case")
+    upstream.receive("healthy", "Synthetic healthy mail")
+    upstream.message_failures["blocked"] = status
+    messages: dict[str, Any] = {}
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        with pytest.raises(AuthorizationError):
+            await connector.sync()
+        with runtime.transaction() as conn:
+            assert read_value(conn, "gmail/cursor") is None
+            assert conn.execute("SELECT count(*) FROM gmail_pending").fetchone()[0] == 0
+        upstream.message_failures.clear()
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert {mail["payload"]["upstream_id"] for mail in messages.values()} == {
+            "blocked",
+            "healthy",
+        }
     finally:
         runtime.close()
         await client.aclose()
