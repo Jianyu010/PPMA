@@ -53,19 +53,24 @@ class _Snapshot:
         self._reading = asyncio.Lock()
         self._serialised = ""
         self._read_at = float("-inf")
+        self._generation = 0  # moved by ``invalidate``; a read started before it is not fresh
 
     async def current(self, read: Callable[[], Awaitable[list[dict[str, Any]]]]) -> str:
         """This window's items as JSON — the read this tick, or the one already inside it."""
         async with self._reading:
             now = time.monotonic()
             if now - self._read_at >= FEED_REFRESH_SECONDS:
+                generation = self._generation
                 self._serialised = json.dumps(await read(), sort_keys=True)
-                self._read_at = now
+                if generation == self._generation:
+                    self._read_at = now
             return self._serialised
 
     def invalidate(self) -> None:
         """Read afresh on the next tick: a stream must not send a list older than the GUI's own
-        read right after a request, or the request's card would vanish for a window."""
+        read right after a request, or the request's card would vanish for a window. A read in
+        flight when this is called does not count as fresh (#720 review)."""
+        self._generation += 1
         self._read_at = float("-inf")
 
 
@@ -131,10 +136,7 @@ def feed_router(
     @router.get("/_local/feed/{item_id}/why")
     async def why(item_id: str, response: Response) -> dict[str, Any]:
         response.headers["Cache-Control"] = "no-store"
-        matched = next(
-            (item for item in await views.feed_items(LOCAL_SPACE) if item["id"] == item_id),
-            None,
-        )
+        matched = next((item for item in await listing() if item["id"] == item_id), None)
         if matched is None or not isinstance(matched["decision_id"], str):
             raise HTTPException(status_code=404, detail="No delivered item to explain.")
         explanation = await views.explanation(LOCAL_SPACE, matched["decision_id"])

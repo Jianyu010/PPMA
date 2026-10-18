@@ -74,15 +74,26 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   proposed command. Before, the agent looked for `ui.deliver_brief` among its functions, wrote
   the brief anyway and answered `failed`, so *Work done* showed "Didn't work out". No contract
   change.
+- 2026-10-18 — **The request box answers first from memory (#662, ADR-0040 accepted by the owner)**: each
+  request is also asked as a converse turn (interactive lane, no ingest lock, one model call over
+  the external surface, a framing for the box), and the reply lands as an `answer` item under it
+  with *Why?* (the converse decision, now with `cost` and `model` refs). The `user.request` is
+  recorded and acted on as before; rule 2's Core notice to the inbox is gone (the answer is it).
+  ☰ *Work at hand* lists requests PPMA is still taking in; a request no intake took in turns
+  `failed`. The receipt's progress reads the event's skeleton node and the pending wakes instead
+  of every decision, and a request posted during a feed read is no longer lost to that window's
+  cache (#720 review). Also lands #720's second commit, which missed its merge: an import's close
+  lets a waiting user in between chunks. No contract change.
 - 2026-10-18 — **A request shows at once; PPMA's replies reach the feed sooner (#695, part of
   #688)**: the feed lists an owner request as a `request` item the moment `POST /_local/requests`
   accepts it (no model, no decision, no *Why?*; `working` until a decision names it and the
   Commander consumed its wake, then `done`; the inbox keeps the newest 20 in memory). Rule 2's
   Core notice to the PPMA inbox is the review ("About your request") or nothing, never a bare
-  "Request received"; the decide framing says not to spend a command on one. Measured offline at
+  "Request received" (since #662, nothing); the decide framing says not to spend a command on one. Measured offline at
   2 s per ask: a delivered notice's outcome no longer goes to extract and jurisdiction
   (`executed`, `auto`, no result), an inbox notice is listed once issued, and the space's ingest
-  lock lets `urgent` (interactive) events in before queued background intake (`UrgentFirstLock`):
+  lock lets `urgent` (interactive) events in before queued background intake (`UrgentFirstLock`),
+  also between two chunks of an import's close (a request waited for the whole import, #662):
   request to visible reply 10.1 → 6.0 s idle, 22.0 → 11.9 s behind three background events. No
   contract change.
 - 2026-10-18 — **What the user answered, dismissed or left silent is not asked again (#690)**:
