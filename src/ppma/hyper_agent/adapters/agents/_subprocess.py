@@ -26,9 +26,42 @@ from pathlib import Path
 
 from ppma.hyper_agent.adapters.agents._sandbox import ENV_SECRETS
 
-SCRUBBED_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", *ENV_SECRETS)
+SCRUBBED_ENV = (
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "AI_AGENT",
+    "MCP_CONNECTION_NONBLOCKING",
+    "MCP_SERVER_CONNECTION_BATCH_SIZE",
+    *ENV_SECRETS,
+)
 """Environment variables removed from the child: the markers of a running Claude Code session
-(so it runs from inside one) and PPMA's owner token (ADR-0030; no agent may hold it)."""
+(so it runs from inside one), the MCP knobs such a session sets, and PPMA's owner token
+(ADR-0030; no agent may hold it)."""
+
+SCRUBBED_PREFIX = "CLAUDE"
+"""Every ``CLAUDE*`` variable is a host session's unless ``KEPT_CLAUDE_ENV`` names it (#586).
+
+A sidecar started from a Claude Code session inherits its variables, a messaging socket and
+token for the host and a flag saying a host refreshes auth among them; the desktop app adds more
+with each release, so a prefix rule rather than a list."""
+
+KEPT_CLAUDE_ENV = (
+    "CLAUDE_CONFIG_DIR",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_SKIP_BEDROCK_AUTH",
+    "CLAUDE_CODE_SKIP_VERTEX_AUTH",
+    "CLAUDE_CODE_SKIP_FOUNDRY_AUTH",
+    "CLAUDE_CODE_CLIENT_CERT",
+    "CLAUDE_CODE_CLIENT_KEY",
+    "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE",
+    "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
+    "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+    "CLAUDE_CODE_GIT_BASH_PATH",
+)
+"""The user's own configuration of the CLI (login, provider, certificates, Windows shell)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,6 +283,18 @@ async def run_subprocess(call: Invocation) -> CompletedRun:
 
 
 def scrub_env(environ: Mapping[str, str]) -> dict[str, str]:
-    """A copy of ``environ`` without ``SCRUBBED_ENV`` (session markers and the owner token)."""
+    """A copy of ``environ`` without a host session's variables and PPMA's secrets.
+
+    Drops ``SCRUBBED_ENV`` and every ``CLAUDE*`` variable that ``KEPT_CLAUDE_ENV`` does not name.
+    """
     blocked = {key.casefold() for key in SCRUBBED_ENV}
-    return {key: value for key, value in environ.items() if key.casefold() not in blocked}
+    kept = {key.casefold() for key in KEPT_CLAUDE_ENV}
+    prefix = SCRUBBED_PREFIX.casefold()
+
+    def allowed(key: str) -> bool:
+        folded = key.casefold()
+        if folded in blocked:
+            return False
+        return not folded.startswith(prefix) or folded in kept
+
+    return {key: value for key, value in environ.items() if allowed(key)}

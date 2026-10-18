@@ -8,9 +8,10 @@ when a ``--json-schema`` was given, ``result`` (text), ``is_error``, ``session_i
 that succeeded, so the answer's provenance names the attachments the model actually opened
 (``ModelProvenance.opened``) and an unopened picture is logged as a warning (#370). The child
 runs with no tools (``Read`` only when files are attached), no session persistence, no
-settings, no MCP servers and no skills, in a private temporary directory, with the
-``CLAUDECODE``/``CLAUDE_CODE_ENTRYPOINT`` variables scrubbed so it also works from inside a
-Claude Code session. ``--bare`` is deliberately not passed: it drops the login.
+settings, no MCP servers and no skills, in a private temporary directory, with a host Claude
+Code session's variables scrubbed (``CLAUDECODE`` and every ``CLAUDE*`` but the user's own CLI
+configuration, #586) so it also works from inside one and never holds the host's token.
+``--bare`` is deliberately not passed: it drops the login.
 The child runs inside an OS sandbox (``_sandbox.sandboxed``) that hides ``hidden`` (bootstrap passes
 PPMA's config dir, which holds the owner token); with no sandbox available the ask fails
 permanently rather than run unsandboxed.
