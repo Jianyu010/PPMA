@@ -5,7 +5,8 @@
 // installed_at } and copies itself next to this file. Updating re-runs that copy for the same
 // channel: `stable` (the newest ppma-v* tag), `main` (the rolling version), `ref` (the pinned
 // branch or tag again) or `source` (the same local checkout). An install made before channels
-// fetched `main`, so it keeps updating from `main`.
+// fetched `main`, so it keeps updating from `main`. The copy fetches the new version and hands
+// over to that version's own installer (#659), so new install steps apply on this update.
 
 "use strict";
 

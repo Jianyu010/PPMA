@@ -216,3 +216,115 @@ def test_the_installer_records_what_it_installed_for_the_bridge(tmp_path: Path) 
             expected,
             "1.2.0",
         )
+
+
+# The hand-over (#659): the installer runs the fetched version's own installer, at most once.
+
+# A newer installer that knows the hand-over: it reports what it was handed and exits 7.
+NEXT_INSTALLER = """#!/bin/sh
+# knows PPMA_HANDOVER_SRC
+echo "next: $PPMA_HANDED_OVER|$PPMA_HANDOVER_CHANNEL|$PPMA_HANDOVER_REF|$PPMA_HANDOVER_SRC|$*"
+exit 7
+"""
+
+
+def _tree(path: Path, installer: str) -> Path:
+    """A fetched source with only an installer (no desktop/, so the running one stops early)."""
+    (path / "scripts").mkdir(parents=True)
+    (path / "scripts" / "install.sh").write_text(installer, encoding="utf-8")
+    return path
+
+
+def _install(
+    tmp_path: Path,
+    *,
+    env: dict[str, str],
+    script: Path = INSTALL,
+    stdin: bool = False,
+    git: str = "echo git called >&2; exit 1\n",
+) -> subprocess.CompletedProcess[str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    _stub(bin_dir, "gh", "exit 1\n")
+    _stub(bin_dir, "git", git)
+    for name in ("uv", "curl", "unzip"):  # present, never reached before the hand-over
+        _stub(bin_dir, name, f"echo {name} called >&2; exit 1\n")
+    command = ["sh", "-s"] if stdin else ["sh", str(script)]
+    return subprocess.run(
+        command,
+        input=script.read_text(encoding="utf-8") if stdin else None,
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path), **env},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+        cwd=tmp_path,
+    )
+
+
+def test_an_update_hands_over_to_the_fetched_installer(tmp_path: Path) -> None:
+    """The tray feeds the old installer on stdin; the new one runs with the fetched source."""
+    fetched = tmp_path / "fetched"
+    clone = (
+        'if [ "$1" = clone ]; then for last; do :; done; mkdir -p "$last/scripts"; '
+        f'cp "{fetched}" "$last/scripts/install.sh"; exit 0; fi; exit 1\n'
+    )
+    fetched.write_text(NEXT_INSTALLER, encoding="utf-8")
+    result = _install(tmp_path, env={"PPMA_CHANNEL": "main"}, stdin=True, git=clone)
+    assert result.returncode == 7, result.stderr  # its exit status is the update's
+    line = result.stdout.strip().splitlines()[-1]
+    guard, channel, ref, src, args = line.removeprefix("next: ").split("|")
+    # The resolved channel and ref, and the clone itself: nothing is resolved or fetched again.
+    assert (guard, channel, ref, args) == ("1", "main", "main", "")
+    assert src.endswith("/ppma")
+    assert "uv called" not in result.stderr
+
+
+def test_a_local_checkout_hands_over_to_its_own_installer(tmp_path: Path) -> None:
+    source = _tree(tmp_path / "src", NEXT_INSTALLER)
+    result = _install(tmp_path, env={"PPMA_SOURCE": str(source)})
+    assert result.returncode == 7, result.stderr
+    assert f"next: 1|source||{source}|" in result.stdout
+
+
+def test_the_same_installer_runs_on_without_a_hand_over(tmp_path: Path) -> None:
+    """`PPMA_SOURCE=. sh scripts/install.sh`: the running script is the source's own."""
+    source = _tree(tmp_path / "src", INSTALL.read_text(encoding="utf-8"))
+    result = _install(
+        tmp_path, env={"PPMA_SOURCE": str(source)}, script=source / "scripts" / "install.sh"
+    )
+    assert result.returncode != 0
+    assert "Handing over" not in result.stdout
+    assert "has no desktop/ shell" in result.stderr
+
+
+def test_the_hand_over_happens_at_most_once(tmp_path: Path) -> None:
+    source = _tree(tmp_path / "src", NEXT_INSTALLER)
+    result = _install(tmp_path, env={"PPMA_SOURCE": str(source), "PPMA_HANDED_OVER": "1"})
+    assert "next:" not in result.stdout
+    assert "has no desktop/ shell" in result.stderr
+
+
+def test_an_installer_without_the_hand_over_is_not_handed_to(tmp_path: Path) -> None:
+    """An older pinned ref's installer would resolve and fetch again; this one carries on."""
+    source = _tree(tmp_path / "src", "#!/bin/sh\necho old installer ran\nexit 7\n")
+    result = _install(tmp_path, env={"PPMA_SOURCE": str(source)})
+    assert "old installer ran" not in result.stdout
+    assert "has no desktop/ shell" in result.stderr
+
+
+def test_a_handed_over_installer_uses_what_it_was_handed(tmp_path: Path) -> None:
+    source = _tree(tmp_path / "src", "")
+    handed = {
+        "PPMA_HANDED_OVER": "1",
+        "PPMA_HANDOVER_SRC": str(source),
+        "PPMA_HANDOVER_CHANNEL": "stable",
+        "PPMA_HANDOVER_REF": "ppma-v0.10.0",
+        "PPMA_CHANNEL": "stable",  # would list tags; the stub git fails if it is asked
+    }
+    printed = _install(tmp_path, env=handed, script=INSTALL)
+    assert printed.returncode != 0
+    assert "git called" not in printed.stderr  # no tag listing, no clone
+    assert f"{source} has no desktop/ shell" in printed.stderr
+    ref = _resolve(tmp_path, git="echo git called >&2; exit 1\n", env=handed)
+    assert (ref.returncode, ref.stdout) == (0, "stable ppma-v0.10.0\n")

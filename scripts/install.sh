@@ -34,6 +34,8 @@
 # Re-running upgrades in place, within the channel. Your data and settings are never touched.
 # desktop.json records the channel, ref, version and exact commit installed (a rolling install
 # is told apart by its commit), and the desktop app's tray re-runs this script for its channel.
+# Once it has the source, this script hands over to that source's own installer when it differs
+# (#659), so a step added to the installer applies on the first update that brings it.
 
 set -eu
 
@@ -117,7 +119,11 @@ newest_stable() {
     sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1 | sed 's/^/ppma-v/'
 }
 
-if [ -n "${PPMA_SOURCE:-}" ]; then
+if [ -n "${PPMA_HANDOVER_SRC:-}" ]; then
+  # Handed over by the installer that fetched this source (#659): its channel and ref stand.
+  CHANNEL="${PPMA_HANDOVER_CHANNEL:-}"
+  REF="${PPMA_HANDOVER_REF:-}"
+elif [ -n "${PPMA_SOURCE:-}" ]; then
   CHANNEL=source
   REF=""
 elif [ -n "${PPMA_REF:-}" ]; then
@@ -165,7 +171,9 @@ command -v uv >/dev/null 2>&1 || die "uv could not be installed"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
-if [ -n "${PPMA_SOURCE:-}" ]; then
+if [ -n "${PPMA_HANDOVER_SRC:-}" ]; then
+  SRC="$PPMA_HANDOVER_SRC"
+elif [ -n "${PPMA_SOURCE:-}" ]; then
   SRC="$(cd "$PPMA_SOURCE" && pwd)"
   say "Using PPMA from $SRC"
 else
@@ -180,6 +188,22 @@ else
     git clone --quiet --depth 1 --branch "$REF" "git@github.com:$REPO.git" "$SRC" ||
       die "couldn't fetch $REPO. While the repo is private you need GitHub access: 'gh auth login' or an ssh key."
   fi
+fi
+
+# Hand over to the installer of the version being installed (#659). The tray's Update runs the
+# installer the installed version came with (on stdin, so it is no file to compare): without this,
+# a step added since (such as the standalone connectors, #639) would be skipped for one update.
+# The hand-over reuses this source, channel and ref (nothing is resolved or fetched again) and
+# happens at most once. An installer that does not know the hand-over (an older pinned ref) would
+# fetch again, so this one carries on instead.
+NEXT="$SRC/scripts/install.sh"
+if [ -z "${PPMA_HANDED_OVER:-}" ] && [ -f "$NEXT" ] && grep -q 'PPMA_HANDOVER_SRC' "$NEXT" &&
+  ! { [ -f "$0" ] && cmp -s "$0" "$NEXT"; }; then
+  say "Handing over to the installer of the version being installed"
+  status=0
+  PPMA_HANDED_OVER=1 PPMA_HANDOVER_SRC="$SRC" PPMA_HANDOVER_CHANNEL="$CHANNEL" \
+    PPMA_HANDOVER_REF="$REF" sh "$NEXT" "$@" || status=$?
+  exit "$status"
 fi
 [ -f "$SRC/desktop/main.js" ] || die "$SRC has no desktop/ shell (is PPMA_REF older than the desktop app?)"
 # What exactly is installed: a rolling install is told apart by its commit (ADR-0021 Amendment 4).
@@ -275,9 +299,9 @@ unzip -q "$CACHE_DIR/$ZIP" -d "$WORK/electron"
 copy_shell() { # $1 = resources dir
   rm -rf "$1/app" "$1/default_app.asar"
   mkdir -p "$1/app"
-  # Every module by glob, not by name: the tray's update runs the installer of the version being
-  # replaced, which must still copy a module the fetched main.js requires (and a pinned older ref
-  # lacks the newer ones).
+  # Every module by glob, not by name: an installer from before the hand-over (#659) still runs
+  # its own steps on an update, and must still copy a module the fetched main.js requires (and a
+  # pinned older ref lacks the newer ones).
   cp "$SRC/desktop/package.json" "$SRC/desktop"/*.js "$SRC/desktop"/trayTemplate*.png "$1/app/"
   # The installer itself, so the app can update within its channel (tray -> Update PPMA).
   if [ -f "$SRC/scripts/install.sh" ]; then cp "$SRC/scripts/install.sh" "$1/app/install.sh"; fi
