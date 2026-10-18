@@ -112,7 +112,7 @@ def _cli_ready(kind: str, hidden: Path) -> tuple[bool, str | None]:
             status = {}
         if isinstance(status, dict) and status.get("loggedIn") is False:
             return False, "claude is not logged in"
-    if kind == "codex" and result.returncode != 0:
+    if kind == "codex":
         output = (result.stdout + b"\n" + result.stderr).decode("utf-8", errors="replace")
         if any(line.strip().casefold() == "not logged in" for line in output.splitlines()):
             return False, "codex is not logged in"
