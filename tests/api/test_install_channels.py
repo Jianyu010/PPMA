@@ -227,6 +227,7 @@ def test_the_installer_records_what_it_installed_for_the_bridge(tmp_path: Path) 
 # A newer installer that knows the hand-over: it reports what it was handed and exits 7.
 NEXT_INSTALLER = """#!/bin/sh
 # knows PPMA_HANDOVER_SRC
+if [ "${1:-}" = --print-ref ]; then echo "$PPMA_HANDOVER_CHANNEL $PPMA_HANDOVER_REF"; exit 0; fi
 echo "next: $PPMA_HANDED_OVER|$PPMA_HANDOVER_CHANNEL|$PPMA_HANDOVER_REF|$PPMA_HANDOVER_SRC|$*"
 exit 7
 """
@@ -323,6 +324,29 @@ def test_an_installer_without_the_hand_over_is_not_handed_to(tmp_path: Path) -> 
     result = _install(tmp_path, env={"PPMA_SOURCE": str(source)})
     assert "old installer ran" not in result.stdout
     assert "has no desktop/ shell" in result.stderr
+
+
+def test_an_installer_that_only_names_the_hand_over_is_not_handed_to(tmp_path: Path) -> None:
+    """It must say it would install what it is handed, not merely mention the variable."""
+    ignores = '#!/bin/sh\n# PPMA_HANDOVER_SRC\necho "stable ppma-v9.9.9"\necho ran >&2\nexit 7\n'
+    source = _tree(tmp_path / "src", ignores)
+    result = _install(tmp_path, env={"PPMA_SOURCE": str(source)})
+    assert "Handing over" not in result.stdout
+    assert "has no desktop/ shell" in result.stderr
+
+
+def test_a_hand_over_with_a_bad_channel_fails(tmp_path: Path) -> None:
+    source = _tree(tmp_path / "src", "")
+    for channel, ref in (("", "main"), ("beta", "main"), ("stable", "")):
+        handed = {
+            "PPMA_HANDED_OVER": "1",
+            "PPMA_HANDOVER_SRC": str(source),
+            "PPMA_HANDOVER_CHANNEL": channel,
+            "PPMA_HANDOVER_REF": ref,
+        }
+        result = _resolve(tmp_path, git="exit 1\n", env=handed)
+        assert result.returncode != 0
+        assert "handed over" in result.stderr
 
 
 def test_a_handed_over_installer_uses_what_it_was_handed(tmp_path: Path) -> None:

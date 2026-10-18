@@ -27,9 +27,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   always does), passing the resolved channel, ref and source (`PPMA_HANDOVER_*`; nothing is
   resolved or fetched again) and `PPMA_HANDED_OVER=1`, so it happens at most once. Before, a new
   install step reached an install one update late: the owner's first update after #639 skipped
-  the standalone connectors, so eventkit kept its `osascript` code. An installer that does not know
-  the hand-over (an older pinned ref) is not handed to; an installer from before #659 still runs
-  one update with its own steps.
+  the standalone connectors, so eventkit kept its `osascript` code. An installer is handed to only
+  when its `--print-ref` says it would install exactly what it is handed (an older pinned ref's is
+  not); the hand-over state never reaches the app it opens. An installer from before #659 still
+  runs one update with its own steps.
 - 2026-10-18 — **The automatic gate re-judges recomputed mergeability (#654)**: when the only
   change `auto` finds after a judgement is GitHub recomputing `mergeable` (a base move; no event
   ends that, and the 15-minute sweep can run hours apart), it waits 30 s and judges again, up to

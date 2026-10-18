@@ -131,6 +131,11 @@ if [ -n "$HANDOVER_SRC" ]; then
   # Handed over by the installer that fetched this source (#659): its channel and ref stand.
   CHANNEL="$HANDOVER_CHANNEL"
   REF="$HANDOVER_REF"
+  case "$CHANNEL" in
+    stable | main | ref) [ -n "$REF" ] || die "handed over without a ref (channel $CHANNEL)" ;;
+    source) ;;
+    *) die "handed over with an unknown channel '$CHANNEL'" ;;
+  esac
 elif [ -n "${PPMA_SOURCE:-}" ]; then
   CHANNEL=source
   REF=""
@@ -203,10 +208,18 @@ fi
 # a step added since (such as the standalone connectors, #639) would be skipped for one update.
 # The hand-over reuses this source, channel and ref (nothing is resolved or fetched again) and
 # happens at most once. An installer that does not know the hand-over (an older pinned ref) would
-# fetch again, so this one carries on instead.
+# resolve and fetch again, so this one carries on instead: one that does not name it is never run
+# (a very old one may not know --print-ref either), and one that does must say, with --print-ref,
+# that it would install exactly what it is handed.
 NEXT="$SRC/scripts/install.sh"
-if [ -z "$HANDED_OVER" ] && [ -f "$NEXT" ] && grep -q 'PPMA_HANDOVER_SRC' "$NEXT" &&
-  ! { [ -f "$0" ] && cmp -s "$0" "$NEXT"; }; then
+takes_hand_over() {
+  grep -q 'PPMA_HANDOVER_SRC' "$NEXT" || return 1
+  would="$(PPMA_HANDED_OVER=1 PPMA_HANDOVER_SRC="$SRC" PPMA_HANDOVER_CHANNEL="$CHANNEL" \
+    PPMA_HANDOVER_REF="$REF" sh "$NEXT" --print-ref 2>/dev/null)" || return 1
+  [ "$would" = "$CHANNEL $REF" ]
+}
+if [ -z "$HANDED_OVER" ] && [ -f "$NEXT" ] && ! { [ -f "$0" ] && cmp -s "$0" "$NEXT"; } &&
+  takes_hand_over; then
   say "Handing over to the installer of the version being installed"
   status=0
   PPMA_HANDED_OVER=1 PPMA_HANDOVER_SRC="$SRC" PPMA_HANDOVER_CHANNEL="$CHANNEL" \
