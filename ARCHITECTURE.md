@@ -274,9 +274,10 @@ and the files its events name (`docs/specs/export-format.md`). None of them writ
 with task key, monotonic wall seconds, physical call count, input/output tokens, and an
 ephemeral `token`. Failures (including cancellations) log elapsed seconds, exception class and
 that same token. The Runtime sets it from the 16-hex SHA-256 trigger token logged by
-`lane dequeued` (#707); a single-cause surface wake retains the originating event's token,
-while ambiguous wakes are uncorrelated (`token=none`). Concurrent requests are isolated by
-`ContextVar`, cleared after Core handling. No prompt, context, attachment, user text, raw
+`lane dequeued` (#707). **Commander surface wakes always use `token=none`** because
+the Core may coalesce several pending causes after their triggers are queued: attributing
+`command.decide` to one user request would be misleading. Concurrent direct requests are
+isolated by `ContextVar`, cleared after Core handling. No prompt, context, attachment, user text, raw
 message ID or exception message is logged by these diagnostics. Together with
 `/_local/status` activity timings, this distinguishes lane queueing, model wall time and
 the remaining commit/delivery interval without changing inference, retries or persisted state.
