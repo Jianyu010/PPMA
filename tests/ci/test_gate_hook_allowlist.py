@@ -8,17 +8,42 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github/workflows"
 HOOK = ROOT / "tools/ci/gate-job-started"
+EXACT = re.compile(r'^"\$repo/\.github/workflows/([\w.-]+\.ya?ml)@refs/heads/main"$')
+TAG_TRIGGERS = {"release", "create", "tags", "tags-ignore"}
+
+
+def _workflows() -> list[Path]:
+    return sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
+
+
+def _alternatives() -> list[str]:
+    """The hook's `case` alternatives, whole (a glob or a loose quote stays visible)."""
+    text = HOOK.read_text(encoding="utf-8")
+    body = re.search(r"(?s)case \$ref in\n(.*?)\n\s*\*\)", text)
+    assert body is not None, "the hook has no case $ref block"
+    flat = body.group(1).replace("\\\n", "")
+    return [a.strip() for a in re.split(r"\)\s*;;|\|", flat) if a.strip()]
 
 
 def _allowed() -> set[str]:
-    text = HOOK.read_text(encoding="utf-8")
-    return set(re.findall(r'"\$repo/\.github/workflows/([\w.-]+\.yml)@refs/', text))
+    names = set()
+    for alt in _alternatives():
+        match = EXACT.match(alt)
+        assert match, f"hook alternative {alt!r} is not an exact main-only workflow ref"
+        names.add(match.group(1))
+    return names
+
+
+def _trigger_keys(path: Path) -> set[str]:
+    on = re.search(r"(?ms)^on:\n(.*?)^\S", path.read_text(encoding="utf-8") + "\nx")
+    assert on is not None, f"{path.name} has no on: block"
+    return set(re.findall(r"(?m)^\s+([\w-]+):", on.group(1)))
 
 
 def test_every_ppma_gate_workflow_is_allowlisted() -> None:
     on_gate = {
         path.name
-        for path in WORKFLOWS.glob("*.yml")
+        for path in _workflows()
         if re.search(r"(?m)^\s*runs-on:.*ppma-gate", path.read_text(encoding="utf-8"))
     }
     assert on_gate, "no workflow runs on ppma-gate: the check is blind"
@@ -29,11 +54,9 @@ def test_every_ppma_gate_workflow_is_allowlisted() -> None:
     )
 
 
-def test_allowlist_names_only_existing_workflows_and_only_main() -> None:
-    """These workflows run main's code on non-tag triggers: `refs/heads/main` is the one ref."""
-    text = HOOK.read_text(encoding="utf-8")
-    assert _allowed() <= {p.name for p in WORKFLOWS.glob("*.yml")}
-    assert set(re.findall(r'\.yml@(refs/[^")\s]+)"', text)) == {"refs/heads/main"}
+def test_allowlist_is_exact_existing_main_only_workflows_with_no_tag_triggers() -> None:
+    """Each entry is one exact workflow at `refs/heads/main`; none can fire at a tag ref."""
+    assert _allowed() <= {p.name for p in _workflows()}
     for name in _allowed():
-        source = (WORKFLOWS / name).read_text(encoding="utf-8")
-        assert not re.search(r"(?m)^\s+tags:", source), f"{name} triggers on tags"
+        tagged = _trigger_keys(WORKFLOWS / name) & TAG_TRIGGERS
+        assert not tagged, f"{name} has tag triggers {sorted(tagged)}; the hook admits main only"
