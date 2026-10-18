@@ -185,11 +185,16 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
         (submitting.has(item.id)
           ? h(
               "p",
-              { class: "card-answer muted", "aria-live": "polite", "aria-busy": submitting.get(item.id).state === "sending" ? "true" : "false" },
-              submitting.get(item.id).state === "sending"
-                ? "Sending your reply… "
-                : "Reply submitted. Awaiting confirmation… ",
-              submitting.get(item.id).answer.answer,
+              { class: "card-answer muted", "aria-live": "polite",
+                "aria-busy": ["sending", "dismissing"].includes(submitting.get(item.id).state) ? "true" : "false" },
+              submitting.get(item.id).state === "dismissing"
+                ? "Dismissing this question…"
+                : submitting.get(item.id).state === "dismissed"
+                  ? "Dismissal submitted. Awaiting confirmation…"
+                  : submitting.get(item.id).state === "sending"
+                    ? "Sending your reply… "
+                    : "Reply submitted. Awaiting confirmation… ",
+              submitting.get(item.id).answer?.answer ?? "",
             )
           : questionActions(item)),
       item.kind === "request" &&
@@ -221,7 +226,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
           ),
         item.kind === "question" &&
           item.status === "pending" && !submitting.has(item.id) &&
-          h("button", { class: "link-btn", type: "button", onclick: () => act(item.id, () => feed.dismiss(item.id)) }, "Dismiss"),
+          h("button", { class: "link-btn", type: "button", onclick: () => submitDismiss(item.id) }, "Dismiss"),
       ),
       openWhy.has(item.id) && whyPanel(item),
     );
@@ -280,30 +285,55 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     answerTimers.delete(id);
   };
 
-  // A 202 accepts the answer before the durable outcome arrives. Hold the reply through stale
-  // snapshots, but do not lock the form indefinitely if the outcome never reaches the Feed.
-  const submitAnswer = async (id, answer) => {
-    if (submitting.has(id) || confirmed.has(id)) return;
+  // The entire HTTP request AND the subsequent outcome must be bounded: a hung POST must not
+  // leave a question unanswerable. A late HTTP reply cannot rewrite a newer attempt's state.
+  const beginPending = (id, state, answer = null) => {
+    if (submitting.has(id) || confirmed.has(id)) return null;
     errors.delete(id);
-    submitting.set(id, { answer, state: "sending" });
+    const pending = { answer, state };
+    submitting.set(id, pending);
+    const timer = window.setTimeout(() => {
+      if (submitting.get(id) !== pending) return;
+      clearSubmitting(id);
+      if (answer) drafts.set(id, answer.answer);
+      errors.set(id, state === "dismissing"
+        ? "Could not confirm dismissal. Check before trying again."
+        : pending.state === "accepted"
+          ? "PPMA accepted your reply but has not confirmed it. Check before sending again."
+          : "Reply status unknown. Check before sending again.");
+      draw();
+    }, 30000);
+    answerTimers.set(id, timer);
     draw();
+    return pending;
+  };
+
+  const submitAnswer = async (id, answer) => {
+    const pending = beginPending(id, "sending", answer);
+    if (!pending) return;
     try {
       await feed.answer(id, answer);
+      if (submitting.get(id) !== pending) return; // timed out or a terminal frame arrived
       drafts.delete(id);
-      if (!confirmed.has(id)) {
-        submitting.set(id, { answer, state: "accepted" });
-        const timer = window.setTimeout(() => {
-          if (submitting.get(id)?.state !== "accepted") return;
-          clearSubmitting(id);
-          drafts.set(id, answer.answer);
-          errors.set(id, "PPMA accepted your reply but has not confirmed it. Check before sending again.");
-          draw();
-        }, 30000);
-        answerTimers.set(id, timer);
-      } else {
-        clearSubmitting(id);
-      }
+      pending.state = "accepted";
     } catch (error) {
+      if (submitting.get(id) !== pending) return;
+      clearSubmitting(id);
+      errors.set(id, `Not sent: ${error?.message ?? error}`);
+    }
+    draw();
+    await refresh();
+  };
+
+  const submitDismiss = async (id) => {
+    const pending = beginPending(id, "dismissing");
+    if (!pending) return;
+    try {
+      await feed.dismiss(id);
+      if (submitting.get(id) !== pending) return;
+      pending.state = "dismissed";
+    } catch (error) {
+      if (submitting.get(id) !== pending) return;
       clearSubmitting(id);
       errors.set(id, `Not sent: ${error?.message ?? error}`);
     }
@@ -335,27 +365,18 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     return panel;
   };
 
-  /** Run an answer/dismiss; on failure, say so on the card instead of failing silently. */
-  const act = async (id, action) => {
-    errors.delete(id);
-    try {
-      await action();
-    } catch (error) {
-      errors.set(id, `Not sent: ${error?.message ?? error}`);
-    }
-    await refresh();
-  };
-
   const refresh = () => feed.list().then(update, () => draw());
   const update = (next, force = true) => {
     const json = JSON.stringify(next);
     if (!force && json === shown) return; // a poll with no news: leave the page alone
     shown = json;
-    // The Feed is eventually consistent: a terminal answer beats an older pending frame,
-    // and a temporarily missing item is not proof that an accepted reply failed.
+    // Any terminal question outranks an older pending frame, including a dismissed or expired one.
+    // A temporarily missing item is not evidence that the submission failed.
     for (const item of next) {
       if (item.kind !== "question" || item.status === "pending") continue;
-      if (item.status === "answered") confirmed.set(item.id, item);
+      confirmed.set(item.id, item);
+      errors.delete(item.id);
+      drafts.delete(item.id);
       clearSubmitting(item.id);
     }
     const displayed = next.map((item) =>
