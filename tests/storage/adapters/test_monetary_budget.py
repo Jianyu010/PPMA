@@ -123,6 +123,37 @@ def test_idempotent_reopen_and_conflicting_duplicate(tmp_path: Path) -> None:
     asyncio.run(reopen())
 
 
+@pytest.mark.parametrize("terminal", ["settled", "unsent"])
+def test_sqlite_rejects_terminal_rows_with_unknown_actual(tmp_path: Path, terminal: str) -> None:
+    """Raw SQL and future migrations must not silently finalize an unknown charge."""
+    import sqlite3
+
+    path = tmp_path / "ppma.sqlite"
+
+    async def scenario() -> None:
+        async with SqliteMonetaryBudget(path) as ledger:
+            await _reserve(ledger, "a")
+            connection = sqlite3.connect(path)
+            try:
+                with pytest.raises(sqlite3.IntegrityError):
+                    connection.execute(
+                        "UPDATE budget_reservations SET status = ?, actual = NULL "
+                        "WHERE attempt_id = ?",
+                        (terminal, "a"),
+                    )
+                connection.rollback()
+            finally:
+                connection.close()
+            outstanding = await ledger.get("a")
+            assert outstanding is not None
+            assert (outstanding.status, outstanding.actual) == ("pending", None)
+            balance = await ledger.daily("s1", at=NOW)
+            assert balance is not None
+            assert (balance.pending, balance.available) == (60, 40)
+
+    asyncio.run(scenario())
+
+
 def test_known_zero_cost_egress_settles_without_claiming_unsent(tmp_path: Path) -> None:
     """A free provider response was sent; it must not be mislabeled as never sent."""
     path = tmp_path / "ppma.sqlite"
