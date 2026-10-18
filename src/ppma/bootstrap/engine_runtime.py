@@ -102,8 +102,9 @@ def _cli_ready(kind: str, hidden: Path) -> tuple[bool, str | None]:
         )
     except (OSError, subprocess.TimeoutExpired, SandboxUnavailable):
         return False, "CLI login check unavailable or timed out"
-    if result.returncode != 0:
-        return False, f"{command[0]} is not logged in"
+    # A generic non-zero exit might mean a crash, bad config or temporary auth
+    # service failure. Only an affirmative logged-out result can revoke a
+    # previously successful model call (#376, #536).
     if kind == "claude-code":
         try:
             status = json.loads(result.stdout)
@@ -111,11 +112,19 @@ def _cli_ready(kind: str, hidden: Path) -> tuple[bool, str | None]:
             status = {}
         if isinstance(status, dict) and status.get("loggedIn") is False:
             return False, "claude is not logged in"
+    if kind == "codex":
+        output = (result.stdout + b"\n" + result.stderr).decode("utf-8", errors="replace")
+        if any(line.strip().casefold() == "not logged in" for line in output.splitlines()):
+            return False, "codex is not logged in"
     if kind == "opencode":
         # Empty credentials are not a usable login. Never show credential output.
-        listed = result.stdout.decode("utf-8", errors="replace").strip()
-        if not listed or "0 credentials" in listed.lower() or "no credentials" in listed.lower():
+        listed = result.stdout.decode("utf-8", errors="replace").strip().lower()
+        if "0 credentials" in listed or "no credentials" in listed:
             return False, "No authenticated opencode provider"
+        if result.returncode == 0 and not listed:
+            return False, "No authenticated opencode provider"
+    if result.returncode != 0:
+        return False, "CLI login check unavailable or failed"
     return True, None
 
 
