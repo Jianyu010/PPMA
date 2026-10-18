@@ -48,6 +48,7 @@ from dataclasses import dataclass
 from scripts.ci_gate import (
     CONTEXT,
     HOLD,
+    HOLD_NAMES,
     GitHub,
     tier1_problems,
 )
@@ -75,7 +76,7 @@ class Pull:
         """Why the merger leaves this PR alone, or ``None`` when it is eligible."""
         if self.draft:
             return "draft"
-        if HOLD in self.labels:
+        if HOLD_NAMES & self.labels:
             return f"`{HOLD}`"
         if self.conflicts:
             return "conflicts with main"
@@ -101,7 +102,7 @@ def plan(pulls: list[Pull]) -> list[Step]:
         if QUEUE in p.labels
     ]
     for pull in ordered:
-        if pull.conflicts and not pull.draft and HOLD not in pull.labels:
+        if pull.conflicts and not pull.draft and not HOLD_NAMES & pull.labels:
             steps.append(Step("conflict", pull.number, pull.sha, "conflicts with main"))
     for pull in ordered:
         if pull.blocked() is None and pull.gate == "success":
@@ -146,7 +147,7 @@ def still_mergeable(
         return f"its base is no longer `{BASE}`"
     if pull.get("draft"):
         return "a draft now"
-    if HOLD in labels:
+    if HOLD_NAMES & set(labels):
         return f"`{HOLD}` added"
     if (pull.get("head") or {}).get("sha", sha) != sha:
         return "pushed since"
@@ -172,7 +173,7 @@ def facts(gh: GitHub, required: list[str], checks: GitHub | None = None) -> list
     for item in gh.pages(f"/pulls?state=open&base={BASE}"):
         number, sha = int(item["number"]), str(item["head"]["sha"])
         labels = frozenset(label["name"] for label in item.get("labels", []))
-        if item.get("draft") or HOLD in labels:
+        if item.get("draft") or HOLD_NAMES & labels:
             pulls.append(Pull(number, sha, labels, bool(item.get("draft")), "skipped"))
             continue
         gate = gate_state(gh, sha)

@@ -23,7 +23,7 @@ jobs:
     runs-on: [self-hosted, ppma-gate] # hosted runners are billing-blocked (#342)
     timeout-minutes: 10
     concurrency:
-      group: pr-status-${{ github.event.pull_request.number || github.event.workflow_run.head_sha }}
+      group: pr-status-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha }}
       cancel-in-progress: false
     steps:
       - uses: actions/github-script@v7
@@ -55,25 +55,39 @@ jobs:
             const add = new Set(), remove = new Set();
             const want = (name, on) => { if (on) add.add(name); else remove.add(name); };
 
-            // 1. Linked issues and mirrored types.
+            // 1. Linked issues (the forms hygiene accepts), mirrored types and priority.
             const body = pr.body || '';
-            const linked = new Set();
-            const re = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|part of)\s+(?:([\w.-]+\/[\w.-]+))?#(\d+)/gi;
+            const here = `${owner}/${repo}`.toLowerCase();
+            const re = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|part of|refs?)\s+(?:([\w.-]+\/[\w.-]+))?#(\d+)/gi;
+            const same = new Set();
+            let foreign = 0;
             for (const m of body.matchAll(re)) {
-              if (!m[1] || m[1].toLowerCase() === `${owner}/${repo}`.toLowerCase()) linked.add(Number(m[2]));
+              if (!m[1] || m[1].toLowerCase() === here) same.add(Number(m[2])); else foreign++;
             }
-            want('pr/no-issue', linked.size === 0);
             const types = new Set();
-            for (const n of linked) {
+            const priorities = [];
+            let linked = foreign; // a link into another repository counts; it is not mirrored
+            for (const n of same) {
               try {
                 const {data: issue} = await github.rest.issues.get({owner, repo, issue_number: n});
-                if (issue.pull_request) continue;
-                for (const l of issue.labels) if (l.name.startsWith('type/')) types.add(l.name);
+                if (issue.pull_request) continue; // a PR is not an issue
+                linked++;
+                for (const l of issue.labels) {
+                  if (l.name.startsWith('type/')) types.add(l.name);
+                  if (l.name.startsWith('priority/')) priorities.push(l.name);
+                }
               } catch (e) { core.warning(`issue #${n}: ${e.message}`); }
             }
-            if (linked.size) {
-              for (const t of types) add.add(t);
-              for (const l of labels) if (l.startsWith('type/') && !types.has(l)) remove.add(l);
+            want('pr/no-issue', linked === 0);
+            for (const t of types) add.add(t);
+            for (const l of labels) if (l.startsWith('type/') && !types.has(l)) remove.add(l);
+            // With several linked issues the PR takes the most urgent priority.
+            const order = ['critical', 'high', 'medium', 'low'];
+            const top = priorities.sort((x, y) =>
+              order.indexOf(x.slice(9)) - order.indexOf(y.slice(9)))[0];
+            if (top) {
+              add.add(top);
+              for (const l of labels) if (l.startsWith('priority/') && l !== top) remove.add(l);
             }
 
             // 2. Gates: failing steps of the head's check runs.
@@ -98,7 +112,7 @@ jobs:
                 return 'check';
               }
               if (job === 'hygiene') {
-                if (s.includes('secrets') || s.includes('gitleaks') || s.includes('added lines')) return 'secrets';
+                if (s.startsWith('secrets in the pr')) return 'secrets';
                 return 'hygiene';
               }
               return 'review';
@@ -112,8 +126,11 @@ jobs:
               try {
                 const {data: job} = await github.request('GET /repos/{owner}/{repo}/actions/jobs/{job_id}',
                   {owner, repo, job_id: r.id});
-                const step = (job.steps || []).find(s => bad.includes(s.conclusion));
-                if (step) gate = stepGate(name, step.name);
+                const steps = (job.steps || []).filter(s => bad.includes(s.conclusion));
+                if (steps.length) {
+                  for (const st of steps) failing.add(`gate/${stepGate(name, st.name)}-failed`);
+                  continue;
+                }
               } catch (e) { core.warning(`job ${r.id}: ${e.message}`); }
               failing.add(`gate/${gate}-failed`);
             }
@@ -123,7 +140,7 @@ jobs:
             const ok = n => latest.get(n) && latest.get(n).status === 'completed'
               && latest.get(n).conclusion === 'success';
             const ready = !pr.draft && ok('check') && ok('hygiene') && failing.size === 0
-              && pr.mergeable === true && linked.size > 0 && !labels.has('pr/hold');
+              && pr.mergeable === true && linked > 0 && !labels.has('pr/hold');
             want('pr/ready', ready);
 
             // Apply only the differences.

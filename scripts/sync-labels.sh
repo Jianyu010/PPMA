@@ -12,5 +12,5 @@ awk -F'|' '
     print $2 "\t" $3 "\t" $4
   }' "$root/LABELING.md" |
 while IFS=$'\t' read -r name color desc; do
-  gh label create "$name" --color "$color" --description "$desc" --force "${repo_args[@]}"
+  gh label create "$name" --color "$color" --description "$desc" --force ${repo_args[@]+"${repo_args[@]}"}
 done

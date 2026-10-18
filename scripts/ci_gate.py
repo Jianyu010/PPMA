@@ -67,6 +67,8 @@ from typing import Any
 
 LABEL = "ready"
 HOLD = "pr/hold"
+# The pre-#598 name still holds for a transition, so a PR held before the rename stays held.
+HOLD_NAMES = frozenset({HOLD, "hold"})
 CONTEXT = "merge-gate"
 WAITING = "waiting for tier 1 and the AI review on this commit"
 REVIEW_WORKFLOW = "opencode-review.yml"
@@ -378,7 +380,7 @@ def auto_problems(gh: GitHub, pull: dict[str, Any], required: list[str]) -> list
         return ["the PR is not open"]
     if pull.get("draft"):
         return ["the PR is a draft"]
-    if HOLD in labels:
+    if HOLD_NAMES & set(labels):
         return [f"the PR is on `{HOLD}`"]
     if pull.get("mergeable") is False:
         return ["the PR conflicts with its base"]
@@ -447,7 +449,7 @@ def _changed(now: dict[str, Any], judged: dict[str, Any]) -> bool:
         or now.get("state", "open") != "open"
         or now.get("draft")
         or now.get("mergeable") is not True  # a conflict, or GitHub recomputing after a base move
-        or {LABEL, HOLD} & labels
+        or {LABEL, *HOLD_NAMES} & labels
     )
 
 
@@ -599,7 +601,7 @@ def guard(gh: GitHub, event: dict[str, Any], required: list[str], run_url: str) 
         auto(gh, number, required, run_url)
         return False
     label = (event.get("label") or {}).get("name")
-    if label == HOLD and action in ("labeled", "unlabeled") and LABEL not in labels:
+    if label in HOLD_NAMES and action in ("labeled", "unlabeled") and LABEL not in labels:
         auto(gh, number, required, run_url)
         return False
     if label != LABEL:
