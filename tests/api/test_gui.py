@@ -1141,17 +1141,19 @@ def test_cli_model_discovery_keeps_manual_choice_and_save_semantics() -> None:
         createTextNode: text => new TestNode("text", text)};
       globalThis.window = {location:{search:""},
         setInterval: () => 1, clearInterval: () => {}};
-      let requests = [], saved = null;
+      let requests = [], saved = null, delayed = null, hold = false;
       globalThis.fetch = async (url, options) => {
         requests.push(options.method + " " + url);
         if (url === "/_local/engines") return new Response(JSON.stringify([
           {slot:"main",kind:"opencode",model:"custom-manual",status:"works"},
           {slot:"system1",kind:null,status:"not_configured"},
         ]), {status:200});
-        if (url === "/_local/engines/models?kind=opencode")
+        if (url === "/_local/engines/models?kind=opencode") {
+          if (hold) return await new Promise(resolve => { delayed = resolve; });
           return new Response(JSON.stringify({models:[
             "anthropic/claude-sonnet", "openai/gpt-6"
           ],detail:"CLI models only"}), {status:200});
+        }
         if (url === "/_local/engines/main" && options.method === "PUT") {
           saved = JSON.parse(options.body);
           return new Response(JSON.stringify({slot:"main",status:"untested",
@@ -1175,7 +1177,20 @@ def test_cli_model_discovery_keeps_manual_choice_and_save_semantics() -> None:
       select.events.change({target:{value:"openai/gpt-6"}});
       const chosen = find("input", n => n.attrs.name === "model").attrs.value;
       await find("button", n => n.textContent === "Save").events.click();
-      console.log(JSON.stringify({before, manualPreserved, listed, chosen, saved, requests}));
+      hold = true;
+      const pending = find("button", n => n.attrs["data-model-discovery"] === "").events.click();
+      find("select", n => n.attrs.id === "main-kind")
+        .events.change({target:{value:"codex"}});
+      find("select", n => n.attrs.id === "main-kind")
+        .events.change({target:{value:"opencode"}});
+      delayed(new Response(JSON.stringify({models:["openai/gpt-6"],
+        detail:"CLI models only"}), {status:200}));
+      await pending;
+      const again = find("button", n => n.attrs["data-model-discovery"] === "");
+      const raceRecovered = again.textContent === "Find available models" &&
+        !("disabled" in again.attrs);
+      console.log(JSON.stringify({before, manualPreserved, listed, chosen,
+        saved, requests, raceRecovered}));
     """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
     result = subprocess.run(
         ["node", "--input-type=module"],
@@ -1192,8 +1207,10 @@ def test_cli_model_discovery_keeps_manual_choice_and_save_semantics() -> None:
     assert observed["listed"] == ["", "anthropic/claude-sonnet", "openai/gpt-6"]
     assert observed["chosen"] == "openai/gpt-6"
     assert observed["saved"] == {"kind": "opencode", "model": "openai/gpt-6"}
+    assert observed["raceRecovered"] is True
     assert observed["requests"] == [
         "GET /_local/engines",
         "GET /_local/engines/models?kind=opencode",
         "PUT /_local/engines/main",
+        "GET /_local/engines/models?kind=opencode",
     ]
