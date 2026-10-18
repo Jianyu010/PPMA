@@ -31,6 +31,8 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.params import Depends
 from fastapi.responses import JSONResponse
 
+from ppma.api.import_jobs import SOURCE_PREFIX, superseded
+from ppma.api.import_jobs import job as _job
 from ppma.api.local import LOCAL_SPACE
 from ppma.core.commit import PPMA_VERSION
 from ppma.core.core import Core
@@ -56,8 +58,6 @@ MAX_REQUEST_BYTES = 100 * 1024 * 1024
 MAX_FILES = 98
 """Files per upload: with ``import.started`` and ``import.finished`` one session is one batch of
 at most 100 messages, the contract's batch limit."""
-
-SOURCE_PREFIX = "the PPMA app: "
 
 FORMATS: tuple[dict[str, Any], ...] = (
     {
@@ -155,41 +155,6 @@ def _event(
     )
 
 
-def _job(import_id: str, record: dict[str, Any]) -> dict[str, Any]:
-    """One ``ImportJob`` (docs/specs/ppma-app.md §3.4) from an import session record."""
-    status = record.get("status")
-    chunks = record.get("chunks") or []
-    failures = list(record.get("failures") or [])
-    if status == "closed":
-        state, events = "done", record.get("events")
-        detail = f"{record.get('entries_created', 0)} things PPMA now holds from it"
-        if failures:
-            detail = f"{detail}; {len(failures)} part(s) could not be read: {failures[0]}"
-    elif status == "failed":
-        state, events = "failed", record.get("events")
-        detail = failures[-1] if failures else "the import failed"
-    elif chunks:
-        state, events = "importing", record.get("events")
-        part = min(int(record.get("chunks_done", 0)) + 1, len(chunks))
-        detail = f"reading part {part} of {len(chunks)}"
-    else:
-        state, events, detail = "queued", None, "waiting to be read"
-    source = str(record.get("source") or "")
-    return {
-        "import_id": import_id,
-        "file_name": source.removeprefix(SOURCE_PREFIX),
-        "format_id": None,
-        "sensitivity": record.get("sensitivity"),
-        "status": state,
-        "detail": detail,
-        "events": events,
-        "created_at": record.get("started_at"),
-        "finished_at": record.get("closed_at"),
-        # #530: parts that could not be read (an engine refused them, say) can be read again.
-        "can_read_again": state in ("done", "failed") and bool(failures),
-    }
-
-
 def imports_router(dependencies: Sequence[Depends]) -> APIRouter:
     """``/_local/imports``: formats, past imports, a new import (loopback, owner)."""
     router = APIRouter(tags=["local"], dependencies=list(dependencies))
@@ -209,8 +174,15 @@ def imports_router(dependencies: Sequence[Depends]) -> APIRouter:
             for import_id, record in await views.import_sessions(space)
             if record.get("started_app") == IMPORTER
         ]
+        files: dict[str, list[ResourceRef] | None] = {}
         for job in sessions:
             job["sensitivity"] = await views.import_label(space, job["import_id"])
+            files[job["import_id"]] = await views.import_items(space, job["import_id"])
+        # #611: once the same files were read again, only the newer import may offer it.
+        again = superseded(sessions, files)
+        for job in sessions:
+            if job["import_id"] in again:
+                job["can_read_again"] = False
         sessions.sort(key=lambda job: str(job["created_at"] or ""), reverse=True)
         return JSONResponse(sessions, headers={"Cache-Control": "no-store"})
 

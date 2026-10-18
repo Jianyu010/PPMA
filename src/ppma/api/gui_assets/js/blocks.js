@@ -4,11 +4,14 @@
 // while an engine is still not cleared for a label it had to refuse: what was set aside, why, and
 // a button to Privacy. Once the owner clears the engine it changes to offering to read the
 // refused imports again (the kept files, as a new import). Read-only until a button is pressed.
+// Pressing *Read again* takes that row away at once (#611): the server then offers it on the new
+// import only, and only if that read fails too, so a failed re-read brings the card back.
 
 import { engines, imports, refusals } from "./client.js";
 import { ago, fill, h } from "./dom.js";
 
 const POLL_MS = 15_000;
+const STATUS_MS = 8_000;
 const SLOT_TEXT = { main: "Your main agent", system1: "Your System-1 model" };
 const LABEL_TEXT = { health: "health", financial: "financial", personal: "personal" };
 
@@ -17,15 +20,20 @@ export function renderBlocks(root, { openPrivacy }) {
   let refused = [];
   let views = [];
   let jobs = [];
-  let busy = null;
   let message = null;
   let shown = null;
+  // Imports read again from here: hidden until the server stops offering them (#611).
+  const sent = new Set();
+  let statusTimer = null;
 
   const refresh = async () => {
     const [r, e, j] = await Promise.allSettled([refusals(), engines.list(), imports.list()]);
     if (r.status === "fulfilled") refused = r.value;
     if (e.status === "fulfilled") views = e.value.filter((view) => view.kind);
-    if (j.status === "fulfilled") jobs = j.value;
+    if (j.status === "fulfilled") {
+      jobs = j.value;
+      for (const id of sent) if (!jobs.some((job) => job.import_id === id && job.can_read_again)) sent.delete(id);
+    }
     const json = JSON.stringify([refused, views.map((v) => [v.slot, v.cleared]), jobs.map((x) => [x.import_id, x.can_read_again])]);
     if (json !== shown) {
       shown = json;
@@ -48,12 +56,11 @@ export function renderBlocks(root, { openPrivacy }) {
 
   const draw = () => {
     const blocked = stillBlocked();
-    const again = jobs.filter((job) => job.can_read_again);
-    if (blocked.length === 0 && again.length === 0) {
-      fill(root);
-      return;
-    }
-    fill(root, blocked.length ? blockedCard(blocked) : againCard(again));
+    const again = jobs.filter((job) => job.can_read_again && !sent.has(job.import_id));
+    const status = message && h("p", { class: `message ${message.tone}`, "data-blocks": "status" }, message.text);
+    if (blocked.length) fill(root, blockedCard(blocked));
+    else if (again.length) fill(root, againCard(again, status));
+    else fill(root, status || []);
   };
 
   const blockedCard = (blocked) => {
@@ -88,46 +95,64 @@ export function renderBlocks(root, { openPrivacy }) {
     );
   };
 
-  const againCard = (again) =>
+  const againCard = (again, status) =>
     h(
       "article",
       { class: "card notice-card", "data-blocks": "again" },
       h("h3", { class: "card-title" }, again.length === 1 ? "Read this import again?" : "Read these imports again?"),
-      h("p", { class: "card-body" }, "Parts of them couldn't be read before. PPMA still has the files, so nothing needs uploading."),
+      h(
+        "p",
+        { class: "card-body" },
+        "PPMA's agent skipped part of what you imported, so PPMA may have missed what is in it. PPMA still has the files, so nothing needs uploading.",
+      ),
       again.map((job) =>
         h(
           "div",
           { class: "again-row" },
-          h("span", { class: "again-name" }, job.file_name, h("span", { class: "rule-sub" }, job.detail)),
           h(
-            "button",
-            { class: "btn", type: "button", disabled: busy !== null, onclick: () => readAgain(job) },
-            busy === job.import_id ? "Reading…" : "Read again",
+            "span",
+            { class: "again-name" },
+            job.file_name,
+            h("span", { class: "rule-sub", title: (job.reasons ?? []).join("\n") }, job.detail),
           ),
+          h("button", { class: "btn", type: "button", onclick: () => readAgain(job) }, "Read again"),
         ),
       ),
-      message && h("p", { class: `message ${message.tone}` }, message.text),
+      status,
     );
 
+  const say = (tone, text) => {
+    message = { tone, text };
+    const mine = message;
+    clearTimeout(statusTimer);
+    statusTimer = setTimeout(() => {
+      if (message === mine) {
+        message = null;
+        draw();
+      }
+    }, STATUS_MS);
+  };
+
   const readAgain = async (job) => {
-    busy = job.import_id;
-    message = null;
+    sent.add(job.import_id);
+    say("ok", `Reading ${job.file_name} again.`);
     draw();
     try {
       await imports.again(job.import_id);
-      message = { tone: "ok", text: `Reading ${job.file_name} again. What PPMA learns shows in What PPMA knows.` };
     } catch (error) {
-      message = { tone: "error", text: String(error?.message ?? error) };
+      sent.delete(job.import_id);
+      say("error", `Couldn't read ${job.file_name} again: ${String(error?.message ?? error)}`);
     }
-    busy = null;
     shown = null;
     await refresh();
-    draw();
   };
 
   refresh();
   const timer = setInterval(refresh, POLL_MS);
-  return () => clearInterval(timer);
+  return () => {
+    clearInterval(timer);
+    clearTimeout(statusTimer);
+  };
 }
 
 /** The tally names an engine by its agent id (``claude_code``); a slot's view by its kind. */
