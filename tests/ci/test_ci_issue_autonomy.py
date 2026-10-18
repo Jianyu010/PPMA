@@ -158,7 +158,7 @@ def test_prompt_injection_and_contradictory_labels_never_grant_authority() -> No
 
 
 def test_candidate_order_deduplication_and_safe_markdown() -> None:
-    s = issue(title="hi | @owner <img> oops", number=22)
+    s = issue(title="hi | @owner <img> ![logo](https://evil.example/x) oops", number=22)
     hi = issue(
         number=3,
         labels=[n if n != "priority/medium" else "priority/high" for n in names(issue())],
@@ -169,6 +169,8 @@ def test_candidate_order_deduplication_and_safe_markdown() -> None:
     rendered = queue.render_markdown([med, s, hi], "Jianyu010/PPMA", 10)
     assert "https://github.com/Jianyu010/PPMA/issues/22" in rendered
     assert "<img>" not in rendered
+    assert "![" not in rendered
+    assert "](https://" not in rendered
     assert "@owner" not in rendered
     assert "&#124;" in rendered
 
