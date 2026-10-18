@@ -83,7 +83,6 @@ def _model_ready(base_url: str, model: str, secret: str | None) -> tuple[bool, s
         return False, "Model discovery unreachable (use Test connection)"
 
 
-
 def _cli_models(kind: str, hidden: Path) -> tuple[list[str], str]:
     """Read a CLI's non-generating model catalog, when a safe command exists.
 
