@@ -327,13 +327,19 @@ def test_merger_rechecks_a_late_unanswered_review_even_on_a_green_gate(
     }
     gh = FakeGitHub([_api_pull(5, user={"login": "dev"})])
     monkeypatch.setattr(gh, "reviews", lambda _number: [review])
-    monkeypatch.setattr(gh, "review_runs", lambda _sha: [{
-        "event": "pull_request_target",
-        "head_sha": sha,
-        "conclusion": "success",
-        "run_started_at": "2026-10-17T08:00:00Z",
-        "updated_at": "2026-10-17T08:10:00Z",
-    }])
+    monkeypatch.setattr(
+        gh,
+        "review_runs",
+        lambda _sha: [
+            {
+                "event": "pull_request_target",
+                "head_sha": sha,
+                "conclusion": "success",
+                "run_started_at": "2026-10-17T08:00:00Z",
+                "updated_at": "2026-10-17T08:10:00Z",
+            }
+        ],
+    )
     monkeypatch.setattr(gh, "base_changed_at", lambda _number: "")
     monkeypatch.setattr(gh, "threads", lambda _number: [])
     replies: list[dict[str, Any]] = []
@@ -342,15 +348,15 @@ def test_merger_rechecks_a_late_unanswered_review_even_on_a_green_gate(
     steps = [Step("merge", 5, sha, "green")]
     apply(gh, steps, "run", required=REQUIRED, dispatch_release=False)
     assert gh.writes == []
-    replies.append({
-        "user": {"login": "dev"},
-        "body": "F1: Reviewed and not applicable to this API.",
-        "created_at": "2026-10-17T08:06:00Z",
-    })
+    replies.append(
+        {
+            "user": {"login": "dev"},
+            "body": "F1: Reviewed and not applicable to this API.",
+            "created_at": "2026-10-17T08:06:00Z",
+        }
+    )
     apply(gh, steps, "run", required=REQUIRED, dispatch_release=False)
-    assert gh.writes == [
-        ("PUT", "/pulls/5/merge", {"merge_method": "merge", "sha": sha})
-    ]
+    assert gh.writes == [("PUT", "/pulls/5/merge", {"merge_method": "merge", "sha": sha})]
 
 
 def test_a_merged_release_pr_dispatches_the_ppma_release() -> None:
