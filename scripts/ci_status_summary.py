@@ -33,7 +33,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta, timezone
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +46,6 @@ BASE = "main"
 BRANCH = "status-summary/nightly"
 ISSUE = "#731"
 TITLE = "docs: fold the day's AGENTS.md status entries into one summary"
-LOCAL = timezone(timedelta(hours=8))  # the nightly's day is Asia/Shanghai's (nightly.yml cron)
 SUMMARY_LABEL = "Since the last nightly"
 MODEL = "DeepSeek-V4.1-Flash"
 BASE_URL = "http://127.0.0.1:18081/v1"
@@ -164,11 +163,18 @@ class Folded:
 
 
 def fold(
-    agents: str, log: str | None, day: date, text: str, keep: int = KEEP, on: str | None = None
+    agents: str,
+    log: str | None,
+    day: date | None,
+    text: str,
+    keep: int = KEEP,
+    on: str | None = None,
 ) -> Folded:
     """Fold §2's pending entries (dated ``on``, if given) into one summary for ``day``.
 
-    §2 then holds at most ``keep`` summaries: the oldest beyond that are dropped.
+    With no ``day`` the summary takes the newest folded entry's date: the nightly runs after
+    midnight, so its own date would be the next day's. §2 then holds at most ``keep`` summaries:
+    the oldest beyond that are dropped.
     """
     lines, start, end = _section(agents)
     head, items = _items(lines[start + 1 : end])
@@ -176,6 +182,8 @@ def fold(
     if not moving:
         return Folded(agents, log if log is not None else LOG_HEADER, 0)
     moved = [_strip(items[i]) for i in moving]
+    if day is None:
+        day = date.fromisoformat(max(str(_date(item)) for item in moved))
     summary = summary_entry(day, text, ["\n".join(item) for item in moved])
     summaries = [(str(_date(item)), i) for i, item in enumerate(items) if SUMMARY.match(item[0])]
     dropped = {i for _, i in sorted(summaries, reverse=True)[max(keep - 1, 0) :]}
@@ -295,7 +303,7 @@ def pr_body(folded: int, keep: int) -> str:
 
 
 def open_pr(
-    repo: Repo, day: date, summarize: Summarize, keep: int = KEEP, *, dry_run: bool = False
+    repo: Repo, day: date | None, summarize: Summarize, keep: int = KEEP, *, dry_run: bool = False
 ) -> str:
     """Fold ``main``'s head into the summary PR, or close a stale one."""
     head = repo.head()
@@ -329,14 +337,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ci_status_summary", description="AGENTS.md §2 summary")
     parser.add_argument("command", choices=("local", "pr"))
     parser.add_argument("--keep", type=int, default=KEEP)
-    parser.add_argument("--day", type=date.fromisoformat, help="the summary's date [today]")
+    parser.add_argument(
+        "--day", type=date.fromisoformat, help="the summary's date [the newest folded entry's]"
+    )
     parser.add_argument("--text", help="local: the summary text (else the model's)")
     parser.add_argument("--on", help="local: fold only the entries of this date (YYYY-MM-DD)")
     parser.add_argument("--base-url", default=os.environ.get("PPMA_LLM_BASE_URL") or BASE_URL)
     parser.add_argument("--model", default=os.environ.get("PPMA_LLM_MODEL") or MODEL)
     parser.add_argument("--dry-run", action="store_true", help="pr: read only, write nothing")
     args = parser.parse_args(argv)
-    day = args.day or datetime.now(UTC).astimezone(LOCAL).date()
+    day: date | None = args.day
     summarize = model_summary(args.base_url, args.model, os.environ.get("PPMA_LLM_API_KEY"))
     try:
         if args.command == "local":

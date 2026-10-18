@@ -237,3 +237,10 @@ def test_main_reports_network_and_config_errors(
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     assert main(["pr"]) == 1
     assert "::error::pr: KeyError" in capsys.readouterr().err
+
+
+def test_the_summary_takes_the_newest_folded_entry_date() -> None:
+    """The nightly runs after midnight: its own date would be the next day's."""
+    text = agents(entry("2026-10-17", "A (#1)"), entry("2026-10-18", "B (#2)"))
+    section = status(fold(text, None, None, "S.").agents)
+    assert f"- 2026-10-18 — **{SUMMARY_LABEL}**" in section
