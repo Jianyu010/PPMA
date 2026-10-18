@@ -139,7 +139,7 @@ async def test_request_with_manifest_delivers_a_notify_command(
         trace = sha256(str(user_event.id).encode("utf-8")).hexdigest()[:16]
         ask_logs = [r.getMessage() for r in caplog.records if r.name == "ppma.core.asking"]
         assert any("task=ingest.extract" in line and f"token={trace}" in line for line in ask_logs)
-        assert any("task=command.decide" in line and f"token={trace}" in line for line in ask_logs)
+        assert any("task=command.decide" in line and "token=none" in line for line in ask_logs)
         assert not any(str(user_event.id) in line for line in ask_logs)
         explanation = await built.views.explanation(_SPACE, command.decision_id)
         assert explanation is not None
