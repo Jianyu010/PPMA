@@ -170,7 +170,7 @@ async def test_ask_latency_logs_tasks_not_prompts_or_private_context(
         await asks.json("ingest.gate", "secret instructions", "private question", Verdict)
         await asks.text("converse.reply", "secret instructions", "private question")
 
-    logged = [record.getMessage() for record in caplog.records if record.name == "ppma.core.asking"]
+    logged = [r.getMessage() for r in caplog.records if r.name == "ppma.core.asking"]
     assert len(logged) == 2
     assert "core ask completed task=ingest.gate wall_s=" in logged[0]
     assert "core ask completed task=converse.reply wall_s=" in logged[1]
@@ -184,11 +184,13 @@ async def test_ask_failure_logs_only_exception_type_and_preserves_exception(
 ) -> None:
     failure = TimeoutError("private response details")
     agent = FakeAgent({"converse.reply": failure}, clock=_clock)
-    with caplog.at_level(logging.WARNING, logger="ppma.core.asking"):
-        with pytest.raises(TimeoutError) as exc:
-            await Asks(agent, clock=_clock).text("converse.reply", "secret", "private question")
+    with (
+        caplog.at_level(logging.WARNING, logger="ppma.core.asking"),
+        pytest.raises(TimeoutError) as exc,
+    ):
+        await Asks(agent, clock=_clock).text("converse.reply", "secret", "private question")
     assert exc.value is failure
-    messages = [record.getMessage() for record in caplog.records if record.name == "ppma.core.asking"]
+    messages = [r.getMessage() for r in caplog.records if r.name == "ppma.core.asking"]
     assert len(messages) == 1
     assert "core ask failed task=converse.reply wall_s=" in messages[0]
     assert "error_type=TimeoutError" in messages[0]
