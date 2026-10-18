@@ -696,3 +696,108 @@ def test_cli_model_choice_round_trips_from_editor_to_engine_settings() -> None:
         "afterSwitch": "",
         "payload": {"kind": "codex", "model": "cheaper-test-model"},
     }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_usage_warning_is_token_only_configurable_and_never_invokes_model() -> None:
+    """#677: status polling is read-only, warns above threshold, and can be disabled."""
+    usage = (ASSETS / "js" / "usage.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = """
+      class TestNode {
+        constructor(tag, text = "") {
+          this.tag = tag; this.text = text; this.children = []; this.attrs = {};
+          this.events = {};
+        }
+        setAttribute(key, value) { this.attrs[key] = value; }
+        addEventListener(name, callback) { this.events[name] = callback; }
+        append(node) { this.children.push(node); }
+        replaceChildren() { this.children = []; }
+        get textContent() { return this.text + this.children.map(c => c.textContent).join(""); }
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = { createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text) };
+      const stored = new Map();
+      const listeners = new Map();
+      globalThis.window = {
+        localStorage: {
+          getItem: key => stored.get(key) ?? null,
+          setItem: (key, value) => stored.set(key, value),
+        },
+        addEventListener: (key, callback) => listeners.set(key, callback),
+        removeEventListener: key => listeners.delete(key),
+        dispatchEvent: event => listeners.get(event.type)?.(),
+        setTimeout: fn => { globalThis.tick = fn; return 1; },
+        clearTimeout: () => {},
+      };
+      let calls = 0, total = 25000;
+      globalThis.fetch = async (url, opts) => {
+        if (url !== "/_local/status?space=me" ||
+            opts.method !== "GET" ||
+            opts.headers["X-PPMA-Setup-Token"] !== "owner")
+          throw new Error("unexpected paid or unauthenticated request: " + url);
+        calls++;
+        return new Response(JSON.stringify({inference: {live: {
+          calls: 4, input_tokens: total, output_tokens: 0,
+        }}}), {status: 200});
+      };
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("owner");
+      const {renderUsageWarning, setUsageThreshold, completedLiveTokens} =
+        await import(__USAGE__);
+      const root = new TestNode("root");
+      let opened = 0;
+      const stop = renderUsageWarning(root, () => opened++);
+      const settle = () => new Promise(r => setImmediate(r));
+      await settle();
+      const high = root.textContent.includes("Model usage warning");
+      const button = root.children[0].children.find(c => c.tag === "button");
+      button.events.click();
+      setUsageThreshold(50000);
+      await settle();
+      const belowThreshold = root.children.length === 0;
+      setUsageThreshold(10000);
+      await settle();
+      const lowered = root.textContent.includes("25,000");
+      total = -1; // malformed evidence must not show a warning
+      await globalThis.tick();
+      await settle();
+      const unknown = root.children.length === 0;
+      setUsageThreshold(0);
+      await settle();
+      const disabled = root.children.length === 0;
+      const totalCalls = calls;
+      stop();
+      console.log(JSON.stringify({high, belowThreshold, lowered, unknown,
+        disabled, opened, calls: totalCalls, invalid: completedLiveTokens({
+          live: {input_tokens: -5, output_tokens: 1}})}));
+    """.replace("__CLIENT__", json.dumps(client)).replace("__USAGE__", json.dumps(usage))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "high": True,
+        "belowThreshold": True,
+        "lowered": True,
+        "unknown": True,
+        "disabled": True,
+        "opened": 1,
+        "calls": 4,
+        "invalid": None,
+    }
+
+
+def test_model_draft_is_not_seeded_again_after_reload() -> None:
+    """#682 review F1: a reload must not overwrite a locally edited model."""
+    model = (ASSETS / "js" / "model.js").read_text(encoding="utf-8")
+    assert 'if (form.main.model === undefined) form.main.model = state.main?.model ?? "";' in model
+    assert 'form.main.model = state.main?.model ?? "";' not in model.replace(
+        'if (form.main.model === undefined) form.main.model = state.main?.model ?? "";', ""
+    )
