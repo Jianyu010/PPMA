@@ -226,6 +226,7 @@ def test_run_dispatch_cost_at_budget_completes(tmp_path: Path) -> None:
         Usage(input_tokens=5, cost_usd=0.01),
         Usage(cost_usd=float("nan"), cost_known=True),
         Usage(cost_usd=float("inf"), cost_known=True),
+        Usage(cost_usd=10**400, cost_known=True),
         Usage(cost_usd=-0.01, cost_known=True),
     ],
 )
