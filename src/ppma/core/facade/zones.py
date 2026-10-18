@@ -6,6 +6,7 @@ ledger show when and how the zone changed (invariant 9); a detection that change
 commits nothing. Detection never touches the pinned zone (invariant 11's rule).
 """
 
+import asyncio
 from collections.abc import Awaitable, Callable
 
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
@@ -30,6 +31,9 @@ class Zones:
         self._commit = commit
         self._ids = ids
         self._default = default
+        # Only these methods write the record: one lock per space keeps "already held?" and the
+        # commit together, so two loads reporting one zone commit one decision, not an empty one.
+        self._locks: dict[str, asyncio.Lock] = {}
 
     async def get(self, space: str) -> UserZone:
         """The space's setting, resolved (pinned, else detected, else the host's zone)."""
@@ -46,9 +50,10 @@ class Zones:
             )
             return () if found is None else (found,)
 
-        if await delta():
-            await self._record(space, delta, f"the PPMA app detected the timezone {name}", name)
-        return await self.get(space)
+        async with self._lock(space):
+            if await delta():
+                await self._record(space, delta, f"the PPMA app detected the timezone {name}", name)
+            return await self.get(space)
 
     async def pin(self, space: str, name: str | None) -> UserZone:
         """Pin ``name`` (``None``: unpin, the detected zone applies again)."""
@@ -61,8 +66,12 @@ class Zones:
         if name is not None:
             zone(name)  # an unknown zone fails before anything is committed
         what = f"pinned the timezone {name}" if name else "unpinned the timezone"
-        await self._record(space, delta, f"the owner {what}", name or "automatic")
-        return await self.get(space)
+        async with self._lock(space):
+            await self._record(space, delta, f"the owner {what}", name or "automatic")
+            return await self.get(space)
+
+    def _lock(self, space: str) -> asyncio.Lock:
+        return self._locks.setdefault(space, asyncio.Lock())
 
     async def _record(
         self,

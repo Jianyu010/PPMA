@@ -1,6 +1,7 @@
 """The user's timezone from the PPMA app (#668): detected on load, pinned in Settings, and the
 zone every model question shows times in."""
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -59,7 +60,21 @@ async def test_unknown_zones_are_422(tmp_path: Path) -> None:
             for name in ("Mars/Olympus", ""):
                 response = await _call(app, method, path, {"zone": name})
                 assert response.status == 422, response.body
+        missing = await _call(app, "PUT", "/_local/timezone", {})
+        assert missing.status == 422, missing.body  # only an explicit null unpins
         assert (await _call(app, "GET", "/_local/timezone")).json()["source"] == "default"
+
+
+@pytest.mark.anyio
+async def test_concurrent_detections_of_one_zone_commit_one_decision(tmp_path: Path) -> None:
+    async with v0.v0_backend(tmp_path, _agent()) as app:
+        body = {"zone": "Asia/Shanghai"}
+        await asyncio.gather(
+            *(_call(app, "POST", "/_local/timezone/detected", body) for _ in range(5))
+        )
+        decisions = await v0.records(app, "decisions/", LOCAL_SPACE)
+        decided = [d for d in decisions.values() if "detected the timezone" in json.dumps(d)]
+        assert len(decided) == 1, decided
 
 
 @pytest.mark.anyio

@@ -33,11 +33,12 @@ class DetectedZone(BaseModel):
 
 
 class PinnedZone(BaseModel):
-    """The zone the owner pins, or ``None`` for automatic."""
+    """The zone the owner pins, or ``None`` for automatic (required: a body without it is a 422,
+    never an unpin)."""
 
     model_config = ConfigDict(extra="forbid")
 
-    zone: str | None = Field(default=None, min_length=1, max_length=64)
+    zone: str | None = Field(..., min_length=1, max_length=64)
 
 
 def _core(request: Request) -> Core:
