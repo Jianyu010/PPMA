@@ -117,6 +117,19 @@ def test_a_notice_listed_after_a_newer_item_is_still_news(tmp_path: Path) -> Non
     ]
 
 
+def test_an_item_that_leaves_and_comes_back_is_not_news_again(tmp_path: Path) -> None:
+    # OpenCode F1 on #664: an empty read (PPMA starting) must not wipe what was seen.
+    seen = tmp_path / "inbox-seen.json"
+    shown = _watch(seen, [[_item(1)], [_item(1), _item(2)], [], [_item(1), _item(2)]])
+    assert [n if isinstance(n, str) else n["title"] for n in shown] == [
+        "tick 0",
+        "tick 1",
+        "Notice 2",
+        "tick 2",
+        "tick 3",
+    ]
+
+
 def test_a_restart_announces_nothing_twice(tmp_path: Path) -> None:
     seen = tmp_path / "inbox-seen.json"
     _watch(seen, [[_item(1)], [_item(1), _item(2)]])
