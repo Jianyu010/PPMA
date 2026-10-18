@@ -12,7 +12,7 @@
 const escapeHtml = (value) =>
   String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-const APP_NAMES = { eventkit: "Calendar and Reminders", code: "Code", notify: "Notifications" };
+const APP_NAMES = { eventkit: "Calendar and Reminders", code: "Code" };
 
 /** One readable block from an ``Explanation`` (summary, then its steps), or the rationale. */
 function explainText(explanation, rationale) {
