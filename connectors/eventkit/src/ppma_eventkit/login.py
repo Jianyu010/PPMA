@@ -42,13 +42,16 @@ def connector_pattern(data_dir: Path) -> str:
 
 
 def stop_command(data_dir: Path) -> list[str]:
-    """Stop a running connector for ``data_dir`` (exit 1 when none ran)."""
-    return ["/usr/bin/pkill", "-TERM", "-f", connector_pattern(data_dir)]
+    """Stop a running connector for ``data_dir`` (exit 1 when none ran).
+
+    ``--`` ends the options: the pattern starts with ``-m``, which ``pkill`` would read as one.
+    """
+    return ["/usr/bin/pkill", "-TERM", "-f", "--", connector_pattern(data_dir)]
 
 
 def running_command(data_dir: Path) -> list[str]:
     """Exit 0 while a connector for ``data_dir`` still runs."""
-    return ["/usr/bin/pgrep", "-f", connector_pattern(data_dir)]
+    return ["/usr/bin/pgrep", "-f", "--", connector_pattern(data_dir)]
 
 
 def stop_connector(

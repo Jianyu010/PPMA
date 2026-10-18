@@ -2,8 +2,11 @@
 
 import plistlib
 import re
+import subprocess
 from collections.abc import Sequence
 from pathlib import Path
+
+import pytest
 
 from ppma_eventkit import login
 from ppma_eventkit.bundle import BUNDLE_ID
@@ -50,6 +53,14 @@ def test_the_stop_pattern_matches_the_bundles_connector_only() -> None:
     assert not pattern.search(serving.replace(str(DATA), f"{DATA}-other"))
     assert not pattern.search(serving.replace(str(DATA), "/Users/meX.local/share/ppma-eventkit"))
     assert not pattern.search("python -m ppma_code.main --port 8790")
+
+
+@pytest.mark.skipif(not Path("/usr/bin/pgrep").exists(), reason="needs the system pgrep")
+def test_the_real_pgrep_reads_the_pattern_as_a_pattern() -> None:
+    # The pattern starts with ``-m``; without ``--`` pgrep reads it as an option and exits 2,
+    # so a running connector was never stopped (#627). 0 or 1 means it searched.
+    status = subprocess.run(login.running_command(DATA), capture_output=True, check=False)
+    assert status.returncode in (0, 1), status.stderr
 
 
 def test_turn_on_stops_the_old_connector_then_writes_the_bundle_and_loads_it(
