@@ -431,6 +431,26 @@ export const flow = {
   eventTypes: async () => clone(EVENT_TYPES),
 };
 
+// ------------------------------------------------------------------ who holds the work (read-only)
+//
+// Like privacy, a take_open choice is never "saved" in preview (client.js refuses the write).
+
+const HOLDING = {
+  space: "me",
+  default_take_open: true,
+  apps: sample
+    ? [
+        { app: "gcal", take_open: true, pinned: false, set_at: null, acts_as: "user" },
+        { app: "gmail", take_open: false, pinned: true, set_at: minutesAgo(1440), acts_as: "user" },
+        { app: "diet", take_open: true, pinned: false, set_at: null, acts_as: "own_account" },
+      ]
+    : [],
+};
+
+export const holding = {
+  get: async () => clone(HOLDING),
+};
+
 // ------------------------------------------------------------------ what PPMA knows (read-only)
 
 const ABOUT_ME = sample

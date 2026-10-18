@@ -28,6 +28,12 @@ one **Since the last nightly** entry, through a PR, and moves them verbatim to
 `docs/status-log.md`; the ten newest summaries stay here. Each entry describes what was true on
 its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-19 — **Who may take open work, in the app (#735, ADR-0039 point 7)**: *Link your
+  apps* → an app's details show *Work in this app*: how PPMA appears there (`acts_as`: "PPMA acts
+  as you" / "as its own account") and *Take open work* (teammate) or *Only what I hand over*
+  (delegate), marked default or pinned. The page reads `GET /v0/spaces/me/holding` and pins with
+  `PUT …/holding/{app}` as the owner; preview saves nothing. GUI only; no contract change.
+
 - 2026-10-19 — **Feed, Notification Center and the question window stay in sync (#738,
   ADR-0038 Amendment 1 Proposed)**: the desktop app's feed watcher opens the question window for
   a new open feed question. The window's answer is posted to `/_local/feed/{id}/answer` as the
