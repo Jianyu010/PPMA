@@ -123,6 +123,57 @@ def test_idempotent_reopen_and_conflicting_duplicate(tmp_path: Path) -> None:
     asyncio.run(reopen())
 
 
+def test_known_zero_cost_egress_settles_without_claiming_unsent(tmp_path: Path) -> None:
+    """A free provider response was sent; it must not be mislabeled as never sent."""
+    path = tmp_path / "ppma.sqlite"
+
+    async def seed() -> None:
+        async with SqliteMonetaryBudget(path) as ledger:
+            await _reserve(ledger, "free", amount=75)
+            completed = await ledger.settle("free", actual=0)
+            assert (completed.status, completed.actual, completed.reserved) == ("settled", 0, 75)
+            assert await ledger.settle("free", actual=0) == completed
+            with pytest.raises(MonetaryBudgetConflict):
+                await ledger.release_unsent("free")
+            with pytest.raises(MonetaryBudgetConflict):
+                await ledger.settle("free", actual=1)
+
+    async def reopen() -> None:
+        async with SqliteMonetaryBudget(path) as ledger:
+            recorded = await ledger.get("free")
+            assert recorded is not None
+            assert (recorded.status, recorded.actual) == ("settled", 0)
+            remaining = await ledger.daily("s1", at=NOW)
+            assert remaining is not None
+            assert (remaining.pending, remaining.settled, remaining.available) == (0, 0, 100)
+            # A zero-price completed call releases its reserved allowance, but
+            # cannot be replayed or converted into an "unsent" proof.
+            await _reserve(ledger, "next", dispatch="d2", amount=100)
+
+    asyncio.run(seed())
+    asyncio.run(reopen())
+
+
+def test_unknown_egress_can_be_reconciled_as_verified_zero_cost() -> None:
+    """Unknown must retain liability until a provider proves the call was free."""
+
+    async def scenario() -> None:
+        async with SqliteMonetaryBudget() as ledger:
+            await _reserve(ledger, "a", amount=100)
+            await ledger.mark_unknown("a")
+            with pytest.raises(MonetaryBudgetExhausted):
+                await _reserve(ledger, "b", dispatch="d2", amount=1)
+            proof = await ledger.settle("a", actual=0)
+            assert (proof.status, proof.actual) == ("settled", 0)
+            with pytest.raises(MonetaryBudgetConflict):
+                await ledger.release_unsent("a")
+            available = await ledger.daily("s1", at=NOW)
+            assert available is not None
+            assert available.available == 100
+
+    asyncio.run(scenario())
+
+
 def test_cancellation_unknown_retains_liability_across_reopen(tmp_path: Path) -> None:
     path = tmp_path / "ppma.sqlite"
 
