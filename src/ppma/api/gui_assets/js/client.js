@@ -110,7 +110,10 @@ async function call(method, path, body, { signal } = {}) {
       cache: "no-store",
       signal,
     });
-  } catch {
+  } catch (error) {
+    // Intentional cancellation is not a connectivity failure. In particular,
+    // read-only usage polling aborts on timeout or when the warning is turned off.
+    if (error?.name === "AbortError") throw error;
     throw new Missing("PPMA is not reachable");
   }
   if (response.status === 404 || response.status === 405) {
