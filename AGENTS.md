@@ -21,6 +21,8 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-18 — **Merger checks its stop label (#615)**: `ci_merge.py` fails the run (`::error::`,
+  no merge) when the repository has no `pr/hold` label, and a test keeps `LABELING.md` listing it.
 - 2026-10-18 — **Auto-label new issues (#616)**: `auto-label.yml` (on `issues: opened`, or by hand
   for one issue) asks a model on the ppma-gate runner for labels; `scripts/ci_autolabel.py`
   validates them (manifest `type/source/priority/area/size` only, never `agent/*`, `blocker` or
@@ -541,7 +543,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   (`scripts/ci_merge.py`, main's code on `ppma-gate`) runs after gate events and every 15 minutes and takes
   one step of a small queue: merge the oldest eligible PR whose `merge-gate` is green and that
   contains `main` (pinned to its head), then `update-branch` the next green PR that is behind and
-  label it `merge-queue` (nothing else moves while it is re-judged). Drafts and `hold` are
+  label it `merge-queue` (nothing else moves while it is re-judged). Drafts and `pr/hold` are
   skipped; CI-sensitive, ADR or invariant changes need `ready`. Updating needs the owner's
   `PPMA_MERGE_TOKEN` (a push with the workflow token starts no workflows); without it a behind PR
   gets one comment per head, and so does a PR that conflicts with `main` (it runs no tier 1). After a
@@ -739,7 +741,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   to `merge-gate` and the merger no longer close CI-sensitive paths, `docs/adr/` or AGENTS.md §4
   (`ci_gate.AUTO_CLOSED`, the invariants check and `ci_merge.person_reason` are gone), and the
   stable release PR merges on a green automatic gate, which is the release. `ready` stays an
-  optional human route; `hold` still stops anything. `ci_gate.py` is shared with the suite.
+  optional human route; `pr/hold` still stops anything. `ci_gate.py` is shared with the suite.
 - 2026-10-18 — **Connectors are added from the GUI (#543, part 1)**: core `ppma` depends on no
   connector, and `scripts/install.sh` installs none. It builds the wheel of every connector that
   declares a `ppma.connectors` entry point (`gcal`, `gmail`) into the tool environment's

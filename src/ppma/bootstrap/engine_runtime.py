@@ -18,6 +18,7 @@ import hashlib
 import importlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -102,16 +103,16 @@ def _cli_ready(kind: str, hidden: Path) -> tuple[bool, str | None]:
         )
     except (OSError, subprocess.TimeoutExpired, SandboxUnavailable):
         return False, "CLI login check unavailable or timed out"
-    # Only a standalone status line is definitive. A substring match would
-    # misread an error such as "could not determine if not logged in".
+    # A standalone status line or structured response is definitive; generic
+    # status-command failures cannot erase a recently verified model call.
     logged_out_line = any(
         line.strip().lower().rstrip(b".!") == b"not logged in"
         for stream in (result.stdout, result.stderr)
         for line in stream.splitlines()
     )
     if kind == "claude-code":
-        # Parse the normal JSON response, or a status JSON line preceded
-        # by diagnostic output. Never infer logout from the exit code alone.
+        # Warnings may precede the JSON status; parse complete JSON or one
+        # JSON line without inferring a logout from an arbitrary error.
         for payload in (result.stdout, *result.stdout.splitlines()):
             try:
                 status = json.loads(payload)
@@ -124,12 +125,13 @@ def _cli_ready(kind: str, hidden: Path) -> tuple[bool, str | None]:
     if kind == "codex" and logged_out_line:
         return False, "codex is not logged in"
     if kind == "opencode":
-        # A positive no-credentials listing is definitive even with a nonzero
-        # exit. A nonzero exit with *no listing* could instead be a CLI error.
-        listed = result.stdout.decode("utf-8", errors="replace").strip()
-        empty = "0 credentials" in listed.lower() or "no credentials" in listed.lower()
-        if empty or (result.returncode == 0 and not listed):
+        listed = result.stdout.decode("utf-8", errors="replace").strip().lower()
+        # Word boundaries prevent "10 credentials" from matching "0 credentials".
+        if re.search(r"\b(?:0|no) credentials\b", listed):
             return False, "No authenticated opencode provider"
+        if not listed:
+            # Empty stdout is inconclusive, even when the exit code is zero.
+            return False, "CLI login check unavailable or failed"
     if result.returncode != 0:
         return False, "CLI login check unavailable or failed"
     return True, None

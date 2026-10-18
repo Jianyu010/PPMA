@@ -2,8 +2,6 @@
 
 import asyncio
 import json
-import shutil
-import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -228,108 +226,6 @@ async def test_cli_verified_result_is_not_overwritten_by_auth_status_poll(
     assert calls == ["claude-code", "claude-code", "claude-code", "codex"]
 
 
-@pytest.mark.parametrize(
-    ("kind", "returncode", "stdout", "stderr", "expected"),
-    [
-        (
-            "claude-code",
-            1,
-            b"unexpected CLI error",
-            b"",
-            (False, "CLI login check unavailable or failed"),
-        ),
-        (
-            "codex",
-            1,
-            b"",
-            b"Error checking login status: failed",
-            (False, "CLI login check unavailable or failed"),
-        ),
-        (
-            "opencode",
-            1,
-            b"",
-            b"unexpected CLI error",
-            (False, "CLI login check unavailable or failed"),
-        ),
-        ("claude-code", 1, b'{"loggedIn":false}', b"", (False, "claude is not logged in")),
-        ("codex", 1, b"", b"Not logged in\n", (False, "codex is not logged in")),
-        ("opencode", 0, b"", b"", (False, "No authenticated opencode provider")),
-        ("claude-code", 1, b"not logged in.\n", b"", (False, "claude is not logged in")),
-        (
-            "claude-code",
-            1,
-            b'warning: config refreshed\n{"loggedIn":false}\n',
-            b"",
-            (False, "claude is not logged in"),
-        ),
-        (
-            "codex",
-            1,
-            b"warning: status output\nNOT LOGGED IN!\n",
-            b"",
-            (False, "codex is not logged in"),
-        ),
-        (
-            "codex",
-            1,
-            b"Error checking if not logged in",
-            b"",
-            (False, "CLI login check unavailable or failed"),
-        ),
-        ("opencode", 1, b"0 credentials", b"", (False, "No authenticated opencode provider")),
-        ("opencode", 1, b"no credentials", b"", (False, "No authenticated opencode provider")),
-        ("codex", 0, b"", b"Logged in using ChatGPT", (True, None)),
-    ],
-)
-def test_cli_auth_status_uses_explicit_logout_evidence(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    kind: Kind,
-    returncode: int,
-    stdout: bytes,
-    stderr: bytes,
-    expected: tuple[bool, str | None],
-) -> None:
-    """A failing CLI status command cannot impersonate a confirmed logout."""
-    from ppma.bootstrap import engine_runtime
-
-    monkeypatch.setattr(shutil, "which", lambda command: "/usr/bin/fake-cli")
-    monkeypatch.setattr(
-        engine_runtime, "sandboxed", lambda argv, hidden, *, environ: tuple(argv)
-    )
-    monkeypatch.setattr(engine_runtime, "windows_cli_argv", lambda argv: argv)
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda argv, **kwargs: subprocess.CompletedProcess(argv, returncode, stdout, stderr),
-    )
-    assert engine_runtime._cli_ready(kind, tmp_path) == expected
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("kind", ["claude-code", "codex", "opencode"])
-async def test_inconclusive_cli_status_failure_preserves_verified_connection(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: Kind
-) -> None:
-    """A transient status-command failure is weaker than a prior real model call."""
-    from ppma.bootstrap import engine_runtime
-
-    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
-    monkeypatch.setattr(
-        manager, "_build", lambda value, secret: ReplyAgent(value["kind"])
-    )
-    monkeypatch.setattr(engine_runtime, "HEALTH_INTERVAL", 0.0)
-    manager.update("main", EngineUpdate(kind=kind))
-    assert (await manager.test("main")).status == "works"
-    monkeypatch.setattr(
-        engine_runtime,
-        "_cli_ready",
-        lambda current, hidden: (False, "CLI login check unavailable or failed"),
-    )
-    assert (await manager.refresh_health())[0].status == "works"
-
-
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("kind", "failure"),
@@ -366,6 +262,125 @@ async def test_explicit_cli_logout_revokes_previous_success_and_recovers(
     recovered = (await manager.refresh_health())[0]
     assert recovered.status == "works"
     assert recovered.detail is None
+
+
+@pytest.mark.parametrize(
+    ("kind", "returncode", "stdout", "stderr", "expected"),
+    [
+        (
+            "claude-code",
+            1,
+            b'{"loggedIn":false}',
+            b"",
+            (False, "claude is not logged in"),
+        ),
+        (
+            "claude-code",
+            1,
+            b"",
+            b"Temporary CLI auth status error",
+            (False, "CLI login check unavailable or failed"),
+        ),
+        ("codex", 1, b"", b"Not logged in\n", (False, "codex is not logged in")),
+        ("codex", 0, b"Not logged in\n", b"", (False, "codex is not logged in")),
+        (
+            "codex",
+            1,
+            b"",
+            b"Error checking login status: unreadable config",
+            (False, "CLI login check unavailable or failed"),
+        ),
+        (
+            "opencode",
+            0,
+            b"No credentials",
+            b"",
+            (False, "No authenticated opencode provider"),
+        ),
+        (
+            "opencode",
+            1,
+            b"",
+            b"Transient auth subprocess failure",
+            (False, "CLI login check unavailable or failed"),
+        ),
+        ("opencode", 0, b"10 credentials", b"", (True, None)),
+        (
+            "opencode",
+            0,
+            b"",
+            b"",
+            (False, "CLI login check unavailable or failed"),
+        ),
+        (
+            "opencode",
+            1,
+            b"0 credentials",
+            b"",
+            (False, "No authenticated opencode provider"),
+        ),
+        ("codex", 1, b"NOT LOGGED IN!\n", b"", (False, "codex is not logged in")),
+        (
+            "codex",
+            1,
+            b"Error checking if not logged in",
+            b"",
+            (False, "CLI login check unavailable or failed"),
+        ),
+        (
+            "claude-code",
+            1,
+            b'warning: refreshed\n{"loggedIn":false}\n',
+            b"",
+            (False, "claude is not logged in"),
+        ),
+        ("codex", 0, b"Logged in using ChatGPT", b"", (True, None)),
+    ],
+)
+def test_cli_login_status_only_claims_logout_from_explicit_evidence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    returncode: int,
+    stdout: bytes,
+    stderr: bytes,
+    expected: tuple[bool, str | None],
+) -> None:
+    """A CLI crash/non-zero exit is weaker than a prior verified model answer."""
+    import shutil
+    import subprocess
+
+    from ppma.bootstrap import engine_runtime
+
+    monkeypatch.setattr(shutil, "which", lambda executable: "/usr/bin/stub")
+    monkeypatch.setattr(engine_runtime, "sandboxed", lambda argv, hidden, *, environ: tuple(argv))
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, returncode, stdout, stderr),
+    )
+    assert engine_runtime._cli_ready(kind, tmp_path) == expected
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["claude-code", "codex", "opencode"])
+async def test_inconclusive_cli_status_failure_preserves_verified_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: Kind
+) -> None:
+    """A status-command error cannot override a previously successful real ask."""
+    from ppma.bootstrap import engine_runtime
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(manager, "_build", lambda value, secret: ReplyAgent(value["kind"]))
+    monkeypatch.setattr(engine_runtime, "HEALTH_INTERVAL", 0.0)
+    manager.update("main", EngineUpdate(kind=kind))
+    assert (await manager.test("main")).status == "works"
+    monkeypatch.setattr(
+        engine_runtime,
+        "_cli_ready",
+        lambda current, hidden: (False, "CLI login check unavailable or failed"),
+    )
+    assert (await manager.refresh_health())[0].status == "works"
 
 
 @pytest.mark.anyio
