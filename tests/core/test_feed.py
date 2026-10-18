@@ -42,3 +42,21 @@ def test_a_malformed_expiry_does_not_break_the_feed() -> None:
     ]
     items = feed.feed_items(commands, {}, {}, NOW)
     assert [item["status"] for item in items] == ["pending", "expired"]  # naive reads as UTC
+
+
+def test_an_inbox_notice_shows_once_issued_unless_its_outcome_says_otherwise() -> None:
+    """#688: the inbox is the feed and shows every notice it gets, so waiting for its outcome
+    (recorded behind the space's ingest lock) only delays PPMA's reply. Another app's notice
+    still needs its ``executed`` outcome: issued is not delivered there."""
+    commands: list[tuple[Mapping[str, Any], datetime]] = [
+        (_command("now", UI_NOTIFY, NOW), NOW),
+        (_command("shown", UI_NOTIFY, NOW), NOW),
+        (_command("refused", UI_NOTIFY, NOW), NOW),
+        (_command("elsewhere", UI_NOTIFY, NOW, target="megaentrance"), NOW),
+    ]
+    labels = {"shown": {"status": "executed"}, "refused": {"status": "rejected"}}
+    items = feed.feed_items(commands, labels, {}, NOW)
+    assert [(item["id"], item["status"]) for item in items] == [
+        ("now", "delivered"),
+        ("shown", "delivered"),
+    ]

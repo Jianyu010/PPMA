@@ -2,9 +2,10 @@
 
 An outcome lives on its command's work record, which the Commander sees. It becomes an entry only
 when it can change a belief about the user or their world: the answer to one of PPMA's own
-queries (``effect: none``, ``resources.read``) and an ``expired`` or ``failed`` outcome never go
-to the model; any other outcome goes to extract with the command it answers (``COMMAND``), and
-jurisdiction runs only when extract found something beyond the command having run.
+queries (``effect: none``, ``resources.read``), an ``expired`` or ``failed`` outcome and a
+notice or brief an app showed on its own with nothing to add (#688) never go to the model; any
+other outcome goes to extract with the command it answers (``COMMAND``), and jurisdiction runs
+only when extract found something beyond the command having run.
 """
 
 from pathlib import Path
@@ -124,6 +125,50 @@ async def test_an_expired_or_failed_outcome_reaches_no_model(tmp_path: Path, sta
         woke_by = await _answer_wake(app, agent, command)
         assert woke_by["work"][0]["answer"]["status"] == status
         assert _outcome_asks(agent, "ingest.extract") == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("type_", ["ui.notify", "ui.deliver_brief"])
+async def test_a_shown_notice_reaches_no_model(tmp_path: Path, type_: str) -> None:
+    """#688: "shown" is all an automatic ``executed`` notice says, and the feed lists a notice
+    only once its label is committed: an extract (and jurisdiction) before that only delays it."""
+    args = (
+        {"title": "Noted", "body": "On record.", "severity": "info"}
+        if type_ == "ui.notify"
+        else {"title": "Week", "body_markdown": "Three runs."}
+    )
+    agent = FakeAgent(
+        {"ingest.extract": v0.extract_title, DECIDE: _issue_once(type_, args)}, clock=v0.utcnow
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
+        command = await _issued(app, type_)
+
+        await v0.post(app, v0.outcome(command))
+        woke_by = await _answer_wake(app, agent, command)
+        assert woke_by["work"][0]["answer"]["status"] == "executed"
+        assert _outcome_asks(agent, "ingest.extract") == []
+        assert _outcome_asks(agent, "ingest.jurisdiction") == []
+        labels = await v0.records(app, "calibration/labels/")
+        assert labels[f"calibration/labels/{command.id}"]["status"] == "executed"
+
+
+@pytest.mark.anyio
+async def test_a_notice_outcome_with_something_to_say_is_extracted(tmp_path: Path) -> None:
+    args = {"title": "Noted", "body": "On record.", "severity": "info"}
+    agent = FakeAgent(
+        {"ingest.extract": v0.extract_title, DECIDE: _issue_once("ui.notify", args)},
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
+        command = await _issued(app, "ui.notify")
+
+        await v0.post(app, v0.outcome(command, result={"user_reply": "Thanks, but I quit"}))
+        await _answer_wake(app, agent, command)
+        assert len(_outcome_asks(agent, "ingest.extract")) == 1
 
 
 @pytest.mark.anyio

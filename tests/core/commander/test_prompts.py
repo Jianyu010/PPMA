@@ -25,3 +25,8 @@ def test_the_decide_framing_says_where_ui_commands_go() -> None:
     # #609: a matter of several apps, or one `came_in` cannot show, goes to PPMA's own app
     assert "`inbox`, PPMA's own app" in framing
     assert "`connected: false`" in framing
+
+
+def test_the_decide_framing_spends_no_command_on_a_bare_acknowledgement() -> None:
+    # #695: the feed shows a request at once; a "received" notice from the model is minutes late.
+    assert "never send a command only to say so" in prompts.DECIDE_FRAMING

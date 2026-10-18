@@ -38,6 +38,17 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   proposed command. Before, the agent looked for `ui.deliver_brief` among its functions, wrote
   the brief anyway and answered `failed`, so *Work done* showed "Didn't work out". No contract
   change.
+- 2026-10-18 — **A request shows at once; PPMA's replies reach the feed sooner (#695, part of
+  #688)**: the feed lists an owner request as a `request` item the moment `POST /_local/requests`
+  accepts it (no model, no decision, no *Why?*; `working` until a decision names it and the
+  Commander consumed its wake, then `done`; the inbox keeps the newest 20 in memory). Rule 2's
+  Core notice to the PPMA inbox is the review ("About your request") or nothing, never a bare
+  "Request received"; the decide framing says not to spend a command on one. Measured offline at
+  2 s per ask: a delivered notice's outcome no longer goes to extract and jurisdiction
+  (`executed`, `auto`, no result), an inbox notice is listed once issued, and the space's ingest
+  lock lets `urgent` (interactive) events in before queued background intake (`UrgentFirstLock`):
+  request to visible reply 10.1 → 6.0 s idle, 22.0 → 11.9 s behind three background events. No
+  contract change.
 - 2026-10-18 — **Connect account says what Google needs, and a sign-in can be cancelled
   (part of #658)**: the form lists the Cloud Console steps in order (enable the connector's API;
   on Google Auth Platform → Audience keep Testing and add the address you sign in with under

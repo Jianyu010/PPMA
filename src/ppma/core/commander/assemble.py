@@ -7,7 +7,10 @@ derives from its deadline (plan §12 deviation 8). A dispatch decided together w
 a ``ui.ask`` that will be issued is held as unmet: the mission would start before the answer it
 may need (#252); the answer wakes the Commander, which dispatches with it in ``OPEN_WORK``. Plan
 ops are validated step by step. The rule 2 fallback adds a core ``ui.notify`` acknowledgement to the
-app a ``user_request`` came from when no ``ui.*`` command targets it. ``about`` ids that name no
+app a ``user_request`` came from when no ``ui.*`` command targets it. The PPMA inbox in the owner's
+space already showed the request at once (the feed's ``request`` item, #695), so there the fallback
+is the result, never an acknowledgement: the review, titled as such, or nothing when the review is
+empty. ``about`` ids that name no
 entry of the space are dropped from the binding (nothing dangles); the kept ones are cited as
 ``memory`` basis refs.
 
@@ -76,6 +79,9 @@ MAX_ASKS_IN_ROW = 3
 
 ACKNOWLEDGEMENT = "PPMA has noted your request and is looking into it."
 """The rule 2 acknowledgement's body when the review may not reach the app (rule 13)."""
+
+RESULT_TITLE = "About your request"
+"""The rule 2 notice's title in the PPMA inbox, where the request was shown when it came (#695)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -374,16 +380,25 @@ class _Assembly:
         for app in apps:
             if any(d.target == app and d.type.startswith("ui.") for d in self.commands):
                 continue
-            # The review was written over the whole surface; it reaches the app only when all
-            # of that (wake included) may (rule 13). Otherwise the acknowledgement carries no
-            # content of its own. Either way the check is done here, so rule 2 always holds.
-            whole = flow_check.holds(app, self.flow(self.external_ids), self._view.flow)
-            body = (not whole and review.strip()) or ACKNOWLEDGEMENT
+            title = "Request received"
+            if flow_check.to_owner(app, UI_NOTIFY, self._view.space):
+                # The inbox showed the request when it came (#695): only the review is news.
+                if not review.strip():
+                    self.notes.append("rule 2: the PPMA inbox showed the request when it came")
+                    continue
+                title, body = RESULT_TITLE, review.strip()
+            else:
+                # The review was written over the whole surface; it reaches the app only when
+                # all of that (wake included) may (rule 13). Otherwise the acknowledgement
+                # carries no content of its own. Either way the check is done here, so rule 2
+                # always holds.
+                whole = flow_check.holds(app, self.flow(self.external_ids), self._view.flow)
+                body = (not whole and review.strip()) or ACKNOWLEDGEMENT
             self.command(
                 CommandAnswer(
                     target=app,
                     type=UI_NOTIFY,
-                    args={"title": "Request received", "body": body, "severity": "info"},
+                    args={"title": title, "body": body, "severity": "info"},
                     # Never the unplaced ones: naming them would read as rule 12's notice.
                     about=[e for e in self.woke_entries if e not in self.unplaced],
                     confidence=1.0,
