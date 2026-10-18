@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import BaseModel
 
+from ppma.common.trace import TRACE_TOKEN
 from ppma.core.asking import PREAMBLE, Asks, Cost, instructions, json_block, now_block, text_block
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import (
@@ -215,3 +216,28 @@ async def test_cancelled_ask_logs_time_and_propagates_cancellation(
     assert "core ask failed task=converse.reply wall_s=" in messages[0]
     assert "error_type=CancelledError" in messages[0]
     assert "private" not in messages[0]
+
+
+@pytest.mark.anyio
+async def test_concurrent_model_asks_keep_trace_tokens_task_local(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    asks = Asks(FakeAgent({"converse.reply": "ok"}, clock=_clock), clock=_clock)
+
+    async def traced(token: str) -> None:
+        scope = TRACE_TOKEN.set(token)
+        try:
+            await asyncio.sleep(0)
+            await asks.text("converse.reply", "secret", "private answer")
+        finally:
+            TRACE_TOKEN.reset(scope)
+
+    with caplog.at_level(logging.INFO, logger="ppma.core.asking"):
+        await asyncio.gather(traced("a" * 16), traced("b" * 16))
+        await asks.text("converse.reply", "secret", "private answer")
+    messages = [r.getMessage() for r in caplog.records if r.name == "ppma.core.asking"]
+    assert len(messages) == 3
+    assert "token=" + "a" * 16 in messages[0]
+    assert "token=" + "b" * 16 in messages[1]
+    assert "token=none" in messages[2]
+    assert "private answer" not in "\n".join(messages)

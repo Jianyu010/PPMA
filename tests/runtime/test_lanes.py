@@ -12,9 +12,16 @@ import pytest
 from ppma.core.commit import Applied
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, DecisionKind
-from ppma.core.triggers import BACKGROUND, EventTrigger, Profile, TimerTrigger, Trigger
+from ppma.core.triggers import (
+    BACKGROUND,
+    EventTrigger,
+    Profile,
+    SurfaceChangedTrigger,
+    TimerTrigger,
+    Trigger,
+)
 from ppma.hyper_agent.ports import TransientInferenceError
-from ppma.runtime.lanes import Lane, LaneItem, RetryPolicy
+from ppma.runtime.lanes import Lane, LaneItem, RetryPolicy, _trigger_token
 from tests.runtime import helpers
 
 _NOW = datetime(2026, 10, 9, 12, 0, 0, tzinfo=UTC)
@@ -345,3 +352,40 @@ async def test_permanent_failure_is_never_reported_as_a_retry() -> None:
 
     assert notices == []
     assert ended == []
+
+
+def test_coalesced_surface_wake_never_inherits_a_single_request_token() -> None:
+    user = helpers.event("s1", "user.request", payload={"text": "private"})
+    event = EventTrigger(space="s1", seq=1, message=user)
+    single = SurfaceChangedTrigger("s1", ("surface/wake/1",), _NOW, 1, (str(user.id),))
+    multiple = SurfaceChangedTrigger("s1", ("surface/wake/1",), _NOW, 1, (str(user.id), "other"))
+    assert _trigger_token(event) is not None
+    # Even one recorded cause cannot prove exclusivity: the Core can coalesce
+    # additional pending wake records after this trigger was submitted.
+    assert _trigger_token(single) is None
+    assert _trigger_token(multiple) is None
+
+
+@pytest.mark.anyio
+async def test_surface_wake_queue_log_uses_none_sentinel(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def handler(
+        trigger: Trigger,
+        profile: Profile,
+        on_delta: Callable[[str], Awaitable[None]] | None,
+    ) -> Handled:
+        return _handled("ok")
+
+    lane = Lane("interactive", BACKGROUND, 1, handler)
+    await lane.start()
+    try:
+        wake = SurfaceChangedTrigger("s1", ("surface/wake/1",), _NOW, 1, ("private-source",))
+        with caplog.at_level(logging.INFO, logger="ppma.runtime.lanes"):
+            await lane.submit(LaneItem(wake))
+    finally:
+        await lane.stop()
+
+    lines = [r.getMessage() for r in caplog.records if r.name == "ppma.runtime.lanes"]
+    assert any("trigger=SurfaceChangedTrigger token=none wait_s=" in line for line in lines)
+    assert not any("private-source" in line for line in lines)

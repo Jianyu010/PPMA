@@ -30,6 +30,7 @@ from ppma.core.triggers import (
     DispatchResultTrigger,
     EventTrigger,
     Profile,
+    SurfaceChangedTrigger,
     TimerTrigger,
     Trigger,
     UserMessageTrigger,
@@ -83,7 +84,11 @@ def _retrieve_outcome(future: asyncio.Future[Handled]) -> None:
 
 
 def _trigger_token(trigger: Trigger) -> str | None:
-    """Hash untrusted trigger ids to keep payloads and log-injection text out of diagnostics."""
+    """Hash direct-trigger ids only; a Commander wake may coalesce several requests."""
+    if isinstance(trigger, SurfaceChangedTrigger):
+        # A single entry in 'causes' is not an exclusive origin: pending wake
+        # records may coalesce after this trigger was submitted.
+        return None
     raw: str | None = None
     if isinstance(trigger, EventTrigger):
         raw = str(trigger.message.id)
@@ -221,7 +226,7 @@ class Lane:
                     "lane dequeued lane=%s trigger=%s token=%s wait_s=%.3f",
                     self._name,
                     type(item.trigger).__name__,
-                    _trigger_token(item.trigger),
+                    _trigger_token(item.trigger) or "none",
                     wait_s,
                 )
         except Exception:
