@@ -759,6 +759,15 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   (`acts_as`). Contract part (#732) is additive; the Core's rule 15, claims and the `take_open`
   policy (#733), the `code` connector (#734) and the GUI (#735) follow. PPMA's self-set tasks
   bind no holder and stay ungated.
+- 2026-10-19 — **The code connector reports holders and claims issues (#734, ADR-0039)**:
+  after each poll `connectors/code` sends an `app.holder` per open watched issue or PR on change
+  (assignee, a PR's author or an open PR that closes it, `status/claimed`, a local branch named
+  for it or the user's comment in the last 24 h as `soft`, `agent/ok` as `offered`, closed), with
+  PPMA's claim command as `causation_id` on the holds its claims made. Its first public writes:
+  `code.claim_issue` (`holding: claim`, 0.8; a marked comment + `status/claimed` with the user's
+  token, or self-assignment with PPMA's own account; the earliest claim wins, a lost one is undone
+  and fails) and `code.release_claim` (`holding: release`). `--set-acting-token` gives
+  `acts_as: own_account`. No contract change.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`

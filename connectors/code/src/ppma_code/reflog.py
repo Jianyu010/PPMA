@@ -168,3 +168,28 @@ def history(log: Log, since: datetime) -> tuple[list[Entry], dict[str, Any]]:
         lines, end = _complete(stream.read())
     found = entries(log, lines[-MAX_HISTORY:], current)
     return [e for e in found if e.occurred_at >= since], {"inode": inode, "offset": end}
+
+
+_REMOTE = re.compile(r"github\.com[:/](?P<repo>[\w.-]+/[\w.-]+?)(?:\.git)?/?$")
+
+
+def remote(root: Path) -> str | None:
+    """The repository's GitHub ``owner/name`` from its Git config (``origin`` first), if any."""
+    common = gitdir(root)
+    if common is None:
+        return None
+    try:
+        lines = (common / "config").read_text("utf-8").splitlines()
+    except OSError:
+        return None
+    found: dict[str, str] = {}
+    section = ""
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("["):
+            section = stripped
+        elif section.startswith('[remote "') and stripped.startswith("url"):
+            match = _REMOTE.search(stripped.partition("=")[2].strip())
+            if match:
+                found.setdefault(section[9:-2], match["repo"])
+    return found.get("origin") or next(iter(found.values()), None)

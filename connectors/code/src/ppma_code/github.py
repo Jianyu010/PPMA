@@ -3,8 +3,9 @@
 Reads: the user's login, issues and pull requests that involve them updated since a time
 (``/search/issues``), their assignees, a pull request's details, reviews and checks, and the
 comments written on an item since a time (issue comments and a pull request's line comments).
-Writes: only the user's *pending* review (create, add a comment, delete), which GitHub shows to
-no one else until the user submits it. Every call is bounded and never follows redirects.
+Writes: the user's *pending* review (create, add a comment, delete), which GitHub shows to no one
+else until the user submits it, and the claim calls of ``claiming.py`` (ADR-0039: a comment, a
+label, an assignment). Every call is bounded and never follows redirects.
 """
 
 from dataclasses import dataclass
@@ -24,10 +25,17 @@ MAX_COMMENTS = 20
 """New comments reported per item and poll (the newest)."""
 MAX_COMMENT_PAGES = 2
 """Pages read per comment list and poll (100 each); the ``since`` window rarely fills one."""
+CLOSING_BATCH = 50
+"""Issues asked about in one GraphQL query for the pull requests that close them."""
 
 
 class GitHubError(Exception):
     """GitHub refused or failed; the message is safe to show (no token, no response body)."""
+
+    def __init__(self, message: str, *, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+        """GitHub's HTTP status, or ``None`` when it was not reached."""
 
 
 @dataclass(frozen=True)
@@ -56,6 +64,12 @@ class Item:
     """Logins assigned, sorted; ``None`` in state saved before #717 (unknown, not none)."""
     review_text: tuple[tuple[int, str], ...] = ()
     """``(review id, body)`` of the submitted reviews read this poll; never saved."""
+    labels: tuple[str, ...] = ()
+    """Label names, sorted."""
+    closing: tuple[tuple[int, str], ...] = ()
+    """For an issue: ``(number, author)`` of the open pull requests that close it, sorted."""
+    mine_at: str = ""
+    """When the user last commented here, as far as the connector read (ISO; ``""``: unseen)."""
 
     @property
     def key(self) -> str:
@@ -89,9 +103,14 @@ class GitHub:
             raise GitHubError(f"GitHub is unreachable ({type(exc).__name__}).") from exc
         if response.status_code >= 400:
             raise GitHubError(
-                f"GitHub refused {method} {path.split('?')[0]} ({response.status_code})."
+                f"GitHub refused {method} {path.split('?')[0]} ({response.status_code}).",
+                status=response.status_code,
             )
         return response.json() if response.content else None
+
+    async def call(self, method: str, path: str, **kwargs: Any) -> Any:
+        """One REST call (for ``claiming.py``); raises :class:`GitHubError`."""
+        return await self._call(method, path, **kwargs)
 
     async def me(self) -> str:
         if self.login is None:
@@ -146,6 +165,7 @@ class GitHub:
             "created_at": str(hit.get("created_at", "")),
             "comments": int(hit.get("comments", 0)),
             "assignees": tuple(sorted(str(a["login"]) for a in hit.get("assignees") or ())),
+            "labels": labels(hit),
         }
         if "pull_request" not in hit:
             return Item(kind="issue", state=str(hit["state"]), **base)
@@ -174,14 +194,15 @@ class GitHub:
 
     async def comments(
         self, item: Item, after: str, *, conversation: bool, lines: bool
-    ) -> tuple[list[dict[str, Any]], int]:
+    ) -> tuple[list[dict[str, Any]], int, str]:
         """Comments others wrote on ``item`` after ``after`` (ISO time), oldest first: its
         conversation comments, and with ``lines`` a pull request's line comments
         (``kind: review_comment``). The newest ``MAX_COMMENTS`` of those read, each text cut to
         ``MAX_TEXT``, and how many were read in all. An issue's comment list
         (``/issues/{n}/comments``) takes no sort order and lists oldest first, so past
         ``MAX_COMMENT_PAGES`` pages in one window the shown ones are the newest read, not the
-        newest written, and the count is of those read."""
+        newest written, and the count is of those read. Last, when the user's own newest comment
+        read was written (``""``: none), a sign they are working on it (ADR-0039)."""
         paths = []
         if conversation:
             paths.append((f"/repos/{item.repo}/issues/{item.number}/comments", "comment"))
@@ -189,21 +210,59 @@ class GitHub:
             paths.append((f"/repos/{item.repo}/pulls/{item.number}/comments", "review_comment"))
         login = await self.me()
         found: list[dict[str, Any]] = []
+        mine = ""
         for path, kind in paths:
             for page in range(1, MAX_COMMENT_PAGES + 1):
                 batch = await self._call(
                     "GET", path, params={"since": after, "per_page": 100, "page": page}
                 )
-                found += [
-                    _comment(raw, kind)
-                    for raw in batch
-                    if str(raw["created_at"]) > after
-                    and (raw.get("user") or {}).get("login") != login
-                ]
+                new = [raw for raw in batch if str(raw["created_at"]) > after]
+                own = [raw for raw in new if (raw.get("user") or {}).get("login") == login]
+                mine = max([mine, *(str(raw["created_at"]) for raw in own)])
+                found += [_comment(raw, kind) for raw in new if raw not in own]
                 if len(batch) < 100:
                     break
         found.sort(key=lambda c: (c["created_at"], c["id"]))
-        return found[-MAX_COMMENTS:], len(found)
+        return found[-MAX_COMMENTS:], len(found), mine
+
+    async def closing(
+        self, repo: str, numbers: list[int]
+    ) -> dict[int, tuple[tuple[int, str], ...]]:
+        """For each issue, ``(number, author)`` of the open pull requests that close it.
+
+        One GraphQL query per ``CLOSING_BATCH`` issues; an issue GitHub does not return is left
+        out (its last view stands)."""
+        owner, name = repo.split("/", 1)
+        out: dict[int, tuple[tuple[int, str], ...]] = {}
+        for start in range(0, len(numbers), CLOSING_BATCH):
+            batch = numbers[start : start + CLOSING_BATCH]
+            fields = " ".join(
+                f"i{n}: issue(number: {n}) {{ closedByPullRequestsReferences(first: 10,"
+                " includeClosedPrs: false) { nodes { number state author { login } } } }"
+                for n in batch
+            )
+            query = (
+                "query($owner: String!, $name: String!) {"
+                f" repository(owner: $owner, name: $name) {{ {fields} }} }}"
+            )
+            answer = await self._call(
+                "POST",
+                "/graphql",
+                json={"query": query, "variables": {"owner": owner, "name": name}},
+            )
+            found = ((answer or {}).get("data") or {}).get("repository") or {}
+            for n in batch:
+                refs = (found.get(f"i{n}") or {}).get("closedByPullRequestsReferences")
+                if refs is None:
+                    continue
+                out[n] = tuple(
+                    sorted(
+                        (int(pr["number"]), str((pr.get("author") or {}).get("login", "")))
+                        for pr in refs.get("nodes") or ()
+                        if pr.get("state") == "OPEN"
+                    )
+                )
+        return out
 
     async def checks(self, repo: str, sha: str) -> tuple[str | None, tuple[str, ...]]:
         """``passing``, ``failing``, ``pending`` or ``None`` (no checks), and the failing names."""
@@ -297,6 +356,12 @@ class GitHub:
 
     async def delete_review(self, repo: str, number: int, review_id: int) -> None:
         await self._call("DELETE", f"/repos/{repo}/pulls/{number}/reviews/{review_id}")
+
+
+def labels(hit: dict[str, Any]) -> tuple[str, ...]:
+    """A search hit's label names, sorted."""
+    raw = hit.get("labels") or ()
+    return tuple(sorted(str(x["name"] if isinstance(x, dict) else x) for x in raw))
 
 
 def text(raw: str | None) -> tuple[str, bool]:
