@@ -2,9 +2,10 @@
 // items as PPMA notifications, and a click opens PPMA at that item.
 //
 // The shell reads `GET /_local/feed` as the owner, like the page, every few seconds. An item is
-// news once: the ids of the items seen (the newest 1000) are remembered per space in
-// ~/.local/share/ppma-desktop/inbox-seen.json (0600, folder 0700), so a restart announces nothing
-// twice, and the first look at a space announces nothing (what is already there is not news).
+// news once: the ids of the items seen (every listed one, and the newest 1000 no longer listed) are
+// kept per space in ~/.local/share/ppma-desktop/inbox-seen.json (0600, folder 0700), so a restart
+// announces nothing twice, and the first look at a space announces nothing (what is already there
+// is not news).
 // Ids, not the newest item: a notice is listed only once its app reported it delivered, so it can
 // join the feed after a newer item and still be news.
 //
@@ -22,7 +23,7 @@ const path = require("node:path");
 
 const DEFAULT_SEEN = path.join(os.homedir(), ".local", "share", "ppma-desktop", "inbox-seen.json");
 const POLL_MS = 5000; // the page's own fallback poll (ppma-app.md §3.3)
-const MAX_SEEN = 1000; // ids kept per space: the feed lists at most 200 items plus open questions
+const MAX_SEEN = 1000; // ids of items no longer listed kept per space (every listed one is kept)
 const MAX_ANNOUNCED = 3; // more new items at once (PPMA was busy while the app was closed) get one summary
 
 /** The feed's order (`core/feed.py`): created_at, then id. */
@@ -40,8 +41,9 @@ function announceable(item) {
 
 /**
  * The items not among `seen` (the ids seen so far) worth a notification, in the feed's order, and
- * the ids to remember now: those seen before and every item listed, announced or not, the newest
- * MAX_SEEN of them. An item that leaves the feed (an empty read while PPMA starts) stays seen.
+ * the ids to remember now: every item listed, announced or not, and up to MAX_SEEN of the newest
+ * seen before that are not listed now. An item that leaves the feed (an empty read while PPMA
+ * starts) stays seen, and a listed item is never forgotten, however long the feed is.
  * With no `seen` yet (never looked), nothing is fresh; a first look at an empty feed still
  * remembers that it looked.
  */
@@ -53,8 +55,8 @@ function freshItems(items, seen) {
   const fresh = known ? list.filter((item) => !known.has(item.id) && announceable(item)) : [];
   fresh.sort(byFeedOrder);
   const listed = new Set(list.map((item) => item.id));
-  const kept = [...(seen ?? []).filter((id) => !listed.has(id)), ...[...list].sort(byFeedOrder).map((item) => item.id)];
-  return { fresh, seen: kept.slice(-MAX_SEEN) };
+  const departed = (seen ?? []).filter((id) => !listed.has(id)).slice(-MAX_SEEN);
+  return { fresh, seen: [...departed, ...[...list].sort(byFeedOrder).map((item) => item.id)] };
 }
 
 const clip = (value, max) => (typeof value === "string" ? value.slice(0, max) : "");
@@ -165,4 +167,4 @@ function watchInbox({ read, announce, spaces = ["me"], seen = DEFAULT_SEEN, inte
   };
 }
 
-module.exports = { DEFAULT_SEEN, MAX_ANNOUNCED, announceable, freshItems, noticeFor, noticesFor, readSeen, watchInbox };
+module.exports = { DEFAULT_SEEN, MAX_ANNOUNCED, MAX_SEEN, announceable, freshItems, noticeFor, noticesFor, readSeen, watchInbox };
