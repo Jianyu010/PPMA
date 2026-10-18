@@ -110,12 +110,16 @@ def _cli_ready(kind: str, hidden: Path) -> tuple[bool, str | None]:
         for line in stream.splitlines()
     )
     if kind == "claude-code":
-        # Claude also offers machine-readable login status.
-        try:
-            status = json.loads(result.stdout)
-        except (ValueError, UnicodeDecodeError):
-            status = {}
-        if (isinstance(status, dict) and status.get("loggedIn") is False) or logged_out_line:
+        # Parse the normal JSON response, or a status JSON line preceded
+        # by diagnostic output. Never infer logout from the exit code alone.
+        for payload in (result.stdout, *result.stdout.splitlines()):
+            try:
+                status = json.loads(payload)
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if isinstance(status, dict) and status.get("loggedIn") is False:
+                return False, "claude is not logged in"
+        if logged_out_line:
             return False, "claude is not logged in"
     if kind == "codex" and logged_out_line:
         return False, "codex is not logged in"
