@@ -130,23 +130,29 @@ def _lookup(conn: sqlite3.Connection, attempt_id: str) -> MoneyReservation | Non
 
 def _used(conn: sqlite3.Connection, where: str, params: tuple[str, ...]) -> int:
     # where is a fixed SQL fragment from the internal callers, never user data.
-    row = conn.execute(
-        "SELECT COALESCE(SUM(CASE WHEN status IN ('pending', 'unknown') "
-        "THEN reserved ELSE actual END), 0) FROM budget_reservations WHERE " + where,
+    # SQLite SUM() raises "integer overflow" when several settled overages
+    # exceed int64 even though each recorded amount is a valid SQLite INTEGER.
+    # Accumulate in Python's unbounded integers to preserve exact accounting.
+    rows = conn.execute(
+        "SELECT CASE WHEN status IN ('pending', 'unknown') "
+        "THEN reserved ELSE actual END FROM budget_reservations WHERE " + where,
         params,
-    ).fetchone()
-    return int(row[0]) if row is not None else 0
+    )
+    return sum(int(row[0]) for row in rows)
 
 
 def _balance(
     conn: sqlite3.Connection, where: str, params: tuple[str, ...], ceiling: int
 ) -> BudgetBalance:
     rows = conn.execute(
-        "SELECT status, COALESCE(SUM(CASE WHEN actual IS NULL THEN reserved ELSE actual END), 0) "
-        "FROM budget_reservations WHERE " + where + " GROUP BY status",
+        "SELECT status, CASE WHEN actual IS NULL THEN reserved ELSE actual END "
+        "FROM budget_reservations WHERE " + where,
         params,
-    ).fetchall()
-    amounts = {str(status): int(amount) for status, amount in rows}
+    )
+    amounts: dict[str, int] = {}
+    for status, amount in rows:
+        key = str(status)
+        amounts[key] = amounts.get(key, 0) + int(amount)
     return BudgetBalance(
         ceiling=ceiling,
         settled=amounts.get("settled", 0),
