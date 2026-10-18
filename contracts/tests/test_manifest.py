@@ -231,3 +231,16 @@ def test_manifest_receipt_round_trips_through_json() -> None:
         registered_at=datetime(2026, 10, 9, 8, tzinfo=UTC),
     )
     assert ManifestReceipt.model_validate_json(receipt.model_dump_json()) == receipt
+
+
+def test_ui_commands_limit_what_the_app_shows() -> None:
+    every = AppManifest(app="code", version="1", display_name="Code")
+    assert every.ui_commands is None
+    assert every.takes_ui("ui.ask")
+    only = AppManifest(app="code", version="1", display_name="Code", ui_commands=["ui.notify"])
+    assert only.takes_ui("ui.notify")
+    assert not only.takes_ui("ui.ask")
+    with pytest.raises(ValidationError, match="outside the 'ui' namespace"):
+        AppManifest(app="code", version="1", display_name="Code", ui_commands=["code.x"])
+    with pytest.raises(ValidationError, match="duplicate ui commands"):
+        AppManifest(app="code", version="1", display_name="Code", ui_commands=["ui.ask", "ui.ask"])

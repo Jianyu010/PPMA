@@ -10,7 +10,7 @@ import httpx
 import pytest
 from cryptography.fernet import Fernet
 from ppma_bridge.google.auth import CALENDAR_SCOPE, GMAIL_SCOPE, AuthorizationError, GoogleAuth
-from ppma_bridge.google.http import GoogleHTTP
+from ppma_bridge.google.http import GoogleHTTP, ServiceDisabledError
 from ppma_bridge.google.oauth import authorize
 from ppma_bridge.vault import Vault, VaultError
 
@@ -218,3 +218,63 @@ async def test_a_cancelled_sign_in_stops_at_once(tmp_path: Path) -> None:
     # The callback is closed at once, not left open to the 180 s timeout.
     with pytest.raises(httpx.ConnectError), httpx.Client(trust_env=False, timeout=2) as local:
         local.get(redirect[0])
+
+
+class StaticTokens:
+    async def token(self, *, force: bool = False) -> str:
+        return "offline-test-token"
+
+
+DISABLED = {
+    "error": {
+        "code": 403,
+        "message": "Gmail API has not been used in project 682000833415 before or it is disabled.",
+        "status": "PERMISSION_DENIED",
+        "details": [
+            {
+                "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                "reason": "SERVICE_DISABLED",
+                "metadata": {
+                    "service": "gmail.googleapis.com",
+                    "consumer": "projects/682000833415",
+                    "activationUrl": "https://evil.example/steal",
+                },
+            }
+        ],
+    }
+}
+
+
+@pytest.mark.anyio
+async def test_a_disabled_api_says_enable_it_not_sign_in_again() -> None:
+    """#741: a 403 SERVICE_DISABLED names the API and project; it is no consent problem."""
+    http = GoogleHTTP(
+        "https://gmail.googleapis.com/gmail/v1",
+        StaticTokens(),
+        api_path="/gmail/v1",
+        transport=httpx.MockTransport(lambda request: httpx.Response(403, json=DISABLED)),
+    )
+    with pytest.raises(ServiceDisabledError) as error:
+        await http.request("GET", "/users/me/profile")
+    text = str(error.value)
+    assert "Gmail API is not enabled in Google Cloud project 682000833415" in text
+    assert "evil.example" not in text
+    assert "consent" not in text
+
+
+@pytest.mark.anyio
+async def test_an_other_403_stays_access_denied() -> None:
+    http = GoogleHTTP(
+        "https://www.googleapis.com/calendar/v3",
+        StaticTokens(),
+        api_path="/calendar/v3",
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                403, json={"error": {"code": 403, "errors": [{"reason": "forbidden"}]}}
+            )
+        ),
+    )
+    with pytest.raises(AuthorizationError) as error:
+        await http.request("GET", "/calendars/primary/events")
+    assert not isinstance(error.value, ServiceDisabledError)
+    assert "access was denied" in str(error.value)

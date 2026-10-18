@@ -172,6 +172,13 @@ class AppManifest(ContractModel):
     emits: tuple[EventTypeDecl, ...] = ()
     tools: tuple[ToolDecl, ...] = ()
     resources: tuple[ResourceDecl, ...] = ()
+    ui_commands: tuple[MessageType, ...] | None = Field(
+        default=None,
+        description=(
+            "The standard `ui.*` commands this app shows its user (e.g. `ui.notify`). Absent: "
+            "every standard `ui.*` command. PPMA sends an app no `ui.*` it does not list."
+        ),
+    )
     acts_as: ActsAs = Field(
         default=ActsAs.USER,
         description="How PPMA's writes appear in the app (ADR-0039 point 7).",
@@ -201,7 +208,17 @@ class AppManifest(ContractModel):
         resource_dups = _duplicates([resource.uri_template for resource in self.resources])
         if resource_dups:
             raise ValueError(f"duplicate resource uri_templates: {', '.join(resource_dups)}")
+        for command in self.ui_commands or ():
+            if not command.startswith("ui."):
+                raise ValueError(f"ui command '{command}' is outside the 'ui' namespace")
+        ui_dups = _duplicates(list(self.ui_commands or ()))
+        if ui_dups:
+            raise ValueError(f"duplicate ui commands: {', '.join(ui_dups)}")
         return self
+
+    def takes_ui(self, type_: str) -> bool:
+        """Whether this app shows the standard ``ui.*`` command ``type_`` (all, unless listed)."""
+        return self.ui_commands is None or type_ in self.ui_commands
 
     def tool(self, name: str) -> ToolDecl | None:
         """Return the tool named ``name``, or ``None`` if this app does not declare it."""
