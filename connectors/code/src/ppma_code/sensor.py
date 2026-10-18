@@ -253,7 +253,12 @@ class Sensor:
             items[key] = item
         # a closed item is kept a while (to see a reopen as one) and then forgotten
         gone = _iso(now - CLOSED_HISTORY)
-        items = {k: v for k, v in items.items() if v.state == "open" or v.updated_at >= gone}
+        # a held item keeps its view until its hold ends, however old (its view is not advanced)
+        items = {
+            k: v
+            for k, v in items.items()
+            if v.state == "open" or v.updated_at >= gone or k in unread
+        }
         return changes, items, unread
 
 
