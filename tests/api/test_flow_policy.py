@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from ppma.core.commander.plan_timers import PLAN_STEP
+from ppma.core.records import INBOX_APP
 from ppma.core.triggers import BACKGROUND, TimerTrigger
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskRequest
@@ -335,6 +336,37 @@ async def test_telling_the_user_through_the_events_own_app_needs_no_clearance(
         assert "not cleared for calendar" in note
 
 
+def _tell_inbox_and_calendar(request: AskRequest) -> dict[str, Any]:
+    meals = [e["id"] for e in v0.surface_entries(request) if "kcal" in str(e["text"])]
+    if not meals:
+        return v0.SILENT_DECIDE
+    return v0.decide([v0.notify(meals, target=INBOX_APP), v0.notify(meals, target="calendar")])
+
+
+@pytest.mark.anyio
+async def test_telling_the_user_in_the_ppma_inbox_needs_no_clearance(tmp_path: Path) -> None:
+    """#609, ADR-0033 amendment 2: the PPMA app's own inbox shows the owner what PPMA holds and
+    nothing leaves PPMA, so a ``ui.*`` to it is not checked. To any other app it still is."""
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract(v0.record("Dinner 1400 kcal, over target")),
+            "ingest.jurisdiction": v0.jurisdiction(v0.observe(0, confidence=0.9)),
+            "command.decide": _tell_inbox_and_calendar,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _setup(app)
+        await _meal(app)
+        (notice,) = await _wait_commands(app, 1)
+
+        assert (notice.target, notice.type) == (INBOX_APP, UI_NOTIFY)
+        assert notice.decision_id is not None
+        (note,) = await _unmet(app, notice.decision_id)
+        assert note.startswith("withheld by flow policy (core rule 13): health from diet")
+        assert "not cleared for calendar" in note
+
+
 @pytest.mark.anyio
 async def test_the_owners_label_wins_over_the_manifest(tmp_path: Path) -> None:
     async with v0.v0_backend(tmp_path, _agent()) as app:
@@ -535,3 +567,48 @@ async def test_a_plan_step_is_rechecked_inside_its_commit(
         assert ("flow_hold", "health/calendar", "deny") in [
             (b.kind, b.ref, b.note) for b in handled.decision.basis
         ]
+
+
+@pytest.mark.anyio
+async def test_a_plans_notice_to_the_inbox_needs_no_clearance(tmp_path: Path) -> None:
+    """#609: a plan's ``ui.*`` step to the inbox is installed and fires although the plan's flow
+    carries health that no app is cleared for."""
+    due = datetime.now(UTC) + timedelta(minutes=10)
+
+    def decide(request: AskRequest) -> dict[str, Any]:
+        texts = {e["id"]: str(e["text"]) for e in v0.surface_entries(request)}
+        meals = [i for i, text in texts.items() if "kcal" in text]
+        if not meals:
+            return v0.SILENT_DECIDE
+        step = {
+            "step_id": "s1",
+            "kind": "effect",
+            "at": due.isoformat(),
+            "command": {
+                "target": INBOX_APP,
+                "type": UI_NOTIFY,
+                "args": {"title": "Evening check", "body": "Dinner was 1400 kcal."},
+            },
+        }
+        plan = {"op": "install", "plan_id": "p1", "about": meals, "ends": None, "steps": [step]}
+        return v0.decide(plans=[plan])
+
+    agent = FakeAgent(
+        {
+            "ingest.extract": _title_extract,
+            "ingest.jurisdiction": v0.jurisdiction(v0.observe(0, confidence=0.9)),
+            "command.decide": decide,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _setup(app)
+        await _meal(app)
+
+        async def installed() -> bool:
+            return "surface/plans/p1" in await v0.records(app, "surface/plans/")
+
+        await v0.wait_for(installed)
+        handled = await _fire(app, due)
+        assert [(c.target, c.type) for c in handled.decision.commands] == [(INBOX_APP, UI_NOTIFY)]
+        assert not [b for b in handled.decision.basis if b.kind == "flow_hold"]

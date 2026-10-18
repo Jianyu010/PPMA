@@ -29,7 +29,7 @@ from ppma.core.ingestor.ingestor import Ingestor, event_summary
 from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote, event_app_refs
 from ppma.core.ingestor.surfaces import wake_key
 from ppma.core.liveness import STREAM_STATUS, StreamStatus
-from ppma.core.records import flow_sources
+from ppma.core.records import flow_sources, stream_key
 from ppma.core.surface.entry import UNKNOWN_SOURCE, JsonValue
 from ppma.core.surface.render import render_surface, split
 from ppma.core.triggers import TimerTrigger
@@ -173,12 +173,19 @@ class Events:
     # ------------------------------------------------------------------ intake
     async def ingest(self, space: str, message: Message) -> Handled:
         """A plain app or user event: gate (unless rule 1), extract, jurisdiction, one commit."""
-        if (
-            message.source.app == "ppma"
-            and message.type == STREAM_STATUS
-            and (status := StreamStatus.model_validate(message.payload)).initial
-            and status.state == "ok"
-        ):
+        status = _stream_status(message)
+        # The Core's copy of the app's stream state, in the same commit (TOOLS reads it, #609).
+        streams = (
+            (
+                Delta(
+                    key=stream_key(status.app),
+                    value={"state": status.state, "since": status.since.isoformat()},
+                ),
+            )
+            if status is not None
+            else ()
+        )
+        if status is not None and status.initial and status.state == "ok":
             # Establishing transport alone says nothing new about the user's world.
             # Keep its skeleton/provenance, using the existing model-free record seam.
             # A confirmed outage and recovery do go through ordinary memory intake.
@@ -196,7 +203,9 @@ class Events:
             proposal = await self._ingestor.ingest(
                 space, message, skip_gate=skip_gate(message), decision_id=self._ids()
             )
-        handled = await self._commit_proposal(space, message, proposal, decision_id=None)
+        handled = await self._commit_proposal(
+            space, message, proposal, decision_id=None, extra=streams
+        )
         return await self.after_entries(space, handled, trigger=message.id)
 
     async def resume(self, trigger: TimerTrigger) -> Handled:
@@ -640,6 +649,13 @@ class Events:
             # any model-free handler: with three, a wake and a dispatch's status updates landing
             # in the window could record a user's event as failed (rule 1).
         )
+
+
+def _stream_status(message: Message) -> StreamStatus | None:
+    """PPMA's own transport observation carried by ``message``, or ``None``."""
+    if message.source.app != "ppma" or message.type != STREAM_STATUS:
+        return None
+    return StreamStatus.model_validate(message.payload)
 
 
 async def _at(built: ActivationDecision, version: int) -> ActivationDecision:

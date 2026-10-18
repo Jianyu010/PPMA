@@ -3,7 +3,8 @@
 A flow is a set of ``(source app, label)`` pairs. A pair is allowed when its app is the target
 (the target's own information), its label is ``general``, or the owner pinned ``(label,
 target)`` to ``full``. Every other pair holds the command: ``deny`` because the owner said never,
-``ask`` because the owner has not decided yet. Pure.
+``ask`` because the owner has not decided yet. A ``ui.*`` command to the PPMA app's own inbox
+is not checked (``to_owner``, ADR-0033 Amendment 2). Pure.
 """
 
 from collections.abc import Iterable
@@ -12,6 +13,7 @@ from dataclasses import dataclass
 from ppma.core.decisions import BasisRef
 from ppma.core.flow.labels import GENERAL, Pair
 from ppma.core.flow.state import ASK, FULL, FlowState
+from ppma.core.records import INBOX_APP
 
 RULE = "withheld by flow policy (core rule 13)"
 """How every flow hold's reason starts, so a reader can find them in the basis."""
@@ -20,6 +22,12 @@ HOLD_KIND = "flow_hold"
 """Basis kind of one held label: ref ``<label>/<target>``, note the owner's answer (``ask`` or
 ``deny``). One per label of each held command, so over-blocking is counted without reading the
 reason's prose (#437)."""
+
+
+def to_owner(target: str, type_: str) -> bool:
+    """A ``ui.*`` to the PPMA app's own inbox: shown only to the owner, inside PPMA, so rule 13
+    does not apply (ADR-0033 Amendment 2, #609). A command or a plan step, at install and fire."""
+    return target == INBOX_APP and type_.startswith("ui.")
 
 
 @dataclass(frozen=True, slots=True)

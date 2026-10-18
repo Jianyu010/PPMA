@@ -788,6 +788,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `core/feed.py` lists both apps' delivered notices and the inbox's questions. No Commander,
   Runtime or contract change; which app a `ui.*` goes to stays the Commander's choice, and rule
   13 applies to `inbox` like any app.
+- 2026-10-18 — **`ui.*` may go to the PPMA inbox (#609, ADR-0033 Amendment 2)**: a `ui.*`
+  command or plan step to `inbox` skips rule 13 (`flow.check.to_owner`; nothing leaves PPMA).
+  The decide framing sends `ui.*` to `came_in` for that app's own matter, and to `inbox` when
+  the matter spans apps or none, has no `came_in`, or `came_in` cannot show it. TOOLS marks
+  `connected: false` for an app with no `ok` stream record: the Core now keeps
+  `streams/<app>` per space from `ppma.app_stream_status`, in the same commit. The Core's own
+  notices keep their target.
 
 ## 3. Read before working
 

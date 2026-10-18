@@ -31,8 +31,9 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
   `type`. Read each app's usage instructions. If what you want no app can do, say so in `unmet`.
 - Ask the user (`ui.ask`) when the decision is theirs or you lack something only they know.
 - `target` is always an app id, never a command name. Every app accepts the standard `ui.*`
-  commands: send them to the app the event came in (`came_in`); with no `came_in`, to the app
-  the guide names for talking to the user.
+  commands. Send them to the app the event came in (`came_in`) when the matter is that app's own.
+  Send them to `inbox`, PPMA's own app, when the matter spans several apps or none, when there is
+  no `came_in`, or when the `came_in` app cannot show them (`no_user`, or `connected: false`).
 - Use a mission for work that needs several steps, research or drafting. If it needs the answer
   to a query or an ask, issue that first and dispatch the mission once the answer is in.
 - Use a plan for work that runs over time: effect steps run on schedule without asking you

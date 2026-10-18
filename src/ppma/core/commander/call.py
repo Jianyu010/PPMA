@@ -23,6 +23,7 @@ from ppma.core.commander.work import WorkRecord, answer_sources, load_work, open
 from ppma.core.flow import state as flow_state
 from ppma.core.flow.labels import Labeller, entry_sources
 from ppma.core.plugins.registry import PluginRegistry
+from ppma.core.records import STREAMS_PREFIX
 from ppma.core.surface.entry import Entry
 from ppma.core.surface.render import OpenWorkItem, split
 from ppma.hyper_agent.ports.ask import ContextBlock
@@ -73,6 +74,8 @@ class SpaceView:
     plugin_refs: tuple[str, ...]
     flow: flow_state.FlowState = field(default_factory=flow_state.FlowState)
     """The space's clearances, the owner's labels and the pending flows (ADR-0033)."""
+    streams: dict[str, str] = field(default_factory=dict)
+    """Per app, the latest stream state PPMA saw in this space (``ok``/``disconnected``; #609)."""
 
     @property
     def labeller(self) -> Labeller:
@@ -120,6 +123,10 @@ async def view(state: StateReader, registry: PluginRegistry, space: str) -> Spac
         guide=await registry.guide(),
         plugin_refs=await registry.versions(),
         flow=await flow_state.load(state, space),
+        streams={
+            row.key.removeprefix(STREAMS_PREFIX): str(row.value.get("state"))
+            for row in await state.list(space, prefix=STREAMS_PREFIX)
+        },
     )
 
 
@@ -137,7 +144,9 @@ def decide_blocks(
             plans=space_view.plans,
         ),
         prompts.open_work_block(space_view.work, space_view.active_plans()),
-        prompts.tools_block(render_tools(space_view.manifests, space_view.usage)),
+        prompts.tools_block(
+            render_tools(space_view.manifests, space_view.usage, space_view.streams)
+        ),
     ]
     if space_view.guide:
         blocks.append(prompts.guide_block(space_view.guide))
