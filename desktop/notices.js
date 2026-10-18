@@ -5,7 +5,9 @@
 // ~/.local/share/ppma-desktop/notices.json (0600, folder 0700) while the app runs, and the file
 // is removed on quit; a connector that finds no file, or no answer, uses macOS's own dialogs.
 //
-//   POST /v1/notify  {title, body, kind, app}                       -> 202 {status: "shown"}
+//   POST /v1/notify  {title, body, kind, app, ref?}                 -> 202 {status: "shown"}
+//       ref: the command id the notice is for (#738). The feed lists that command too, so each
+//       ref is shown once on this computer, whichever of the two paths came first (`claim`).
 //   POST /v1/ask     {kind, heading, prompt, choices: [{label, effect}], free_text,
 //                     later: {label, effect}, why: {space, decision_id, rationale},
 //                     app, timeout_s}                                -> 200 {status, answer?}
@@ -44,7 +46,9 @@ function parseNotify(body) {
   if (!body || typeof body !== "object") return null;
   const title = text(body.title, 300).trim();
   if (!title) return null;
-  return { title, body: text(body.body, 4000), kind: kindOf(body.kind, "update"), app: text(body.app, 64) || null };
+  const notice = { title, body: text(body.body, 4000), kind: kindOf(body.kind, "update"), app: text(body.app, 64) || null };
+  const ref = text(body.ref, 64).trim();
+  return ref ? { ...notice, ref } : notice;
 }
 
 /** A question as the window shows it, or null when it is not one. */
@@ -117,11 +121,12 @@ function writeDiscovery(file, port, token) {
 }
 
 /**
- * Start the service. `notify(n)` shows a notification and returns true when it could;
+ * Start the service. `notify(n)` shows a notification and returns true when it could; `claim(ref)`
+ * is true the first time a command id is shown on this computer (shared with inbox.js);
  * `ask(q, signal)` shows a question and resolves to {status, answer?}; `signal` aborts when the
  * connector stops waiting. Resolves to {port, token, close()}.
  */
-function startNotices({ notify, ask, discovery = DEFAULT_DISCOVERY, host = "127.0.0.1" }) {
+function startNotices({ notify, ask, claim = () => true, discovery = DEFAULT_DISCOVERY, host = "127.0.0.1" }) {
   const token = crypto.randomBytes(32).toString("hex");
   const reply = (response, status, body) => {
     response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
@@ -139,6 +144,7 @@ function startNotices({ notify, ask, discovery = DEFAULT_DISCOVERY, host = "127.
     if (request.url === "/v1/notify") {
       const notice = parseNotify(body);
       if (!notice) return reply(response, 422, { error: "a notification needs a title" });
+      if (notice.ref && !claim(notice.ref)) return reply(response, 202, { status: "shown" }); // the feed's copy was
       return (await notify(notice)) ? reply(response, 202, { status: "shown" }) : reply(response, 503, { error: "notifications are not available" });
     }
     if (request.url === "/v1/ask") {

@@ -12,6 +12,15 @@
 // A notification never answers a question. The feed owns the answer (one answer per command), so
 // a question's notification only says there is one and opens the feed at it.
 //
+// Every place, once (#738, ADR-0038 Amendment 1): the feed lists a connector's notice too, and the
+// connector also shows it through notices.js with its command id. `claim(id)` is shared with
+// notices.js, so each command id is shown once, whichever path came first.
+// A new open question also opens the question window (`ask`). Its answer is the feed's answer
+// (`answer`, POST /_local/feed/{id}/answer as the owner). A question that stops being open in the
+// feed (answered there, dismissed, expired) closes its window. *Ask me later* closes the window,
+// keeps the item open in the feed, and opens the window again after ten minutes. Closing the
+// window is silence, as for a connector's question.
+//
 // Plain node: no Electron here, so it is tested by tests/api/test_desktop_inbox.py. main.js
 // passes the function that reads the feed and the one that shows a notification.
 
@@ -20,11 +29,13 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { parseAsk } = require("./notices");
 
 const DEFAULT_SEEN = path.join(os.homedir(), ".local", "share", "ppma-desktop", "inbox-seen.json");
 const POLL_MS = 5000; // the page's own fallback poll (ppma-app.md §3.3)
 const MAX_SEEN = 1000; // ids of items no longer listed kept per space (every listed one is kept)
 const MAX_ANNOUNCED = 3; // more new items at once (PPMA was busy while the app was closed) get one summary
+const LATER_MS = 10 * 60 * 1000; // *Ask me later* opens the window again after this
 
 /** The feed's order (`core/feed.py`): created_at, then id. */
 const key = (item) => [String(item.created_at ?? ""), String(item.id ?? "")];
@@ -33,14 +44,9 @@ const byFeedOrder = (a, b) => {
   return x[0] === y[0] ? (x[1] < y[1] ? -1 : x[1] > y[1] ? 1 : 0) : x[0] < y[0] ? -1 : 1;
 };
 
-// Apps whose notices only the feed shows. Any other app's notice (a connector's) is in the feed
-// too (#738), but the connector already showed it as a PPMA notification through notices.js.
-const FEED_ONLY_APPS = ["inbox", "megaentrance"];
-
 /** Is this item something to tell the person about: an open question, or a delivered notice? */
 function announceable(item) {
   if (item.kind === "question") return item.status === "pending";
-  if (typeof item.app === "string" && !FEED_ONLY_APPS.includes(item.app)) return false;
   return (item.kind === "notification" || item.kind === "brief") && item.status === "delivered";
 }
 
@@ -89,6 +95,26 @@ function noticesFor(fresh) {
   ];
 }
 
+/** The question window for one open feed question (notices.parseAsk's shape), or null. */
+function questionFor(item, space) {
+  const options = Array.isArray(item.options) ? item.options.map(String) : [];
+  return parseAsk({
+    heading: clip(item.title, 4000).trim() || "PPMA has a question",
+    prompt: clip(item.body, 20000),
+    choices: options.map((label) => ({ label, effect: `Answers PPMA: ${label.trim().slice(0, 200)}` })),
+    free_text: item.allow_free_text === true,
+    later: { label: "Ask me later", effect: "It stays open in PPMA. The window comes back in 10 minutes." },
+    why: { space, decision_id: item.decision_id ?? null },
+  });
+}
+
+/** The feed answer for what the person did in the window, or null when it is no answer. */
+function answerFor(question, result) {
+  if (!result || result.status !== "answered" || typeof result.answer !== "string") return null;
+  const index = question.choices.findIndex((choice) => choice.label === result.answer);
+  return { answer: result.answer, option_index: index >= 0 ? index : null };
+}
+
 function readSeen(file) {
   try {
     const found = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -113,14 +139,70 @@ function writeSeen(file, marks) {
 
 /**
  * Watch the feed. `read(space)` resolves to the space's FeedItem list or null (could not read it:
- * try again next time, nothing is marked seen); `announce(notice)` shows one notification.
+ * try again next time, nothing is marked seen); `announce(notice)` shows one notification;
+ * `claim(id)` is true the first time an id is shown on this computer (shared with notices.js);
+ * `ask(question, signal)` opens the question window and resolves to {status, answer?}; `answer(
+ * space, id, {answer, option_index})` gives the feed its answer. Without `ask`, no window opens.
  * Returns {tick(), stop()}; `tick` is one look at every space (the timer calls it too).
  */
-function watchInbox({ read, announce, spaces = ["me"], seen = DEFAULT_SEEN, intervalMs = POLL_MS, timers = true }) {
+function watchInbox({
+  read,
+  announce,
+  claim = () => true,
+  ask = null,
+  answer = async () => false,
+  now = Date.now,
+  spaces = ["me"],
+  seen = DEFAULT_SEEN,
+  intervalMs = POLL_MS,
+  timers = true,
+}) {
   const marks = readSeen(seen);
+  const windows = new Map(); // `${space}\n${id}` -> AbortController of its open question window
+  const later = new Map(); // `${space}\n${id}` -> when *Ask me later* shows the window again
   let timer = null;
   let running = null;
   let stopped = false;
+  const open = (space, item) => {
+    const key = `${space}\n${item.id}`;
+    const question = ask && !windows.has(key) ? questionFor(item, space) : null;
+    if (!question) return;
+    later.delete(key);
+    const controller = new AbortController();
+    windows.set(key, controller);
+    Promise.resolve()
+      .then(() => ask(question, controller.signal))
+      .then(async (result) => {
+        if (windows.get(key) === controller) windows.delete(key);
+        if (result?.status === "later" && !stopped) later.set(key, now() + LATER_MS);
+        const body = answerFor(question, result);
+        if (body) await answer(space, item.id, body); // a 409: the feed answered first
+      })
+      .catch(() => {
+        if (windows.get(key) === controller) windows.delete(key);
+      });
+  };
+  const sync = (space, items, fresh) => {
+    const pending = new Map(
+      items.filter((item) => item?.kind === "question" && item.status === "pending").map((item) => [item.id, item]),
+    );
+    for (const [key, controller] of windows) {
+      const [where, id] = key.split("\n");
+      if (where === space && !pending.has(id)) {
+        windows.delete(key);
+        controller.abort(); // answered in the feed, dismissed or expired: close the window
+      }
+    }
+    for (const key of later.keys()) {
+      const [where, id] = key.split("\n");
+      if (where === space && !pending.has(id)) later.delete(key);
+    }
+    for (const item of fresh) if (item.kind === "question") open(space, item);
+    for (const [key, at] of later) {
+      const [where, id] = key.split("\n");
+      if (where === space && at <= now() && pending.has(id)) open(space, pending.get(id));
+    }
+  };
   const look = async () => {
     let changed = false;
     for (const space of spaces) {
@@ -131,16 +213,24 @@ function watchInbox({ read, announce, spaces = ["me"], seen = DEFAULT_SEEN, inte
         items = null;
       }
       if (stopped || !Array.isArray(items)) continue;
-      const { fresh, seen: now } = freshItems(items, marks[space] ?? null);
-      for (const notice of noticesFor(fresh)) {
+      const { fresh, seen: ids } = freshItems(items, marks[space] ?? null);
+      const shown = fresh.filter((item) => {
+        try {
+          return claim(item.id);
+        } catch {
+          return true;
+        }
+      });
+      for (const notice of noticesFor(shown)) {
         try {
           announce(notice, space);
         } catch {
           /* one notification that cannot be shown does not stop the others */
         }
       }
-      if (marks[space] === undefined || marks[space].join("\n") !== now.join("\n")) {
-        marks[space] = now;
+      sync(space, items, fresh);
+      if (marks[space] === undefined || marks[space].join("\n") !== ids.join("\n")) {
+        marks[space] = ids;
         changed = true;
       }
     }
@@ -168,8 +258,23 @@ function watchInbox({ read, announce, spaces = ["me"], seen = DEFAULT_SEEN, inte
     stop: () => {
       stopped = true;
       if (timer) clearTimeout(timer);
+      for (const controller of windows.values()) controller.abort();
+      windows.clear();
     },
   };
 }
 
-module.exports = { DEFAULT_SEEN, MAX_ANNOUNCED, MAX_SEEN, announceable, freshItems, noticeFor, noticesFor, readSeen, watchInbox };
+module.exports = {
+  DEFAULT_SEEN,
+  LATER_MS,
+  MAX_ANNOUNCED,
+  MAX_SEEN,
+  announceable,
+  answerFor,
+  freshItems,
+  noticeFor,
+  noticesFor,
+  questionFor,
+  readSeen,
+  watchInbox,
+};

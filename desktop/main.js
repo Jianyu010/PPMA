@@ -32,8 +32,10 @@
 // opens a PPMA window (askpage.js) whose "Why?" reads the decision's explanation as the owner.
 //
 // PPMA's inbox (#629, ADR-0038 point 4): inbox.js reads /_local/feed as the owner and announces
-// each new item once as a PPMA notification; a click opens the window at that item. Answering
-// stays in the feed.
+// each new item once as a PPMA notification; a click opens the window at that item. A new open
+// question also opens the question window, whose answer goes to the feed, and an answer in the
+// feed closes it (#738, ADR-0038 Amendment 1). A connector's notice is in the feed too: both
+// paths claim its command id (`claimOnce`), so it is shown once.
 
 "use strict";
 
@@ -522,6 +524,17 @@ function showNotice(notice, onClick = showWindow) {
 
 // ------------------------------------------------------------------ PPMA's inbox (#629)
 
+const claimed = new Set(); // command ids shown as a notification this run (feed or connector)
+const MAX_CLAIMED = 2000;
+
+/** True the first time `id` is shown on this computer this run (#738). */
+function claimOnce(id) {
+  if (claimed.has(id)) return false;
+  claimed.add(id);
+  if (claimed.size > MAX_CLAIMED) claimed.delete(claimed.values().next().value);
+  return true;
+}
+
 /** Open the window at one feed item (the page scrolls to it); with no id, just the window. */
 function openFeedItem(id) {
   showWindow();
@@ -552,6 +565,27 @@ async function readFeed() {
   }
   feedTrusted = false;
   return null;
+}
+
+/** Answer a feed question as the owner, as the page does; false when the feed refused it. */
+async function answerFeed(space, id, body) {
+  const token = ownerToken(CONFIG_DIR, process.env);
+  if (!token || space !== "me" || !feedTrusted) return false;
+  try {
+    const response = await fetch(`${ORIGIN}/_local/feed/${encodeURIComponent(id)}/answer`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+        "X-PPMA-Setup-Token": token,
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10000),
+    });
+    return response.ok; // 409: answered in the feed first; one answer per command
+  } catch {
+    return false;
+  }
 }
 
 const asking = new Map(); // webContents id -> { question, settle }
@@ -678,15 +712,20 @@ if (!app.requestSingleInstanceLock()) {
       return;
     }
     try {
-      notices = await startNotices({ notify: showNotice, ask: showAsk });
+      notices = await startNotices({ notify: showNotice, ask: showAsk, claim: claimOnce });
     } catch (error) {
       // Connectors then use macOS's own dialogs; PPMA itself is unaffected.
       console.error(`Connector notices are off: ${error?.message ?? error}`);
     }
     // The feed (space `me`, the owner's) announced as PPMA notifications (#629, ADR-0038 point 4).
-    if (Notification.isSupported()) {
-      inbox = watchInbox({ read: readFeed, announce: (notice) => showNotice(notice, () => openFeedItem(notice.itemId)) });
-    }
+    // Its open questions also open the question window, answered through the feed (#738).
+    inbox = watchInbox({
+      read: readFeed,
+      announce: (notice) => (Notification.isSupported() ? showNotice(notice, () => openFeedItem(notice.itemId)) : false),
+      claim: claimOnce,
+      ask: showAsk,
+      answer: answerFeed,
+    });
     // Started at login: stay in the tray. (Electron 44 dropped openAsHidden/wasOpenedAsHidden;
     // macOS reports wasOpenedAtLogin, Windows passes the --hidden arg we registered.)
     const hidden = process.argv.includes("--hidden") || app.getLoginItemSettings().wasOpenedAtLogin === true;

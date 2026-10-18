@@ -167,11 +167,16 @@ FeedItem { id, app, kind: notification | question | brief | request, title, body
   If the stream drops, the GUI polls `GET /_local/feed` every 5 s and reconnects.
 - The desktop app announces the feed (ADR-0038 point 4, #629; `desktop/inbox.js`): it reads
   `GET /_local/feed` as the owner every 5 s and shows each new pending question or delivered
-  notice once as a PPMA notification, except a notice to a connector, which the connector already
-  showed through `desktop/notices.js` (#738) (the first look announces nothing; the ids seen are
+  notice once as a PPMA notification. A connector's notice is in the feed too, and the connector
+  shows it through `desktop/notices.js` with its command id. Both paths claim that id, so it is
+  shown once (#738) (the first look announces nothing; the ids seen are
   kept per space, so a restart repeats nothing and a notice delivered late is still news; more than three at once become two and "N more").
   A click opens the window and tells the page the item's id over IPC (`ppmaShell.onOpenItem`), and
   the feed scrolls to that card. The notification never answers: the feed is the one place a question is answered.
+  A new open question also opens the question window (ADR-0038 Amendment 1). The window's answer
+  is posted to `/_local/feed/{id}/answer` as the owner, and a question answered, dismissed or
+  expired in the feed closes its window. *Ask me later* keeps the item open and opens the window
+  again in 10 minutes; closing the window is silence.
   This replaces the `notify` connector (#548), which #650 removes.
 
 ### 3.4 Imports — built into PPMA (#345, #354)

@@ -197,18 +197,137 @@ def test_only_open_questions_and_delivered_notices_are_announced(tmp_path: Path)
     assert warning["kind"] == "attention"
 
 
-def test_a_notice_another_app_shows_itself_is_not_announced_again(tmp_path: Path) -> None:
-    """#738: the feed lists a ``ui.notify`` to ``code`` too, and ``code`` already shows it as a
-    PPMA notification (``/v1/notify``), so the feed's copy is not announced a second time."""
+def test_an_item_a_connector_already_showed_is_not_announced_again(tmp_path: Path) -> None:
+    """#738: the feed lists a ``ui.notify`` to ``code`` too. ``code`` shows it through
+    ``/v1/notify`` with its command id, so the watcher shows each id once, whichever came first."""
     seen = tmp_path / "inbox-seen.json"
-    later = [
-        _item(2, title="From code", app="code"),
-        _item(3, title="From PPMA", app="inbox"),
-        _item(4, title="From the suite", app="megaentrance"),
-        _item(5, title="No app named"),
+    later = [_item(2, title="From code", app="code"), _item(3, title="From PPMA", app="inbox")]
+    shown = _node(
+        f"""
+        const claimed = new Set([{json.dumps(later[0]["id"])}]);  // code's /v1/notify came first
+        const shown = [];
+        (async () => {{
+          const feeds = {json.dumps([[_item(1)], [_item(1), *later]])};
+          let k = 0;
+          const w = i.watchInbox({{
+            read: async () => feeds[k],
+            announce: (notice) => shown.push(notice.title),
+            claim: (id) => (claimed.has(id) ? false : (claimed.add(id), true)),
+            seen: {json.dumps(str(seen))},
+            timers: false,
+          }});
+          for (; k < feeds.length; k += 1) await w.tick();
+          console.log(JSON.stringify({{ shown, claimed: [...claimed] }}));
+        }})();
+        """
+    )
+    assert shown["shown"] == ["From PPMA"]
+    assert later[1]["id"] in shown["claimed"]
+
+
+QUESTION = {"kind": "question", "status": "pending", "title": "Merge #740 now?", "body": ""}
+
+
+def _asking(seen: Path, feeds: list[list[dict[str, Any]]], acts: list[Any], now: list[int]) -> Any:
+    """Tick a watcher with a window per open question. ``acts[k]`` is what the person does in
+    the window opened k-th (``None``: nothing yet); ``now[t]`` is the clock at tick t."""
+    return _node(
+        f"""
+        const feeds = {json.dumps(feeds)}, acts = {json.dumps(acts)}, clock = {json.dumps(now)};
+        const log = [];
+        let opened = 0;
+        (async () => {{
+          let k = 0;
+          const w = i.watchInbox({{
+            read: async () => feeds[k],
+            announce: (notice) => log.push(["notice", notice.title]),
+            ask: (question, signal) => new Promise((resolve) => {{
+              const n = opened++;
+              log.push(["open", question.heading, question.choices.map((c) => c.label),
+                        question.freeText, question.why]);
+              signal.addEventListener("abort", () => {{
+                log.push(["closed", n]);
+                resolve({{ status: "closed" }});
+              }});
+              if (acts[n]) setTimeout(() => resolve(acts[n]), 0);
+            }}),
+            answer: async (space, id, body) => {{
+              log.push(["answer", space, id, body]);
+              return true;
+            }},
+            now: () => clock[k],
+            seen: {json.dumps(str(seen))},
+            timers: false,
+          }});
+          for (; k < feeds.length; k += 1) {{
+            await w.tick();
+            await new Promise((r) => setTimeout(r, 5));
+          }}
+          console.log(JSON.stringify(log));
+        }})();
+        """
+    )
+
+
+def test_an_open_question_opens_the_window_and_its_answer_goes_to_the_feed(
+    tmp_path: Path,
+) -> None:
+    """#738 (owner): a question pops up as well as being in the feed and Notification Center;
+    the window's answer is the feed's answer (one answer per command)."""
+    q = _item(
+        2,
+        **QUESTION,
+        options=["Yes", "Not yet"],
+        allow_free_text=False,
+        decision_id="01JABCDEFGHJKMNPQRSTVWXYZ0",
+    )
+    log = _asking(
+        tmp_path / "seen.json",
+        [[_item(1)], [_item(1), q], [_item(1), q | {"status": "answered"}]],
+        [{"status": "answered", "answer": "Not yet"}],
+        [0, 0, 0],
+    )
+    assert log[0] == ["notice", "Merge #740 now?"]
+    assert log[1] == [
+        "open",
+        "Merge #740 now?",
+        ["Yes", "Not yet"],
+        False,
+        {"space": "me", "decision_id": "01JABCDEFGHJKMNPQRSTVWXYZ0", "rationale": None},
     ]
-    shown = _watch(seen, [[_item(1)], [_item(1), *later]])
-    assert [n["title"] for n in shown[2:]] == ["From PPMA", "From the suite", "No app named"]
+    assert log[2] == ["answer", "me", q["id"], {"answer": "Not yet", "option_index": 1}]
+    assert len(log) == 3, "answered once, and nothing opens again"
+
+
+def test_an_answer_in_the_feed_closes_the_window(tmp_path: Path) -> None:
+    q = _item(2, **QUESTION, options=None, allow_free_text=True)
+    log = _asking(
+        tmp_path / "seen.json",
+        [[_item(1)], [_item(1), q], [_item(1), q], [_item(1), q | {"status": "answered"}]],
+        [None],
+        [0, 0, 0, 0],
+    )
+    assert [entry[0] for entry in log] == ["notice", "open", "closed"]
+    assert log[1][3] is True  # free text
+
+
+def test_ask_me_later_keeps_the_item_open_and_shows_the_window_again(tmp_path: Path) -> None:
+    q = _item(2, **QUESTION, options=["Yes"], allow_free_text=False)
+    later = 10 * 60 * 1000
+    log = _asking(
+        tmp_path / "seen.json",
+        [[_item(1)], [_item(1), q], [_item(1), q], [_item(1), q], [_item(1), q]],
+        [{"status": "later"}, {"status": "closed"}],
+        [0, 0, 1000, later + 1000, later + 2000],
+    )
+    # later: nothing answered, the window opens again after ten minutes; closing it is silence
+    assert [entry[0] for entry in log] == ["notice", "open", "open"]
+
+
+def test_a_question_seen_before_opens_no_window(tmp_path: Path) -> None:
+    q = _item(2, **QUESTION)
+    log = _asking(tmp_path / "seen.json", [[_item(1), q], [_item(1), q]], [], [0, 0])
+    assert log == []
 
 
 def test_many_new_items_at_once_are_summed_up(tmp_path: Path) -> None:
@@ -243,3 +362,9 @@ def test_main_wires_the_feed_reader_and_opens_the_item() -> None:
     assert "did-finish-load" in main
     preload = (DESKTOP / "preload.js").read_text()
     assert "onOpenItem" in preload
+    # #738: one claim for both paths; the feed's questions open the window and answer the feed
+    assert "claim: claimOnce" in main
+    assert main.count("claim: claimOnce") == 2
+    assert "ask: showAsk" in main
+    assert "answer: answerFeed" in main
+    assert "/answer`" in main

@@ -90,10 +90,10 @@ just pop up to the user. [...] Make sure they are synced."
    `ui.ask`; notices still go where the Commander sends them. No connector handles `ui.ask`
    itself today, so nothing is lost. App-side confirmations (point 5) stay the app's.
 3. **Notification Center, once per item.** The desktop app announces each new feed item once.
-   A notice to a connector is already shown by the connector through `/v1/notify`, so the feed's
-   copy is not announced again. (First step: the watcher skips notices to apps other than
-   `inbox` and `megaentrance`. Next: connectors pass the command id to `/v1/notify`, and the
-   desktop app shows each command id once, whichever path comes first.)
+   A connector also shows its notices through `/v1/notify`, and the feed lists the same
+   command. So the connector passes the command id (`ref`; `Asker.notify(..., ref=)` in the App
+   SDK), and the feed watcher and the notices service share one claim per id. Whichever path comes
+   first shows the notification; the other shows nothing.
 4. **The question window for what needs an answer.** A pending feed question also opens the
    question window. The window answers through the feed (`POST /_local/feed/{id}/answer` or
    `dismiss`, as the owner). An answer given in the feed, or one that expires, closes the window.
@@ -101,5 +101,4 @@ just pop up to the user. [...] Make sure they are synced."
    again in ten minutes. Closing the window is still silence. A notification still never
    answers.
 
-Points 1–2 and the first step of 3 are built in the PR for #738. The rest of 3 and point 4 come
-in the follow-up desktop PR.
+Points 1–2 are built in the Core PR for #738 (#743), and points 3–4 in its desktop PR.

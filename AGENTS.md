@@ -21,14 +21,19 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-19 — **Feed, Notification Center and the question window stay in sync (#738,
+  ADR-0038 Amendment 1 Proposed)**: the desktop app's feed watcher opens the question window for
+  a new open feed question. The window's answer is posted to `/_local/feed/{id}/answer` as the
+  owner (409: the feed answered first), and a question that stops being open in the feed closes
+  its window. *Ask me later* keeps it open and opens the window again in 10 minutes. Connectors
+  pass the command id to `/v1/notify` (`Asker.notify(..., ref=)`), and the watcher and the notices
+  service share one claim per id, so a notice is shown once, whichever path comes first.
 - 2026-10-19 — **Everything PPMA tells the user is in the feed; every question is asked in the
   inbox (#738, ADR-0038 Amendment 1 Proposed)**: the home feed lists every `ui.notify` and
   `ui.deliver_brief` PPMA issued to an app with a user once issued, whatever the app and its
   answer. `FeedItem` gains `app`, and `records.FEED_APPS` is gone. In space `me` the Core issues
   every `ui.ask` to `inbox` whatever target the model named, so the feed can take its answer.
-  The desktop watcher does not announce a notice to a connector again, since the connector
-  already showed it through `/v1/notify`. The question window from the feed and the answer sync
-  come in the follow-up desktop PR. No contract change.
+  No contract change.
 - 2026-10-19 — **No `ui.*` to an app that cannot show it (#738)**: three `ui.ask` to the `code`
   connector (`came_in: code`) came back `rejected` and the user never saw them: `code` handles
   only `ui.notify`. The manifest gains `ui_commands` (optional; absent means every `ui.*`), which

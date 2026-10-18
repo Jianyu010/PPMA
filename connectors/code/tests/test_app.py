@@ -58,12 +58,16 @@ class FakeAsker:
     def __init__(self, answer: str | Exception | None = None) -> None:
         self.answer = answer
         self.notified: list[tuple[str, str, str]] = []
+        self.refs: list[Any] = []
         self.shown: list[tuple[str, str, list[str], float]] = []
         self.whys: list[Why | None] = []
         self.choices: list[list[Choice]] = []
 
-    async def notify(self, title: str, body: str, *, kind: str = "update", app: Any = None) -> None:
+    async def notify(
+        self, title: str, body: str, *, kind: str = "update", app: Any = None, ref: Any = None
+    ) -> None:
         self.notified.append((title, body, kind))
+        self.refs.append(ref)
 
     async def choose(
         self,
@@ -540,3 +544,18 @@ async def test_an_unreadable_frame_is_skipped_and_the_stream_moves_on(
             await close(runtime, runtime_client)
     finally:
         await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_notice_names_its_command(tmp_path: Path) -> None:
+    """#738: the PPMA feed lists this command too; the desktop app shows one notification per
+    command id, so the connector hands it over."""
+    asker = FakeAsker()
+    _, client, runtime, _ = build(tmp_path, asker=asker)
+    try:
+        note = command("ui.notify", {"title": "PR merged", "body": "#740"})
+        await runtime._handle_command(note)
+        assert asker.notified == [("PR merged", "#740", "update")]
+        assert asker.refs == [note.id]
+    finally:
+        await close(runtime, client)
