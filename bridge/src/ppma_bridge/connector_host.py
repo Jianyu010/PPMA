@@ -162,8 +162,10 @@ class HostedConnector:
                 except ProxyConfigError as exc:
                     self._status("degraded", str(exc))
                     delay = max(30.0, self.spec.poll_interval)
-                except AuthorizationError:
-                    self._status("disconnected", "Upstream authorization needs renewed consent.")
+                except AuthorizationError as exc:
+                    # Its text is a fixed, safe reason (auth.py): say it, so a disabled API or an
+                    # unreachable Google is not reported as a sign-in to renew (#741).
+                    self._status("disconnected", str(exc))
                     delay = max(30.0, self.spec.poll_interval)
                 except ProviderError as exc:
                     self._status("degraded", f"Upstream sync unavailable (HTTP {exc.status}).")
