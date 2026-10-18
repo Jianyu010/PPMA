@@ -17,8 +17,9 @@ GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 
 
 UNREACHABLE = (
-    "PPMA could not reach Google (oauth2.googleapis.com) to refresh access. If your network"
-    " needs a proxy, turn on the system proxy or set PPMA_GOOGLE_PROXY."
+    "PPMA could not reach Google (oauth2.googleapis.com) to refresh access. It tries again on the"
+    " next call; if it keeps failing and your network needs a proxy, turn on the system proxy or"
+    " set PPMA_GOOGLE_PROXY."
 )
 
 

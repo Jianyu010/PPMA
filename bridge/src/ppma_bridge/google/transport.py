@@ -31,8 +31,9 @@ DIRECT = "direct"
 
 
 UNREACHABLE_STATUSES = frozenset({407, 502, 503, 504})
-"""Statuses a proxy answers with itself (its own auth, or Google out of its reach): a network
-problem, never an authorization one."""
+"""Statuses a proxy answers with itself (its own auth, or Google out of its reach), or Google
+when it is briefly unavailable: never an authorization problem, so the user is told to retry and
+then check the network, not to sign in again."""
 
 CACHE_SECONDS = 60.0
 """How long one system proxy lookup is reused, so the OS is not read on every Google call."""
