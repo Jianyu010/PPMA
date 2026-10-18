@@ -75,7 +75,10 @@ function parseAsk(body) {
     prompt: text(body.prompt, 20000),
     choices,
     freeText,
-    later: choice(body.later) ?? { label: "Ask me later", effect: "Nothing happens now. You are asked again later." },
+    // null: the connector found no wording a real choice doesn't already use, so no button.
+    later: body.later === null
+      ? null
+      : (choice(body.later) ?? { label: "Ask me later", effect: "Nothing happens now. You are asked again later." }),
     why: why && (why.decision_id || why.rationale) ? why : null,
     app: text(body.app, 64) || null,
     timeoutS: Number.isFinite(seconds) ? Math.min(Math.max(Math.ceil(seconds), 1), MAX_TIMEOUT_S) : MAX_TIMEOUT_S,
