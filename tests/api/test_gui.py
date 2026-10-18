@@ -1178,8 +1178,12 @@ def test_cli_model_discovery_keeps_manual_choice_and_save_semantics() -> None:
       console.log(JSON.stringify({before, manualPreserved, listed, chosen, saved, requests}));
     """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
     result = subprocess.run(
-        ["node", "--input-type=module"], input=script, capture_output=True,
-        text=True, check=False, timeout=30,
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
     )
     assert result.returncode == 0, result.stderr
     observed = json.loads(result.stdout)
