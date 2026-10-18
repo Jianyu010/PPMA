@@ -119,7 +119,9 @@ async def test_a_gui_connect_stores_tokens_and_the_client_and_writes_the_spec(
 
     [call] = oauth.calls
     assert call == {
-        "client": CLIENT_JSON,
+        "client": {
+            "installed": {"client_id": "test-client", "client_secret": "test-client-secret"}
+        },
         "account": oauth_account("personal", "gcal"),
         "scope": CALENDAR_SCOPE,
         "test": True,
@@ -147,6 +149,25 @@ async def test_the_kept_client_is_reused_and_a_failure_is_readable(tmp_path: Pat
     assert status.detail == "Google authorization was declined or timed out."
     assert oauth.calls[0]["client"] == vault.get(CLIENT)
     assert "gmail" not in configured(tmp_path / "bridge")
+
+
+@pytest.mark.anyio
+async def test_a_chosen_client_is_kept_even_when_the_sign_in_fails(tmp_path: Path) -> None:
+    oauth, opened = FakeOAuth(), list[str]()
+    signin, vault = accounts(tmp_path, oauth, opened)
+    oauth.fail = "x" * 1000
+    oauth.finish.set()
+    request = AccountRequest(account="personal", test_account=True, client=CLIENT_JSON)
+    await signin.connect("gcal", request)
+    await until(lambda: signin.status("gcal").state != "waiting")
+    status = signin.status("gcal")
+    assert status.state == "failed"
+    # Bounded at the source, so PPMA's proxy accepts it.
+    assert status.detail == "x" * 300
+    assert status.has_client
+    assert vault.get(CLIENT) == {
+        "installed": {"client_id": "test-client", "client_secret": "test-client-secret"}
+    }
 
 
 @pytest.mark.anyio

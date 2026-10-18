@@ -163,7 +163,10 @@ export function renderApps(root) {
     const linked = new Set(state.links.map((l) => l.app_id));
     const added = offers.filter((o) => o.installed && !linked.has(o.app));
     const read = await Promise.all(added.map((o) => connectors.account(o.app).catch(() => null)));
-    state.accounts = Object.fromEntries(added.map((o, i) => [o.app, read[i]]).filter(([, a]) => a));
+    // A read that failed keeps the status it had, so a sign-in under way keeps its row and link.
+    state.accounts = Object.fromEntries(
+      added.map((o, i) => [o.app, read[i] ?? state.accounts[o.app]]).filter(([, a]) => a),
+    );
     watchAccounts();
   };
 
@@ -171,6 +174,7 @@ export function renderApps(root) {
   // statuses and the candidates again until the connector shows up among the apps to link.
   let accountTimer = null;
   let accountRounds = 0;
+  let accountBusy = false;
   const watchAccounts = () => {
     if (accountTimer !== null) return;
     accountRounds = 0;
@@ -186,23 +190,33 @@ export function renderApps(root) {
         accountTimer = null;
         return;
       }
-      if (state.busy) return;
-      for (const account of pending) {
-        try {
-          state.accounts[account.app] = await connectors.account(account.app);
-        } catch {
-          // Keep the status it had; the next round reads it again.
-        }
+      // A round still reading (a slow bridge) is not overlapped by the next one.
+      if (state.busy || accountBusy) return;
+      accountBusy = true;
+      try {
+        await accountRound(pending);
+      } finally {
+        accountBusy = false;
       }
-      if (pending.some((a) => state.accounts[a.app]?.state === "connected")) {
-        try {
-          state.candidates = await apps.available();
-        } catch {
-          // The picker keeps the candidates it had.
-        }
-      }
-      if (!disposed && state.view === "pick" && !state.busy) draw();
     }, 1500);
+  };
+
+  const accountRound = async (pending) => {
+    for (const account of pending) {
+      try {
+        state.accounts[account.app] = await connectors.account(account.app);
+      } catch {
+        // Keep the status it had; the next round reads it again.
+      }
+    }
+    if (pending.some((a) => state.accounts[a.app]?.state === "connected")) {
+      try {
+        state.candidates = await apps.available();
+      } catch {
+        // The picker keeps the candidates it had.
+      }
+    }
+    if (!disposed && state.view === "pick" && !state.busy) draw();
   };
 
   // The bridge's candidate id is the app id; the preview's carries a source prefix.

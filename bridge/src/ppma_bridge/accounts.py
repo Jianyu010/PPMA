@@ -30,6 +30,9 @@ logger = logging.getLogger(__name__)
 CLIENT = "google-oauth-client"
 """The vault entry holding the owner's Desktop OAuth client, shared by every Google connector."""
 
+DETAIL_LIMIT = 300
+"""The longest failure text the GUI shows (PPMA's proxy refuses a longer one)."""
+
 
 class Authorize(Protocol):
     """``ppma_bridge.google.oauth.authorize``; a seam for offline tests."""
@@ -111,18 +114,17 @@ class Accounts:
         if current is not None and current.task is not None and not current.task.done():
             raise BridgeError("Signing in to this connector is already under way.", 409)
         try:
-            vault = self.vault()
-            if request.client is not None:
-                parse_client(request.client)
-                client: Mapping[str, Any] = request.client
-            elif vault.exists(CLIENT):
-                client = vault.get(CLIENT)
-            else:
-                raise BridgeError("Choose your Google Desktop OAuth client file.", 422)
+            # The vault may ask the OS keychain for its key and reads files: off the event loop.
+            vault = await asyncio.to_thread(self.vault)
+            client = await asyncio.to_thread(_choose_client, vault, request)
         except AuthorizationError as exc:
             raise BridgeError(str(exc), 422) from exc
         except VaultError as exc:
             raise BridgeError(str(exc), 503) from exc
+        current = self.jobs.get(app)
+        if current is not None and current.task is not None and not current.task.done():
+            # Another connect started while this one read the vault.
+            raise BridgeError("Signing in to this connector is already under way.", 409)
         spec = ConnectorSpec(account=request.account, test_account=True)
         job = _Job(account=spec.account)
         self.jobs[app] = job
@@ -154,11 +156,9 @@ class Accounts:
                 test_account=spec.test_account,
                 browser=browser,
             )
-            if not vault.exists(CLIENT) or vault.get(CLIENT) != _minimal(client):
-                vault.put(CLIENT, _minimal(client))
             await asyncio.to_thread(configure, self.directory, app, spec)
         except (AuthorizationError, VaultError, ProxyConfigError) as exc:
-            job.detail = str(exc)
+            job.detail = str(exc)[:DETAIL_LIMIT]
         except Exception as exc:
             logger.warning("Connecting %s failed (%s).", app, type(exc).__name__)
             job.detail = "Connecting the account failed; try again."
@@ -174,6 +174,19 @@ class Accounts:
     def _known(self, app: str) -> None:
         if app not in definitions():
             raise BridgeError("This connector is not added here.", 404)
+
+
+def _choose_client(vault: Vault, request: AccountRequest) -> Mapping[str, Any]:
+    """The client the owner chose, kept at once so a failed sign-in need not ask for it again;
+    without one, the client kept from an earlier connect."""
+    if request.client is not None:
+        kept = _minimal(request.client)
+        if not vault.exists(CLIENT) or vault.get(CLIENT) != kept:
+            vault.put(CLIENT, kept)
+        return kept
+    if vault.exists(CLIENT):
+        return vault.get(CLIENT)
+    raise BridgeError("Choose your Google Desktop OAuth client file.", 422)
 
 
 def _minimal(client: Mapping[str, Any]) -> dict[str, Any]:
