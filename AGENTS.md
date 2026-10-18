@@ -28,6 +28,13 @@ one **Since the last nightly** entry, through a PR, and moves them verbatim to
 `docs/status-log.md`; the ten newest summaries stay here. Each entry describes what was true on
 its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-19 — **A Google API left off says so (#741)**: a 403 `SERVICE_DISABLED` (or
+  `accessNotConfigured`) from Gmail or Calendar raises `ServiceDisabledError`, whose text names
+  the API and the Cloud project to enable it in (fixed text; only an allowlisted service and a
+  numeric project id come from the response). A hosted connector's status now carries the safe
+  reason of any `AuthorizationError` instead of always "needs renewed consent", which sent users
+  to sign in again when only enabling the API could help. No contract change.
+
 - 2026-10-19 — **No `ui.*` to an app that cannot show it (#738)**: three `ui.ask` to the `code`
   connector (`came_in: code`) came back `rejected` and the user never saw them: `code` handles
   only `ui.notify`. The manifest gains `ui_commands` (optional; absent means every `ui.*`), which
