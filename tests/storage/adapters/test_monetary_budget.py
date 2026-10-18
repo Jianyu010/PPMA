@@ -357,3 +357,34 @@ def test_connection_with_sqlite_row_factory_admits_existing_limits(tmp_path: Pat
         asyncio.run(scenario())
     finally:
         connection.close()
+
+
+def test_sqlite_implicit_rollback_preserves_original_error(tmp_path: Path) -> None:
+    """SQLite auto-rollback on disk failure must not mask the primary exception."""
+    import sqlite3
+
+    class AutoAbortConnection(sqlite3.Connection):
+        def execute(self, sql: str, parameters: Any = ()) -> sqlite3.Cursor:
+            if sql.startswith("INSERT INTO budget_reservations"):
+                super().execute("ROLLBACK")
+                raise sqlite3.OperationalError("simulated SQLITE_FULL")
+            return super().execute(sql, parameters)
+
+    connection = sqlite3.connect(
+        str(tmp_path / "ppma.sqlite"),
+        factory=AutoAbortConnection,
+        check_same_thread=False,
+        isolation_level=None,
+    )
+
+    async def scenario() -> None:
+        async with SqliteMonetaryBudget(connection=connection) as ledger:
+            with pytest.raises(sqlite3.OperationalError, match="simulated SQLITE_FULL"):
+                await _reserve(ledger, "a")
+            assert await ledger.get("a") is None
+            assert await ledger.daily("s1", at=NOW) is None
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        connection.close()
