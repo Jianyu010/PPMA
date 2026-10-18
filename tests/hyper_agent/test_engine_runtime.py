@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import shutil
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -1051,10 +1053,10 @@ def test_cli_model_discovery_only_parses_bounded_opencode_model_ids(
         assert kwargs["capture_output"] is True
         return subprocess.CompletedProcess(argv, 0, output, b"private stderr ignored")
 
-    monkeypatch.setattr(engine_runtime.shutil, "which", lambda _: "/usr/bin/opencode")
+    monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/opencode")
     monkeypatch.setattr(engine_runtime, "sandboxed", lambda cmd, hidden, **kw: tuple(cmd))
     monkeypatch.setattr(engine_runtime, "windows_cli_argv", lambda argv: tuple(argv))
-    monkeypatch.setattr(engine_runtime.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     models, detail = engine_runtime._cli_models("opencode", tmp_path)
     assert models == expected
     assert len(commands) == 1
@@ -1069,7 +1071,7 @@ def test_cli_model_discovery_never_guesses_unlisted_providers(
     from ppma.bootstrap import engine_runtime
 
     monkeypatch.setattr(
-        engine_runtime.subprocess,
+        subprocess,
         "run",
         lambda *args, **kwargs: pytest.fail("model inference must not run"),
     )
@@ -1085,7 +1087,7 @@ def test_cli_model_discovery_fails_closed_without_sandbox_or_on_timeout(
     from ppma.bootstrap import engine_runtime
     from ppma.hyper_agent.adapters.agents._sandbox import SandboxUnavailable
 
-    monkeypatch.setattr(engine_runtime.shutil, "which", lambda _: "/usr/bin/opencode")
+    monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/opencode")
 
     def refuse(*args: object, **kwargs: object) -> tuple[str, ...]:
         raise SandboxUnavailable("refuse")
@@ -1096,9 +1098,9 @@ def test_cli_model_discovery_fails_closed_without_sandbox_or_on_timeout(
     monkeypatch.setattr(engine_runtime, "sandboxed", lambda cmd, hidden, **kw: tuple(cmd))
 
     def timeout(*args: object, **kwargs: object) -> object:
-        raise engine_runtime.subprocess.TimeoutExpired(cmd="opencode", timeout=5)
+        raise subprocess.TimeoutExpired(cmd="opencode", timeout=5)
 
-    monkeypatch.setattr(engine_runtime.subprocess, "run", timeout)
+    monkeypatch.setattr(subprocess, "run", timeout)
     models, detail = engine_runtime._cli_models("opencode", tmp_path)
     assert models == []
     assert "timed out" in detail
