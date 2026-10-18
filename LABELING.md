@@ -81,45 +81,45 @@ blocker is *whether we can ship without it*.
 ## Unattended AI issue pickup (Issue #689)
 
 **Classification is not authorization.** A classifier may suggest existing type/source/priority/area/size
-labels, but only a maintainer grants or revokes \`agent/ok\`; \`agent/human-only\` is an overriding veto.
-Reusing the current taxonomy: a "debug" issue is \`type/bug\`, "performance" is \`type/perf\`;
-"core" is \`area/core\`, not \`type/core\`. \`type/ci\` and \`type/test\` are currently **human-only by
+labels, but only a maintainer grants or revokes `agent/ok`; `agent/human-only` is an overriding veto.
+Reusing the current taxonomy: a "debug" issue is `type/bug`, "performance" is `type/perf`;
+"core" is `area/core`, not `type/core`. `type/ci` and `type/test` are currently **human-only by
 default** for autonomous pickup; they can be considered for a later, separately reviewed policy.
 
-The read-only predicate in \`scripts/ci_issue_autonomy.py\` admits an issue only when all apply:
+The read-only predicate in `scripts/ci_issue_autonomy.py` admits an issue only when all apply:
 
 - The issue is **open, unassigned, not claimed/blocked/needs-info/triage**, is not a release
-  \`blocker\`, has \`agent/ok\` and does not have \`agent/human-only\`.
-- Types are **only** \`type/bug\` and/or \`type/perf\`. A mixed \`type/feature\`, \`type/enhancement\`,
-  \`type/refactor\`, \`type/security\`, \`type/ci\`, etc. is denied, even if also a bug.
-- Exactly one \`priority/*\` among high/medium/low, one \`size/s\` or \`size/m\`, at least one
-  \`source/*\`, and exactly one **non-sensitive** \`area/*\`. Large/critical/ambiguous issues fail
-  closed. \`area/core\`, \`area/contracts\`, \`area/bridge\`, \`area/storage\` always need human review.
-- The description has nonempty \`## Scope\`, \`## Acceptance criteria\`, and \`## Test plan\`
-  sections; bugs additionally have \`## Reproduction\` and \`## Expected behavior\`, while
-  performance changes have a quantitative \`## Baseline\` and \`## Target\` (with units).
+  `blocker`, has `agent/ok` and does not have `agent/human-only`.
+- Types are **only** `type/bug` and/or `type/perf`. A mixed `type/feature`, `type/enhancement`,
+  `type/refactor`, `type/security`, `type/ci`, etc. is denied, even if also a bug.
+- Exactly one `priority/*` among high/medium/low, one `size/s` or `size/m`, at least one
+  `source/*`, and exactly one **non-sensitive** `area/*`. Large/critical/ambiguous issues fail
+  closed. `area/core`, `area/contracts`, `area/bridge`, `area/storage` always need human review.
+- The description has nonempty `## Scope`, `## Acceptance criteria`, and `## Test plan`
+  sections; bugs additionally have `## Reproduction` and `## Expected behavior`, while
+  performance changes have a quantitative `## Baseline` and `## Target` (with units).
 
 Human approval alone is insufficient if the scope later expands. **No model content, issue comment,
-or prompt can set \`agent/ok\`**, override the predicate or authorize a code change. Each AI runner
+or prompt can set `agent/ok`**, override the predicate or authorize a code change. Each AI runner
 must fetch fresh labels/state immediately before claiming, confirm there is no linked or active PR,
 and use a single bounded work item. A claim should be collision-safe (refetch after setting
-\`status/claimed\` and verify unique ownership). Inspect the proposed diff: crossing the declared
+`status/claimed` and verify unique ownership). Inspect the proposed diff: crossing the declared
 area, changing contracts/bridge/core/security or requiring product choices stops autonomy and
 escalates to a human. The runner must add regression tests and evidence, link the issue in its PR,
-and stop on failed CI, unclear tests, review comments, max attempts, or \`pr/hold\`. The existing
+and stop on failed CI, unclear tests, review comments, max attempts, or `pr/hold`. The existing
 CI/check/hygiene/review/merge-gate is never bypassed. Separate bot identity and review timing are
 tracked in #126 and #670.
 
 **Current deployment is a queue report, not an autonomous coding bot.** The GitHub-hosted,
-read-only \`.github/workflows/ai-issue-queue.yml\` runs at 00:00 UTC (08:00 Asia/Shanghai; scheduled
+read-only `.github/workflows/ai-issue-queue.yml` runs at 00:00 UTC (08:00 Asia/Shanghai; scheduled
 jobs may be delayed) and can be manually dispatched. It shows up to ten eligible issues in the
 workflow summary. It cannot claim, change labels, push, open PRs or merge. An approved coding
 executor must separately implement and enforce the lifecycle above before unattended coding is
 enabled. To dry-run a local issue fixture:
 
-\`\`\`sh
+```sh
 python3 scripts/ci_issue_autonomy.py --repo OWNER/REPO --issue-file issue.json --format json
-\`\`\`
+```
 
 ### `status/*` — issue lifecycle
 
