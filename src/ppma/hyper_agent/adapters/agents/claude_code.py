@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import logging
 import os
 import shutil
@@ -449,16 +450,22 @@ def _usage(result: Mapping[str, Any]) -> Usage:
     raw = result.get("usage")
     usage = raw if isinstance(raw, Mapping) else {}
     cost = result.get("total_cost_usd")
-    try:
-        cost_usd = max(0.0, float(cost)) if cost is not None else 0.0
-    except (TypeError, ValueError):
-        cost_usd = 0.0
+    # Only explicit finite nonnegative JSON numbers are observed spend.
+    # Missing/malformed costs must not look like observed free calls.
+    cost_known = (
+        isinstance(cost, (int, float))
+        and not isinstance(cost, bool)
+        and math.isfinite(cost)
+        and cost >= 0
+    )
+    cost_usd = float(cost) if cost_known else 0.0
     return Usage(
         input_tokens=_count(usage.get("input_tokens"))
         + _count(usage.get("cache_creation_input_tokens"))
         + _count(usage.get("cache_read_input_tokens")),
         output_tokens=_count(usage.get("output_tokens")),
         cost_usd=cost_usd,
+        cost_known=cost_known,
     )
 
 
