@@ -111,17 +111,17 @@ AppCandidate { candidate_id, name, kind, source: this_machine | network | bridge
 - Open for #290: whether this lives in PPMA or `ppma-bridge` (the GUI doesn't care; same origin is
   needed, so PPMA proxies if the bridge is a separate process).
 
-### 3.3 Feed — bridge inbox (#137, #286; proposed here)
+### 3.3 Feed — the `inbox` app (#286, #599)
 
-The shapes are the health suite's mega-entrance feed (`apps/megaentrance/ui/src/api.ts`), so the
-inbox can move into the bridge unchanged.
+**Live.** PPMA serves these itself (`api/feed.py`). The shapes are the health suite's
+mega-entrance feed (`apps/megaentrance/ui/src/api.ts`).
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
 | GET | `/_local/feed` | — | `FeedItem[]`, oldest first |
 | GET | `/_local/feed/events` | — | SSE; each `data:` frame is the whole `FeedItem[]` |
-| POST | `/_local/feed/{id}/answer` | `{answer, option_index}` | `FeedItem` |
-| POST | `/_local/feed/{id}/dismiss` | — | `FeedItem` |
+| POST | `/_local/feed/{id}/answer` | `{answer, option_index}` | `FeedItem` (202; 409 if not an open question) |
+| POST | `/_local/feed/{id}/dismiss` | — | `FeedItem` (202; 409 if not an open question) |
 | GET | `/_local/feed/{id}/why` | — | `Explanation` (north contract `explain`) |
 
 ```text
@@ -131,9 +131,17 @@ FeedItem { id, kind: notification | question | brief, title, body,
            options: string[] | null, allow_free_text, link, answer: {answer, option_index} | null }
 ```
 
-- The inbox is an ordinary app to PPMA (#137): it receives `ui.notify` / `ui.ask` commands on its
-  stream, turns them into `FeedItem`s, and reports `command.outcome` (answered → executed with the
-  answer; dismissed → `dismissed`; expired → `expired`). The GUI only reads the result.
+- The inbox is an ordinary app to PPMA (`api/inbox.py`, app id `inbox`, display name "PPMA"),
+  built into the server like the importer: it registers an empty manifest, so the standard `ui.*`
+  commands to it are in TOOLS, follows its own stream (space `me`) and posts `command.outcome` on
+  the one ingestion path. `ui.notify` / `ui.deliver_brief` are `executed` on receipt; a `ui.ask`
+  waits: answered → `executed` with the `UiAskResult`, dismissed → `dismissed`, still open at
+  `expires_at` → `expired`; any other command is `rejected`. An answer wakes the Commander like
+  any app's.
+- The feed (`core/feed.py`) lists notices and briefs to `inbox` or `megaentrance` once executed,
+  and the inbox's questions with their state. It is read from the Core's records, never from the
+  app. Which app a `ui.*` goes to is the Commander's choice, and rule 13 (flow policy) applies to
+  `inbox` like any app: a notice about labelled information needs a clearance for `inbox`.
 - The GUI reads the stream with `fetch` (not `EventSource`, which can't send headers), so the
   `X-PPMA-Setup-Token` header goes along like on every other route. Heartbeat comments are fine.
   If the stream drops, the GUI polls `GET /_local/feed` every 5 s and reconnects.
