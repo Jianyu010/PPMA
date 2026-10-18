@@ -44,8 +44,8 @@ CREATE TABLE IF NOT EXISTS budget_reservations (
     status TEXT NOT NULL CHECK (status IN ('pending', 'unknown', 'settled', 'unsent')),
     CHECK (actual IS NULL OR actual >= 0),
     CHECK ((status IN ('pending', 'unknown') AND actual IS NULL)
-        OR (status = 'settled' AND actual >= 0)
-        OR (status = 'unsent' AND actual = 0))
+        OR (status = 'settled' AND actual IS NOT NULL AND actual >= 0)
+        OR (status = 'unsent' AND actual IS NOT NULL AND actual = 0))
 );
 CREATE INDEX IF NOT EXISTS budget_reservations_day
     ON budget_reservations(space, utc_day);
