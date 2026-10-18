@@ -533,3 +533,36 @@ by the old rules and applies only to the PRs after it. `hygiene` still flags CI-
 - A stable `ppma-v*` release goes out with no person on the day: the evidence on the release PR
   is the record.
 - This amendment's own PR is judged by the rules it replaces, so it needs a person's `ready`.
+
+
+## Amendment 7 (Owner's direction 2026-10-18/19, #670): answer findings before automatic merge
+
+**Why.** Amendment 3's automatic route checked only the OpenCode verdict ("no blocking
+findings"), while AGENTS.md §12 required agents to answer *every* finding. A green review could
+contain actionable suggestions, so the merger merged the PR while fixes or replies were being
+written. This caused a chain of follow-up PRs (#638, #648, #664, #667, #719, #723, #728). The
+owner chose option 1 in #670: the merge condition should follow the review's findings, not just
+their severity classification.
+
+1. **Per-finding acknowledgement on the automatic route.** In addition to a clean verdict,
+   tier 1, and the existing Codex P0/P1 rule, all `open` IDs in the **authenticated latest
+   OpenCode review's structured ledger** must be acknowledged. A finding's inline thread may
+   be resolved, or the PR author / repository owner may reply to it. A finding without an inline
+   thread can be answered in the PR conversation by a new comment starting `F<n>: <fix or reason>`
+   after that review. All findings, including medium suggestions and carried-forward findings,
+   participate. Closed entries in the ledger do not block. Missing or malformed finding
+   evidence when the review reports findings is fail-closed.
+2. **No timer and no silent dismissal.** A suggestion can be declined with a reason; it does
+   not require a new code commit. Pushing a fix requires review of the new head. Replies and
+   thread resolutions are picked up by the existing 15-minute sweep or an explicit Gate queue
+   dispatch; do not open a follow-up PR merely because the reviewer called it a suggestion.
+3. **Security and operational boundaries.** Review provenance is still tied to main's
+   successful reviewer workflow and exact head; arbitrary PR text does not clear it. Thread
+   root comments must be from the review bot, and replies must come from the PR author or
+   repository owner. The optional human `ready` route is unchanged and represents a separate
+   maintainer override; agents must not apply it. The merger must still inspect the current
+   gate and required checks before merging.
+
+**Verification.** Regression tests cover clean-but-unanswered suggestions, multiple IDs,
+inline resolution or eligible reply, review-body-only comments, forged replies, stale comments,
+malformed ledgers, and the sweep's transition from pending to success.
