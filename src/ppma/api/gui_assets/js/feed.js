@@ -125,7 +125,8 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     const visible = items.filter((i) => i.status !== "dismissed").reverse();
     // A timed-out, re-inserted card must not become actionable again, but its error must
     // remain visible even when the server has stopped listing the question (F11).
-    const notices = [...detached].filter(([id]) => errors.has(id)).map(([id, title]) =>
+    const notices = [...detached].filter(([id]) =>
+      errors.has(id) && !items.some((item) => item.id === id)).map(([id, title]) =>
       h("p", { class: "message error", role: "alert" }, `${title}: ${errors.get(id)}`));
     if (visible.length === 0) return notices.length
       ? h("div", { class: "feed-body" }, notices, emptyState()) : emptyState();
@@ -298,6 +299,20 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     answerTimers.delete(id);
   };
 
+  // Preserve a failure when its card disappears from a later Feed read, without an unbounded
+  // error cache. Visible cards render their own error; missing cards use a detached alert.
+  const rememberDetached = (id) => {
+    const previous = items.find((item) => item.id === id);
+    detached.delete(id);
+    detached.set(id, previous?.title ?? id);
+    if (detached.size > 20) {
+      const oldest = detached.keys().next().value;
+      detached.delete(oldest);
+      errors.delete(oldest);
+      drafts.delete(oldest);
+    }
+  };
+
   // Bound the HTTP send and the later outcome confirmation separately. A timed-out HTTP request
   // may still finish at the server: never retry automatically, and ignore late responses.
   const armPendingTimeout = (id, pending, milliseconds) => {
@@ -308,10 +323,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       // The backend stopped listing this item: do not turn a temporary retained card into
       // fresh answer/dismiss controls when the optimistic wait expires.
       if (reinserted.delete(id)) {
-        const previous = items.find((item) => item.id === id);
-        detached.set(id, previous?.title ?? id);
-        // Keep the detached warning bounded in long-running GUI sessions.
-        if (detached.size > 20) detached.delete(detached.keys().next().value);
+        rememberDetached(id);
         items = items.filter((item) => item.id !== id);
       }
       // An option click has an option_index, not a free-text draft (F12).
@@ -350,6 +362,8 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     } catch (error) {
       if (submitting.get(id) !== pending) return;
       clearSubmitting(id);
+      rememberDetached(id); // the server may omit this question on the follow-up read (F14)
+      reinserted.delete(id);
       errors.set(id, `Not sent: ${error?.message ?? error}`);
     }
     draw();
@@ -367,6 +381,8 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     } catch (error) {
       if (submitting.get(id) !== pending) return;
       clearSubmitting(id);
+      rememberDetached(id); // the server may omit this question on the follow-up read (F14)
+      reinserted.delete(id);
       errors.set(id, `Not sent: ${error?.message ?? error}`);
     }
     draw();
