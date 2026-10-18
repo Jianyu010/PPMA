@@ -452,16 +452,16 @@ def _usage(result: Mapping[str, Any]) -> Usage:
     cost = result.get("total_cost_usd")
     # Only explicit finite nonnegative JSON numbers are observed spend.
     # Missing/malformed costs must not look like observed free calls.
-    cost_known = isinstance(cost, (int, float)) and not isinstance(cost, bool)
+    cost_known = False
     cost_usd = 0.0
-    if cost_known:
+    if isinstance(cost, (int, float)) and not isinstance(cost, bool):
         try:
             candidate = float(cost)
         except OverflowError:
-            cost_known = False
+            pass
         else:
-            cost_known = math.isfinite(candidate) and candidate >= 0
-            if cost_known:
+            if math.isfinite(candidate) and candidate >= 0:
+                cost_known = True
                 cost_usd = candidate
     return Usage(
         input_tokens=_count(usage.get("input_tokens"))
