@@ -264,6 +264,14 @@ ADR-0035) writes the owner's readable copy of a space (`GET /_local/export`, `pp
 versioned zip of JSON and files read from one state snapshot, the ledger up to the head after it
 and the files its events name (`docs/specs/export-format.md`). None of them writes state.
 
+**Inference timing (#688).** The Core's common `Asks` boundary logs one `core ask completed`
+INFO event per agent request with task key, monotonic wall seconds, physical call count and
+reported input/output token totals; exceptions (including cancelled asks) log `core ask failed` with task, elapsed seconds
+and exception **type only**. Neither log contains prompts, context, attachments, user text or
+exception messages. Together with `/_local/status` activity start/end times, these events help
+separate slow model calls from runtime queueing or inbox delivery. They are runtime diagnostics,
+not persisted provenance, and do not impose new model timeouts or affect retry semantics.
+
 ### Epistemic Core — `src/ppma/core/` (built; `{surface,plugins,skeleton,ingestor,commander,v0}/`)
 
 The Core rebuilt around one idea (spec `docs/specs/epistemic-core-v0.md`, PPMA#256/#281): **the

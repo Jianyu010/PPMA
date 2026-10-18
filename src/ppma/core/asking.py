@@ -7,7 +7,10 @@ calls and tokens of the asks behind one decision (spec §15: each decision recor
 The Core never depends on prompt formats, CLI flags or model names: those live behind ``ask``.
 """
 
+import asyncio
 import json
+import logging
+import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -28,6 +31,8 @@ from ppma.hyper_agent.ports.ask import (
     ToolSpec,
 )
 from ppma.hyper_agent.ports.errors import AnswerShapeError
+
+logger = logging.getLogger(__name__)
 
 PREAMBLE = (
     "You are part of PPMA, an agent that keeps a living memory of one user's world and acts "
@@ -180,6 +185,31 @@ class Asks:
         """The same asks, each request stamped with ``sensitivity``."""
         return Asks(self._agent, clock=self._clock, sensitivity=frozenset(sensitivity))
 
+    async def _ask(self, request: AskRequest) -> AskAnswer:
+        """Time one agent call without logging prompt, context, attachments or error text."""
+        started = time.monotonic()
+        try:
+            answer = await self._agent.ask(request)
+        except (Exception, asyncio.CancelledError) as exc:
+            # Cancellation is BaseException on modern Python; keep its timing without
+            # swallowing the cancellation or trapping process-exit signals.
+            logger.warning(
+                "core ask failed task=%s wall_s=%.3f error_type=%s",
+                request.task,
+                time.monotonic() - started,
+                type(exc).__name__,
+            )
+            raise
+        logger.info(
+            "core ask completed task=%s wall_s=%.3f calls=%d input_tokens=%d output_tokens=%d",
+            request.task,
+            time.monotonic() - started,
+            answer.calls,
+            answer.usage.input_tokens,
+            answer.usage.output_tokens,
+        )
+        return answer
+
     async def json[T: BaseModel](
         self,
         task: str,
@@ -211,7 +241,7 @@ class Asks:
             deadline=deadline,
             sensitivity=self._sensitivity,
         )
-        answer = await self._agent.ask(request)
+        answer = await self._ask(request)
         try:
             parsed = model.model_validate(answer.json)
         except ValidationError as exc:
@@ -237,5 +267,5 @@ class Asks:
             budget=budget,
             sensitivity=self._sensitivity,
         )
-        answer = await self._agent.ask(request)
+        answer = await self._ask(request)
         return answer.text or "", answer
