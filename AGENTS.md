@@ -28,6 +28,13 @@ one **Since the last nightly** entry, through a PR, and moves them verbatim to
 `docs/status-log.md`; the ten newest summaries stay here. Each entry describes what was true on
 its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-19 — **Who holds the work (ADR-0039 accepted, owner; #718)**: apps report who holds a
+  piece of their work (`app.holder`: `user`, `ppma`, `other`, `none`, `unknown`; `hard` or
+  `soft`), tools may be tagged `holding: claim | release`, and a manifest says how PPMA appears
+  (`acts_as`). Contract part (#732) is additive; the Core's rule 15, claims and the `take_open`
+  policy (#733), the `code` connector (#734) and the GUI (#735) follow. PPMA's self-set tasks
+  bind no holder and stay ungated.
+
 - 2026-10-18 — **Since the last nightly** (38 changes, in `docs/status-log.md`): Stable releases
   (ADR-0021 Amendment 4): `ppma-vX.Y.Z` every other Friday from 2026-10-23 through
   `release-ppma.yml`, proved by a green nightly (soak and `make live`) and an upgrade test;
