@@ -1201,7 +1201,8 @@ def test_cli_model_discovery_bounded_kill_and_incomplete_reader(
     models, detail = engine_runtime._cli_models("opencode", tmp_path)
     assert models == []
     assert "timed out" in detail
-    assert processes[0].terminated and processes[0].killed
+    assert processes[0].terminated
+    assert processes[0].killed
     assert deadlines == [engine_runtime.HEALTH_CLI_TIMEOUT, 1, 1]
 
     class FinishedProcess:
@@ -1226,7 +1227,7 @@ def test_cli_model_discovery_bounded_kill_and_incomplete_reader(
             return True
 
     monkeypatch.setattr(subprocess, "Popen", FinishedProcess)
-    monkeypatch.setattr(engine_runtime.threading, "Thread", StalledReader)
+    monkeypatch.setattr(threading, "Thread", StalledReader)
     models, detail = engine_runtime._cli_models("opencode", tmp_path)
     assert models == []
     assert "incomplete" in detail
