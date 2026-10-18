@@ -197,6 +197,12 @@ async function boot() {
       feedView.redraw();
     },
   });
+  // A click on a desktop notification of a feed item (#629): the shell sends its id.
+  const openItem = (id) => {
+    if (!sheet.hidden) closeSheet();
+    feedView.focus(id);
+  };
+  shell?.onOpenItem?.(openItem);
   const followHash = () => {
     const page = location.hash.slice(1);
     if (PAGES[page] && sheet.dataset.page !== page) openSheet(page);

@@ -14,6 +14,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
   const drafts = new Map(); // id -> free-text answer being typed, so redraws don't lose it
   const errors = new Map(); // id -> why the last answer/dismiss failed
   let shown = null; // the item list last drawn, as JSON
+  let wanted = null; // the item a desktop notification's click asked to see (#629)
 
   const draw = () => {
     // Keep the caret in a free-text answer across a redraw.
@@ -23,6 +24,14 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       const input = root.querySelector(`input[data-draft="${CSS.escape(focused)}"]`);
       input?.focus();
       input?.setSelectionRange(input.value.length, input.value.length);
+    }
+    if (wanted !== null) {
+      const target = root.querySelector(`[data-item="${CSS.escape(wanted)}"]`);
+      if (target) {
+        target.classList.add("is-focused");
+        target.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
+      if (target || shown !== null) wanted = null; // listed, or not in the feed any more
     }
   };
 
@@ -100,6 +109,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       "article",
       {
         class: `card kind-${item.kind} sev-${item.severity}${answered || expired ? " is-done" : ""}`,
+        dataset: { item: item.id },
       },
       h(
         "div",
@@ -229,7 +239,13 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
 
   draw();
   const unsubscribe = feed.subscribe((next) => update(next, false));
-  return { redraw: draw, dispose: unsubscribe };
+  /** Scroll to one item and mark it, once the feed lists it (a notification was clicked). */
+  const focus = (id) => {
+    wanted = id;
+    shown = null; // the next read draws, even with no news
+    refresh();
+  };
+  return { redraw: draw, dispose: unsubscribe, focus };
 }
 
 function labelFor(item) {

@@ -117,6 +117,7 @@ button, input, select { font: inherit; color: inherit; }
 .card.sev-warning::before { background: var(--orange); }
 .card.sev-critical::before { background: var(--red); }
 .card.kind-question.is-done, .card.is-done { opacity: 0.7; }
+.card.is-focused { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow); }
 .card-top { display: flex; align-items: center; gap: 8px; color: var(--faint); font-size: 12.5px; }
 .card-icon { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; background: var(--surface-2); color: var(--muted); }
 .kind-question .card-icon { background: var(--accent-soft); color: var(--accent); }

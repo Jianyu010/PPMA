@@ -30,6 +30,10 @@
 // Connectors' notifications and questions (#614, #621, ADR-0038): while the app runs, notices.js
 // serves them on loopback; a notification is PPMA's own (clicking it opens PPMA) and a question
 // opens a PPMA window (askpage.js) whose "Why?" reads the decision's explanation as the owner.
+//
+// PPMA's inbox (#629, ADR-0038 point 4): inbox.js reads /_local/feed as the owner and announces
+// each new item once as a PPMA notification; a click opens the window at that item. Answering
+// stays in the feed.
 
 "use strict";
 
@@ -43,6 +47,7 @@ const { applyMove, backupFolder, checkMove, sameDisk, writeBackupDir } = require
 const { askPage, explainText } = require("./askpage");
 const { rotatingLog } = require("./logfile");
 const { startNotices } = require("./notices");
+const { watchInbox } = require("./inbox");
 const { installInfo, updateEnv, updateLabel, versionLabel } = require("./update");
 const {
   authMode,
@@ -80,6 +85,7 @@ let sidecar = null; // the PPMA process we started, if any
 let quitting = false;
 let stopping = null; // the sidecar's stop, once quitting started it
 let notices = null; // the loopback service connectors hand notifications and questions to
+let inbox = null; // the watcher that announces new feed items
 
 function readConfig() {
   try {
@@ -481,22 +487,56 @@ ipcMain.handle("ppma:move-backup", async (event) => {
 
 const shownNotes = new Set(); // a Notification nobody references is collected and loses its click
 
-/** Show a connector's notification as PPMA's own; clicking it opens PPMA. */
-function showNotice(notice) {
+/** Show a notification as PPMA's own; clicking it opens PPMA (`onClick`, else the window). */
+function showNotice(notice, onClick = showWindow) {
   if (!Notification.isSupported()) return false;
   const note = new Notification({
     title: notice.title,
-    subtitle: notice.kind === "attention" ? "Needs your attention" : undefined,
+    subtitle: notice.subtitle ?? (notice.kind === "attention" ? "Needs your attention" : undefined),
     body: notice.body,
   });
   shownNotes.add(note);
   note.on("click", () => {
     shownNotes.delete(note);
-    showWindow();
+    onClick();
   });
   note.on("close", () => shownNotes.delete(note));
   note.show();
   return true;
+}
+
+// ------------------------------------------------------------------ PPMA's inbox (#629)
+
+/** Open the window at one feed item (the page scrolls to it); with no id, just the window. */
+function openFeedItem(id) {
+  showWindow();
+  if (!id) return;
+  const send = () => win?.webContents.send("ppma:open-item", id);
+  if (win.webContents.isLoading()) win.webContents.once("did-finish-load", send);
+  else send();
+}
+
+let feedTrusted = false; // the server proved it knows the owner token; checked again after a failure
+
+/** The feed as the owner, or null when it cannot be read now (the watcher tries again). */
+async function readFeed() {
+  const token = ownerToken(CONFIG_DIR, process.env);
+  if (!token) return null;
+  if (!feedTrusted) {
+    feedTrusted = process.env.PPMA_TRUST_ATTACHED === "1" || (await verifyAttachedOwner(ORIGIN, token));
+    if (!feedTrusted) return null;
+  }
+  try {
+    const response = await fetch(`${ORIGIN}/_local/feed`, {
+      headers: { Accept: "application/json", Authorization: `Bearer ${token}`, "X-PPMA-Setup-Token": token },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (response.ok) return await response.json();
+  } catch {
+    /* PPMA restarting, or not PPMA any more: prove it again before the next read */
+  }
+  feedTrusted = false;
+  return null;
 }
 
 const asking = new Map(); // webContents id -> { question, settle }
@@ -588,6 +628,7 @@ if (!app.requestSingleInstanceLock()) {
   // Quit waits for the sidecar to stop (SIGKILL after a grace period), then quits for real.
   app.on("before-quit", (event) => {
     quitting = true;
+    inbox?.stop();
     if (notices) {
       notices.close().catch(() => {});
       notices = null;
@@ -607,6 +648,7 @@ if (!app.requestSingleInstanceLock()) {
   // An uninstall or logout sends SIGTERM: stop the sidecar and exit.
   process.on("SIGTERM", () => {
     quitting = true;
+    inbox?.stop();
     notices?.close().catch(() => {});
     stopping = stopping ?? stopSidecar(sidecar);
     stopping.then(() => app.exit(0));
@@ -625,6 +667,10 @@ if (!app.requestSingleInstanceLock()) {
     } catch (error) {
       // Connectors then use macOS's own dialogs; PPMA itself is unaffected.
       console.error(`Connector notices are off: ${error?.message ?? error}`);
+    }
+    // The feed (space `me`, the owner's) announced as PPMA notifications (#629, ADR-0038 point 4).
+    if (Notification.isSupported()) {
+      inbox = watchInbox({ read: readFeed, announce: (notice) => showNotice(notice, () => openFeedItem(notice.itemId)) });
     }
     // Started at login: stay in the tray. (Electron 44 dropped openAsHidden/wasOpenedAsHidden;
     // macOS reports wasOpenedAtLogin, Windows passes the --hidden arg we registered.)
