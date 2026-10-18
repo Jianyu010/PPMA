@@ -25,7 +25,8 @@ class Recorder:
 
     def __call__(self, argv: Sequence[str]) -> int:
         self.commands.append(list(argv))
-        return self.statuses.get(argv[1], 0)
+        # launchd answers ``print`` for a label that is not loaded (any more) with 113.
+        return self.statuses.get(argv[1], 113 if argv[1] == "print" else 0)
 
 
 def _agent(tmp_path: Path) -> LoginAgent:
@@ -77,7 +78,85 @@ def test_install_writes_the_plist_then_reloads_it_in_the_gui_session(tmp_path: P
 def test_a_refused_load_is_an_error(tmp_path: Path) -> None:
     run = Recorder({"bootstrap": 5})
     with pytest.raises(LoginError, match="exit 5"):
+        install(
+            _agent(tmp_path),
+            home=tmp_path,
+            uid=501,
+            run=run,
+            platform="darwin",
+            sleep=lambda _: None,
+        )
+
+
+class StillUnloading(Recorder):
+    """``bootout`` removed a running job; launchd lists it for ``polls`` more ``print``s."""
+
+    def __init__(self, polls: int, busy: int = 0) -> None:
+        super().__init__()
+        self.polls = polls
+        self.busy = busy
+
+    def __call__(self, argv: Sequence[str]) -> int:
+        self.commands.append(list(argv))
+        if argv[1] == "print":
+            self.polls -= 1
+            return 0 if self.polls >= 0 else 113
+        if argv[1] == "bootstrap" and self.busy > 0:
+            self.busy -= 1
+            return 5
+        return 0
+
+
+def test_a_reload_waits_until_the_old_job_is_gone(tmp_path: Path) -> None:
+    # PPMA#672: a refresh's bootstrap right after bootout failed with 5 and left no agent.
+    run = StillUnloading(polls=3)
+    waits: list[float] = []
+    path = install(
+        _agent(tmp_path), home=tmp_path, uid=501, run=run, platform="darwin", sleep=waits.append
+    )
+    assert [c[1] for c in run.commands] == ["bootout", *["print"] * 4, "bootstrap"]
+    assert run.commands[1] == ["/bin/launchctl", "print", "gui/501/com.example.app.login"]
+    assert run.commands[-1] == ["/bin/launchctl", "bootstrap", "gui/501", str(path)]
+    assert len(waits) == 3
+
+
+def test_the_wait_covers_launchds_kill_timeout_then_stops(tmp_path: Path) -> None:
+    # launchd SIGKILLs a job that ignores SIGTERM after 20 s (ExitTimeOut): wait past that.
+    run = StillUnloading(polls=10**6)
+    waits: list[float] = []
+    install(
+        _agent(tmp_path), home=tmp_path, uid=501, run=run, platform="darwin", sleep=waits.append
+    )
+    assert 20.0 < sum(waits) <= 30.0
+
+
+def test_a_load_that_still_says_5_is_tried_a_few_times(tmp_path: Path) -> None:
+    run = StillUnloading(polls=0, busy=2)
+    waits: list[float] = []
+    install(
+        _agent(tmp_path), home=tmp_path, uid=501, run=run, platform="darwin", sleep=waits.append
+    )
+    assert [c[1] for c in run.commands].count("bootstrap") == 3
+    assert waits == [0.5, 0.5]
+
+
+def test_a_5_with_nothing_unloaded_fails_quickly(tmp_path: Path) -> None:
+    # bootout removed nothing (exit 3): no wait, a few tries, then the error (about 1.5 s).
+    run = Recorder({"bootout": 3, "bootstrap": 5})
+    waits: list[float] = []
+    with pytest.raises(LoginError, match="exit 5"):
+        install(
+            _agent(tmp_path), home=tmp_path, uid=501, run=run, platform="darwin", sleep=waits.append
+        )
+    assert "print" not in [c[1] for c in run.commands]
+    assert sum(waits) <= 2.0
+
+
+def test_another_refusal_is_not_retried(tmp_path: Path) -> None:
+    run = Recorder({"bootstrap": 78})
+    with pytest.raises(LoginError, match="exit 78"):
         install(_agent(tmp_path), home=tmp_path, uid=501, run=run, platform="darwin")
+    assert [c[1] for c in run.commands] == ["bootout", "print", "bootstrap"]
 
 
 def test_remove_unloads_and_deletes(tmp_path: Path) -> None:
