@@ -69,8 +69,13 @@ def _findings_review(*open_ids: str, closed_ids: tuple[str, ...] = ()) -> dict[s
     return review
 
 
-def _thread(fid: str, *, resolved: bool = False, author: str = "github-actions[bot]",
-            replies: list[dict[str, str]] | None = None) -> dict[str, Any]:
+def _thread(
+    fid: str,
+    *,
+    resolved: bool = False,
+    author: str = "github-actions[bot]",
+    replies: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
     return {
         "resolved": resolved,
         "author": author,
@@ -79,7 +84,9 @@ def _thread(fid: str, *, resolved: bool = False, author: str = "github-actions[b
     }
 
 
-def _comment(body: str, *, author: str = "dev", at: str = "2026-10-17T08:06:00Z") -> dict[str, Any]:
+def _comment(
+    body: str, *, author: str = "dev", at: str = "2026-10-17T08:06:00Z"
+) -> dict[str, Any]:
     return {"body": body, "user": {"login": author}, "created_at": at}
 
 
@@ -302,6 +309,25 @@ def test_invalid_or_legacy_unstructured_findings_do_not_bypass_the_gate() -> Non
     review["body"] += "\nNew findings: 1 medium (0 must-fix, 1 suggestion)"
     gh.review_list = [review]
     assert "ledger is missing or invalid" in _reason(gh)
+
+
+def test_a_urlsafe_unpadded_finding_ledger_is_accepted() -> None:
+    gh = FakeGitHub()
+    review = _findings_review("F1")
+    from_marker = ci_gate.REVIEW_STATE.findall(review["body"])[-1]
+    payload = base64.b64decode(from_marker)
+    urlsafe = base64.urlsafe_b64encode(payload).decode().rstrip("=")
+    review["body"] = review["body"].replace(from_marker, urlsafe)
+    gh.review_list = [review]
+    gh.thread_list = [_thread("F1", resolved=True)]
+    assert _state(gh) == "success"
+
+
+def test_truncated_thread_holds_just_this_pr_without_throwing() -> None:
+    gh = FakeGitHub()
+    gh.thread_list = [{**_thread("F1", resolved=False), "incomplete": True}]
+    assert "comments could not be fully read" in _reason(gh)
+    assert _state(FakeGitHub()) == "success"
 
 
 def test_sweep_rechecks_unanswered_findings_after_a_reply() -> None:
@@ -782,6 +808,36 @@ def test_a_base_change_without_ready_resets_only_an_auto_green_gate() -> None:
     event["changes"] = {"title": {"from": "old"}}
     assert guard(gh, event, REQUIRED, "run") is False
     assert gh.posted == []  # a title or body edit leaves the automatic route's evidence valid
+
+
+def test_review_threads_with_too_many_replies_return_an_incomplete_flag() -> None:
+    class Truncated(GitHub):
+        def call(self, method: str, path: str, body: Any = None) -> Any:
+            return {
+                "data": {
+                    "repository": {
+                        "pullRequest": {
+                            "reviewThreads": {
+                                "pageInfo": {"hasNextPage": False},
+                                "nodes": [{
+                                    "isResolved": False,
+                                    "comments": {
+                                        "pageInfo": {"hasNextPage": True},
+                                        "nodes": [
+                                            {"author": {"login": "github-actions"}, "body": "x"},
+                                        ],
+                                    },
+                                }],
+                            }
+                        }
+                    }
+                }
+            }
+
+    threads = Truncated("o/r", "t").threads(7)
+    assert len(threads) == 1
+    assert threads[0]["incomplete"] is True
+    assert "could not be fully read" in ci_gate.codex_problems(threads)[0]
 
 
 def test_review_threads_are_read_page_by_page() -> None:
