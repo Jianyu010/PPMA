@@ -261,7 +261,8 @@ class SqliteMonetaryBudget(SqliteStoreBase):
             conn.execute("COMMIT")
             return created
         except BaseException:
-            conn.execute("ROLLBACK")
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
             raise
 
     @staticmethod
@@ -274,7 +275,13 @@ class SqliteMonetaryBudget(SqliteStoreBase):
         day_row = conn.execute(
             "SELECT ceiling FROM budget_days WHERE space = ? AND utc_day = ?", (space, day)
         ).fetchone()
-        if dispatch_row != (space, dispatch) or day_row != (daily,):
+        if (
+            dispatch_row is None
+            or day_row is None
+            or str(dispatch_row[0]) != space
+            or int(dispatch_row[1]) != dispatch
+            or int(day_row[0]) != daily
+        ):
             raise MonetaryBudgetConflict("dispatch ownership or ceiling changed")
 
     async def mark_unknown(self, attempt_id: str) -> MoneyReservation:
@@ -321,7 +328,8 @@ class SqliteMonetaryBudget(SqliteStoreBase):
             conn.execute("COMMIT")
             return updated
         except BaseException:
-            conn.execute("ROLLBACK")
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
             raise
 
     async def get(self, attempt_id: str) -> MoneyReservation | None:
@@ -344,16 +352,22 @@ class SqliteMonetaryBudget(SqliteStoreBase):
     def _sync_balance(
         conn: sqlite3.Connection, kind: str, key: str, day: str
     ) -> BudgetBalance | None:
-        if kind == "daily":
+        conn.execute("BEGIN")
+        try:
+            if kind == "daily":
+                row = conn.execute(
+                    "SELECT ceiling FROM budget_days WHERE space = ? AND utc_day = ?", (key, day)
+                ).fetchone()
+                return (
+                    _balance(conn, "space = ? AND utc_day = ?", (key, day), int(row[0]))
+                    if row is not None
+                    else None
+                )
             row = conn.execute(
-                "SELECT ceiling FROM budget_days WHERE space = ? AND utc_day = ?", (key, day)
+                "SELECT ceiling FROM budget_dispatches WHERE dispatch_id = ?", (key,)
             ).fetchone()
-            return (
-                _balance(conn, "space = ? AND utc_day = ?", (key, day), int(row[0]))
-                if row is not None
-                else None
-            )
-        row = conn.execute(
-            "SELECT ceiling FROM budget_dispatches WHERE dispatch_id = ?", (key,)
-        ).fetchone()
-        return _balance(conn, "dispatch_id = ?", (key,), int(row[0])) if row is not None else None
+            return _balance(conn, "dispatch_id = ?", (key,), int(row[0])) if row is not None else None
+
+        finally:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
