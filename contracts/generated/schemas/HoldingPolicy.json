@@ -1,0 +1,88 @@
+{
+  "$defs": {
+    "ActsAs": {
+      "description": "How PPMA's writes appear in the app (ADR-0039 point 7).\n\n``user``: PPMA acts with the user's credential, so its changes look like the user's.\n``own_account``: PPMA has its own identity in the app.",
+      "enum": [
+        "user",
+        "own_account"
+      ],
+      "title": "ActsAs",
+      "type": "string"
+    },
+    "TakeOpenSetting": {
+      "description": "One app's policy in a space: pinned by the owner, or the default.",
+      "properties": {
+        "acts_as": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ActsAs"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How PPMA's writes appear in the app (its manifest), shown to the owner."
+        },
+        "app": {
+          "pattern": "^[a-z][a-z0-9]*$",
+          "title": "App",
+          "type": "string"
+        },
+        "pinned": {
+          "description": "The owner set it; otherwise it is the default.",
+          "title": "Pinned",
+          "type": "boolean"
+        },
+        "set_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Set At"
+        },
+        "take_open": {
+          "title": "Take Open",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "app",
+        "take_open",
+        "pinned"
+      ],
+      "title": "TakeOpenSetting",
+      "type": "object"
+    }
+  },
+  "description": "``GET /v0/spaces/{space}/holding``: every registered app's policy, and the default.",
+  "properties": {
+    "apps": {
+      "items": {
+        "$ref": "#/$defs/TakeOpenSetting"
+      },
+      "title": "Apps",
+      "type": "array"
+    },
+    "default_take_open": {
+      "default": true,
+      "title": "Default Take Open",
+      "type": "boolean"
+    },
+    "space": {
+      "title": "Space",
+      "type": "string"
+    }
+  },
+  "required": [
+    "space"
+  ],
+  "title": "HoldingPolicy",
+  "type": "object"
+}

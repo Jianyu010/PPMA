@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from ppma.core.asking import Cost
+from ppma.core.commander.holding import HoldChange
 from ppma.core.commander.plans import Plan, PlanOp
 from ppma.core.commander.work import WorkRecord
 from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
@@ -47,6 +48,9 @@ class CommandProposal:
     flow_pending: tuple[tuple[str, str, str], ...] = ()
     """``(label, target, command type)`` of each command held because the owner has not decided
     whether the label may reach the target (ADR-0033): the facade records them as pending."""
+    holds: tuple[HoldChange, ...] = ()
+    """Rule 15's changes to holder records (ADR-0039): the facade commits them with the issued
+    commands' ids."""
 
     @property
     def acts(self) -> bool:

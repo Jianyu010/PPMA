@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from ppma.core.asking import now_block
 from ppma.core.commander import prompts
 from ppma.core.commander.asked import PastAsk, past_asks, recent
+from ppma.core.commander.holding import TAKE_OPEN_PREFIX
 from ppma.core.commander.plan_ops import load_plans
 from ppma.core.commander.plans import Plan
 from ppma.core.commander.tools import load_manifests, render_tools
@@ -88,6 +89,8 @@ class SpaceView:
     ``None`` when the stream records were not read, so TOOLS marks no app."""
     asked: tuple[PastAsk, ...] = ()
     """Every finished ``ui.ask`` of the space, newest first (#690); ``recent`` picks the window."""
+    take_open: dict[str, bool] = field(default_factory=dict)
+    """Per app, the owner's pinned ``take_open`` (ADR-0039 point 7); unpinned apps default."""
 
     @property
     def labeller(self) -> Labeller:
@@ -142,7 +145,16 @@ async def view(state: StateReader, registry: PluginRegistry, space: str) -> Spac
             for row in await state.list(space, prefix=STREAMS_PREFIX)
         },
         asked=past_asks(every.values()),
+        take_open=await load_take_open(state, space),
     )
+
+
+async def load_take_open(state: StateReader, space: str) -> dict[str, bool]:
+    """The owner's pinned ``take_open`` per app of ``space`` (ADR-0039 point 7)."""
+    return {
+        row.key.removeprefix(TAKE_OPEN_PREFIX): bool(row.value.get("take_open"))
+        for row in await state.list(space, prefix=TAKE_OPEN_PREFIX)
+    }
 
 
 def decide_blocks(

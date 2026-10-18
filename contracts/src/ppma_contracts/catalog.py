@@ -23,6 +23,7 @@ from ppma_contracts.flow import (
     LabelSetting,
     PendingFlow,
 )
+from ppma_contracts.holding import HoldingPolicy, TakeOpenRequest, TakeOpenSetting
 from ppma_contracts.ingest import IngestResult, MessageBatch
 from ppma_contracts.manifest import (
     AppManifest,
@@ -123,4 +124,8 @@ SCHEMA_MODELS: tuple[type[BaseModel], ...] = (
     LabelSetting,
     PendingFlow,
     FlowPolicy,
+    # holding.py — who may take open work (docs/contract.md §8, ADR-0039)
+    TakeOpenRequest,
+    TakeOpenSetting,
+    HoldingPolicy,
 )

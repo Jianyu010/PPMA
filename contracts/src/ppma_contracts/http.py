@@ -24,6 +24,7 @@ from ppma_contracts.flow import (
     LabelRequest,
     LabelSetting,
 )
+from ppma_contracts.holding import HoldingPolicy, TakeOpenRequest, TakeOpenSetting
 from ppma_contracts.ingest import IngestResult, MessageBatch
 from ppma_contracts.manifest import AppManifest, ManifestReceipt
 from ppma_contracts.memory import MemoryView, MemoryViewList
@@ -203,6 +204,25 @@ ROUTES: tuple[Route, ...] = (
         summary="Set the sensitivity label of an event type in this space; owner only.",
         request_model=LabelRequest,
         response_model=LabelSetting,
+        status_code=200,
+        errors=(401, 403, 422),
+    ),
+    Route(
+        method="GET",
+        path="/v0/spaces/{space}/holding",
+        operation_id="get_holding_policy",
+        summary="Read whether PPMA may take open work, per registered app; owner only.",
+        response_model=HoldingPolicy,
+        status_code=200,
+        errors=(401, 403),
+    ),
+    Route(
+        method="PUT",
+        path="/v0/spaces/{space}/holding/{app}",
+        operation_id="set_take_open",
+        summary="Pin whether PPMA may claim work nobody holds in an app (teammate/delegate).",
+        request_model=TakeOpenRequest,
+        response_model=TakeOpenSetting,
         status_code=200,
         errors=(401, 403, 422),
     ),

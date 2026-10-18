@@ -90,7 +90,7 @@ BUILTIN_CATEGORIES: tuple[Category, ...] = (
             "Alex Sat 14:00; problem set due Fri.* Not an aim (`goal`) or something already done "
             "(`episode`)."
         ),
-        identity_hint=("owner", "what"),
+        identity_hint=("work", "owner", "what"),
         default_tier=Tier.SITUATION,
     ),
     Category(

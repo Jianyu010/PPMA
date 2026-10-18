@@ -10,6 +10,10 @@ Additive (ADR-0039, PPMA#732): who holds the work.
 - `ToolDecl.holding` (optional `claim | release`): a tool that claims a piece of work for PPMA
   or releases it; its `effect` is never `none`.
 - `AppManifest.acts_as` (`user`, default, or `own_account`): how PPMA's writes appear in the app.
+- Owner-only routes (ADR-0039 point 7, PPMA#733): `GET /v0/spaces/{space}/holding` →
+  `HoldingPolicy{space, default_take_open, apps[TakeOpenSetting]}`; `PUT
+  /v0/spaces/{space}/holding/{app}` (`TakeOpenRequest{take_open}` → `TakeOpenSetting{app,
+  take_open, pinned, set_at?, acts_as?}`). An app token gets 403.
 - `AppManifest.ui_commands` (optional list of `ui.*` types, PPMA#738): the standard `ui.*`
   commands the app shows its user. Absent means all of them, as before; PPMA sends an app no
   `ui.*` it does not list. Additive.
