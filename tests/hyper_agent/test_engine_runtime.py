@@ -285,6 +285,13 @@ async def test_explicit_cli_logout_revokes_previous_success_and_recovers(
         ("codex", 0, b"Not logged in\n", b"", (False, "codex is not logged in")),
         (
             "codex",
+            0,
+            b"Error: Not logged in - run codex login",
+            b"",
+            (False, "codex is not logged in"),
+        ),
+        (
+            "codex",
             1,
             b"",
             b"Error checking login status: unreadable config",
@@ -304,11 +311,13 @@ async def test_explicit_cli_logout_revokes_previous_success_and_recovers(
             b"Transient auth subprocess failure",
             (False, "CLI login check unavailable or failed"),
         ),
+        ("codex", 0, b"Logged in using ChatGPT", b"", (True, None)),
         ("opencode", 0, b"10 credentials", b"", (True, None)),
+        ("opencode", 0, b"100 credentials", b"", (True, None)),
         (
             "opencode",
-            0,
-            b"",
+            1,
+            b"error: no credentials file found",
             b"",
             (False, "CLI login check unavailable or failed"),
         ),
@@ -319,13 +328,20 @@ async def test_explicit_cli_logout_revokes_previous_success_and_recovers(
             b"",
             (False, "No authenticated opencode provider"),
         ),
-        ("codex", 1, b"NOT LOGGED IN!\n", b"", (False, "codex is not logged in")),
         (
             "codex",
             1,
             b"Error checking if not logged in",
             b"",
             (False, "CLI login check unavailable or failed"),
+        ),
+        ("codex", 1, b"NOT LOGGED IN!\n", b"", (False, "codex is not logged in")),
+        (
+            "claude-code",
+            0,
+            b"",
+            b'{"loggedIn":false}\n',
+            (False, "claude is not logged in"),
         ),
         (
             "claude-code",
@@ -334,22 +350,7 @@ async def test_explicit_cli_logout_revokes_previous_success_and_recovers(
             b"",
             (False, "claude is not logged in"),
         ),
-        ("opencode", 0, b"100 credentials", b"", (True, None)),
-        (
-            "opencode",
-            1,
-            b"error: no credentials file found",
-            b"",
-            (False, "CLI login check unavailable or failed"),
-        ),
-        (
-            "claude-code",
-            0,
-            b"",
-            b'{"loggedIn":false}\n',
-            (False, "claude is not logged in"),
-        ),
-        ("codex", 0, b"Logged in using ChatGPT", b"", (True, None)),
+        ("opencode", 0, b"", b"", (False, "CLI login check unavailable or failed")),
     ],
 )
 def test_cli_login_status_only_claims_logout_from_explicit_evidence(
@@ -382,7 +383,7 @@ def test_cli_login_status_only_claims_logout_from_explicit_evidence(
 async def test_inconclusive_cli_status_failure_preserves_verified_connection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: Kind
 ) -> None:
-    """A status-command error cannot override a previously successful real ask."""
+    """A status-command failure cannot override a previously successful real ask."""
     from ppma.bootstrap import engine_runtime
 
     manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())

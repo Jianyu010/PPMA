@@ -103,16 +103,20 @@ def _cli_ready(kind: str, hidden: Path) -> tuple[bool, str | None]:
         )
     except (OSError, subprocess.TimeoutExpired, SandboxUnavailable):
         return False, "CLI login check unavailable or timed out"
-    # A standalone status line or structured response is definitive; generic
-    # status-command failures cannot erase a recently verified model call.
+    # Only a well-defined status line or structured response may revoke a
+    # real, verified CLI call; a status-command error is merely inconclusive.
     logged_out_line = any(
-        line.strip().lower().rstrip(b".!") == b"not logged in"
+        re.fullmatch(
+            rb"(?:error:\s*)?not logged in(?:[.!]|\s+-\s+run codex login)?",
+            line.strip(),
+            flags=re.IGNORECASE,
+        )
         for stream in (result.stdout, result.stderr)
         for line in stream.splitlines()
     )
     if kind == "claude-code":
-        # Warnings may precede the JSON status; parse complete JSON or one
-        # JSON line without inferring a logout from an arbitrary error.
+        # Accept machine-readable logout on either stream, including a JSON
+        # line after diagnostics, but never infer logout from an exit code.
         for stream in (result.stdout, result.stderr):
             for payload in (stream, *stream.splitlines()):
                 try:
@@ -127,15 +131,14 @@ def _cli_ready(kind: str, hidden: Path) -> tuple[bool, str | None]:
         return False, "codex is not logged in"
     if kind == "opencode":
         listed = result.stdout.decode("utf-8", errors="replace").strip().lower()
-        # Only a complete, affirmative no-credentials status counts: neither
-        # "10 credentials" nor "error: no credentials file found" is a logout.
+        # Match a complete no-credentials status, not "10 credentials" or
+        # "error: no credentials file found".
         if any(
             re.fullmatch(r"(?:0|no) credentials[.!]?", line.strip())
             for line in listed.splitlines()
         ):
             return False, "No authenticated opencode provider"
         if not listed:
-            # Empty stdout is inconclusive, even when the exit code is zero.
             return False, "CLI login check unavailable or failed"
     if result.returncode != 0:
         return False, "CLI login check unavailable or failed"
