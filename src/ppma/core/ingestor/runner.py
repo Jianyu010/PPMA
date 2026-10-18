@@ -2,7 +2,8 @@
 
 ``Runner`` holds the injected pieces (state reader, ``Asks``, registry, clock, ids, threshold)
 and the one step every path ends with: apply the pending verb applications on the working copy,
-run the rule 2 fallback and rule 12's marking (#262), build the proposal. ``ingestor``,
+run rule 14 (#691: the user's newer word supersedes, one entry per thing said), the rule 2
+fallback and rule 12's marking (#262), build the proposal. ``ingestor``,
 ``batch`` and ``trim`` each put their stages in front of it; ``Ingestor.reapply`` runs it again
 on fresh entries from a proposal's replay, with no model call.
 """
@@ -25,6 +26,7 @@ from ppma.core.ingestor.applying import (
 )
 from ppma.core.ingestor.proposal import Replay, SurfaceProposal, build
 from ppma.core.ingestor.surfaces import Surfaces, Thresholds, load, load_open_work
+from ppma.core.ingestor.user_words import merge_restatements, supersede_contradicted, user_actors
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.categories import Category
 from ppma.core.surface.entry import Entries
@@ -152,6 +154,10 @@ class Runner:
             ids=self.ids,
         )
         lines = [*replay.notes, *applications.lines()]
+        for actor in user_actors([item.actor for item in replay.pending]):
+            # Rule 14 (#691): the user's newer word replaces what it contradicts, once.
+            lines.extend(supersede_contradicted(surfaces.entries, surfaces.before, actor))
+            lines.extend(merge_restatements(surfaces.entries, surfaces.before, actor))
         if replay.fallback is not None:
             message, actor = replay.fallback
             entry = user_request_fallback(surfaces.entries, message, actor, ids=self.ids, now=now)

@@ -151,7 +151,42 @@ async def test_rule_2_a_user_request_is_answered_when_every_stage_is_empty(
         await v0.post(app, v0.event("user.request", app="notes", payload={"text": "call mum"}))
         seen = await v0.stream_until(app, lambda m: m.type == UI_NOTIFY)
         assert seen[-1].target == "notes"
-        assert any("call mum" in text for text in await v0.about_me_texts(app))
+        decide = v0.requests_for(agent, "command.decide")[0]
+        surface = next(b.content for b in decide.context if b.label == "SURFACE_EXTERNAL")
+        assert "call mum" in surface
+        # Rule 14 (#691): answered, the request leaves the surface and ``about_me``.
+        assert not any("call mum" in text for text in await v0.about_me_texts(app))
+        (episode,) = (await _entries_by_text(app)).values()
+        assert episode["lifecycle"]["state"] == "retired"
+        assert episode["lifecycle"]["reason"].startswith("answered by decision ")
+
+
+@pytest.mark.anyio
+async def test_rule_14_a_question_is_not_answered_again_on_the_next_wake(
+    tmp_path: Path,
+) -> None:
+    """The owner's case (#691): a question asked once must not ride along in every later wake,
+    where the Commander would answer it again like a recurring job."""
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract(),
+            "ingest.jurisdiction": v0.NO_VERBS,
+            "command.decide": _notify_in_view,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(
+            app, v0.event("user.request", app="notes", payload={"text": "any actionable items?"})
+        )
+        await v0.stream_until(app, lambda m: m.type == UI_NOTIFY)
+        await v0.post(app, v0.event("user.request", app="notes", payload={"text": "and lunch?"}))
+        await v0.wait_for(lambda: len(v0.requests_for(agent, "command.decide")) >= 2)
+        first, later = v0.requests_for(agent, "command.decide")[:2]
+        assert "any actionable items?" in _contents([first])
+        assert "and lunch?" in _contents([later])
+        assert "any actionable items?" not in _contents([later])
 
 
 # ---------------------------------------------------------------- rule 3
@@ -933,9 +968,10 @@ async def test_a_user_request_surfaces_even_when_extraction_fails_for_good(tmp_p
         await v0.post(app, v0.event("user.request", payload={"text": "call my dentist"}))
         seen = await v0.stream_until(app, lambda m: m.type == UI_NOTIFY)
         assert seen[-1].target == "notes"
-        about_me = await v0.about_me(app)
-        assert about_me is not None
-        assert any("call my dentist" in s.text for s in about_me.statements)
+        decide = v0.requests_for(agent, "command.decide")[0]
+        assert "call my dentist" in _contents([decide]), "the Commander saw the request"
+        texts = await _entries_by_text(app)
+        assert texts["User asked: call my dentist"]["lifecycle"]["state"] == "retired"
         decisions = await v0.records(app, "decisions/")
         failed = [
             d
