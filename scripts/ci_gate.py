@@ -461,7 +461,8 @@ def review_finding_problems(
                 continue
             if str(comment.get("created_at") or "") < since:
                 continue
-            answered.update(fid.upper() for fid in FINDING_REPLY.findall(str(comment.get("body") or "")))
+            matches = FINDING_REPLY.findall(str(comment.get("body") or ""))
+            answered.update(fid.upper() for fid in matches)
     missing = sorted(outstanding - answered, key=lambda fid: int(fid[1:]))
     return (
         [f"{len(missing)} unanswered OpenCode finding(s): {', '.join(missing[:8])}; "
