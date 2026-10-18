@@ -21,6 +21,14 @@ from typing import Any
 
 ALLOWED_TYPES = frozenset({"type/bug", "type/perf"})
 ALLOWED_SIZES = frozenset({"size/s", "size/m"})
+ALLOWED_SOURCES = frozenset({
+    "source/incidental", "source/planned", "source/review", "source/ci", "source/user",
+    "source/nightly", "source/weekly", "source/biweekly", "source/routine",
+})
+ALLOWED_AREAS = frozenset({
+    "area/api", "area/runtime", "area/missions", "area/hyper-agent",
+    "area/connectors", "area/desktop",
+})
 ALLOWED_PRIORITIES = ("priority/high", "priority/medium", "priority/low")
 DENIED_AREAS = frozenset({"area/core", "area/contracts", "area/bridge", "area/storage"})
 STOP_STATUSES = frozenset(
@@ -84,6 +92,9 @@ def assess(issue: dict[str, Any]) -> Decision:
             reject(f"missing-{axis}")
         elif len(selected) != len(set(selected)):
             reject(f"duplicate-{axis}")
+    sources = {n for n in names if n.startswith("source/")}
+    if sources and not sources <= ALLOWED_SOURCES:
+        reject("source-out-of-policy")
     types = {n for n in names if n.startswith("type/")}
     if types and not types <= ALLOWED_TYPES:
         reject("type-out-of-policy")
@@ -98,6 +109,8 @@ def assess(issue: dict[str, Any]) -> Decision:
         reject("area-must-be-specific")
     if areas & DENIED_AREAS:
         reject("sensitive-area")
+    if areas and not areas <= (ALLOWED_AREAS | DENIED_AREAS):
+        reject("area-out-of-policy")
     if any(n.startswith("agent/") and n not in {"agent/ok", "agent/human-only"} for n in names):
         reject("unknown-agent-policy")
 
@@ -115,7 +128,7 @@ def assess(issue: dict[str, Any]) -> Decision:
         target = headings.get("target", "")
         metric = (
             r"\b\d+(?:\.\d+)?\s*"
-            r"(?:ms|s|sec|seconds|us|req/s|requests/s|%|mb|gb|mib|gib|tokens/s|ops/s)\b"
+            r"(?:(?:ms|s|sec|seconds|us|req/s|requests/s|mb|gb|mib|gib|tokens/s|ops/s)\b|%)"
         )
         if not re.search(metric, baseline, re.I) or not re.search(metric, target, re.I):
             reject("missing-measured-baseline-or-target")
