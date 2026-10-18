@@ -2,6 +2,7 @@
 
 import asyncio
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -390,3 +391,70 @@ async def test_account_routes_start_a_sign_in_and_read_its_status() -> None:
         body=json.dumps({"account": "personal", "test_account": False}).encode(),
     )
     assert undeclared.status == 422
+
+
+@pytest.mark.anyio
+async def test_folder_routes_reach_the_bridge_with_the_path_in_the_body() -> None:
+    """*Repositories* on the Git & GitHub card lists, adds and removes folders (#663)."""
+    import json
+
+    import httpx
+    from fastapi import FastAPI
+
+    from ppma.api.apps import apps_router
+    from ppma.api.bridge_proxy import BridgeProxy
+
+    async def endpoint() -> tuple[str, str]:
+        return "http://127.0.0.1:8787", "test-management-key"
+
+    folders = ["/repos/one"]
+    seen: list[tuple[str, str]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path))
+        assert "X-PPMA-Owner-Token" not in request.headers
+        if request.url.path.startswith("/apps/gcal/"):
+            return httpx.Response(404, json={"detail": "no such route"})
+        if request.method == "POST":
+            path = json.loads(request.content)["path"]
+            if request.url.path.endswith("/remove"):
+                if path not in folders:
+                    return httpx.Response(404, json={"detail": "daemon text"})
+                if len(folders) == 1:
+                    return httpx.Response(409, json={"detail": "daemon text"})
+                folders.remove(path)
+            elif path == "/plain":
+                return httpx.Response(422, json={"detail": "daemon text"})
+            else:
+                folders.append(path)
+        return httpx.Response(200, json={"label": "Repositories", "folders": list(folders)})
+
+    app = FastAPI()
+    app.include_router(
+        apps_router(BridgeProxy(endpoint, transport=httpx.MockTransport(respond)), [])
+    )
+    local = {"host": "localhost", "content-type": "application/json"}
+
+    async def post(path: str, folder: str) -> Any:
+        body = json.dumps({"path": folder}).encode()
+        return await helpers.request(app, "POST", path, headers=local, body=body)
+
+    listed = await helpers.request(app, "GET", "/_local/apps/code/folders", headers=local)
+    assert listed.json() == {"label": "Repositories", "folders": ["/repos/one"]}
+    added = await post("/_local/apps/code/folders", "/repos/two")
+    assert added.json()["folders"] == ["/repos/one", "/repos/two"]
+    plain = await post("/_local/apps/code/folders", "/plain")
+    assert plain.status == 422
+    assert plain.json()["detail"] == "That folder is not a Git work tree (it has no .git)."
+    removed = await post("/_local/apps/code/folders/remove", "/repos/one")
+    assert removed.json()["folders"] == ["/repos/two"]
+    unknown = await post("/_local/apps/code/folders/remove", "/nope")
+    assert unknown.json()["detail"] == "That folder is not watched."
+    last = await post("/_local/apps/code/folders/remove", "/repos/two")
+    assert last.status == 409
+    assert "daemon text" not in last.json()["detail"]
+    none = await helpers.request(app, "GET", "/_local/apps/gcal/folders", headers=local)
+    assert none.status == 404
+    assert none.json()["detail"] == "This app has no folders PPMA can change."
+    assert ("POST", "/apps/code/folders/remove") in seen
+    assert all("/repos" not in path for _, path in seen)

@@ -497,6 +497,12 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .detail-head { display: flex; align-items: center; gap: 14px; margin-top: 10px; }
 .detail-head .sub-title { margin: 0 0 2px; }
 .detail-line { color: var(--muted); }
+.folders { margin: 0 0 22px; }
+.folder-list { list-style: none; margin: 8px 0; padding: 0; }
+.folder-list li { justify-content: space-between; min-width: 0; }
+.folder-list code { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+.folders input { flex: 1; min-width: 0; }
+.folders .hint { margin-top: 8px; }
 .facts { display: grid; grid-template-columns: 140px 1fr; gap: 8px 12px; margin: 18px 0 22px; font-size: 14px; }
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; }

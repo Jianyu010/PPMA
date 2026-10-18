@@ -17,6 +17,8 @@ from ppma_bridge.models import (
     AppLink,
     ConnectorOffer,
     DownloadState,
+    FolderRequest,
+    Folders,
     LinkRequest,
 )
 from ppma_bridge.service import BridgeService
@@ -94,6 +96,22 @@ def create_host(
     ) -> Response:
         await service.unlink(app_id, local_url(ppma_url), owner)
         return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+    # A linked app's watched folders (#663): the bridge holds its pairing key, PPMA does not.
+    @app.get("/apps/{app_id}/folders")
+    async def folders(app_id: AppId, response: Response) -> Folders:
+        response.headers["Cache-Control"] = "no-store"
+        return await service.folders(app_id)
+
+    @app.post("/apps/{app_id}/folders")
+    async def add_folder(app_id: AppId, body: FolderRequest, response: Response) -> Folders:
+        response.headers["Cache-Control"] = "no-store"
+        return await service.add_folder(app_id, body)
+
+    @app.post("/apps/{app_id}/folders/remove")
+    async def remove_folder(app_id: AppId, body: FolderRequest, response: Response) -> Folders:
+        response.headers["Cache-Control"] = "no-store"
+        return await service.remove_folder(app_id, body)
 
     if installer is not None:
         # The owner adds connectors this install offers (#543); a name, never a path or a URL.

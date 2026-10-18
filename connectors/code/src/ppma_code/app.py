@@ -2,7 +2,8 @@
 
 ``app.py`` owns what the SDK cannot: the polling loop that turns :class:`~ppma_code.sensor.Sensor`
 changes into queued events, one import session on the first report, and the confirmation loop that
-shows an asked command once and forwards the answer. It registers the three tools on the App SDK's
+shows an asked command once and forwards the answer. :meth:`CodeApp.set_repos` changes the
+watched repositories while it runs (#663). It registers the three tools on the App SDK's
 runtime, which owns policy, expiry, the outbox and the single ``command.outcome`` per command.
 """
 
@@ -11,6 +12,7 @@ import json
 import logging
 from collections.abc import Callable
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from ppma_bridge.sdk import (
@@ -90,7 +92,10 @@ class CodeApp:
         self.poll_seconds = poll_seconds
         self._shown: set[str] = set()
         self._later = Snooze()
+        self._generation = 0
+        """Bumped by every repository edit; a poll that overlapped one is dropped and redone."""
         self._load()
+        self._save_repos()
         runtime.tool(f"{APP}.draft_review_comment")(self.draft_review_comment)
         runtime.tool(f"{APP}.discard_draft_review")(self.discard_draft_review)
         runtime.tool(f"{APP}.pr_status")(self.pr_status)
@@ -113,6 +118,21 @@ class CodeApp:
             tools_raw = _read(conn, TOOLS_KEY)
             if tools_raw is not None and self.tools is not None:
                 self.tools.load(json.loads(tools_raw))
+
+    def _save_repos(self, repos: list[Path] | None = None) -> None:
+        """Track ``repos`` (the sensor's own by default) and save its state."""
+        self.sensor.track(self.sensor.repos if repos is None else repos, from_now=not self.first)
+        with self.runtime.transaction() as conn:
+            _write(conn, SENSOR_KEY, json.dumps(self.sensor.dump()))
+
+    def set_repos(self, repos: list[Path]) -> None:
+        """Watch ``repos`` from the next poll on; a new one is sensed from now, not its history.
+
+        Before the first report a new one joins the history import instead. A poll still in
+        flight when this runs commits nothing (its cursors predate the change) and is redone.
+        """
+        self._generation += 1
+        self._save_repos(repos)
 
     # ---------------------------------------------------------------- tools
 
@@ -173,7 +193,11 @@ class CodeApp:
         """
         first = self.first
         now = self.clock.now()
+        generation = self._generation
         changes, adopt = await self.sensor.observe(first)
+        if generation != self._generation:
+            logger.info("The repositories changed during the poll; polling again next time.")
+            return 0
         before = self.sensor.dump()
         try:
             self._commit(first, now, changes, adopt)

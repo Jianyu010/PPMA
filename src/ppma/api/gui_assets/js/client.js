@@ -292,6 +292,23 @@ export const apps = {
       () => call("DELETE", `/_local/apps/${encodeURIComponent(appId)}`),
       () => preview.apps.unlink(appId),
     ).then(appsChanged),
+  // Folders { label, folders: string[] }: what a linked app watches (the code connector's
+  // repositories, #663). A 404 means it has none PPMA can change; a preview has none. Paths travel
+  // in the body, never in the URL.
+  folders: (appId) =>
+    live("apps", () => call("GET", `/_local/apps/${encodeURIComponent(appId)}/folders`), () => null),
+  addFolder: (appId, path) =>
+    live(
+      "apps",
+      () => call("POST", `/_local/apps/${encodeURIComponent(appId)}/folders`, { path }),
+      () => null,
+    ),
+  removeFolder: (appId, path) =>
+    live(
+      "apps",
+      () => call("POST", `/_local/apps/${encodeURIComponent(appId)}/folders/remove`, { path }),
+      () => null,
+    ),
 };
 
 // ------------------------------------------------------------------ connectors (bridge, #543)

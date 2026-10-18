@@ -14,6 +14,8 @@ from ppma.api.app_links import (
     AppLink,
     ConnectorOffer,
     DownloadState,
+    FolderRequest,
+    Folders,
     LinkRequest,
 )
 from ppma.api.bridge_proxy import BridgeError, local_url
@@ -43,6 +45,15 @@ class Connectors(Protocol):
     async def remove_connector(self, app_id: str) -> None: ...
     async def account(self, app_id: str) -> AccountStatus: ...
     async def connect_account(self, app_id: str, request: AccountRequest) -> AccountStatus: ...
+
+
+@runtime_checkable
+class AppFolders(Protocol):
+    """The folders a linked app watches, changed from the GUI (#663)."""
+
+    async def folders(self, app_id: str) -> Folders: ...
+    async def add_folder(self, app_id: str, folder: FolderRequest) -> Folders: ...
+    async def remove_folder(self, app_id: str, folder: FolderRequest) -> Folders: ...
 
 
 def apps_router(
@@ -112,6 +123,30 @@ def apps_router(
         except BridgeError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
         return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+    if isinstance(service, AppFolders):
+        watched = service
+
+        @router.get("/_local/apps/{app_id}/folders")
+        async def folders(app_id: AppId) -> Folders:
+            try:
+                return await watched.folders(app_id)
+            except BridgeError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+
+        @router.post("/_local/apps/{app_id}/folders")
+        async def add_folder(app_id: AppId, body: FolderRequest) -> Folders:
+            try:
+                return await watched.add_folder(app_id, body)
+            except BridgeError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+
+        @router.post("/_local/apps/{app_id}/folders/remove")
+        async def remove_folder(app_id: AppId, body: FolderRequest) -> Folders:
+            try:
+                return await watched.remove_folder(app_id, body)
+            except BridgeError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
 
     if isinstance(service, Connectors):
         connectors = service

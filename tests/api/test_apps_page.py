@@ -114,3 +114,32 @@ def test_a_sign_in_the_bridge_stops_answering_for_is_shown_unreachable() -> None
         "removable": [True, True, True],
         "waitingRemovable": False,
     }
+
+
+FOLDER_SCRIPT = """
+globalThis.window = { location: { search: "" } };
+const { chooseFolder } = await import(__APPS__);
+const picker = (answer) => ({ pickFolder: async () => answer });
+console.log(JSON.stringify([
+  await chooseFolder(picker("/Users/me/repo"), "ignored"),
+  await chooseFolder(picker(null), "/typed"),
+  await chooseFolder(undefined, "  /typed/repo  "),
+  await chooseFolder({}, "   "),
+]));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_a_folder_comes_from_the_desktop_picker_else_the_typed_path() -> None:
+    """#663: the desktop app picks a folder; a browser types one; cancelling adds nothing."""
+    script = FOLDER_SCRIPT.replace("__APPS__", json.dumps((ASSETS / "js" / "apps.js").as_uri()))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == ["/Users/me/repo", None, "/typed/repo", None]

@@ -45,7 +45,8 @@ class Entry:
     occurred_at: datetime
 
 
-def _gitdir(root: Path) -> Path | None:
+def gitdir(root: Path) -> Path | None:
+    """The repository's common Git directory, or ``None`` when ``root`` is no Git work tree."""
     dot = root / ".git"
     if dot.is_dir():
         return dot
@@ -62,12 +63,12 @@ def _gitdir(root: Path) -> Path | None:
 
 def logs(root: Path) -> list[Log]:
     """The reflogs of a repo and all its worktrees (a linked worktree's path finds its repo)."""
-    gitdir = _gitdir(root)
-    if gitdir is None:
+    common = gitdir(root)
+    if common is None:
         return []
-    repo = gitdir.parent.name
-    found = [Log(repo, "main", gitdir / "logs" / "HEAD", gitdir / "HEAD")]
-    worktrees = gitdir / "worktrees"
+    repo = common.parent.name
+    found = [Log(repo, "main", common / "logs" / "HEAD", common / "HEAD")]
+    worktrees = common / "worktrees"
     if worktrees.is_dir():
         for tree in sorted(worktrees.iterdir()):
             found.append(Log(repo, tree.name, tree / "logs" / "HEAD", tree / "HEAD"))
