@@ -2,7 +2,9 @@
 
 The Core decides whether to send ``ui.*``; this lists what the feed apps confirmed
 (``core.feed``) and the PPMA app's own questions. Answers and dismissals go to the ``inbox``
-app (``api.inbox``, #599), which reports them as ``command.outcome`` like any app.
+app (``api.inbox``, #599), which reports them as ``command.outcome`` like any app. The request
+box (``POST /_local/requests``, #653) has the same app post the owner's text as a
+``user.request``.
 """
 
 import asyncio
@@ -18,7 +20,7 @@ from fastapi.responses import StreamingResponse
 from ppma.api.inbox import Inbox, NotOpen, UnfitAnswer
 from ppma.api.local import LOCAL_SPACE
 from ppma.core.views import Views
-from ppma_contracts.standard import UiAskResult
+from ppma_contracts.standard import UiAskResult, UserRequestPayload
 
 FEED_REFRESH_SECONDS = 2.0
 
@@ -149,5 +151,14 @@ def feed_router(
         except NotOpen as exc:
             raise HTTPException(status_code=409, detail="This question is closed.") from exc
         return item | {"status": "dismissed"}
+
+    @router.post("/_local/requests", status_code=202)
+    async def request(body: UserRequestPayload) -> dict[str, Any]:
+        if inbox is None:
+            raise HTTPException(status_code=409, detail="This server has no PPMA inbox.")
+        if not body.text.strip():
+            raise HTTPException(status_code=422, detail="Say what PPMA should do.")
+        message = await inbox.request(body.model_copy(update={"text": body.text.strip()}))
+        return {"id": message.id, "text": message.payload["text"]}
 
     return router

@@ -14,11 +14,12 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
   const drafts = new Map(); // id -> free-text answer being typed, so redraws don't lose it
   const errors = new Map(); // id -> why the last answer/dismiss failed
   let shown = null; // the item list last drawn, as JSON
+  const asking = { draft: "", sending: false, note: null, failed: false }; // the request box (#653)
 
   const draw = () => {
     // Keep the caret in a free-text answer across a redraw.
     const focused = document.activeElement?.dataset?.draft ?? null;
-    fill(root, header(), notice, body()); // notice: what PPMA set aside (#530), kept across redraws
+    fill(root, header(), requestBox(), notice, body()); // notice: what PPMA set aside (#530), kept across redraws
     if (focused) {
       const input = root.querySelector(`input[data-draft="${CSS.escape(focused)}"]`);
       input?.focus();
@@ -46,6 +47,55 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
             : "You're all caught up.",
       ),
     );
+  };
+
+  // The owner asks PPMA to act (#653): the text goes in as a user.request from the PPMA app, so
+  // PPMA's acknowledgement and replies come back here as cards.
+  const requestBox = () => {
+    const input = h("input", {
+      class: "input",
+      type: "text",
+      placeholder: "Ask PPMA to do something…",
+      "aria-label": "Ask PPMA",
+      value: asking.draft,
+      disabled: asking.sending,
+      dataset: { draft: "__request" },
+      oninput: (event) => {
+        asking.draft = event.target.value;
+      },
+    });
+    return h(
+      "form",
+      {
+        class: "request-box",
+        onsubmit: (event) => {
+          event.preventDefault();
+          const text = asking.draft.trim();
+          if (text && !asking.sending) sendRequest(text);
+        },
+      },
+      h("div", { class: "request-row" }, input, h("button", { class: "btn btn-primary", type: "submit", disabled: asking.sending }, asking.sending ? "Sending…" : "Ask")),
+      asking.note && h("p", { class: asking.failed ? "message error" : "fineprint" }, asking.note),
+    );
+  };
+
+  const sendRequest = async (text) => {
+    asking.sending = true;
+    asking.note = null;
+    draw();
+    try {
+      const sent = await feed.ask(text);
+      asking.draft = "";
+      asking.failed = false;
+      asking.note = sent?.preview
+        ? "Preview: not sent. Open PPMA from its desktop app to ask it."
+        : "Sent. PPMA's answer will show up here.";
+    } catch (error) {
+      asking.failed = true;
+      asking.note = `Not sent: ${error?.message ?? error}`;
+    }
+    asking.sending = false;
+    await refresh();
   };
 
   const body = () => {
