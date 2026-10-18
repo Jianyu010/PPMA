@@ -128,7 +128,11 @@ def _cli_models(kind: str, hidden: Path) -> tuple[list[str], str]:
         child.wait(timeout=HEALTH_CLI_TIMEOUT)
     except subprocess.TimeoutExpired:
         child.terminate()
-        child.wait()
+        try:
+            child.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
         return [], "Model listing unavailable or timed out"
     finally:
         reader.join(timeout=1)
