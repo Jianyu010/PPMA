@@ -243,6 +243,20 @@ async def test_cli_callback_error_remains_fatal_if_runner_swallows_it() -> None:
         await agent.ask(_request())
 
 
+@pytest.mark.parametrize("kind", ["codex", "opencode"])
+def test_cli_untyped_diagnostic_frames_do_not_break_a_valid_answer(
+    kind: Literal["codex", "opencode"],
+) -> None:
+    """Ignore benign untyped frames without losing malformed-type rejection."""
+    ending = (
+        b'{"type":"item.completed","item":{"type":"agent_message","text":"OK"}}'
+        b'\n{"type":"turn.completed"}'
+        if kind == "codex"
+        else b'{"type":"text","part":{"text":"OK"}}'
+    )
+    assert parse_events(kind, b'{}\n{"type":null}\n' + ending)[0] == "OK"
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("kind", ["codex", "opencode"])
 @pytest.mark.parametrize(
