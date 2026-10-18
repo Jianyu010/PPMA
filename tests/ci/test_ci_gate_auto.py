@@ -5,9 +5,9 @@ from __future__ import annotations
 import base64
 import json
 import time
-import zlib
 import urllib.error
 import urllib.request
+import zlib
 from email.message import Message
 from typing import Any
 
