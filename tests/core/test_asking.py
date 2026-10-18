@@ -1,5 +1,6 @@
 """The Core's typed asks: preamble, context blocks, parsing and cost accounting."""
 
+import asyncio
 import json
 import logging
 from datetime import UTC, datetime
@@ -194,4 +195,23 @@ async def test_ask_failure_logs_only_exception_type_and_preserves_exception(
     assert len(messages) == 1
     assert "core ask failed task=converse.reply wall_s=" in messages[0]
     assert "error_type=TimeoutError" in messages[0]
+    assert "private" not in messages[0]
+
+
+@pytest.mark.anyio
+async def test_cancelled_ask_logs_time_and_propagates_cancellation(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    cancelled = asyncio.CancelledError("private cancellation details")
+    agent = FakeAgent({"converse.reply": cancelled}, clock=_clock)
+    with (
+        caplog.at_level(logging.WARNING, logger="ppma.core.asking"),
+        pytest.raises(asyncio.CancelledError) as exc,
+    ):
+        await Asks(agent, clock=_clock).text("converse.reply", "private prompt", "question")
+    assert exc.value is cancelled
+    messages = [r.getMessage() for r in caplog.records if r.name == "ppma.core.asking"]
+    assert len(messages) == 1
+    assert "core ask failed task=converse.reply wall_s=" in messages[0]
+    assert "error_type=CancelledError" in messages[0]
     assert "private" not in messages[0]
