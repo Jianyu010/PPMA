@@ -78,4 +78,4 @@ def request_labels(request: AskRequest) -> frozenset[str]:
         found |= _labels(block.sensitivity)
     for attachment in request.attachments:
         found |= _labels(attachment.sensitivity)
-    return frozenset(found) if request.context or request.attachments else SENSITIVE
+    return frozenset(found)
