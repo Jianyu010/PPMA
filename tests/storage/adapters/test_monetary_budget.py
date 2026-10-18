@@ -155,6 +155,38 @@ def test_sqlite_rejects_terminal_rows_with_unknown_actual(tmp_path: Path, termin
     asyncio.run(scenario())
 
 
+def test_legacy_null_terminal_cost_keeps_reservation_liability(tmp_path: Path) -> None:
+    """A historical weak CHECK must not crash admission or grant a free allowance."""
+    import sqlite3
+
+    path = tmp_path / "ppma.sqlite"
+
+    async def scenario() -> None:
+        async with SqliteMonetaryBudget(path) as ledger:
+            await _reserve(ledger, "old", amount=60)
+            # Model a row written while an older schema allowed terminal NULL.
+            connection = sqlite3.connect(path)
+            try:
+                connection.execute("PRAGMA ignore_check_constraints = ON")
+                connection.execute(
+                    "UPDATE budget_reservations SET status = 'settled', actual = NULL "
+                    "WHERE attempt_id = 'old'"
+                )
+                connection.commit()
+            finally:
+                connection.close()
+            # Failing closed means the unverified historical charge still
+            # occupies its original 60 micro-USD reservation.
+            await _reserve(ledger, "next", amount=40)
+            with pytest.raises(MonetaryBudgetExhausted):
+                await _reserve(ledger, "over", amount=1)
+            reported = await ledger.daily("s1", at=NOW)
+            assert reported is not None
+            assert (reported.settled, reported.pending, reported.available) == (60, 40, 0)
+
+    asyncio.run(scenario())
+
+
 def test_known_zero_cost_egress_settles_without_claiming_unsent(tmp_path: Path) -> None:
     """A free provider response was sent; it must not be mislabeled as never sent."""
     path = tmp_path / "ppma.sqlite"
