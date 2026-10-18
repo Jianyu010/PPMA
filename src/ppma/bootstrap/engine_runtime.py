@@ -97,29 +97,50 @@ def _cli_models(kind: str, hidden: Path) -> tuple[list[str], str]:
 
     try:
         argv = sandboxed(("opencode", "models"), (hidden,), environ=os.environ)
-        # Stream to a temporary file, not capture_output=True, so a verbose CLI
-        # cannot cause unbounded Python memory allocation.
-        with tempfile.TemporaryFile(mode="w+b") as output_file:
-            result = subprocess.run(
-                windows_cli_argv(argv),
-                stdin=subprocess.DEVNULL,
-                stdout=output_file,
-                stderr=subprocess.DEVNULL,
-                check=False,
-                timeout=HEALTH_CLI_TIMEOUT,
-                env=child_env(os.environ),
-            )
-            output_file.seek(0)
-            output = output_file.read(65_537)
-    except (OSError, subprocess.TimeoutExpired, SandboxUnavailable):
+        child = subprocess.Popen(
+            windows_cli_argv(argv),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=child_env(os.environ),
+        )
+    except (OSError, SandboxUnavailable):
         return [], "Model listing unavailable or timed out"
 
-    # This is a display-only hint, not proof that the account can use a model.
-    # Never publish diagnostics or unbounded CLI output (it can contain secrets).
-    if result.returncode != 0:
-        return [], "Model listing failed; enter the model ID manually"
-    if len(output) > 65_536:
+    # A bounded pipe reader prevents CLI output from filling RAM or a spool.
+    output = bytearray()
+    overflow = threading.Event()
+
+    def read_limited() -> None:
+        stream = child.stdout
+        if stream is None:
+            return
+        with stream:
+            while chunk := stream.read(8192):
+                if len(output) + len(chunk) > 65_536:
+                    overflow.set()
+                    return  # Closing the pipe stops any further output.
+                output.extend(chunk)
+
+    reader = threading.Thread(target=read_limited, daemon=True)
+    reader.start()
+    try:
+        child.wait(timeout=HEALTH_CLI_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        child.terminate()
+        try:
+            child.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+        return [], "Model listing unavailable or timed out"
+    finally:
+        reader.join(timeout=1)
+
+    if overflow.is_set():
         return [], "Model listing exceeded the safe response limit"
+    if child.returncode != 0:
+        return [], "Model listing failed; enter the model ID manually"
     names: list[str] = []
     for raw in output.decode("utf-8", errors="replace").splitlines():
         name = raw.strip()
