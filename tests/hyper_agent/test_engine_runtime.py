@@ -334,6 +334,21 @@ async def test_explicit_cli_logout_revokes_previous_success_and_recovers(
             b"",
             (False, "claude is not logged in"),
         ),
+        ("opencode", 0, b"100 credentials", b"", (True, None)),
+        (
+            "opencode",
+            1,
+            b"error: no credentials file found",
+            b"",
+            (False, "CLI login check unavailable or failed"),
+        ),
+        (
+            "claude-code",
+            0,
+            b"",
+            b'{"loggedIn":false}\n',
+            (False, "claude is not logged in"),
+        ),
         ("codex", 0, b"Logged in using ChatGPT", b"", (True, None)),
     ],
 )
