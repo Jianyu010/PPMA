@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +13,7 @@ from ppma_bridge.google.auth import AuthorizationError
 from ppma_bridge.google.http import GoogleHTTP, ProviderError
 from ppma_bridge.sdk import AppRuntime
 from ppma_bridge.sync import read_value
+from ppma_gmail import definition
 from ppma_gmail.api import GmailAPI
 from ppma_gmail.connector import GmailConnector
 from ppma_gmail.models import Mail, manifest
@@ -334,3 +335,62 @@ async def test_message_authorization_failure_is_mailbox_wide_not_pending(
     finally:
         runtime.close()
         await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_first_snapshot_reads_only_recent_mail_and_history_still_brings_all_new_mail(
+    tmp_path: Path,
+) -> None:
+    upstream = FakeGmail(page_size=1)
+    messages: dict[str, Any] = {}
+    upstream.receive("recent", "Recent mail", received_at=upstream.now - timedelta(days=3))
+    upstream.receive("old", "Old mail", received_at=upstream.now - timedelta(days=400))
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert {mail["payload"]["upstream_id"] for mail in messages.values()} == {"recent"}
+        assert not any(path.endswith("/messages/old") for _, path in upstream.requests)
+        # The cursor is unchanged: mail added after the snapshot arrives whatever its date.
+        upstream.receive("late", "Late old mail", received_at=upstream.now - timedelta(days=90))
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert {mail["payload"]["upstream_id"] for mail in messages.values()} == {
+            "recent",
+            "late",
+        }
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_snapshot_window_is_an_option(tmp_path: Path) -> None:
+    upstream = FakeGmail()
+    upstream.receive("week", "Within a week", received_at=upstream.now - timedelta(days=6))
+    upstream.receive("month", "Within a month", received_at=upstream.now - timedelta(days=20))
+    messages: dict[str, Any] = {}
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    connector.api.window_days = 7
+    try:
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert {mail["payload"]["upstream_id"] for mail in messages.values()} == {"week"}
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.parametrize(
+    "options", [{"window_days": 0}, {"window_days": "30"}, {"window_days": True}, {"other": 1}]
+)
+def test_invalid_snapshot_options_are_refused(options: dict[str, Any]) -> None:
+    http = GoogleHTTP("https://gmail.googleapis.com/gmail/v1", Tokens(), api_path="/gmail/v1")
+    with pytest.raises(ValueError, match=r"options|window_days"):
+        definition().build(None, http, options)  # type: ignore[arg-type]  # refused before use
+
+
+def test_snapshot_window_defaults_to_thirty_days() -> None:
+    http = GoogleHTTP("https://gmail.googleapis.com/gmail/v1", Tokens(), api_path="/gmail/v1")
+    assert GmailAPI(http).query == "-in:sent -in:draft -in:spam -in:trash newer_than:30d"
+    assert GmailAPI(http, window_days=7).query.endswith(" newer_than:7d")

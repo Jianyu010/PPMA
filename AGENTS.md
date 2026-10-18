@@ -43,6 +43,14 @@ its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   every `ui.ask` to `inbox` whatever target the model named, so the feed can take its answer.
   No contract change.
 
+- 2026-10-19 — **Gmail's first import reads 30 days (#749)**: the full snapshot's list query
+  adds `newer_than:30d` (connector option `window_days`, 1–3650), so linking Gmail no longer turns
+  the whole mailbox into `gmail.message_received` events and model calls (#677). The history
+  cursor is unchanged: mail added after the snapshot arrives through `history.list` whatever its
+  date, and a resync after history expiry reads only the window. eventkit reads 30 days back;
+  gcal still reads the whole calendar. FakeGmail honours `-in:` and `newer_than:Nd` against its
+  own `now`. No contract change.
+
 - 2026-10-19 — **A Google API left off says so (#741)**: a 403 `SERVICE_DISABLED` (or
   `accessNotConfigured`) from Gmail or Calendar raises `ServiceDisabledError`, whose text names
   the API and the Cloud project to enable it in (fixed text; only an allowlisted service and a
