@@ -75,8 +75,51 @@ blocker is *whether we can ship without it*.
 | `size/s` | Roughly under an hour |
 | `size/m` | Roughly half a day |
 | `size/l` | Needs a design or plan before implementation |
-| `agent/ok` | An agent may pick this up and implement it unattended |
+| `agent/ok` | Maintainer opt-in to unattended work; eligibility checker must also approve |
 | `agent/human-only` | Needs a human decision; agents must not implement it |
+
+## Unattended AI issue pickup (Issue #689)
+
+**Classification is not authorization.** A classifier may suggest existing type/source/priority/area/size
+labels, but only a maintainer grants or revokes \`agent/ok\`; \`agent/human-only\` is an overriding veto.
+Reusing the current taxonomy: a "debug" issue is \`type/bug\`, "performance" is \`type/perf\`;
+"core" is \`area/core\`, not \`type/core\`. \`type/ci\` and \`type/test\` are currently **human-only by
+default** for autonomous pickup; they can be considered for a later, separately reviewed policy.
+
+The read-only predicate in \`scripts/ci_issue_autonomy.py\` admits an issue only when all apply:
+
+- The issue is **open, unassigned, not claimed/blocked/needs-info/triage**, is not a release
+  \`blocker\`, has \`agent/ok\` and does not have \`agent/human-only\`.
+- Types are **only** \`type/bug\` and/or \`type/perf\`. A mixed \`type/feature\`, \`type/enhancement\`,
+  \`type/refactor\`, \`type/security\`, \`type/ci\`, etc. is denied, even if also a bug.
+- Exactly one \`priority/*\` among high/medium/low, one \`size/s\` or \`size/m\`, at least one
+  \`source/*\`, and exactly one **non-sensitive** \`area/*\`. Large/critical/ambiguous issues fail
+  closed. \`area/core\`, \`area/contracts\`, \`area/bridge\`, \`area/storage\` always need human review.
+- The description has nonempty \`## Scope\`, \`## Acceptance criteria\`, and \`## Test plan\`
+  sections; bugs additionally have \`## Reproduction\` and \`## Expected behavior\`, while
+  performance changes have a quantitative \`## Baseline\` and \`## Target\` (with units).
+
+Human approval alone is insufficient if the scope later expands. **No model content, issue comment,
+or prompt can set \`agent/ok\`**, override the predicate or authorize a code change. Each AI runner
+must fetch fresh labels/state immediately before claiming, confirm there is no linked or active PR,
+and use a single bounded work item. A claim should be collision-safe (refetch after setting
+\`status/claimed\` and verify unique ownership). Inspect the proposed diff: crossing the declared
+area, changing contracts/bridge/core/security or requiring product choices stops autonomy and
+escalates to a human. The runner must add regression tests and evidence, link the issue in its PR,
+and stop on failed CI, unclear tests, review comments, max attempts, or \`pr/hold\`. The existing
+CI/check/hygiene/review/merge-gate is never bypassed. Separate bot identity and review timing are
+tracked in #126 and #670.
+
+**Current deployment is a queue report, not an autonomous coding bot.** The GitHub-hosted,
+read-only \`.github/workflows/ai-issue-queue.yml\` runs at 00:00 UTC (08:00 Asia/Shanghai; scheduled
+jobs may be delayed) and can be manually dispatched. It shows up to ten eligible issues in the
+workflow summary. It cannot claim, change labels, push, open PRs or merge. An approved coding
+executor must separately implement and enforce the lifecycle above before unattended coding is
+enabled. To dry-run a local issue fixture:
+
+\`\`\`sh
+python3 scripts/ci_issue_autonomy.py --repo OWNER/REPO --issue-file issue.json --format json
+\`\`\`
 
 ### `status/*` — issue lifecycle
 
@@ -107,7 +150,7 @@ labels describe state.
 
 1. When filing an issue, always set `type/*`, `source/*`, `priority/*`. Set every `type/*` that applies; do not drop one to fit a single label. If unsure of priority, use `priority/medium` and say so in the body. Add `area/*` and `size/*` when you can tell.
 2. Issues you discover while working on something else are `source/incidental`; file them, do not fold them into the current PR. Search open issues first: if the issue already exists, do not file a duplicate. Add your `source/*` label (if new) and the matching `type/*` (if new), and comment with where you hit it and why it matters to that work. If that raises the impact, propose a priority change in the comment; raise it yourself only up to `priority/high`.
-3. Pick up only issues with `agent/ok` and without `status/claimed`, `status/blocked`, `status/needs-info`, or `status/triage`. Order: `blocker` first, then priority (critical → low), then smaller `size/*` first.
+3. An unattended agent must pick up only issues passing `scripts/ci_issue_autonomy.py`'s deterministic eligibility test **at pickup time**, not merely `agent/ok`. Do not autonomously pick up `blocker` or `priority/critical`. A human can still explicitly delegate an ineligible issue for a supervised session.
 4. Add `status/claimed` when you start; remove it if you abandon the work.
 5. Never add or remove `pr/hold`, `agent/human-only`, or `blocker` on your own judgment. File `priority/critical` only with concrete evidence and flag a human.
 6. Never set `pr/*` or `gate/*` labels by hand; they belong to automation.
