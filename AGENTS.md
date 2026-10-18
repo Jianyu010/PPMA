@@ -31,6 +31,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   their own data directories.
 - 2026-10-18 — **Merger checks its stop label (#615)**: `ci_merge.py` fails the run (`::error::`,
   no merge) when the repository has no `pr/hold` label, and a test keeps `LABELING.md` listing it.
+- 2026-10-18 — **Read again goes away once read (#611)**: an import offers *Read again* only
+  while no later import holds the same kept files or reads it again, so the home card leaves when *Read again* is
+  pressed (the row hides at once) and comes back only if the new read fails too. `ImportJob.detail`
+  is plain words ("PPMA learned N things from these files", what the agent may not see and which
+  parts were skipped); the raw failure text moved to `reasons`. Job wording: `api/import_jobs.py`.
 - 2026-10-18 — **Auto-label new issues (#616)**: `auto-label.yml` (on `issues: opened`, or by hand
   for one issue) asks a model on the ppma-gate runner for labels; `scripts/ci_autolabel.py`
   validates them (manifest `type/source/priority/area/size` only, never `agent/*`, `blocker` or
