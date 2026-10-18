@@ -9,7 +9,7 @@ import secrets
 import threading
 import time
 import webbrowser
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
@@ -24,8 +24,22 @@ from ppma_bridge.vault import Vault
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 
 
+def parse_client(raw: Any) -> tuple[str, str]:
+    """The id and secret of a Google *Desktop* OAuth client, as Google's JSON download holds it."""
+    try:
+        client = raw["installed"]
+        client_id, client_secret = client["client_id"], client["client_secret"]
+        if not isinstance(client_id, str) or not isinstance(client_secret, str):
+            raise ValueError("invalid OAuth client")
+        if not client_id or not client_secret:
+            raise ValueError("empty OAuth client")
+    except (ValueError, KeyError, TypeError) as exc:
+        raise AuthorizationError("Provide a Google Desktop OAuth client JSON file.") from exc
+    return client_id, client_secret
+
+
 async def authorize(
-    client_file: Path,
+    client_file: Path | Mapping[str, Any],
     vault: Vault,
     account: str,
     scope: str,
@@ -38,13 +52,14 @@ async def authorize(
     """Only a human-declared test account can be connected before flow policy exists."""
     if not test_account:
         raise AuthorizationError("Only explicitly declared test accounts can be connected.")
-    try:
-        client = json.loads(client_file.read_text(encoding="utf-8"))["installed"]
-        client_id, client_secret = client["client_id"], client["client_secret"]
-        if not isinstance(client_id, str) or not isinstance(client_secret, str):
-            raise ValueError("invalid OAuth client")
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise AuthorizationError("Provide a Google Desktop OAuth client JSON file.") from exc
+    if isinstance(client_file, Path):
+        try:
+            raw: Any = json.loads(client_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise AuthorizationError("Provide a Google Desktop OAuth client JSON file.") from exc
+    else:
+        raw = client_file
+    client_id, client_secret = parse_client(raw)
     exchange_transport = transport if transport is not None else google_transport(TOKEN_URL)
     state = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(64)
@@ -77,7 +92,7 @@ async def authorize(
                 status = 200
             else:
                 status = 400
-            body = b"Return to the Bridge command. You can close this browser tab."
+            body = b"Return to PPMA. You can close this browser tab."
             self.send_response(status)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Cache-Control", "no-store")

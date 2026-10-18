@@ -742,6 +742,16 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   in. *Add a connector* marks downloadable ones and says why downloads are unavailable
   (`GET /_local/connectors/downloads`). A downloaded copy runs only on the PPMA version it was
   built for: after an upgrade the bridge replaces it from the new release, or keeps it inactive.
+- 2026-10-18 — **A connector's account is connected from the GUI (#543, part 3)**: an added
+  connector shows *Connect account* in *Link your apps*. The owner chooses the Google Desktop
+  OAuth client JSON (owner: the owner supplies it; the bridge keeps it in its vault as
+  `google-oauth-client` for the next connect), names the account and ticks *This is a test
+  account* (owner: the restriction stays). `POST /_local/connectors/{app}/account` → bridge
+  `POST /connectors/{app}/account` (`ppma_bridge.accounts`) starts the same steps as `ppma-bridge
+  connect` as a job: the OAuth flow opens the system browser, the tokens go to the vault and
+  `catalog.configure` writes the spec; it answers 202 at once and the GUI reads `GET …/account`
+  (`waiting`, `connected`, `failed`) until the connector shows up as a link candidate. The proxy
+  hands the GUI only a Google sign-in URL and its own refusal texts. The CLI stays.
 - 2026-10-18 — **Review follow-ups for the release, live tests and gate queue (#528, #529, #532,
   #513, #436 reviews)**: the release commit also bumps `uv.lock`, takes only this repository's
   `release-pr/` branch, pages release notes past 250 commits, leaves out the previous release PR,

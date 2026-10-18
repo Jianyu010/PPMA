@@ -7,7 +7,15 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import TypeAdapter
 
-from ppma.api.app_links import AppCandidate, AppLink, ConnectorOffer, DownloadState, LinkRequest
+from ppma.api.app_links import (
+    AccountRequest,
+    AccountStatus,
+    AppCandidate,
+    AppLink,
+    ConnectorOffer,
+    DownloadState,
+    LinkRequest,
+)
 
 
 def local_url(value: str) -> str:
@@ -148,6 +156,43 @@ class BridgeProxy:
         except BridgeError as exc:
             raise _said(exc, REMOVE_REFUSED) from exc
 
+    async def account(self, app_id: str) -> AccountStatus:
+        try:
+            return _signin_page(
+                AccountStatus.model_validate(
+                    await self._request("GET", f"/connectors/{app_id}/account")
+                )
+            )
+        except BridgeError as exc:
+            raise _said(exc, ACCOUNT_REFUSED) from exc
+        except ValueError as exc:
+            raise BridgeError("Bridge returned an invalid account status.") from exc
+
+    async def connect_account(self, app_id: str, request: AccountRequest) -> AccountStatus:
+        # Returns as soon as the sign-in has started; the GUI reads its status until it ends.
+        try:
+            return _signin_page(
+                AccountStatus.model_validate(
+                    await self._request(
+                        "POST", f"/connectors/{app_id}/account", request.model_dump(mode="json")
+                    )
+                )
+            )
+        except BridgeError as exc:
+            raise _said(exc, ACCOUNT_REFUSED) from exc
+        except ValueError as exc:
+            raise BridgeError("Bridge returned an invalid account status.") from exc
+
+
+def _signin_page(status: AccountStatus) -> AccountStatus:
+    """The GUI links only Google's own sign-in page, never another address the daemon names."""
+    if status.url is not None and not status.url.startswith(GOOGLE_SIGNIN):
+        status.url = None
+    return status
+
+
+GOOGLE_SIGNIN = "https://accounts.google.com/"
+
 
 # Listing and adding may read this install's release from GitHub (#543): a signed index, a wheel.
 DOWNLOAD_TIMEOUT_S = 120.0
@@ -162,6 +207,13 @@ ADD_REFUSED = {
 REMOVE_REFUSED = {
     404: "That connector was not added here.",
     409: "Unlink this connector before removing it.",
+}
+
+ACCOUNT_REFUSED = {
+    404: "Add this connector before connecting its account.",
+    409: "Signing in to this connector is already under way.",
+    422: "Choose the OAuth client file Google offers for a Desktop app (a .json file).",
+    503: "The bridge could not open its credential vault. Unlock the system keychain and retry.",
 }
 
 

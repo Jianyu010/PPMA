@@ -176,10 +176,24 @@ const OFFERS = [
 ];
 const CONNECTOR_OF = { "bridge:gcal": "gcal", "bridge:gmail": "gmail" };
 
+// The account each added connector is signed in to; a candidate appears once it is connected.
+const ACCOUNTS = Object.fromEntries(
+  OFFERS.map((o) => [o.app, sample ? { state: "connected", account: "personal" } : { state: "none", account: null }]),
+);
+let previewClient = sample;
+
 function connectorAdded(candidate) {
   const app = CONNECTOR_OF[candidate.candidate_id];
-  return app === undefined || OFFERS.some((o) => o.app === app && o.installed);
+  return app === undefined || OFFERS.some((o) => o.app === app && o.installed && ACCOUNTS[app].state === "connected");
 }
+
+const accountStatus = (app) => ({
+  app,
+  ...ACCOUNTS[app],
+  has_client: previewClient,
+  url: ACCOUNTS[app].state === "waiting" ? "https://accounts.google.com/o/oauth2/v2/auth?preview=1" : null,
+  detail: ACCOUNTS[app].detail ?? null,
+});
 
 export const connectors = {
   list: async () => clone(OFFERS),
@@ -195,6 +209,17 @@ export const connectors = {
     offer.installed = false;
     offer.installed_version = null;
     return null;
+  },
+  account: async (app) => clone(accountStatus(app)),
+  // The preview has no browser to send anyone to: the sign-in "finishes" a few seconds later.
+  connect: async (app, request) => {
+    if (!request.client && !previewClient) throw new Error("Choose the OAuth client file Google offers for a Desktop app (a .json file).");
+    if (request.client) previewClient = true;
+    ACCOUNTS[app] = { state: "waiting", account: request.account };
+    setTimeout(() => {
+      ACCOUNTS[app] = { state: "connected", account: request.account };
+    }, 3000);
+    return clone(accountStatus(app));
   },
 };
 

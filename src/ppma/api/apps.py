@@ -7,7 +7,15 @@ from typing import Protocol, runtime_checkable
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.params import Depends
 
-from ppma.api.app_links import AppCandidate, AppLink, ConnectorOffer, DownloadState, LinkRequest
+from ppma.api.app_links import (
+    AccountRequest,
+    AccountStatus,
+    AppCandidate,
+    AppLink,
+    ConnectorOffer,
+    DownloadState,
+    LinkRequest,
+)
 from ppma.api.bridge_proxy import BridgeError, local_url
 from ppma.api.local import LOCAL_SPACE
 from ppma.runtime.observe.liveness import Liveness
@@ -27,12 +35,14 @@ class Apps(Protocol):
 
 @runtime_checkable
 class Connectors(Protocol):
-    """The connectors this install ships, added and removed by the owner (#543)."""
+    """The connectors this install ships: added, removed and their accounts connected (#543)."""
 
     async def connectors(self) -> list[ConnectorOffer]: ...
     async def connector_downloads(self) -> DownloadState: ...
     async def add_connector(self, app_id: str) -> ConnectorOffer: ...
     async def remove_connector(self, app_id: str) -> None: ...
+    async def account(self, app_id: str) -> AccountStatus: ...
+    async def connect_account(self, app_id: str, request: AccountRequest) -> AccountStatus: ...
 
 
 def apps_router(
@@ -134,6 +144,21 @@ def apps_router(
             except BridgeError as exc:
                 raise HTTPException(exc.status, str(exc)) from exc
             return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+        @router.get("/_local/connectors/{app_id}/account")
+        async def account(app_id: AppId) -> AccountStatus:
+            try:
+                return await connectors.account(app_id)
+            except BridgeError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+
+        @router.post("/_local/connectors/{app_id}/account", status_code=202)
+        async def connect(app_id: AppId, body: AccountRequest) -> AccountStatus:
+            # The bridge opens Google's sign-in in the system browser and keeps the tokens.
+            try:
+                return await connectors.connect_account(app_id, body)
+            except BridgeError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
 
     return router
 

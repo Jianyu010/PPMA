@@ -10,17 +10,30 @@ from fastapi.params import Depends
 from fastapi.responses import JSONResponse
 
 from ppma_bridge.local import BridgeError, local_url
-from ppma_bridge.models import AppCandidate, AppLink, ConnectorOffer, DownloadState, LinkRequest
+from ppma_bridge.models import (
+    AccountRequest,
+    AccountStatus,
+    AppCandidate,
+    AppLink,
+    ConnectorOffer,
+    DownloadState,
+    LinkRequest,
+)
 from ppma_bridge.service import BridgeService
 from ppma_contracts.base import AppId
 
 if TYPE_CHECKING:
     # The installer needs the host extra (filelock, packaging); only a served host passes one.
+    from ppma_bridge.accounts import Accounts
     from ppma_bridge.connector_install import Installer
 
 
 def create_host(
-    service: BridgeService, key: str, *, installer: "Installer | None" = None
+    service: BridgeService,
+    key: str,
+    *,
+    installer: "Installer | None" = None,
+    accounts: "Accounts | None" = None,
 ) -> FastAPI:
     """No CORS and no public bind; the browser reaches this only through PPMA's owner proxy."""
     if len(key) < 32:
@@ -115,5 +128,19 @@ def create_host(
                     raise BridgeError("Unlink this connector before removing it.", 409)
                 await asyncio.to_thread(connectors.remove, app_id)
             return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+    if accounts is not None:
+        # Connecting an added connector's account from the GUI (#543), as ``ppma-bridge connect``.
+        signin = accounts
+
+        @app.get("/connectors/{app_id}/account")
+        async def account(app_id: AppId, response: Response) -> AccountStatus:
+            response.headers["Cache-Control"] = "no-store"
+            return await asyncio.to_thread(signin.status, app_id)
+
+        @app.post("/connectors/{app_id}/account", status_code=202)
+        async def connect(app_id: AppId, body: AccountRequest, response: Response) -> AccountStatus:
+            response.headers["Cache-Control"] = "no-store"
+            return await signin.connect(app_id, body)
 
     return app
