@@ -84,9 +84,7 @@ def _thread(
     }
 
 
-def _comment(
-    body: str, *, author: str = "dev", at: str = "2026-10-17T08:06:00Z"
-) -> dict[str, Any]:
+def _comment(body: str, *, author: str = "dev", at: str = "2026-10-17T08:06:00Z") -> dict[str, Any]:
     return {"body": body, "user": {"login": author}, "created_at": at}
 
 
@@ -845,15 +843,20 @@ def test_review_threads_with_too_many_replies_return_an_incomplete_flag() -> Non
                         "pullRequest": {
                             "reviewThreads": {
                                 "pageInfo": {"hasNextPage": False},
-                                "nodes": [{
-                                    "isResolved": False,
-                                    "comments": {
-                                        "pageInfo": {"hasNextPage": True},
-                                        "nodes": [
-                                            {"author": {"login": "github-actions"}, "body": "x"},
-                                        ],
-                                    },
-                                }],
+                                "nodes": [
+                                    {
+                                        "isResolved": False,
+                                        "comments": {
+                                            "pageInfo": {"hasNextPage": True},
+                                            "nodes": [
+                                                {
+                                                    "author": {"login": "github-actions"},
+                                                    "body": "x",
+                                                },
+                                            ],
+                                        },
+                                    }
+                                ],
                             }
                         }
                     }
