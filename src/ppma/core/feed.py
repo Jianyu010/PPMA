@@ -2,10 +2,17 @@
 
 Pure: ``Views.feed_items`` reads the command records, their outcome labels and the answers of
 answered questions, and this turns them into items. A notification or brief to one of the
-``records.FEED_APPS`` is listed once its app reported it ``executed`` (issued is not delivered).
+``records.FEED_APPS`` is listed once its app reported it ``executed`` (issued is not delivered),
+except that one to the PPMA app's own ``inbox`` is listed once issued: the inbox is the feed and
+shows every notice it gets, and its report waits on the space's ingest lock, behind whatever
+intake holds it (#688). It is hidden again if another outcome comes back.
 A ``ui.ask`` is listed only when it went to the PPMA app's own ``inbox`` (#599), the one place
 the GUI can answer it: ``pending`` until its outcome, then ``answered``, ``dismissed`` or
 ``expired`` (any other outcome, app silence, or no answer by ``expires_at``).
+
+A ``request`` item is the owner's own request from the request box (#653), shown at once (#695):
+``working`` until PPMA has decided on it, then ``done``. It is the runtime's echo of an accepted
+event, not a command: no model wrote it, so it has no decision to explain.
 """
 
 from collections.abc import Mapping
@@ -37,6 +44,24 @@ def feed_items(
     items.sort(key=lambda item: (item["created_at"], item["id"]))
     kept = {id(item) for item in items[-FEED_LIMIT:]}
     return [item for item in items if id(item) in kept or _open(item)]
+
+
+def request_item(request_id: str, text: str, created_at: datetime, *, done: bool) -> dict[str, Any]:
+    """The feed item of one owner request: the request as sent, and whether PPMA is done."""
+    return {
+        "id": request_id,
+        "kind": "request",
+        "decision_id": None,
+        "created_at": created_at.isoformat(),
+        "title": "Received",
+        "body": text,
+        "status": "done" if done else "working",
+        "severity": "info",
+        "options": None,
+        "allow_free_text": False,
+        "link": None,
+        "answer": None,
+    }
 
 
 def _open(item: Mapping[str, Any]) -> bool:
@@ -71,7 +96,7 @@ def _item(
     }
     if kind == UI_ASK:
         return _question(base, value, args, status, answers.get(command_id), now)
-    if kind not in (UI_NOTIFY, UI_DELIVER_BRIEF) or status != "executed":
+    if kind not in (UI_NOTIFY, UI_DELIVER_BRIEF) or not _shown(value, status):
         return None
     title = args.get("title")
     body = args.get("body") if kind == UI_NOTIFY else args.get("body_markdown")
@@ -87,6 +112,12 @@ def _item(
         "severity": severity if severity in ("info", "warning", "critical") else "info",
         "link": link if isinstance(link, str) else None,
     }
+
+
+def _shown(value: Mapping[str, Any], status: Any) -> bool:
+    """Whether a notice or brief reached its feed: its app reported it ``executed``, or it went
+    to the inbox, which shows every one it gets, and no other outcome came back (#688)."""
+    return status == "executed" or (status is None and value.get("target") == records.INBOX_APP)
 
 
 def _question(

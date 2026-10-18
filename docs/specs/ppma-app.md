@@ -126,8 +126,8 @@ mega-entrance feed (`apps/megaentrance/ui/src/api.ts`).
 | POST | `/_local/requests` | `{text}` (`UserRequestPayload`) | `{id, text}` (202; 422 if `text` is empty or blank) |
 
 ```text
-FeedItem { id, kind: notification | question | brief, title, body,
-           status: pending | answered | dismissed | expired | delivered,
+FeedItem { id, kind: notification | question | brief | request, title, body,
+           status: pending | answered | dismissed | expired | delivered | working | done,
            severity: info | warning | critical, decision_id, created_at,
            options: string[] | null, allow_free_text, link, answer: {answer, option_index} | null }
 ```
@@ -145,11 +145,19 @@ FeedItem { id, kind: notification | question | brief, title, body,
   any app's.
 - The request box (#653) is the inbox's one event of its own: `POST /_local/requests` (owner-only,
   loopback, like every feed route) has `inbox` post the text, trimmed, as a `user.request` in space
-  `me` through the doorbell. The Commander wakes with `came_in: inbox`, so its replies and rule 2's
-  acknowledgement go to the feed. This is the owner's way to ask PPMA to act when no linked app
+  `me` through the doorbell. The Commander wakes with `came_in: inbox`, so its replies go to the
+  feed. The feed shows the request at once (#695): a `request` item (title "Received", body the
+  text, `decision_id` null, so no *Why?*), `working` until PPMA has decided on it (a decision
+  names it and the Commander consumed its wake record), then `done`. It is the runtime's echo of
+  an accepted event, not a command, and no model writes it; the inbox keeps the newest 20 in
+  memory, so a restart forgets them (the replies stay). The model no longer spends a command on
+  "received", and rule 2's Core notice to the inbox is the review ("About your request") or
+  nothing. This is the owner's way to ask PPMA to act when no linked app
   takes requests (a personal install with only real connectors). `converse` stays answer-only
   (ADR-0020); whether it should act later is open.
-- The feed (`core/feed.py`) lists notices and briefs to `inbox` or `megaentrance` once executed,
+- The feed (`core/feed.py`) lists notices and briefs to `megaentrance` once executed and to
+  `inbox` once issued (the inbox shows every notice it gets; its report waits on the space's
+  ingest lock, #688; another outcome hides it again),
   and the inbox's questions with their state. It is read from the Core's records, never from the
   app. Which app a `ui.*` goes to is the Commander's choice, and rule 13 (flow policy) applies to
   `inbox` like any app: a notice about labelled information needs a clearance for `inbox`.

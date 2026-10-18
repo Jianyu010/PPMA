@@ -5,9 +5,10 @@ from typing import Any
 
 import pytest
 
-from ppma.core.commander.assemble import ACKNOWLEDGEMENT, RULE_2_RATIONALE
+from ppma.core.commander.assemble import ACKNOWLEDGEMENT, RESULT_TITLE, RULE_2_RATIONALE
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.wakes import APP_REF_PREFIX
+from ppma.core.records import INBOX_APP, OWNER_SPACE
 from ppma.core.skeleton.nodes import NodeKind
 from ppma.core.surface.entry import EventSource, Unplaced
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
@@ -267,6 +268,34 @@ def test_rule_2_fallback_notifies_the_requesting_app() -> None:
     assert draft.rationale == RULE_2_RATIONALE
     assert draft.calibrated is False
     assert proposal.silence is None
+
+
+async def _inbox_wake(review: str) -> CommandProposal:
+    state = InMemoryStateStore(clock=clock)
+    inbox = AppManifest(app=INBOX_APP, version="1", display_name="PPMA")
+    await seed_system(state, (health_manifest(), inbox))
+    await seed(state, OWNER_SPACE, [entry_delta(entry("s1"))])
+    answer = decide(review=review, silence="nothing to do")
+    agent = FakeAgent({"command.decide": answer}, clock=clock)
+    refs = ("s1", f"{APP_REF_PREFIX}{INBOX_APP}")
+    return await commander(state, agent).wake(OWNER_SPACE, woke(("user_request",), refs))
+
+
+def test_rule_2_in_the_inbox_is_the_review_never_an_acknowledgement() -> None:
+    """#695: the feed showed the request when it came, so rule 2 sends only the model's review
+    (to the owner's inbox: rule 13 does not apply, even over the health app's entry)."""
+    proposal = asyncio.run(_inbox_wake("Heart rate is high; nothing to do yet."))
+    (draft,) = proposal.commands
+    assert (draft.target, draft.type) == (INBOX_APP, "ui.notify")
+    assert draft.args["title"] == RESULT_TITLE
+    assert draft.args["body"] == "Heart rate is high; nothing to do yet."
+    assert draft.rationale == RULE_2_RATIONALE
+
+
+def test_rule_2_in_the_inbox_adds_nothing_without_a_review() -> None:
+    proposal = asyncio.run(_inbox_wake("  "))
+    assert proposal.commands == ()
+    assert "the PPMA inbox showed the request" in proposal.review
 
 
 def test_rule_2_fallback_is_not_added_when_a_ui_command_answers() -> None:

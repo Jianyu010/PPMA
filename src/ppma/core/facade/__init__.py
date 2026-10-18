@@ -29,6 +29,7 @@ from ppma.core.facade.commits import Commit, decision
 from ppma.core.facade.events import PPMA_MISSION_REPORTED, Events, mission_message
 from ppma.core.facade.flow import Flows
 from ppma.core.facade.imports import IMPORT_IDLE, LATE_OPEN, Imports
+from ppma.core.facade.locks import UrgentFirstLock
 from ppma.core.facade.reads import INTAKE_RESUME, IntakeReads
 from ppma.core.facade.recovery import Recovery
 from ppma.core.facade.streams import MIGRATION as STREAMS_MIGRATION
@@ -160,7 +161,7 @@ class EpistemicCore:
             after_entries=self._after_entries,
             owed_hooks=self._owed_hooks,
         )
-        self._ingest_locks: dict[str, asyncio.Lock] = {}
+        self._ingest_locks: dict[str, UrgentFirstLock] = {}
         self._command_locks: dict[str, asyncio.Lock] = {}
         self._recovery = Recovery(committer, state, ledger)
         self._ledger = ledger
@@ -402,7 +403,7 @@ class EpistemicCore:
         space = trigger.space
         match trigger:
             case EventTrigger(message=message, seq=seq):
-                return await self._event(space, message, seq)
+                return await self._event(space, message, seq, urgent=profile.urgent)
             case UserMessageTrigger(turn_id=turn_id, request=request):
                 return await self._events.converse(
                     space, turn_id, request, on_delta=on_delta if profile.stream else None
@@ -412,7 +413,7 @@ class EpistemicCore:
             case SurfaceChangedTrigger():
                 return await self._surface_changed(trigger)
             case DispatchResultTrigger(dispatch_id=dispatch_id, result=result):
-                async with self._ingest_lock(space):
+                async with self._ingest_lock(space).hold():
                     message_id = emitted_id(f"dispatch:{dispatch_id}", PPMA_MISSION_REPORTED)
                     message = mission_message(
                         dispatch_id, result, message_id=message_id, space=space, now=self._clock()
@@ -433,11 +434,12 @@ class EpistemicCore:
                 return handled
         raise TypeError(f"unhandled trigger type: {type(trigger).__name__}")
 
-    async def _event(self, space: str, message: Message, seq: int) -> Handled:
+    async def _event(self, space: str, message: Message, seq: int, *, urgent: bool) -> Handled:
         # Every event, the session markers included, takes the space's ingest lock, so an open
         # and a close never interleave. The lock does not order them: a finish that gets it first
-        # opens the session from the ledger itself (``Imports.finished``, #384).
-        async with self._ingest_lock(space):
+        # opens the session from the ledger itself (``Imports.finished``, #384). An event from an
+        # urgent lane (a user waiting) is let in before queued background work (#688).
+        async with self._ingest_lock(space).hold(urgent=urgent):
             if message.type == IMPORT_STARTED:
                 return await self._imports.started(space, message, seq=seq)
             if message.type == IMPORT_FINISHED:
@@ -450,7 +452,7 @@ class EpistemicCore:
         space = trigger.space
         kind = trigger.payload.get("kind")
         if kind == COMMAND_EXPIRY:
-            async with self._ingest_lock(space):
+            async with self._ingest_lock(space).hold():
                 return await self._timers.command_expiry(trigger)
         if kind == PLAN_STEP:
             async with self._command_lock(space):
@@ -459,13 +461,13 @@ class EpistemicCore:
             async with self._command_lock(space):
                 return await self._timers.plan_end(trigger)
         if kind == UNTIL:
-            async with self._ingest_lock(space):
+            async with self._ingest_lock(space).hold():
                 return await self._timers.until(trigger)
         if kind == IMPORT_IDLE:
-            async with self._ingest_lock(space):
+            async with self._ingest_lock(space).hold():
                 return await self._imports.idle(trigger)
         if kind == INTAKE_RESUME:
-            async with self._ingest_lock(space):
+            async with self._ingest_lock(space).hold():
                 return await self._events.resume(trigger)
         return await self._noop(
             space,
@@ -526,8 +528,8 @@ class EpistemicCore:
     async def _owed_hooks(self, space: str, version: int, trigger: str) -> None:
         await self._events.owed(space, version=version, trigger=trigger)
 
-    def _ingest_lock(self, space: str) -> asyncio.Lock:
-        return self._ingest_locks.setdefault(space, asyncio.Lock())
+    def _ingest_lock(self, space: str) -> UrgentFirstLock:
+        return self._ingest_locks.setdefault(space, UrgentFirstLock())
 
     def _command_lock(self, space: str) -> asyncio.Lock:
         return self._command_locks.setdefault(space, asyncio.Lock())

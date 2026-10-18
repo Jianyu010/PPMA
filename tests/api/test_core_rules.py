@@ -100,10 +100,11 @@ async def test_rule_1_user_events_outcomes_and_mission_reports_never_reach_the_g
         correction = v0.event("user.correction", payload={"text": "the plants, not the lawn"})
         await v0.post(app, request, correction)
 
-        # rule 2's acknowledgement is a command; its outcome is the answer under test
+        # rule 2's acknowledgement is a command; its outcome is the answer under test (with a
+        # result: a plain "shown" stays on its work record, #688)
         seen = await v0.stream_until(app, lambda m: m.type == UI_NOTIFY)
         command = seen[-1]
-        outcome = v0.outcome(command)
+        outcome = v0.outcome(command, result={"note": "shown on the lock screen"})
         await v0.post(app, outcome)
 
         async def reported() -> bool:

@@ -146,6 +146,8 @@ the event with each read resource re-pointed to its stored file, and deletes the
   become entries only when they can change a belief about the user or their world. The answer to
   one of PPMA's own queries (a tool declared `effect: none`, or `resources.read`) and an
   `expired` or `failed` outcome reach no model: they leave a skeleton node and a wake, no entry.
+  So does a `ui.notify` or `ui.deliver_brief` its app reported `executed` on its own (`auto`)
+  with no result or detail: it says only that it was shown (#688).
   Any other outcome (an executed effect, a rejection or modification, an answer to a `ui.ask`)
   goes to extract with the command it answers (`COMMAND`), and jurisdiction runs only when
   extract found something beyond the command having run. A `ui.ask` answer is the user's own
@@ -530,6 +532,10 @@ These hold whatever the model answers. They are the guarantee tests (§17).
 1. `user.*` events, answers to asks, outcomes of PPMA's commands and mission reports are never noise
    (an outcome may still stay on its work record with no entry, §6.1).
 2. A `user.request` reaches the external surface (at least its topic) and gets a user-facing answer.
+   When the Commander's answer sends nothing user-facing to the requesting app, the Core adds a
+   `ui.notify` (the review, or its own words when rule 13 holds the review). In the PPMA inbox
+   of the owner's space the feed showed the request when it came (#695), so there the Core's
+   notice is only the review ("About your request"), and nothing when the review is empty.
 3. An answered ask reaches a Commander wake (#250).
 4. `origin` comes from the event's real source; a model cannot claim user or app authority.
 5. An app's own record changes only by that app or the user.

@@ -3,7 +3,7 @@
 import { feed, sources } from "./client.js";
 import { ago, fill, h, icon } from "./dom.js";
 
-const KIND_ICON = { notification: "bell", question: "ask", brief: "brief" };
+const KIND_ICON = { notification: "bell", question: "ask", brief: "brief", request: "check" };
 
 export function renderFeed(root, { openApps, linked = () => 0, notice = null }) {
   // linked() is null until the app list first answers: the feed then shows no empty state yet,
@@ -58,8 +58,9 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     );
   };
 
-  // The owner asks PPMA to act (#653): the text goes in as a user.request from the PPMA app, so
-  // PPMA's acknowledgement and replies come back here as cards.
+  // The owner asks PPMA to act (#653): the text goes in as a user.request from the PPMA app. The
+  // feed shows the request at once as a "request" card (#695), working until PPMA has decided on
+  // it; PPMA's replies come back as cards of their own.
   const requestBox = () => {
     const input = h("input", {
       class: "input",
@@ -100,7 +101,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       } else {
         asking.draft = "";
         asking.failed = false;
-        asking.note = "Sent. PPMA's answer will show up here.";
+        asking.note = null; // the request's own card says it arrived
       }
     } catch (error) {
       asking.failed = true;
@@ -174,6 +175,12 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       h("h3", { class: "card-title" }, item.title),
       item.body && h("p", { class: "card-body" }, item.body),
       item.kind === "question" && item.status === "pending" && questionActions(item),
+      item.kind === "request" &&
+        h(
+          "p",
+          { class: "card-answer muted", "aria-busy": item.status === "working" ? "true" : "false" },
+          item.status === "working" ? "PPMA is working on it…" : "PPMA has looked at this.",
+        ),
       errors.has(item.id) && h("p", { class: "message error" }, errors.get(item.id)),
       answered && item.answer && h("p", { class: "card-answer" }, icon("check", 14), "You answered: ", item.answer.answer),
       expired && h("p", { class: "card-answer muted" }, "This question expired."),
@@ -304,5 +311,6 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
 function labelFor(item) {
   if (item.kind === "question") return "Question";
   if (item.kind === "brief") return "Brief";
+  if (item.kind === "request") return "You asked";
   return "Notice";
 }
