@@ -19,9 +19,9 @@ from typing import Any
 
 import uvicorn
 from fastapi import FastAPI
+from ppma_bridge.sdk.dialogs import Asker, NullAsker, mac_asker
 
 from ppma_eventkit.connector import Connector
-from ppma_eventkit.dialogs import Asker, NullAsker
 from ppma_eventkit.store import FakeStore, Store
 
 logger = logging.getLogger(__name__)
@@ -32,12 +32,10 @@ DEFAULT_APP = Path("~/Applications/PPMA Calendar Connector.app")
 
 
 def _asker(no_dialogs: bool) -> Asker:
-    """The native macOS dialogs, or ``NullAsker`` off macOS and with ``--no-dialogs``."""
+    """PPMA's desktop app (else macOS dialogs), or ``NullAsker`` off macOS / ``--no-dialogs``."""
     if no_dialogs or sys.platform != "darwin":
         return NullAsker()
-    from ppma_eventkit.dialogs import MacAsker
-
-    return MacAsker()
+    return mac_asker()
 
 
 def build(

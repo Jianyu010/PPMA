@@ -7,7 +7,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-from ppma_notify.dialogs import NoAnswer
+from ppma_bridge.sdk.dialogs import LATER, NoAnswer
 
 from ppma_contracts.standard import UI_ASK, UI_DELIVER_BRIEF, UI_NOTIFY
 
@@ -19,7 +19,7 @@ async def test_notify_is_shown(harness: Any, command: Any) -> None:
     await harness.runtime._handle_command(cmd)
     await harness.runtime.flush()
 
-    assert harness.asker.notifications == [("Hi", "There", "warning")]
+    assert harness.asker.notifications == [("Hi", "There", "attention")]
     payload = harness.backend.outcome_posts()[-1]["payload"]
     assert payload["status"] == "executed"
     assert payload["path"] == "auto"
@@ -160,7 +160,7 @@ async def test_brief_is_saved_and_notified(harness: Any, command: Any) -> None:
     path = harness.data_dir / "briefs" / name
     assert path.read_text(encoding="utf-8") == body
     assert os.stat(path).st_mode & 0o777 == 0o600
-    assert harness.asker.notifications == [("Weekly brief", "# Weekly brief", None)]
+    assert harness.asker.notifications == [("Weekly brief", "# Weekly brief", "update")]
     assert harness.backend.outcome_posts()[-1]["payload"]["result"] == {"saved": name}
 
 
@@ -175,3 +175,23 @@ async def test_a_settled_question_is_forgotten(harness: Any, command: Any) -> No
 
     assert harness.runtime.pending_questions() == []
     assert harness.app._shown == set()
+
+
+async def test_ask_me_later_keeps_the_question_and_shows_it_again_later(
+    harness: Any, command: Any
+) -> None:
+    # #621: a third way out besides the options: not now, and not a dismissal.
+    cmd = command(UI_ASK, args={"question": "Tea?", "options": ["Yes", "No"]}, expires_in=3600)
+    await harness.runtime._handle_command(cmd)
+    harness.asker.queue = [LATER]
+    await harness.app.step()
+    assert [q.command_id for q in harness.runtime.pending_questions()] == [cmd.id]
+    assert harness.asker.whys[0].decision_id == cmd.decision_id
+    await harness.app.step()
+    assert len(harness.asker.calls) == 1  # put off
+    harness.clock.advance(timedelta(minutes=10))
+    harness.asker.queue = ["Yes"]
+    await harness.app.step()
+    await harness.runtime.flush()
+    assert len(harness.asker.calls) == 2
+    assert harness.runtime.pending_questions() == []

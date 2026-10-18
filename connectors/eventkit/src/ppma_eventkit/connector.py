@@ -22,11 +22,20 @@ from ppma_bridge.client import ContractClient, StreamFrame
 from ppma_bridge.client.client import STREAM_READ_TIMEOUT
 from ppma_bridge.client.sse import parse_sse
 from ppma_bridge.sdk import AppRuntime, CommandState, ImportItem, accept, reject
+from ppma_bridge.sdk.dialogs import (
+    ALLOW,
+    DONT_ALLOW,
+    LATER,
+    Asker,
+    NoAnswer,
+    NullAsker,
+    Snooze,
+    confirm_question,
+)
 from ppma_bridge.sdk.pairing import Connection, NativePairing
 
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_eventkit import tools
-from ppma_eventkit.dialogs import Asker, NoAnswer, NullAsker
 from ppma_eventkit.local_state import (
     Legacy,
     State,
@@ -157,6 +166,7 @@ class Connector:
         tools.register(self.runtime, store, self.state, self.asker)
         self.lock = asyncio.Lock()
         self.seen: set[str] = set()
+        self.later = Snooze()
 
     def _requeue(self, conn: sqlite3.Connection, outbox: list[dict[str, object]]) -> None:
         """Queue an earlier install's unsent messages again, with their own ids (PPMA dedupes)."""
@@ -332,22 +342,39 @@ class Connector:
     # ---------------------------------------------------------------- dialogs
 
     async def confirm_pending(self) -> None:
-        """Show each asked command; Allow/Don't allow answers it, anything else asks again later."""
+        """Show each asked command; Allow/Don't allow answers it, anything else asks again later.
+
+        *Ask me later* waits ten minutes before the command is shown again.
+        """
         pending = self.runtime.pending_confirmations()
-        self.seen &= {confirmation.command_id for confirmation in pending}  # forget answered ones
+        ids = {confirmation.command_id for confirmation in pending}
+        self.seen &= ids  # forget answered ones
+        self.later.keep(ids)
         for confirmation in pending:
-            if confirmation.command_id in self.seen:
+            now = self.clock().timestamp()
+            if confirmation.command_id in self.seen or not self.later.due(
+                confirmation.command_id, now
+            ):
                 continue
             self.seen.add(confirmation.command_id)
             tool = MANIFEST.tool(confirmation.tool)
-            description = tool.description if tool is not None else confirmation.tool
-            prompt = ", ".join(f"{key}: {value}" for key, value in confirmation.args.items())
-            if confirmation.rationale:
-                prompt = f"{prompt}\n\nBecause: {confirmation.rationale}"
+            question = confirm_question(
+                tool.description if tool is not None else confirmation.tool,
+                confirmation.args,
+                rationale=confirmation.rationale,
+                decision_id=confirmation.decision_id,
+                space=confirmation.space,
+            )
             timeout = tools.seconds_left(confirmation.expires_at, self.clock(), MAX_DIALOG)
             try:
                 answer = await self.asker.choose(
-                    f"PPMA wants to: {description}", prompt, ["Allow", "Don't allow"], timeout
+                    question.heading,
+                    question.prompt,
+                    question.choices,
+                    timeout,
+                    kind="decision",
+                    why=question.why,
+                    app=APP,
                 )
             except NoAnswer:
                 # Timed out (dialogs wait at most an hour) or no dialogs here: nobody answered.
@@ -355,12 +382,14 @@ class Connector:
                 self.seen.discard(confirmation.command_id)
                 continue
             try:
-                if answer == "Allow":
+                if answer == ALLOW:
                     await self.runtime.confirm(confirmation.command_id, accept)
-                elif answer == "Don't allow":
+                elif answer == DONT_ALLOW:
                     await self.runtime.confirm(confirmation.command_id, reject)
                 else:
-                    # Closed without a choice: silence is not a refusal; ask again later.
+                    # Closed without a choice or put off: silence is not a refusal; ask again.
+                    if answer == LATER:
+                        self.later.later(confirmation.command_id, self.clock().timestamp())
                     self.seen.discard(confirmation.command_id)
             except KeyError:
                 # It expired (or was answered elsewhere) while the dialog was open.

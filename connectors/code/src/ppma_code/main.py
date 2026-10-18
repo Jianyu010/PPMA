@@ -23,11 +23,11 @@ from keyring.errors import KeyringError
 from ppma_bridge.client import ContractClient
 from ppma_bridge.local import DEFAULT_SPACE
 from ppma_bridge.sdk import AppRuntime, SystemClock
+from ppma_bridge.sdk.dialogs import Asker, NullAsker, mac_asker
 from ppma_bridge.sdk.paths import app_data_dir
 
 from ppma_code import config, credentials, reflog
 from ppma_code.app import CodeApp
-from ppma_code.dialogs import Asker, MacAsker, NullAsker
 from ppma_code.github import GitHub
 from ppma_code.manifest import APP, MANIFEST, VERSION
 from ppma_code.pairing import Pairing
@@ -67,10 +67,10 @@ async def _check(repos: list[Path], github: GitHub | None) -> dict[str, Any]:
 
 
 def choose_asker(no_dialogs: bool) -> Asker:
-    """macOS dialogs when they exist, silence otherwise (or with ``--no-dialogs``)."""
+    """PPMA's desktop app, else macOS dialogs; silent off a Mac or with ``--no-dialogs``."""
     if no_dialogs or platform.system() != "Darwin":
         return NullAsker()
-    return MacAsker()
+    return mac_asker()
 
 
 def build(

@@ -17,8 +17,8 @@ import httpx
 import pytest
 from ppma_bridge.client import ContractClient
 from ppma_bridge.sdk import AppRuntime, ManualClock
+from ppma_bridge.sdk.dialogs import NoAnswer, Why
 from ppma_notify.app import NotifyApp
-from ppma_notify.dialogs import NoAnswer
 from ppma_notify.manifest import MANIFEST
 
 from ppma_contracts.envelope import Kind, Message, Source
@@ -39,10 +39,11 @@ def anyio_backend() -> str:
 
 
 class FakeAsker:
-    """An in-memory :class:`~ppma_notify.dialogs.Asker` that records calls and replays answers."""
+    """An in-memory :class:`~ppma_bridge.sdk.dialogs.Asker`: records calls, replays answers."""
 
     def __init__(self) -> None:
-        self.notifications: list[tuple[str, str, str | None]] = []
+        self.notifications: list[tuple[str, str, str]] = []
+        self.whys: list[Why | None] = []
         self.calls: list[tuple[str, str, list[str] | None, float]] = []
         self.queue: list[str | NoAnswer | None] = []
         self.on_ask: Callable[[], None] | None = None
@@ -55,23 +56,26 @@ class FakeAsker:
             raise item
         return item
 
-    async def notify(self, title: str, body: str, subtitle: str | None = None) -> None:
-        self.notifications.append((title, body, subtitle))
+    async def notify(self, title: str, body: str, *, kind: str = "update", app: Any = None) -> None:
+        self.notifications.append((title, body, kind))
 
     async def choose(
-        self, title: str, prompt: str, buttons: list[str], timeout_s: float
+        self, heading: str, prompt: str, choices: Any, timeout_s: float, **kw: Any
     ) -> str | None:
-        self.calls.append(("choose", prompt, list(buttons), timeout_s))
+        self.calls.append(("choose", heading, [c.label for c in choices], timeout_s))
+        self.whys.append(kw.get("why"))
         return self._next()
 
-    async def text(self, title: str, prompt: str, timeout_s: float) -> str | None:
-        self.calls.append(("text", prompt, None, timeout_s))
+    async def text(self, heading: str, prompt: str, timeout_s: float, **kw: Any) -> str | None:
+        self.calls.append(("text", heading, None, timeout_s))
+        self.whys.append(kw.get("why"))
         return self._next()
 
     async def pick(
-        self, title: str, prompt: str, options: list[str], timeout_s: float
+        self, heading: str, prompt: str, choices: Any, timeout_s: float, **kw: Any
     ) -> str | None:
-        self.calls.append(("pick", prompt, list(options), timeout_s))
+        self.calls.append(("pick", heading, [c.label for c in choices], timeout_s))
+        self.whys.append(kw.get("why"))
         return self._next()
 
 

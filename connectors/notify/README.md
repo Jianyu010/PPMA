@@ -20,9 +20,13 @@ mints an app token and hands it over. From then on the runtime stream is live.
 
 ## What PPMA can and cannot do here
 
-- **`ui.notify`** — shown as a macOS notification (`severity` becomes the subtitle: `info`,
-  `warning` or `critical`).
-- **`ui.ask`** — shown as a dialog. Up to three options become buttons; more become a
+> Retiring (ADR-0038, #629): once PPMA's inbox (#607, #612) is on `main`, the inbox answers
+> `ui.*` sent to PPMA and the desktop app announces it; this connector is then removed.
+
+- **`ui.notify`** — shown as a PPMA notification by the PPMA app when it runs, else a macOS one
+  (`warning` and `critical` say *Needs your attention*).
+- **`ui.ask`** — shown in PPMA's question window when the PPMA app runs (every option a button,
+  *Why?*, *Ask me later*); otherwise a dialog: up to three options become buttons, more become a
   `choose from list` dialog; no options become a free-text field. The dialog gives up when the
   question's deadline passes (at most an hour). A question you close before the deadline is
   reported as dismissed; one that times out (after at most an hour) or cannot be shown stays
@@ -41,7 +45,6 @@ mints an app token and hands it over. From then on the runtime stream is live.
 | Module | Job |
 |---|---|
 | `manifest.py` | the app's manifest: no events, no tools (`DESCRIPTION` holds the one-liner `AppManifest` cannot carry) |
-| `dialogs.py` | `Asker` protocol, `MacAsker` (osascript, values as argv), `NullAsker` |
 | `app.py` | `NotifyApp`: the three `ui.*` handlers and the question loop |
 | `client.py` | `SkippingContractClient`: skip one unreadable stream frame (remove with #550) |
 | `pairing.py` | `NativePairing` over the skipping client |

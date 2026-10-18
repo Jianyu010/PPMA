@@ -20,9 +20,9 @@ from fastapi import FastAPI
 from ppma_bridge.client import ContractClient
 from ppma_bridge.local import DEFAULT_SPACE
 from ppma_bridge.sdk import AppRuntime, SystemClock, app_data_dir
+from ppma_bridge.sdk.dialogs import Asker, NullAsker, mac_asker
 
 from ppma_notify.app import NotifyApp
-from ppma_notify.dialogs import Asker, MacAsker, NullAsker
 from ppma_notify.manifest import APP, MANIFEST
 from ppma_notify.pairing import NotifyPairing
 
@@ -44,7 +44,7 @@ def build(data_dir: Path, address: str, *, dialogs: bool = True) -> FastAPI:
         trust_env=False,
     )
     runtime = AppRuntime(MANIFEST, placeholder, data_dir / "app.db")
-    asker: Asker = MacAsker() if dialogs and sys.platform == "darwin" else NullAsker()
+    asker: Asker = mac_asker() if dialogs and sys.platform == "darwin" else NullAsker()
     notify = NotifyApp(runtime, asker, data_dir, SystemClock())
     pairing = NotifyPairing(runtime, MANIFEST, data_dir / "app.db", address, kind="connector")
 
