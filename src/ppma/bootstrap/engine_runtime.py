@@ -111,34 +111,69 @@ def _cli_models(kind: str, hidden: Path) -> tuple[list[str], str]:
     output = bytearray()
     overflow = threading.Event()
 
+    def stop_child() -> None:
+        """Stop a child without ever waiting indefinitely for the final reap."""
+        try:
+            child.terminate()
+        except OSError:
+            pass  # Already gone.
+        try:
+            child.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            try:
+                child.kill()
+            except OSError:
+                pass
+            try:
+                child.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass  # Fail closed; do not strand the request thread.
+
     def read_limited() -> None:
         stream = child.stdout
         if stream is None:
             return
-        with stream:
-            while chunk := stream.read(8192):
-                if len(output) + len(chunk) > 65_536:
-                    overflow.set()
-                    return  # Closing the pipe stops any further output.
-                output.extend(chunk)
+        try:
+            with stream:
+                while chunk := stream.read(8192):
+                    if len(output) + len(chunk) > 65_536:
+                        overflow.set()
+                        # A CLI may ignore a closed pipe; explicitly stop it
+                        # instead of waiting for the full health timeout.
+                        try:
+                            child.terminate()
+                        except OSError:
+                            pass
+                        return
+                    output.extend(chunk)
+        except (OSError, ValueError):
+            pass  # Parent may have closed the pipe during timed-out cleanup.
 
     reader = threading.Thread(target=read_limited, daemon=True)
     reader.start()
+    timed_out = False
     try:
         child.wait(timeout=HEALTH_CLI_TIMEOUT)
     except subprocess.TimeoutExpired:
-        child.terminate()
-        try:
-            child.wait(timeout=1)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait()
-        return [], "Model listing unavailable or timed out"
+        timed_out = True
+        stop_child()
     finally:
         reader.join(timeout=1)
+        if reader.is_alive() and child.stdout is not None:
+            # Descendants can retain the write end after their parent exits.
+            # Close our raw descriptor, then reject any incomplete catalog.
+            try:
+                os.close(child.stdout.fileno())
+            except (OSError, ValueError):
+                pass
+            reader.join(timeout=0.1)
 
+    if reader.is_alive():
+        return [], "Model listing incomplete; enter the model ID manually"
     if overflow.is_set():
         return [], "Model listing exceeded the safe response limit"
+    if timed_out:
+        return [], "Model listing unavailable or timed out"
     if child.returncode != 0:
         return [], "Model listing failed; enter the model ID manually"
     names: list[str] = []
