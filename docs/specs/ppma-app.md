@@ -168,7 +168,8 @@ FeedItem { id, app, kind: notification | question | brief | request | answer, ti
   importer, which has no user),
   and the inbox's questions with their state. It is read from the Core's records, never from the
   app. Which app a notice goes to is the Commander's choice; in space `me` every `ui.ask` goes to
-  `inbox`, the one place that can take its answer (#738). Rule 13 (flow policy) applies to
+  `inbox`, the one place that can take its answer, and so does any `ui.*` its target does not
+  take (#738; plan steps too). Rule 13 (flow policy) applies to
   `inbox` like any app: a notice about labelled information needs a clearance for `inbox`.
 - The GUI reads the stream with `fetch` (not `EventSource`, which can't send headers), so the
   `X-PPMA-Setup-Token` header goes along like on every other route. Heartbeat comments are fine.

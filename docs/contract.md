@@ -155,8 +155,9 @@ AppManifest {
 - `acts_as` (default `user`) says how PPMA's writes appear in the app: with the user's
   credential (`user`), or as PPMA's own account (`own_account`).
 - `ui_commands` (optional) lists the standard `ui.*` commands the app shows its user. Absent, the
-  app takes every one of them. PPMA sends an app no `ui.*` it does not list (it goes to PPMA's own
-  inbox instead). The App SDK fills it from the `ui.*` handlers the app registered.
+  app takes every one of them. PPMA sends an app no `ui.*` it does not list. In the owner's space
+  PPMA sends it to its own inbox instead; elsewhere it is withheld. The App SDK fills
+  `ui_commands` from the `ui.*` handlers the app registered.
 - **One tool per effect.** `calendar.add_block` and `calendar.delete_block`, not one tool with a
   mode flag — execution thresholds key on the tool name.
 - Resource reads travel over the command channel (`resources.read`), so an app needs no

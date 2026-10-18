@@ -7,7 +7,7 @@ the one ingestion path, and an answer wakes the Commander like any app's answer.
 """
 
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -307,3 +307,33 @@ async def test_a_question_to_another_app_is_asked_in_the_inbox(tmp_path: Path) -
         assert question["app"] == INBOX_APP
         issued = [m for m in await v0.ledger_messages(app, space=LOCAL_SPACE) if m.type == UI_ASK]
         assert [m.target for m in issued] == [INBOX_APP]
+
+
+@pytest.mark.anyio
+async def test_a_plan_step_question_is_asked_in_the_inbox_too(tmp_path: Path) -> None:
+    """#738 review: a ``ui.ask`` installed as a plan step is routed like one issued now."""
+    due = datetime.now(UTC) + timedelta(hours=1)
+    step = {
+        "step_id": "s1",
+        "kind": "effect",
+        "at": due.isoformat(),
+        "command": {"target": "notes", "type": UI_ASK, "args": {"question": "Still on?"}},
+    }
+    plan = {"op": "install", "plan_id": "p1", "about": [], "ends": None, "steps": [step]}
+    calls = 0
+
+    def answer(request: AskRequest) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        return v0.decide(plans=[plan]) if calls == 1 else v0.SILENT_DECIDE
+
+    agent = FakeAgent({"ingest.extract": v0.extract_title, DECIDE: answer}, clock=v0.utcnow)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _saved(app)
+
+        async def installed() -> dict[str, Any] | None:
+            plans = await v0.records(app, "surface/plans/", LOCAL_SPACE)
+            return plans.get("surface/plans/p1")
+
+        stored = await v0.wait_for(installed)
+        assert [s["command"]["target"] for s in stored["steps"]] == [INBOX_APP]

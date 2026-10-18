@@ -85,7 +85,8 @@ just pop up to the user. [...] Make sure they are synced."
    and whatever it answers. Each item names its `app`. (Before: only `megaentrance`, once
    executed, and `inbox`.)
 2. **Every question is asked in the inbox.** In the owner's space the Core issues every `ui.ask`
-   to `inbox`, whatever target the model named. The feed is the one place that can take its
+   to `inbox`, whatever target the model named. It does the same for any `ui.*` its target does
+   not list in `ui_commands`, and for the same commands in plan steps. The feed is the one place that can take its
    answer, so a question keeps one answer (point 4 above). This narrows ADR-0033 Amendment 2 for
    `ui.ask`; notices still go where the Commander sends them. No connector handles `ui.ask`
    itself today, so nothing is lost. App-side confirmations (point 5) stay the app's.
