@@ -316,14 +316,15 @@ def test_cli_login_status_only_claims_logout_from_explicit_evidence(
     expected: tuple[bool, str | None],
 ) -> None:
     """A CLI crash/non-zero exit is weaker than a prior verified model answer."""
+    import shutil
     import subprocess
 
     from ppma.bootstrap import engine_runtime
 
-    monkeypatch.setattr(engine_runtime.shutil, "which", lambda executable: "/usr/bin/stub")
+    monkeypatch.setattr(shutil, "which", lambda executable: "/usr/bin/stub")
     monkeypatch.setattr(engine_runtime, "sandboxed", lambda argv, hidden, *, environ: tuple(argv))
     monkeypatch.setattr(
-        engine_runtime.subprocess,
+        subprocess,
         "run",
         lambda argv, **kwargs: subprocess.CompletedProcess(argv, returncode, stdout, stderr),
     )
