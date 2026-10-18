@@ -65,7 +65,10 @@ export function renderModel(root) {
       state.message = { slot: "main", tone: "error", text: describe(error) };
     }
     // Re-authentication must not discard unsaved URL, model, key or kind.
-    if (!kindTouched && live) form.main.kind = state.main?.kind ?? "claude-code";
+    if (!kindTouched && live) {
+      form.main.kind = state.main?.kind ?? "claude-code";
+      form.main.model = state.main?.model ?? "";
+    }
     else if (!state.loaded) form.main.kind = "claude-code";
     state.loaded = true;
     if (pollTimer !== null) window.clearInterval(pollTimer);
@@ -163,7 +166,11 @@ export function renderModel(root) {
               class: "input",
               id: `${slot}-kind`,
               onchange: (event) => {
-                values.kind = event.target.value || null;
+                const next = event.target.value || null;
+                if (values.kind !== next) {
+                  values.model = next === state.main?.kind ? (state.main?.model ?? "") : "";
+                }
+                values.kind = next;
                 kindTouched = true;
                 state.message = null;
                 draw();
@@ -195,7 +202,13 @@ export function renderModel(root) {
             h("span", {}, "Allow a remote HTTP endpoint (API key is sent without encryption)"),
           ),
         ]
-      : [];
+      : meta.cli
+        ? [
+            field(slot, "model", "CLI model (optional)", "text", "Enter a model name", view.model),
+            h("p", { class: "hint" },
+              "Choose an explicit model to control cost. Leaving this blank uses the CLI's default, which may be expensive."),
+          ]
+        : [];
 
     // System-1 sits nested under its checkbox: no heading of its own, just the status.
     const head = title
@@ -320,7 +333,9 @@ export function renderModel(root) {
     const values = form[slot];
     const kind = values.kind;
     if (kind === null) return { kind: null };
-    if (kind !== "openai") return { kind, model: null };
+    if (kind !== "openai") {
+      return { kind, model: (values.model ?? state[slot]?.model ?? "").trim() || null };
+    }
     const change = {
       kind,
       base_url: (values.base_url ?? state[slot]?.base_url ?? "").trim() || null,
@@ -337,7 +352,9 @@ export function renderModel(root) {
     const shown = changeFor(slot);
     const saved = state[slot] ?? { kind: null };
     if (shown.kind !== saved.kind) return true;
-    if (shown.kind !== "openai") return false;
+    if (shown.kind !== "openai") {
+      return shown.kind !== null && shown.model !== (saved.model ?? null);
+    }
     return shown.base_url !== (saved.base_url ?? null)
       || shown.model !== (saved.model ?? null)
       || shown.allow_insecure_http !== Boolean(saved.allow_insecure_http)
