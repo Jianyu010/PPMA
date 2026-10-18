@@ -240,6 +240,9 @@ async def test_closing_pull_requests_are_read_each_poll_and_kept_on_failure(
     adopt()
     assert [c.payload["holder"] for c in watch.report_holders(NOW)] == ["none"]
     github.closing[8] = [{"number": 9, "state": "OPEN", "author": {"login": "bob"}}]
+    rolled_back = Sensor([], github.client(), lambda: NOW)
+    await rolled_back.observe(first=True)  # never adopted: a commit that rolled back
+    assert rolled_back.closing_at is None  # so the next poll reads them all again
     _, adopt = await watch.observe(first=False)  # within five minutes: not read again
     adopt()
     assert watch.report_holders(NOW) == []

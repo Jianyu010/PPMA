@@ -81,20 +81,24 @@ class Claimer:
                 mine,
                 self.github.call("POST", f"{base}/labels", json={"labels": [CLAIMED]}),
             )
-        lost = await self._lost(repo, number, mine)
+        # a claim whose race cannot be settled is undone, like one whose write failed
+        lost = await self._written(repo, number, mine, self._lost(repo, number, mine))
         if lost is not None:
             await self._undo(repo, number, mine)
             raise Refused(lost)
         return mine
 
-    async def _written(self, repo: str, number: int, mine: Claim, write: Awaitable[Any]) -> None:
-        """Run the claim's (last) write; when it fails, undo what was written before raising,
-        so no marker of a claim nobody holds is left to beat every later claim."""
+    async def _written[T](self, repo: str, number: int, mine: Claim, step: Awaitable[T]) -> T:
+        """Run a step after the claim's first write; when it fails, undo what was written
+        before raising, so no claim of PPMA's is left on the issue with no record of it (one
+        nobody holds would beat every later claim, and release could not remove it)."""
         try:
-            await write
+            return await step
         except GitHubError:
             try:
                 await self._undo(repo, number, mine)
+                if mine.via == "label":  # PPMA's own: the issue had none before its claim
+                    await _gone_ok(self.github.call("DELETE", _label_path(repo, number)))
             except GitHubError as exc:  # the first failure is the one to report
                 logger.warning("Could not undo a failed claim on %s#%s (%s).", repo, number, exc)
             raise
@@ -109,11 +113,7 @@ class Claimer:
             hit = await self.github.issue(repo, number)
             if CLAIMED in labels(hit) and not hit.get("assignees"):
                 # an assignee's own claim may share the label: then it stays
-                await _gone_ok(
-                    self.github.call(
-                        "DELETE", f"/repos/{repo}/issues/{number}/labels/{quote(CLAIMED, '')}"
-                    )
-                )
+                await _gone_ok(self.github.call("DELETE", _label_path(repo, number)))
 
     async def _open_issue(self, repo: str, number: int) -> dict[str, Any]:
         try:
@@ -193,6 +193,10 @@ class Claimer:
             await _gone_ok(
                 self.github.call("DELETE", f"/repos/{repo}/issues/comments/{mine.comment}")
             )
+
+
+def _label_path(repo: str, number: int) -> str:
+    return f"/repos/{repo}/issues/{number}/labels/{quote(CLAIMED, '')}"
 
 
 async def _gone_ok(call: Awaitable[Any]) -> None:

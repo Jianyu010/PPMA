@@ -77,6 +77,8 @@ class Sensor:
         """PPMA's own claims (``Tools.claims``), so their holds carry the claim command."""
         self.closing_at: datetime | None = None
         """When every watched issue's closing pull requests were last read (not saved)."""
+        self._closing_read: datetime | None = None
+        """When this poll read them all, for ``adopt`` to make ``closing_at``."""
         self.acting: str | None = None
         """The login of PPMA's own GitHub account (an acting token), if any."""
 
@@ -145,8 +147,11 @@ class Sensor:
         remote, items, unread = await self._github(first, now)
         changes = sorted(local + remote, key=lambda change: change.occurred_at)
         activity = self._activity(local, now)
+        closing_read, self._closing_read = self._closing_read, None
 
         def adopt() -> None:
+            if closing_read is not None:  # a poll whose commit rolled back reads them again
+                self.closing_at = closing_read
             self.activity = activity
             self.cursors = cursors
             self.items = items
@@ -305,8 +310,7 @@ class Sensor:
                 and (due or key in fresh)
             ):
                 repos.setdefault(item.repo, []).append(item.number)
-        if due:
-            self.closing_at = now
+        self._closing_read = now if due else None
         out = dict(items)
         for repo, numbers in repos.items():
             try:

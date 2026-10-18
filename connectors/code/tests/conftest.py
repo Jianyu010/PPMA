@@ -84,6 +84,7 @@ class FakeGitHub:
         self.now = "2026-10-19T09:00:05Z"
         """GitHub's time for a write."""
         self.fail_label = False
+        self.fail_events = False
         self.race: Any = None
         """Called with the write after each claim write: a competitor acting meanwhile."""
 
@@ -217,6 +218,8 @@ class FakeGitHub:
                 self.writes.append(("unassign", str(number), names))
             return httpx.Response(201, json=hit)
         if parts[5] == "events" and method == "GET":
+            if self.fail_events:
+                return httpx.Response(502)
             return _paged(request, self.events.get(number, []))
         return None
 

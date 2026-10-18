@@ -235,6 +235,18 @@ async def test_a_failed_label_write_leaves_no_marker_to_beat_a_later_claim(githu
 
 
 @pytest.mark.anyio
+async def test_a_race_that_cannot_be_read_back_is_undone(github: Any) -> None:
+    github.hit(8, pr=False, author="alice")
+    github.fail_events = True
+    tools = Tools(github.client())
+    with pytest.raises(GitHubError):
+        await tools.run("claim_issue", ISSUE, "cmd1")
+    assert markers(github) == []  # nothing of PPMA's is left that no record knows of
+    github.fail_events = False
+    assert (await tools.run("claim_issue", ISSUE, "cmd2"))[0] == "executed"
+
+
+@pytest.mark.anyio
 async def test_the_race_is_read_from_the_newest_pages_of_a_busy_issue(github: Any) -> None:
     github.hit(8, pr=False, author="alice")
     for n in range(650):  # older than PPMA's claim, past five pages

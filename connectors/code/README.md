@@ -114,8 +114,8 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
     a closed issue, a pull request, one assigned to anyone or already labelled `status/claimed`.
     With the user's token it comments "PPMA is working on this issue." with a hidden marker
     (`<!-- ppma-claim command=<id> -->`) and adds `status/claimed`; with PPMA's own account it
-    assigns that account (already assigned: that is the claim); a failed write undoes what it
-    wrote first. Then it reads the issue
+    assigns that account (already assigned: that is the claim); a failure while it writes or reads
+    back undoes the whole claim and fails. Then it reads the issue
     again (assignees, and the newest five pages of events and comments): the earliest claim wins
     (another marker comment, an assignment, or a `status/claimed` label someone else added, or
     added before PPMA's comment; a tie goes against PPMA). A lost claim is undone (its comment deleted, its
