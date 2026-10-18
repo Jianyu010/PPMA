@@ -125,9 +125,7 @@ async def test_request_with_manifest_delivers_a_notify_command(
         stream = built.runtime.delivery.stream(_SPACE, "notes")
         user_event = helpers.event(_SPACE, "user.request", payload={"text": "remind me"})
         with caplog.at_level(logging.INFO, logger="ppma.core.asking"):
-            await built.runtime.doorbell.ingest(
-                _SPACE, MessageBatch(messages=[user_event])
-            )
+            await built.runtime.doorbell.ingest(_SPACE, MessageBatch(messages=[user_event]))
             entries = await helpers.collect_until(
                 stream, lambda entry: entry.message.type == UI_NOTIFY
             )
@@ -139,13 +137,13 @@ async def test_request_with_manifest_delivers_a_notify_command(
         assert command.rationale is not None
         assert "core rule 2" in command.rationale  # the Core's acknowledgement, not the agent's
         trace = sha256(str(user_event.id).encode("utf-8")).hexdigest()[:16]
-        ask_logs = [
-            r.getMessage() for r in caplog.records if r.name == "ppma.core.asking"
-        ]
-        assert any("task=ingest.extract" in line and f"token={trace}" in line
-                   for line in ask_logs)
-        assert any("task=command.decide" in line and f"token={trace}" in line
-                   for line in ask_logs)
+        ask_logs = [r.getMessage() for r in caplog.records if r.name == "ppma.core.asking"]
+        assert any(
+            "task=ingest.extract" in line and f"token={trace}" in line for line in ask_logs
+        )
+        assert any(
+            "task=command.decide" in line and f"token={trace}" in line for line in ask_logs
+        )
         assert not any(str(user_event.id) in line for line in ask_logs)
         explanation = await built.views.explanation(_SPACE, command.decision_id)
         assert explanation is not None
