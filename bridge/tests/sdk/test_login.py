@@ -77,7 +77,48 @@ def test_install_writes_the_plist_then_reloads_it_in_the_gui_session(tmp_path: P
 def test_a_refused_load_is_an_error(tmp_path: Path) -> None:
     run = Recorder({"bootstrap": 5})
     with pytest.raises(LoginError, match="exit 5"):
+        install(
+            _agent(tmp_path),
+            home=tmp_path,
+            uid=501,
+            run=run,
+            platform="darwin",
+            sleep=lambda _: None,
+        )
+
+
+class StillUnloading(Recorder):
+    """``bootout`` returned, but launchd is still stopping the job: ``bootstrap`` says 5 twice."""
+
+    def __init__(self, busy: int) -> None:
+        super().__init__()
+        self.busy = busy
+
+    def __call__(self, argv: Sequence[str]) -> int:
+        self.commands.append(list(argv))
+        if argv[1] == "bootstrap" and self.busy > 0:
+            self.busy -= 1
+            return 5
+        return 0
+
+
+def test_a_load_while_the_old_job_is_still_stopping_is_retried(tmp_path: Path) -> None:
+    # PPMA#672: a refresh's bootstrap right after bootout failed with 5 and left no agent.
+    run = StillUnloading(busy=2)
+    waits: list[float] = []
+    path = install(
+        _agent(tmp_path), home=tmp_path, uid=501, run=run, platform="darwin", sleep=waits.append
+    )
+    assert [c[1] for c in run.commands] == ["bootout", "bootstrap", "bootstrap", "bootstrap"]
+    assert run.commands[-1] == ["/bin/launchctl", "bootstrap", "gui/501", str(path)]
+    assert len(waits) == 2
+
+
+def test_another_refusal_is_not_retried(tmp_path: Path) -> None:
+    run = Recorder({"bootstrap": 78})
+    with pytest.raises(LoginError, match="exit 78"):
         install(_agent(tmp_path), home=tmp_path, uid=501, run=run, platform="darwin")
+    assert [c[1] for c in run.commands] == ["bootout", "bootstrap"]
 
 
 def test_remove_unloads_and_deletes(tmp_path: Path) -> None:

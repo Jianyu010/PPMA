@@ -15,6 +15,7 @@ import os
 import plistlib
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,6 +24,13 @@ Runner = Callable[[Sequence[str]], int]
 """Runs one command and returns its exit status."""
 
 LAUNCHCTL = "/bin/launchctl"
+
+STILL_UNLOADING = 5
+"""``bootstrap``'s exit (EIO) while launchd is still stopping a job ``bootout`` just removed."""
+
+LOAD_ATTEMPTS = 20
+LOAD_RETRY_SECONDS = 0.5
+"""How long a reload waits for the old job to be gone: 20 tries, 0.5 s apart (about 10 s)."""
 
 PROXY_VARIABLES = (
     "HTTPS_PROXY",
@@ -111,10 +119,14 @@ def install(
     uid: int | None = None,
     run: Runner = run_command,
     platform: str | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> Path:
     """Write ``agent``'s plist and (re)load it, which (re)starts the app now and at each login.
 
     An agent already loaded is unloaded first, so this also restarts the app on new code.
+    ``bootout`` returns while launchd is still stopping a running job, and a ``bootstrap`` of the
+    same label in that window fails with 5, which left no agent at all (PPMA#672): the load is
+    tried again until the old job is gone.
     """
     _require_macos(platform or sys.platform)
     user = os.getuid() if uid is None else uid
@@ -127,6 +139,11 @@ def install(
     partial.chmod(0o644)
     partial.replace(path)
     status = run(load_command(path, user))
+    for _ in range(LOAD_ATTEMPTS - 1):
+        if status != STILL_UNLOADING:
+            break
+        sleep(LOAD_RETRY_SECONDS)
+        status = run(load_command(path, user))
     if status != 0:
         raise LoginError(f"launchctl could not load {path} (exit {status})")
     return path
