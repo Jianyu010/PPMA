@@ -73,8 +73,6 @@ def test_general_and_cleared_labels_go_through_and_the_name_is_the_engines() -> 
                 ),
             )
         },
-        {"attachments": (Attachment("unstamped.pdf", "application/pdf", data=b"secret"),)},
-        {"context": (ContextBlock("UNSTAMPED", "SECRET"),)},
     ],
 )
 def test_explicit_general_stamp_cannot_override_nested_sensitive_labels(
@@ -87,6 +85,30 @@ def test_explicit_general_stamp_cannot_override_nested_sensitive_labels(
     with pytest.raises(NotClearedError):
         asyncio.run(agent.ask(request))
     assert engine.requests == []
+
+
+def test_unstamped_nested_content_fails_closed_without_request_stamp() -> None:
+    engine = FakeAgent({"ingest.extract": "ok"})
+    agent = ClearedAgent(engine, EngineTrust.of(TrustLevel.CLOUD))
+    request = replace(
+        _request(None), context=(ContextBlock("UNKNOWN", "SECRET"),),
+    )
+    with pytest.raises(NotClearedError) as raised:
+        asyncio.run(agent.ask(request))
+    assert raised.value.missing == frozenset({"health", "financial", "personal"})
+    assert engine.requests == []
+
+
+def test_request_aggregate_label_keeps_unstamped_nested_content_compatible() -> None:
+    engine = FakeAgent({"ingest.extract": "ok"})
+    agent = ClearedAgent(engine, EngineTrust.of(TrustLevel.CLOUD))
+    request = replace(
+        _request(frozenset({"general"})),
+        context=(ContextBlock("SUMMARY", "public"),),
+    )
+    answer = asyncio.run(agent.ask(request))
+    assert answer.text == "ok"
+    assert engine.requests == [request]
 
 
 def test_sensitive_uri_attachment_not_forwarded_to_cloud() -> None:
