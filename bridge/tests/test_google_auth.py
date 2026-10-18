@@ -4,13 +4,14 @@ import base64
 import hashlib
 import json
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
 from cryptography.fernet import Fernet
 from ppma_bridge.google.auth import CALENDAR_SCOPE, GMAIL_SCOPE, AuthorizationError, GoogleAuth
-from ppma_bridge.google.http import GoogleHTTP, ServiceDisabledError
+from ppma_bridge.google.http import GoogleHTTP, ProviderError, ServiceDisabledError
 from ppma_bridge.google.oauth import authorize
 from ppma_bridge.vault import Vault, VaultError
 
@@ -278,3 +279,38 @@ async def test_an_other_403_stays_access_denied() -> None:
         await http.request("GET", "/calendars/primary/events")
     assert not isinstance(error.value, ServiceDisabledError)
     assert "access was denied" in str(error.value)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "error",
+    [
+        {
+            "status": "PERMISSION_DENIED",
+            "details": [
+                {
+                    "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                    "reason": "RATE_LIMIT_EXCEEDED",
+                    "metadata": {"service": "gmail.googleapis.com"},
+                }
+            ],
+        },
+        {"errors": [{"reason": "userRateLimitExceeded"}]},
+        {"errors": [{"reason": "rateLimitExceeded"}]},
+    ],
+)
+async def test_a_403_rate_limit_is_a_throttle_not_an_authorization_failure(
+    error: dict[str, Any],
+) -> None:
+    """#747: Google sends its per-user rate limit as a 403; it must back off like a 429."""
+    http = GoogleHTTP(
+        "https://gmail.googleapis.com/gmail/v1",
+        StaticTokens(),
+        api_path="/gmail/v1",
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(403, json={"error": {"code": 403, **error}})
+        ),
+    )
+    with pytest.raises(ProviderError) as raised:
+        await http.request("GET", "/users/me/profile")
+    assert raised.value.status == 429
