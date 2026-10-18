@@ -105,17 +105,17 @@ def assess(issue: dict[str, Any]) -> Decision:
     headings = _sections(body if isinstance(body, str) else "")
     if any(len(headings.get(section, "")) < 12 for section in REQUIRED_SECTIONS):
         reject("missing-scope-acceptance-or-test-plan")
-    if "type/bug" in types:
-        if len(headings.get("reproduction", "")) < 12 or len(
-            headings.get("expected behavior", "")
-        ) < 12:
-            reject("missing-reproduction-or-expected-behavior")
+    if "type/bug" in types and (
+        len(headings.get("reproduction", "")) < 12
+        or len(headings.get("expected behavior", "")) < 12
+    ):
+        reject("missing-reproduction-or-expected-behavior")
     if "type/perf" in types:
         baseline = headings.get("baseline", "")
         target = headings.get("target", "")
         metric = (
             r"\b\d+(?:\.\d+)?\s*"
-            r"(?:ms|s|sec|seconds|us|µs|req/s|requests/s|%|mb|gb|mib|gib|tokens/s|ops/s)\b"
+            r"(?:ms|s|sec|seconds|us|req/s|requests/s|%|mb|gb|mib|gib|tokens/s|ops/s)\b"
         )
         if not re.search(metric, baseline, re.I) or not re.search(metric, target, re.I):
             reject("missing-measured-baseline-or-target")
