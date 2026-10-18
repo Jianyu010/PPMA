@@ -83,6 +83,44 @@ def _model_ready(base_url: str, model: str, secret: str | None) -> tuple[bool, s
         return False, "Model discovery unreachable (use Test connection)"
 
 
+
+async def _bounded_cli_catalog(argv: tuple[str, ...]) -> tuple[bytes, int]:
+    """Read a child pipe without ever buffering or spooling more than 64 KiB + 1.
+
+    Async read cancellation enforces the deadline even if a launcher exits but
+    a descendant still holds stdout open (a synchronous pipe read would hang).
+    """
+    process = await asyncio.create_subprocess_exec(
+        *windows_cli_argv(argv),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env=child_env(os.environ),
+        limit=65_537,
+    )
+    try:
+        async with asyncio.timeout(HEALTH_CLI_TIMEOUT):
+            assert process.stdout is not None
+            output = bytearray()
+            while len(output) <= 65_536:
+                chunk = await process.stdout.read(65_537 - len(output))
+                if not chunk:
+                    break
+                output.extend(chunk)
+            if len(output) > 65_536 and process.returncode is None:
+                process.kill()
+            await process.wait()
+            return bytes(output), process.returncode or 0
+    finally:
+        if process.returncode is None:
+            process.kill()
+        try:
+            await asyncio.wait_for(process.wait(), timeout=1.0)
+        except TimeoutError:
+            # Never hold a request while an uncooperative process is reaped.
+            pass
+
+
 def _cli_models(kind: str, hidden: Path) -> tuple[list[str], str]:
     """Read a CLI's non-generating model catalog, when a safe command exists.
 
@@ -97,48 +135,12 @@ def _cli_models(kind: str, hidden: Path) -> tuple[list[str], str]:
 
     try:
         argv = sandboxed(("opencode", "models"), (hidden,), environ=os.environ)
-        # Pipe backpressure caps both memory and disk use. Reading only
-        # 64 KiB + 1 means a noisy CLI is killed rather than spooled to disk.
-        process = subprocess.Popen(
-            windows_cli_argv(argv),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            env=child_env(os.environ),
-        )
-        timed_out = threading.Event()
-
-        def expire() -> None:
-            if process.poll() is None:
-                timed_out.set()
-                try:
-                    process.kill()
-                except OSError:
-                    pass  # Already exited during the watchdog race.
-
-        watchdog = threading.Timer(HEALTH_CLI_TIMEOUT, expire)
-        watchdog.daemon = True
-        watchdog.start()
-        try:
-            assert process.stdout is not None
-            output = process.stdout.read(65_537)
-            if len(output) > 65_536 and process.poll() is None:
-                process.kill()
-            returncode = process.wait(timeout=1)
-        finally:
-            watchdog.cancel()
-            if process.stdout is not None:
-                process.stdout.close()
-            if process.poll() is None:
-                process.kill()
-                process.wait()
-    except (OSError, subprocess.TimeoutExpired, SandboxUnavailable):
+        output, returncode = asyncio.run(_bounded_cli_catalog(argv))
+    except (OSError, TimeoutError, SandboxUnavailable):
         return [], "Model listing unavailable or timed out"
 
     # This is a display-only hint, not proof that the account can use a model.
     # Never publish diagnostics or unbounded CLI output (it can contain secrets).
-    if timed_out.is_set():
-        return [], "Model listing unavailable or timed out"
     if len(output) > 65_536:
         return [], "Model listing exceeded the safe response limit"
     if returncode != 0:
