@@ -237,13 +237,37 @@ async def test_a_failed_label_write_leaves_no_marker_to_beat_a_later_claim(githu
 @pytest.mark.anyio
 async def test_a_race_that_cannot_be_read_back_is_undone(github: Any) -> None:
     github.hit(8, pr=False, author="alice")
-    github.fail_events = True
+    github.fail_events = 1  # the read-back fails; the undo can read whose label it is
     tools = Tools(github.client())
     with pytest.raises(GitHubError):
         await tools.run("claim_issue", ISSUE, "cmd1")
     assert markers(github) == []  # nothing of PPMA's is left that no record knows of
-    github.fail_events = False
+    assert labels(github) == []
     assert (await tools.run("claim_issue", ISSUE, "cmd2"))[0] == "executed"
+
+    github.hit(9, pr=False, author="alice")
+    github.fail_events = 2  # and whose label it is cannot be told either: it stays
+    with pytest.raises(GitHubError):
+        await tools.run("claim_issue", {"repo": "o/r", "number": 9}, "cmd3")
+    assert markers(github, 9) == []
+    assert labels(github, 9) == [CLAIMED]
+
+
+@pytest.mark.anyio
+async def test_undoing_a_failed_claim_leaves_a_rivals_label(github: Any) -> None:
+    github.hit(8, pr=False, author="alice")
+
+    def rival_labels(_: str) -> None:  # right after PPMA's comment, then PPMA's label fails
+        hit = next(h for h in github.hits if h["number"] == 8)
+        hit["labels"].append({"name": CLAIMED})
+        github.event(8, "labeled", github.now, actor="lin", label=CLAIMED)
+        github.fail_label = True
+
+    github.race = rival_labels
+    with pytest.raises(GitHubError):
+        await Tools(github.client()).run("claim_issue", ISSUE, "cmd1")
+    assert markers(github) == []
+    assert labels(github) == [CLAIMED]  # lin's claim stands
 
 
 @pytest.mark.anyio

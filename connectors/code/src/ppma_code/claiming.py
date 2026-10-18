@@ -61,6 +61,7 @@ class Claimer:
         if CLAIMED in labels(hit):
             raise Refused(f"{repo}#{number} is claimed already ({CLAIMED}).")
         base = f"/repos/{repo}/issues/{number}"
+        since = ""  # when PPMA's claim comment was written (the user's token)
         if self.acting is not None:
             mine = Claim(command, "assign")
             await self._written(
@@ -75,29 +76,35 @@ class Claimer:
             body = f"PPMA is working on this issue.\n\n{MARKER.format(command=command)}"
             comment = await self.github.call("POST", f"{base}/comments", json={"body": body})
             mine = Claim(command, "label", int(comment["id"]))
+            since = str(comment.get("created_at") or "")
             await self._written(
                 repo,
                 number,
                 mine,
                 self.github.call("POST", f"{base}/labels", json={"labels": [CLAIMED]}),
+                since,
             )
         # a claim whose race cannot be settled is undone, like one whose write failed
-        lost = await self._written(repo, number, mine, self._lost(repo, number, mine))
+        lost = await self._written(repo, number, mine, self._lost(repo, number, mine), since)
         if lost is not None:
             await self._undo(repo, number, mine)
             raise Refused(lost)
         return mine
 
-    async def _written[T](self, repo: str, number: int, mine: Claim, step: Awaitable[T]) -> T:
+    async def _written[T](
+        self, repo: str, number: int, mine: Claim, step: Awaitable[T], since: str = ""
+    ) -> T:
         """Run a step after the claim's first write; when it fails, undo what was written
         before raising, so no claim of PPMA's is left on the issue with no record of it (one
-        nobody holds would beat every later claim, and release could not remove it)."""
+        nobody holds would beat every later claim, and release could not remove it). The
+        label goes too, but only when it is PPMA's: added by the user's login at or after
+        PPMA's comment (``since``); a rival's, or one that cannot be told, stays."""
         try:
             return await step
         except GitHubError:
             try:
                 await self._undo(repo, number, mine)
-                if mine.via == "label":  # PPMA's own: the issue had none before its claim
+                if mine.via == "label" and since and await self._label_is_ours(repo, number, since):
                     await _gone_ok(self.github.call("DELETE", _label_path(repo, number)))
             except GitHubError as exc:  # the first failure is the one to report
                 logger.warning("Could not undo a failed claim on %s#%s (%s).", repo, number, exc)
@@ -149,19 +156,11 @@ class Claimer:
                 author = (comment.get("user") or {}).get("login", "someone")
                 claims.append((when, f"another PPMA ({author})"))
         assigned: dict[str, str] = {}
-        labelled: tuple[str, str] | None = None
-        """When and by whom the current status/claimed label was added; one added before it
-        and removed since is no claim."""
         for event in events:
-            when = str(event.get("created_at", ""))
             if event.get("event") == "assigned":
-                assigned[str((event.get("assignee") or {}).get("login", ""))] = when
-            elif (
-                event.get("event") in ("labeled", "unlabeled")
-                and (event.get("label") or {}).get("name") == CLAIMED
-            ):
-                actor = str((event.get("actor") or {}).get("login", ""))
-                labelled = (when, actor) if event.get("event") == "labeled" else None
+                who = str((event.get("assignee") or {}).get("login", ""))
+                assigned[who] = str(event.get("created_at", ""))
+        labelled = _current_label(events)
         for who in assignees:
             if mine.via == "assign" and who == self.acting_login:
                 ours = assigned.get(who, "")
@@ -181,6 +180,12 @@ class Claimer:
         earlier = sorted(c for c in claims if c[0] <= ours)
         return f"{earlier[0][1]} claimed {repo}#{number} first." if earlier else None
 
+    async def _label_is_ours(self, repo: str, number: int, since: str) -> bool:
+        events = await self.github.newest(f"/repos/{repo}/issues/{number}/events", MAX_PAGES)
+        current = _current_label(events)
+        login = await self.github.me()
+        return current is not None and current[1] == login and current[0] >= since
+
     async def _undo(self, repo: str, number: int, mine: Claim) -> None:
         base = f"/repos/{repo}/issues/{number}"
         if mine.via == "assign" and self.acting is not None:
@@ -193,6 +198,21 @@ class Claimer:
             await _gone_ok(
                 self.github.call("DELETE", f"/repos/{repo}/issues/comments/{mine.comment}")
             )
+
+
+def _current_label(events: list[dict[str, Any]]) -> tuple[str, str] | None:
+    """When and by whom the current status/claimed label was added (the last ``labeled``
+    event with no ``unlabeled`` after it); one added before and removed since is no claim."""
+    current: tuple[str, str] | None = None
+    for event in events:
+        if (
+            event.get("event") in ("labeled", "unlabeled")
+            and (event.get("label") or {}).get("name") == CLAIMED
+        ):
+            when = str(event.get("created_at", ""))
+            actor = str((event.get("actor") or {}).get("login", ""))
+            current = (when, actor) if event.get("event") == "labeled" else None
+    return current
 
 
 def _label_path(repo: str, number: int) -> str:

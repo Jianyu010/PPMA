@@ -76,7 +76,8 @@ class Sensor:
         self.claims: Callable[[], Mapping[str, Claim]] = dict
         """PPMA's own claims (``Tools.claims``), so their holds carry the claim command."""
         self.closing_at: datetime | None = None
-        """When every watched issue's closing pull requests were last read (not saved)."""
+        """When every watched issue's closing pull requests were last read; saved, so a poll
+        whose commit rolled back (``load`` of the state before it) reads them again."""
         self._closing_read: datetime | None = None
         """When this poll read them all, for ``adopt`` to make ``closing_at``."""
         self.acting: str | None = None
@@ -127,6 +128,8 @@ class Sensor:
         self.unread = {str(k): int(v) for k, v in raw.get("unread", {}).items()}
         self.activity = {str(k): dict(v) for k, v in raw.get("activity", {}).items()}
         self.holders = {str(k): dict(v) for k, v in raw.get("holders", {}).items()}
+        closing_at = raw.get("closing_at")
+        self.closing_at = datetime.fromisoformat(closing_at) if closing_at else None
         roots = raw.get("roots")
         self.roots = set(roots) if isinstance(roots, list) else None
 
@@ -139,6 +142,7 @@ class Sensor:
             "unread": dict(self.unread),
             "activity": self.activity,
             "holders": self.holders,
+            "closing_at": self.closing_at.isoformat() if self.closing_at else None,
         }
 
     async def observe(self, first: bool) -> tuple[list[Change], Callable[[], None]]:

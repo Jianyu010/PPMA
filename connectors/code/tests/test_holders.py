@@ -243,6 +243,13 @@ async def test_closing_pull_requests_are_read_each_poll_and_kept_on_failure(
     rolled_back = Sensor([], github.client(), lambda: NOW)
     await rolled_back.observe(first=True)  # never adopted: a commit that rolled back
     assert rolled_back.closing_at is None  # so the next poll reads them all again
+    before = rolled_back.dump()
+    _, adopt = await rolled_back.observe(first=True)
+    adopt()  # adopted, then the app's commit failed and put the saved state back
+    assert rolled_back.closing_at == NOW
+    rolled_back.load(before)
+    assert rolled_back.closing_at is None
+    assert watch.dump()["closing_at"] == NOW.isoformat()  # saved with the sensor
     _, adopt = await watch.observe(first=False)  # within five minutes: not read again
     adopt()
     assert watch.report_holders(NOW) == []
