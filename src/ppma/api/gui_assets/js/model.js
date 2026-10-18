@@ -205,9 +205,9 @@ export function renderModel(root) {
         loading: false,
       };
     } finally {
-      if (requestId === modelRequest && form.main.kind === kind) {
+      if (requestId === modelRequest) {
         modelLookup.loading = false;
-        draw();
+        if (form.main.kind === kind) draw();
       }
     }
   };
