@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from ppma.storage.adapters.monetary_budget import (
+    MAX_MICRO_USD,
     MonetaryBudgetConflict,
     MonetaryBudgetExhausted,
     MoneyReservation,
@@ -275,6 +276,34 @@ def test_overage_is_recorded_and_further_admission_blocked() -> None:
             assert (balance.settled, balance.available) == (130, 0)
             with pytest.raises(MonetaryBudgetExhausted):
                 await _reserve(ledger, "b", dispatch="d2", amount=1)
+
+    asyncio.run(scenario())
+
+
+def test_settled_overages_beyond_sqlite_int64_sum_stay_queryable() -> None:
+    """Multiple huge reconciled overages must fail closed, not raise SQLite overflow."""
+
+    async def scenario() -> None:
+        async with SqliteMonetaryBudget() as ledger:
+            for attempt in ("a", "b"):
+                await _reserve(
+                    ledger,
+                    attempt,
+                    amount=1,
+                    daily=MAX_MICRO_USD,
+                    limit=MAX_MICRO_USD,
+                )
+                await ledger.settle(attempt, actual=MAX_MICRO_USD)
+            daily = await ledger.daily("s1", at=NOW)
+            dispatch = await ledger.dispatch("d1")
+            assert daily is not None
+            assert dispatch is not None
+            assert daily.settled == 2 * MAX_MICRO_USD
+            assert dispatch.settled == 2 * MAX_MICRO_USD
+            assert daily.available == 0
+            assert dispatch.available == 0
+            with pytest.raises(MonetaryBudgetExhausted):
+                await _reserve(ledger, "c", amount=1, daily=MAX_MICRO_USD, limit=MAX_MICRO_USD)
 
     asyncio.run(scenario())
 
