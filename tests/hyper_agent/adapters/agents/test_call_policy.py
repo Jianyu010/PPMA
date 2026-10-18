@@ -182,6 +182,28 @@ def test_answer_with_reask_marks_a_failed_reask_with_two_calls() -> None:
     assert info.value.calls == 2
 
 
+def test_two_invalid_shape_responses_report_both_engine_calls() -> None:
+    """A second malformed answer is permanent, but two model calls were spent (#157)."""
+    from ppma.hyper_agent.adapters.agents._render import RawAnswer, ReAsk, answer_with_reask
+    from ppma.hyper_agent.ports import ModelProvenance, Usage
+
+    count = 0
+
+    async def call(reask: ReAsk | None) -> RawAnswer:
+        nonlocal count
+        count += 1
+        return RawAnswer(
+            text="not json",
+            usage=Usage(),
+            provenance=ModelProvenance(adapter="stub", model=None, at=NOW),
+        )
+
+    with pytest.raises(AnswerShapeError) as raised:
+        asyncio.run(answer_with_reask(_request(), call))
+    assert count == 2
+    assert raised.value.calls == 2
+
+
 class _VirtualTimeSelector(selectors.DefaultSelector):
     """Polls without blocking; a wait the loop would block for moves virtual time instead."""
 
