@@ -55,7 +55,7 @@ class North:
 class FakeAsker:
     """A stand-in user: returns a canned button and records what it was shown."""
 
-    def __init__(self, answer: str | NoAnswer | None = None) -> None:
+    def __init__(self, answer: str | Exception | None = None) -> None:
         self.answer = answer
         self.notified: list[tuple[str, str, str | None]] = []
         self.shown: list[tuple[str, str, list[str], float]] = []
@@ -67,7 +67,7 @@ class FakeAsker:
         self, title: str, prompt: str, buttons: list[str], timeout_s: float
     ) -> str | None:
         self.shown.append((title, prompt, buttons, timeout_s))
-        if isinstance(self.answer, NoAnswer):
+        if isinstance(self.answer, Exception):
             raise self.answer
         return self.answer
 
@@ -256,6 +256,49 @@ async def test_a_confirmation_nobody_answered_is_shown_again(tmp_path: Path, git
         assert status(runtime, low.id) == "executed"
     finally:
         await close(runtime, client)
+
+
+@pytest.mark.anyio
+async def test_a_closed_or_failed_confirmation_is_shown_again(tmp_path: Path, github: Any) -> None:
+    github.hit(7)
+    asker = FakeAsker(answer=None)  # closed without a choice
+    _, client, runtime, app = build(tmp_path, github=github.client(), asker=asker)
+    try:
+        low = command(
+            "code.draft_review_comment", {"repo": "o/r", "number": 7, "body": "x"}, confidence=0.4
+        )
+        await runtime._handle_command(low)
+        assert await app.confirm_pending() == 1
+        asker.answer = RuntimeError("osascript broke")
+        assert await app.confirm_pending() == 1  # shown again after the close
+        asker.answer = "Allow"
+        assert await app.confirm_pending() == 1  # shown again after the failure
+        await runtime.deliver_outbox()
+        assert status(runtime, low.id) == "executed"
+        assert await app.confirm_pending() == 0
+        assert app._shown == set()  # the answered id is forgotten
+    finally:
+        await close(runtime, client)
+
+
+def test_set_token_without_a_keyring_exits_with_a_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+    import sys
+
+    from keyring.errors import NoKeyringError
+
+    from ppma_code import main as main_module
+
+    def broken(service: str, account: str, token: str) -> None:
+        raise NoKeyringError("none")
+
+    monkeypatch.setattr(keyring, "set_password", broken)
+    monkeypatch.setattr(sys, "argv", ["ppma-code", "--set-token"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO("ghp_test\n"))
+    with pytest.raises(SystemExit, match="no usable keyring"):
+        main_module.main()
 
 
 @pytest.mark.anyio
