@@ -138,6 +138,7 @@ Planned splits, each cheap once components are reached through Protocols (#152):
 | Deciding auto-execute vs ask the user | Whoever executes the command: the app, or the bridge executor (policy table, ADR-0006) |
 | How confident a command is | Epistemic Core, `calibration` |
 | Which app a command targets | Epistemic Core, action phase; learned playbook memory (ADR-0018) |
+| Whether PPMA may do a piece of an app's work | The app reports who holds it (`app.holder`); Epistemic Core, rule 15 (`core/commander/holding.py`, ADR-0039); the owner's `take_open` per app |
 | What may leave PPMA, and to whom | Epistemic Core, `core/flow` (flow policy, ADR-0033, rule 13), re-checked by the bridge (planned); toward engines, HyperAgent trust levels (#159) |
 | Signing in to Google or Strava | The bridge's vault |
 | Showing the user a question | The inbox app, or any app that renders `ui.*` itself |
@@ -333,6 +334,14 @@ modules and their record shapes; its §12 lists where the code deviates from the
   owner reads and pins clearances on `/v0/spaces/{space}/flow` (`core/facade/flow.py`); pinning
   a held pair to `full` commits a `flow_cleared` wake, which the Runtime queues
   (`Runtime.wake_due`), so held work is decided again (#437).
+- **Who holds the work** (ADR-0039, rule 15) ─ an `app.holder` report sets the holder record of
+  the app's `commitment` for that `work` URI with no model call (`core/ingestor/holding.py`, pure
+  transitions in `core/surface/holding.py`; only the Core or the entry's own app sets it). The
+  Commander withholds an effect bound to work the user or someone else holds, asks once about a
+  soft hold of the user's, and claims open or handed-over work first through the app's
+  `holding: claim` tool (`core/commander/holding.py`); the claim's outcome wakes it. PPMA's own
+  checks and lookups bind no held work and are not checked. The owner pins `take_open` per app on
+  `/v0/spaces/{space}/holding` (`core/facade/holding_policy.py`).
 - **Facade** (`core/facade/`) ─ `EpistemicCore` behind the `Core` Protocol the Runtime holds: one
   commit per handle with an optimistic version, wakes as `surface/wake/*` records consumed by the
   Commander's commit (coalescing and restart recovery follow from state), fired timers completed

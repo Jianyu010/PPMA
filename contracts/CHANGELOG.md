@@ -10,6 +10,10 @@ Additive (ADR-0039, PPMA#732): who holds the work.
 - `ToolDecl.holding` (optional `claim | release`): a tool that claims a piece of work for PPMA
   or releases it; its `effect` is never `none`.
 - `AppManifest.acts_as` (`user`, default, or `own_account`): how PPMA's writes appear in the app.
+- Owner-only routes (ADR-0039 point 7, PPMA#733): `GET /v0/spaces/{space}/holding` →
+  `HoldingPolicy{space, default_take_open, apps[TakeOpenSetting]}`; `PUT
+  /v0/spaces/{space}/holding/{app}` (`TakeOpenRequest{take_open}` → `TakeOpenSetting{app,
+  take_open, pinned, set_at?, acts_as?}`). An app token gets 403.
 
 ## 0.6.0 — 2026-10-17
 Minor bump (0.x): app availability (#391, #290), released after contracts-v0.5.0.
