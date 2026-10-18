@@ -79,7 +79,7 @@ REVIEW_AUTHOR = "github-actions[bot]"
 REVIEW_MARKER = re.compile(r"<!--\s*opencode-review:sha=([0-9a-f]{40})\s*-->")
 REVIEW_STATE = re.compile(r"<!--\s*opencode-review:state=([A-Za-z0-9+/=_-]+)\s*-->")
 REVIEW_FINDING = re.compile(r"<!--\s*opencode-review:finding=(F[1-9][0-9]*)\s*-->")
-FINDING_REPLY = re.compile(r"(?m)^\s*(?:Re:\s*)?(F[1-9][0-9]*)\s*[:：\-]\s*\S", re.I)
+FINDING_REPLY = re.compile(r"(?m)^\s*(?:Re:\s*)?(F[1-9][0-9]*)\s*[:-]\s*\S", re.I)
 REVIEW_HEADING = "### OpenCode review"
 REVIEW_CLEAN = "**Verdict: ✅ no blocking findings.**"
 CODEX = "chatgpt-codex-connector"
