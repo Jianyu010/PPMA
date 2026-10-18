@@ -5,6 +5,7 @@ import io
 import json
 import shutil
 import subprocess
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -1050,6 +1051,8 @@ def test_cli_model_discovery_only_parses_bounded_opencode_model_ids(
     class StubProcess:
         def __init__(self, argv: tuple[str, ...], **kwargs: object) -> None:
             commands.append(tuple(argv))
+            processes.append(self)
+            self.terminated = False
             assert kwargs["stdin"] == subprocess.DEVNULL
             assert kwargs["stdout"] == subprocess.PIPE
             assert kwargs["stderr"] == subprocess.DEVNULL
@@ -1060,6 +1063,10 @@ def test_cli_model_discovery_only_parses_bounded_opencode_model_ids(
             assert timeout == engine_runtime.HEALTH_CLI_TIMEOUT
             return self.returncode
 
+        def terminate(self) -> None:
+            self.terminated = True
+
+    processes: list[StubProcess] = []
     monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/opencode")
     monkeypatch.setattr(engine_runtime, "sandboxed", lambda cmd, hidden, **kw: tuple(cmd))
     monkeypatch.setattr(engine_runtime, "windows_cli_argv", lambda argv: tuple(argv))
@@ -1068,6 +1075,7 @@ def test_cli_model_discovery_only_parses_bounded_opencode_model_ids(
     assert models == expected
     assert len(commands) == 1
     assert commands[0] == ("opencode", "models")
+    assert processes[0].terminated == (len(output) > 65_536)
     assert "private" not in detail
 
 
@@ -1152,3 +1160,75 @@ def test_model_discovery_route_is_owner_only_and_non_mutating(
         }
         assert client.get("/_local/engines/models?kind=unknown").status_code == 422
         assert manager.views()[0].kind is None
+
+
+def test_cli_model_discovery_bounded_kill_and_incomplete_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#700 review: neither a stubborn child nor a stuck reader can hang or return partial IDs."""
+    from ppma.bootstrap import engine_runtime
+
+    monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/opencode")
+    monkeypatch.setattr(engine_runtime, "sandboxed", lambda cmd, hidden, **kw: tuple(cmd))
+    monkeypatch.setattr(engine_runtime, "windows_cli_argv", lambda argv: tuple(argv))
+
+    deadlines: list[float] = []
+
+    class StubbornProcess:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            self.stdout = io.BytesIO(b"")
+            self.returncode: int | None = None
+            self.terminated = False
+            self.killed = False
+
+        def wait(self, timeout: float) -> int:
+            deadlines.append(timeout)
+            raise subprocess.TimeoutExpired("opencode", timeout)
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+        def kill(self) -> None:
+            self.killed = True
+
+    processes: list[StubbornProcess] = []
+
+    def spawn(*args: object, **kwargs: object) -> StubbornProcess:
+        process = StubbornProcess(*args, **kwargs)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", spawn)
+    models, detail = engine_runtime._cli_models("opencode", tmp_path)
+    assert models == []
+    assert "timed out" in detail
+    assert processes[0].terminated
+    assert processes[0].killed
+    assert deadlines == [engine_runtime.HEALTH_CLI_TIMEOUT, 1, 1]
+
+    class FinishedProcess:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            self.stdout = io.BytesIO(b"openai/gpt-6\\n")
+            self.returncode = 0
+
+        def wait(self, timeout: float) -> int:
+            return 0
+
+    class StalledReader:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            self.joins: list[float] = []
+
+        def start(self) -> None:
+            return
+
+        def join(self, timeout: float) -> None:
+            self.joins.append(timeout)
+
+        def is_alive(self) -> bool:
+            return True
+
+    monkeypatch.setattr(subprocess, "Popen", FinishedProcess)
+    monkeypatch.setattr(threading, "Thread", StalledReader)
+    models, detail = engine_runtime._cli_models("opencode", tmp_path)
+    assert models == []
+    assert "incomplete" in detail

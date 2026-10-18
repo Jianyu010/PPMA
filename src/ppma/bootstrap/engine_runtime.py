@@ -14,6 +14,7 @@ never follows the slot to another. Local is never inferred from an address.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import importlib
 import json
@@ -111,34 +112,57 @@ def _cli_models(kind: str, hidden: Path) -> tuple[list[str], str]:
     output = bytearray()
     overflow = threading.Event()
 
+    def stop_child() -> None:
+        """Stop a child without ever waiting indefinitely for the final reap."""
+        with contextlib.suppress(OSError):
+            child.terminate()
+        try:
+            child.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError):
+                child.kill()
+            # Fail closed; do not strand the request thread.
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                child.wait(timeout=1)
+
     def read_limited() -> None:
         stream = child.stdout
         if stream is None:
             return
-        with stream:
-            while chunk := stream.read(8192):
-                if len(output) + len(chunk) > 65_536:
-                    overflow.set()
-                    return  # Closing the pipe stops any further output.
-                output.extend(chunk)
+        try:
+            with stream:
+                while chunk := stream.read(8192):
+                    if len(output) + len(chunk) > 65_536:
+                        overflow.set()
+                        # A CLI may ignore a closed pipe; explicitly stop it
+                        # instead of waiting for the full health timeout.
+                        with contextlib.suppress(OSError):
+                            child.terminate()
+                        return
+                    output.extend(chunk)
+        except (OSError, ValueError):
+            return  # An unavailable pipe cannot yield a usable catalog.
 
     reader = threading.Thread(target=read_limited, daemon=True)
     reader.start()
+    timed_out = False
     try:
         child.wait(timeout=HEALTH_CLI_TIMEOUT)
     except subprocess.TimeoutExpired:
-        child.terminate()
-        try:
-            child.wait(timeout=1)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait()
-        return [], "Model listing unavailable or timed out"
+        timed_out = True
+        stop_child()
     finally:
+        # A descendant may keep the pipe open after the parent exits. Never
+        # close a BufferedReader's raw fd behind its back: its later close()
+        # could then close an unrelated fd recycled by another worker thread.
         reader.join(timeout=1)
 
+    if reader.is_alive():
+        return [], "Model listing incomplete; enter the model ID manually"
     if overflow.is_set():
         return [], "Model listing exceeded the safe response limit"
+    if timed_out:
+        return [], "Model listing unavailable or timed out"
     if child.returncode != 0:
         return [], "Model listing failed; enter the model ID manually"
     names: list[str] = []
