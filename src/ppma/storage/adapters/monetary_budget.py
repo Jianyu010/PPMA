@@ -1,0 +1,390 @@
+"""Transactional, durable S2 monetary reservations for Dispatch and Space/day (#157).
+
+This storage adapter is deliberately *not* wired to agent egress yet. Until a provider can
+supply a trustworthy per-call cost ceiling and observed settlement, an admission decision
+cannot be advertised as a hard monetary cap. Values are integer micro-USD, never floats.
+
+Each reservation charges **both** its dispatch and its UTC admission day. An unresolved
+cancellation retains its liability, including across restarts; a reservation can be
+settled once with a known nonnegative cost (including confirmed zero-cost egress),
+or explicitly released as known-unsent. All reads
+and writes use SQLite's BEGIN IMMEDIATE / independent connections, not process locks.
+"""
+
+import os
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Literal, cast
+
+from ppma.storage.adapters._sqlite_common import SqliteStoreBase, utc
+
+MAX_MICRO_USD = (1 << 63) - 1
+Status = Literal["pending", "unknown", "settled", "unsent"]
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS budget_dispatches (
+    dispatch_id TEXT PRIMARY KEY,
+    space TEXT NOT NULL,
+    ceiling INTEGER NOT NULL CHECK (ceiling >= 0)
+);
+CREATE TABLE IF NOT EXISTS budget_days (
+    space TEXT NOT NULL,
+    utc_day TEXT NOT NULL,
+    ceiling INTEGER NOT NULL CHECK (ceiling >= 0),
+    PRIMARY KEY (space, utc_day)
+);
+CREATE TABLE IF NOT EXISTS budget_reservations (
+    attempt_id TEXT PRIMARY KEY,
+    dispatch_id TEXT NOT NULL REFERENCES budget_dispatches(dispatch_id),
+    space TEXT NOT NULL,
+    utc_day TEXT NOT NULL,
+    reserved INTEGER NOT NULL CHECK (reserved > 0),
+    actual INTEGER,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'unknown', 'settled', 'unsent')),
+    CHECK (actual IS NULL OR actual >= 0),
+    CHECK ((status IN ('pending', 'unknown') AND actual IS NULL)
+        OR (status = 'settled' AND actual IS NOT NULL AND actual >= 0)
+        OR (status = 'unsent' AND actual IS NOT NULL AND actual = 0))
+);
+CREATE INDEX IF NOT EXISTS budget_reservations_day
+    ON budget_reservations(space, utc_day);
+CREATE INDEX IF NOT EXISTS budget_reservations_dispatch
+    ON budget_reservations(dispatch_id)
+"""
+
+
+class MonetaryBudgetExhausted(RuntimeError):
+    """Admission was refused before any provider call, with no charge."""
+
+
+class MonetaryBudgetConflict(ValueError):
+    """A reused id or changed limit contradicts an already-persisted obligation."""
+
+
+@dataclass(frozen=True, slots=True)
+class MoneyReservation:
+    """Persisted attempt: unknown retains the original liability until reconciled."""
+
+    attempt_id: str
+    dispatch_id: str
+    space: str
+    utc_day: str
+    reserved: int
+    actual: int | None
+    status: Status
+
+
+@dataclass(frozen=True, slots=True)
+class BudgetBalance:
+    """Committed charges and outstanding liabilities, in micro-USD."""
+
+    ceiling: int
+    settled: int
+    pending: int
+    unknown: int
+
+    @property
+    def available(self) -> int:
+        """Nonnegative remaining admission allowance; overage stays in settled."""
+        return max(0, self.ceiling - self.settled - self.pending - self.unknown)
+
+
+def _amount(amount: int, *, allow_zero: bool = False) -> int:
+    if (
+        isinstance(amount, bool)
+        or not isinstance(amount, int)
+        or amount < int(not allow_zero)
+        or amount > MAX_MICRO_USD
+    ):
+        raise ValueError("budget amounts must be integer micro-USD within SQLite signed range")
+    return amount
+
+
+def _name(value: str, field: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field} must not be empty")
+    return value
+
+
+def _reservation(row: tuple[Any, ...]) -> MoneyReservation:
+    return MoneyReservation(
+        attempt_id=str(row[0]),
+        dispatch_id=str(row[1]),
+        space=str(row[2]),
+        utc_day=str(row[3]),
+        reserved=int(row[4]),
+        actual=int(row[5]) if row[5] is not None else None,
+        status=cast(Status, str(row[6])),
+    )
+
+
+def _lookup(conn: sqlite3.Connection, attempt_id: str) -> MoneyReservation | None:
+    row = conn.execute(
+        "SELECT attempt_id, dispatch_id, space, utc_day, reserved, actual, status "
+        "FROM budget_reservations WHERE attempt_id = ?",
+        (attempt_id,),
+    ).fetchone()
+    return _reservation(row) if row is not None else None
+
+
+def _used(conn: sqlite3.Connection, where: str, params: tuple[str, ...]) -> int:
+    # where is a fixed SQL fragment from the internal callers, never user data.
+    # SQLite SUM() raises "integer overflow" when several settled overages
+    # exceed int64 even though each recorded amount is a valid SQLite INTEGER.
+    # Accumulate in Python's unbounded integers to preserve exact accounting.
+    rows = conn.execute(
+        "SELECT CASE WHEN status IN ('pending', 'unknown') OR actual IS NULL "
+        "THEN reserved ELSE actual END FROM budget_reservations WHERE " + where,
+        params,
+    )
+    return sum(int(row[0]) for row in rows)
+
+
+def _balance(
+    conn: sqlite3.Connection, where: str, params: tuple[str, ...], ceiling: int
+) -> BudgetBalance:
+    rows = conn.execute(
+        # Classify every charged row into a reported liability bucket.  A
+        # legacy/foreign unsent row with nonzero actual is not a verified refund;
+        # pending/unknown rows with an unexpected actual still charge reserved.
+        "SELECT CASE WHEN status = 'pending' AND actual IS NULL THEN 'pending' "
+        "WHEN status = 'settled' AND actual IS NOT NULL THEN 'settled' "
+        "WHEN status = 'unsent' AND actual = 0 THEN 'unsent' "
+        "ELSE 'unknown' END, "
+        "CASE WHEN status IN ('pending', 'unknown') OR actual IS NULL "
+        "THEN reserved ELSE actual END "
+        "FROM budget_reservations WHERE " + where,
+        params,
+    )
+    amounts: dict[str, int] = {}
+    for status, amount in rows:
+        key = str(status)
+        amounts[key] = amounts.get(key, 0) + int(amount)
+    return BudgetBalance(
+        ceiling=ceiling,
+        settled=amounts.get("settled", 0),
+        pending=amounts.get("pending", 0),
+        unknown=amounts.get("unknown", 0),
+    )
+
+
+class SqliteMonetaryBudget(SqliteStoreBase):
+    """Atomic reservation/settlement ledger, compatible with PPMA's SQLite file.
+
+    Passing the existing PPMA SQLite path gives durability and transactions across processes.
+    The schema and backup-version migration/wiring belong to the subsequent integration PR;
+    this unconnected adapter makes **no** live budget enforcement claim.
+    """
+
+    _SCHEMA_SQL = _SCHEMA
+
+    def __init__(
+        self,
+        path: str | os.PathLike[str] | None = None,
+        *,
+        connection: sqlite3.Connection | None = None,
+        busy_timeout: float = 5.0,
+    ) -> None:
+        super().__init__(path, connection=connection, busy_timeout=busy_timeout)
+
+    async def reserve(
+        self,
+        space: str,
+        dispatch_id: str,
+        attempt_id: str,
+        *,
+        at: datetime,
+        daily_ceiling: int,
+        dispatch_ceiling: int,
+        amount: int,
+    ) -> MoneyReservation:
+        """Atomically reserve one liability under *both* ceilings, or refuse with no mutation.
+
+        Existing ceilings must match: a policy change needs an explicit audited migration,
+        never an accidental ceiling reset by a concurrent caller.
+        """
+        _name(space, "space")
+        _name(dispatch_id, "dispatch_id")
+        _name(attempt_id, "attempt_id")
+        _amount(daily_ceiling, allow_zero=True)
+        _amount(dispatch_ceiling, allow_zero=True)
+        _amount(amount)
+        day = utc(at).date().isoformat()
+        return await self._run(
+            self._sync_reserve,
+            space,
+            dispatch_id,
+            attempt_id,
+            day,
+            daily_ceiling,
+            dispatch_ceiling,
+            amount,
+        )
+
+    @staticmethod
+    def _sync_reserve(
+        conn: sqlite3.Connection,
+        space: str,
+        dispatch_id: str,
+        attempt_id: str,
+        day: str,
+        daily_ceiling: int,
+        dispatch_ceiling: int,
+        amount: int,
+    ) -> MoneyReservation:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            previous = _lookup(conn, attempt_id)
+            if previous is not None:
+                if (previous.space, previous.dispatch_id, previous.utc_day, previous.reserved) != (
+                    space,
+                    dispatch_id,
+                    day,
+                    amount,
+                ):
+                    raise MonetaryBudgetConflict("attempt_id reused with different reservation")
+                # Do not silently change policy ceilings on idempotent replay either.
+                SqliteMonetaryBudget._check_limits(
+                    conn, space, dispatch_id, day, daily_ceiling, dispatch_ceiling
+                )
+                conn.execute("COMMIT")
+                return previous
+            conn.execute(
+                "INSERT OR IGNORE INTO budget_days VALUES (?, ?, ?)", (space, day, daily_ceiling)
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO budget_dispatches VALUES (?, ?, ?)",
+                (dispatch_id, space, dispatch_ceiling),
+            )
+            SqliteMonetaryBudget._check_limits(
+                conn, space, dispatch_id, day, daily_ceiling, dispatch_ceiling
+            )
+            if (
+                _used(conn, "space = ? AND utc_day = ?", (space, day)) + amount > daily_ceiling
+                or _used(conn, "dispatch_id = ?", (dispatch_id,)) + amount > dispatch_ceiling
+            ):
+                raise MonetaryBudgetExhausted("S2 dispatch or space/day cost budget exhausted")
+            conn.execute(
+                "INSERT INTO budget_reservations "
+                "(attempt_id, dispatch_id, space, utc_day, reserved, actual, status) "
+                "VALUES (?, ?, ?, ?, ?, NULL, 'pending')",
+                (attempt_id, dispatch_id, space, day, amount),
+            )
+            created = _lookup(conn, attempt_id)
+            assert created is not None
+            conn.execute("COMMIT")
+            return created
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+
+    @staticmethod
+    def _check_limits(
+        conn: sqlite3.Connection, space: str, dispatch_id: str, day: str, daily: int, dispatch: int
+    ) -> None:
+        dispatch_row = conn.execute(
+            "SELECT space, ceiling FROM budget_dispatches WHERE dispatch_id = ?", (dispatch_id,)
+        ).fetchone()
+        day_row = conn.execute(
+            "SELECT ceiling FROM budget_days WHERE space = ? AND utc_day = ?", (space, day)
+        ).fetchone()
+        if (
+            dispatch_row is None
+            or day_row is None
+            or str(dispatch_row[0]) != space
+            or int(dispatch_row[1]) != dispatch
+            or int(day_row[0]) != daily
+        ):
+            raise MonetaryBudgetConflict("dispatch ownership or ceiling changed")
+
+    async def mark_unknown(self, attempt_id: str) -> MoneyReservation:
+        """Keep the original liability after cancellation/ambiguous provider egress."""
+        return await self._run(
+            self._sync_finalize, _name(attempt_id, "attempt_id"), "unknown", None
+        )
+
+    async def settle(self, attempt_id: str, *, actual: int) -> MoneyReservation:
+        """Settle verified provider cost, including zero (distinct from known-unsent)."""
+        _amount(actual, allow_zero=True)
+        return await self._run(
+            self._sync_finalize, _name(attempt_id, "attempt_id"), "settled", actual
+        )
+
+    async def release_unsent(self, attempt_id: str) -> MoneyReservation:
+        """Refund only a proven zero-egress pending attempt, not an unknown one."""
+        return await self._run(self._sync_finalize, _name(attempt_id, "attempt_id"), "unsent", 0)
+
+    @staticmethod
+    def _sync_finalize(
+        conn: sqlite3.Connection, attempt_id: str, status: Status, amount: int | None
+    ) -> MoneyReservation:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            previous = _lookup(conn, attempt_id)
+            if previous is None:
+                raise KeyError(attempt_id)
+            if previous.status == status and previous.actual == amount:
+                conn.execute("COMMIT")
+                return previous
+            if previous.status in {"settled", "unsent"}:
+                raise MonetaryBudgetConflict("a finalized charge cannot change")
+            if status == "unsent" and previous.status == "unknown":
+                raise MonetaryBudgetConflict("unknown egress cannot be refunded as unsent")
+            if status == "unknown" and previous.status != "pending":
+                raise MonetaryBudgetConflict("only pending egress can become unknown")
+            conn.execute(
+                "UPDATE budget_reservations SET status = ?, actual = ? WHERE attempt_id = ?",
+                (status, amount, attempt_id),
+            )
+            updated = _lookup(conn, attempt_id)
+            assert updated is not None
+            conn.execute("COMMIT")
+            return updated
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+
+    async def get(self, attempt_id: str) -> MoneyReservation | None:
+        """Read the durable status of an attempt (including unknown egress)."""
+        return await self._run(_lookup, attempt_id)
+
+    async def daily(self, space: str, *, at: datetime) -> BudgetBalance | None:
+        """Read UTC-day spend, pending and unknown amounts for one Space."""
+        return await self._run(
+            self._sync_balance, "daily", _name(space, "space"), utc(at).date().isoformat()
+        )
+
+    async def dispatch(self, dispatch_id: str) -> BudgetBalance | None:
+        """Read all-day charges/liabilities of one Dispatch."""
+        return await self._run(
+            self._sync_balance, "dispatch", _name(dispatch_id, "dispatch_id"), ""
+        )
+
+    @staticmethod
+    def _sync_balance(
+        conn: sqlite3.Connection, kind: str, key: str, day: str
+    ) -> BudgetBalance | None:
+        conn.execute("BEGIN")
+        try:
+            if kind == "daily":
+                row = conn.execute(
+                    "SELECT ceiling FROM budget_days WHERE space = ? AND utc_day = ?", (key, day)
+                ).fetchone()
+                return (
+                    _balance(conn, "space = ? AND utc_day = ?", (key, day), int(row[0]))
+                    if row is not None
+                    else None
+                )
+            row = conn.execute(
+                "SELECT ceiling FROM budget_dispatches WHERE dispatch_id = ?", (key,)
+            ).fetchone()
+            if row is None:
+                return None
+            return _balance(conn, "dispatch_id = ?", (key,), int(row[0]))
+
+        finally:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
