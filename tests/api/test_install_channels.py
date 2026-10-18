@@ -293,6 +293,25 @@ def test_an_update_hands_over_to_the_fetched_installer(tmp_path: Path) -> None:
     assert "uv called" not in result.stderr
 
 
+def test_the_hand_over_comes_before_the_prerequisites(tmp_path: Path) -> None:
+    """No uv and a failing curl: the installer being installed owns those steps (#659 F3)."""
+    source = _tree(tmp_path / "src", NEXT_INSTALLER)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _stub(bin_dir, "curl", "echo curl called >&2; exit 1\n")
+    result = subprocess.run(
+        ["sh", str(INSTALL)],
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path), "PPMA_SOURCE": str(source)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 7, result.stderr
+    assert "curl called" not in result.stderr
+    assert "Installing uv" not in result.stdout
+
+
 def test_a_local_checkout_hands_over_to_its_own_installer(tmp_path: Path) -> None:
     source = _tree(tmp_path / "src", NEXT_INSTALLER)
     result = _install(tmp_path, env={"PPMA_SOURCE": str(source)})

@@ -163,23 +163,7 @@ if [ "${1:-}" = "--print-ref" ]; then
   exit 0
 fi
 
-need curl
-need unzip
-
-# ------------------------------------------------------------------ 1. uv
-
-if ! command -v uv >/dev/null 2>&1; then
-  if [ -x "$HOME/.local/bin/uv" ]; then
-    PATH="$HOME/.local/bin:$PATH"
-  else
-    say "Installing uv (Python package manager)"
-    curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh >/dev/null
-    PATH="$HOME/.local/bin:$PATH"
-  fi
-fi
-command -v uv >/dev/null 2>&1 || die "uv could not be installed"
-
-# ------------------------------------------------------------------ 2. ppma
+# ------------------------------------------------------------------ 1. fetch PPMA
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM
@@ -227,6 +211,26 @@ if [ -z "$HANDED_OVER" ] && [ -f "$NEXT" ] && ! { [ -f "$0" ] && cmp -s "$0" "$N
   exit "$status"
 fi
 [ -f "$SRC/desktop/main.js" ] || die "$SRC has no desktop/ shell (is PPMA_REF older than the desktop app?)"
+
+need curl
+need unzip
+
+# ------------------------------------------------------------------ 2. uv
+
+# After the hand-over, so the installer being installed owns its prerequisites too (#659).
+if ! command -v uv >/dev/null 2>&1; then
+  if [ -x "$HOME/.local/bin/uv" ]; then
+    PATH="$HOME/.local/bin:$PATH"
+  else
+    say "Installing uv (Python package manager)"
+    curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh >/dev/null
+    PATH="$HOME/.local/bin:$PATH"
+  fi
+fi
+command -v uv >/dev/null 2>&1 || die "uv could not be installed"
+
+# ------------------------------------------------------------------ 3. ppma
+
 # What exactly is installed: a rolling install is told apart by its commit (ADR-0021 Amendment 4).
 COMMIT="$(git -C "$SRC" rev-parse HEAD 2>/dev/null || true)"
 VERSION="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "$SRC/pyproject.toml" | head -n 1)"
@@ -294,7 +298,7 @@ if [ -f "$SRC/scripts/install-connectors.sh" ]; then
     warn "standalone connectors were not installed; PPMA itself is"
 fi
 
-# ------------------------------------------------------------------ 3. desktop app
+# ------------------------------------------------------------------ 4. desktop app
 
 ZIP="electron-v$ELECTRON_VERSION-$PLATFORM-$EARCH.zip"
 BASE="https://github.com/electron/electron/releases/download/v$ELECTRON_VERSION"
@@ -376,7 +380,7 @@ StartupWMClass=PPMA
 EOF
 fi
 
-# ------------------------------------------------------------------ 4. config + open
+# ------------------------------------------------------------------ 5. config + open
 
 mkdir -p "$CONFIG_DIR"
 chmod 700 "$CONFIG_DIR"

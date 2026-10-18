@@ -25,9 +25,9 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   has the source it will install, it hands over to that source's own `scripts/install.sh` when it
   differs from the running script (the tray's *Update* feeds the installed copy on `sh -s`, so it
   always does), passing the resolved channel, ref and source (`PPMA_HANDOVER_*`; nothing is
-  resolved or fetched again) and `PPMA_HANDED_OVER=1`, so it happens at most once. Before, a new
-  install step reached an install one update late: the owner's first update after #639 skipped
-  the standalone connectors, so eventkit kept its `osascript` code. An installer is handed to only
+  resolved or fetched again) and `PPMA_HANDED_OVER=1`, so it happens at most once, before the
+  prerequisites and the uv bootstrap. Before, a new install step reached an install one update
+  late: the owner's first update after #639 skipped the standalone connectors, so eventkit kept its `osascript` code. An installer is handed to only
   when its `--print-ref` says it would install exactly what it is handed (an older pinned ref's is
   not); the hand-over state never reaches the app it opens. An installer from before #659 still
   runs one update with its own steps.
