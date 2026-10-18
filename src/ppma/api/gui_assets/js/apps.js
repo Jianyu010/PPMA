@@ -132,6 +132,7 @@ export function renderApps(root) {
                 state.view = "detail";
                 state.folders = null;
                 state.folderMessage = null;
+                state.folderDraft = "";
                 draw();
                 loadFolders(link.app_id);
               },
@@ -701,16 +702,24 @@ export function renderApps(root) {
 
   // ---------------------------------------------------------------- folders (#663)
 
+  // A load or an edit that answers after the owner opened another app is dropped.
+  const stillSelected = (appId) => !disposed && state.view === "detail" && state.selected?.app_id === appId;
+
   const loadFolders = async (appId) => {
     let folders = null;
+    let message = null;
     try {
       folders = await apps.folders(appId);
     } catch (error) {
-      // 404: this app has no folders PPMA can change, so the section stays away.
-      if (!(error instanceof PpmaError && error.status === 404)) state.folderMessage = describe(error);
+      // 404: this app has no folders PPMA can change; 503: it isn't running, and an app that
+      // never had folders answers the same then. Either way the section stays away.
+      if (!(error instanceof PpmaError && (error.status === 404 || error.status === 503))) {
+        message = describe(error);
+      }
     }
-    if (disposed || state.selected?.app_id !== appId) return;
+    if (!stillSelected(appId)) return;
     state.folders = folders;
+    state.folderMessage = message;
     draw();
   };
 
@@ -718,16 +727,20 @@ export function renderApps(root) {
     state.busy = true;
     state.folderMessage = null;
     draw();
+    let folders = null;
+    let message = null;
     try {
-      const folders = await change();
-      if (folders) state.folders = folders;
-      state.folderDraft = "";
+      folders = await change();
     } catch (error) {
-      state.folderMessage = describe(error);
-    } finally {
-      state.busy = false;
-      draw();
+      message = describe(error);
     }
+    state.busy = false;
+    if (stillSelected(appId)) {
+      if (folders) state.folders = folders;
+      if (!message) state.folderDraft = "";
+      state.folderMessage = message;
+    }
+    draw();
   };
 
   const folderSection = (link) => {

@@ -173,16 +173,19 @@ def login_command(args: argparse.Namespace, data_dir: Path) -> None:
 def edit_repos(add: list[Path], remove: list[Path], data_dir: Path) -> None:
     """``--add-repo`` / ``--remove-repo``: edit the saved list in place and print it (#663)."""
     repos: list[Path] = config.load_repos(data_dir)
+    refused: config.RepoError | None = None
     try:
         for path in add:
             repos = config.add_repo(data_dir, path)
         for path in remove:
             repos = config.remove_repo(data_dir, path)
     except config.RepoError as error:
-        sys.exit(str(error))
+        refused = error  # the edits before it are saved: show them, then say what was refused
     print("Watching (a running connector picks this up at its next poll):")
     for root in repos:
         print(f"  {root}")
+    if refused is not None:
+        sys.exit(str(refused))
 
 
 def main() -> None:

@@ -5,7 +5,10 @@ PPMA app's *Repositories* edit it one at a time (#663). With none saved and none
 connector exits with a clear message rather than sensing nothing.
 """
 
+import fcntl
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from ppma_bridge.sdk.files import write_private
@@ -13,6 +16,7 @@ from ppma_bridge.sdk.files import write_private
 from ppma_code import reflog
 
 CONFIG_NAME = "config.json"
+LOCK_NAME = "config.lock"
 
 
 class RepoError(ValueError):
@@ -41,6 +45,18 @@ def save_repos(data_dir: Path, repos: list[Path]) -> None:
     write_private(data_dir / CONFIG_NAME, {"repos": [str(path) for path in repos]})
 
 
+@contextmanager
+def _locked(data_dir: Path) -> Iterator[None]:
+    """One edit of the list at a time, across processes (the GUI's connector and the CLI)."""
+    data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(data_dir / LOCK_NAME, "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 def _same(a: Path, b: Path) -> bool:
     return a.expanduser().resolve() == b.expanduser().resolve()
 
@@ -54,21 +70,25 @@ def add_repo(data_dir: Path, path: Path) -> list[Path]:
         raise RepoError(f"There is no folder at {path}.", 422)
     if reflog.gitdir(path) is None:
         raise RepoError(f"{path} is not a Git work tree.", 422)
-    repos = load_repos(data_dir)
-    if any(_same(known, path) for known in repos):
+    with _locked(data_dir):
+        repos = load_repos(data_dir)
+        if any(_same(known, path) for known in repos):
+            return repos
+        repos = [*repos, path.resolve()]
+        save_repos(data_dir, repos)
         return repos
-    repos = [*repos, path.resolve()]
-    save_repos(data_dir, repos)
-    return repos
 
 
 def remove_repo(data_dir: Path, path: Path) -> list[Path]:
     """Remove one repository from the saved list; the last one stays (the connector would stop)."""
-    repos = load_repos(data_dir)
-    kept = [known for known in repos if not _same(known, path)]
-    if len(kept) == len(repos):
-        raise RepoError(f"{path} is not watched.", 404)
-    if not kept:
-        raise RepoError("Keep at least one repository; unlink Git & GitHub to stop watching.", 409)
-    save_repos(data_dir, kept)
-    return kept
+    with _locked(data_dir):
+        repos = load_repos(data_dir)
+        kept = [known for known in repos if not _same(known, path)]
+        if len(kept) == len(repos):
+            raise RepoError(f"{path} is not watched.", 404)
+        if not kept:
+            raise RepoError(
+                "Keep at least one repository; unlink Git & GitHub to stop watching.", 409
+            )
+        save_repos(data_dir, kept)
+        return kept

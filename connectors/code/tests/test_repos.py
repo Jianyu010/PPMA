@@ -1,6 +1,8 @@
 """Watched repositories change while the connector runs (#663): from the CLI, the pairing port or
 the saved file, a new one is sensed from now and a removed one is no longer read."""
 
+import json
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -87,6 +89,11 @@ def test_the_cli_adds_and_removes_without_retyping(
         run("--add-repo", str(plain))
     with pytest.raises(SystemExit):
         run("--repo", str(one.root), "--add-repo", str(two.root))
+    capsys.readouterr()
+    with pytest.raises(SystemExit, match="not a Git work tree"):
+        run("--add-repo", str(one.root), "--add-repo", str(plain))
+    assert str(one.root) in capsys.readouterr().out  # the edit before the refusal is shown
+    assert config.load_repos(data) == [two.root.resolve(), one.root.resolve()]
 
 
 @pytest.mark.anyio
@@ -241,3 +248,65 @@ async def test_the_folders_routes_sit_behind_the_pairing_guard(tmp_path: Path) -
     ) as http:
         assert (await http.get("/_ppma/folders")).status_code == 403
     await close(runtime, client)
+
+
+@pytest.mark.anyio
+async def test_state_saved_before_roots_knows_its_repos_by_their_cursors(tmp_path: Path) -> None:
+    one, two = Repo(tmp_path / "one"), Repo(tmp_path / "two")
+    one.commit("one: old")
+    two.commit("two: old, never reported")
+    north, client, runtime, app = build(tmp_path, repos=[one.root])
+    await linked_poll(app, client)
+    with app.runtime.transaction() as conn:  # what a connector from before #663 saved
+        raw = json.loads(
+            conn.execute("SELECT value FROM code_kv WHERE key = 'sensor'").fetchone()[0]
+        )
+        raw.pop("roots")
+        conn.execute("UPDATE code_kv SET value = ? WHERE key = 'sensor'", (json.dumps(raw),))
+    await close(runtime, client)
+
+    # Upgraded, then `--add-repo two` while it was stopped.
+    north, client, runtime, app = build(tmp_path, repos=[one.root, two.root])
+    one.commit("one: new")
+    two.commit("two: new")
+    await linked_poll(app, client)
+    assert sorted(commits(north)) == ["one: new", "two: new"]
+    await close(runtime, client)
+
+
+@pytest.mark.anyio
+async def test_a_submodule_is_a_work_tree_and_is_sensed(tmp_path: Path) -> None:
+    lib = Repo(tmp_path / "lib")
+    lib.commit("lib: base")
+    parent = Repo(tmp_path / "parent")
+    parent.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib.root), "sub")
+    parent.commit("parent: add sub")
+    sub = parent.root / "sub"
+    assert (sub / ".git").is_file()
+    data = tmp_path / "data"
+    config.save_repos(data, [parent.root])
+    north, client, runtime, app = build(tmp_path, repos=[parent.root])
+    await linked_poll(app, client)
+    await RepoList(data, app).add(str(sub))
+    parent.commit("sub: new", cwd=sub)
+    await linked_poll(app, client)
+    new = [
+        m["payload"] for m in north.messages.values() if m["payload"].get("subject") == "sub: new"
+    ]
+    assert [payload["repo"] for payload in new] == ["sub"]
+    await close(runtime, client)
+
+
+def test_edits_from_two_processes_never_lose_one(tmp_path: Path) -> None:
+    roots = [Repo(tmp_path / f"r{n}").root for n in range(8)]
+    data = tmp_path / "data"
+    config.save_repos(data, [roots[0]])
+    script = (
+        "import sys; from pathlib import Path; from ppma_code import config; "
+        "config.add_repo(Path(sys.argv[1]), Path(sys.argv[2]))"
+    )
+    workers = [
+        subprocess.Popen([sys.executable, "-c", script, str(data), str(root)]) for root in roots[1:]
+    ]
+    assert [worker.wait(timeout=60) for worker in workers] == [0] * len(workers)
+    assert sorted(config.load_repos(data)) == sorted(root.resolve() for root in roots)

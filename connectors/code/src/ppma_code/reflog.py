@@ -54,10 +54,13 @@ def gitdir(root: Path) -> Path | None:
         text = dot.read_text("utf-8").strip()
         if text.startswith("gitdir:"):
             linked = Path(text.removeprefix("gitdir:").strip())
+            if not linked.is_absolute():
+                linked = (root / linked).resolve()
             common = linked / "commondir"
-            return (
-                (linked / common.read_text("utf-8").strip()).resolve() if common.exists() else None
-            )
+            if common.exists():  # a linked worktree: its repository's own directory
+                return (linked / common.read_text("utf-8").strip()).resolve()
+            # a submodule (or --separate-git-dir): the gitdir is the repository's directory
+            return linked if (linked / "HEAD").exists() else None
     return None
 
 
@@ -66,7 +69,8 @@ def logs(root: Path) -> list[Log]:
     common = gitdir(root)
     if common is None:
         return []
-    repo = common.parent.name
+    # ``proj/.git`` names ``proj``; a submodule's ``.git/modules/<name>`` names ``<name>``
+    repo = common.parent.name if common.name == ".git" else common.name
     found = [Log(repo, "main", common / "logs" / "HEAD", common / "HEAD")]
     worktrees = common / "worktrees"
     if worktrees.is_dir():

@@ -57,9 +57,17 @@ class Sensor:
         self.roots: set[str] | None = None
         """The repositories already tracked; ``None`` for state saved before #663."""
 
+    def _legacy_roots(self, repos: list[Path]) -> set[str]:
+        """For state saved before #663: the repositories that already have a saved cursor."""
+        return {
+            str(root)
+            for root in repos
+            if any(str(log.path) in self.cursors for log in reflog.logs(root))
+        }
+
     def track(self, repos: list[Path], *, from_now: bool) -> None:
         """Watch ``repos`` from here on; a new one is read from now when ``from_now``."""
-        known = self.roots if self.roots is not None else {str(root) for root in repos}
+        known = self.roots if self.roots is not None else self._legacy_roots(repos)
         cursors = dict(self.cursors)
         kept = {str(log.path) for root in repos for log in reflog.logs(root)}
         removed = (known | {str(root) for root in self.repos}) - {str(root) for root in repos}
