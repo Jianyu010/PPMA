@@ -3,6 +3,7 @@
 import asyncio
 import gc
 import logging
+from hashlib import sha256
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
@@ -62,7 +63,10 @@ async def test_lane_processes_every_submitted_item() -> None:
 @pytest.mark.anyio
 async def test_interactive_queue_wait_is_logged_without_private_content(
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    now = [100.0]
+    monkeypatch.setattr("ppma.runtime.lanes.monotonic", lambda: now[0])
     first_started = asyncio.Event()
     release_first = asyncio.Event()
 
@@ -86,7 +90,7 @@ async def test_interactive_queue_wait_is_logged_without_private_content(
                 "s1", "notes.page_saved", payload={"text": "private diary entry"}
             )
             second = lane.submit(LaneItem(EventTrigger(space="s1", seq=2, message=private_event)))
-            await asyncio.sleep(0.03)
+            now[0] = 103.0
             release_first.set()
             await asyncio.gather(first, second)
     finally:
@@ -95,19 +99,19 @@ async def test_interactive_queue_wait_is_logged_without_private_content(
 
     messages = [record.getMessage() for record in caplog.records if record.name == "ppma.runtime.lanes"]
     assert len(messages) == 2
-    assert (
-        f"lane=interactive trigger=EventTrigger trigger_id={private_event.id} wait_s="
-        in messages[1]
-    )
-    wait_s = float(messages[1].split("wait_s=")[1])
-    assert wait_s >= 0.02
+    token = sha256(str(private_event.id).encode("utf-8")).hexdigest()[:16]
+    assert f"lane=interactive trigger=EventTrigger token={token} wait_s=" in messages[1]
+    assert float(messages[1].split("wait_s=")[1]) == 3.0
+    assert str(private_event.id) not in "\n".join(messages)
     assert "private diary entry" not in "\n".join(messages)
 
 
 @pytest.mark.anyio
 async def test_background_lane_does_not_log_fast_queue_drains(
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr("ppma.runtime.lanes.monotonic", lambda: 1.0)
     async def handler(
         trigger: Trigger,
         profile: Profile,
