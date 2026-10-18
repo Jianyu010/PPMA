@@ -304,6 +304,7 @@ def test_unknown_future_status_is_outstanding_and_answerable() -> None:
     gh.review_list = [review]
     assert "F1" in _reason(gh)
     gh.discussion_list = [_comment("F1: assessed; no functional issue.")]
+    gh.posted.clear()
     assert _state(gh) == "success"
 
 
@@ -347,6 +348,7 @@ def test_truncated_replies_do_not_hold_unrelated_or_resolved_threads() -> None:
     gh.review_list = [_findings_review("F1")]
     assert "F1" in _reason(gh)  # hidden reply cannot silently pass
     gh.thread_list = [{**_thread("F1", resolved=True), "incomplete": True}]
+    gh.posted.clear()
     assert _state(gh) == "success"
 
     gh = FakeGitHub()
