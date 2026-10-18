@@ -162,15 +162,24 @@ export function renderApps(root) {
   const loadAccounts = async (offers) => {
     const linked = new Set(state.links.map((l) => l.app_id));
     const added = offers.filter((o) => o.installed && !linked.has(o.app));
+    const started = Date.now();
     const read = await Promise.all(added.map((o) => connectors.account(o.app).catch(() => null)));
-    // A read that failed keeps the status it had, so a sign-in under way keeps its row and link.
-    added.forEach((o, i) => {
-      if (read[i]) accountMisses[o.app] = 0;
-    });
-    state.accounts = Object.fromEntries(
-      added.map((o, i) => [o.app, read[i] ?? state.accounts[o.app]]).filter(([, a]) => a),
-    );
+    const now = Date.now();
+    const kept = new Set(added.map((o) => o.app));
+    for (const app of Object.keys(state.accounts)) if (!kept.has(app)) delete state.accounts[app];
+    for (const app of Object.keys(missingSince)) if (!kept.has(app)) delete missingSince[app];
+    added.forEach((o, i) => applyRead(o.app, read[i], started, now));
     watchAccounts();
+  };
+
+  // A read that failed keeps the status it had, so a sign-in under way keeps its row and link,
+  // until reads have failed for long enough to show it as unreachable (afterRead).
+  const missingSince = {};
+  const applyRead = (app, read, started, now) => {
+    const next = afterRead({ status: state.accounts[app], missingSince: missingSince[app] ?? null }, read, started, now);
+    if (next.status) state.accounts[app] = next.status;
+    if (next.missingSince === null) delete missingSince[app];
+    else missingSince[app] = next.missingSince;
   };
 
   // While a sign-in is under way, or a connected account's connector is still starting, read the
@@ -178,17 +187,11 @@ export function renderApps(root) {
   let accountTimer = null;
   let accountRounds = 0;
   let accountBusy = false;
-  // Reads of an account's status that failed in a row; past the bound its sign-in is shown as
-  // lost instead of being read every 1.5 s against a bridge that no longer answers.
-  const accountMisses = {};
-  const MAX_ACCOUNT_MISSES = 8;
   const watchAccounts = () => {
     if (accountTimer !== null) return;
     accountRounds = 0;
     accountTimer = setInterval(async () => {
-      const pending = Object.values(state.accounts).filter(
-        (a) => a.state === "waiting" || (a.state === "connected" && !listedApps().has(a.app)),
-      );
+      const pending = stillWatched(Object.values(state.accounts), listedApps());
       accountRounds += 1;
       // A connected connector that never starts stops being watched after a minute.
       const signingIn = pending.some((a) => a.state === "waiting");
@@ -209,23 +212,10 @@ export function renderApps(root) {
   };
 
   const accountRound = async (pending) => {
-    for (const account of pending) {
-      try {
-        state.accounts[account.app] = await connectors.account(account.app);
-        accountMisses[account.app] = 0;
-      } catch {
-        // Keep the status it had; the next round reads it again, up to a bound.
-        accountMisses[account.app] = (accountMisses[account.app] ?? 0) + 1;
-        if (accountMisses[account.app] >= MAX_ACCOUNT_MISSES) {
-          state.accounts[account.app] = {
-            ...account,
-            state: "failed",
-            url: null,
-            detail: "PPMA can't reach the bridge to check this sign-in. Close Link your apps and open it again.",
-          };
-        }
-      }
-    }
+    const started = Date.now();
+    const read = await Promise.all(pending.map((a) => connectors.account(a.app).catch(() => null)));
+    const now = Date.now();
+    pending.forEach((a, i) => applyRead(a.app, read[i], started, now));
     if (pending.some((a) => state.accounts[a.app]?.state === "connected")) {
       try {
         state.candidates = await apps.available();
@@ -355,7 +345,7 @@ export function renderApps(root) {
       {
         class: "link-btn",
         type: "button",
-        disabled: state.busy || account.state === "waiting",
+        disabled: state.busy || !canRemove(account),
         onclick: () => changeOffer(() => connectors.remove(offer.app)),
       },
       "Remove",
@@ -380,6 +370,35 @@ export function renderApps(root) {
             account.url && h("a", { href: account.url, target: "_blank", rel: "noopener noreferrer" }, "Open the sign-in page"),
           ],
           null,
+        ),
+      );
+    }
+    if (account.state === "unreachable") {
+      // Not a failed sign-in: the bridge didn't answer, so the sign-in may still be running.
+      return h(
+        "div",
+        { class: "connect-step", "data-account-state": "unreachable" },
+        head(
+          `PPMA can't reach the bridge to check the sign-in as ${account.account}.`,
+          h(
+            "button",
+            {
+              class: "btn",
+              type: "button",
+              disabled: state.busy,
+              onclick: async () => {
+                state.busy = true;
+                draw();
+                const started = Date.now();
+                const read = await connectors.account(offer.app).catch(() => null);
+                applyRead(offer.app, read, started, Date.now());
+                state.busy = false;
+                draw();
+                watchAccounts();
+              },
+            },
+            "Check again",
+          ),
         ),
       );
     }
@@ -546,6 +565,8 @@ export function renderApps(root) {
         test_account: true,
         client: withFile ? draft.client : null,
       });
+      // A new sign-in starts with no failed reads behind it.
+      delete missingSince[app];
       draft.open = false;
       draft.client = null;
       draft.file = null;
@@ -701,6 +722,39 @@ export function renderApps(root) {
     clearInterval(timer);
     if (accountTimer !== null) clearInterval(accountTimer);
   };
+}
+
+/** How long the status of a sign-in under way may go unread before it shows as unreachable. */
+export const LOST_AFTER_MS = 12000;
+
+/**
+ * One read of a watched account's status (#543). `watch` is { status, missingSince }; `read` is
+ * the bridge's AccountStatus, or null when the read failed; `started` and `now` are when the read
+ * began and ended (ms). A read that answers replaces the status. Only a sign-in under way is
+ * bounded: its failed reads keep the status until they have failed for LOST_AFTER_MS of wall time
+ * from the start of the first one (a hung bridge's slow reads count by time, not by number), then
+ * it is "unreachable". Any other status (connected and starting, failed, none) is kept as it is.
+ */
+export function afterRead(watch, read, started, now, lostAfter = LOST_AFTER_MS) {
+  if (read) return { status: read, missingSince: null };
+  if (watch.status?.state !== "waiting") return watch;
+  const since = watch.missingSince ?? started;
+  if (now - since < lostAfter) return { status: watch.status, missingSince: since };
+  return { status: { ...watch.status, state: "unreachable", url: null }, missingSince: since };
+}
+
+/**
+ * The accounts the picker keeps reading: a sign-in under way, and a connected account whose
+ * connector isn't among the apps to link yet. With none left the watch stops; an unreachable
+ * sign-in is not read again until the owner asks to check again.
+ */
+export function stillWatched(accounts, listed) {
+  return accounts.filter((a) => a.state === "waiting" || (a.state === "connected" && !listed.has(a.app)));
+}
+
+/** Remove waits until the bridge has said the sign-in ended: not while waiting or unreachable. */
+export function canRemove(status) {
+  return status?.state !== "waiting" && status?.state !== "unreachable";
 }
 
 function offerName(offer) {
