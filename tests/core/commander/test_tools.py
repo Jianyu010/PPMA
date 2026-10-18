@@ -170,6 +170,9 @@ def test_a_command_for_the_user_in_the_owner_space_goes_where_it_can_be_shown() 
     assert user_target("code", "ui.notify", manifests, "me") == "code"
     assert user_target(HEALTH, RECORD_ECG, manifests, "me") == HEALTH
     assert user_target("code", "ui.ask", manifests, "s1") == "code"
+    # not an app (#428: a command name in `target`): left for check_command to report
+    assert user_target("ui.ask", "ui.ask", manifests, "me") == "ui.ask"
+    assert user_target("diet", "ui.ask", manifests, "me") == "diet"
     assert user_target("code", "ui.ask", MANIFESTS | {"code": code}, "me") == "code"  # no inbox
     narrow = {**manifests, "inbox": inbox.model_copy(update={"ui_commands": ("ui.notify",)})}
     assert user_target("code", "ui.ask", narrow, "me") == "code"

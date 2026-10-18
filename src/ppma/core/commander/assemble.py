@@ -143,6 +143,9 @@ class _Assembly:
         self.woken_unplaced = tuple(ref for ref in woke_by.plain_refs if ref in self.unplaced)
         self.told: set[str] = set()
         """Unplaced entries an issued ``ui.*`` command names in ``about`` or ``premises``."""
+        self.told_for: set[str] = set()
+        """Apps an issued ``ui.*`` was meant for but went to ``inbox`` instead (#738): rule 2
+        counts the request's app as answered."""
         self.flow_pending: list[tuple[str, str, str]] = []
         self.woke_entries = self._entry_ids(
             (
@@ -269,6 +272,7 @@ class _Assembly:
         ``fixed_text`` marks a Core command whose text the Core composed and cleared itself (the
         rule 2 acknowledgement, the rule 12 notice): rule 13 is not applied again.
         """
+        meant_for = answered.target
         answered = self._for_user(answered)
         reason = check_command(answered.target, answered.type, answered.args, self._view.manifests)
         ref = f"{answered.target}.{answered.type}"
@@ -298,6 +302,8 @@ class _Assembly:
         if to_user:
             named = (*answered.about, *answered.premises)
             self.told.update(entry_id for entry_id in named if entry_id in self.unplaced)
+            if meant_for != answered.target:
+                self.told_for.add(meant_for)
         self.commands.append(
             CommandDraft(
                 target=answered.target,
@@ -541,7 +547,9 @@ class _Assembly:
             self.miss(UI_NOTIFY, f"rule 2: the {USER_REQUEST} wake names no requesting app")
             return
         for app in apps:
-            if any(d.target == app and d.type.startswith("ui.") for d in self.commands):
+            if app in self.told_for or any(
+                d.target == app and d.type.startswith("ui.") for d in self.commands
+            ):
                 continue
             if flow_check.to_owner(app, UI_NOTIFY, self._view.space):
                 # The inbox showed the request when it came (#695) and answered it from memory

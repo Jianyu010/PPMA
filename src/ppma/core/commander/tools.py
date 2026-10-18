@@ -184,7 +184,8 @@ def check_command(
 def user_target(target: str, type_: str, manifests: Mapping[str, AppManifest], space: str) -> str:
     """Where a command for the user goes in ``space`` (#738): in the owner's space a ``ui.ask``
     goes to ``inbox``, where the feed takes its one answer, and so does any ``ui.*`` its target
-    does not take; anything else keeps its target. Only when ``inbox`` is there and takes it."""
+    does not take; anything else keeps its target. Only for a registered target, and only when
+    ``inbox`` is there and takes it."""
     inbox = manifests.get(records.INBOX_APP)
     if (
         not type_.startswith("ui.")
@@ -195,7 +196,9 @@ def user_target(target: str, type_: str, manifests: Mapping[str, AppManifest], s
     ):
         return target
     named = manifests.get(target)
-    if type_ == UI_ASK or (named is not None and not named.takes_ui(type_)):
+    if named is None:
+        return target  # not an app: check_command says so, so the next wake can fix it (#428)
+    if type_ == UI_ASK or not named.takes_ui(type_):
         return records.INBOX_APP
     return target
 
