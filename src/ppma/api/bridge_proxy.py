@@ -14,6 +14,8 @@ from ppma.api.app_links import (
     AppLink,
     ConnectorOffer,
     DownloadState,
+    FolderRequest,
+    Folders,
     LinkRequest,
 )
 
@@ -123,6 +125,35 @@ class BridgeProxy:
         # App ids are validated by the GUI route before they enter a URL path.
         await self._request("DELETE", f"/apps/{app_id}", ppma_url=ppma_url, owner=owner)
 
+    async def folders(self, app_id: str) -> Folders:
+        try:
+            return Folders.model_validate(await self._request("GET", f"/apps/{app_id}/folders"))
+        except BridgeError as exc:
+            raise _said(exc, FOLDERS_REFUSED) from exc
+        except ValueError as exc:
+            raise BridgeError("Bridge returned an invalid folder list.") from exc
+
+    async def add_folder(self, app_id: str, folder: FolderRequest) -> Folders:
+        return await self._edit_folders(f"/apps/{app_id}/folders", folder, ADD_FOLDER_REFUSED)
+
+    async def remove_folder(self, app_id: str, folder: FolderRequest) -> Folders:
+        return await self._edit_folders(
+            f"/apps/{app_id}/folders/remove", folder, REMOVE_FOLDER_REFUSED
+        )
+
+    async def _edit_folders(
+        self, path: str, folder: FolderRequest, refused: dict[int, str]
+    ) -> Folders:
+        # The path travels in the body: it never lands in a URL or an access log.
+        try:
+            return Folders.model_validate(
+                await self._request("POST", path, folder.model_dump(mode="json"))
+            )
+        except BridgeError as exc:
+            raise _said(exc, {**FOLDERS_REFUSED, **refused}) from exc
+        except ValueError as exc:
+            raise BridgeError("Bridge returned an invalid folder list.") from exc
+
     async def connectors(self) -> list[ConnectorOffer]:
         try:
             return TypeAdapter(list[ConnectorOffer]).validate_python(
@@ -216,6 +247,17 @@ ACCOUNT_REFUSED = {
     409: "Signing in to this connector is already under way.",
     422: "Choose the OAuth client file Google offers for a Desktop app (a .json file).",
     503: "The bridge could not open its credential vault. Unlock the system keychain and retry.",
+}
+
+
+FOLDERS_REFUSED = {
+    404: "This app has no folders PPMA can change.",
+    503: "The app is not running. Start it, then try again.",
+}
+ADD_FOLDER_REFUSED = {422: "That folder is not a Git work tree (it has no .git)."}
+REMOVE_FOLDER_REFUSED = {
+    404: "That folder is not watched.",
+    409: "Keep at least one repository; unlink the app to stop watching.",
 }
 
 

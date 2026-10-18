@@ -21,6 +21,15 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-18 — **Watched repositories from the PPMA app (#663)**: the linked Git & GitHub card
+  has *Repositories* (list, *Add a folder…* with the desktop shell's picker or a typed path in a
+  browser, *Remove*). Owner-only loopback `GET/POST /_local/apps/{app}/folders` and
+  `POST …/folders/remove` (paths in the body) go through the bridge, which holds the connector's
+  pairing key (`/apps/{app}/folders`), to the connector's `/_ppma/folders` routes behind that key
+  (`NativePairing.guard`). The connector checks the folder is a Git work tree, keeps at least one,
+  saves `config.json` and watches the change without a restart; a repo added after the first
+  report is sensed from now (no 30-day import). `ppma-code --add-repo` / `--remove-repo` edit
+  the list in place; a running connector rereads it every poll. No contract change.
 - 2026-10-18 — **An update runs the new version's installer (#659)**: once `scripts/install.sh`
   has the source it will install, it hands over to that source's own `scripts/install.sh` when it
   differs from the running script (the tray's *Update* feeds the installed copy on `sh -s`, so it

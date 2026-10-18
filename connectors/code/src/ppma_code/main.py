@@ -31,6 +31,7 @@ from ppma_code.app import CodeApp
 from ppma_code.github import GitHub
 from ppma_code.manifest import APP, MANIFEST, VERSION
 from ppma_code.pairing import Pairing
+from ppma_code.repos import RepoList, folders_router
 from ppma_code.sensor import HISTORY, Sensor
 from ppma_code.tools import Tools
 
@@ -81,7 +82,7 @@ def build(
     port: int,
     poll_seconds: float,
 ) -> FastAPI:
-    """The connector's HTTP app: pairing routes plus its poll and dialog loops."""
+    """The connector's HTTP app: pairing and folder routes plus its poll and dialog loops."""
     manifest = MANIFEST
     placeholder = ContractClient(
         "http://127.0.0.1:8765",
@@ -98,6 +99,7 @@ def build(
     codeapp = CodeApp(runtime, sensor, tools, asker, clock, poll_seconds=poll_seconds)
     address = f"http://127.0.0.1:{port}"
     pairing = Pairing(runtime, manifest, data_dir / "app.db", address)
+    repos_list = RepoList(data_dir, codeapp)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -113,6 +115,7 @@ def build(
         workers = [
             asyncio.create_task(codeapp.poll_loop(pairing), name=f"{APP}-poll"),
             asyncio.create_task(codeapp.dialogs_loop(pairing), name=f"{APP}-dialogs"),
+            asyncio.create_task(repos_list.watch(poll_seconds), name=f"{APP}-repos"),
         ]
         try:
             yield
@@ -129,6 +132,7 @@ def build(
 
     app = FastAPI(title="PPMA connector: Git & GitHub", lifespan=lifespan)
     app.include_router(pairing.router())
+    app.include_router(folders_router(repos_list, pairing.guard))
     return app
 
 
@@ -166,11 +170,52 @@ def login_command(args: argparse.Namespace, data_dir: Path) -> None:
     print(f"Started; it serves the saved repositories at every login. Log: {log}")
 
 
+def edit_repos(add: list[Path], remove: list[Path], data_dir: Path) -> None:
+    """``--add-repo`` / ``--remove-repo``: edit the saved list in place and print it (#663)."""
+    repos: list[Path] = config.load_repos(data_dir)
+    refused: config.RepoError | None = None
+    try:
+        for path in add:
+            repos = config.add_repo(data_dir, path)
+        for path in remove:
+            repos = config.remove_repo(data_dir, path)
+    except config.RepoError as error:
+        refused = error  # the edits before it are saved: show them, then say what was refused
+    print("Watching (a running connector picks this up at its next poll):")
+    for root in repos:
+        print(f"  {root}")
+    if refused is not None:
+        sys.exit(str(refused))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="ppma-code", description=__doc__)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--data-dir", type=Path, default=app_data_dir(APP))
-    parser.add_argument("--repo", type=Path, action="append", default=[], metavar="PATH")
+    parser.add_argument(
+        "--repo",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="watch these repositories (repeatable); replaces the saved list",
+    )
+    parser.add_argument(
+        "--add-repo",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="add a repository to the saved list (repeatable); a running connector picks it up",
+    )
+    parser.add_argument(
+        "--remove-repo",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="remove a repository from the saved list (repeatable)",
+    )
     parser.add_argument("--poll", type=float, default=60.0, help="seconds between polls")
     parser.add_argument("--no-dialogs", action="store_true", help="log notifications, never ask")
     parser.add_argument(
@@ -189,6 +234,9 @@ def main() -> None:
     args = parser.parse_args()
     if args.login and args.check:
         parser.error("--login and --check do not go together")
+    editing = bool(args.add_repo or args.remove_repo)
+    if editing and (args.repo or args.check):
+        parser.error("--add-repo/--remove-repo go with neither --repo nor --check")
 
     if args.set_token:
         token = sys.stdin.readline().strip()
@@ -207,6 +255,10 @@ def main() -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     data_dir = args.data_dir.expanduser()
+    if editing:
+        edit_repos(args.add_repo, args.remove_repo, data_dir)
+        if not args.login:
+            return
     if args.repo:
         repos = [path.expanduser() for path in args.repo]
         if not args.check:

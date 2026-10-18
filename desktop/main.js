@@ -441,6 +441,21 @@ ipcMain.handle("ppma:backup-disk", (event, location) => {
   };
 });
 
+/**
+ * A folder for a linked app to watch (#663: the code connector's repositories). Only the path
+ * goes back to the page; whether it is a Git work tree is the connector's to say.
+ */
+ipcMain.handle("ppma:pick-folder", async (event) => {
+  if (!fromPage(event)) return null;
+  const picked = await dialog.showOpenDialog(win, {
+    title: "Add a repository",
+    message: "Choose a Git repository's folder. PPMA watches it from now on.",
+    buttonLabel: "Watch",
+    properties: ["openDirectory"],
+  });
+  return picked.canceled || picked.filePaths.length === 0 ? null : picked.filePaths[0];
+});
+
 let moving = false;
 
 /**

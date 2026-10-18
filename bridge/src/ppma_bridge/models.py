@@ -94,6 +94,19 @@ class NativeStatus(BridgeModel):
     last_seen_at: datetime | None = None
 
 
+class FolderRequest(BridgeModel):
+    """One folder a linked app should start or stop watching (#663); a path, in the body."""
+
+    path: str = Field(min_length=1, max_length=4096)
+
+
+class Folders(BridgeModel):
+    """The folders a linked app watches, and what it calls them (``Repositories``)."""
+
+    label: str = Field(max_length=60)
+    folders: list[str]
+
+
 class ConnectorOffer(BridgeModel):
     """A connector this install offers, and whether the owner added it (#543)."""
 

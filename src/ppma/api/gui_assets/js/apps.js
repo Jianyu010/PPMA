@@ -52,6 +52,10 @@ export function renderApps(root) {
     selected: null,
     message: null,
     busy: false,
+    // The selected app's watched folders (#663): { label, folders } or null when it has none.
+    folders: null,
+    folderDraft: "",
+    folderMessage: null,
   };
   let disposed = false;
   let pollBusy = false;
@@ -126,7 +130,11 @@ export function renderApps(root) {
               onclick: () => {
                 state.selected = link;
                 state.view = "detail";
+                state.folders = null;
+                state.folderMessage = null;
+                state.folderDraft = "";
                 draw();
+                loadFolders(link.app_id);
               },
             },
             h("span", { class: "tile-mark", "aria-hidden": "true" }, initials(link.name)),
@@ -657,6 +665,7 @@ export function renderApps(root) {
         fact("Last heard from", link.last_seen_at ? ago(link.last_seen_at) : "never", { dataset: { appLastSeen: "" } }),
         fact("Linked", link.linked_at ? ago(link.linked_at) : "—"),
       ),
+      folderSection(link),
       state.message && h("p", { class: "message error" }, state.message),
       h(
         "div",
@@ -688,6 +697,112 @@ export function renderApps(root) {
           "Unlink",
         ),
       ),
+    );
+  };
+
+  // ---------------------------------------------------------------- folders (#663)
+
+  // A load or an edit that answers after the owner opened another app is dropped.
+  const stillSelected = (appId) => !disposed && state.view === "detail" && state.selected?.app_id === appId;
+
+  const loadFolders = async (appId) => {
+    let folders = null;
+    let message = null;
+    try {
+      folders = await apps.folders(appId);
+    } catch (error) {
+      // 404: this app has no folders PPMA can change; 503: it isn't running, and an app that
+      // never had folders answers the same then. Either way the section stays away.
+      if (!(error instanceof PpmaError && (error.status === 404 || error.status === 503))) {
+        message = describe(error);
+      }
+    }
+    if (!stillSelected(appId)) return;
+    state.folders = folders;
+    state.folderMessage = message;
+    draw();
+  };
+
+  const editFolders = async (appId, change) => {
+    state.busy = true;
+    state.folderMessage = null;
+    draw();
+    let folders = null;
+    let message = null;
+    try {
+      folders = await change();
+    } catch (error) {
+      message = describe(error);
+    }
+    state.busy = false;
+    if (stillSelected(appId)) {
+      if (folders) state.folders = folders;
+      if (!message) state.folderDraft = "";
+      state.folderMessage = message;
+    }
+    draw();
+  };
+
+  const folderSection = (link) => {
+    if (!state.folders && !state.folderMessage) return null;
+    const shell = window.ppmaShell;
+    const add = async () => {
+      const path = await chooseFolder(shell, state.folderDraft);
+      if (path) await editFolders(link.app_id, () => apps.addFolder(link.app_id, path));
+    };
+    const folders = state.folders?.folders ?? [];
+    return h(
+      "section",
+      { class: "folders" },
+      h("h4", { class: "sub-title" }, state.folders?.label ?? "Folders"),
+      folders.length > 0 &&
+        h(
+          "ul",
+          { class: "folder-list" },
+          folders.map((path) =>
+            h(
+              "li",
+              { class: "row" },
+              h("code", {}, path),
+              h(
+                "button",
+                {
+                  class: "link-btn",
+                  type: "button",
+                  disabled: state.busy || folders.length < 2,
+                  title: folders.length < 2 ? "Keep at least one; unlink the app to stop watching." : null,
+                  onclick: () => editFolders(link.app_id, () => apps.removeFolder(link.app_id, path)),
+                },
+                "Remove",
+              ),
+            ),
+          ),
+        ),
+      state.folderMessage && h("p", { class: "message error" }, state.folderMessage),
+      state.folders &&
+        h(
+          "div",
+          { class: "row" },
+          shell?.pickFolder
+            ? null
+            : h("input", {
+                class: "input",
+                type: "text",
+                spellcheck: "false",
+                placeholder: "/full/path/to/a/git/repository",
+                "aria-label": "Folder to add",
+                value: state.folderDraft,
+                oninput: (event) => {
+                  state.folderDraft = event.target.value;
+                },
+              }),
+          h(
+            "button",
+            { class: "btn", type: "button", disabled: state.busy, onclick: add },
+            shell?.pickFolder ? "Add a folder…" : "Add",
+          ),
+        ),
+      state.folders && h("p", { class: "hint" }, "A new one is watched from now on; its past is not imported."),
     );
   };
 
@@ -775,6 +890,19 @@ export function stillWatched(accounts, listed) {
  */
 export function canRemove(status) {
   return status?.state !== "waiting";
+}
+
+/**
+ * The folder to add (#663): the desktop shell's folder picker when there is one (null when
+ * cancelled), else the path typed into the field.
+ */
+export async function chooseFolder(shell, typed) {
+  if (shell?.pickFolder) {
+    const picked = await shell.pickFolder();
+    return typeof picked === "string" && picked ? picked : null;
+  }
+  const path = String(typed ?? "").trim();
+  return path || null;
 }
 
 function offerName(offer) {

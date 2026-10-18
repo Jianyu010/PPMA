@@ -12,7 +12,24 @@ uv run ppma-code --repo ~/code/proj --repo ~/code/lib # serve, then link it in P
 ```
 
 `--repo PATH` is repeatable and replaces the saved list (kept in `<data dir>/config.json`, 0600).
-With none saved and none given, the connector exits with a clear message. Then open PPMA →
+With none saved and none given, the connector exits with a clear message.
+
+## Change the repositories later (#663)
+
+- **In PPMA:** *Link your apps* → **Git & GitHub** → *Repositories* lists the watched ones, with
+  *Add a folder…* (the desktop app's folder picker; a path field in a browser) and *Remove*. The
+  request goes PPMA `/_local/apps/code/folders` → the bridge (which holds the pairing key) → the
+  connector's own `/_ppma/folders` routes on its pairing port, behind that key.
+- **On the command line:** `ppma-code --add-repo PATH` / `--remove-repo PATH` (repeatable) edit the
+  saved list in place, print it and exit (with `--login on` they then refresh the agent).
+
+Either way the folder must be a Git work tree, and the last one cannot be removed (unlink the
+connector to stop watching). The running connector picks the change up without a restart: at once
+from PPMA, by its next poll from the CLI (it rereads `config.json`), and on start for an edit made
+while it was stopped. A repository added after the first report is watched **from now**: its past
+reflog lines are not imported (only the first link imports 30 days). One added before the first
+report joins that history import. A removed one's cursors are dropped, so adding it back later also
+starts from then. Then open PPMA →
 *Link your apps* → **Git & GitHub** → Link. Linking imports the last 30 days of each reflog and
 every issue or pull request involving the user as one import session; after that it polls every
 `--poll` seconds (default 60).
@@ -80,6 +97,7 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
 | `tools.py` | the draft tools and the own-review rule |
 | `app.py` | `CodeApp`: register the tools, poll and queue events, show confirmations |
 | `pairing.py` | the App SDK pairing, skipping one unreadable stream frame (#550) |
+| `repos.py` | the watched repositories as `/_ppma/folders` on the pairing port, and reloading them |
 | `credentials.py`, `config.py` | the keyring token, the saved repos, `main.py`'s CLI |
 
 Tests run offline (`connectors/code/tests`): real temp Git repos, a fake GitHub behind an

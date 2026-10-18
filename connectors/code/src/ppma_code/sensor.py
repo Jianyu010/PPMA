@@ -6,6 +6,10 @@ the App SDK's). The first report is history: the last 30 days of each reflog and
 items involving the user. After that, new reflog lines (a new worktree's log is read from its
 start) and the items GitHub says were updated, plus a check refresh of the user's own open pull
 requests, whose CI results change without touching ``updated_at``.
+
+The watched repositories can change while it runs (#663). :meth:`Sensor.track` takes the new list:
+a repository it has not seen is read from now (its logs' ends), unless the first report is still
+to come, and a removed one's cursors are dropped.
 """
 
 import asyncio
@@ -50,18 +54,52 @@ class Sensor:
         self.cursors: dict[str, dict[str, Any]] = {}
         self.items: dict[str, Item] = {}
         self.since: datetime | None = None
+        self.roots: set[str] | None = None
+        """The repositories already tracked; ``None`` for state saved before #663."""
+
+    def _legacy_roots(self, repos: list[Path]) -> set[str]:
+        """For state saved before #663: the repositories that already have a saved cursor."""
+        return {
+            str(root)
+            for root in repos
+            if any(str(log.path) in self.cursors for log in reflog.logs(root))
+        }
+
+    def track(self, repos: list[Path], *, from_now: bool) -> None:
+        """Watch ``repos`` from here on; a new one is read from now when ``from_now``."""
+        known = self.roots if self.roots is not None else self._legacy_roots(repos)
+        cursors = dict(self.cursors)
+        kept = {str(log.path) for root in repos for log in reflog.logs(root)}
+        removed = (known | {str(root) for root in self.repos}) - {str(root) for root in repos}
+        for gone in removed:
+            for log in reflog.logs(Path(gone)):
+                if str(log.path) not in kept:
+                    cursors.pop(str(log.path), None)
+        for root in repos:
+            if from_now and str(root) not in known:
+                for log in reflog.logs(root):
+                    stat = log.path.stat()
+                    cursors.setdefault(
+                        str(log.path), {"inode": stat.st_ino, "offset": stat.st_size}
+                    )
+        self.repos = list(repos)
+        self.cursors = cursors
+        self.roots = {str(root) for root in repos}
 
     def load(self, raw: dict[str, Any]) -> None:
         self.cursors = dict(raw.get("cursors", {}))
         self.items = {k: item_from_json(v) for k, v in raw.get("items", {}).items()}
         since = raw.get("since")
         self.since = datetime.fromisoformat(since) if since else None
+        roots = raw.get("roots")
+        self.roots = set(roots) if isinstance(roots, list) else None
 
     def dump(self) -> dict[str, Any]:
         return {
             "cursors": self.cursors,
             "items": {k: asdict(v) for k, v in self.items.items()},
             "since": self.since.isoformat() if self.since else None,
+            "roots": sorted(self.roots) if self.roots is not None else None,
         }
 
     async def observe(self, first: bool) -> tuple[list[Change], Callable[[], None]]:
