@@ -1046,7 +1046,7 @@ def test_cli_model_discovery_only_parses_bounded_opencode_model_ids(
     from ppma.bootstrap import engine_runtime
 
     commands: list[tuple[str, ...]] = []
-    processes: list[StubProcess] = []
+    processes: list["StubProcess"] = []
 
     class StubProcess:
         def __init__(self, argv: tuple[str, ...], **kwargs: object) -> None:
