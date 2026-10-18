@@ -212,23 +212,27 @@ class Lane:
                     self._on_retry_end(item.trigger)
                 attempt += 1
 
+    def _log_dequeue(self, item: LaneItem, queued_at: float) -> None:
+        """Record queue wait while keeping the diagnostic entirely failure-isolated."""
+        try:
+            wait_s = max(0.0, monotonic() - queued_at)
+            if self._name == "interactive" or wait_s >= 1.0:
+                logger.info(
+                    "lane dequeued lane=%s trigger=%s token=%s wait_s=%.3f",
+                    self._name,
+                    type(item.trigger).__name__,
+                    _trigger_token(item.trigger),
+                    wait_s,
+                )
+        except Exception:
+            # A failed diagnostic cannot strand the worker's already-dequeued future.
+            return
+
     async def _worker(self) -> None:
         while True:
             item, future, queued_at = await self._queue.get()
             try:
-                try:
-                    wait_s = max(0.0, monotonic() - queued_at)
-                    if self._name == "interactive" or wait_s >= 1.0:
-                        logger.info(
-                            "lane dequeued lane=%s trigger=%s token=%s wait_s=%.3f",
-                            self._name,
-                            type(item.trigger).__name__,
-                            _trigger_token(item.trigger),
-                            wait_s,
-                        )
-                except Exception:
-                    # Observability must never terminate a worker or strand its future.
-                    pass
+                self._log_dequeue(item, queued_at)
                 try:
                     result = await self._attempt(item)
                 except Exception as exc:
