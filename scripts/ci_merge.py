@@ -250,6 +250,7 @@ def apply(
     merge with the merge token pushes to ``main`` and so starts the release's own push trigger.
     """
     release: set[str] = set()
+    failed_rechecks: list[int] = []
     for step in steps:
         n = step.number
         if step.action == "unqueue":
@@ -262,9 +263,10 @@ def apply(
             try:
                 why = still_mergeable(gh, n, step.sha, required=required, checks=checks)
             except Exception as exc:
-                # All re-reads are advisory to eligibility, not permission to merge.
-                # A failed GitHub/GraphQL read must stop this PR without aborting the other
-                # candidates in the queue. Include the type for gate-run diagnostics.
+                # Fail closed for this candidate while processing later PRs. Record a
+                # nonzero job outcome below: repeated auth/API failures must never look
+                # like a healthy, successful merge sweep (#670 F7/F8).
+                failed_rechecks.append(n)
                 print(
                     f"merge: #{n} skipped (eligibility re-check failed: "
                     f"{type(exc).__name__}: {str(exc)[:180]})"
@@ -311,6 +313,11 @@ def apply(
             gh.call("POST", f"/actions/workflows/{workflow}/dispatches", {"ref": BASE})
         except urllib.error.HTTPError as exc:  # the daily schedule releases it anyway
             print(f"merge: could not dispatch {workflow} ({exc.code})")
+    if failed_rechecks:
+        # Other eligible PRs and their release dispatches were processed. Report
+        # the errors after the loop so an expired token/outage cannot yield green.
+        failed = ", ".join(f"#{number}" for number in failed_rechecks)
+        raise RuntimeError(f"merge: eligibility re-check failed for {failed}; job is not green")
 
 
 def _reason(exc: urllib.error.HTTPError) -> str:
