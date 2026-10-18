@@ -337,3 +337,26 @@ async def test_a_plan_step_question_is_asked_in_the_inbox_too(tmp_path: Path) ->
 
         stored = await v0.wait_for(installed)
         assert [s["command"]["target"] for s in stored["steps"]] == [INBOX_APP]
+
+
+@pytest.mark.anyio
+async def test_a_request_answered_by_a_question_in_the_inbox_gets_no_second_notice(
+    tmp_path: Path,
+) -> None:
+    """#738 review: the question meant for the requesting app went to the inbox; rule 2 still
+    counts the request as answered, so no "received" notice is added to the app."""
+    agent = _agent(lambda: _ask() | {"target": "notes"})
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, NOTES)
+        request = v0.event(
+            "user.request", payload={"text": "which Saturday for tennis?"}, space=LOCAL_SPACE
+        )
+        await v0.post(app, request, space=LOCAL_SPACE)
+        await v0.wait_for(lambda: _question(app))
+        assert await app.state.runtime.settle(10.0)
+        issued = [
+            (m.target, m.type)
+            for m in await v0.ledger_messages(app, space=LOCAL_SPACE)
+            if m.kind.value == "command"
+        ]
+        assert issued == [(INBOX_APP, UI_ASK)]
