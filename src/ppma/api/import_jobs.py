@@ -92,7 +92,7 @@ def job(import_id: str, record: dict[str, Any]) -> dict[str, Any]:
         detail = _why(failures, len(chunks)) if failures else "The import failed."
     elif chunks:
         state, events = "importing", record.get("events")
-        part = min(int(record.get("chunks_done", 0)) + 1, len(chunks))
+        part = min(int(record.get("chunks_done") or 0) + 1, len(chunks))
         detail = f"Reading part {part} of {len(chunks)}."
     else:
         state, events, detail = "queued", None, "Waiting to be read."
