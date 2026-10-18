@@ -635,6 +635,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   installed on hp-laptop (`~/ppma-ci/gate-job-started`, then `install-ci-runner` or `install -m 755`
   into each `ppma-gate-*` state dir's `home/.ppma-ci/job-started.sh`); `tests/ci/test_gate_hook_allowlist.py`
   fails `make check` when one is missing. Before this, `pr-status` was refused and stalled the gate.
+- 2026-10-18 — **The notify connector is retired (#629, ADR-0038 point 4)**: `connectors/notify`
+  (`ppma-notify`, app `notify`, #548, #567) is gone with its workspace entry, lock entry and
+  import-linter rows. PPMA's voice is the `inbox` app (#599, #609): it owns every `ui.ask` answer,
+  and the desktop app's notifications only open the inbox item. An install that linked `notify`
+  keeps a dead link: unlink it in *Link your apps*.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`

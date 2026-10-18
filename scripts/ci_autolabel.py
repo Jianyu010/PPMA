@@ -41,6 +41,8 @@ HUMAN_AXES = ("type/", "source/", "priority/", "agent/")
 DEFAULT_PRIORITY = "priority/medium"
 DEFAULT_SOURCE = "source/user"
 BODY_LIMIT = 4000
+MAX_TOKENS = 4000
+ANSWER_ATTEMPTS = 2  # one retry when the answer holds no JSON object
 EXAMPLE_COUNT = 6
 MAX_PRIORITY = "priority/high"  # LABELING.md rule 2: an agent raises priority only up to high
 
@@ -103,15 +105,31 @@ def build_prompt(
 
 
 def extract_json(text: str) -> dict[str, Any]:
-    """The first JSON object in a model answer (fences or prose around it are tolerated)."""
-    start = text.find("{")
-    end = text.rfind("}")
-    if start < 0 or end <= start:
-        raise ValueError("no JSON object in the answer")
-    parsed = json.loads(text[start : end + 1])
-    if not isinstance(parsed, dict):
-        raise ValueError("the answer is not a JSON object")
-    return parsed
+    """The first JSON object in a model answer.
+
+    Thinking blocks and code fences are dropped; the first ``{`` that starts a balanced, valid
+    JSON object wins, so prose before or after it (or a stray brace) does not matter.
+    """
+    cleaned = re.sub(
+        r"<think(?:ing)?>.*?</think(?:ing)?>", "", text, flags=re.DOTALL | re.IGNORECASE
+    )
+    cleaned = re.sub(r"<think(?:ing)?>.*\Z", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
+    decoder = json.JSONDecoder()
+    index = cleaned.find("{")
+    while index >= 0:
+        try:
+            parsed, _ = decoder.raw_decode(cleaned, index)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            return parsed
+        index = cleaned.find("{", index + 1)
+    raise ValueError("no JSON object in the answer")
+
+
+def snippet(text: str, limit: int = 300) -> str:
+    """A bounded, escaped piece of a raw answer for the log (no workflow commands, no newlines)."""
+    return repr(text[:limit]) + ("..." if len(text) > limit else "")
 
 
 def _as_list(value: Any) -> list[str]:
@@ -272,10 +290,19 @@ class GitHub:
         return found
 
 
-def ask_model(base_url: str, model: str, messages: list[dict[str, str]], api_key: str = "") -> str:
-    """One chat-completions call; the answer text. Two attempts, a transient failure retried."""
+def ask_model(
+    base_url: str,
+    model: str,
+    messages: list[dict[str, str]],
+    api_key: str = "",
+    max_tokens: int = MAX_TOKENS,
+) -> str:
+    """One chat-completions call; the answer text ("" when empty). A transient failure is retried.
+
+    The budget covers a reasoning model's thinking too: 500 tokens ran out before the answer.
+    """
     payload = json.dumps(
-        {"model": model, "messages": messages, "temperature": 0, "max_tokens": 500}
+        {"model": model, "messages": messages, "temperature": 0, "max_tokens": max_tokens}
     ).encode()
     last: Exception | None = None
     for attempt in range(2):
@@ -288,11 +315,28 @@ def ask_model(base_url: str, model: str, messages: list[dict[str, str]], api_key
         try:
             with urllib.request.urlopen(request, timeout=120) as response:
                 data = json.loads(response.read())
-            return str(data["choices"][0]["message"]["content"])
+            return str(data["choices"][0]["message"].get("content") or "")
         except (urllib.error.URLError, TimeoutError, KeyError, IndexError, ValueError) as exc:
             last = exc
             time.sleep(5 * (attempt + 1))
     raise RuntimeError(f"the model call failed: {last}")
+
+
+def ask_for_json(
+    ask: Callable[[list[dict[str, str]]], str], messages: list[dict[str, str]]
+) -> dict[str, Any]:
+    """Ask, and ask once more when the answer holds no JSON object; the log gets a snippet."""
+    last = ""
+    for attempt in range(ANSWER_ATTEMPTS):
+        last = ask(messages)
+        try:
+            return extract_json(last)
+        except ValueError:
+            print(
+                f"unparseable answer (attempt {attempt + 1}/{ANSWER_ATTEMPTS}): {snippet(last)}",
+                file=sys.stderr,
+            )
+    raise ValueError(f"no JSON object in the answer; last answer: {snippet(last)}")
 
 
 def run(
@@ -327,7 +371,8 @@ def run(
         examples = []  # only a hint for the prompt
     messages = build_prompt(issue["title"], issue.get("body") or "", allowed, examples)
     keep_existing = [n for n in existing if n not in earlier]
-    labels, notes, reason = validate(extract_json(ask(messages)), allowed, keep_existing)
+    answer = ask_for_json(ask, messages)
+    labels, notes, reason = validate(answer, allowed, keep_existing)
     if not any(n.startswith("type/") for n in labels):
         return "skipped: the model gave no usable type; status/triage stays for a human"
     if by_human(gh.call("GET", f"/issues/{number}")):  # a person labeled it while we asked
@@ -376,12 +421,13 @@ def main(argv: list[str] | None = None) -> int:
     base = env.get("AUTOLABEL_BASE_URL", "http://127.0.0.1:18081/v1")
     model = env.get("AUTOLABEL_MODEL", "DeepSeek-V4.1-Flash")
     key = env.get("AUTOLABEL_API_KEY", "")
+    max_tokens = int(env.get("AUTOLABEL_MAX_TOKENS", str(MAX_TOKENS)))
     try:
         result = run(
             gh,
             args.issue,
             args.manifest.read_text(encoding="utf-8"),
-            lambda messages: ask_model(base, model, messages, key),
+            lambda messages: ask_model(base, model, messages, key, max_tokens),
             mode,
         )
     except (RuntimeError, ValueError, urllib.error.URLError, TimeoutError) as exc:
