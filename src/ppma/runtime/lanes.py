@@ -30,6 +30,7 @@ from ppma.core.triggers import (
     DispatchResultTrigger,
     EventTrigger,
     Profile,
+    SurfaceChangedTrigger,
     TimerTrigger,
     Trigger,
     UserMessageTrigger,
@@ -93,6 +94,11 @@ def _trigger_token(trigger: Trigger) -> str | None:
         raw = trigger.timer_id
     elif isinstance(trigger, DispatchResultTrigger):
         raw = trigger.dispatch_id
+    elif isinstance(trigger, SurfaceChangedTrigger) and len(trigger.causes) == 1:
+        # A single-cause Commander wake belongs to the same user event. Never
+        # invent a single origin for a coalesced wake with multiple causes.
+        cause = trigger.causes[0]
+        raw = cause.removeprefix("timer:") if cause.startswith("timer:") else cause
     return sha256(raw.encode("utf-8")).hexdigest()[:16] if raw is not None else None
 
 
