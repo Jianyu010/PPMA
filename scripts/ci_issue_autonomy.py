@@ -140,7 +140,9 @@ def assess(issue: dict[str, Any]) -> Decision:
         target = headings.get("target", "")
         metric = (
             r"\b\d+(?:\.\d+)?\s*"
-            r"(?:(?:ms|s|sec|seconds|us|req/s|requests/s|mb|gb|mib|gib|tokens/s|ops/s)\b|%)"
+            r"(?:(?:ns|us|ms|s|sec|secs|seconds?|milliseconds?|microseconds?|"
+            r"nanoseconds?|mins?|minutes?|hrs?|hours?|req/s|requests/s|"
+            r"kb|mb|gb|kib|mib|gib|bytes?|b|tokens/s|ops/s)\\b|%)"
         )
         if not re.search(metric, baseline, re.I) or not re.search(metric, target, re.I):
             reject("missing-measured-baseline-or-target")
