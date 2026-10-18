@@ -132,6 +132,10 @@ FeedItem { id, kind: notification | question | brief, title, body,
            options: string[] | null, allow_free_text, link, answer: {answer, option_index} | null }
 ```
 
+- Human answers and dismissals from the built-in inbox go to the Runtime's `interactive` lane
+  instead of waiting behind ordinary `command.outcome` traffic on `background` (#688). The
+  original Core handling, memory/provenance rules and command commits are unchanged; an
+  automatic acknowledgement, failed outcome or expiry stays on `background`.
 - The inbox is an ordinary app to PPMA (`api/inbox.py`, app id `inbox`, display name "PPMA"),
   built into the server like the importer: it registers an empty manifest, so the standard `ui.*`
   commands to it are in TOOLS, follows its own stream (space `me`) and posts `command.outcome` on
