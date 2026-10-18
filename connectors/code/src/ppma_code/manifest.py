@@ -90,6 +90,11 @@ ITEM = _object(
         "body": {**_S, "description": "The review's own text."},
         "truncated": _TRUNCATED,
         "new_comments": {**_N, "description": "How many new comments others wrote."},
+        "unread": {
+            **_B,
+            "description": "Comments may have arrived but could not be read; "
+            "new_comments counts only the conversation's.",
+        },
         "comments": {
             "type": "array",
             "items": COMMENT,

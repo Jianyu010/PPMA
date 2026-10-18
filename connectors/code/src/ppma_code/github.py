@@ -178,9 +178,10 @@ class GitHub:
         """Comments others wrote on ``item`` after ``after`` (ISO time), oldest first: its
         conversation comments, and with ``lines`` a pull request's line comments
         (``kind: review_comment``). The newest ``MAX_COMMENTS`` of those read, each text cut to
-        ``MAX_TEXT``, and how many were read in all. GitHub lists an item's comments oldest first
-        with no other order, so past ``MAX_COMMENT_PAGES`` pages in one window the shown ones
-        are the newest read, not the newest written; the count still says how many arrived."""
+        ``MAX_TEXT``, and how many were read in all. An issue's comment list
+        (``/issues/{n}/comments``) takes no sort order and lists oldest first, so past
+        ``MAX_COMMENT_PAGES`` pages in one window the shown ones are the newest read, not the
+        newest written, and the count is of those read."""
         paths = []
         if conversation:
             paths.append((f"/repos/{item.repo}/issues/{item.number}/comments", "comment"))

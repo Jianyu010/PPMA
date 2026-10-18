@@ -183,10 +183,16 @@ class Sensor:
                 # open items untouched for longer than the window are still current
                 hits += await self.github.involved(None, open_only=True)
             listed = {_key(hit) for hit in hits}
-            for key in unread:
+            for key in list(unread):
                 if key not in listed:
                     repo, number = key.rsplit("#", 1)
-                    hits.append(await self.github.issue(repo, int(number)))
+                    try:
+                        hits.append(await self.github.issue(repo, int(number)))
+                    except GitHubError as exc:  # gone, or not readable now: never the whole poll
+                        unread[key] += 1
+                        if unread[key] >= COMMENT_TRIES:
+                            logger.warning("Gave up on %s (%s).", key, exc)
+                            del unread[key]
             fresh = {}
             for hit in hits:
                 key = _key(hit)
@@ -227,9 +233,16 @@ class Sensor:
                         logger.info("Comments of %s not read (%s); next poll.", key, exc)
                         continue
                     logger.warning("Comments of %s not read (%s); reporting a count.", key, exc)
-            unread.pop(key, None)
+            gave_up = unread.pop(key, 0) >= COMMENT_TRIES
             changes += compare(
-                before, item, login, now, new_since=new_since, comments=comments, read=read
+                before,
+                item,
+                login,
+                now,
+                new_since=new_since,
+                comments=comments,
+                read=read,
+                unread=gave_up,
             )
             items[key] = item
         # a closed item is kept a while (to see a reopen as one) and then forgotten

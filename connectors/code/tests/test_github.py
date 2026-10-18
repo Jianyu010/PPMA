@@ -311,17 +311,51 @@ async def test_a_failed_comment_read_is_read_again_next_poll(github: Any) -> Non
     github.hit(7, updated=later)
     github.fail_comments = True
     github.hit(8, pr=False, updated=later, title="Other")  # other items still go out
+    watch.clock = lambda: NOW + timedelta(hours=1)  # the next search starts after #7 moved
     changes, adopt = await watch.observe(first=False)
     adopt()
     assert [(c.payload["number"], c.type) for c in changes] == [(8, "code.issue_updated")]
     assert watch.unread == {"o/r#7": 1}
     github.fail_comments = False
-    later_still = NOW + timedelta(hours=1)  # the search no longer returns #7
-    watch.clock = lambda: later_still
-    changes, adopt = await watch.observe(first=False)
+    github.fetched.clear()
+    changes, adopt = await watch.observe(first=False)  # #7 is fetched by number
     adopt()
+    assert github.fetched == [7]
     assert [c["body"] for c in changes[0].payload["comments"]] == ["Off by one here."]
     assert watch.unread == {}
+
+
+@pytest.mark.anyio
+async def test_a_held_item_that_cannot_be_fetched_never_stops_the_poll(github: Any) -> None:
+    github.hit(8, pr=False)
+    watch = Sensor([], github.client(), lambda: NOW + timedelta(hours=1))
+    watch.since = NOW
+    watch.unread = {"o/r#99": 1}  # gone: its fetch is a 404
+    github.hit(8, pr=False, updated=(NOW + timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    changes, adopt = await watch.observe(first=False)
+    adopt()
+    assert [c.payload["number"] for c in changes] == [8]  # the poll went on
+    for tries in range(3, 5):
+        _, adopt = await watch.observe(first=False)
+        adopt()
+        assert watch.unread == {"o/r#99": tries}
+    _, adopt = await watch.observe(first=False)
+    adopt()
+    assert watch.unread == {}
+
+
+@pytest.mark.anyio
+async def test_line_comments_that_never_read_still_go_out(github: Any) -> None:
+    github.hit(7)
+    watch = Sensor([], github.client(), lambda: NOW)
+    _, adopt = await watch.observe(first=True)
+    adopt()
+    github.hit(7, updated="2026-10-19T09:00:00Z")  # a line comment: no count
+    github.fail_comments = True
+    for _ in range(5):
+        changes, adopt = await watch.observe(first=False)
+        adopt()
+    assert [(c.type, c.payload["unread"]) for c in changes] == [("code.commented", True)]
 
 
 @pytest.mark.anyio

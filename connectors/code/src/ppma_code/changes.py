@@ -50,13 +50,16 @@ def compare(
     new_since: str | None = None,
     comments: list[dict[str, Any]] | None = None,
     read: int = 0,
+    unread: bool = False,
 ) -> list[Change]:
     """What changed from ``before`` (``None``: never seen) to ``after``.
 
     An item seen for the first time is ``*_opened`` only when it is open and was created at or
     after ``new_since`` (ISO time; ``None`` for history); otherwise ``*_updated``. ``comments``
     are the newest of the ``read`` comments others wrote since ``before`` (``GitHub.comments``;
-    ``None``: not read, and the growth of the comment count is reported instead).
+    ``None``: not read, and the growth of the comment count is reported instead). ``unread``:
+    reading them failed for good, so ``commented`` goes out with ``unread`` even when the count
+    did not grow (a line comment moves no count).
     """
     kind = after.kind
     out: list[Change] = []
@@ -110,6 +113,8 @@ def compare(
     count = after.comments - before.comments if comments is None else read
     if comments:
         add("commented", new_comments=count, comments=comments)
+    elif unread:
+        add("commented", new_comments=max(count, 0), unread=True)
     elif count > 0:
         add("commented", new_comments=count)
     return out

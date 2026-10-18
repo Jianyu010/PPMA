@@ -73,7 +73,7 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
   own comments and reviews are not news): conversation comments and a pull request's line
   comments (`path`, `line`, review), at most 20 per item and poll, each cut to 2000 characters
   (#717). Comments that cannot be read hold the item back for up to five polls, then it goes out
-  with a count. The user's own open pull requests also get their checks refreshed each poll,
+  as `commented` with `unread` and the conversation's count. The user's own open pull requests also get their checks refreshed each poll,
   since CI results do not move `updated_at`.
 - **Acts as drafts only** — the three tools:
   - `draft_review_comment` (threshold 0.5) writes into a pending review the connector created
