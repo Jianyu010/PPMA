@@ -376,7 +376,6 @@ def test_same_cap_is_charged_once_through_intermediate_trust_wrapper() -> None:
     assert cap.render() == {"max_calls": 2, "sent": 1, "refused": 0}
 
 
-
 def test_replay_miss_refunds_known_zero_egress(tmp_path: Path) -> None:
     """#157: a known replay miss cannot strand a possible re-ask reservation."""
     store = CassetteStore.open(tmp_path / "empty.json", mode="replay")
