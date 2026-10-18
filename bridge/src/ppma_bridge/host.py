@@ -126,6 +126,10 @@ def create_host(
                     # Its credentials and sync state stay in the vault until the owner forgets
                     # them; only the code goes, and only once nothing is linked to it.
                     raise BridgeError("Unlink this connector before removing it.", 409)
+                if accounts is not None and accounts.signing_in(app_id):
+                    # Its sign-in would finish against code that is gone; the GUI cannot always
+                    # tell (its status reads may fail), so the bridge decides.
+                    raise BridgeError("A sign-in to this connector is still running.", 423)
                 await asyncio.to_thread(connectors.remove, app_id)
             return Response(status_code=204, headers={"Cache-Control": "no-store"})
 

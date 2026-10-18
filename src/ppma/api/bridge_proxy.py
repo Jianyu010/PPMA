@@ -207,6 +207,8 @@ ADD_REFUSED = {
 REMOVE_REFUSED = {
     404: "That connector was not added here.",
     409: "Unlink this connector before removing it.",
+    423: "A sign-in to this connector is still running. Finish it in your browser, or wait about"
+    " three minutes for it to time out, then remove the connector.",
 }
 
 ACCOUNT_REFUSED = {

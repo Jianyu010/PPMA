@@ -267,3 +267,47 @@ async def test_the_real_flow_runs_against_a_fake_google(tmp_path: Path) -> None:
     assert signin.status("gcal").state == "connected"
     stored = vault.get(oauth_account("personal", "gcal"))
     assert (stored["refresh_token"], stored["test_account"]) == ("fake-refresh", True)
+
+
+class FakeInstaller:
+    """Records removals; the account routes never install."""
+
+    def __init__(self) -> None:
+        self.removed: list[str] = []
+
+    def listing(self) -> list[Any]:
+        return []
+
+    def remove(self, app: str) -> None:
+        self.removed.append(app)
+
+
+@pytest.mark.anyio
+async def test_a_connector_is_not_removed_while_its_sign_in_runs(tmp_path: Path) -> None:
+    """The GUI may not know a sign-in still runs (its status reads failed); the bridge does."""
+    from typing import cast
+
+    from ppma_bridge.connector_install import Installer
+
+    oauth, opened = FakeOAuth(), list[str]()
+    signin, _ = accounts(tmp_path, oauth, opened)
+    installer = FakeInstaller()
+    host = create_host(
+        BridgeService(tmp_path / "links.json", tmp_path / "native"),
+        KEY,
+        installer=cast(Installer, installer),
+        accounts=signin,
+    )
+    async with httpx.AsyncClient(
+        base_url="http://127.0.0.1:8787", transport=httpx.ASGITransport(app=host)
+    ) as client:
+        body = {"account": "personal", "test_account": True, "client": CLIENT_JSON}
+        started = await client.post("/connectors/gcal/account", headers=HEADERS, json=body)
+        assert started.status_code == 202
+        refused = await client.delete("/connectors/gcal", headers=HEADERS)
+        assert refused.status_code == 423
+        assert installer.removed == []
+        oauth.finish.set()
+        await until(lambda: not signin.signing_in("gcal"))
+        assert (await client.delete("/connectors/gcal", headers=HEADERS)).status_code == 204
+    assert installer.removed == ["gcal"]

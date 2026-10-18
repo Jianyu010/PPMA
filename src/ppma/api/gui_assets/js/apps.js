@@ -390,12 +390,12 @@ export function renderApps(root) {
       );
     }
     if (account.state === "unreachable") {
-      // Not a failed sign-in: the bridge didn't answer, so the sign-in may still be running.
+      // Not a failed sign-in: its status couldn't be read, so the sign-in may still be running.
       return h(
         "div",
         { class: "connect-step", "data-account-state": "unreachable" },
         head(
-          `PPMA can't reach the bridge to check the sign-in as ${account.account}.`,
+          `PPMA couldn't read how the sign-in as ${account.account} is going.`,
           h(
             "button",
             {
@@ -768,9 +768,13 @@ export function stillWatched(accounts, listed) {
   return accounts.filter((a) => a.state === "waiting" || (a.state === "connected" && !listed.has(a.app)));
 }
 
-/** Remove waits until the bridge has said the sign-in ended: not while waiting or unreachable. */
+/**
+ * Remove is offered unless the bridge says a sign-in is running. An unreachable status may be a
+ * broken status read with a healthy bridge, so Remove stays offered; the bridge refuses it while
+ * a sign-in job still runs.
+ */
 export function canRemove(status) {
-  return status?.state !== "waiting" && status?.state !== "unreachable";
+  return status?.state !== "waiting";
 }
 
 function offerName(offer) {
