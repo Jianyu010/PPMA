@@ -25,6 +25,8 @@ def test_the_decide_framing_says_where_ui_commands_go() -> None:
     # #609: a matter of several apps, or one `came_in` cannot show, goes to PPMA's own app
     assert "`inbox`, PPMA's own app" in framing
     assert "`connected: false`" in framing
+    # #738: an app that lists `ui_commands` takes only those
+    assert "not in its `ui_commands`" in " ".join(framing.split())
 
 
 def test_the_decide_framing_keeps_answered_and_silent_asks_closed() -> None:

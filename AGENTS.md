@@ -28,6 +28,13 @@ one **Since the last nightly** entry, through a PR, and moves them verbatim to
 `docs/status-log.md`; the ten newest summaries stay here. Each entry describes what was true on
 its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-19 — **No `ui.*` to an app that cannot show it (#738)**: three `ui.ask` to the `code`
+  connector (`came_in: code`) came back `rejected` and the user never saw them: `code` handles
+  only `ui.notify`. The manifest gains `ui_commands` (optional; absent means every `ui.*`), which
+  the App SDK fills from the `ui.*` handlers the app registered. TOOLS lists it, and a `ui.*` the
+  target does not list is unmet with a reason that names `inbox`; the decide framing says to send
+  it there. Contracts: additive (`contracts/CHANGELOG.md` Unreleased).
+
 - 2026-10-18 — **The request box answers first from memory (#662, ADR-0040 accepted by the owner)**: each
   request is also asked as a converse turn (interactive lane, no ingest lock, one model call over
   the external surface, a framing for the box), and the reply lands as an `answer` item under it

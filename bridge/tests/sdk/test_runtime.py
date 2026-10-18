@@ -1063,3 +1063,30 @@ async def test_emit_accepts_an_import_session(runtime: AppRuntime) -> None:
     assert started.correlation_id == "imp-1"
     finished = await runtime.emit("import.finished", {"import_id": "imp-1"}, correlation_id="imp-1")
     assert finished.payload == {"import_id": "imp-1"}
+
+
+async def test_registered_manifest_lists_the_ui_commands_the_app_handles(
+    runtime: AppRuntime, backend: Any, sse: Callable[..., bytes]
+) -> None:
+    """#738: PPMA must know an app takes ``ui.notify`` but not ``ui.ask``, so the manifest the
+    runtime registers lists the ``ui.*`` handlers the app opted into."""
+
+    @runtime.standard("ui.notify")
+    async def notify(call: ToolCall) -> dict[str, Any]:
+        return {}
+
+    backend.stream_body = sse()
+    task = asyncio.create_task(runtime.run())
+    try:
+        for _ in range(200):
+            if any(r.url.path.endswith("/manifest") for r in backend.requests):
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+    request = next(r for r in backend.requests if r.url.path.endswith("/manifest"))
+    sent = AppManifest.model_validate_json(request.content)
+    assert sent.ui_commands == ("ui.notify",)

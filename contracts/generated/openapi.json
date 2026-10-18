@@ -52,6 +52,22 @@
             "title": "Tools",
             "type": "array"
           },
+          "ui_commands": {
+            "anyOf": [
+              {
+                "items": {
+                  "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The standard `ui.*` commands this app shows its user (e.g. `ui.notify`). Absent: every standard `ui.*` command. PPMA sends an app no `ui.*` it does not list.",
+            "title": "Ui Commands"
+          },
           "version": {
             "minLength": 1,
             "title": "Version",

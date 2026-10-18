@@ -10,6 +10,9 @@ Additive (ADR-0039, PPMA#732): who holds the work.
 - `ToolDecl.holding` (optional `claim | release`): a tool that claims a piece of work for PPMA
   or releases it; its `effect` is never `none`.
 - `AppManifest.acts_as` (`user`, default, or `own_account`): how PPMA's writes appear in the app.
+- `AppManifest.ui_commands` (optional list of `ui.*` types, PPMA#738): the standard `ui.*`
+  commands the app shows its user. Absent means all of them, as before; PPMA sends an app no
+  `ui.*` it does not list. Additive.
 
 ## 0.6.0 — 2026-10-17
 Minor bump (0.x): app availability (#391, #290), released after contracts-v0.5.0.

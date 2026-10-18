@@ -110,7 +110,7 @@ PPMA holds the session's messages for batch intake instead of handling each on i
 answers on the importing app's `/stream` with `ppma.import_progress` (per chunk) and
 `ppma.import_finished` (once). `import` is a reserved namespace, so no app may use it as its id.
 
-**PPMA → App (commands)** — standard tools every app implements, plus its own manifest tools:
+**PPMA → App (commands)** — standard tools every app implements (the `ui.*` ones unless its manifest lists `ui_commands`, §5), plus its own manifest tools:
 
 | type | args | notes |
 |---|---|---|
@@ -137,6 +137,7 @@ AppManifest {
                  holding?: claim|release } ],
   resources: [ { uri_template, name, description, mime_type? } ],
   acts_as?:  user|own_account,
+  ui_commands?: [ "ui.notify", … ],
 }
 ```
 
@@ -153,6 +154,9 @@ AppManifest {
   the claim lost. A holding tool's `effect` is never `none`.
 - `acts_as` (default `user`) says how PPMA's writes appear in the app: with the user's
   credential (`user`), or as PPMA's own account (`own_account`).
+- `ui_commands` (optional) lists the standard `ui.*` commands the app shows its user. Absent, the
+  app takes every one of them. PPMA sends an app no `ui.*` it does not list (it goes to PPMA's own
+  inbox instead). The App SDK fills it from the `ui.*` handlers the app registered.
 - **One tool per effect.** `calendar.add_block` and `calendar.delete_block`, not one tool with a
   mode flag — execution thresholds key on the tool name.
 - Resource reads travel over the command channel (`resources.read`), so an app needs no
