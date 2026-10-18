@@ -145,7 +145,10 @@ def _balance(
     conn: sqlite3.Connection, where: str, params: tuple[str, ...], ceiling: int
 ) -> BudgetBalance:
     rows = conn.execute(
-        "SELECT status, CASE WHEN actual IS NULL THEN reserved ELSE actual END "
+        "SELECT CASE WHEN status IN ('settled', 'unsent') AND actual IS NULL "
+        "THEN 'unknown' ELSE status END, "
+        "CASE WHEN status IN ('pending', 'unknown') OR actual IS NULL "
+        "THEN reserved ELSE actual END "
         "FROM budget_reservations WHERE " + where,
         params,
     )
