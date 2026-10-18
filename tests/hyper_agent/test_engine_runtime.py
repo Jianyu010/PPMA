@@ -264,6 +264,74 @@ async def test_explicit_cli_logout_revokes_previous_success_and_recovers(
     assert recovered.detail is None
 
 
+@pytest.mark.parametrize(
+    ("kind", "returncode", "stdout", "stderr", "expected"),
+    [
+        (
+            "claude-code",
+            1,
+            b'{"loggedIn":false}',
+            b"",
+            (False, "claude is not logged in"),
+        ),
+        (
+            "claude-code",
+            1,
+            b"",
+            b"Temporary CLI auth status error",
+            (False, "CLI login check unavailable or failed"),
+        ),
+        ("codex", 1, b"", b"Not logged in\n", (False, "codex is not logged in")),
+        (
+            "codex",
+            1,
+            b"",
+            b"Error checking login status: unreadable config",
+            (False, "CLI login check unavailable or failed"),
+        ),
+        (
+            "opencode",
+            0,
+            b"No credentials",
+            b"",
+            (False, "No authenticated opencode provider"),
+        ),
+        (
+            "opencode",
+            1,
+            b"",
+            b"Transient auth subprocess failure",
+            (False, "CLI login check unavailable or failed"),
+        ),
+        ("codex", 0, b"Logged in using ChatGPT", b"", (True, None)),
+    ],
+)
+def test_cli_login_status_only_claims_logout_from_explicit_evidence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    returncode: int,
+    stdout: bytes,
+    stderr: bytes,
+    expected: tuple[bool, str | None],
+) -> None:
+    """A CLI crash/non-zero exit is weaker than a prior verified model answer."""
+    import subprocess
+
+    from ppma.bootstrap import engine_runtime
+
+    monkeypatch.setattr(engine_runtime.shutil, "which", lambda executable: "/usr/bin/stub")
+    monkeypatch.setattr(
+        engine_runtime, "sandboxed", lambda argv, hidden, *, environ: tuple(argv)
+    )
+    monkeypatch.setattr(
+        engine_runtime.subprocess,
+        "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, returncode, stdout, stderr),
+    )
+    assert engine_runtime._cli_ready(kind, tmp_path) == expected
+
+
 @pytest.mark.anyio
 async def test_in_flight_cli_readiness_cannot_undo_concurrent_successful_test(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
