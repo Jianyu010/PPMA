@@ -280,7 +280,6 @@ def test_concurrent_trust_refund_does_not_allow_two_shape_reasks_over_cap() -> N
     asyncio.run(scenario())
 
 
-
 def test_cancelled_capped_call_releases_lock_without_refunding_unknown_egress() -> None:
     """A cancellation cannot strand the shared lock or make a possibly sent call free."""
 
