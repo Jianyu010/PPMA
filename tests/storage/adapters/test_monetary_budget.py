@@ -56,7 +56,8 @@ def test_dispatch_race_across_two_connections(tmp_path: Path) -> None:
             )
             assert sum(isinstance(item, MonetaryBudgetExhausted) for item in results) == 1
             balance = await first.dispatch("d1")
-            assert balance is not None and balance.pending == 60
+            assert balance is not None
+            assert balance.pending == 60
     asyncio.run(scenario())
 
 
@@ -73,13 +74,16 @@ def test_release_and_second_reservation_are_atomic(tmp_path: Path) -> None:
             assert isinstance(outcomes[0], MoneyReservation)
             assert outcomes[0].status == "unsent"
             balance = await first.daily("s1", at=NOW)
-            assert balance is not None and balance.pending in (0, 100)
-            assert balance.settled == 0 and balance.available >= 0
+            assert balance is not None
+            assert balance.pending in (0, 100)
+            assert balance.settled == 0
+            assert balance.available >= 0
             if isinstance(outcomes[1], Exception):
                 assert isinstance(outcomes[1], MonetaryBudgetExhausted)
                 await _reserve(second, "b", amount=100)
             again = await first.daily("s1", at=NOW)
-            assert again is not None and again.pending == 100
+            assert again is not None
+            assert again.pending == 100
     asyncio.run(scenario())
 
 
@@ -95,9 +99,11 @@ def test_idempotent_reopen_and_conflicting_duplicate(tmp_path: Path) -> None:
     async def reopen() -> None:
         async with SqliteMonetaryBudget(path) as ledger:
             first = await _reserve(ledger, "a")
-            assert first.status == "settled" and first.actual == 30
+            assert first.status == "settled"
+            assert first.actual == 30
             balance = await ledger.daily("s1", at=NOW)
-            assert balance is not None and balance.available == 70
+            assert balance is not None
+            assert balance.available == 70
             with pytest.raises(MonetaryBudgetConflict):
                 await _reserve(ledger, "a", amount=20)
             with pytest.raises(MonetaryBudgetConflict):
@@ -119,7 +125,8 @@ def test_cancellation_unknown_retains_liability_across_reopen(tmp_path: Path) ->
     async def reopen() -> None:
         async with SqliteMonetaryBudget(path) as ledger:
             balance = await ledger.daily("s1", at=NOW)
-            assert balance is not None and (balance.unknown, balance.available) == (100, 0)
+            assert balance is not None
+            assert (balance.unknown, balance.available) == (100, 0)
             with pytest.raises(MonetaryBudgetExhausted):
                 await _reserve(ledger, "b", dispatch="d2", amount=1)
             assert (await ledger.settle("a", actual=30)).status == "settled"
@@ -139,7 +146,8 @@ def test_reject_conflicting_dispatch_owner_or_limits_without_mutation() -> None:
             with pytest.raises(MonetaryBudgetConflict):
                 await _reserve(ledger, "b", limit=200)
             balance = await ledger.daily("s1", at=NOW)
-            assert balance is not None and balance.pending == 60
+            assert balance is not None
+            assert balance.pending == 60
     asyncio.run(scenario())
 
 
@@ -152,8 +160,10 @@ def test_utc_midnight_charges_original_day() -> None:
             await _reserve(ledger, "b", dispatch="d2", at=day2, amount=100)
             first = await ledger.daily("s1", at=NOW)
             second = await ledger.daily("s1", at=day2)
-            assert first is not None and (first.settled, first.available) == (35, 65)
-            assert second is not None and (second.pending, second.available) == (100, 0)
+            assert first is not None
+            assert (first.settled, first.available) == (35, 65)
+            assert second is not None
+            assert (second.pending, second.available) == (100, 0)
     asyncio.run(scenario())
 
 
@@ -163,7 +173,8 @@ def test_overage_is_recorded_and_further_admission_blocked() -> None:
             await _reserve(ledger, "a", amount=80)
             await ledger.settle("a", actual=130)  # Provider exceeded predicted ceiling.
             balance = await ledger.daily("s1", at=NOW)
-            assert balance is not None and (balance.settled, balance.available) == (130, 0)
+            assert balance is not None
+            assert (balance.settled, balance.available) == (130, 0)
             with pytest.raises(MonetaryBudgetExhausted):
                 await _reserve(ledger, "b", dispatch="d2", amount=1)
     asyncio.run(scenario())
@@ -177,9 +188,11 @@ def test_spaces_isolated_and_zero_charge_proof() -> None:
             assert (await ledger.release_unsent("a")).actual == 0
             assert (await ledger.release_unsent("a")).status == "unsent"
             balance = await ledger.daily("s1", at=NOW)
-            assert balance is not None and balance.available == 100
+            assert balance is not None
+            assert balance.available == 100
             balance = await ledger.daily("s2", at=NOW)
-            assert balance is not None and balance.available == 0
+            assert balance is not None
+            assert balance.available == 0
     asyncio.run(scenario())
 
 
@@ -187,7 +200,7 @@ def test_spaces_isolated_and_zero_charge_proof() -> None:
 def test_invalid_amounts_fail_before_a_write(amount: object) -> None:
     async def scenario() -> None:
         async with SqliteMonetaryBudget() as ledger:
-            with pytest.raises(ValueError):
+            with pytest.raises(ValueError, match="budget amounts"):
                 await _reserve(ledger, "a", amount=amount)  # type: ignore[arg-type]
             assert await ledger.daily("s1", at=NOW) is None
     asyncio.run(scenario())
@@ -196,7 +209,7 @@ def test_invalid_amounts_fail_before_a_write(amount: object) -> None:
 def test_naive_datetime_fails_closed() -> None:
     async def scenario() -> None:
         async with SqliteMonetaryBudget() as ledger:
-            with pytest.raises(ValueError):
+            with pytest.raises(ValueError, match="storage timestamps"):
                 await _reserve(ledger, "a", at=datetime(2026, 10, 18))
             assert await ledger.dispatch("d1") is None
     asyncio.run(scenario())
@@ -215,7 +228,8 @@ def test_cross_process_or_thread_sqlite_lock_serializes(tmp_path: Path) -> None:
             )
             assert sum(isinstance(item, MonetaryBudgetExhausted) for item in results) == 1
             balance = await b.daily("s1", at=NOW)
-            assert balance is not None and balance.pending == 100
+            assert balance is not None
+            assert balance.pending == 100
     asyncio.run(scenario())
 
 
@@ -284,7 +298,9 @@ def test_sqlite_lock_cancellation_does_not_drop_reservation(
             holder.close()
         async with SqliteMonetaryBudget(path) as recovered:
             attempt = await recovered.get("a")
-            assert attempt is not None and attempt.status == "pending"
+            assert attempt is not None
+            assert attempt.status == "pending"
             balance = await recovered.daily("s1", at=NOW)
-            assert balance is not None and balance.available == 10
+            assert balance is not None
+            assert balance.available == 10
     asyncio.run(scenario())
