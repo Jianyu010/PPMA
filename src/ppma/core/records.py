@@ -26,6 +26,11 @@ SYSTEM_SPACE = "_ppma"
 IMPORTER_APP = "files"
 """The source app id of the PPMA app's importer (``api.imports``, #354)."""
 
+OWNER_SPACE = "me"
+"""The space the PPMA app (the GUI, its importer and its inbox) uses: v0 keeps one living memory
+per user. The inbox follows only this space, so only here is a ``ui.*`` to it shown to the
+owner."""
+
 INBOX_APP = "inbox"
 """The app id of the PPMA app's own feed (``api.inbox``, #599): it shows the standard ``ui.*``
 commands sent to it and answers them like any app."""

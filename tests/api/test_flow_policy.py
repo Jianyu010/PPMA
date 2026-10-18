@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from ppma.core.commander.plan_timers import PLAN_STEP
-from ppma.core.records import INBOX_APP
+from ppma.core.records import INBOX_APP, OWNER_SPACE
 from ppma.core.triggers import BACKGROUND, TimerTrigger
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskRequest
@@ -86,9 +86,9 @@ async def _setup(app: Any, *, meal_label: str | None = "health") -> None:
     await v0.register(app, _manifest("calendar", "calendar.block_added", "general"))
 
 
-async def _meal(app: Any) -> Message:
-    message = v0.event(MEAL, app="diet", payload={"kcal": 1400})
-    await v0.post(app, message)
+async def _meal(app: Any, space: str = v0.SPACE) -> Message:
+    message = v0.event(MEAL, app="diet", payload={"kcal": 1400}, space=space)
+    await v0.post(app, message, space=space)
     return message
 
 
@@ -112,13 +112,13 @@ async def _status(app: Any) -> Any:
     return json.loads(response.body)
 
 
-async def _commands(app: Any) -> list[Message]:
-    return [m for m in await v0.ledger_messages(app) if m.kind.value == "command"]
+async def _commands(app: Any, space: str = v0.SPACE) -> list[Message]:
+    return [m for m in await v0.ledger_messages(app, space) if m.kind.value == "command"]
 
 
-async def _wait_commands(app: Any, count: int) -> list[Message]:
+async def _wait_commands(app: Any, count: int, space: str = v0.SPACE) -> list[Message]:
     async def enough() -> list[Message] | None:
-        found = await _commands(app)
+        found = await _commands(app, space)
         return found if len(found) >= count else None
 
     found = await v0.wait_for(enough)
@@ -126,8 +126,8 @@ async def _wait_commands(app: Any, count: int) -> list[Message]:
     return found
 
 
-async def _unmet(app: Any, decision_id: str) -> list[str]:
-    explanation = await v0.explain(app, decision_id)
+async def _unmet(app: Any, decision_id: str, space: str = v0.SPACE) -> list[str]:
+    explanation = await v0.explain(app, decision_id, space)
     return [item.note or "" for item in explanation.basis if item.kind == "unmet"]
 
 
@@ -346,7 +346,8 @@ def _tell_inbox_and_calendar(request: AskRequest) -> dict[str, Any]:
 @pytest.mark.anyio
 async def test_telling_the_user_in_the_ppma_inbox_needs_no_clearance(tmp_path: Path) -> None:
     """#609, ADR-0033 amendment 2: the PPMA app's own inbox shows the owner what PPMA holds and
-    nothing leaves PPMA, so a ``ui.*`` to it is not checked. To any other app it still is."""
+    nothing leaves PPMA, so a ``ui.*`` to it in the owner's space is not checked. To any other
+    app it still is, and so is the inbox in a space it does not follow."""
     agent = FakeAgent(
         {
             "ingest.extract": v0.extract(v0.record("Dinner 1400 kcal, over target")),
@@ -357,14 +358,23 @@ async def test_telling_the_user_in_the_ppma_inbox_needs_no_clearance(tmp_path: P
     )
     async with v0.v0_backend(tmp_path, agent) as app:
         await _setup(app)
-        await _meal(app)
-        (notice,) = await _wait_commands(app, 1)
+        await _meal(app, OWNER_SPACE)
+        (notice,) = await _wait_commands(app, 1, OWNER_SPACE)
 
         assert (notice.target, notice.type) == (INBOX_APP, UI_NOTIFY)
         assert notice.decision_id is not None
-        (note,) = await _unmet(app, notice.decision_id)
+        (note,) = await _unmet(app, notice.decision_id, OWNER_SPACE)
         assert note.startswith("withheld by flow policy (core rule 13): health from diet")
         assert "not cleared for calendar" in note
+
+        await _meal(app)
+
+        async def held_for_inbox() -> bool:
+            pending = (await _owner(app, "GET", ""))["pending"]
+            return any(p["target"] == INBOX_APP for p in pending)
+
+        await v0.wait_for(held_for_inbox)
+        assert await _commands(app) == [], "in another space nothing shows the inbox"
 
 
 @pytest.mark.anyio
@@ -475,14 +485,14 @@ def _title_extract(request: AskRequest) -> dict[str, Any]:
     return v0.extract(v0.record(text))
 
 
-async def _fire(app: Any, due: datetime) -> Any:
-    plan = (await v0.records(app, "surface/plans/"))["surface/plans/p1"]
-    timers = await v0.records(app, "scheduler/timers/")
+async def _fire(app: Any, due: datetime, space: str = v0.SPACE) -> Any:
+    plan = (await v0.records(app, "surface/plans/", space))["surface/plans/p1"]
+    timers = await v0.records(app, "scheduler/timers/", space)
     key = next(k for k in timers if k.startswith("scheduler/timers/plan:p1:s1:"))
-    timer = await v0.state_of(app).get(v0.SPACE, key)
+    timer = await v0.state_of(app).get(space, key)
     assert timer is not None
     fired = TimerTrigger(
-        space=v0.SPACE,
+        space=space,
         timer_id=key.removeprefix("scheduler/timers/"),
         fired_at=datetime.now(UTC),
         payload={
@@ -603,12 +613,12 @@ async def test_a_plans_notice_to_the_inbox_needs_no_clearance(tmp_path: Path) ->
     )
     async with v0.v0_backend(tmp_path, agent) as app:
         await _setup(app)
-        await _meal(app)
+        await _meal(app, OWNER_SPACE)
 
         async def installed() -> bool:
-            return "surface/plans/p1" in await v0.records(app, "surface/plans/")
+            return "surface/plans/p1" in await v0.records(app, "surface/plans/", OWNER_SPACE)
 
         await v0.wait_for(installed)
-        handled = await _fire(app, due)
+        handled = await _fire(app, due, OWNER_SPACE)
         assert [(c.target, c.type) for c in handled.decision.commands] == [(INBOX_APP, UI_NOTIFY)]
         assert not [b for b in handled.decision.basis if b.kind == "flow_hold"]

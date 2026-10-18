@@ -368,7 +368,7 @@ class Timers:
         may go), its pending records and its ``flow_hold`` basis refs. The flow is the plan's
         entries as they are now, plus what the decision that installed it carried
         (``Plan.flow_sources``). A ``ui.*`` step to the inbox is never held (``to_owner``)."""
-        if flow_check.to_owner(command.target, command.type):
+        if flow_check.to_owner(command.target, command.type, space):
             return None, (), ()
         manifests = await load_manifests(self._commit.state)
         entries = await self._commit.entries(space)

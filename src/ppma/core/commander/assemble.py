@@ -278,7 +278,7 @@ class _Assembly:
     def _skips_rule_13(self, answered: CommandAnswer) -> bool:
         """A ``ui.*`` command to an app the waking event came in (the user is told where they
         are; ADR-0033 Amendment 1, #428) or to the PPMA app's inbox (Amendment 2, #609)."""
-        if flow_check.to_owner(answered.target, answered.type):
+        if flow_check.to_owner(answered.target, answered.type, self._view.space):
             return True
         return answered.type.startswith(UI_PREFIX) and answered.target in self._woke_by.event_apps
 
@@ -356,7 +356,7 @@ class _Assembly:
         """Rule 13 for each effect step's command of a plan being installed or amended."""
         for step in op.steps:
             if step.kind == "effect" and step.command is not None:
-                if flow_check.to_owner(step.command.target, step.command.type):
+                if flow_check.to_owner(step.command.target, step.command.type, self._view.space):
                     continue
                 note = self._flow_note(step.command.target, step.command.type, op.about)
                 if note is not None:
