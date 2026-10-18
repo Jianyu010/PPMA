@@ -175,22 +175,30 @@ class GitHub:
     async def comments(
         self, item: Item, after: str, *, conversation: bool, lines: bool
     ) -> tuple[list[dict[str, Any]], int]:
-        """Comments written on ``item`` after ``after`` (ISO time), oldest first: its
+        """Comments others wrote on ``item`` after ``after`` (ISO time), oldest first: its
         conversation comments, and with ``lines`` a pull request's line comments
-        (``kind: review_comment``). The newest ``MAX_COMMENTS``, each text cut to ``MAX_TEXT``,
-        and how many were read in all."""
+        (``kind: review_comment``). The newest ``MAX_COMMENTS`` of those read, each text cut to
+        ``MAX_TEXT``, and how many were read in all. GitHub lists an item's comments oldest first
+        with no other order, so past ``MAX_COMMENT_PAGES`` pages in one window the shown ones
+        are the newest read, not the newest written; the count still says how many arrived."""
         paths = []
         if conversation:
             paths.append((f"/repos/{item.repo}/issues/{item.number}/comments", "comment"))
         if lines and item.kind == "pr":
             paths.append((f"/repos/{item.repo}/pulls/{item.number}/comments", "review_comment"))
+        login = await self.me()
         found: list[dict[str, Any]] = []
         for path, kind in paths:
             for page in range(1, MAX_COMMENT_PAGES + 1):
                 batch = await self._call(
                     "GET", path, params={"since": after, "per_page": 100, "page": page}
                 )
-                found += [_comment(raw, kind) for raw in batch if str(raw["created_at"]) > after]
+                found += [
+                    _comment(raw, kind)
+                    for raw in batch
+                    if str(raw["created_at"]) > after
+                    and (raw.get("user") or {}).get("login") != login
+                ]
                 if len(batch) < 100:
                     break
         found.sort(key=lambda c: (c["created_at"], c["id"]))

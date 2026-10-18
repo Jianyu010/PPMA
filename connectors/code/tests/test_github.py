@@ -296,7 +296,7 @@ async def test_pr_status_lists_assignees_and_review_text(github: Any) -> None:
 
 def test_new_comments_counts_more_than_the_text_kept() -> None:
     shown = [{"id": i} for i in range(20)]
-    (change,) = compare(pr(), pr(comments=25), ME, NOW, comments=shown, read=20)
+    (change,) = compare(pr(), pr(comments=25), ME, NOW, comments=shown, read=25)
     assert (change.payload["new_comments"], len(change.payload["comments"])) == (25, 20)
 
 
@@ -310,8 +310,46 @@ async def test_a_failed_comment_read_is_read_again_next_poll(github: Any) -> Non
     github.comment(7, "Off by one here.", at=later, line=12)  # count unchanged
     github.hit(7, updated=later)
     github.fail_comments = True
-    with pytest.raises(GitHubError):
-        await watch.observe(first=False)
+    github.hit(8, pr=False, updated=later, title="Other")  # other items still go out
+    changes, adopt = await watch.observe(first=False)
+    adopt()
+    assert [(c.payload["number"], c.type) for c in changes] == [(8, "code.issue_updated")]
+    assert watch.unread == {"o/r#7": 1}
     github.fail_comments = False
-    changes, _ = await watch.observe(first=False)
+    later_still = NOW + timedelta(hours=1)  # the search no longer returns #7
+    watch.clock = lambda: later_still
+    changes, adopt = await watch.observe(first=False)
+    adopt()
     assert [c["body"] for c in changes[0].payload["comments"]] == ["Off by one here."]
+    assert watch.unread == {}
+
+
+@pytest.mark.anyio
+async def test_comments_that_never_read_go_out_as_a_count(github: Any) -> None:
+    github.hit(8, pr=False)
+    watch = Sensor([], github.client(), lambda: NOW)
+    _, adopt = await watch.observe(first=True)
+    adopt()
+    github.hit(8, pr=False, updated="2026-10-19T09:00:00Z", comments=1)
+    github.fail_comments = True
+    for _ in range(4):
+        changes, adopt = await watch.observe(first=False)
+        adopt()
+        assert changes == []
+    changes, adopt = await watch.observe(first=False)
+    adopt()
+    assert [(c.type, c.payload["new_comments"]) for c in changes] == [("code.commented", 1)]
+    assert "comments" not in changes[0].payload
+
+
+@pytest.mark.anyio
+async def test_the_users_own_comments_are_not_news(github: Any) -> None:
+    github.hit(8, pr=False)
+    watch = Sensor([], github.client(), lambda: NOW)
+    _, adopt = await watch.observe(first=True)
+    adopt()
+    later = "2026-10-19T09:00:00Z"
+    github.comment(8, "I'll look.", at=later, author=ME)
+    github.hit(8, pr=False, updated=later, comments=1)
+    changes, _ = await watch.observe(first=False)
+    assert changes == []
