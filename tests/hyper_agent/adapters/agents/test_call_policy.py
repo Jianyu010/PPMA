@@ -183,6 +183,7 @@ def test_answer_with_reask_marks_a_failed_reask_with_two_calls() -> None:
 
 def test_retries_share_one_wall_budget_without_absolute_deadline() -> None:
     """A short ask budget must not multiply across transient retries."""
+
     async def scenario() -> None:
         class SlowTransient:
             name = "slow"
@@ -199,7 +200,8 @@ def test_retries_share_one_wall_budget_without_absolute_deadline() -> None:
 
         inner = SlowTransient()
         agent = CallPolicyAgent(
-            inner, clock=lambda: NOW,
+            inner,
+            clock=lambda: NOW,
             policy=CallPolicy(max_attempts=5, base_delay=0.01, max_delay=0.01),
         )
         request = replace(_request(), budget=AskBudget(max_seconds=0.065))
