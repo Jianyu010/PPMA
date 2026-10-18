@@ -124,7 +124,9 @@ async def ingest_chunk(
         *(f"deviation: {line}" for line in answer.deviations),
     ]
     if not extracted.records:
-        notes.append("batch jurisdiction omitted: no valid extracted records; no deviations inferred")
+        notes.append(
+            "batch jurisdiction omitted: no valid extracted records; no deviations inferred"
+        )
     return await runner.finish(
         surfaces,
         registered,
