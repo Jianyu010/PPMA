@@ -12,7 +12,9 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from ppma.core.commander.call import load_take_open
 from ppma.core.commander.commander import Commander
+from ppma.core.commander.holding import Rule15, fire_hold
 from ppma.core.commander.plan_ops import load_plans, pending_timers
 from ppma.core.commander.plan_timers import discard
 from ppma.core.commander.plans import Plan, StepCommand, fire
@@ -296,6 +298,8 @@ class Timers:
         holds: tuple[BasisRef, ...] = ()
         if problem is None and command is not None:
             problem, pending, holds = await self._flow_hold(space, plan, command)
+        if problem is None and command is not None:
+            problem, holds = await self._holder_hold(space, plan, command)
 
         async def not_issued(
             problem: str, pending: tuple[Delta, ...], holds: tuple[BasisRef, ...]
@@ -345,6 +349,10 @@ class Timers:
                 held, again, refs = await self._flow_hold(space, plan, command)
                 if held is not None:
                     raise _HeldAtCommit(held, again, refs)
+                # Rule 15 again too: someone may have taken the work in the app meanwhile.
+                taken, refs = await self._holder_hold(space, plan, command)
+                if taken is not None:
+                    raise _HeldAtCommit(taken, (), refs)
             return decision(
                 decision_id,
                 rationale=rationale,
@@ -360,6 +368,21 @@ class Timers:
             )
         except _HeldAtCommit as held:
             return await not_issued(held.reason, held.pending, held.holds)
+
+    async def _holder_hold(
+        self, space: str, plan: Plan, command: StepCommand
+    ) -> tuple[str | None, tuple[BasisRef, ...]]:
+        """Rule 15 for a firing effect step, read fresh (ADR-0039): the reason it is held and
+        its ``holder_hold`` refs; ``None`` when PPMA holds the work it binds, or binds none."""
+        rule = Rule15(
+            space=space,
+            entries=await self._commit.entries(space),
+            manifests=await load_manifests(self._commit.state),
+            take_open=await load_take_open(self._commit.state, space),
+            now=self._commit.clock(),
+        )
+        reason = fire_hold(rule, plan.about, command.target, command.type, command.args)
+        return reason, tuple(rule.refs)
 
     async def _flow_hold(
         self, space: str, plan: Plan, command: StepCommand

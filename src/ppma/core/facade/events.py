@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Any
 
 from ppma.core.asking import Asks, Cost, now_block, text_block
-from ppma.core.commander.tools import awaits_answer, load_manifests
+from ppma.core.commander.tools import awaits_answer, holding_tool, load_manifests
 from ppma.core.commander.wakes import APP_REF_PREFIX
 from ppma.core.commander.work import WorkRecord
 from ppma.core.core import Handled
@@ -43,6 +43,7 @@ from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Message
 from ppma_contracts.manifest import AppManifest
 from ppma_contracts.standard import (
+    APP_HOLDER,
     COMMAND_OUTCOME,
     UI_ASK,
     UI_DELIVER_BRIEF,
@@ -168,6 +169,9 @@ def stays_on_work(
         and payload.detail is None
     ):
         return f"{work.type} shown: kept on its work record"
+    if holding_tool(work.target, work.type, manifests) is not None:
+        # ADR-0039: a claim's or release's outcome says who holds the work (the holder step).
+        return f"outcome of {work.type}: kept on its work record and the holder record"
     if work.type != UI_ASK and awaits_answer(work.target, work.type, manifests):
         return f"answer to PPMA's query {work.type}: kept on its work record"
     return None
@@ -202,7 +206,15 @@ class Events:
         status = stream_status(message)
         # The Core's copy of the app's stream state, in the same commit (TOOLS reads it, #609).
         streams = (stream_delta(status),) if status is not None else ()
-        if status is not None and status.initial and status.state == "ok":
+        if message.type == APP_HOLDER:
+            # ADR-0039: who holds a piece of the app's work is a typed fact; no model reads it.
+            proposal = await self._ingestor.record(
+                space,
+                message,
+                decision_id=self._ids(),
+                summary=f"{APP_HOLDER} from {message.source.app}",
+            )
+        elif status is not None and status.initial and status.state == "ok":
             # Establishing transport alone says nothing new about the user's world.
             # Keep its skeleton/provenance, using the existing model-free record seam.
             # A confirmed outage and recovery do go through ordinary memory intake.

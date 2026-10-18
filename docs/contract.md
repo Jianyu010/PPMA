@@ -247,6 +247,8 @@ a command, …). Both are optional and may be absent or empty; consumers tolerat
 | `GET` | `/v0/spaces/{space}/flow` | Owner only: `FlowPolicy{space, clearances[{label, target, level, set_at}], labels[{type, sensitivity, set_at}], pending[{label, target, first_held_at, last_held_at, held, example}]}` (§6a). |
 | `PUT` | `/v0/spaces/{space}/flow/clearances/{label}/{target}` | Owner only: `ClearanceRequest{level: full\|deny\|ask}` → `Clearance`; `ask` unpins the pair; any answer clears its pending flow. |
 | `PUT` | `/v0/spaces/{space}/flow/labels/{type}` | Owner only: `LabelRequest{sensitivity}` → `LabelSetting`. |
+| `GET` | `/v0/spaces/{space}/holding` | Owner only: `HoldingPolicy{space, default_take_open, apps[{app, take_open, pinned, set_at?, acts_as?}]}`: whether PPMA may take work nobody holds, per registered app (ADR-0039). |
+| `PUT` | `/v0/spaces/{space}/holding/{app}` | Owner only: `TakeOpenRequest{take_open}` → `TakeOpenSetting`. `true` (teammate, the default): PPMA may claim work nobody holds; `false` (delegate): only work the user handed over. A pin is never changed by learning. |
 
 Corrections are not an endpoint: they are `user.correction` events on `/messages`.
 
@@ -336,6 +338,7 @@ What each may do (`403 forbidden` otherwise):
 | `GET /stream?app=` | no | `app == X` |
 | memory views, dispatches, explain, `converse` | yes | no (they draw on every app's data) |
 | flow policy (`/flow`, its clearances and labels) | yes | no (an app never widens its own clearance) |
+| `take_open` (`/holding`) | yes | no (an app never lets PPMA take more of its work) |
 
 A backend serves this **strict** mode with `ppma serve --auth strict`. The default `--auth dev`
 (for app development against `ppma serve --profile fake`) accepts any non-empty token as the owner

@@ -22,7 +22,7 @@ from ppma.core import records
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.base import RESERVED_NAMESPACES
 from ppma_contracts.envelope import Kind
-from ppma_contracts.manifest import AppManifest, ToolEffect
+from ppma_contracts.manifest import AppManifest, ToolEffect, ToolHolding
 from ppma_contracts.standard import (
     RESOURCES_READ,
     STANDARD_TYPES,
@@ -224,3 +224,24 @@ def awaits_answer(target: str, type_: str, manifests: Mapping[str, AppManifest])
     if manifest is None:
         return False
     return any(tool.name == type_ and tool.effect is ToolEffect.NONE for tool in manifest.tools)
+
+
+def holding_tool(
+    target: str, type_: str, manifests: Mapping[str, AppManifest]
+) -> ToolHolding | None:
+    """``claim`` or ``release`` for a tool tagged ``holding`` (ADR-0039 point 6), else ``None``."""
+    manifest = manifests.get(target)
+    tool = manifest.tool(type_) if manifest is not None else None
+    return tool.holding if tool is not None else None
+
+
+def is_query(target: str, type_: str, manifests: Mapping[str, AppManifest]) -> bool:
+    """True for a tool declared ``effect: none`` or ``resources.read``: reading, never acting."""
+    return type_ != UI_ASK and awaits_answer(target, type_, manifests)
+
+
+def holding_tool_of(manifest: AppManifest | None, holding: ToolHolding) -> str | None:
+    """The name of the app's first tool tagged ``holding``, if it declares one."""
+    if manifest is None:
+        return None
+    return next((tool.name for tool in manifest.tools if tool.holding is holding), None)

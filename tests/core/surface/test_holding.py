@@ -1,0 +1,143 @@
+"""The holder record's transitions (ADR-0039 points 2, 3, 5, 6) and who may set it."""
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from ppma.core.surface import holding
+from ppma.core.surface.categories import BUILTIN_CATEGORIES
+from ppma.core.surface.entry import Claim, Entries, Hold, Origin, Tier
+from ppma.core.surface.identity import identity_key
+from ppma.core.surface.primitives import Actor, NotAuthorized, create_entry, set_holder
+
+T0 = datetime(2026, 10, 19, 9, 0, tzinfo=UTC)
+WORK = "code://github/acme/app/issues/7"
+
+
+def report(previous: Hold | None, holder: str = "none", **kwargs: Any) -> Hold:
+    fields: dict[str, Any] = {
+        "work": WORK,
+        "holder": holder,
+        "strength": "hard",
+        "who": None,
+        "offered": False,
+        "until": None,
+        "since": None,
+        "causation_id": None,
+        "event_id": "e1",
+        "now": T0,
+    }
+    fields.update(kwargs)
+    return holding.apply_report(previous, **fields)
+
+
+def test_a_refresh_keeps_held_since_and_a_new_hold_resets_it() -> None:
+    first = report(None, "user")
+    refreshed = report(first, "user", event_id="e2", now=T0 + timedelta(hours=1))
+    assert refreshed.held_since == T0
+    assert refreshed.event_id == "e1"
+    harder = report(first, "user", strength="soft", event_id="e3", now=T0 + timedelta(hours=2))
+    assert harder.held_since == T0 + timedelta(hours=2)
+
+
+def test_an_earlier_since_from_the_app_dates_a_new_hold() -> None:
+    since = T0 - timedelta(days=1)
+    assert report(None, "user", since=since).held_since == since
+    assert report(None, "user", since=T0 + timedelta(days=1)).held_since == T0
+
+
+def test_a_lapsed_soft_hold_and_an_unknown_value_read_as_unknown() -> None:
+    soft = report(None, "user", strength="soft", until=T0 + timedelta(hours=1))
+    assert soft.effective(T0) == "user"
+    assert soft.effective(T0 + timedelta(hours=2)) == "unknown"
+    assert report(None, "robot").effective(T0) == "unknown"
+
+
+def test_causation_by_the_claim_reads_as_ppma_and_a_released_claim_does_not() -> None:
+    claimed = holding.claimed(report(None), "c1")
+    assert report(claimed, "user", causation_id="c1").holder == "ppma"
+    gone = holding.released(claimed, trigger="c9", now=T0)
+    assert "c1" in gone.released
+    assert report(gone, "ppma", causation_id="c1").holder == "none"
+    assert report(gone, "user", causation_id="c1").holder == "user"
+
+
+def test_a_hand_over_by_request_survives_a_refresh_and_ends_on_a_newer_hard_hold() -> None:
+    held = report(None, "user")
+    handed = holding.handed_over(held, "request", "r1", now=T0 + timedelta(minutes=5))
+    refreshed = report(handed, "user", event_id="e2", now=T0 + timedelta(hours=1))
+    assert refreshed.handover == "r1", "the hold it was given over is only refreshed"
+    taken = report(refreshed, "other", who="Lin", event_id="e3", now=T0 + timedelta(hours=2))
+    assert taken.handover is None
+
+
+def test_an_offered_hand_over_lasts_while_the_app_offers_it() -> None:
+    offered = report(None, offered=True)
+    assert offered.handover_kind == "offered"
+    assert report(offered, offered=False, event_id="e2").handover is None
+
+
+def test_a_lost_claim_clears_once_the_app_says_what_became_of_the_work() -> None:
+    claimed = holding.claimed(report(None), "c1")
+    lost = holding.claim_answered(claimed, "c1", won=False, event_id="o1", now=T0)
+    assert lost.claim_state == "lost"
+    assert report(lost, "none", event_id="e2").claim_state == "lost", "same state: still lost"
+    assert report(lost, "other", who="Lin", event_id="e3").claim is None
+
+
+def test_only_the_core_or_the_entrys_own_app_sets_a_holder() -> None:
+    entries: Entries = {}
+    code = Actor(event_id="e1", at=T0, source_app="code", user=False)
+    create_entry(
+        entries,
+        code,
+        entry_id="c1",
+        category="commitment",
+        claim=Claim(text="Crash", data={"work": WORK}),
+        confidence=1.0,
+        tier=Tier.SITUATION,
+        until=None,
+        origin=Origin.APP,
+        source_app="code",
+    )
+    hold = report(None, "user")
+    for stranger in (
+        Actor(event_id="e2", at=T0, source_app="mail", user=False),
+        Actor(event_id="e3", at=T0, source_app=None, user=True),
+    ):
+        with pytest.raises(NotAuthorized):
+            set_holder(entries, stranger, "c1", hold)
+    assert set_holder(entries, code, "c1", hold).hold == hold
+    core = Actor(event_id="t", at=T0, source_app=None, user=False, core=True)
+    assert set_holder(entries, core, "c1", None).hold is None
+
+
+def test_set_holder_is_no_verb_primitive() -> None:
+    from ppma.core.surface.verbs import PRIMITIVES
+
+    assert "set_holder" not in PRIMITIVES
+
+
+def test_a_work_uri_identifies_a_commitment_alone() -> None:
+    commitment = next(c for c in BUILTIN_CATEGORIES if c.name == "commitment")
+    assert identity_key(commitment, {"work": WORK, "what": "a"}) == ("work", WORK)
+    assert identity_key(commitment, {"owner": "user", "what": "Tennis"}) == ("user", "tennis")
+
+
+def test_an_entry_without_a_hold_keeps_its_old_shape() -> None:
+    entries: Entries = {}
+    code = Actor(event_id="e1", at=T0, source_app="code", user=False)
+    entry = create_entry(
+        entries,
+        code,
+        entry_id="c1",
+        category="commitment",
+        claim=Claim(text="Crash"),
+        confidence=1.0,
+        tier=Tier.SITUATION,
+        until=None,
+        origin=Origin.APP,
+        source_app="code",
+    )
+    assert "hold" not in entry.model_dump(mode="json")
