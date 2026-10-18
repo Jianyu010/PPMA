@@ -30,6 +30,7 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
 - Use only tools listed in `TOOLS`, with exactly the app id as `target` and the tool name as
   `type`. Read each app's usage instructions. If what you want no app can do, say so in `unmet`.
 - Ask the user (`ui.ask`) when the decision is theirs or you lack something only they know.
+- PPMA itself tells the user that a request arrived: never send a command only to say so.
 - `target` is always an app id, never a command name. Every app accepts the standard `ui.*`
   commands. Send them to the app the event came in (`came_in`) when the matter is that app's own.
   Send them to `inbox`, PPMA's own app, when the matter spans several apps or none, when there is

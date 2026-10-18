@@ -275,10 +275,12 @@ async def test_a_finish_that_gets_the_lock_first_still_closes_the_session(
     session from the ledger and closes it; the late ``import.started`` then changes nothing."""
     event = EpistemicCore._event
 
-    async def late_start(self: EpistemicCore, space: str, message: Any, seq: int) -> Any:
+    async def late_start(
+        self: EpistemicCore, space: str, message: Any, seq: int, *, urgent: bool
+    ) -> Any:
         if message.type == IMPORT_STARTED:
             await asyncio.sleep(0.2)
-        return await event(self, space, message, seq)
+        return await event(self, space, message, seq, urgent=urgent)
 
     monkeypatch.setattr(EpistemicCore, "_event", late_start)
     agent = FakeAgent(

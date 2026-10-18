@@ -13,7 +13,9 @@ doorbell behind ``POST /v0/spaces/{space}/messages``, as ``inbox``). It **never 
 
 The owner's request box (#653) is the inbox's one event of its own: ``request`` posts the text as
 a ``user.request`` on the same path, so the Commander wakes with ``came_in: inbox`` and its
-acknowledgement and replies land in the feed. Converse stays answer-only (ADR-0020).
+replies land in the feed. The inbox keeps the newest ``REQUESTS_KEPT`` requests it posted, so the
+feed shows each at once, with no model call (``requests``, #695); a restart forgets them, the
+replies stay. Converse stays answer-only (ADR-0020).
 
 What the feed shows is read back from the Core's records (``Views.feed_items``). The stream is
 read from the start on every server start; a command that already has an outcome is skipped. A
@@ -34,6 +36,7 @@ from typing import Any
 from ppma.api.local import LOCAL_SPACE
 from ppma.core.commit import PPMA_VERSION
 from ppma.core.core import Core
+from ppma.core.feed import request_item
 from ppma.core.records import INBOX_APP
 from ppma.core.views import Views
 from ppma.runtime.service import Runtime
@@ -67,6 +70,9 @@ RETRY_DELAYS = (0.5, 1.0, 2.0, 4.0, 8.0)
 FOLLOW_AGAIN_SECONDS = 5.0
 """The wait before a failed stream is followed again."""
 
+REQUESTS_KEPT = 20
+"""How many of the owner's latest requests the feed shows as ``request`` items."""
+
 OPEN_WAIT_SECONDS = 5.0
 """How long an answer waits for a question the feed lists but the follower has not opened yet."""
 
@@ -94,6 +100,8 @@ class Inbox:
         self._tasks: set[asyncio.Task[None]] = set()
         self._seen = 0  # the last ledger seq the follower handled
         self._expiries: dict[str, asyncio.Task[None]] = {}  # an open question's expiry wait
+        self._requests: dict[str, Message] = {}  # the owner's latest requests, oldest first
+        self._done: set[str] = set()  # those PPMA has decided on
 
     async def start(self) -> None:
         """Take the ``inbox`` id back from any earlier app, register it, follow the stream."""
@@ -141,7 +149,24 @@ class Inbox:
             payload=request.model_dump(mode="json", exclude_defaults=True),
         )
         await self._ingest(message)
+        self._requests[message.id] = message
+        for old in list(self._requests)[:-REQUESTS_KEPT]:
+            del self._requests[old]
+            self._done.discard(old)
         return message
+
+    async def requests(self) -> list[dict[str, Any]]:
+        """The feed items of the latest requests: shown when posted, ``done`` once decided on."""
+        kept = list(self._requests.values())
+        self._done |= await self._views.decided_on(
+            self._space, [m.id for m in kept if m.id not in self._done]
+        )
+        return [
+            request_item(
+                m.id, str(m.payload.get("text", "")), m.occurred_at, done=m.id in self._done
+            )
+            for m in kept
+        ]
 
     async def wait_open(self, command_id: str, timeout: float = OPEN_WAIT_SECONDS) -> bool:
         """Whether the question is open here, waiting while the follower may still reach it."""

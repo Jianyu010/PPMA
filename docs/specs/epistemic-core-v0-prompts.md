@@ -143,6 +143,21 @@ The last paragraph is single-event only (`RESPONDS_ADDITION`); batch intake (§4
 paragraphs above it. A non-empty `unplaced` on an app event marks the entries the event created,
 or an `episode` the Core creates (spec §14 rule 12, #262).
 
+For a `user.*` event the last paragraph is this one instead (`USER_WORDS_ADDITION`, #691; the
+user's own words are never a response PPMA must place):
+
+> This event is the user's own words to PPMA. A question or a one-off ask ("what model are you
+> using?", "look into X", "any actionable items?") is not something to remember: create no entry
+> for the asking itself. PPMA answers it, and the Core keeps the request only until then. Create
+> entries for what the words say about the user or their world, and for a standing instruction
+> ("always…", "from now on…", "stop doing X") as one lasting entry, such as a procedure or a
+> preference. When the words cancel or replace something either surface holds (an earlier
+> instruction, a request, a plan), supersede it or resolve it; do not keep both. One entry per
+> thing said: never add an episode that only restates the user's message.
+
+The Core holds the same lines whatever the model answers (spec §14 rule 14): the request's own
+episode is retired once answered, a contradicted entry is superseded, a restatement is merged.
+
 ```json
 {"apply": [{"verb": "...", "args": {}, "reason": "..."}],
  "deviations": ["one line each, or empty"],
@@ -231,6 +246,7 @@ Context: `NOW`, `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_WORK`, `TOOLS`, `GUIDE`.
 > - Use only tools listed in `TOOLS`, with exactly the app id as `target` and the tool name as
 >   `type`. Read each app's usage instructions. If what you want no app can do, say so in `unmet`.
 > - Ask the user (`ui.ask`) when the decision is theirs or you lack something only they know.
+> - PPMA itself tells the user that a request arrived: never send a command only to say so.
 > - `target` is always an app id, never a command name. Every app accepts the standard `ui.*`
 >   commands. Send them to the app the event came in (`came_in`) when the matter is that app's own.
 >   Send them to `inbox`, PPMA's own app, when the matter spans several apps or none, when there is
