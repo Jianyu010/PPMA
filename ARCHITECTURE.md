@@ -266,7 +266,7 @@ and the files its events name (`docs/specs/export-format.md`). None of them writ
 
 **Inference timing (#688).** The Core's common `Asks` boundary logs one `core ask completed`
 INFO event per agent request with task key, monotonic wall seconds, physical call count and
-reported input/output token totals; exceptions log `core ask failed` with task, elapsed seconds
+reported input/output token totals; exceptions (including cancelled asks) log `core ask failed` with task, elapsed seconds
 and exception **type only**. Neither log contains prompts, context, attachments, user text or
 exception messages. Together with `/_local/status` activity start/end times, these events help
 separate slow model calls from runtime queueing or inbox delivery. They are runtime diagnostics,
