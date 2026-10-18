@@ -21,6 +21,15 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-18 — **Connect account says what Google needs, and a sign-in can be cancelled
+  (part of #658)**: the form lists the Cloud Console steps in order (enable the connector's API;
+  on Google Auth Platform → Audience keep Testing and add the address you sign in with under
+  Test users; then the Desktop client JSON) and says, outside the hints, that Google refuses an
+  unlisted account with "Error 403: access_denied". Google then never calls back, so the sign-in
+  used to wait out its 180 s and Remove sat disabled: now *Cancel sign-in* and *Remove* stop it
+  (owner-only `DELETE /_local/connectors/{app}/account` → bridge `DELETE
+  /connectors/{app}/account`, `Accounts.cancel`; an account connected before stays), the flow's
+  callback closes at once, and a timed-out sign-in names the likely cause. No contract change.
 - 2026-10-18 — **Watched repositories from the PPMA app (#663)**: the linked Git & GitHub card
   has *Repositories* (list, *Add a folder…* with the desktop shell's picker or a typed path in a
   browser, *Remove*). Owner-only loopback `GET/POST /_local/apps/{app}/folders` and

@@ -149,3 +149,72 @@ def test_unsafe_scopes_accounts_and_credential_destinations_fail_closed(tmp_path
     )
     with pytest.raises(VaultError):
         vault.get("other")
+
+
+CLIENT_ONLY = {"installed": {"client_id": "test-client", "client_secret": "test-client-secret"}}
+
+
+@pytest.mark.anyio
+async def test_a_sign_in_google_never_returns_from_names_the_likely_cause(tmp_path: Path) -> None:
+    """Google shows a refused account (not a test user) its own 403 page and never calls back."""
+    vault = Vault(tmp_path / "vault", master_key=Fernet.generate_key())
+    with pytest.raises(AuthorizationError) as error:
+        await authorize(
+            CLIENT_ONLY,
+            vault,
+            "google-test",
+            GMAIL_SCOPE,
+            test_account=True,
+            browser=lambda _url: None,
+            timeout=0.05,
+        )
+    assert "test user" in str(error.value)
+    assert "API" in str(error.value)
+    assert len(str(error.value)) <= 300
+
+
+@pytest.mark.anyio
+async def test_a_declined_sign_in_says_declined(tmp_path: Path) -> None:
+    vault = Vault(tmp_path / "vault", master_key=Fernet.generate_key())
+
+    def browser(url: str) -> None:
+        query = parse_qs(urlsplit(url).query)
+        with httpx.Client(trust_env=False, timeout=5) as local:
+            local.get(
+                query["redirect_uri"][0],
+                params={"state": query["state"][0], "error": "access_denied"},
+            )
+
+    with pytest.raises(AuthorizationError) as error:
+        await authorize(
+            CLIENT_ONLY, vault, "google-test", GMAIL_SCOPE, test_account=True, browser=browser
+        )
+    assert str(error.value) == "Google authorization was declined."
+
+
+@pytest.mark.anyio
+async def test_a_cancelled_sign_in_stops_at_once(tmp_path: Path) -> None:
+    import asyncio
+
+    vault = Vault(tmp_path / "vault", master_key=Fernet.generate_key())
+    redirect: list[str] = []
+    flow = asyncio.create_task(
+        authorize(
+            CLIENT_ONLY,
+            vault,
+            "google-test",
+            GMAIL_SCOPE,
+            test_account=True,
+            browser=lambda url: redirect.extend(parse_qs(urlsplit(url).query)["redirect_uri"]),
+        )
+    )
+    for _ in range(200):
+        if redirect:
+            break
+        await asyncio.sleep(0.01)
+    flow.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(flow, 5)
+    # The callback is closed at once, not left open to the 180 s timeout.
+    with pytest.raises(httpx.ConnectError), httpx.Client(trust_env=False, timeout=2) as local:
+        local.get(redirect[0])

@@ -23,6 +23,15 @@ from ppma_bridge.vault import Vault
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 
+DECLINED = "Google authorization was declined."
+TIMED_OUT = (
+    'Google never sent you back to PPMA. If Google said "Error 403: access_denied", add the'
+    " address you signed in with as a test user (Google Auth Platform → Audience) and enable"
+    " the connector's API in the same Cloud project, then try again."
+)
+"""Google shows a refused account its own error page and never calls back (#658), so a sign-in
+that only times out was most likely refused there. At most 300 characters (the GUI's limit)."""
+
 
 def parse_client(raw: Any) -> tuple[str, str]:
     """The id and secret of a Google *Desktop* OAuth client, as Google's JSON download holds it."""
@@ -126,7 +135,7 @@ async def authorize(
         if browser(uri) is False:
             raise AuthorizationError("Open the Google authorization URL in a system browser.")
         if not await asyncio.to_thread(done.wait, timeout) or not result.get("code"):
-            raise AuthorizationError("Google authorization was declined or timed out.")
+            raise AuthorizationError(DECLINED if done.is_set() else TIMED_OUT)
         try:
             async with httpx.AsyncClient(
                 trust_env=False,
@@ -167,6 +176,8 @@ async def authorize(
         except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
             raise AuthorizationError("Google authorization returned unusable credentials.") from exc
     finally:
+        # A cancelled sign-in (#658) must not leave the waiting thread to its timeout.
+        done.set()
         await asyncio.to_thread(server.shutdown)
         server.server_close()
         worker.join(timeout=2)

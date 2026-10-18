@@ -141,6 +141,19 @@ class Accounts:
             await asyncio.sleep(0.01)
         return self.status(app)
 
+    async def cancel(self, app: str) -> AccountStatus:
+        """Stop a running sign-in (#658): Google never calls back after refusing an account, so
+        the owner need not wait out the flow's three minutes. Nothing running is not an error."""
+        self._known(app)
+        job = self.jobs.get(app)
+        if job is not None and job.task is not None and not job.task.done():
+            job.task.cancel()
+            await asyncio.gather(job.task, return_exceptions=True)
+            # A cancelled sign-in is not a failure to show; an earlier connected account stays.
+            if self.jobs.get(app) is job:
+                del self.jobs[app]
+        return await asyncio.to_thread(self.status, app)
+
     async def _run(
         self, app: str, spec: ConnectorSpec, client: Mapping[str, Any], vault: Vault, job: _Job
     ) -> None:

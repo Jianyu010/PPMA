@@ -41,7 +41,7 @@ def test_a_list_of_event_types_reads_as_plain_words() -> None:
 
 WATCH_SCRIPT = """
 globalThis.window = { location: { search: "" } };
-const { afterRead, canRemove, stillWatched, LOST_AFTER_MS } = await import(__APPS__);
+const { afterRead, signingIn, stillWatched, LOST_AFTER_MS } = await import(__APPS__);
 const url = "https://accounts.google.com/x";
 const waiting = { app: "gcal", state: "waiting", account: "personal", url };
 const connected = { app: "gmail", state: "connected", account: "personal" };
@@ -54,7 +54,7 @@ out.firstMiss = [w.status.state, w.missingSince];
 w = afterRead(w, null, 3000, 11999);
 out.justBefore = w.status.state;
 w = afterRead(w, null, 11999, LOST_AFTER_MS);
-out.lost = [w.status.state, w.status.url, canRemove(w.status)];
+out.lost = [w.status.state, w.status.url, signingIn(w.status)];
 out.lostIsNotWatched = stillWatched([w.status], new Set()).length;
 
 // A read that answers resets the count, so a later failure starts a new window.
@@ -72,7 +72,7 @@ out.hung = hung.status.state;
 // A connected account whose connector is starting is never shown as a failed sign-in.
 let c = { status: connected, missingSince: null };
 for (let t = 0; t < 120000; t += 1500) c = afterRead(c, null, t, t + 1000);
-out.connected = [c.status.state, c.missingSince, canRemove(c.status)];
+out.connected = [c.status.state, c.missingSince, signingIn(c.status)];
 out.connectedWatched = stillWatched([connected], new Set()).length;
 out.connectedListed = stillWatched([connected], new Set(["gmail"])).length;
 
@@ -80,8 +80,8 @@ out.connectedListed = stillWatched([connected], new Set(["gmail"])).length;
 const fresh = afterRead({ status: waiting, missingSince: null }, null, 50000, 51000);
 out.fresh = [fresh.status.state, fresh.missingSince];
 
-out.removable = ["none", "failed", "connected"].map((state) => canRemove({ state }));
-out.waitingRemovable = canRemove(waiting);
+out.signingIn = ["none", "failed", "connected"].map((state) => signingIn({ state }));
+out.waitingSigningIn = signingIn(waiting);
 console.log(JSON.stringify(out));
 """
 
@@ -107,12 +107,12 @@ def test_a_sign_in_the_bridge_stops_answering_for_is_shown_unreachable() -> None
         "reset": None,
         "afterReset": ["waiting", 12000],
         "hung": "unreachable",
-        "connected": ["connected", None, True],
+        "connected": ["connected", None, False],
         "connectedWatched": 1,
         "connectedListed": 0,
         "fresh": ["waiting", 50000],
-        "removable": [True, True, True],
-        "waitingRemovable": False,
+        "signingIn": [False, False, False],
+        "waitingSigningIn": True,
     }
 
 
@@ -143,3 +143,66 @@ def test_a_folder_comes_from_the_desktop_picker_else_the_typed_path() -> None:
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == ["/Users/me/repo", None, "/typed/repo", None]
+
+
+REMOVE_SCRIPT = """
+globalThis.window = { location: { search: "" } };
+const { removeConnector, setupSteps } = await import(__APPS__);
+const fake = (cancelFails) => {
+  const calls = [];
+  return {
+    calls,
+    cancel: async (app) => {
+      calls.push(`cancel ${app}`);
+      if (cancelFails) throw new Error("bridge down");
+      return { app, state: "none" };
+    },
+    remove: async (app) => {
+      calls.push(`remove ${app}`);
+      return null;
+    },
+  };
+};
+const out = {};
+for (const state of ["waiting", "unreachable", "failed", "none"]) {
+  const c = fake(false);
+  await removeConnector(c, "gmail", { app: "gmail", state });
+  out[state] = c.calls;
+}
+const down = fake(true);
+await removeConnector(down, "gmail", { app: "gmail", state: "waiting" });
+out.cancelFails = down.calls;
+out.gmail = setupSteps("gmail");
+out.gcal = setupSteps("gcal")[0];
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_remove_cancels_a_running_sign_in_and_the_steps_name_test_users() -> None:
+    """#658: Google refuses an unlisted account and never calls back, so Remove cancels the
+    sign-in instead of waiting it out, and the setup steps say to enable the API and add the
+    account as a test user before creating the client."""
+    script = REMOVE_SCRIPT.replace("__APPS__", json.dumps((ASSETS / "js" / "apps.js").as_uri()))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    out = json.loads(result.stdout)
+    assert out["waiting"] == ["cancel gmail", "remove gmail"]
+    assert out["unreachable"] == ["cancel gmail", "remove gmail"]
+    assert out["failed"] == ["remove gmail"]
+    assert out["none"] == ["remove gmail"]
+    assert out["cancelFails"] == ["cancel gmail", "remove gmail"]
+    enable, audience, client = out["gmail"]
+    assert "enable the Gmail API" in enable
+    assert "Testing" in audience
+    assert "Test users" in audience
+    assert "Desktop app" in client
+    assert "JSON" in client
+    assert "Google Calendar API" in out["gcal"]

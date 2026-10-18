@@ -140,13 +140,13 @@ async def test_the_kept_client_is_reused_and_a_failure_is_readable(tmp_path: Pat
     oauth, opened = FakeOAuth(), list[str]()
     signin, vault = accounts(tmp_path, oauth, opened)
     vault.put(CLIENT, {"installed": {"client_id": "kept", "client_secret": "kept-secret"}})
-    oauth.fail = "Google authorization was declined or timed out."
+    oauth.fail = "Google authorization was declined."
     oauth.finish.set()
     await signin.connect("gmail", AccountRequest(account="work", test_account=True))
     await until(lambda: signin.status("gmail").state != "waiting")
     status = signin.status("gmail")
     assert status.state == "failed"
-    assert status.detail == "Google authorization was declined or timed out."
+    assert status.detail == "Google authorization was declined."
     assert oauth.calls[0]["client"] == vault.get(CLIENT)
     assert "gmail" not in configured(tmp_path / "bridge")
 
@@ -311,3 +311,60 @@ async def test_a_connector_is_not_removed_while_its_sign_in_runs(tmp_path: Path)
         await until(lambda: not signin.signing_in("gcal"))
         assert (await client.delete("/connectors/gcal", headers=HEADERS)).status_code == 204
     assert installer.removed == ["gcal"]
+
+
+@pytest.mark.anyio
+async def test_a_running_sign_in_can_be_cancelled_and_the_connector_removed(
+    tmp_path: Path,
+) -> None:
+    """Google never calls back after refusing an account (#658): the owner cancels instead of
+    waiting three minutes, and nothing failed is left to show."""
+    from typing import cast
+
+    from ppma_bridge.connector_install import Installer
+
+    oauth, opened = FakeOAuth(), list[str]()
+    signin, _ = accounts(tmp_path, oauth, opened)
+    installer = FakeInstaller()
+    host = create_host(
+        BridgeService(tmp_path / "links.json", tmp_path / "native"),
+        KEY,
+        installer=cast(Installer, installer),
+        accounts=signin,
+    )
+    async with httpx.AsyncClient(
+        base_url="http://127.0.0.1:8787", transport=httpx.ASGITransport(app=host)
+    ) as client:
+        # Nothing running: cancelling says how things stand.
+        idle = await client.delete("/connectors/gcal/account", headers=HEADERS)
+        assert idle.status_code == 200
+        assert idle.json()["state"] == "none"
+        assert (await client.delete("/connectors/gcal/account")).status_code == 401
+
+        body = {"account": "personal", "test_account": True, "client": CLIENT_JSON}
+        started = await client.post("/connectors/gcal/account", headers=HEADERS, json=body)
+        assert started.json()["state"] == "waiting"
+        cancelled = await client.delete("/connectors/gcal/account", headers=HEADERS)
+        assert cancelled.status_code == 200
+        assert cancelled.headers["cache-control"] == "no-store"
+        assert cancelled.json()["state"] == "none"
+        assert cancelled.json()["detail"] is None
+        assert not signin.signing_in("gcal")
+        assert "gcal" not in configured(tmp_path / "bridge")
+        assert (await client.delete("/connectors/gcal", headers=HEADERS)).status_code == 204
+    assert installer.removed == ["gcal"]
+
+
+@pytest.mark.anyio
+async def test_cancelling_keeps_an_account_connected_before(tmp_path: Path) -> None:
+    oauth, opened = FakeOAuth(), list[str]()
+    signin, _ = accounts(tmp_path, oauth, opened)
+    oauth.finish.set()
+    request = AccountRequest(account="personal", test_account=True, client=CLIENT_JSON)
+    await signin.connect("gmail", request)
+    await until(lambda: signin.status("gmail").state == "connected")
+    oauth.finish.clear()
+    await signin.connect("gmail", AccountRequest(account="work", test_account=True))
+    assert signin.status("gmail").state == "waiting"
+    status = await signin.cancel("gmail")
+    assert (status.state, status.account) == ("connected", "personal")

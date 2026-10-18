@@ -14,6 +14,14 @@ const STATUS = {
 // Display names for the connectors PPMA ships; another one shows its app id.
 const CONNECTOR_NAMES = { gcal: "Google Calendar", gmail: "Gmail" };
 
+// The Google API each connector reads, to enable in the owner's Cloud project (#658).
+const CONNECTOR_APIS = { gcal: "Google Calendar API", gmail: "Gmail API" };
+
+// Google refuses any account a Testing app does not list (Error 403: access_denied) and never
+// sends the browser back to PPMA, so this is said where the owner sees it, not only in a hint.
+const TEST_USER_NOTE =
+  "Google lets only listed test users sign in to your OAuth client. If Google says \"Error 403: access_denied\", add the Google address you sign in with under Test users (Google Auth Platform → Audience), then connect again.";
+
 // Why connectors can't be downloaded from this version's release (#543), in the owner's words.
 const DOWNLOAD_NOTE = {
   rolling: "This is the rolling version: only the connectors that came with it can be added.",
@@ -369,8 +377,9 @@ export function renderApps(root) {
       {
         class: "link-btn",
         type: "button",
-        disabled: state.busy || !canRemove(account),
-        onclick: () => changeOffer(() => connectors.remove(offer.app)),
+        disabled: state.busy,
+        title: signingIn(account) ? "Cancels the sign-in, then removes the connector" : null,
+        onclick: () => changeOffer(() => removeConnector(connectors, offer.app, account)),
       },
       "Remove",
     );
@@ -390,11 +399,12 @@ export function renderApps(root) {
         { class: "connect-step", "data-account-state": "waiting" },
         head(
           [
-            `Finish signing in to Google in your browser as ${account.account}. `,
+            `Signing in… finish in your browser with the Google address you added as a test user. `,
             account.url && h("a", { href: account.url, target: "_blank", rel: "noopener noreferrer" }, "Open the sign-in page"),
           ],
-          null,
+          h("button", { class: "btn", type: "button", disabled: state.busy, onclick: () => cancelSignIn(offer.app) }, "Cancel sign-in"),
         ),
+        h("p", { class: "test-user" }, TEST_USER_NOTE),
       );
     }
     if (account.state === "unreachable") {
@@ -514,12 +524,8 @@ export function renderApps(root) {
         needsFile
           ? [
               h("label", { class: "field" }, h("span", { class: "field-label" }, "Google OAuth client file"), file),
-              h(
-                "p",
-                { class: "hint" },
-                draft.file ? `Chosen: ${draft.file}. ` : "",
-                "In Google Cloud Console: APIs & Services → Credentials → Create OAuth client ID → Desktop app, then Download JSON. PPMA keeps it for the next account.",
-              ),
+              h("p", { class: "hint" }, draft.file ? `Chosen: ${draft.file}. ` : "", "In Google Cloud Console, in one project:"),
+              h("ol", { class: "setup-steps" }, setupSteps(offer.app).map((step) => h("li", {}, step))),
               draft.fileError && h("p", { class: "message error" }, draft.fileError),
             ]
           : h(
@@ -539,6 +545,7 @@ export function renderApps(root) {
                 "Use a different file",
               ),
             ),
+        h("p", { class: "test-user" }, TEST_USER_NOTE),
         h(
           "label",
           { class: "check" },
@@ -554,7 +561,7 @@ export function renderApps(root) {
             "span",
             {},
             h("span", { class: "menu-label" }, "This is a test account"),
-            h("span", { class: "muted" }, "Only an account you added as a test user of your OAuth client can be connected for now."),
+            h("span", { class: "muted" }, "The Google address you sign in with is listed under Test users of your OAuth client."),
           ),
         ),
         failed,
@@ -601,6 +608,20 @@ export function renderApps(root) {
     state.busy = false;
     draw();
     watchAccounts();
+  };
+
+  const cancelSignIn = async (app) => {
+    state.busy = true;
+    state.message = null;
+    draw();
+    try {
+      state.accounts[app] = await connectors.cancel(app);
+      delete missingSince[app];
+    } catch (error) {
+      state.message = describe(error);
+    }
+    state.busy = false;
+    draw();
   };
 
   const changeOffer = async (change) => {
@@ -880,13 +901,35 @@ export function stillWatched(accounts, listed) {
   return accounts.filter((a) => a.state === "waiting" || (a.state === "connected" && !listed.has(a.app)));
 }
 
+/** Whether a sign-in may still be running: under way, or under way when its status was lost. */
+export function signingIn(status) {
+  return status?.state === "waiting" || status?.state === "unreachable";
+}
+
 /**
- * Remove is offered unless the bridge says a sign-in is running. An unreachable status may be a
- * broken status read with a healthy bridge, so Remove stays offered; the bridge refuses it while
- * a sign-in job still runs.
+ * Remove an added connector (#658). A sign-in Google refused never calls back, so one that may
+ * still run is cancelled first rather than waited out. A failed cancel still tries the removal:
+ * the bridge refuses it (423) while a sign-in runs, and says so.
  */
-export function canRemove(status) {
-  return status?.state !== "waiting";
+export async function removeConnector(connectors, app, status) {
+  if (signingIn(status)) {
+    try {
+      await connectors.cancel(app);
+    } catch {
+      // The removal below names why, if the sign-in still runs.
+    }
+  }
+  return connectors.remove(app);
+}
+
+/** The Cloud Console steps for a connector's Desktop OAuth client, in order (#658). */
+export function setupSteps(app) {
+  const api = CONNECTOR_APIS[app] ?? "the connector's Google API";
+  return [
+    `APIs & Services → Library: enable the ${api}.`,
+    "Google Auth Platform → Audience: keep the publishing status Testing, and under Test users add the Google address you will sign in with.",
+    "Google Auth Platform → Clients (or APIs & Services → Credentials): create an OAuth client ID of type Desktop app, then download its JSON. PPMA keeps it for the next account.",
+  ];
 }
 
 /**
