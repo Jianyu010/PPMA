@@ -27,10 +27,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   always does), passing the resolved channel, ref and source (`PPMA_HANDOVER_*`; nothing is
   resolved or fetched again) and `PPMA_HANDED_OVER=1`, so it happens at most once, before the
   prerequisites and the uv bootstrap. Before, a new install step reached an install one update
-  late: the owner's first update after #639 skipped the standalone connectors, so eventkit kept its `osascript` code. An installer is handed to only
-  when its `--print-ref` says it would install exactly what it is handed (an older pinned ref's is
-  not); the hand-over state never reaches the app it opens. An installer from before #659 still
-  runs one update with its own steps.
+  late: the owner's first update after #639 skipped the standalone connectors, so eventkit kept
+  its `osascript` code. An installer is handed to only when its `--print-ref` says it would
+  install exactly what it is handed (an older pinned ref's is not); the hand-over state never
+  reaches the app it opens. An installer from before #659 still runs one update with its own
+  steps.
 - 2026-10-18 — **The owner asks PPMA from its own app (#653)**: the home has a request box.
   Owner-only, loopback `POST /_local/requests` (`{text}`, 422 when blank) has the built-in `inbox`
   app post the text as a `user.request` in space `me` through the doorbell, so the Commander wakes
