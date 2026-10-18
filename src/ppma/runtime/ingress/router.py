@@ -75,10 +75,7 @@ class Router:
             message.type == COMMAND_OUTCOME
             and message.source.app == INBOX_APP
             and message.payload.get("path") == OutcomePath.ASKED
-            and message.payload.get("status") in (
-                OutcomeStatus.EXECUTED,
-                OutcomeStatus.DISMISSED,
-            )
+            and message.payload.get("status") in (OutcomeStatus.EXECUTED, OutcomeStatus.DISMISSED)
         ):
             return INTERACTIVE_PROFILE.name
         if message.type == IMPORT_STARTED:
