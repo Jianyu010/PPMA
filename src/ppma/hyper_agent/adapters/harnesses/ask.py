@@ -5,7 +5,9 @@ implements it with one ``mission.run`` ask (prompts doc §8). The answer is a pr
 its evidence and the commands or plan the mission suggests travel back in ``proposed_delta`` for
 the Epistemic Core to review (invariant 4). Ordinary model/shape failures yield ``FAILED``;
 a typed budget refusal yields ``BUDGET_EXCEEDED``. Transient model failures propagate to the
-worker, which handles them as before. Nothing here executes a tool or writes a file.
+worker, which handles them as before. Nothing here executes a tool or writes a file: the
+envelope's ``tool_scope`` (app commands) is shown as ``EFFECTS`` to propose, never as callable
+``tools``, since an agent told it has tools it cannot call reports a finished task failed (#693).
 
 ``MissionHarness`` is the shared part (the request, the answer parsing, the result); a subclass
 names the agent for an envelope. ``WorkspaceHarness`` (``workspace``) is the other one: a fresh
@@ -34,7 +36,6 @@ from ppma.hyper_agent.ports.ask import (
     AskRequest,
     ContextBlock,
     JsonShape,
-    ToolSpec,
 )
 from ppma.hyper_agent.ports.errors import (
     BudgetExhaustedError,
@@ -48,6 +49,12 @@ FRAMING = (
     "and the tools allowed. You cannot change PPMA's memory or act on apps directly: anything "
     "you want done is a proposal PPMA will review.\n\n"
     "Report what you found and did, the evidence for it, and any commands or plan you propose. "
+    "The app commands under EFFECTS are not functions you can call: to have one run, propose "
+    "it under `proposed.commands` (`target` the app id, `type` the command name) and PPMA "
+    "decides. Put what the goal asks you to produce (a brief, a draft, an answer) in "
+    "`report` or in the proposed command's `args`.\n\n"
+    'Answer `"completed"` when you produced what the goal asks for, even if delivering it '
+    'needs a proposed command; `"failed"` only when you could not produce it. '
     "Answer only with JSON in the requested shape."
 )
 """The mission framing (prompts doc §8); the Core's preamble is not needed for a mission."""
@@ -174,17 +181,21 @@ class MissionHarness:
                     sensitivity=envelope.sensitivity,
                 )
             )
-        tools = tuple(
-            ToolSpec(name=tool, description="", schema={"type": "object"})
-            for tool in envelope.tool_scope
-        )
+        if envelope.tool_scope:
+            # App commands the mission may propose, never call (invariant 4, #693).
+            context.append(
+                ContextBlock(
+                    "EFFECTS",
+                    json.dumps(list(envelope.tool_scope)),
+                    sensitivity=envelope.sensitivity,
+                )
+            )
         return AskRequest(
             task=Task.MISSION_RUN,
             instructions=self.framing,
             question="Carry out the goal and report.",
             shape=JsonShape(schema=self.answer_shape.model_json_schema()),
             context=tuple(context),
-            tools=tools,
             budget=AskBudget(
                 max_seconds=float(envelope.budget.max_wall_seconds),
                 max_tokens=envelope.budget.max_tokens,

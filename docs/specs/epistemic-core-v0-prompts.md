@@ -294,13 +294,22 @@ Same answer shape as 3.
 ## 8. Mission (`mission.run`)
 
 Context: the dispatch's `goal`, its `context` (written by the Commander from the external
-surface), `NOW`, the allowed `tools` with their schemas, the deadline.
+surface), `NOW`, the deadline, and `EFFECTS`: the app commands the dispatch names. They are
+never offered as callable `tools`: a mission cannot act on apps (invariant 4), and an agent told
+it had tools it could not call reported a finished brief as failed (#693).
 
 > You are carrying out one task for PPMA. Work only toward the goal, with the context given and
 > the tools allowed. You cannot change PPMA's memory or act on apps directly: anything you want
 > done is a proposal PPMA will review.
 >
 > Report what you found and did, the evidence for it, and any commands or plan you propose.
+> The app commands under EFFECTS are not functions you can call: to have one run, propose it
+> under `proposed.commands` (`target` the app id, `type` the command name) and PPMA decides. Put
+> what the goal asks you to produce (a brief, a draft, an answer) in `report` or in the proposed
+> command's `args`.
+>
+> Answer `"completed"` when you produced what the goal asks for, even if delivering it needs a
+> proposed command; `"failed"` only when you could not produce it.
 
 ```json
 {"outcome": "completed | failed | stopped",
