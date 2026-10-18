@@ -167,3 +167,25 @@ async def test_a_second_feed_stream_reuses_the_read_this_window_already_made(
         finally:
             await first.aclose()
             await second.aclose()
+
+
+@pytest.mark.anyio
+async def test_an_invalidation_during_a_read_is_not_lost() -> None:
+    """Review of #720 (F1): a request posted while a read is in flight must make the next tick
+    read again; the in-flight read must not mark its older list as this window's."""
+    snapshot = feed_module._Snapshot()
+    reading = asyncio.Event()
+    release = asyncio.Event()
+    lists = [[{"n": 1}], [{"n": 2}]]
+
+    async def read() -> list[dict[str, Any]]:
+        reading.set()
+        await release.wait()
+        return lists.pop(0)
+
+    first = asyncio.create_task(snapshot.current(read))
+    await reading.wait()
+    snapshot.invalidate()  # the request route, while the read above is still waiting
+    release.set()
+    assert await first == '[{"n": 1}]'
+    assert await snapshot.current(read) == '[{"n": 2}]'

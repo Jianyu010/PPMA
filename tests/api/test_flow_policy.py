@@ -359,7 +359,8 @@ async def test_telling_the_user_in_the_ppma_inbox_needs_no_clearance(tmp_path: P
     async with v0.v0_backend(tmp_path, agent) as app:
         await _setup(app)
         await _meal(app, OWNER_SPACE)
-        (notice,) = await _wait_commands(app, 1, OWNER_SPACE)
+        # The first: the inbox's quick "shown" report wakes the Commander, which may tell again
+        notice = (await _wait_commands(app, 1, OWNER_SPACE))[0]
 
         assert (notice.target, notice.type) == (INBOX_APP, UI_NOTIFY)
         assert notice.decision_id is not None

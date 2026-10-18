@@ -126,8 +126,8 @@ mega-entrance feed (`apps/megaentrance/ui/src/api.ts`).
 | POST | `/_local/requests` | `{text}` (`UserRequestPayload`) | `{id, text}` (202; 422 if `text` is empty or blank) |
 
 ```text
-FeedItem { id, app, kind: notification | question | brief | request, title, body,
-           status: pending | answered | dismissed | expired | delivered | working | done,
+FeedItem { id, app, kind: notification | question | brief | request | answer, title, body,
+           status: pending | answered | dismissed | expired | delivered | working | done | failed,
            severity: info | warning | critical, decision_id, created_at,
            options: string[] | null, allow_free_text, link, answer: {answer, option_index} | null }
 ```
@@ -150,11 +150,19 @@ FeedItem { id, app, kind: notification | question | brief | request, title, body
   text, `decision_id` null, so no *Why?*), `working` until PPMA has decided on it (a decision
   names it and the Commander consumed its wake record), then `done`. It is the runtime's echo of
   an accepted event, not a command, and no model writes it; the inbox keeps the newest 20 in
-  memory, so a restart forgets them (the replies stay). The model no longer spends a command on
-  "received", and rule 2's Core notice to the inbox is the review ("About your request") or
-  nothing. This is the owner's way to ask PPMA to act when no linked app
-  takes requests (a personal install with only real connectors). `converse` stays answer-only
-  (ADR-0020); whether it should act later is open.
+  memory and, after a start, reads them and their answers back from the ledger (the request, and
+  the converse turns that share its id as correlation; the decisions once, for *Why?*). A request no intake could take in (a lane
+  gave up: a decision names it, no skeleton node) turns `failed`; that check lists every decision,
+  so it runs only for requests working over a minute, at most once a minute. While `working` the
+  request is also listed under ☰ *Work at hand* ("Taking it in").
+  **Answer first (ADR-0040; #662):** the inbox also asks the same text as a converse
+  turn (interactive lane, no ingest lock, one model call over the external surface, framed for
+  the request box). Its reply is an `answer` item (`id` `<request id>.answer`, `request_id`,
+  title "PPMA", `decision_id` the converse decision, so *Why?* shows its turn, cost and model).
+  A question is answered within one model call while the request is taken in. Acting stays the
+  Commander's, on the `user.request`, so the model spends no command on "received" and rule 2's
+  Core notice to the inbox is gone. This is the owner's way to ask PPMA, and to ask it to act
+  when no linked app takes requests (a personal install with only real connectors).
 - The feed (`core/feed.py`) lists every notice and brief PPMA issued for the user once issued,
   whatever app it went to and whatever that app answers (#738; `app` names it; never the
   importer, which has no user),
