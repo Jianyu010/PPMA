@@ -350,13 +350,59 @@ def test_capped_requests_can_overlap_without_serializing_engine_io() -> None:
     assert cap.render() == {"max_calls": 8, "sent": 4, "refused": 0}
 
 
-def test_double_wrapped_cap_does_not_deadlock() -> None:
-    """#157: double wrapping still counts twice but cannot hang on a non-reentrant lock."""
-    cap = CallCap(4)
+def test_double_wrapped_cap_does_not_double_charge_or_deadlock() -> None:
+    """#157: two direct wrappers for one cap account for one physical invocation."""
+    cap = CallCap(2)
     agent = CappedAgent(CappedAgent(_Costly(), cap), cap)
     answer = asyncio.run(asyncio.wait_for(agent.ask(_request()), timeout=2))
     assert answer.calls == 1
+    assert cap.sent == 1
+
+    tally = TallyAgent(_Costly(), cap=cap)
+    wrapped_mission = tally.over(CappedAgent(_Costly(), cap))
+    answer = asyncio.run(asyncio.wait_for(wrapped_mission.ask(_request()), timeout=2))
+    assert answer.calls == 1
     assert cap.sent == 2
+
+
+
+def test_replay_miss_refunds_known_zero_egress(tmp_path: Path) -> None:
+    """#157: a known replay miss cannot strand a possible re-ask reservation."""
+    store = CassetteStore.open(tmp_path / "empty.json", mode="replay")
+    cap = CallCap(1)
+    agent = CappedAgent(ReplayAgent(store), cap)
+    with pytest.raises(ReplayMiss):
+        asyncio.run(agent.ask(_request("missing")))
+    assert cap.render() == {"max_calls": 1, "sent": 0, "refused": 0}
+
+
+def test_reserved_cap_refusal_is_distinct_from_spent_cap() -> None:
+    """#157: temporary reservations yield an explicit conservative refusal."""
+
+    async def scenario() -> None:
+        cap = CallCap(1)
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        class Blocked:
+            name = "blocked"
+
+            async def ask(self, request: AskRequest) -> AskAnswer:
+                started.set()
+                await release.wait()
+                return await FakeAgent(clock=lambda: FIXED_TIME).ask(request)
+
+        agent = CappedAgent(Blocked(), cap)
+        first = asyncio.create_task(agent.ask(_request("first")))
+        await started.wait()
+        with pytest.raises(BudgetExhaustedError, match="reserved by in-flight attempts") as raised:
+            await agent.ask(_request("second"))
+        assert raised.value.calls == 0
+        release.set()
+        await first
+        assert cap.render() == {"max_calls": 1, "sent": 1, "refused": 1}
+
+    asyncio.run(scenario())
 
 
 def test_call_cap_preflight_exhaustion_reports_zero_calls() -> None:
