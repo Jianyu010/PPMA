@@ -1108,3 +1108,88 @@ def test_cancelled_inference_status_is_not_classified_as_disconnected() -> None:
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {"name": "AbortError", "message": "caller cancelled"}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_cli_model_discovery_keeps_manual_choice_and_save_semantics() -> None:
+    """#677: list suggestions without inference and save only the selected model."""
+    model = (ASSETS / "js" / "model.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = """
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = []; this.attrs = {};
+          this.events = {}; this.isConnected = true;
+        }
+        setAttribute(key, value) { this.attrs[key] = value; }
+        addEventListener(key, callback) { this.events[key] = callback; }
+        append(child) { this.children.push(child); }
+        replaceChildren() { this.children = []; }
+        closest() { return null; }
+        querySelector(selector) {
+          const key = selector.match(/data-engine-(status|test|message|detail)/)?.[0];
+          const slot = selector.match(/main|system1/)?.[0];
+          return key ? this.flatten().find(n => n.attrs[key] === slot) ?? null : null;
+        }
+        flatten() { return [this, ...this.children.flatMap(node =>
+          typeof node.flatten === "function" ? node.flatten() : [])]; }
+        set textContent(text) { this.text = text; this.children = []; }
+        get textContent() { return this.text ?? this.children.map(n => n.textContent).join(""); }
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = {createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text)};
+      globalThis.window = {location:{search:""},
+        setInterval: () => 1, clearInterval: () => {}};
+      let requests = [], saved = null;
+      globalThis.fetch = async (url, options) => {
+        requests.push(options.method + " " + url);
+        if (url === "/_local/engines") return new Response(JSON.stringify([
+          {slot:"main",kind:"opencode",model:"custom-manual",status:"works"},
+          {slot:"system1",kind:null,status:"not_configured"},
+        ]), {status:200});
+        if (url === "/_local/engines/models?kind=opencode")
+          return new Response(JSON.stringify({models:[
+            "anthropic/claude-sonnet", "openai/gpt-6"
+          ],detail:"CLI models only"}), {status:200});
+        if (url === "/_local/engines/main" && options.method === "PUT") {
+          saved = JSON.parse(options.body);
+          return new Response(JSON.stringify({slot:"main",status:"untested",
+            ...saved}), {status:200});
+        }
+        throw Error("Unexpected request: " + url);
+      };
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("owner");
+      const {renderModel} = await import(__MODEL__);
+      const root = new TestNode("root");
+      renderModel(root);
+      const settle = () => new Promise(r => setImmediate(r));
+      await settle();
+      const find = (tag, pred) => root.flatten().find(n => n.tag === tag && pred(n));
+      const before = find("input", n => n.attrs.name === "model").attrs.value;
+      await find("button", n => n.attrs["data-model-discovery"] === "").events.click();
+      const manualPreserved = find("input", n => n.attrs.name === "model").attrs.value;
+      const select = find("select", n => n.attrs["data-detected-models"] === "");
+      const listed = select?.children.map(n => n.attrs.value);
+      select.events.change({target:{value:"openai/gpt-6"}});
+      const chosen = find("input", n => n.attrs.name === "model").attrs.value;
+      await find("button", n => n.textContent === "Save").events.click();
+      console.log(JSON.stringify({before, manualPreserved, listed, chosen, saved, requests}));
+    """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
+    result = subprocess.run(
+        ["node", "--input-type=module"], input=script, capture_output=True,
+        text=True, check=False, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    observed = json.loads(result.stdout)
+    assert observed["before"] == "custom-manual"
+    assert observed["manualPreserved"] == "custom-manual"
+    assert observed["listed"] == ["", "anthropic/claude-sonnet", "openai/gpt-6"]
+    assert observed["chosen"] == "openai/gpt-6"
+    assert observed["saved"] == {"kind": "opencode", "model": "openai/gpt-6"}
+    assert observed["requests"] == [
+        "GET /_local/engines",
+        "GET /_local/engines/models?kind=opencode",
+        "PUT /_local/engines/main",
+    ]
