@@ -22,8 +22,8 @@ from ppma.hyper_agent.adapters.agents._render import (
 )
 from ppma.hyper_agent.adapters.agents._sandbox import Sandboxer, SandboxUnavailable, sandboxed
 from ppma.hyper_agent.adapters.agents._subprocess import (
-    CompletedRun,
     MAX_STDOUT_LINE,
+    CompletedRun,
     Invocation,
     Runner,
     run_subprocess,
