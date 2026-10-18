@@ -9,6 +9,7 @@ through it works without setup: PPMA.app started from the Dock gets no proxy in 
 import logging
 import os
 import sys
+import time
 from collections.abc import Callable
 from urllib.parse import urlsplit
 
@@ -29,6 +30,16 @@ DIRECT = "direct"
 """``PPMA_GOOGLE_PROXY`` value that connects to Google directly, ignoring the system proxy."""
 
 
+UNREACHABLE_STATUSES = frozenset({407, 502, 503, 504})
+"""Statuses a proxy answers with itself (its own auth, or Google out of its reach): a network
+problem, never an authorization one."""
+
+CACHE_SECONDS = 60.0
+"""How long one system proxy lookup is reused, so the OS is not read on every Google call."""
+
+_cache: dict[str, tuple[float, str | None]] = {}
+
+
 class ProxyConfigError(Exception):
     """An actionable proxy setting error, never an authorization or provider failure."""
 
@@ -37,8 +48,19 @@ def system_proxy(host: str) -> str | None:
     """The OS system proxy for HTTPS to ``host`` (macOS only), or ``None``.
 
     Read as ``urllib`` reads it; a host the system settings bypass gets none. Elsewhere a proxy
-    lives only in the environment, which the bridge does not trust for Google traffic.
+    lives only in the environment, which the bridge does not trust for Google traffic. The
+    lookup is a blocking OS read, so each host's answer is reused for ``CACHE_SECONDS``.
     """
+    now = time.monotonic()
+    cached = _cache.get(host)
+    if cached is not None and cached[0] > now:
+        return cached[1]
+    found = _read_system_proxy(host)
+    _cache[host] = (now + CACHE_SECONDS, found)
+    return found
+
+
+def _read_system_proxy(host: str) -> str | None:
     if sys.platform != "darwin":
         return None
     import urllib.request

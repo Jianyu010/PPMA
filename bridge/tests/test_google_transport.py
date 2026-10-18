@@ -203,3 +203,59 @@ async def test_a_refresh_that_cannot_reach_google_says_so(tmp_path: Path) -> Non
     auth = GoogleAuth(vault, "test", CALENDAR_SCOPE, transport=httpx.MockTransport(unreachable))
     with pytest.raises(AuthorizationError, match="could not reach Google"):
         await auth.token(force=True)
+
+
+def test_a_system_proxy_lookup_is_reused(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The OS read blocks, so it is not repeated on every Google call (review of #710).
+    monkeypatch.undo()
+    monkeypatch.setattr(transport_module, "_cache", {})
+    reads: list[str] = []
+
+    def read(host: str) -> str:
+        reads.append(host)
+        return "http://127.0.0.1:7897"
+
+    monkeypatch.setattr(transport_module, "_read_system_proxy", read)
+    assert transport_module.system_proxy("oauth2.googleapis.com") == "http://127.0.0.1:7897"
+    assert transport_module.system_proxy("oauth2.googleapis.com") == "http://127.0.0.1:7897"
+    assert reads == ["oauth2.googleapis.com"]
+    monkeypatch.setattr(transport_module, "CACHE_SECONDS", -1.0)
+    transport_module._cache.clear()
+    transport_module.system_proxy("gmail.googleapis.com")
+    transport_module.system_proxy("gmail.googleapis.com")
+    assert reads == ["oauth2.googleapis.com", "gmail.googleapis.com", "gmail.googleapis.com"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status", [407, 502, 503, 504])
+async def test_a_proxy_error_status_says_google_was_not_reached(
+    tmp_path: Path, status: int
+) -> None:
+    vault = Vault(tmp_path / "vault", master_key=Fernet.generate_key())
+    with pytest.raises(AuthorizationError) as error:
+        await authorize(
+            CLIENT,
+            vault,
+            "test",
+            CALENDAR_SCOPE,
+            test_account=True,
+            browser=_callback_browser,
+            transport=httpx.MockTransport(lambda request: httpx.Response(status)),
+        )
+    assert str(error.value) == UNREACHABLE
+    vault.put(
+        "test",
+        {
+            "access_token": "fake",
+            "refresh_token": "fake-refresh",
+            "client_id": "fake-client",
+            "client_secret": "fake-secret",
+            "expires_at": 0,
+            "scopes": [CALENDAR_SCOPE],
+            "test_account": True,
+        },
+    )
+    transport = httpx.MockTransport(lambda request: httpx.Response(status))
+    auth = GoogleAuth(vault, "test", CALENDAR_SCOPE, transport=transport)
+    with pytest.raises(AuthorizationError, match="could not reach Google"):
+        await auth.token(force=True)

@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import httpx
 
 from ppma_bridge.google.auth import TOKEN_URL, AuthorizationError, GoogleCredentials
-from ppma_bridge.google.transport import google_transport
+from ppma_bridge.google.transport import UNREACHABLE_STATUSES, google_transport
 from ppma_bridge.vault import Vault
 
 logger = logging.getLogger(__name__)
@@ -166,6 +166,11 @@ async def authorize(
                         "client_secret": client_secret,
                     },
                 )
+            if response.status_code in UNREACHABLE_STATUSES:
+                logger.warning(
+                    "Google token exchange got HTTP %s from the network.", response.status_code
+                )
+                raise AuthorizationError(UNREACHABLE)
             if response.status_code != 200:
                 raise AuthorizationError("Google did not authorize the requested connector.")
             tokens = response.json()
