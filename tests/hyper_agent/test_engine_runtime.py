@@ -4,9 +4,9 @@ import asyncio
 import json
 import shutil
 import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import BinaryIO, cast
 
 import pytest
 from fastapi import FastAPI
@@ -1047,22 +1047,18 @@ def test_cli_model_discovery_only_parses_bounded_opencode_model_ids(
 
     commands: list[tuple[str, ...]] = []
 
-    def run(argv: tuple[str, ...], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
-        commands.append(tuple(argv))
-        assert kwargs["timeout"] == engine_runtime.HEALTH_CLI_TIMEOUT
-        assert kwargs["stdin"] == subprocess.DEVNULL
-        assert kwargs["stderr"] == subprocess.DEVNULL
-        assert cast(BinaryIO, kwargs["stdout"]).write(output) == len(output)
-        return subprocess.CompletedProcess(argv, 0)
+    def harmless_cli(command: tuple[str, ...], hidden: object, **kwargs: object) -> tuple[str, ...]:
+        commands.append(command)
+        # A local Python fixture generates bytes; no actual model CLI or network is invoked.
+        code = f"import sys;sys.stdout.buffer.write(bytes.fromhex('{output.hex()}'))"
+        return (sys.executable, "-c", code)
 
     monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/opencode")
-    monkeypatch.setattr(engine_runtime, "sandboxed", lambda cmd, hidden, **kw: tuple(cmd))
+    monkeypatch.setattr(engine_runtime, "sandboxed", harmless_cli)
     monkeypatch.setattr(engine_runtime, "windows_cli_argv", lambda argv: tuple(argv))
-    monkeypatch.setattr(subprocess, "run", run)
     models, detail = engine_runtime._cli_models("opencode", tmp_path)
     assert models == expected
-    assert len(commands) == 1
-    assert commands[0] == ("opencode", "models")
+    assert commands == [("opencode", "models")]
     assert "private" not in detail
 
 
@@ -1074,7 +1070,7 @@ def test_cli_model_discovery_never_guesses_unlisted_providers(
 
     monkeypatch.setattr(
         subprocess,
-        "run",
+        "Popen",
         lambda *args, **kwargs: pytest.fail("model inference must not run"),
     )
     for kind in ("claude-code", "codex", "openai"):
@@ -1097,12 +1093,11 @@ def test_cli_model_discovery_fails_closed_without_sandbox_or_on_timeout(
     monkeypatch.setattr(engine_runtime, "sandboxed", refuse)
     assert engine_runtime._cli_models("opencode", tmp_path)[0] == []
 
-    monkeypatch.setattr(engine_runtime, "sandboxed", lambda cmd, hidden, **kw: tuple(cmd))
-
-    def timeout(*args: object, **kwargs: object) -> object:
-        raise subprocess.TimeoutExpired(cmd="opencode", timeout=5)
-
-    monkeypatch.setattr(subprocess, "run", timeout)
+    monkeypatch.setattr(
+        engine_runtime, "sandboxed",
+        lambda cmd, hidden, **kw: (sys.executable, "-c", "import time; time.sleep(2)"),
+    )
+    monkeypatch.setattr(engine_runtime, "HEALTH_CLI_TIMEOUT", 0.05)
     models, detail = engine_runtime._cli_models("opencode", tmp_path)
     assert models == []
     assert "timed out" in detail
