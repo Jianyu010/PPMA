@@ -282,6 +282,7 @@ async def test_explicit_cli_logout_revokes_previous_success_and_recovers(
             (False, "CLI login check unavailable or failed"),
         ),
         ("codex", 1, b"", b"Not logged in\n", (False, "codex is not logged in")),
+        ("codex", 0, b"Not logged in\n", b"", (False, "codex is not logged in")),
         (
             "codex",
             1,
