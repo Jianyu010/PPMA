@@ -24,9 +24,13 @@ class FakeAsker:
         self.answers = list(answers or [])
         self.asked: list[tuple[str, str, list[str], float]] = []
         self.notifications: list[tuple[str, str, str]] = []
+        self.refs: list[Any] = []
 
-    async def notify(self, title: str, body: str, *, kind: str = "update", app: Any = None) -> None:
+    async def notify(
+        self, title: str, body: str, *, kind: str = "update", app: Any = None, ref: Any = None
+    ) -> None:
         self.notifications.append((title, body, kind))
+        self.refs.append(ref)
 
     async def choose(
         self, heading: str, prompt: str, choices: Any, timeout_s: float, **_: Any

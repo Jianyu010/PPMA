@@ -160,7 +160,13 @@ class CodeApp:
 
     async def notify(self, call: ToolCall) -> dict[str, bool]:
         args = UiNotifyArgs.model_validate(call.args)
-        await self.asker.notify(args.title, args.body, kind=severity_kind(args.severity), app=APP)
+        await self.asker.notify(
+            args.title,
+            args.body,
+            kind=severity_kind(args.severity),
+            app=APP,
+            ref=call.command_id,  # the feed lists this command too: shown once (#738)
+        )
         return {"shown": True}
 
     # ---------------------------------------------------------------- sensing

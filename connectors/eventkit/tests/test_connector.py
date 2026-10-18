@@ -432,6 +432,7 @@ async def test_ui_notify_reaches_the_asker(ppma: FakePpma, tmp_path: Path) -> No
     await link.runtime._handle_command(note)
     await link.runtime.deliver_outbox()
     assert asker.notifications == [("Hi", "there", "attention")]
+    assert asker.refs == [note.id]  # one notification per command with the feed's copy (#738)
     assert ppma.posted[-1]["payload"]["status"] == "executed"
 
 

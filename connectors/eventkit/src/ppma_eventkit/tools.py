@@ -162,6 +162,7 @@ def register(
             str(call.args.get("body", "")),
             kind=severity_kind(str(severity) if severity is not None else None),
             app=APP,
+            ref=call.command_id,
         )
         return {"shown": True}
 

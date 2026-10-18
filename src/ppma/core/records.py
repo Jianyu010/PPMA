@@ -39,9 +39,6 @@ BUILT_IN_APPS = frozenset({IMPORTER_APP, INBOX_APP})
 """App ids PPMA's own server claims: no linked app may register their manifest or hold a token,
 so no other app can read their stream or answer for them (#607)."""
 
-FEED_APPS = ("megaentrance", INBOX_APP)
-"""Apps whose delivered notices the PPMA app's home feed lists (``Views.feed_items``)."""
-
 NO_USER_APPS = frozenset({IMPORTER_APP})
 """Apps no user sees: they read no ``/stream``, so a ``ui.*`` command to one is never shown or
 answered and would wait for its expiry (#508). They are never ``came_in`` and never a ``ui.*``
