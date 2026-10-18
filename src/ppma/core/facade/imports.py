@@ -9,7 +9,9 @@ commit is followed by the ordinary post-entry hooks (the ``about_me`` announceme
 check; rules 6 and 7). The chunk's commit records those hooks as owed (``hooks_owed``: its trigger
 and version), so a close a restart interrupted between the two runs them first (#373). The last
 commit closes the session, discards the idle timer and leaves one
-``batch_finished`` wake record.
+``batch_finished`` wake record. The close holds the space's ingest lock throughout, but between
+two chunk commits it lets urgent work (a user's request or answer) in first and then goes on
+ahead of the other waiters (``between_chunks``, #688), so a user waits one chunk, not the import.
 """
 
 import logging
@@ -90,6 +92,7 @@ class Imports:
         target_chars: int = DEFAULT_TARGET_CHARS,
         after_entries: Callable[[str, Handled, str], Awaitable[Handled]] | None = None,
         owed_hooks: Callable[[str, int, str], Awaitable[None]] | None = None,
+        between_chunks: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self._commit = commit
         self._ingestor = ingestor
@@ -101,6 +104,8 @@ class Imports:
         self._after_entries = after_entries
         # ``(space, version, trigger)``: the same hooks for a chunk commit a restart cut off.
         self._owed_hooks = owed_hooks
+        # ``(space)``: called between two chunk commits, so a waiting user goes first (#688).
+        self._between_chunks = between_chunks
         self._open: dict[str, str] = {}
         # Session markers recorded but not handled yet, by ``(space, import_id)``: the start's
         # message and ledger position, and the finishes (#384). A finish that is handled first
@@ -396,6 +401,10 @@ class Imports:
         value["hooks_owed"] = None
         handled: Handled | None = None
         for index in range(done, len(chunks)):
+            if index > done and self._between_chunks is not None:
+                # Every chunk before this one is committed: a user waiting on the space's lock
+                # goes in now, not after the whole import (#688).
+                await self._between_chunks(space)
             messages = await self._messages(space, chunks[index])
             decision_id = self._ids()
             proposal = await self._ingestor.ingest_chunk(

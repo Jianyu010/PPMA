@@ -24,7 +24,7 @@ from ppma.core.surface.entry import Claim, Entry, Evidence, Lifecycle, Origin, T
 from ppma.core.views import Views
 from ppma.hyper_agent.ports.harness import Budget
 from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
-from ppma.storage.ports.read import CommitProvenance
+from ppma.storage.ports.read import CommitProvenance, StateRecord
 from ppma.storage.ports.write import StateChange
 from ppma_contracts.dispatches import DispatchList, DispatchStatus, DispatchView
 from ppma_contracts.explain import Explanation
@@ -325,3 +325,40 @@ def test_explanation_degrades_without_a_skeleton_node() -> None:
     assert explanation is not None
     assert explanation.rationale == "nothing to do"
     assert explanation.summary is None
+
+
+def test_a_pending_wake_is_traced_to_its_event_once() -> None:
+    """Review of #725 (F2): the feed polls ``decided_on``; a wake's trigger never changes, so its
+    decision is read once, not on every poll."""
+
+    async def run() -> tuple[set[str], list[str]]:
+        state = InMemoryStateStore()
+        at = datetime(2026, 10, 18, tzinfo=UTC)
+        event, made = "req1", "d1"
+        provenance = CommitProvenance(actor="t", trigger="t", decision_id=None, basis=(), at=at)
+        await state.commit(
+            "me",
+            [
+                StateChange(f"skeleton/nodes/{event}", {"node_id": event}),
+                StateChange(records.decision_key(made), {"trigger": event}),
+                StateChange(f"surface/wake/{made}", {"kinds": ["user_request"]}),
+            ],
+            provenance,
+        )
+        read: list[str] = []
+        get = state.get
+
+        async def counting(space: str, key: str) -> StateRecord | None:
+            read.append(key)
+            return await get(space, key)
+
+        state.get = counting  # type: ignore[method-assign]  # count the reads, change nothing
+        views = Views(state)
+        done = set()
+        for _ in range(3):
+            done |= await views.decided_on("me", ["req1"])
+        return done, read
+
+    done, read = asyncio.run(run())
+    assert done == set()  # its wake is still pending
+    assert read.count("decisions/d1") == 1

@@ -11,8 +11,10 @@ the GUI can answer it: ``pending`` until its outcome, then ``answered``, ``dismi
 ``expired`` (any other outcome, app silence, or no answer by ``expires_at``).
 
 A ``request`` item is the owner's own request from the request box (#653), shown at once (#695):
-``working`` until PPMA has decided on it, then ``done``. It is the runtime's echo of an accepted
-event, not a command: no model wrote it, so it has no decision to explain.
+``working`` until PPMA has decided on it, then ``done`` (``failed`` if no intake could take it in).
+It is the runtime's echo of an accepted event, not a command: no model wrote it, so it has no
+decision to explain. An ``answer`` item is PPMA's reply to it from what it holds, written by a
+converse turn at the same time (ADR-0040); its decision explains it.
 """
 
 from collections.abc import Mapping
@@ -46,8 +48,14 @@ def feed_items(
     return [item for item in items if id(item) in kept or _open(item)]
 
 
-def request_item(request_id: str, text: str, created_at: datetime, *, done: bool) -> dict[str, Any]:
-    """The feed item of one owner request: the request as sent, and whether PPMA is done."""
+REQUEST_STATES = ("working", "done", "failed")
+"""A ``request`` item's states: PPMA is on it, has decided on it, or could not take it in."""
+
+
+def request_item(
+    request_id: str, text: str, created_at: datetime, *, status: str
+) -> dict[str, Any]:
+    """The feed item of one owner request: the request as sent, and how far PPMA is with it."""
     return {
         "id": request_id,
         "kind": "request",
@@ -55,12 +63,34 @@ def request_item(request_id: str, text: str, created_at: datetime, *, done: bool
         "created_at": created_at.isoformat(),
         "title": "Received",
         "body": text,
-        "status": "done" if done else "working",
+        "status": status if status in REQUEST_STATES else "working",
         "severity": "info",
         "options": None,
         "allow_free_text": False,
         "link": None,
         "answer": None,
+    }
+
+
+def answer_item(
+    request_id: str, text: str, created_at: datetime, *, decision_id: str | None
+) -> dict[str, Any]:
+    """PPMA's answer to an owner request from what it holds (ADR-0040): the converse decision
+    that wrote it explains it; ``None`` only when the turn itself could not run."""
+    return {
+        "id": f"{request_id}.answer",
+        "kind": "answer",
+        "decision_id": decision_id,
+        "created_at": created_at.isoformat(),
+        "title": "PPMA",
+        "body": text,
+        "status": "delivered",
+        "severity": "info",
+        "options": None,
+        "allow_free_text": False,
+        "link": None,
+        "answer": None,
+        "request_id": request_id,
     }
 
 

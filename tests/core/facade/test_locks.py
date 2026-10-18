@@ -75,3 +75,59 @@ async def test_a_waiter_cancelled_right_before_a_release_leaves_quietly() -> Non
     assert isinstance(results[0], asyncio.CancelledError)
     assert order == []
     assert not lock.locked()
+
+
+@pytest.mark.anyio
+async def test_a_long_holder_lets_urgent_waiters_in_and_keeps_its_place() -> None:
+    """An import's close holds the lock over many chunks: between two it lets a waiting user
+    in, then goes on before the background work queued behind it."""
+    lock = UrgentFirstLock()
+    order: list[str] = []
+    async with lock.hold():
+        background = asyncio.create_task(_take(lock, "background", order, urgent=False))
+        user = asyncio.create_task(_take(lock, "user", order, urgent=True))
+        await asyncio.sleep(0)
+        order.append("chunk 1")
+        await lock.let_urgent_in()
+        order.append("chunk 2")
+        await lock.let_urgent_in()  # nobody urgent waits: keeps the lock
+        order.append("chunk 3")
+    await asyncio.gather(background, user)
+    assert order == ["chunk 1", "user", "chunk 2", "chunk 3", "background"]
+    assert not lock.locked()
+
+
+@pytest.mark.anyio
+async def test_a_holder_cancelled_while_it_let_urgent_in_never_double_releases() -> None:
+    lock = UrgentFirstLock()
+    order: list[str] = []
+    running = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def user() -> None:
+        async with lock.hold(urgent=True):
+            running.set()
+            await finish.wait()
+            order.append("user")
+
+    async def long_holder() -> None:
+        async with lock.hold():
+            asyncio.get_running_loop().call_soon(lambda: users.append(asyncio.create_task(user())))
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            await lock.let_urgent_in()
+            order.append("holder again")
+
+    users: list[asyncio.Task[None]] = []
+    holder = asyncio.create_task(long_holder())
+    await running.wait()
+    holder.cancel()
+    await asyncio.sleep(0)
+    later = asyncio.create_task(_take(lock, "later", order, urgent=False))
+    await asyncio.sleep(0)
+    assert order == []  # the user still holds the lock alone
+    finish.set()
+    results = await asyncio.gather(holder, *users, later, return_exceptions=True)
+    assert isinstance(results[0], asyncio.CancelledError)
+    assert order == ["user", "later"]
+    assert not lock.locked()
