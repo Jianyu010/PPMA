@@ -50,8 +50,14 @@ const STATUS_TEXT = {
 
 export function renderModel(root) {
   const state = { loaded: false, main: null, system1: null, s1Enabled: false, busy: null, message: null };
+  let loading = false;
 
   const load = async () => {
+    if (loading) return false;
+    loading = true;
+    const reload = root.querySelector?.('[data-engine-refresh]');
+    if (reload) reload.disabled = true;
+    try {
     let live = false;
     try {
       const views = await engines.list();
@@ -68,7 +74,7 @@ export function renderModel(root) {
     // Re-authentication must not discard unsaved URL, model, key or kind.
     if (!kindTouched && live) {
       form.main.kind = state.main?.kind ?? "claude-code";
-      if (form.main.model === undefined) form.main.model = state.main?.model ?? "";
+      if (!form.main.editedModel) form.main.model = state.main?.model ?? "";
     }
     else if (!state.loaded) form.main.kind = "claude-code";
     state.loaded = true;
@@ -123,6 +129,11 @@ export function renderModel(root) {
       pollTimer = window.setInterval(tick, 1000);
     }
     return live;
+    } finally {
+      loading = false;
+      const reloadButton = root.querySelector?.('[data-engine-refresh]');
+      if (reloadButton) reloadButton.disabled = state.busy !== null;
+    }
   };
 
   let pollTimer = null;
@@ -141,6 +152,10 @@ export function renderModel(root) {
     fill(root, 
       h("p", { class: "panel-intro" }, "Choose the AI that PPMA thinks with. You can change it any time; PPMA picks it up without a restart."),
       sources.engines.mode === "preview" && previewNote(),
+      h("button", {
+        class: "btn", type: "button", disabled: state.busy !== null || loading,
+        "data-engine-refresh": "", onclick: () => load(),
+      }, "Refresh saved settings"),
       slotCard("main", "Main agent", "Answers every question PPMA asks today.", main),
       s1Card(),
       usageSettings(),
@@ -192,6 +207,7 @@ export function renderModel(root) {
                 const next = event.target.value || null;
                 if (values.kind !== next) {
                   values.model = next === state.main?.kind ? (state.main?.model ?? "") : "";
+                  values.editedModel = true;
                 }
                 values.kind = next;
                 kindTouched = true;
@@ -314,6 +330,7 @@ export function renderModel(root) {
       value: form[slot][name] ?? value ?? "",
       oninput: (event) => {
         form[slot][name] = event.target.value;
+        if (name === "model") form[slot].editedModel = true;
         if (name === "base_url") {
           const http = isHttpUrl(event.target.value);
           const toggle = root.querySelector(`[data-engine-http-toggle="${slot}"]`);
@@ -425,6 +442,7 @@ export function renderModel(root) {
       const view = await action();
       state[slot] = view;
       form[slot].api_key = "";
+      form[slot].editedModel = false;
       state.message = success(view);
     } catch (error) {
       state.message = { slot, tone: "error", text: describe(error, form[slot].kind) };
