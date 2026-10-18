@@ -211,9 +211,9 @@ class GitHub:
             found = pull.get("reviewThreads") or {}
             for node in found.get("nodes") or []:
                 comments = node.get("comments") or {}
-                if (comments.get("pageInfo") or {}).get("hasNextPage"):
-                    # Silently dropping a late reply could incorrectly allow a merge.
-                    raise RuntimeError(f"PR #{number} has a review thread with over 100 replies")
+                # A truncated thread must hold this PR, not crash the entire gate/merger
+                # sweep. A later reply might change its meaning, so fail closed locally.
+                incomplete = bool((comments.get("pageInfo") or {}).get("hasNextPage"))
                 nodes = comments.get("nodes") or []
                 first = nodes[0] if nodes else {}
                 threads.append(
@@ -221,6 +221,7 @@ class GitHub:
                         "resolved": bool(node.get("isResolved")),
                         "author": str((first.get("author") or {}).get("login") or ""),
                         "body": str(first.get("body") or ""),
+                        "incomplete": incomplete,
                         "replies": [
                             {
                                 "author": str((c.get("author") or {}).get("login") or ""),
@@ -234,13 +235,13 @@ class GitHub:
             if not info.get("hasNextPage"):
                 return threads
             after = info.get("endCursor")
-        raise RuntimeError(f"PR #{number} has more review threads than the gate reads")
+        # Even at the extreme pagination limit, unrelated PRs must continue progressing.
+        threads.append({"resolved": False, "author": "", "body": "", "incomplete": True})
+        return threads
 
     def issue_comments(self, number: int, since: str) -> list[dict[str, Any]]:
         """Conversation replies after a review, for findings without inline threads."""
-        return self.pages(
-            f"/issues/{number}/comments?since={urllib.parse.quote(since, safe=':')}"
-        )
+        return self.pages(f"/issues/{number}/comments?since={urllib.parse.quote(since, safe=':')}")
 
     def labeled_by(self, number: int) -> str:
         """Who added ``ready`` most recently ("" if nobody)."""
@@ -382,7 +383,9 @@ def _open_findings(body: str) -> set[str] | None:
             return None
         return set()
     try:
-        packed = base64.b64decode(markers[-1], validate=True)
+        encoded = markers[-1].replace("-", "+").replace("_", "/")
+        encoded += "=" * (-len(encoded) % 4)
+        packed = base64.b64decode(encoded, validate=True)
         if len(packed) > 100_000:
             return None
         decoder = zlib.decompressobj()
@@ -410,7 +413,9 @@ def _open_findings(body: str) -> set[str] | None:
 
 
 def review_finding_problems(
-    gh: GitHub, pull: dict[str, Any], reviews: list[dict[str, Any]],
+    gh: GitHub,
+    pull: dict[str, Any],
+    reviews: list[dict[str, Any]],
     threads: list[dict[str, Any]],
 ) -> list[str]:
     """Require an explicit answer or resolved thread for every open OpenCode finding.
@@ -422,7 +427,8 @@ def review_finding_problems(
     """
     sha, number = pull["head"]["sha"], int(pull["number"])
     own = [
-        r for r in reviews
+        r
+        for r in reviews
         if (r.get("user") or {}).get("login") == REVIEW_AUTHOR
         and sha in REVIEW_MARKER.findall(str(r.get("body") or ""))
     ]
@@ -431,7 +437,10 @@ def review_finding_problems(
     latest = max(own, key=lambda r: str(r.get("submitted_at") or ""))
     outstanding = _open_findings(str(latest.get("body") or ""))
     if outstanding is None:
-        return ["OpenCode finding ledger is missing or invalid; re-run the review"]
+        return [
+            "OpenCode finding ledger is missing or invalid; re-run the review, "
+            "or push a new head if the review remains malformed"
+        ]
     if not outstanding:
         return []
 
@@ -440,7 +449,8 @@ def review_finding_problems(
     answered: set[str] = set()
     for thread in threads:
         if str(thread.get("author") or "").lower() not in {
-            REVIEW_AUTHOR.lower(), "github-actions"
+            REVIEW_AUTHOR.lower(),
+            "github-actions",
         }:
             continue
         match = REVIEW_FINDING.search(str(thread.get("body") or ""))
@@ -465,8 +475,10 @@ def review_finding_problems(
             answered.update(fid.upper() for fid in matches)
     missing = sorted(outstanding - answered, key=lambda fid: int(fid[1:]))
     return (
-        [f"{len(missing)} unanswered OpenCode finding(s): {', '.join(missing[:8])}; "
-         "reply with the fix or reason, or resolve each inline thread"]
+        [
+            f"{len(missing)} unanswered OpenCode finding(s): {', '.join(missing[:8])}; "
+            "reply with the fix or reason, or resolve each inline thread"
+        ]
         if missing else []
     )
 
@@ -484,7 +496,9 @@ def verdict(body: str) -> str:
 
 
 def codex_problems(threads: list[dict[str, Any]]) -> list[str]:
-    """Unresolved Codex threads with a P0 or P1 finding."""
+    """Unresolved Codex P0/P1 threads, or review threads whose replies were truncated."""
+    if any(t.get("incomplete") for t in threads):
+        return ["review thread comments could not be fully read; this PR stays pending"]
     open_findings = [
         t
         for t in threads
@@ -675,8 +689,7 @@ def sweep(gh: GitHub, required: list[str], run_url: str, budget_s: float = SWEEP
     """Re-evaluate every open PR whose ``merge-gate`` the automatic route posted.
 
     A review reply or Codex thread change wakes no trusted workflow (review events run the PR's
-    own workflow file), so a scheduled sweep on main's code catches it. The
-    sweep never waits for ``mergeable``, starts no PR after ``budget_s`` seconds and makes no API
+    own workflow file), so a scheduled sweep on main's code catches it. The sweep never waits for ``mergeable``, starts no PR after ``budget_s`` seconds and makes no API
     call after ``SWEEP_GRACE_S`` more, so it ends inside its job's timeout. It starts one PR
     further along each 15-minute slot, so when the budget runs out the same PRs are not the ones
     left over every time.
