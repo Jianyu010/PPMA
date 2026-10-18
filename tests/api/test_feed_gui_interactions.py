@@ -13,6 +13,7 @@ from ppma.api.gui import ASSETS
 def test_feed_deduplicates_only_identical_basis_entries() -> None:
     feed = (ASSETS / "js" / "feed.js").as_uri()
     script = """
+      globalThis.window = {location:{search:""}};
       const {distinctBasis} = await import(__FEED__);
       const a = {kind:"event", ref:"event-1", note:"Same source"};
       const b = {kind:"event", ref:"event-2", note:"Same source"};
@@ -86,6 +87,7 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
       };
       globalThis.CSS = {escape: value => value};
       globalThis.window = {
+        location: {search:""},
         setTimeout: () => 1, clearTimeout: () => {},
       };
 
