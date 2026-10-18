@@ -124,9 +124,7 @@ class MissionHarness:
         except TransientInferenceError:
             raise
         except BudgetExhaustedError as exc:
-            return self._failed(
-                envelope, DispatchOutcome.BUDGET_EXCEEDED, f"{type(exc).__name__}: {exc}"
-            )
+            return self._failed(envelope, DispatchOutcome.BUDGET_EXCEEDED, f"{type(exc).__name__}: {exc}")
         except InferenceError as exc:
             return self._failed(envelope, DispatchOutcome.FAILED, f"{type(exc).__name__}: {exc}")
         try:
