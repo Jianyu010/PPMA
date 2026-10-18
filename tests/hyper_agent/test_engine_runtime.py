@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -224,6 +225,66 @@ async def test_cli_verified_result_is_not_overwritten_by_auth_status_poll(
     assert manager.views()[0].status == "untested"
     assert (await manager.refresh_health())[0].status == "failing"
     assert calls == ["claude-code", "claude-code", "claude-code", "codex"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "returncode", "stdout", "stderr", "expected"),
+    [
+        ("claude-code", 1, b"unexpected CLI error", b"", (False, "CLI login check unavailable or failed")),
+        ("codex", 1, b"", b"Error checking login status: failed", (False, "CLI login check unavailable or failed")),
+        ("opencode", 1, b"", b"unexpected CLI error", (False, "CLI login check unavailable or failed")),
+        ("claude-code", 1, b'{"loggedIn":false}', b"", (False, "claude is not logged in")),
+        ("codex", 1, b"", b"Not logged in\\n", (False, "codex is not logged in")),
+        ("opencode", 0, b"", b"", (False, "No authenticated opencode provider")),
+        ("codex", 0, b"", b"Logged in using ChatGPT", (True, None)),
+    ],
+)
+def test_cli_auth_status_uses_explicit_logout_evidence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: Kind,
+    returncode: int,
+    stdout: bytes,
+    stderr: bytes,
+    expected: tuple[bool, str | None],
+) -> None:
+    """A failing CLI status command cannot impersonate a confirmed logout."""
+    from ppma.bootstrap import engine_runtime
+
+    monkeypatch.setattr(engine_runtime.shutil, "which", lambda command: "/usr/bin/fake-cli")
+    monkeypatch.setattr(
+        engine_runtime, "sandboxed", lambda argv, hidden, *, environ: tuple(argv)
+    )
+    monkeypatch.setattr(engine_runtime, "windows_cli_argv", lambda argv: argv)
+    monkeypatch.setattr(
+        engine_runtime.subprocess,
+        "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, returncode, stdout, stderr),
+    )
+    assert engine_runtime._cli_ready(kind, tmp_path) == expected
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["claude-code", "codex", "opencode"])
+async def test_inconclusive_cli_status_failure_preserves_verified_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: Kind
+) -> None:
+    """A transient status-command failure is weaker than a prior real model call."""
+    from ppma.bootstrap import engine_runtime
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(
+        manager, "_build", lambda value, secret: ReplyAgent(value["kind"])
+    )
+    monkeypatch.setattr(engine_runtime, "HEALTH_INTERVAL", 0.0)
+    manager.update("main", EngineUpdate(kind=kind))
+    assert (await manager.test("main")).status == "works"
+    monkeypatch.setattr(
+        engine_runtime,
+        "_cli_ready",
+        lambda current, hidden: (False, "CLI login check unavailable or failed"),
+    )
+    assert (await manager.refresh_health())[0].status == "works"
 
 
 @pytest.mark.anyio
