@@ -6,6 +6,7 @@ import shutil
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import BinaryIO, cast
 
 import pytest
 from fastapi import FastAPI
@@ -1051,7 +1052,7 @@ def test_cli_model_discovery_only_parses_bounded_opencode_model_ids(
         assert kwargs["timeout"] == engine_runtime.HEALTH_CLI_TIMEOUT
         assert kwargs["stdin"] == subprocess.DEVNULL
         assert kwargs["stderr"] == subprocess.DEVNULL
-        assert kwargs["stdout"].write(output) == len(output)
+        assert cast(BinaryIO, kwargs["stdout"]).write(output) == len(output)
         return subprocess.CompletedProcess(argv, 0)
 
     monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/opencode")
