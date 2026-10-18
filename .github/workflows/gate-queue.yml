@@ -12,7 +12,8 @@
 #   checks itself and treats the gate as pending.
 # - auto: the automatic route (ADR-0021 Amendment 3 point 1, #440). When a tier-1 run succeeds or
 #   the OpenCode review finishes, `merge-gate` goes green with no label if tier 1 passed and main's
-#   review of that head is clean (and no Codex P0/P1 is open); otherwise it stays pending. gate.yml
+#   review of that head is clean, every open OpenCode finding is answered or resolved, and
+#   no Codex P0/P1 is open; otherwise it stays pending (#670). gate.yml
 #   re-evaluates it on a `pr/hold` change or a draft conversion; a manual dispatch from main with the
 #   PR number does too, and a 15-minute sweep re-checks the PRs it posted (late Codex threads). A
 #   newer auto run for the same head replaces an older one.
