@@ -1,0 +1,274 @@
+"""S2 durable money-budget admission: offline concurrent and failure regressions (#157)."""
+
+import asyncio
+from collections.abc import Coroutine
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ppma.storage.adapters.monetary_budget import (
+    MonetaryBudgetConflict,
+    MonetaryBudgetExhausted,
+    MoneyReservation,
+    SqliteMonetaryBudget,
+)
+
+NOW = datetime(2026, 10, 18, 23, 59, tzinfo=UTC)
+
+
+def _reserve(
+    ledger: SqliteMonetaryBudget,
+    attempt: str, *,
+    space: str = "s1", dispatch: str = "d1", at: datetime = NOW,
+    daily: int = 100, limit: int = 100, amount: int = 60,
+) -> Coroutine[Any, Any, MoneyReservation]:
+    return ledger.reserve(space, dispatch, attempt, at=at, daily_ceiling=daily,
+                          dispatch_ceiling=limit, amount=amount)
+
+
+def test_daily_race_between_two_dispatches_and_connections(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        path = tmp_path / "ppma.sqlite"
+        async with SqliteMonetaryBudget(path) as first, SqliteMonetaryBudget(path) as second:
+            outcomes = await asyncio.gather(
+                _reserve(first, "a", dispatch="d1", amount=70),
+                _reserve(second, "b", dispatch="d2", amount=70),
+                return_exceptions=True,
+            )
+            assert sum(not isinstance(item, Exception) for item in outcomes) == 1
+            assert sum(isinstance(item, MonetaryBudgetExhausted) for item in outcomes) == 1
+            balance = await first.daily("s1", at=NOW)
+            assert balance is not None
+            assert (balance.pending, balance.available) == (70, 30)
+    asyncio.run(scenario())
+
+
+def test_dispatch_race_across_two_connections(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        path = tmp_path / "ppma.sqlite"
+        async with SqliteMonetaryBudget(path) as first, SqliteMonetaryBudget(path) as second:
+            results = await asyncio.gather(
+                _reserve(first, "a", amount=60, daily=200),
+                _reserve(second, "b", amount=60, daily=200),
+                return_exceptions=True,
+            )
+            assert sum(isinstance(item, MonetaryBudgetExhausted) for item in results) == 1
+            balance = await first.dispatch("d1")
+            assert balance is not None and balance.pending == 60
+    asyncio.run(scenario())
+
+
+def test_release_and_second_reservation_are_atomic(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        path = tmp_path / "ppma.sqlite"
+        async with SqliteMonetaryBudget(path) as first, SqliteMonetaryBudget(path) as second:
+            await _reserve(first, "a", amount=100)
+            # Races may admit B after the refund, or refuse before it; never overspend.
+            outcomes = await asyncio.gather(
+                first.release_unsent("a"), _reserve(second, "b", amount=100),
+                return_exceptions=True,
+            )
+            assert isinstance(outcomes[0], MoneyReservation)
+            assert outcomes[0].status == "unsent"
+            balance = await first.daily("s1", at=NOW)
+            assert balance is not None and balance.pending in (0, 100)
+            assert balance.settled == 0 and balance.available >= 0
+            if isinstance(outcomes[1], Exception):
+                assert isinstance(outcomes[1], MonetaryBudgetExhausted)
+                await _reserve(second, "b", amount=100)
+            again = await first.daily("s1", at=NOW)
+            assert again is not None and again.pending == 100
+    asyncio.run(scenario())
+
+
+def test_idempotent_reopen_and_conflicting_duplicate(tmp_path: Path) -> None:
+    path = tmp_path / "ppma.sqlite"
+
+    async def seed() -> None:
+        async with SqliteMonetaryBudget(path) as ledger:
+            first = await _reserve(ledger, "a")
+            assert await _reserve(ledger, "a") == first
+            await ledger.settle("a", actual=30)
+
+    async def reopen() -> None:
+        async with SqliteMonetaryBudget(path) as ledger:
+            first = await _reserve(ledger, "a")
+            assert first.status == "settled" and first.actual == 30
+            assert (await ledger.daily("s1", at=NOW)).available == 70
+            with pytest.raises(MonetaryBudgetConflict):
+                await _reserve(ledger, "a", amount=20)
+            with pytest.raises(MonetaryBudgetConflict):
+                await ledger.settle("a", actual=40)
+    asyncio.run(seed())
+    asyncio.run(reopen())
+
+
+def test_cancellation_unknown_retains_liability_across_reopen(tmp_path: Path) -> None:
+    path = tmp_path / "ppma.sqlite"
+
+    async def seed() -> None:
+        async with SqliteMonetaryBudget(path) as ledger:
+            await _reserve(ledger, "a", amount=100)
+            await ledger.mark_unknown("a")
+            with pytest.raises(MonetaryBudgetConflict):
+                await ledger.release_unsent("a")
+
+    async def reopen() -> None:
+        async with SqliteMonetaryBudget(path) as ledger:
+            balance = await ledger.daily("s1", at=NOW)
+            assert balance is not None and (balance.unknown, balance.available) == (100, 0)
+            with pytest.raises(MonetaryBudgetExhausted):
+                await _reserve(ledger, "b", dispatch="d2", amount=1)
+            assert (await ledger.settle("a", actual=30)).status == "settled"
+            assert (await ledger.daily("s1", at=NOW)).available == 70
+    asyncio.run(seed())
+    asyncio.run(reopen())
+
+
+def test_reject_conflicting_dispatch_owner_or_limits_without_mutation() -> None:
+    async def scenario() -> None:
+        async with SqliteMonetaryBudget() as ledger:
+            await _reserve(ledger, "a")
+            with pytest.raises(MonetaryBudgetConflict):
+                await _reserve(ledger, "b", space="s2", dispatch="d1")
+            with pytest.raises(MonetaryBudgetConflict):
+                await _reserve(ledger, "b", daily=200)
+            with pytest.raises(MonetaryBudgetConflict):
+                await _reserve(ledger, "b", limit=200)
+            balance = await ledger.daily("s1", at=NOW)
+            assert balance is not None and balance.pending == 60
+    asyncio.run(scenario())
+
+
+def test_utc_midnight_charges_original_day() -> None:
+    async def scenario() -> None:
+        async with SqliteMonetaryBudget() as ledger:
+            await _reserve(ledger, "a")
+            await ledger.settle("a", actual=35)
+            day2 = NOW + timedelta(minutes=2)
+            await _reserve(ledger, "b", dispatch="d2", at=day2, amount=100)
+            first = await ledger.daily("s1", at=NOW)
+            second = await ledger.daily("s1", at=day2)
+            assert first is not None and (first.settled, first.available) == (35, 65)
+            assert second is not None and (second.pending, second.available) == (100, 0)
+    asyncio.run(scenario())
+
+
+def test_overage_is_recorded_and_further_admission_blocked() -> None:
+    async def scenario() -> None:
+        async with SqliteMonetaryBudget() as ledger:
+            await _reserve(ledger, "a", amount=80)
+            await ledger.settle("a", actual=130)  # Provider exceeded predicted ceiling.
+            balance = await ledger.daily("s1", at=NOW)
+            assert balance is not None and (balance.settled, balance.available) == (130, 0)
+            with pytest.raises(MonetaryBudgetExhausted):
+                await _reserve(ledger, "b", dispatch="d2", amount=1)
+    asyncio.run(scenario())
+
+
+def test_spaces_isolated_and_zero_charge_proof() -> None:
+    async def scenario() -> None:
+        async with SqliteMonetaryBudget() as ledger:
+            await _reserve(ledger, "a", amount=100)
+            await _reserve(ledger, "b", space="s2", dispatch="d2", amount=100)
+            assert (await ledger.release_unsent("a")).actual == 0
+            assert (await ledger.release_unsent("a")).status == "unsent"
+            assert (await ledger.daily("s1", at=NOW)).available == 100
+            assert (await ledger.daily("s2", at=NOW)).available == 0
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("amount", [0, -1, 1.3, True, (1 << 63)])
+def test_invalid_amounts_fail_before_a_write(amount: object) -> None:
+    async def scenario() -> None:
+        async with SqliteMonetaryBudget() as ledger:
+            with pytest.raises(ValueError):
+                await _reserve(ledger, "a", amount=amount)  # type: ignore[arg-type]
+            assert await ledger.daily("s1", at=NOW) is None
+    asyncio.run(scenario())
+
+
+def test_naive_datetime_fails_closed() -> None:
+    async def scenario() -> None:
+        async with SqliteMonetaryBudget() as ledger:
+            with pytest.raises(ValueError):
+                await _reserve(ledger, "a", at=datetime(2026, 10, 18))
+            assert await ledger.dispatch("d1") is None
+    asyncio.run(scenario())
+
+
+def test_cross_process_or_thread_sqlite_lock_serializes(tmp_path: Path) -> None:
+    """Two independent database connections cannot both admit against stale totals."""
+    async def scenario() -> None:
+        path = tmp_path / "ppma.sqlite"
+        async with SqliteMonetaryBudget(path) as a, SqliteMonetaryBudget(path) as b:
+            await _reserve(a, "first", amount=40)
+            results = await asyncio.gather(
+                _reserve(a, "second", amount=60),
+                _reserve(b, "third", amount=60),
+                return_exceptions=True,
+            )
+            assert sum(isinstance(item, MonetaryBudgetExhausted) for item in results) == 1
+            balance = await b.daily("s1", at=NOW)
+            assert balance is not None and balance.pending == 100
+    asyncio.run(scenario())
+
+
+def _reserve_in_process(path: str, attempt_id: str) -> str:
+    async def worker() -> str:
+        async with SqliteMonetaryBudget(path) as ledger:
+            try:
+                await _reserve(ledger, attempt_id, amount=70)
+            except MonetaryBudgetExhausted:
+                return "refused"
+            return "admitted"
+    return asyncio.run(worker())
+
+
+def test_independent_os_processes_cannot_double_reserve(tmp_path: Path) -> None:
+    """SQLite BEGIN IMMEDIATE protects even separate Python interpreters/workers."""
+    from concurrent.futures import ProcessPoolExecutor
+    from multiprocessing import get_context
+
+    path = str(tmp_path / "ppma.sqlite")
+    with ProcessPoolExecutor(max_workers=2, mp_context=get_context("spawn")) as pool:
+        futures = [pool.submit(_reserve_in_process, path, attempt) for attempt in ("a", "b")]
+        statuses = [f.result(timeout=20) for f in futures]
+    assert sorted(statuses) == ["admitted", "refused"]
+
+
+def test_sqlite_lock_cancellation_does_not_drop_reservation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancelling a blocked awaiting task cannot roll back committed egress liability."""
+    import sqlite3
+    import threading
+
+    original = SqliteMonetaryBudget._sync_reserve
+    entered = threading.Event()
+
+    def synchronized_reserve(conn: sqlite3.Connection, *args: Any) -> MoneyReservation:
+        entered.set()
+        return original(conn, *args)
+
+    monkeypatch.setattr(SqliteMonetaryBudget, "_sync_reserve", staticmethod(synchronized_reserve))
+
+    async def scenario() -> None:
+        path = tmp_path / "ppma.sqlite"
+        async with SqliteMonetaryBudget(path, busy_timeout=3.0) as ledger:
+            holder = sqlite3.connect(path, isolation_level=None)
+            holder.execute("BEGIN IMMEDIATE")
+            pending = asyncio.create_task(_reserve(ledger, "a", amount=90))
+            assert await asyncio.wait_for(asyncio.to_thread(entered.wait), timeout=2)
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+            holder.execute("COMMIT")
+            holder.close()
+        async with SqliteMonetaryBudget(path) as recovered:
+            attempt = await recovered.get("a")
+            assert attempt is not None and attempt.status == "pending"
+            assert (await recovered.daily("s1", at=NOW)).available == 10
+    asyncio.run(scenario())
