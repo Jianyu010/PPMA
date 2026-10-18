@@ -689,7 +689,8 @@ def sweep(gh: GitHub, required: list[str], run_url: str, budget_s: float = SWEEP
     """Re-evaluate every open PR whose ``merge-gate`` the automatic route posted.
 
     A review reply or Codex thread change wakes no trusted workflow (review events run the PR's
-    own workflow file), so a scheduled sweep on main's code catches it. The sweep never waits for ``mergeable``, starts no PR after ``budget_s`` seconds and makes no API
+    own workflow file), so a scheduled sweep on main's code catches it. The sweep never waits
+    for ``mergeable``, starts no PR after ``budget_s`` seconds and makes no API
     call after ``SWEEP_GRACE_S`` more, so it ends inside its job's timeout. It starts one PR
     further along each 15-minute slot, so when the budget runs out the same PRs are not the ones
     left over every time.
