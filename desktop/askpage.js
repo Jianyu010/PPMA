@@ -1,4 +1,4 @@
-// The window a connector's question opens in the PPMA app (#621, ADR-0037).
+// The window a connector's question opens in the PPMA app (#621, ADR-0038).
 //
 // The title bar says only what kind of thing it is ("PPMA needs your decision"), so it is never
 // cropped; the body holds the whole matter, the details (scrolling when long), a *Why?* that

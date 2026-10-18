@@ -600,7 +600,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   Windows shell path), plus `AI_AGENT` and the host's MCP knobs. Before, a sidecar started from a
   desktop Code session handed every `claude -p` child the host's messaging token and its
   "host refreshes auth" flag. `ANTHROPIC_*` stays (user configuration).
-- 2026-10-18 — **PPMA's own notifications and question windows (#614, #621, ADR-0037
+- 2026-10-18 — **PPMA's own notifications and question windows (#614, #621, ADR-0038
   Proposed)**: connectors hand notifications and questions to the desktop app (`desktop/notices.js`,
   loopback, bearer token in `~/.local/share/ppma-desktop/notices.json`), so they are PPMA's and
   a click opens PPMA, not Script Editor. A question window is titled by its kind and holds the

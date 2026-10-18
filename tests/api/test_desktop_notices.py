@@ -1,4 +1,4 @@
-"""Connectors' notices in the desktop app (#614, #621, ADR-0037): ``desktop/notices.js``,
+"""Connectors' notices in the desktop app (#614, #621, ADR-0038): ``desktop/notices.js``,
 ``desktop/askpage.js``, and the App SDK's ``DesktopAsker`` talking to them. Run with node."""
 
 from __future__ import annotations

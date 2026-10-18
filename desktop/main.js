@@ -27,7 +27,7 @@
 //                 tray shows them and "Update" re-runs the bundled installer for that channel
 //                 (ADR-0021 Amendment 4 point 6; update.js)
 //
-// Connectors' notifications and questions (#614, #621, ADR-0037): while the app runs, notices.js
+// Connectors' notifications and questions (#614, #621, ADR-0038): while the app runs, notices.js
 // serves them on loopback; a notification is PPMA's own (clicking it opens PPMA) and a question
 // opens a PPMA window (askpage.js) whose "Why?" reads the decision's explanation as the owner.
 

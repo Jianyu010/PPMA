@@ -51,7 +51,7 @@ pointing at `~/Library/Logs/ppma-eventkit.log`. `--install-app` refuses `--fake`
   watch), and look up free time. It never sends invitations or touches your own items.
 - **Thresholds** (ADR-0006): adding and moving run at confidence 0.5 or more, the value an
   uncalibrated PPMA gives every command; removing needs 0.7. Below the threshold the App SDK holds
-  the command and this connector asks you in PPMA's question window when the PPMA app is running (ADR-0037: the whole request, *Why?*, what each button does), else a macOS dialog (**Allow** / **Don't allow** /
+  the command and this connector asks you in PPMA's question window when the PPMA app is running (ADR-0038: the whole request, *Why?*, what each button does), else a macOS dialog (**Allow** / **Don't allow** /
   **Ask me later**);
   `--no-dialogs` (or a non-macOS host) declines every ask, so it expires.
 - PPMA's own blocks never come back as news. If you edit one, PPMA hears it with the command that

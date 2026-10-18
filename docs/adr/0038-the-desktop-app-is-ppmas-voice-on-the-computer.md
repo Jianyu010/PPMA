@@ -1,4 +1,4 @@
-# ADR-0037: The desktop app is PPMA's voice on the computer; notify retires
+# ADR-0038: The desktop app is PPMA's voice on the computer; notify retires
 
 - Status: Proposed
 - Date: 2026-10-18

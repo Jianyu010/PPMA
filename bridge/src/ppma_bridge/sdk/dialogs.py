@@ -3,7 +3,7 @@
 Every connector notifies and asks the same way: the :class:`Asker` protocol, with one notification
 and three question shapes. There are three askers:
 
-- :class:`DesktopAsker` hands the notification or question to the PPMA desktop app (ADR-0037), so
+- :class:`DesktopAsker` hands the notification or question to the PPMA desktop app (ADR-0038), so
   it is PPMA's own: a notification is PPMA's, and clicking it opens PPMA; a question gets a PPMA
   window whose title says what kind of thing it is, whose body holds the whole text (scrolling),
   a *Why?* that shows PPMA's explanation, and one button per choice that says, on hover, what it

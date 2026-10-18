@@ -20,7 +20,7 @@ mints an app token and hands it over. From then on the runtime stream is live.
 
 ## What PPMA can and cannot do here
 
-> Retiring (ADR-0037, #629): once PPMA's inbox (#607, #612) is on `main`, the inbox answers
+> Retiring (ADR-0038, #629): once PPMA's inbox (#607, #612) is on `main`, the inbox answers
 > `ui.*` sent to PPMA and the desktop app announces it; this connector is then removed.
 
 - **`ui.notify`** — shown as a PPMA notification by the PPMA app when it runs, else a macOS one

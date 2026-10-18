@@ -1,4 +1,4 @@
-// PPMA's notices on this computer (#614, #621, ADR-0037): connectors hand their notifications and
+// PPMA's notices on this computer (#614, #621, ADR-0038): connectors hand their notifications and
 // questions to the desktop app, so they appear as PPMA's own instead of Script Editor's.
 //
 // A loopback HTTP service on a random port, with a random bearer token. Both are written to
