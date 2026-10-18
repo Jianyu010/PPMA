@@ -81,7 +81,9 @@ class _EventCollector:
         if not isinstance(event, dict):
             raise PermanentInferenceError(f"{self.kind}: invalid event")
         event_type = event.get("type")
-        if not isinstance(event_type, str):
+        # Untyped diagnostic frames were previously ignored; non-null malformed
+        # types must still fail closed rather than raising TypeError in dispatch.
+        if event_type is not None and not isinstance(event_type, str):
             raise PermanentInferenceError(f"{self.kind}: invalid event")
         if event_type in {"turn.failed", "error", "session.error"}:
             raise PermanentInferenceError(f"{self.kind}: provider reported failure")
