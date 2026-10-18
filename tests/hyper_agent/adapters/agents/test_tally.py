@@ -280,8 +280,8 @@ def test_concurrent_trust_refund_does_not_allow_two_shape_reasks_over_cap() -> N
     asyncio.run(scenario())
 
 
-def test_cancelled_capped_call_releases_lock_without_refunding_unknown_egress() -> None:
-    """A cancellation cannot strand the shared lock or make a possibly sent call free."""
+def test_cancelled_capped_call_keeps_conservative_reask_reservation() -> None:
+    """Unknown transport egress after cancellation must not reopen spent allowance."""
 
     async def scenario() -> None:
         cap = CallCap(1)
@@ -298,15 +298,185 @@ def test_cancelled_capped_call_releases_lock_without_refunding_unknown_egress() 
         agent = CappedAgent(Hanging(), cap)
         first = asyncio.create_task(agent.ask(_request("first")))
         await started.wait()
-        second = asyncio.create_task(agent.ask(_request("second")))
-        await asyncio.sleep(0)
-        assert not second.done(), "a second attempt must wait for the cap reservation"
+        # No lock holds back the preflight check: the extra-call liability is
+        # reserved up front, so this second invocation is refused promptly.
+        with pytest.raises(BudgetExhaustedError) as raised:
+            await asyncio.wait_for(agent.ask(_request("second")), timeout=2)
+        assert raised.value.calls == 0
         first.cancel()
         with pytest.raises(asyncio.CancelledError):
             await first
-        with pytest.raises(BudgetExhaustedError) as raised:
-            await second
+        with pytest.raises(BudgetExhaustedError, match="retained unknown-egress attempts"):
+            await agent.ask(_request("after cancel"))
+        assert cap.render() == {"max_calls": 1, "sent": 1, "refused": 2}
+
+    asyncio.run(scenario())
+
+
+def test_capped_requests_can_overlap_without_serializing_engine_io() -> None:
+    """#157: spare conservative reservations still admit multiple concurrent calls."""
+
+    async def batch(cap: CallCap) -> None:
+        started = 0
+        both_started = asyncio.Event()
+        release = asyncio.Event()
+        engine = FakeAgent({"ingest.gate": {"verdict": "noise"}}, clock=lambda: FIXED_TIME)
+
+        class Parallel:
+            name = "parallel"
+
+            async def ask(self, request: AskRequest) -> AskAnswer:
+                nonlocal started
+                started += 1
+                if started == 2:
+                    both_started.set()
+                await release.wait()
+                return await engine.ask(request)
+
+        agent = CappedAgent(Parallel(), cap)
+        first = asyncio.create_task(agent.ask(_request("a")))
+        second = asyncio.create_task(agent.ask(_request("b")))
+        await asyncio.wait_for(both_started.wait(), timeout=2)
+        release.set()
+        answers = await asyncio.gather(first, second)
+        assert len(answers) == 2
+        assert all(answer.calls == 1 for answer in answers)
+        assert started == 2
+
+    cap = CallCap(8)
+    asyncio.run(batch(cap))
+    # A shared cap may be used in a second event loop; no asyncio.Lock loop binding.
+    asyncio.run(batch(cap))
+    assert cap.render() == {"max_calls": 8, "sent": 4, "refused": 0}
+
+
+def test_double_wrapped_cap_does_not_double_charge_or_deadlock() -> None:
+    """#157: two direct wrappers for one cap account for one physical invocation."""
+    cap = CallCap(2)
+    agent = CappedAgent(CappedAgent(_Costly(), cap), cap)
+    answer = asyncio.run(asyncio.wait_for(agent.ask(_request()), timeout=2))
+    assert answer.calls == 1
+    assert cap.sent == 1
+
+    tally = TallyAgent(_Costly(), cap=cap)
+    wrapped_mission = tally.over(CappedAgent(_Costly(), cap))
+    answer = asyncio.run(asyncio.wait_for(wrapped_mission.ask(_request()), timeout=2))
+    assert answer.calls == 1
+    assert cap.sent == 2
+
+
+def test_same_cap_is_charged_once_through_intermediate_trust_wrapper() -> None:
+    """#157: nested cap through another adapter is one logical ask in this task."""
+    cap = CallCap(2)
+    inner = CappedAgent(_Costly(), cap)
+    wrapped = ClearedAgent(inner, EngineTrust.of(TrustLevel.LOCAL))
+    outer = CappedAgent(wrapped, cap)
+    answer = asyncio.run(asyncio.wait_for(outer.ask(_request()), timeout=2))
+    assert answer.calls == 1
+    assert cap.render() == {"max_calls": 2, "sent": 1, "refused": 0}
+
+
+def test_nested_custom_retry_cannot_reuse_one_cap_exemption() -> None:
+    """#681 F6: a composite reusing the *same* request must fail closed."""
+
+    class SameRequestRetries:
+        name = "repeat"
+
+        def __init__(self, inner: CappedAgent) -> None:
+            self._inner = inner
+
+        async def ask(self, request: AskRequest) -> AskAnswer:
+            for _ in range(6):
+                result = await self._inner.ask(request)
+            return result
+
+    cap = CallCap(3)
+    engine = _Costly()
+    inner = CappedAgent(engine, cap)
+    outer = CappedAgent(SameRequestRetries(inner), cap)
+    with pytest.raises(BudgetExhaustedError):
+        asyncio.run(outer.ask(_request()))
+    # Unknown composites are not assumed to forward only once; they may be
+    # conservatively double charged but never get unlimited free retries.
+    assert len(engine._inner.requests) == 1
+    assert cap.sent <= cap.max_calls
+    assert cap.refused == 1
+
+
+def test_same_cap_nested_through_retry_policy_counts_each_engine_attempt() -> None:
+    """#681 F6: each policy retry pays, even though outer cap is shared."""
+    from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent
+
+    async def no_sleep(_: float) -> None:
+        return None
+
+    cap = CallCap(3)
+    engine = _Down()
+    policy = CallPolicyAgent(
+        CappedAgent(engine, cap),
+        clock=lambda: FIXED_TIME,
+        policy=CallPolicy(max_attempts=5, base_delay=0, max_delay=0),
+        sleep=no_sleep,
+    )
+    agent = CappedAgent(policy, cap)
+    with pytest.raises(BudgetExhaustedError):
+        asyncio.run(agent.ask(_request()))
+    assert engine.attempts == 3, "every retry must meet the same engine-side cap"
+    assert cap.render() == {"max_calls": 3, "sent": 3, "refused": 1}
+
+
+def test_unknown_failure_retains_cap_but_does_not_claim_in_flight() -> None:
+    """#681 F7: a failed unknown-egress attempt is no longer running."""
+
+    class UnknownFailure:
+        name = "unknown"
+
+        async def ask(self, request: AskRequest) -> AskAnswer:
+            raise RuntimeError("unknown transport state")
+
+    cap = CallCap(1)
+    agent = CappedAgent(UnknownFailure(), cap)
+    with pytest.raises(RuntimeError, match="unknown transport state"):
+        asyncio.run(agent.ask(_request()))
+    with pytest.raises(BudgetExhaustedError, match="retained unknown-egress attempts"):
+        asyncio.run(agent.ask(_request("again")))
+    assert cap.render() == {"max_calls": 1, "sent": 1, "refused": 1}
+
+
+def test_replay_miss_refunds_known_zero_egress(tmp_path: Path) -> None:
+    """#157: a known replay miss cannot strand a possible re-ask reservation."""
+    store = CassetteStore.open(tmp_path / "empty.json", mode="replay")
+    cap = CallCap(1)
+    agent = CappedAgent(ReplayAgent(store), cap)
+    with pytest.raises(ReplayMiss):
+        asyncio.run(agent.ask(_request("missing")))
+    assert cap.render() == {"max_calls": 1, "sent": 0, "refused": 0}
+
+
+def test_reserved_cap_refusal_is_distinct_from_spent_cap() -> None:
+    """#157: temporary reservations yield an explicit conservative refusal."""
+
+    async def scenario() -> None:
+        cap = CallCap(1)
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        class Blocked:
+            name = "blocked"
+
+            async def ask(self, request: AskRequest) -> AskAnswer:
+                started.set()
+                await release.wait()
+                return await FakeAgent(clock=lambda: FIXED_TIME).ask(request)
+
+        agent = CappedAgent(Blocked(), cap)
+        first = asyncio.create_task(agent.ask(_request("first")))
+        await started.wait()
+        with pytest.raises(BudgetExhaustedError, match="reserved by in-flight attempts") as raised:
+            await agent.ask(_request("second"))
         assert raised.value.calls == 0
+        release.set()
+        await first
         assert cap.render() == {"max_calls": 1, "sent": 1, "refused": 1}
 
     asyncio.run(scenario())

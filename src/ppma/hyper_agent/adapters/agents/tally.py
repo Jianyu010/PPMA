@@ -20,17 +20,21 @@ nothing sent, no retry) and counted under ``cap.refused``. An adapter's shape re
 a second engine call inside one attempt: it is counted when the attempt returns (``calls`` on the
 answer or the error), so a take can end at most one call over its cap but never runs on past it.
 A ``TallyAgent`` given the cap reports it and puts a mission's own agent (``over``) under it too.
-Concurrent asks sharing one cap are serialized across reservation and reconciliation, so
-pending shape re-asks cannot exceed the documented one-extra-call allowance.
+Each admitted ask reserves one potential shape re-ask until it settles. Multiple asks may
+run concurrently without exceeding the documented one-extra-call bound (for adapters that
+make at most one shape re-ask per attempt). While reservations are pending, a new attempt
+may be conservatively refused even if final usage proves smaller. A cancelled/unknown
+in-flight ask retains its reservation because actual egress cannot be confirmed.
 """
 
-import asyncio
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.replay.cassette import REPLAY_MARK, CassetteStore, ReplayMiss
 from ppma.hyper_agent.ports import (
     Agent,
@@ -57,24 +61,40 @@ class CallCap:
         self.max_calls = max_calls
         self.sent = 0
         self.refused = 0
-        # A cap belongs to one async take. Lock the entire adapter attempt because
-        # its optional shape re-ask spends another call before reconciliation.
-        self._lock = asyncio.Lock()
+        # A take runs on one event loop. Every admitted attempt can spend one
+        # additional shape re-ask; reserve it before any asynchronous engine I/O.
+        self._pending_reasks = 0
+        # Unlike retained unknown-egress liabilities, these asks are still running.
+        self._in_flight = 0
 
     def admit(self) -> None:
         """Count one attempt about to be sent; raise ``BudgetExhaustedError`` once spent."""
-        if self.sent >= self.max_calls:
+        if self.sent + self._pending_reasks >= self.max_calls:
             self.refused += 1
+            if self._in_flight:
+                state = "reserved by in-flight attempts"
+            elif self._pending_reasks:
+                state = "reserved by retained unknown-egress attempts"
+            else:
+                state = "spent"
             error = BudgetExhaustedError(
-                f"the take's cap of {self.max_calls} model calls is spent; nothing was sent"
+                f"the take's cap of {self.max_calls} model calls is {state}; nothing was sent"
             )
             error.calls = 0
             raise error
         self.sent += 1
+        self._pending_reasks += 1
+        self._in_flight += 1
 
     def charge(self, calls: int) -> None:
-        """Reconcile an admitted attempt with actual calls, including unsent refusals."""
+        """Reconcile observed calls and release one pending re-ask reservation."""
         self.sent = max(0, self.sent + calls)
+        self._pending_reasks -= 1
+        self._in_flight -= 1
+
+    def retain_unknown(self) -> None:
+        """Keep conservatively reserved calls after the attempt has stopped."""
+        self._in_flight -= 1
 
     def render(self) -> dict[str, int]:
         """JSON-ready: the cap, the attempts sent and the attempts refused."""
@@ -87,6 +107,22 @@ class CappedAgent:
     def __init__(self, inner: Agent, cap: CallCap) -> None:
         self._inner = inner
         self._cap = cap
+        # Known linear wrappers cannot bypass the inner CappedAgent. Let the
+        # closest cap to the engine account for each invocation (including
+        # retries) instead of exempting requests by asyncio Task identity.
+        self._already_capped = self._has_inner_cap(inner, cap)
+
+    @staticmethod
+    def _has_inner_cap(agent: Agent, cap: CallCap) -> bool:
+        visited: set[int] = set()
+        while isinstance(agent, (CappedAgent, ClearedAgent, CallPolicyAgent, TallyAgent, _Counted)):
+            if id(agent) in visited:
+                break
+            visited.add(id(agent))
+            if isinstance(agent, CappedAgent) and agent._cap is cap:
+                return True
+            agent = agent._inner
+        return False
 
     @property
     def name(self) -> str:
@@ -94,18 +130,28 @@ class CappedAgent:
         return self._inner.name
 
     async def ask(self, request: AskRequest) -> AskAnswer:
-        """Reserve an attempt, then reconcile its actual calls (including zero-call refusal)."""
-        # Guard the entire attempt: locking admit() alone still permits concurrent
-        # re-asks to overshoot the cap before their actual call counts are known.
-        async with self._cap._lock:
-            self._cap.admit()
-            try:
-                answer = await self._inner.ask(request)
-            except InferenceError as exc:
-                self._cap.charge(exc.calls - 1)
-                raise
-            self._cap.charge(answer.calls - 1)
-            return answer
+        """Reserve an attempt at the engine boundary and reconcile actual calls."""
+        if self._already_capped:
+            # The inner cap accounts for every engine attempt, even when a
+            # CallPolicyAgent retries the very same request object.
+            return await self._inner.ask(request)
+        # Admission/reconciliation do not await, so engine I/O can overlap.
+        self._cap.admit()
+        try:
+            answer = await self._inner.ask(request)
+        except ReplayMiss:
+            self._cap.charge(-1)  # Known zero-egress.
+            raise
+        except InferenceError as exc:
+            self._cap.charge(exc.calls - 1)
+            raise
+        except BaseException:
+            # Cancellation / unknown errors leave conservative liabilities,
+            # but no longer count as an in-flight request once unwound.
+            self._cap.retain_unknown()
+            raise
+        self._cap.charge(answer.calls - 1)
+        return answer
 
 
 @dataclass(slots=True)
