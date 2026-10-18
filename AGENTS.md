@@ -33,6 +33,13 @@ its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   as you" / "as its own account") and *Take open work* (teammate) or *Only what I hand over*
   (delegate), marked default or pinned. The page reads `GET /v0/spaces/me/holding` and pins with
   `PUT …/holding/{app}` as the owner; preview saves nothing. GUI only; no contract change.
+- 2026-10-19 — **Gmail's first import reads 30 days (#749)**: the full snapshot's list query
+  adds `newer_than:30d` (connector option `window_days`, 1–3650), so linking Gmail no longer turns
+  the whole mailbox into `gmail.message_received` events and model calls (#677). The history
+  cursor is unchanged: mail added after the snapshot arrives through `history.list` whatever its
+  date, and a resync after history expiry reads only the window. eventkit reads 30 days back;
+  gcal still reads the whole calendar. FakeGmail honours `-in:` and `newer_than:Nd` against its
+  own `now`. No contract change.
 - 2026-10-19 — **A Google API left off says so (#741)**: a 403 `SERVICE_DISABLED` (or
   `accessNotConfigured`) from Gmail or Calendar raises `ServiceDisabledError`, whose text names
   the API and the Cloud project to enable it in (fixed text; only an allowlisted service and a
@@ -46,7 +53,14 @@ its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   the App SDK fills from the `ui.*` handlers the app registered. TOOLS lists it, and a `ui.*` the
   target does not list is unmet with a reason that names `inbox`; the decide framing says to send
   it there. Contracts: additive (`contracts/CHANGELOG.md` Unreleased).
-
+- 2026-10-19 — **A Google rate limit is a throttle, not a sign-in (#747)**: Google answers its
+  per-user rate limit with a 403 (`RATE_LIMIT_EXCEEDED`, `rateLimitExceeded`,
+  `userRateLimitExceeded`) as well as a 429. `GoogleHTTP` now raises those as
+  `ProviderError(429)`, so the link is `degraded` ("Google is rate-limiting this account") and
+  backs off, instead of `disconnected` "needs renewed consent". A throttled Gmail page keeps the
+  mail it read in order before the throttle. Before, it dropped the whole page and re-read the
+  same burst every poll, so a first import stalled for good (the owner's stopped at 300
+  messages). No contract change.
 - 2026-10-18 — **The request box answers first from memory (#662, ADR-0040 accepted by the owner)**: each
   request is also asked as a converse turn (interactive lane, no ingest lock, one model call over
   the external surface, a framing for the box), and the reply lands as an `answer` item under it
