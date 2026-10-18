@@ -480,7 +480,8 @@ def review_finding_problems(
             f"{len(missing)} unanswered OpenCode finding(s): {', '.join(missing[:8])}; "
             "reply with the fix or reason, or resolve each inline thread"
         ]
-        if missing else []
+        if missing
+        else []
     )
 
 
