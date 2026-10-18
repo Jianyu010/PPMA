@@ -33,6 +33,26 @@ _SN = {"type": ["string", "null"]}
 _N = {"type": "integer"}
 _B = {"type": "boolean"}
 _REPO = {"type": "string", "description": "owner/name on GitHub, or the folder name locally."}
+_LOGINS = {"type": "array", "items": _S}
+_TRUNCATED = {**_B, "description": "The text was longer and is cut to 2000 characters."}
+COMMENT = _object(
+    {
+        "id": _N,
+        "kind": {
+            "enum": ["comment", "review_comment"],
+            "description": "comment: on the conversation; review_comment: on a line of the diff.",
+        },
+        "author": _S,
+        "created_at": _S,
+        "url": _S,
+        "body": _S,
+        "truncated": _TRUNCATED,
+        "path": _S,
+        "line": {"type": ["integer", "null"]},
+        "review": {**_N, "description": "The review a line comment belongs to."},
+    },
+    ["id", "kind", "author", "created_at", "body"],
+)
 
 LOCAL = _object(
     {
@@ -56,13 +76,25 @@ ITEM = _object(
         "state": {"enum": ["open", "closed", "merged"]},
         "author": _S,
         "mine": {**_B, "description": "Opened by the user."},
+        "assignees": _LOGINS,
+        "assigned_to_me": _B,
+        "added": {**_LOGINS, "description": "Assignees added."},
+        "removed": {**_LOGINS, "description": "Assignees removed."},
         "draft": _B,
         "head": _SN,
         "checks": {"enum": ["passing", "failing", "pending", None]},
         "failing": {"type": "array", "items": _S},
         "reviewer": _S,
         "review": {"enum": ["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"]},
+        "review_id": _N,
+        "body": {**_S, "description": "The review's own text."},
+        "truncated": _TRUNCATED,
         "new_comments": _N,
+        "comments": {
+            "type": "array",
+            "items": COMMENT,
+            "description": "The new comments, oldest first (at most 20, the newest).",
+        },
     },
     ["repo", "number", "kind", "title", "url", "state"],
 )
@@ -98,10 +130,13 @@ GITHUB_EVENTS = {
     "issue_closed": "An issue was closed.",
     "issue_reopened": "An issue was reopened.",
     "review_requested": "Someone asked the user to review a pull request.",
-    "review_submitted": "Someone submitted a review on a pull request involving the user.",
+    "assignees_changed": "Someone was assigned to, or unassigned from, an issue or pull request.",
+    "review_submitted": "Someone submitted a review on a pull request involving the user, "
+    "with its text.",
     "checks_failed": "Checks on a pull request's head commit failed.",
     "checks_passed": "Checks on a pull request's head commit passed.",
-    "commented": "New comments arrived on an issue or pull request (count, not text).",
+    "commented": "New comments arrived on an issue or pull request: conversation comments "
+    "and a pull request's line comments, with their text.",
 }
 
 
@@ -159,7 +194,7 @@ MANIFEST = AppManifest(
         ),
         _tool(
             "pr_status",
-            "A pull request's state, head, checks and reviews, now.",
+            "A pull request's state, assignees, head, checks and reviews (with their text), now.",
             _PR,
             ["repo", "number"],
             ToolEffect.NONE,

@@ -688,6 +688,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   import-linter rows. PPMA's voice is the `inbox` app (#599, #609): it owns every `ui.ask` answer,
   and the desktop app's notifications only open the inbox item. An install that linked `notify`
   keeps a dead link: unlink it in *Link your apps*.
+- 2026-10-18 — **The code connector sees assignees and what was said (#717)**: every GitHub event
+  of `connectors/code` carries `assignees` and `assigned_to_me`, and a change is
+  `code.assignees_changed` (`added`, `removed`); `code.review_submitted` carries the review's text,
+  and `code.commented` the new comments' text: conversation comments and a pull request's line
+  comments (`path`, `line`, review; these move `updated_at`, not the comment count), at most 20 per
+  item and poll, 2000 characters each. `pr_status` lists assignees and review text. Still
+  `personal` (ADR-0033). State saved before has no assignees and reports no change for them.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`

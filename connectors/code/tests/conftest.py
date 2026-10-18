@@ -65,6 +65,8 @@ class FakeGitHub:
         self.pulls: dict[int, dict[str, Any]] = {}
         self.reviews: dict[int, list[dict[str, Any]]] = {}
         self.checks: dict[str, list[dict[str, Any]]] = {}
+        self.comments: dict[tuple[str, int], list[dict[str, Any]]] = {}
+        """``("issues" | "pulls", number)`` → comments, as GitHub lists them."""
         self.writes: list[tuple[str, str, Any]] = []
         self.next_id = 100
         self.fail_delete = False
@@ -81,6 +83,7 @@ class FakeGitHub:
         comments: int = 0,
         merged: bool = False,
         created: str = "2026-10-01T00:00:00Z",
+        assignees: tuple[str, ...] = (),
     ) -> dict[str, Any]:
         body: dict[str, Any] = {
             "number": number,
@@ -93,6 +96,7 @@ class FakeGitHub:
             "repository_url": "https://api.github.com/repos/o/r",
             "created_at": created,
             "closed_at": None if state == "open" else updated,
+            "assignees": [{"login": login} for login in assignees],
         }
         if pr:
             body["pull_request"] = {"merged_at": "2026-10-18T00:00:00Z" if merged else None}
@@ -110,6 +114,24 @@ class FakeGitHub:
         self.hits = [h for h in self.hits if h["number"] != number] + [body]
         return body
 
+    def comment(
+        self, number: int, body: str, *, at: str, author: str = "alice", line: int | None = None
+    ) -> None:
+        """A conversation comment, or with ``line`` a line comment on the PR's diff."""
+        where = "pulls" if line is not None else "issues"
+        raw: dict[str, Any] = {
+            "id": self.next_id,
+            "user": {"login": author},
+            "body": body,
+            "created_at": at,
+            "updated_at": at,
+            "html_url": f"https://github.com/o/r/pull/{number}#c{self.next_id}",
+        }
+        if line is not None:
+            raw.update({"path": "a.py", "line": line, "pull_request_review_id": 55})
+        self.next_id += 1
+        self.comments.setdefault((where, number), []).append(raw)
+
     def handler(self, request: httpx.Request) -> httpx.Response:
         path, method = request.url.path, request.method
         parts = path.strip("/").split("/")
@@ -124,6 +146,11 @@ class FakeGitHub:
                 if h["updated_at"] >= since and ("is:open" not in query or h["state"] == "open")
             ]
             return httpx.Response(200, json={"items": hits})
+        if method == "GET" and len(parts) == 6 and parts[5] == "comments":
+            since = request.url.params.get("since", "")
+            listed = self.comments.get((parts[3], int(parts[4])), [])
+            found = [c for c in listed if c["updated_at"] > since]
+            return httpx.Response(200, json=found)
         if method == "GET" and len(parts) == 5 and parts[3] == "issues":
             hit = next(h for h in self.hits if h["number"] == int(parts[4]))
             return httpx.Response(200, json=hit)

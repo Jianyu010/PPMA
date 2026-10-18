@@ -40,6 +40,8 @@ def item_from_json(raw: dict[str, Any]) -> Item:
             **raw,
             "failing": tuple(raw.get("failing", ())),
             "reviews": tuple(tuple(r) for r in raw.get("reviews", ())),
+            "assignees": None if raw.get("assignees") is None else tuple(raw["assignees"]),
+            "review_text": (),
         }
     )
 
@@ -105,7 +107,7 @@ class Sensor:
     def dump(self) -> dict[str, Any]:
         return {
             "cursors": self.cursors,
-            "items": {k: asdict(v) for k, v in self.items.items()},
+            "items": {k: {**asdict(v), "review_text": []} for k, v in self.items.items()},
             "since": self.since.isoformat() if self.since else None,
             "roots": sorted(self.roots) if self.roots is not None else None,
         }
@@ -191,14 +193,27 @@ class Sensor:
             raise
         new_since = None if first else _iso(since)
         for key, item in fresh.items():
-            changes += compare(
-                None if first else items.get(key), item, login, now, new_since=new_since
-            )
+            before = None if first else items.get(key)
+            comments = None
+            if before is not None and _may_have_comments(before, item):
+                try:
+                    comments = await self.github.comments(item, before.updated_at)
+                except GitHubError as exc:  # the count still goes out
+                    logger.info("Comments of %s not read this poll (%s).", key, exc)
+            changes += compare(before, item, login, now, new_since=new_since, comments=comments)
             items[key] = item
         # a closed item is kept a while (to see a reopen as one) and then forgotten
         gone = _iso(now - CLOSED_HISTORY)
         items = {k: v for k, v in items.items() if v.state == "open" or v.updated_at >= gone}
         return changes, items
+
+
+def _may_have_comments(before: Item, after: Item) -> bool:
+    """Whether to read new comments: the issue comment count grew, or a pull request moved
+    (a line comment moves ``updated_at`` but not the count)."""
+    return after.comments > before.comments or (
+        after.kind == "pr" and after.updated_at != before.updated_at
+    )
 
 
 def _iso(moment: datetime) -> str:
