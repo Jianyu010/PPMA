@@ -21,6 +21,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-18 — **Feed reasons and free-text replies (#683, #686)**: *Why?* now shows exact
+  duplicate `(kind, ref, note)` evidence once without changing the explanation record.
+  Question replies use a multiline growing field with immediate sending/accepted feedback,
+  no repeat submit while the outcome is pending, and a preserved draft on send failure.
+  No contract change.
 - 2026-10-18 — **Google connectors use the system proxy (#709, part of #658)**: with
   `PPMA_GOOGLE_PROXY` unset, the bridge sends its calls to Google's official hosts (sign-in code
   exchange, token refresh, the gmail/gcal APIs) through the macOS system proxy, as #581 does for
