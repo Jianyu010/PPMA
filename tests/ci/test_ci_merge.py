@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import io
+import json
 import urllib.error
+import zlib
 from email.message import Message
 from pathlib import Path
 from typing import Any
@@ -11,7 +14,7 @@ from typing import Any
 import pytest
 
 from scripts import ci_merge
-from scripts.ci_gate import HOLD, GitHub
+from scripts.ci_gate import HOLD, REVIEW_CLEAN, GitHub
 from scripts.ci_merge import QUEUE, Pull, Step, apply, facts, plan
 
 REQUIRED = ["check", "hygiene"]
@@ -304,6 +307,50 @@ def test_a_tier1_run_failing_since_the_plan_stops_the_merge() -> None:
     assert ci_merge.still_mergeable(gh, 5, _sha(5), required=REQUIRED) == (
         "`check` concluded failure"
     )
+
+
+def test_merger_rechecks_a_late_unanswered_review_even_on_a_green_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A new suggestion after gate success must not race the merger (#670)."""
+    sha = _sha(5)
+    state = {"findings": [{"id": "F1", "status": "open"}]}
+    marker = base64.b64encode(zlib.compress(json.dumps(state).encode())).decode()
+    review = {
+        "user": {"login": "github-actions[bot]"},
+        "body": (
+            f"### OpenCode review\\n\\n{REVIEW_CLEAN}"
+            f"\\n<!-- opencode-review:sha={sha} -->"
+            f"\\n<!-- opencode-review:state={marker} -->"
+        ),
+        "submitted_at": "2026-10-17T08:05:00Z",
+    }
+    gh = FakeGitHub([_api_pull(5, user={"login": "dev"})])
+    monkeypatch.setattr(gh, "reviews", lambda _number: [review])
+    monkeypatch.setattr(gh, "review_runs", lambda _sha: [{
+        "event": "pull_request_target",
+        "head_sha": sha,
+        "conclusion": "success",
+        "run_started_at": "2026-10-17T08:00:00Z",
+        "updated_at": "2026-10-17T08:10:00Z",
+    }])
+    monkeypatch.setattr(gh, "base_changed_at", lambda _number: "")
+    monkeypatch.setattr(gh, "threads", lambda _number: [])
+    replies: list[dict[str, Any]] = []
+    monkeypatch.setattr(gh, "issue_comments", lambda _number, _since: replies)
+
+    steps = [Step("merge", 5, sha, "green")]
+    apply(gh, steps, "run", required=REQUIRED, dispatch_release=False)
+    assert gh.writes == []
+    replies.append({
+        "user": {"login": "dev"},
+        "body": "F1: Reviewed and not applicable to this API.",
+        "created_at": "2026-10-17T08:06:00Z",
+    })
+    apply(gh, steps, "run", required=REQUIRED, dispatch_release=False)
+    assert gh.writes == [
+        ("PUT", "/pulls/5/merge", {"merge_method": "merge", "sha": sha})
+    ]
 
 
 def test_a_merged_release_pr_dispatches_the_ppma_release() -> None:
