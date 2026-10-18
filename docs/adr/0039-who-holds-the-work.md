@@ -67,7 +67,8 @@ Alternatives considered:
 2. **The Core keeps the holder on a `commitment`, model-free.** Intake of `app.holder` asks no
    model: it finds or creates the `commitment` entry whose identity is `(source app, work)`
    (identity hint gains `work`) and sets its `holder` record (holder, strength, who, offered,
-   until, the event's id). `closed: true` retires the entry. The holder is Core state: the
+   until, the event's id) and, apart from the app's facts, the Core's own `handover` (what handed
+   the work to PPMA, point 5: the `user.request` or answer id, or the `offered` event's). `closed: true` retires the entry. The holder is Core state: the
    extractor cannot set or change it, and it is rendered on the surface with the commitment, so
    the Commander sees it. `unknown`, and a `soft` hold past its `until`, read as `unknown`.
 
@@ -95,12 +96,13 @@ Alternatives considered:
    | `user`, `hard` | withheld as unmet, with the holder named (not a failure); after a hand-over, allowed through a claim |
    | `user`, `soft` | withheld until the user answers a `ui.ask` ("you seem to be on X: shall PPMA take it?"); after a hand-over (a yes included), allowed through a claim |
    | `other`, `hard` | withheld as unmet, with the holder named; a hand-over does not change it (the user cannot give away someone else's work; the app settles a reassignment) |
-   | `other`, `soft` | allowed through a claim, as `none`: someone's recent activity is not a hold, and the claim's re-read settles a real one |
+   | `other`, `soft` | treated as `none` (next row), `take_open` included: someone's recent activity is not a hold, and the claim's re-read settles a real one |
    | `none` or `unknown` | allowed through a claim (point 6) when `take_open` (point 7) allows it, or after a hand-over; otherwise withheld |
 
    A **hand-over** is the user giving this work to PPMA: `offered: true` in the app, a
    `user.request` naming it, or a yes to rule 15's ask. It applies under either policy and is
-   recorded on the commitment's holder record.
+   recorded as the holder record's `handover` (point 2), which a later `app.holder` does not
+   clear; it ends when the commitment is closed or PPMA releases the work.
 
    The claim is the careful gate, and it is an ordinary command: its calibrated confidence
    against the app's threshold for the claim tool decides whether it runs or the user is asked.
