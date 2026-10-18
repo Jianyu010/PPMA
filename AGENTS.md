@@ -29,6 +29,15 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   finished the browser sign-in and then failed the exchange on a timeout, shown as "unusable
   credentials": a network failure now says PPMA could not reach Google and names the proxy; only
   a bad token answer says "unusable credentials". No contract change.
+- 2026-10-18 — **PPMA writes times in the user's timezone (#668)**: reports said "11:56 UTC" to
+  a user in Shanghai. Storage stays UTC; each space holds `settings/timezone` (detected by the
+  PPMA app on every load, so it follows the user when they travel; a zone the owner pins in
+  Settings → *Timezone* wins; else the host's zone, `bootstrap.host_zone`). Every model request
+  shows its times in that zone with the offset, and the instructions say to write times for the
+  user in it (`core.asking.in_user_zone`; UTC requests are unchanged). Owner-only loopback
+  `GET`/`PUT /_local/timezone`, `POST /_local/timezone/detected`; the GUI shows times in the
+  pinned zone, else the browser's. Missions' own `NOW` stays UTC for now. A cassette recorded
+  before this change misses outside UTC: re-record it. No contract change.
 - 2026-10-18 — **A question is disposable; the user's newer word replaces the older (#691,
   spec §14 rule 14)**: "What you told PPMA" kept every question ("User asked: any actionable
   items?"), so each later wake saw it and answered it again, like a recurring job. Now the
@@ -717,6 +726,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   import-linter rows. PPMA's voice is the `inbox` app (#599, #609): it owns every `ui.ask` answer,
   and the desktop app's notifications only open the inbox item. An install that linked `notify`
   keeps a dead link: unlink it in *Link your apps*.
+- 2026-10-18 — **The code connector sees assignees and what was said (#717)**: every GitHub event
+  of `connectors/code` carries `assignees` and `assigned_to_me`, and a change is
+  `code.assignees_changed` (`added`, `removed`); `code.review_submitted` carries the review's text,
+  and `code.commented` the new comments' text: conversation comments and a pull request's line
+  comments (`path`, `line`, review; these move `updated_at`, not the comment count), at most 20 per
+  item and poll, 2000 characters each. `pr_status` lists assignees and review text. Still
+  `personal` (ADR-0033). State saved before has no assignees and reports no change for them.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`

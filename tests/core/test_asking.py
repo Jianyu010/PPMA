@@ -4,12 +4,14 @@ import asyncio
 import json
 import logging
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 from pydantic import BaseModel
 
 from ppma.common.trace import TRACE_TOKEN
 from ppma.core.asking import PREAMBLE, Asks, Cost, instructions, json_block, now_block, text_block
+from ppma.core.user_zone import USER_ZONE
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import (
     AskAnswer,
@@ -241,3 +243,41 @@ async def test_concurrent_model_asks_keep_trace_tokens_task_local(
     assert "token=" + "b" * 16 in messages[1]
     assert "token=none" in messages[2]
     assert "private answer" not in "\n".join(messages)
+
+
+@pytest.mark.anyio
+async def test_asks_show_times_in_the_users_zone() -> None:
+    """#668: NOW, every block and the question read in the user's zone, with its offset."""
+    agent = FakeAgent({"ingest.gate": {"verdict": "digest"}}, clock=_clock)
+    token = USER_ZONE.set(ZoneInfo("Asia/Shanghai"))
+    try:
+        await Asks(agent, clock=_clock).json(
+            "ingest.gate",
+            "Decide.",
+            "anything before 2026-10-16T09:00:00+00:00?",
+            Verdict,
+            context=(now_block(NOW), json_block("EVENT", {"occurred_at": NOW})),
+        )
+    finally:
+        USER_ZONE.reset(token)
+    request = agent.requests[-1]
+    assert request.context[0].content == '"2026-10-16T16:00:00+08:00"'
+    assert request.context[1].content == '{"occurred_at": "2026-10-16T16:00:00+08:00"}'
+    assert request.question == "anything before 2026-10-16T17:00:00+08:00?"
+    assert request.instructions.startswith(instructions("Decide."))
+    assert "Asia/Shanghai" in request.instructions
+
+
+@pytest.mark.anyio
+async def test_asks_in_utc_are_unchanged() -> None:
+    agent = FakeAgent({"ingest.gate": {"verdict": "digest"}}, clock=_clock)
+    token = USER_ZONE.set(ZoneInfo("UTC"))
+    try:
+        await Asks(agent, clock=_clock).json(
+            "ingest.gate", "Decide.", "noise?", Verdict, context=[now_block(NOW)]
+        )
+    finally:
+        USER_ZONE.reset(token)
+    request = agent.requests[-1]
+    assert request.instructions == instructions("Decide.")
+    assert request.context[0].content == json.dumps(NOW.isoformat())

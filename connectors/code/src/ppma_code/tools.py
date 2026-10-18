@@ -11,7 +11,7 @@ from typing import Any, Literal
 from pydantic import Field, ValidationError
 
 from ppma_code.changes import payload
-from ppma_code.github import GitHub, GitHubError
+from ppma_code.github import GitHub, GitHubError, text
 from ppma_contracts.base import ContractModel, NonEmptyStr
 
 
@@ -113,8 +113,14 @@ class Tools:
             raise Refused(f"{args.key} is an issue, not a pull request.")
         item = await self.github.item(hit, detail=True)
         login = await self.github.me()
+        bodies = dict(item.review_text)
         return {
             **payload(item, login),
             "failing": list(item.failing),
-            "reviews": [{"reviewer": r, "state": s} for _, r, s in item.reviews],
+            "reviews": [_review(r, s, bodies.get(i)) for i, r, s in item.reviews],
         }
+
+
+def _review(reviewer: str, state: str, raw: str | None) -> dict[str, Any]:
+    body, truncated = text(raw)
+    return {"reviewer": reviewer, "state": state, "body": body, "truncated": truncated}

@@ -8,6 +8,7 @@
 //   flow     ->  Core         /v0/spaces/me/flow         (ADR-0033, owner routes of the contract)
 //                             /_local/flow/event-types   (#433, the manifests' event types)
 //   backup   ->  Runtime      /_local/status, /_local/export  (ADR-0035, #461, #462, #464)
+//   timezone ->  Core         /_local/timezone          (#668, the user's zone)
 //
 // Each area is "live" when PPMA answers its collection route, and falls back to "preview" (in-memory
 // stand-in, labelled in the UI) when that route is missing (404/405) or PPMA is unreachable. Only
@@ -44,6 +45,7 @@ export const sources = {
   imports: { mode: "preview", reason: "not checked yet" },
   flow: { mode: "preview", reason: "not checked yet" },
   backup: { mode: "preview", reason: "not checked yet" },
+  timezone: { mode: "preview", reason: "not checked yet" },
   memory: { mode: "preview", reason: "not checked yet" },
   work: { mode: "preview", reason: "not checked yet" },
 };
@@ -275,6 +277,36 @@ export const backup = {
     const disposition = response.headers.get("Content-Disposition") ?? "";
     const name = /filename="([^"]+)"/.exec(disposition)?.[1] ?? "ppma-export.zip";
     return { blob: await response.blob(), name };
+  },
+};
+
+// ------------------------------------------------------------------ timezone (Core, #668)
+//
+// UserZone { zone, source: "pinned"|"detected"|"default", detected, detected_at, pinned, pinned_at }
+// The page reports the browser's zone on every load (`detected`), so PPMA follows the user when
+// they travel; a pinned zone wins. Preview keeps nothing and sends nothing.
+
+const previewZone = (detected = null) => ({
+  zone: detected ?? "UTC",
+  source: detected ? "detected" : "default",
+  detected,
+  detected_at: null,
+  pinned: null,
+  pinned_at: null,
+});
+
+export const timezone = {
+  get: () => live("timezone", () => call("GET", "/_local/timezone"), () => previewZone(), PROBE),
+  /** Report the zone this page runs in; the answer is the zone PPMA now writes in. */
+  detected: (zone) =>
+    live("timezone", () => call("POST", "/_local/timezone/detected", { zone }), () => previewZone(zone), PROBE),
+  /** Pin `zone`, or `null` for automatic. Needs the live route: preview saves nothing. */
+  pin: async (zone) => {
+    if (sources.timezone.mode !== "live") await timezone.get();
+    if (sources.timezone.mode !== "live") {
+      throw new PpmaError(503, "PPMA is not connected, so nothing was saved. Open PPMA from its desktop app and retry.");
+    }
+    return call("PUT", "/_local/timezone", { zone });
   },
 };
 
