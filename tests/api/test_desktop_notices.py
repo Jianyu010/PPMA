@@ -126,6 +126,15 @@ def test_the_page_shows_the_whole_matter_effects_and_why_and_escapes_everything(
     assert "From Code" in html
 
 
+def test_a_question_without_a_snooze_wording_shows_no_snooze_button() -> None:
+    html = _node(
+        "console.log(JSON.stringify(p.askPage(n.parseAsk("
+        + json.dumps(dict(ASK, later=None))
+        + "))));"
+    )
+    assert 'data-later="1"' not in html
+
+
 def test_why_reads_the_explanation_then_the_rationale() -> None:
     out = _node(
         """

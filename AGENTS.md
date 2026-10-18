@@ -28,6 +28,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   install with only real connectors could not send a request at all (the owner token may not post
   events, `converse` only answers). No Commander, Runtime or contract change; converse stays
   answer-only (ADR-0020).
+- 2026-10-18 — **The automatic gate re-judges recomputed mergeability (#654)**: when the only
+  change `auto` finds after a judgement is GitHub recomputing `mergeable` (a base move; no event
+  ends that, and the 15-minute sweep can run hours apart), it waits 30 s and judges again, up to
+  twice (`REJUDGES`); the sweep never does. A human change (draft, `pr/hold`, conflict) still
+  leaves the gate to its own event.
 - 2026-10-18 — **Standalone connectors install and start at login (part of #627, ADR-0037
   Proposed)**: `PPMA_CONNECTORS="eventkit code" sh scripts/install.sh` installs each connector
   marked `[tool.ppma-connector] kind = "standalone"` as its own `uv tool`
@@ -621,7 +626,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   desktop Code session handed every `claude -p` child the host's messaging token and its
   "host refreshes auth" flag. `ANTHROPIC_*` stays (user configuration).
 - 2026-10-18 — **PPMA's own notifications and question windows (#614, #621, ADR-0038
-  Proposed)**: connectors hand notifications and questions to the desktop app (`desktop/notices.js`,
+  accepted)**: connectors hand notifications and questions to the desktop app (`desktop/notices.js`,
   loopback, bearer token in `~/.local/share/ppma-desktop/notices.json`), so they are PPMA's and
   a click opens PPMA, not Script Editor. A question window is titled by its kind and holds the
   whole request, *Why?* (the decision's `explain`), a button per choice that says what it does on

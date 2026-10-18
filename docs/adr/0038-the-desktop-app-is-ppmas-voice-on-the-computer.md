@@ -1,6 +1,6 @@
 # ADR-0038: The desktop app is PPMA's voice on the computer; notify retires
 
-- Status: Proposed
+- Status: Accepted (owner, 2026-10-18, #629)
 - Date: 2026-10-18
 - Issues: #614, #621, #629; related #552, #599, #607, #609, #612
 - Amends: ADR-0027 (the desktop shell also serves connectors' notices)

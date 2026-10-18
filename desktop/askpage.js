@@ -12,7 +12,7 @@
 const escapeHtml = (value) =>
   String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-const APP_NAMES = { eventkit: "Calendar and Reminders", code: "Code", notify: "Notifications" };
+const APP_NAMES = { eventkit: "Calendar and Reminders", code: "Code" };
 
 /** One readable block from an ``Explanation`` (summary, then its steps), or the rationale. */
 function explainText(explanation, rationale) {
@@ -44,7 +44,7 @@ function askPage(q) {
   const field = q.freeText
     ? `<form id="free"><textarea id="answer" rows="3" placeholder="Your answer" aria-label="Your answer"></textarea><button type="submit" class="btn primary" data-effect="Sends your answer to PPMA.">Send</button></form>`
     : "";
-  const later = `<button type="button" class="btn quiet" data-later="1" data-effect="${escapeHtml(q.later.effect)}" title="${escapeHtml(q.later.effect)}">${escapeHtml(q.later.label)}</button>`;
+  const later = q.later === null ? "" : `<button type="button" class="btn quiet" data-later="1" data-effect="${escapeHtml(q.later.effect)}" title="${escapeHtml(q.later.effect)}">${escapeHtml(q.later.label)}</button>`;
   return `<!doctype html><html lang="en"><meta charset="utf-8"><title>${escapeHtml(q.title)}</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <style>
@@ -85,7 +85,7 @@ for (const el of document.querySelectorAll("[data-effect]")) {
 for (const el of document.querySelectorAll("[data-choice]")) {
   el.addEventListener("click", () => window.ppmaAsk.choose(Number(el.dataset.choice)));
 }
-document.querySelector("[data-later]").addEventListener("click", () => window.ppmaAsk.later());
+document.querySelector("[data-later]")?.addEventListener("click", () => window.ppmaAsk.later());
 const free = document.getElementById("free");
 if (free) free.addEventListener("submit", (event) => {
   event.preventDefault();
