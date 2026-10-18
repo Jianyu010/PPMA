@@ -313,6 +313,43 @@ async def test_explicit_cli_logout_revokes_previous_success_and_recovers(
         ),
         ("codex", 0, b"Logged in using ChatGPT", b"", (True, None)),
         ("opencode", 0, b"10 credentials", b"", (True, None)),
+        ("opencode", 0, b"100 credentials", b"", (True, None)),
+        (
+            "opencode",
+            1,
+            b"error: no credentials file found",
+            b"",
+            (False, "CLI login check unavailable or failed"),
+        ),
+        (
+            "opencode",
+            1,
+            b"0 credentials",
+            b"",
+            (False, "No authenticated opencode provider"),
+        ),
+        (
+            "codex",
+            1,
+            b"Error checking if not logged in",
+            b"",
+            (False, "CLI login check unavailable or failed"),
+        ),
+        ("codex", 1, b"NOT LOGGED IN!\n", b"", (False, "codex is not logged in")),
+        (
+            "claude-code",
+            0,
+            b"",
+            b'{"loggedIn":false}\n',
+            (False, "claude is not logged in"),
+        ),
+        (
+            "claude-code",
+            1,
+            b'warning: refreshed\n{"loggedIn":false}\n',
+            b"",
+            (False, "claude is not logged in"),
+        ),
         ("opencode", 0, b"", b"", (False, "CLI login check unavailable or failed")),
     ],
 )
@@ -339,6 +376,27 @@ def test_cli_login_status_only_claims_logout_from_explicit_evidence(
         lambda argv, **kwargs: subprocess.CompletedProcess(argv, returncode, stdout, stderr),
     )
     assert engine_runtime._cli_ready(kind, tmp_path) == expected
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["claude-code", "codex", "opencode"])
+async def test_inconclusive_cli_status_failure_preserves_verified_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: Kind
+) -> None:
+    """A status-command failure cannot override a previously successful real ask."""
+    from ppma.bootstrap import engine_runtime
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(manager, "_build", lambda value, secret: ReplyAgent(value["kind"]))
+    monkeypatch.setattr(engine_runtime, "HEALTH_INTERVAL", 0.0)
+    manager.update("main", EngineUpdate(kind=kind))
+    assert (await manager.test("main")).status == "works"
+    monkeypatch.setattr(
+        engine_runtime,
+        "_cli_ready",
+        lambda current, hidden: (False, "CLI login check unavailable or failed"),
+    )
+    assert (await manager.refresh_health())[0].status == "works"
 
 
 @pytest.mark.anyio
