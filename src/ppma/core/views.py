@@ -38,6 +38,7 @@ from ppma_contracts.memory import (
 from ppma_contracts.standard import IMPORT_ITEM, UI_ASK, UiAskResult
 
 ENTRIES_PREFIX = "surface/entries/"
+WAKE_PREFIX = "surface/wake/"
 _DISPATCHES_PREFIX = "dispatches/"
 
 _ORIGINS: Mapping[Origin, StatementOrigin] = {
@@ -193,6 +194,26 @@ class Views:
             answers,
             now if now is not None else datetime.now(UTC),
         )
+
+    async def decided_on(self, space: str, event_ids: Iterable[str]) -> set[str]:
+        """Which of ``event_ids`` PPMA has finished deciding on (the feed's ``request`` items).
+
+        An event is done once a decision names it as its trigger (its intake, or the recorded
+        failure of one) and the Commander consumed that decision's wake record, if it left one.
+        """
+        wanted = set(event_ids)
+        if not wanted:
+            return set()
+        intake = {
+            str(record.value.get("trigger")): record.key.removeprefix("decisions/")
+            for record in await self._state.list(space, prefix="decisions/")
+            if record.value.get("trigger") in wanted
+        }
+        done = set()
+        for event_id, decision_id in intake.items():
+            if await self._state.get(space, f"{WAKE_PREFIX}{decision_id}") is None:
+                done.add(event_id)
+        return done
 
     async def has_outcome(self, space: str, command_id: str) -> bool:
         """Whether the Core recorded an outcome (or app silence) for the command."""

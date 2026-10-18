@@ -203,6 +203,10 @@ The persistent, doorbell-triggered daemon.
   `wait_s`. Raw app-chosen IDs, message text, payloads and prompts never enter these logs,
   and diagnostic failures never affect lane processing. This distinguishes queue delay from
   `core ask completed` wall time; it does not alter priorities or record durable state.
+  A lane's profile may be `urgent` (`interactive` is): the Core's per-space ingest lock, held
+  across an intake's model calls, then lets its events in before queued background work, never
+  interrupting the holder (`core/facade/locks.py`, #688). Which lane is urgent stays the
+  profile's choice.
 - **Trigger failures** — a lane retries a *transient* south-port failure (`TransientInferenceError`:
   timeout, 429, dropped connection) with bounded exponential backoff measured on **wall time**
   (`retry_sleep`), never the domain sleeper a test may freeze; an attempt that already forwarded a reply delta is
@@ -341,6 +345,12 @@ modules and their record shapes; its §12 lists where the code deviates from the
   `Core` seam the Runtime and the API hold. `core/asking.py` is the Core's side of `ask`: the
   preamble, typed JSON asks, and the cost and answering agents per decision (`cost` and `model`
   basis refs, #368).
+- **The user's timezone** (`core/user_zone.py`, `core/facade/zones.py`, #668) ─ storage stays
+  UTC; each space holds `settings/timezone` (the zone the PPMA app detected, reported on every
+  load so PPMA follows the user when they travel, and the zone the owner pinned, which wins; with
+  neither, the host's zone). `handle` sets the space's zone for its trigger and `core/asking.py`
+  writes every instant a model sees in that zone with its offset and tells the model to write
+  times for the user in it. Owner routes: `/_local/timezone` (`api/timezone.py`).
 - **Agents** (`hyper_agent/adapters/agents/`) ─ `fake` (scriptable per task; every test),
   headless Claude Code (`claude -p`, the development agent), OpenAI-compatible, record/replay, a
   routing table by task and media class; missions run as one `mission.run` ask (`AskHarness`), or,
@@ -609,8 +619,8 @@ call with an optimistic version (plan §9.1).
   categories; `user.*` events, outcomes, answers and mission reports skip it), **extract** (records
   from the event alone, each marked `asserted` when it is the app's own record), **jurisdiction**
   (verbs over both surfaces), one commit. An outcome lives on its command's work record and
-  becomes an entry only when it can change a belief: a query's answer and an `expired` or `failed`
-  outcome reach no model; any other outcome is extracted with its `COMMAND` (#297). A
+  becomes an entry only when it can change a belief: a query's answer, an `expired` or `failed`
+  outcome and a plainly shown notice (#688) reach no model; any other outcome is extracted with its `COMMAND` (#297). A
   `user.request` always reaches the external surface: if the model created nothing for it, the
   Core adds an `episode` situation itself (rule 2). An app event that responds to something PPMA
   has no record of (jurisdiction's `unplaced`) marks what it created `unplaced`, or an `episode`
@@ -628,7 +638,8 @@ call with an optimistic version (plan §9.1).
 - **Per-command validation, never a whole-decision gate.** An unknown `(target, type)`, or a
   standard command whose args fail its payload model, is an **unmet capability**: recorded in the
   basis, visible, and the other commands still issue (rule 9). A user request whose wake issued
-  nothing user-facing gets a Core `ui.notify` acknowledgement (rule 2). An effect bound to an
+  nothing user-facing gets a Core `ui.notify` acknowledgement (rule 2); in the PPMA inbox, which
+  showed the request when it came (#695), that notice is the review or nothing. An effect bound to an
   `unplaced` entry, or whose declared `premises` resolve to nothing on record, is withheld as
   unmet (a `ui.*` command may name an unplaced entry as its premise); an unplaced entry no `ui.*` command names gets a Core `ui.notify` (rule 12, ADR-0032).
 - **Confidence** (invariant 10): every command passes the calibrator before it is emitted (the

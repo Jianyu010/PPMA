@@ -32,6 +32,7 @@ from ppma.api.imports import imports_router
 from ppma.api.inbox import Inbox
 from ppma.api.local import LocalState, local_router, loopback_only
 from ppma.api.sse import frame, with_heartbeats
+from ppma.api.timezone import timezone_router
 from ppma.core.commander.wakes import FLOW_CLEARED
 from ppma.core.core import Core
 from ppma.core.records import BUILT_IN_APPS
@@ -534,6 +535,7 @@ def create_app(
     if local is not None:
         guards = [Depends(loopback_only), Depends(_authenticate), Depends(_owner_only)]
         app.include_router(local_router(guards))
+        app.include_router(timezone_router(guards))
         app.include_router(imports_router(guards))
         app.include_router(feed_router(views, guards, inbox))
         if apps is not None:

@@ -4,14 +4,15 @@ The Core decides whether to send ``ui.*``; this lists what the feed apps confirm
 (``core.feed``) and the PPMA app's own questions. Answers and dismissals go to the ``inbox``
 app (``api.inbox``, #599), which reports them as ``command.outcome`` like any app. The request
 box (``POST /_local/requests``, #653) has the same app post the owner's text as a
-``user.request``.
+``user.request``, and the feed lists that request at once as a ``request`` item (#695): accepted
+is all it says, so no model and no decision stand behind it.
 """
 
 import asyncio
 import json
 import time
 import unicodedata
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from typing import Any, cast
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -53,14 +54,19 @@ class _Snapshot:
         self._serialised = ""
         self._read_at = float("-inf")
 
-    async def current(self, views: Views) -> str:
+    async def current(self, read: Callable[[], Awaitable[list[dict[str, Any]]]]) -> str:
         """This window's items as JSON — the read this tick, or the one already inside it."""
         async with self._reading:
             now = time.monotonic()
             if now - self._read_at >= FEED_REFRESH_SECONDS:
-                self._serialised = json.dumps(await views.feed_items(LOCAL_SPACE), sort_keys=True)
+                self._serialised = json.dumps(await read(), sort_keys=True)
                 self._read_at = now
             return self._serialised
+
+    def invalidate(self) -> None:
+        """Read afresh on the next tick: a stream must not send a list older than the GUI's own
+        read right after a request, or the request's card would vanish for a window."""
+        self._read_at = float("-inf")
 
 
 def _stopping(request: Request) -> asyncio.Event:
@@ -88,10 +94,17 @@ def feed_router(
     router = APIRouter(tags=["local"], dependencies=list(dependencies))
     snapshot = _Snapshot()
 
+    async def listing() -> list[dict[str, Any]]:
+        listed = await views.feed_items(LOCAL_SPACE)
+        if inbox is None:
+            return listed
+        merged = [*listed, *await inbox.requests()]
+        return sorted(merged, key=lambda item: (item["created_at"], item["id"]))
+
     @router.get("/_local/feed")
     async def items(response: Response) -> list[dict[str, Any]]:
         response.headers["Cache-Control"] = "no-store"
-        return await views.feed_items(LOCAL_SPACE)
+        return await listing()
 
     @router.get("/_local/feed/events")
     async def events(request: Request) -> StreamingResponse:
@@ -100,7 +113,7 @@ def feed_router(
         async def frames() -> AsyncIterator[str]:
             previous: str | None = None
             while not stopping.is_set() and not await request.is_disconnected():
-                current = await snapshot.current(views)
+                current = await snapshot.current(listing)
                 if current != previous:
                     previous = current
                     yield f"data: {current}\n\n"
@@ -174,6 +187,7 @@ def feed_router(
         if not _readable(text):
             raise HTTPException(status_code=422, detail="Say what PPMA should do.")
         message = await inbox.request(body.model_copy(update={"text": text}))
+        snapshot.invalidate()
         return {"id": message.id, "text": message.payload["text"]}
 
     return router

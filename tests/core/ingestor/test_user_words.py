@@ -1,0 +1,278 @@
+"""Rule 14 (#691): the user's words replace what they cancel, and say each thing once."""
+
+from typing import Any
+
+import pytest
+
+from ppma.core.ingestor import prompts
+from ppma.core.ingestor.applying import core_actor
+from ppma.core.ingestor.user_words import answered_requests, restates
+from ppma.core.surface.entry import Evidence, Origin, Tier
+from tests.core.ingestor.helpers import (
+    DECISION,
+    EVENT,
+    EVENT2,
+    NOW,
+    SPACE,
+    at,
+    build,
+    entries_of,
+    entry,
+    extract,
+    jurisdiction,
+    message,
+    observe,
+    record,
+    seed,
+    user_request,
+)
+
+pytestmark = pytest.mark.anyio
+
+STOP = "Stop checking for actionable items in the tracing GitHub repositories."
+TOLD = (
+    "The user told PPMA to stop checking for actionable items in the tracing GitHub repositories."
+)
+
+
+def _contradict(entry_id: str, text: str, **args: Any) -> dict[str, Any]:
+    return {
+        "verb": "contradict",
+        "args": {"entry": entry_id, "text": text, "confidence": 1.0, "record": 0, **args},
+        "reason": "the user changed their mind",
+    }
+
+
+def _evidence(event_id: str) -> Evidence:
+    return Evidence(event_id=event_id, at=at(-1), summary="said so")
+
+
+async def test_one_user_message_saying_one_thing_makes_one_entry() -> None:
+    """The owner's case: a procedure and an episode restating it, from one message."""
+    ingestor, _, _ = build(
+        {
+            "ingest.extract": extract(
+                record("procedure", STOP, action="Stop checking"),
+                record("episode", TOLD, occurrence="checks stopped"),
+            ),
+            "ingest.jurisdiction": jurisdiction(
+                observe(1, 1.0, until=at(6).isoformat()), observe(0, 1.0)
+            ),
+        }
+    )
+    proposal = await ingestor.ingest(
+        SPACE, user_request(STOP), skip_gate=True, decision_id=DECISION
+    )
+    made = entries_of(proposal)
+    active = {entry_id: e for entry_id, e in made.items() if e.active}
+    assert list(active) == ["e0002"], made
+    assert active["e0002"].category == "procedure"
+    assert active["e0002"].tier is Tier.PROFILE
+    episode = made["e0001"]
+    assert episode.lifecycle.state == "retired"
+    assert episode.lifecycle.replaced_by == "e0002"
+    assert "rule 14: e0001 restates e0002" in proposal.rationale
+    assert "until:e0001" not in {d.key.rsplit("/", 1)[-1] for d in proposal.deltas if d.value}
+
+
+async def test_two_things_said_in_one_message_stay_two_entries() -> None:
+    ingestor, _, _ = build(
+        {
+            "ingest.extract": extract(
+                record("preference", "Prefers morning tennis slots"),
+                record("commitment", "Tennis with Alex on Friday"),
+            ),
+            "ingest.jurisdiction": jurisdiction(observe(0, 1.0), observe(1, 1.0)),
+        }
+    )
+    proposal = await ingestor.ingest(
+        SPACE,
+        user_request("Tennis with Alex on Friday, and I prefer mornings"),
+        skip_gate=True,
+        decision_id=DECISION,
+    )
+    assert [e.active for e in entries_of(proposal).values()] == [True, True]
+    assert "rule 14" not in proposal.rationale
+
+
+async def test_restatements_from_an_app_are_left_to_the_verbs() -> None:
+    ingestor, _, _ = build(
+        {
+            "ingest.gate": {"verdict": "digest", "categories": ["fact"], "reason": "r"},
+            "ingest.extract": extract(record("fact", STOP), record("episode", TOLD)),
+            "ingest.jurisdiction": jurisdiction(observe(0, 0.8), observe(1, 0.8)),
+        }
+    )
+    proposal = await ingestor.ingest(
+        SPACE, message(app="notes", kind="notes.page_saved"), skip_gate=False, decision_id=DECISION
+    )
+    assert all(e.active for e in entries_of(proposal).values())
+
+
+async def test_a_newer_user_instruction_supersedes_the_one_it_contradicts() -> None:
+    ingestor, _, state = build(
+        {
+            "ingest.extract": extract(record("procedure", STOP)),
+            "ingest.jurisdiction": jurisdiction(
+                observe(0, 1.0, links=[{"kind": "contradicts", "to": "old"}])
+            ),
+        }
+    )
+    await seed(
+        state,
+        entry(
+            "old",
+            category="procedure",
+            text="Check the tracing GitHub repositories for actionable items",
+            origin=Origin.USER,
+            confidence=1.0,
+            tier=Tier.PROFILE,
+            evidence=(_evidence(EVENT2),),
+        ),
+    )
+    proposal = await ingestor.ingest(
+        SPACE, user_request(STOP), skip_gate=True, decision_id=DECISION
+    )
+    made = entries_of(proposal)
+    assert made["e0001"].active
+    assert made["old"].lifecycle.state == "retired"
+    assert made["old"].lifecycle.replaced_by == "e0001"
+    assert "rule 14: e0001 supersedes old" in proposal.rationale
+
+
+async def test_a_user_contradict_supersedes_an_inferred_belief() -> None:
+    ingestor, _, state = build(
+        {
+            "ingest.extract": extract(record("preference", "Runs in the evening")),
+            "ingest.jurisdiction": jurisdiction(_contradict("old", "Runs in the evening")),
+        }
+    )
+    await seed(
+        state,
+        entry(
+            "old",
+            category="preference",
+            text="Runs in the morning",
+            origin=Origin.INFERRED,
+            confidence=0.6,
+            tier=Tier.PROFILE,
+        ),
+    )
+    proposal = await ingestor.ingest(
+        SPACE, user_request("I run in the evening now"), skip_gate=True, decision_id=DECISION
+    )
+    made = entries_of(proposal)
+    assert made["old"].lifecycle.state == "retired"
+    assert made["old"].lifecycle.replaced_by == "e0001"
+
+
+async def test_an_apps_own_record_is_kept_beside_the_users_contradiction() -> None:
+    ingestor, _, state = build(
+        {
+            "ingest.extract": extract(record("fact", "The meeting is at 4 pm")),
+            "ingest.jurisdiction": jurisdiction(_contradict("cal", "The meeting is at 4 pm")),
+        }
+    )
+    await seed(
+        state,
+        entry(
+            "cal",
+            text="The meeting is at 3 pm",
+            origin=Origin.APP,
+            source_app="calendar",
+            confidence=1.0,
+        ),
+    )
+    proposal = await ingestor.ingest(
+        SPACE, user_request("The meeting moved to 4"), skip_gate=True, decision_id=DECISION
+    )
+    made = entries_of(proposal)
+    assert made["cal"].active
+    assert "supersedes" not in proposal.rationale
+
+
+async def test_a_situation_never_ends_a_standing_preference() -> None:
+    """ "Skip runs this week" contradicts "runs every Tuesday" without ending it."""
+    ingestor, _, state = build(
+        {
+            "ingest.extract": extract(record("episode", "Skips runs this week")),
+            "ingest.jurisdiction": jurisdiction(
+                observe(
+                    0, 1.0, until=at(72).isoformat(), links=[{"kind": "contradicts", "to": "pref"}]
+                )
+            ),
+        }
+    )
+    await seed(
+        state,
+        entry(
+            "pref",
+            category="preference",
+            text="Runs every Tuesday",
+            origin=Origin.USER,
+            confidence=1.0,
+            tier=Tier.PROFILE,
+        ),
+    )
+    proposal = await ingestor.ingest(
+        SPACE, user_request("Skip my runs this week"), skip_gate=True, decision_id=DECISION
+    )
+    assert "pref" not in entries_of(proposal)
+
+
+async def test_jurisdiction_of_the_users_words_says_what_to_keep() -> None:
+    ingestor, agent, _ = build({"ingest.extract": extract(), "ingest.jurisdiction": jurisdiction()})
+    await ingestor.ingest(
+        SPACE, user_request("any actionable items?"), skip_gate=True, decision_id=DECISION
+    )
+    asked = next(r for r in agent.requests if r.task == "ingest.jurisdiction")
+    assert prompts.USER_WORDS_ADDITION in asked.instructions
+    assert prompts.RESPONDS_ADDITION not in asked.instructions
+
+
+async def test_jurisdiction_of_an_app_event_keeps_the_responds_question() -> None:
+    ingestor, agent, _ = build(
+        {
+            "ingest.gate": {"verdict": "digest", "categories": ["fact"], "reason": "r"},
+            "ingest.extract": extract(record()),
+            "ingest.jurisdiction": jurisdiction(),
+        }
+    )
+    await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+    asked = next(r for r in agent.requests if r.task == "ingest.jurisdiction")
+    assert prompts.RESPONDS_ADDITION in asked.instructions
+    assert prompts.USER_WORDS_ADDITION not in asked.instructions
+
+
+def test_restates_reads_past_who_said_it() -> None:
+    assert restates(STOP, TOLD)
+    assert not restates("Prefers morning tennis slots", "Tennis with Alex on Friday")
+    assert not restates("Stop", "The user told PPMA to stop")
+
+
+def _request_episode(entry_id: str, replicas: int = 1) -> Any:
+    return entry(
+        entry_id,
+        category="episode",
+        text="User asked: any actionable items?",
+        data={"request": "any actionable items?"},
+        origin=Origin.USER,
+        confidence=1.0,
+        until=at(24),
+    ).model_copy(update={"evidence_count": replicas})
+
+
+def test_an_answered_request_episode_is_retired_by_the_core() -> None:
+    entries = {
+        "req": _request_episode("req"),
+        "told": _request_episode("told", replicas=2),
+        "planned": _request_episode("planned"),
+        "other": _request_episode("other"),
+        "fact": entry("fact", origin=Origin.USER, confidence=1.0),
+    }
+    actor = core_actor("wake", at=NOW)
+    named = ["req", "told", "planned", "fact", EVENT, "app:notes"]
+    retired = answered_requests(entries, named, actor, decision_id="d1", keep={"planned"})
+    assert [e.entry_id for e in retired] == ["req"]
+    assert entries["req"].lifecycle.reason == "answered by decision d1"
+    assert all(entries[key].active for key in ("told", "planned", "other", "fact"))

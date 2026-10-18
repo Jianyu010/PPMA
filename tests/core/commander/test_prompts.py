@@ -33,3 +33,8 @@ def test_the_decide_framing_keeps_answered_and_silent_asks_closed() -> None:
     assert "`ASKED`" in framing
     assert "silence is an answer" in framing
     assert "don't worry about it" in framing
+
+
+def test_the_decide_framing_spends_no_command_on_a_bare_acknowledgement() -> None:
+    # #695: the feed shows a request at once; a "received" notice from the model is minutes late.
+    assert "never send a command only to say so" in prompts.DECIDE_FRAMING

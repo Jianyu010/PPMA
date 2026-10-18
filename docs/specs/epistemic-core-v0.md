@@ -146,6 +146,8 @@ the event with each read resource re-pointed to its stored file, and deletes the
   become entries only when they can change a belief about the user or their world. The answer to
   one of PPMA's own queries (a tool declared `effect: none`, or `resources.read`) and an
   `expired` or `failed` outcome reach no model: they leave a skeleton node and a wake, no entry.
+  So does a `ui.notify` or `ui.deliver_brief` its app reported `executed` on its own (`auto`)
+  with no result or detail: it says only that it was shown (#688).
   Any other outcome (an executed effect, a rejection or modification, an answer to a `ui.ask`)
   goes to extract with the command it answers (`COMMAND`), and jurisdiction runs only when
   extract found something beyond the command having run. A `ui.ask` answer is the user's own
@@ -536,6 +538,10 @@ These hold whatever the model answers. They are the guarantee tests (§17).
 1. `user.*` events, answers to asks, outcomes of PPMA's commands and mission reports are never noise
    (an outcome may still stay on its work record with no entry, §6.1).
 2. A `user.request` reaches the external surface (at least its topic) and gets a user-facing answer.
+   When the Commander's answer sends nothing user-facing to the requesting app, the Core adds a
+   `ui.notify` (the review, or its own words when rule 13 holds the review). In the PPMA inbox
+   of the owner's space the feed showed the request when it came (#695), so there the Core's
+   notice is only the review ("About your request"), and nothing when the review is empty.
 3. An answered ask reaches a Commander wake (#250).
 4. `origin` comes from the event's real source; a model cannot claim user or app authority.
 5. An app's own record changes only by that app or the user.
@@ -570,6 +576,16 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     pair, so the Commander decides again on what it held (#437); `deny` and `ask` never wake.
     `ask` starts a pair over: a hold under `deny` leaves no pending record, so after `deny` →
     `ask` → `full` the held work is decided again on the next wake, as before #437.
+14. **The user's words are said once, and a question is disposable** (#691). A question or a
+    one-off ask is not a standing instruction: its rule 2 episode (`User asked: …`) is retired by
+    the Core in the commit of the Commander decision on the wake its intake left (`answered by
+    decision <id>`), unless a plan of that decision is bound to it or later words reinforced it;
+    a failed ask leaves it to its `until`. A new entry a `user.*` event made that `contradicts`
+    an entry PPMA held supersedes it (retired, `replaced_by` the new one), unless the held entry
+    is an app's own record or a lasting entry the new situation would end. Two new entries one
+    `user.*` event made whose claims restate each other (content words, filler such as "the
+    user told PPMA" left out) become one: the lasting one, else the first, is kept. The
+    jurisdiction framing for the user's words says the same (prompts doc §3).
     A `ui.*` command to an app the waking event came in is not checked (ADR-0033 Amendment 1).
 
 ## 15. Concurrency, ordering, failures

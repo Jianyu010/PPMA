@@ -232,7 +232,8 @@ async def test_a_dispatch_runs_through_the_ask_harness_and_its_report_wakes_the_
         # the mission ran as one ask with the envelope's tools
         runs = v0.requests_for(agent, "mission.run")
         assert len(runs) == 1
-        assert [tool.name for tool in runs[0].tools] == [ADD_BLOCK]
+        assert runs[0].tools == ()  # app commands are effects to propose (#693)
+        assert v0.block(runs[0], "EFFECTS") == [ADD_BLOCK]
         assert v0.block(runs[0], "GOAL") == "Check the plan for gaps"
 
         # the report is a ledger event, the Commander woke on the answered record and closed it

@@ -45,8 +45,11 @@ from ppma_contracts.manifest import AppManifest
 from ppma_contracts.standard import (
     COMMAND_OUTCOME,
     UI_ASK,
+    UI_DELIVER_BRIEF,
+    UI_NOTIFY,
     USER_REQUEST,
     CommandOutcomePayload,
+    OutcomePath,
     OutcomeStatus,
 )
 
@@ -125,6 +128,9 @@ class Answering:
 NO_BELIEF_STATUSES = (OutcomeStatus.EXPIRED, OutcomeStatus.FAILED)
 """Outcome statuses that say how delivery went, never something about the user (#297)."""
 
+SHOWN_TYPES = (UI_NOTIFY, UI_DELIVER_BRIEF)
+"""Commands whose plain automatic ``executed`` outcome means only "shown to the user" (#688)."""
+
 
 def stays_on_work(
     payload: CommandOutcomePayload,
@@ -135,13 +141,24 @@ def stays_on_work(
 
     The answer to one of PPMA's own queries (a tool declared ``effect: none``, or
     ``resources.read``) is input to the decision that asked, already on the work record; an
-    ``expired`` or ``failed`` outcome tells how delivery went. Neither changes a belief about the
-    user or their world. A ``ui.ask`` answer is the user's own words and is always ingested.
+    ``expired`` or ``failed`` outcome tells how delivery went; a notice or brief the app showed on
+    its own (``executed``, ``auto``, no result or detail) says only that it was shown (#688: the
+    feed lists it once its label is committed, so an extract first only delays it). None of them
+    changes a belief about the user or their world. A ``ui.ask`` answer is the user's own words
+    and is always ingested.
     """
     if payload.status in NO_BELIEF_STATUSES:
         return f"outcome {payload.status.value}: kept on its work record"
     if work is None or work.kind != "command" or work.target is None or work.type is None:
         return None
+    if (
+        work.type in SHOWN_TYPES
+        and payload.status is OutcomeStatus.EXECUTED
+        and payload.path is OutcomePath.AUTO
+        and payload.result is None
+        and payload.detail is None
+    ):
+        return f"{work.type} shown: kept on its work record"
     if work.type != UI_ASK and awaits_answer(work.target, work.type, manifests):
         return f"answer to PPMA's query {work.type}: kept on its work record"
     return None

@@ -21,6 +21,43 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-18 — **PPMA writes times in the user's timezone (#668)**: reports said "11:56 UTC" to
+  a user in Shanghai. Storage stays UTC; each space holds `settings/timezone` (detected by the
+  PPMA app on every load, so it follows the user when they travel; a zone the owner pins in
+  Settings → *Timezone* wins; else the host's zone, `bootstrap.host_zone`). Every model request
+  shows its times in that zone with the offset, and the instructions say to write times for the
+  user in it (`core.asking.in_user_zone`; UTC requests are unchanged). Owner-only loopback
+  `GET`/`PUT /_local/timezone`, `POST /_local/timezone/detected`; the GUI shows times in the
+  pinned zone, else the browser's. Missions' own `NOW` stays UTC for now. A cassette recorded
+  before this change misses outside UTC: re-record it. No contract change.
+- 2026-10-18 — **A question is disposable; the user's newer word replaces the older (#691,
+  spec §14 rule 14)**: "What you told PPMA" kept every question ("User asked: any actionable
+  items?"), so each later wake saw it and answered it again, like a recurring job. Now the
+  Core retires a request's rule 2 episode in the commit of the Commander decision on its wake
+  (`answered by decision <id>`; a plan bound to it, later evidence or a failed ask keep it). A
+  new entry from a `user.*` event that `contradicts` a held entry supersedes it (not an app's
+  own record; a situation never ends a lasting entry), and two new entries of one user event
+  that restate each other become one (`ingestor/user_words.py`). Jurisdiction of a `user.*`
+  event gets `USER_WORDS_ADDITION` in place of the responds question (prompts doc §3). No
+  contract change.
+- 2026-10-18 — **A mission that produced its deliverable completes (#693)**: `mission.run` no
+  longer offers the dispatch's app commands as callable `tools` (a mission cannot call them,
+  invariant 4); they are an `EFFECTS` block to propose under `proposed.commands`, and the framing
+  says `completed` means the goal's deliverable was produced, even when delivering it needs a
+  proposed command. Before, the agent looked for `ui.deliver_brief` among its functions, wrote
+  the brief anyway and answered `failed`, so *Work done* showed "Didn't work out". No contract
+  change.
+- 2026-10-18 — **A request shows at once; PPMA's replies reach the feed sooner (#695, part of
+  #688)**: the feed lists an owner request as a `request` item the moment `POST /_local/requests`
+  accepts it (no model, no decision, no *Why?*; `working` until a decision names it and the
+  Commander consumed its wake, then `done`; the inbox keeps the newest 20 in memory). Rule 2's
+  Core notice to the PPMA inbox is the review ("About your request") or nothing, never a bare
+  "Request received"; the decide framing says not to spend a command on one. Measured offline at
+  2 s per ask: a delivered notice's outcome no longer goes to extract and jurisdiction
+  (`executed`, `auto`, no result), an inbox notice is listed once issued, and the space's ingest
+  lock lets `urgent` (interactive) events in before queued background intake (`UrgentFirstLock`):
+  request to visible reply 10.1 → 6.0 s idle, 22.0 → 11.9 s behind three background events. No
+  contract change.
 - 2026-10-18 — **What the user answered, dismissed or left silent is not asked again (#690)**:
   a `ui.ask`'s work record keeps its question, and every decide carries `ASKED` (the asks of the
   last 14 days, settled ones included, with how each ended: `answered`, `dismissed`, `expired`,
@@ -689,6 +726,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   import-linter rows. PPMA's voice is the `inbox` app (#599, #609): it owns every `ui.ask` answer,
   and the desktop app's notifications only open the inbox item. An install that linked `notify`
   keeps a dead link: unlink it in *Link your apps*.
+- 2026-10-18 — **The code connector sees assignees and what was said (#717)**: every GitHub event
+  of `connectors/code` carries `assignees` and `assigned_to_me`, and a change is
+  `code.assignees_changed` (`added`, `removed`); `code.review_submitted` carries the review's text,
+  and `code.commented` the new comments' text: conversation comments and a pull request's line
+  comments (`path`, `line`, review; these move `updated_at`, not the comment count), at most 20 per
+  item and poll, 2000 characters each. `pr_status` lists assignees and review text. Still
+  `personal` (ADR-0033). State saved before has no assignees and reports no change for them.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
@@ -1181,6 +1225,8 @@ failure locally with the same target.
      hand (the refused-merge case above).
 - **Issue first, PR next.** New work starts as an issue; every PR links one (`Closes #n` or
   `Part of #n`).
+- **Assign before you work** (#712): an agent assigns the issue to its developer and adds
+  `status/claimed` before starting, and never starts an issue assigned to someone else (§16 rule 4).
 - Behavior change ⇒ update docs in the same PR: `docs/contract.md`, `ARCHITECTURE.md`,
   §2 Status here.
 - **Decisions:** anything that changes an invariant, a boundary, the contract's shape, or the stack
@@ -1255,7 +1301,7 @@ is the source of truth (`scripts/sync-labels.sh` syncs it to GitHub). Rules for 
 1. When filing an issue, always set `type/*`, `source/*`, `priority/*`. Set every `type/*` that applies; do not drop one to fit a single label. If unsure of priority, use `priority/medium` and say so in the body. Add `area/*` and `size/*` when you can tell.
 2. Issues you discover while working on something else are `source/incidental`; file them, do not fold them into the current PR. Search open issues first: if the issue already exists, do not file a duplicate. Add your `source/*` label (if new) and the matching `type/*` (if new), and comment with where you hit it and why it matters to that work. If that raises the impact, propose a priority change in the comment; raise it yourself only up to `priority/high`.
 3. For unattended pickup, require the current issue to pass `scripts/ci_issue_autonomy.py` (LABELING.md, #689), not merely `agent/ok`. Only small/medium `type/bug` or `type/perf` issues with evidence, a maintainer opt-in, and a safe area qualify. Never auto-pick up `blocker`, `priority/critical`, features, or sensitive core/contract/bridge/storage work. Recheck immediately before claiming. Supervised human delegation is a separate path.
-4. Add `status/claimed` when you start; remove it if you abandon the work.
+4. Before you start work on an issue, refetch it: if it is assigned to someone else, do not start; comment and leave it to them. Otherwise assign it to the developer you work for (the person whose account or session you act for) and add `status/claimed`, then refetch and confirm you are the only assignee. Remove both if you abandon the work. This keeps two developers from building the same issue and clashing at PRs (#712).
 5. Never add or remove `pr/hold`, `agent/human-only`, or `blocker` on your own judgment. File `priority/critical` only with concrete evidence and flag a human.
 6. Never set `pr/*` or `gate/*` labels by hand; they belong to automation.
 7. Do not create labels outside this standard. If a new `area/*` or `gate/*` value is needed, add it to the manifest below in the same PR.
