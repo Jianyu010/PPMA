@@ -175,7 +175,9 @@ carries a label (decision 1: unknown is sensitive), and the inbox is cleared for
    (`records.INBOX_APP`) is not checked by rule 13. The same holds for a plan's `ui.*` step to the
    inbox, at install and at every fire. The inbox is PPMA's own process showing the owner what
    PPMA holds. Nothing leaves PPMA, so there is no app to clear. Effect commands are never sent
-   to it (it has no tools), and every other app is checked as before.
+   to it (it has no tools), and every other app is checked as before. The exemption holds only
+   while `inbox` is PPMA's own identity: no other app may register a manifest as `inbox`, and no
+   app token is minted for it, so its stream reaches nobody but the PPMA process (#609).
 2. The decide framing names where `ui.*` goes. It goes to the app the event came in (`came_in`)
    when the matter is that app's own. It goes to the inbox when the matter spans several apps or
    none (a timer, a plan, a mission's result), when there is no `came_in`, or when the `came_in`
