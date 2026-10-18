@@ -18,8 +18,9 @@
 // A new open question also opens the question window (`ask`). Its answer is the feed's answer
 // (`answer`, POST /_local/feed/{id}/answer as the owner). A question that stops being open in the
 // feed (answered there, dismissed, expired) closes its window. *Ask me later* closes the window,
-// keeps the item open in the feed, and opens the window again after ten minutes. Closing the
-// window is silence, as for a connector's question.
+// keeps the item open in the feed, and opens the window again after ten minutes. An answer the
+// feed did not take (PPMA restarting) opens the window again on the next look. Closing the window
+// is silence, as for a connector's question.
 //
 // Plain node: no Electron here, so it is tested by tests/api/test_desktop_inbox.py. main.js
 // passes the function that reads the feed and the one that shows a notification.
@@ -95,24 +96,32 @@ function noticesFor(fresh) {
   ];
 }
 
-/** The question window for one open feed question (notices.parseAsk's shape), or null. */
+/**
+ * The question window for one open feed question (notices.parseAsk's shape), or null. It keeps
+ * the feed's own options and, per button, the option's index there: a blank option is no button
+ * and a long one is clipped, but the answer is still the feed's option at the feed's index.
+ */
 function questionFor(item, space) {
   const options = Array.isArray(item.options) ? item.options.map(String) : [];
-  return parseAsk({
+  const kept = options.map((label, index) => ({ label, index })).filter((option) => option.label.trim());
+  const question = parseAsk({
     heading: clip(item.title, 4000).trim() || "PPMA has a question",
     prompt: clip(item.body, 20000),
-    choices: options.map((label) => ({ label, effect: `Answers PPMA: ${label.trim().slice(0, 200)}` })),
+    choices: kept.map(({ label }) => ({ label, effect: `Answers PPMA: ${label.trim().slice(0, 200)}` })),
     free_text: item.allow_free_text === true,
     later: { label: "Ask me later", effect: "It stays open in PPMA. The window comes back in 10 minutes." },
     why: { space, decision_id: item.decision_id ?? null },
   });
+  return question && { ...question, options, optionIndexes: kept.map(({ index }) => index) };
 }
 
 /** The feed answer for what the person did in the window, or null when it is no answer. */
 function answerFor(question, result) {
   if (!result || result.status !== "answered" || typeof result.answer !== "string") return null;
-  const index = question.choices.findIndex((choice) => choice.label === result.answer);
-  return { answer: result.answer, option_index: index >= 0 ? index : null };
+  const button = question.choices.findIndex((choice) => choice.label === result.answer);
+  if (button < 0) return { answer: result.answer, option_index: null };
+  const index = question.optionIndexes?.[button] ?? button;
+  return { answer: question.options?.[index] ?? result.answer, option_index: index };
 }
 
 function readSeen(file) {
@@ -176,7 +185,16 @@ function watchInbox({
         if (windows.get(key) === controller) windows.delete(key);
         if (result?.status === "later" && !stopped) later.set(key, now() + LATER_MS);
         const body = answerFor(question, result);
-        if (body) await answer(space, item.id, body); // a 409: the feed answered first
+        if (!body) return;
+        let taken = false;
+        try {
+          taken = await answer(space, item.id, body);
+        } catch {
+          taken = false;
+        }
+        // Not taken (PPMA restarting, or the feed answered first): while the question is still
+        // open in the feed, the window comes back on the next look, so the answer is not lost.
+        if (!taken && !stopped) later.set(key, now());
       })
       .catch(() => {
         if (windows.get(key) === controller) windows.delete(key);

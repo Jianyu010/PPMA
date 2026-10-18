@@ -722,7 +722,8 @@ if (!app.requestSingleInstanceLock()) {
     inbox = watchInbox({
       read: readFeed,
       announce: (notice) => (Notification.isSupported() ? showNotice(notice, () => openFeedItem(notice.itemId)) : false),
-      claim: claimOnce,
+      // where notifications cannot show, claim nothing: the connector's own path still shows
+      claim: (id) => Notification.isSupported() && claimOnce(id),
       ask: showAsk,
       answer: answerFeed,
     });

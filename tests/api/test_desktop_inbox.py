@@ -228,7 +228,13 @@ def test_an_item_a_connector_already_showed_is_not_announced_again(tmp_path: Pat
 QUESTION = {"kind": "question", "status": "pending", "title": "Merge #740 now?", "body": ""}
 
 
-def _asking(seen: Path, feeds: list[list[dict[str, Any]]], acts: list[Any], now: list[int]) -> Any:
+def _asking(
+    seen: Path,
+    feeds: list[list[dict[str, Any]]],
+    acts: list[Any],
+    now: list[int],
+    accepted: bool = True,
+) -> Any:
     """Tick a watcher with a window per open question. ``acts[k]`` is what the person does in
     the window opened k-th (``None``: nothing yet); ``now[t]`` is the clock at tick t."""
     return _node(
@@ -253,7 +259,7 @@ def _asking(seen: Path, feeds: list[list[dict[str, Any]]], acts: list[Any], now:
             }}),
             answer: async (space, id, body) => {{
               log.push(["answer", space, id, body]);
-              return true;
+              return {json.dumps(accepted)};
             }},
             now: () => clock[k],
             seen: {json.dumps(str(seen))},
@@ -324,6 +330,35 @@ def test_ask_me_later_keeps_the_item_open_and_shows_the_window_again(tmp_path: P
     assert [entry[0] for entry in log] == ["notice", "open", "open"]
 
 
+def test_the_answer_names_the_feeds_own_option(tmp_path: Path) -> None:
+    """#746 review: the window drops a blank option and clips a long one; the feed's answer is
+    still the feed's option text at the feed's index, or the feed refuses it (422)."""
+    long = "Merge it now " + "x" * 300
+    q = _item(2, **QUESTION, options=["", long], allow_free_text=False)
+    log = _asking(
+        tmp_path / "seen.json",
+        [[_item(1)], [_item(1), q], [_item(1), q | {"status": "answered"}]],
+        [{"status": "answered", "answer": long.strip()[:200]}],
+        [0, 0, 0],
+    )
+    assert log[1][2] == [long[:200]]  # the blank option is not a button
+    assert log[2] == ["answer", "me", q["id"], {"answer": long, "option_index": 1}]
+
+
+def test_an_answer_the_feed_did_not_take_opens_the_window_again(tmp_path: Path) -> None:
+    """#746 review: PPMA restarting loses the POST; the question is still open in the feed, so
+    the window comes back on the next look instead of the answer vanishing."""
+    q = _item(2, **QUESTION, options=["Yes"], allow_free_text=False)
+    log = _asking(
+        tmp_path / "seen.json",
+        [[_item(1)], [_item(1), q], [_item(1), q]],
+        [{"status": "answered", "answer": "Yes"}, None],
+        [0, 0, 0],
+        accepted=False,
+    )
+    assert [entry[0] for entry in log] == ["notice", "open", "answer", "open"]
+
+
 def test_a_question_seen_before_opens_no_window(tmp_path: Path) -> None:
     q = _item(2, **QUESTION)
     log = _asking(tmp_path / "seen.json", [[_item(1), q], [_item(1), q]], [], [0, 0])
@@ -364,7 +399,9 @@ def test_main_wires_the_feed_reader_and_opens_the_item() -> None:
     assert "onOpenItem" in preload
     # #738: one claim for both paths; the feed's questions open the window and answer the feed
     assert "claim: claimOnce" in main
-    assert main.count("claim: claimOnce") == 2
+    # #746 review: where notifications cannot show, the watcher claims nothing, so the
+    # connector's own path still shows (and falls back)
+    assert "claim: (id) => Notification.isSupported() && claimOnce(id)" in main
     assert "ask: showAsk" in main
     assert "answer: answerFeed" in main
     assert "/answer`" in main
