@@ -1046,7 +1046,6 @@ def test_cli_model_discovery_only_parses_bounded_opencode_model_ids(
     from ppma.bootstrap import engine_runtime
 
     commands: list[tuple[str, ...]] = []
-    processes: list["StubProcess"] = []
 
     class StubProcess:
         def __init__(self, argv: tuple[str, ...], **kwargs: object) -> None:
@@ -1066,6 +1065,7 @@ def test_cli_model_discovery_only_parses_bounded_opencode_model_ids(
         def terminate(self) -> None:
             self.terminated = True
 
+    processes: list[StubProcess] = []
     monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/opencode")
     monkeypatch.setattr(engine_runtime, "sandboxed", lambda cmd, hidden, **kw: tuple(cmd))
     monkeypatch.setattr(engine_runtime, "windows_cli_argv", lambda argv: tuple(argv))
