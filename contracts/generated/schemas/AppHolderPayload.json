@@ -1,0 +1,113 @@
+{
+  "$defs": {
+    "HoldStrength": {
+      "description": "``hard``: formally held (assigned, claimed). ``soft``: recent activity only.",
+      "enum": [
+        "hard",
+        "soft"
+      ],
+      "title": "HoldStrength",
+      "type": "string"
+    },
+    "Holder": {
+      "description": "Who holds a piece of an app's work (docs/contract.md §4, ADR-0039 point 1).\n\nThe app maps its own notions (an assignee, a claim label, a reply already sent) onto these.\n``ppma`` is PPMA's own account in the app; a hold PPMA's claim command caused is attributed\nto PPMA by ``causation_id`` whatever this field says (ADR-0039 point 3).",
+      "enum": [
+        "user",
+        "ppma",
+        "other",
+        "none",
+        "unknown"
+      ],
+      "title": "Holder",
+      "type": "string"
+    }
+  },
+  "description": "Who holds one piece of the app's work, as the app sees it now (ADR-0039 point 1).\n\nEach report states the work's whole current state. An app that adopts ``app.holder`` reports\nevery open piece of work it wants gated, ``holder: none`` included; work it never reports is\nnot gated. The authenticated source app is authoritative only for its own ``work`` URIs.",
+  "properties": {
+    "closed": {
+      "default": false,
+      "description": "The work is finished or abandoned.",
+      "title": "Closed",
+      "type": "boolean"
+    },
+    "holder": {
+      "$ref": "#/$defs/Holder"
+    },
+    "offered": {
+      "default": false,
+      "description": "The user handed this work to PPMA in the app.",
+      "title": "Offered",
+      "type": "boolean"
+    },
+    "since": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "When the current hold began in the app; informational (ADR-0039 point 2).",
+      "title": "Since"
+    },
+    "strength": {
+      "$ref": "#/$defs/HoldStrength",
+      "default": "hard"
+    },
+    "title": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Human-readable title of the work.",
+      "title": "Title"
+    },
+    "until": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "For ``strength: soft``: when the signal lapses.",
+      "title": "Until"
+    },
+    "who": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "For ``holder: other``: a display name, kept as a fact.",
+      "title": "Who"
+    },
+    "work": {
+      "description": "The work's URI in the app, e.g. ``code://github/owner/repo/issues/718``.",
+      "minLength": 1,
+      "title": "Work",
+      "type": "string"
+    }
+  },
+  "required": [
+    "work",
+    "holder"
+  ],
+  "title": "AppHolderPayload",
+  "type": "object"
+}

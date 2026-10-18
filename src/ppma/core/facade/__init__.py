@@ -28,6 +28,7 @@ from ppma.core.facade.catch_up import CatchUp
 from ppma.core.facade.commits import Commit, decision
 from ppma.core.facade.events import PPMA_MISSION_REPORTED, Events, mission_message
 from ppma.core.facade.flow import Flows
+from ppma.core.facade.holding_policy import HoldingPolicies
 from ppma.core.facade.imports import IMPORT_IDLE, LATE_OPEN, Imports
 from ppma.core.facade.locks import UrgentFirstLock
 from ppma.core.facade.reads import INTAKE_RESUME, IntakeReads
@@ -65,6 +66,7 @@ from ppma.storage.ports.read import (
 from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Message
 from ppma_contracts.flow import Clearance, ClearanceLevel, FlowPolicy, LabelSetting, Sensitivity
+from ppma_contracts.holding import HoldingPolicy, TakeOpenSetting
 from ppma_contracts.ids import new_ulid
 from ppma_contracts.manifest import AppManifest, ManifestReceipt
 from ppma_contracts.standard import COMMAND_OUTCOME, IMPORT_FINISHED, IMPORT_STARTED
@@ -153,6 +155,7 @@ class EpistemicCore:
         )
         self._wake = Wake(commit, commander, ids=ids)
         self._flows = Flows(commit, ids=ids)
+        self._holding = HoldingPolicies(commit, ids=ids)
         self._zones = Zones(commit, ids=ids, default=default_zone)
         self._timers = Timers(commit, ingestor, commander, self._wake, ids=ids, reads=reads)
         self._catch_up = CatchUp(commit, self._timers)
@@ -164,6 +167,7 @@ class EpistemicCore:
             idle=import_idle,
             after_entries=self._after_entries,
             owed_hooks=self._owed_hooks,
+            between_chunks=self._let_urgent_in,
         )
         self._ingest_locks: dict[str, UrgentFirstLock] = {}
         self._command_locks: dict[str, asyncio.Lock] = {}
@@ -300,6 +304,14 @@ class EpistemicCore:
     ) -> LabelSetting:
         """Set the label ``event_type`` carries in ``space`` (owner only)."""
         return await self._flows.set_label(space, event_type, sensitivity)
+
+    async def holding_policy(self, space: str) -> HoldingPolicy:
+        """Whether PPMA may take open work, per app (ADR-0039 point 7; owner only)."""
+        return await self._holding.policy(space)
+
+    async def set_take_open(self, space: str, app: str, take_open: bool) -> TakeOpenSetting:
+        """Pin ``take_open`` for ``app`` in ``space`` (owner only; never changed by learning)."""
+        return await self._holding.pin(space, app, take_open)
 
     async def timezone(self, space: str) -> UserZone:
         """The user's timezone in ``space``: pinned, else detected, else the host's (#668)."""
@@ -562,6 +574,9 @@ class EpistemicCore:
 
     def _ingest_lock(self, space: str) -> UrgentFirstLock:
         return self._ingest_locks.setdefault(space, UrgentFirstLock())
+
+    async def _let_urgent_in(self, space: str) -> None:
+        await self._ingest_lock(space).let_urgent_in()
 
     def _command_lock(self, space: str) -> asyncio.Lock:
         return self._command_locks.setdefault(space, asyncio.Lock())

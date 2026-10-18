@@ -13,6 +13,7 @@ wake records are consumed, so a dead wake never loops.
 import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 
 from ppma.core.commander.commander import Commander
 from ppma.core.commander.plan_ops import apply_ops
@@ -22,7 +23,7 @@ from ppma.core.commander.wakes import WAKE_PREFIX, woke_by_from
 from ppma.core.commander.work import WorkRecord, closed
 from ppma.core.commit import PPMA_TRIGGER_FAILED, command_id
 from ppma.core.core import Handled
-from ppma.core.decisions import ActivationDecision, BasisRef, DecisionKind, Delta
+from ppma.core.decisions import ActivationDecision, BasisRef, CommandDraft, DecisionKind, Delta
 from ppma.core.facade.commits import Commit, decision, decision_kind
 from ppma.core.flow import state as flow_state
 from ppma.core.ingestor.applying import core_actor
@@ -31,7 +32,11 @@ from ppma.core.ingestor.surfaces import entry_key
 from ppma.core.ingestor.user_words import answered_requests
 from ppma.core.records import SYSTEM_SPACE
 from ppma.core.skeleton.nodes import Node, entry_node
+from ppma.core.surface import holding
+from ppma.core.surface.entry import Hold
+from ppma.core.surface.primitives import set_holder
 from ppma.storage.ports.read import StateRecord
+from ppma_contracts.standard import UI_ASK
 
 logger = logging.getLogger(__name__)
 
@@ -199,6 +204,7 @@ class Wake:
                             decision_id=decision_id,
                             expires_at=draft.expires_at,
                             asks_in_row=draft.asks_in_row,
+                            question=ask_question(draft),
                         )
                     )
                 )
@@ -229,6 +235,11 @@ class Wake:
                 dispatch_id=dispatch_id,
                 plans=plan_result.plans,
             )
+            held = await self._holds(
+                space, proposal, aligned, decision_id=decision_id, trigger=trigger
+            )
+            deltas.extend(held.deltas)
+            nodes = (*nodes, *held.nodes)
             answered = await self._answered(
                 space, wakes, proposal, decision_id=decision_id, trigger=trigger
             )
@@ -252,6 +263,44 @@ class Wake:
             confidences=issued.confidences,
             dispatch_id=dispatch_id,
             requested_by="ppma" if dispatch_id is not None else None,
+        )
+
+    async def _holds(
+        self,
+        space: str,
+        proposal: CommandProposal,
+        aligned: Sequence[str],
+        *,
+        decision_id: str,
+        trigger: str,
+    ) -> "_Answered":
+        """Rule 15's holder changes (ADR-0039), with the ids of the commands that made them; a
+        change whose command was withheld at issue is dropped."""
+        if not proposal.holds:
+            return _Answered()
+        entries = await self._commit.entries(space)
+        now = self._commit.clock()
+        actor = core_actor(trigger, at=now)
+        changed: dict[str, None] = {}
+        for change in proposal.holds:
+            command = aligned[change.command] if change.command is not None else None
+            if change.command is not None and not command:
+                continue
+            entry = entries.get(change.entry_id)
+            if entry is None or not entry.active or entry.hold is None:
+                continue
+            hold = held_after(entry.hold, change.kind, command, decision_id=decision_id, now=now)
+            if hold != entry.hold:
+                set_holder(entries, actor, entry.entry_id, hold)
+                changed[entry.entry_id] = None
+        if not changed:
+            return _Answered()
+        return _Answered(
+            deltas=tuple(
+                Delta(key=entry_key(entry_id), value=entries[entry_id].model_dump(mode="json"))
+                for entry_id in changed
+            ),
+            nodes=tuple(entry_node(entries[entry_id]) for entry_id in changed),
         )
 
     async def _answered(
@@ -325,6 +374,28 @@ class Wake:
             {"trigger": trigger, "reason": reason, "decision_id": decision_id},
         )
         return handled
+
+
+def held_after(
+    hold: Hold, kind: str, command: str | None, *, decision_id: str, now: datetime
+) -> Hold:
+    """The holder record after one of rule 15's changes."""
+    if kind == "claim" and command is not None:
+        return holding.claimed(hold, command)
+    if kind == "ask" and command is not None:
+        return holding.ask_issued(hold, command)
+    if kind == "internal":
+        return holding.claimed_internally(hold, decision_id, now=now)
+    if kind == "release":
+        return holding.released(hold, trigger=command or f"decision:{decision_id}", now=now)
+    return hold
+
+
+def ask_question(draft: CommandDraft) -> str:
+    """A ``ui.ask``'s question, kept on its work record (#690); ``""`` for other commands."""
+    if draft.type != UI_ASK:
+        return ""
+    return str(draft.args.get("question", ""))
 
 
 @dataclass(frozen=True, slots=True)

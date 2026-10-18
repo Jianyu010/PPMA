@@ -1,9 +1,9 @@
 """The surfaces: the external/internal split and the rendered blocks a model sees (spec §5).
 
 The split is a derived view, never stored. An entry renders as its id, category, claim, origin,
-confidence, tier, ``until``, links, ``unplaced`` (#262), open work, evidence count and times:
-never the evidence list (spec §14 rule 6). The rendering is JSON text, one entry per line, in the
-order given.
+confidence, tier, ``until``, links, ``unplaced`` (#262), ``holder`` (ADR-0039), open work,
+evidence count and times: never the evidence list (spec §14 rule 6). The rendering is JSON
+text, one entry per line, in the order given.
 """
 
 import json
@@ -80,6 +80,8 @@ def render_entry(entry: Entry, open_work: Sequence[OpenWorkItem] = ()) -> dict[s
             "presupposes": entry.unplaced.presupposes,
             "note": "PPMA has no record of this; only the user may be told or asked about it",
         }
+    if entry.hold is not None:
+        rendered["holder"] = render_hold(entry)
     if open_work:
         rendered["open_work"] = [_render_open_work(item) for item in open_work]
     rendered["evidence_count"] = entry.evidence_count
@@ -87,6 +89,31 @@ def render_entry(entry: Entry, open_work: Sequence[OpenWorkItem] = ()) -> dict[s
     rendered["last_seen"] = entry.times.last_seen.isoformat()
     rendered["last_changed"] = entry.times.last_changed.isoformat()
     return rendered
+
+
+def render_hold(entry: Entry) -> dict[str, JsonValue]:
+    """Who holds the work a commitment names (ADR-0039): app facts and the Core's own state."""
+    hold = entry.hold
+    assert hold is not None
+    shown: dict[str, JsonValue] = {
+        "work": hold.work,
+        "holder": hold.holder,
+        "strength": hold.strength,
+    }
+    if hold.who is not None:
+        shown["who"] = hold.who
+    if hold.until is not None:
+        shown["until"] = hold.until.isoformat()
+    shown["held_since"] = hold.held_since.isoformat()
+    if hold.handover_kind is not None:
+        shown["handed_over"] = hold.handover_kind
+    if hold.claim_state is not None:
+        shown["claim"] = hold.claim_state
+    shown["note"] = (
+        "core rule 15: PPMA acts on this work only when it holds it; bind it in `about` when you "
+        "act on it, and the Core claims it first"
+    )
+    return shown
 
 
 def render_surface(

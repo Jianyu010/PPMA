@@ -14,7 +14,9 @@ from the event, never from a model's arguments (spec §14 rules 4-6; plan §4.2 
    attention, not truth (spec §9, plan §12 deviation 2); links and evidence may be added by anyone;
 5. ``until`` only on situations; confidence in [0, 1];
 6. a link's target must exist and a link is never duplicated;
-7. every change stamps ``times.last_changed``; evidence stamps ``times.last_seen``.
+7. every change stamps ``times.last_changed``; evidence stamps ``times.last_seen``;
+8. a holder record (ADR-0039) is set only by the Core actor or by the app whose own record the
+   entry is, never through a verb (``set_holder`` is not a verb primitive).
 """
 
 import math
@@ -28,6 +30,7 @@ from ppma.core.surface.entry import (
     Entry,
     EventSource,
     Evidence,
+    Hold,
     Lifecycle,
     Link,
     LinkKind,
@@ -310,3 +313,19 @@ def retire(
         _get(entries, replaced_by)
     lifecycle = Lifecycle(state="retired", replaced_by=replaced_by, reason=reason)
     return _changed(entries, entry, actor, lifecycle=lifecycle)
+
+
+def set_holder(entries: Entries, actor: Actor, entry_id: str, hold: Hold | None) -> Entry:
+    """Set who holds the work an app entry names (rule 8): the Core, or the entry's own app."""
+    entry = _changeable(entries, entry_id)
+    own_app = (
+        not actor.user
+        and entry.origin is Origin.APP
+        and actor.source_app is not None
+        and actor.source_app == entry.source_app
+    )
+    if not (actor.core or own_app):
+        raise NotAuthorized(f"only the Core or {entry.source_app!r} sets who holds {entry_id!r}")
+    if entry.hold == hold:
+        return entry
+    return _changed(entries, entry, actor, hold=hold)

@@ -2,12 +2,14 @@
 
 Blocks: ``SURFACE_EXTERNAL`` (``render.split`` + ``render_surface`` with each entry's open
 work), ``WOKE_BY``, ``OPEN_WORK`` (the open ``surface/work/*`` records plus the active plans),
-``TOOLS``, ``GUIDE`` and, for the exit check, ``ENTRY``. ``NOW`` comes from ``core.asking``.
+``ASKED`` (the asks of the last two weeks and how each ended, #690), ``TOOLS``, ``GUIDE`` and,
+for the exit check, ``ENTRY``. ``NOW`` comes from ``core.asking``.
 """
 
 from collections.abc import Mapping, Sequence
 
 from ppma.core.asking import json_block, text_block
+from ppma.core.commander.asked import PastAsk
 from ppma.core.commander.plans import Plan
 from ppma.core.commander.wakes import WokeBy, render_woke_by
 from ppma.core.commander.work import WorkRecord, render_work
@@ -31,10 +33,17 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
   `type`. Read each app's usage instructions. If what you want no app can do, say so in `unmet`.
 - Ask the user (`ui.ask`) when the decision is theirs or you lack something only they know.
 - PPMA itself tells the user that a request arrived: never send a command only to say so.
+- `ASKED` lists what you asked the user lately and how each ask ended. Never ask again what
+  the user answered, dismissed or left unanswered (`expired`, `silent`): silence is an answer
+  too. When an answer puts a matter off or waves it away ("later", "don't worry about it"), the
+  question is closed: leave it until the user raises it again. PPMA withholds an ask that repeats
+  one the user left unanswered.
 - `target` is always an app id, never a command name. Every app accepts the standard `ui.*`
-  commands. Send them to the app the event came in (`came_in`) when the matter is that app's own.
-  Send them to `inbox`, PPMA's own app, when the matter spans several apps or none, when there is
-  no `came_in`, or when the `came_in` app cannot show them (`no_user`, or `connected: false`).
+  commands, except an app that lists `ui_commands`: it takes only those. Send them to
+  the app the event came in (`came_in`) when the matter is that app's own. Send them to
+  `inbox`, PPMA's own app, when the matter spans several apps or none, when there is no
+  `came_in`, or when the `came_in` app cannot show them (`no_user`, `connected: false`, or not
+  in its `ui_commands`).
 - Use a mission for work that needs several steps, research or drafting. If it needs the answer
   to a query or an ask, issue that first and dispatch the mission once the answer is in.
 - Use a plan for work that runs over time: effect steps run on schedule without asking you
@@ -44,6 +53,9 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
   follows up); PPMA withholds a command whose premise it cannot find.
 - An entry marked `unplaced` responds to something PPMA has no record of. Do not act on it as if
   that had happened: tell or ask the user (`ui.*`) instead.
+- An entry with a `holder` is a piece of an app's work someone may be responsible for. When you
+  act on it, bind it in `about`. PPMA does not do work someone else holds, and it claims the
+  work first when nobody does. Telling, asking and reading are always allowed.
 - Give each command your `confidence` that it is correct as issued (0–1).
 - Follow the guide's procedures where they apply.
 """  # noqa: RUF001  (the en dash is the prompts doc's text, verbatim)
@@ -91,6 +103,11 @@ def open_work_block(work: Mapping[str, WorkRecord], plans: Mapping[str, Plan]) -
     items = render_work(work)
     items.extend(plans[plan_id].rendered() for plan_id in sorted(plans) if plans[plan_id].active)
     return json_block("OPEN_WORK", items)
+
+
+def asked_block(asks: Sequence[PastAsk]) -> ContextBlock:
+    """``ASKED``: the recent asks, newest first, with how each ended."""
+    return json_block("ASKED", [ask.rendered() for ask in asks])
 
 
 def tools_block(rendered: str) -> ContextBlock:

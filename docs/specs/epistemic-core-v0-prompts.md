@@ -25,9 +25,10 @@ then the answer shape. Context blocks are JSON unless noted.
 | `RECORDS` | extract's output |
 | `VERBS` | the descriptions and arguments of the registered verbs |
 | `WOKE_BY` | what woke the Commander: `came_in`, the apps the waking events came in; the changed entries (an unplaced one with its `unplaced` phrase and its own `came_in`), the outcome or answer, the due plan step, the entry whose `until` passed; after a restart, kind `missed` names the plans and entries whose timers fell due while PPMA was down (ADR-0031); kind `flow_cleared` with a `text` naming the pair (and what was held) when the owner cleared a flow PPMA had withheld commands for (rule 13, #437) |
-| `TOOLS` | per app: its tools with their argument schemas and the app's usage instructions, `no_user` for an app no user sees, `connected: false` for one with no `ok` stream record in the space (#609); plus the standard `ui.*` commands |
+| `TOOLS` | per app: its tools with their argument schemas and the app's usage instructions, `no_user` for an app no user sees, `connected: false` for one with no `ok` stream record in the space (#609), `ui_commands` for an app that takes only those `ui.*` (#738); plus the standard `ui.*` commands |
 | `GUIDE` | the suite guide (plain text) |
 | `OPEN_WORK` | commands and dispatches not yet settled (`open`, `answered` or `silent`, with answers so far) and active plans |
+| `ASKED` | the `ui.ask` commands of the last 14 days (at most 10, newest first, settled ones included) with how each ended: `answered`, `dismissed`, `expired` or `silent`; left out when there are none (#690) |
 
 ## Shared preamble
 
@@ -249,7 +250,8 @@ changing the chain. No model inference is needed to run the regression.
 
 ## 5. Commander (`command.decide`)
 
-Context: `NOW`, `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_WORK`, `TOOLS`, `GUIDE`.
+Context: `NOW`, `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_WORK`, `ASKED` (when PPMA asked anything
+lately), `TOOLS`, `GUIDE`.
 
 > You decide what PPMA does next for the user, through the user's apps. Something changed
 > (`WOKE_BY`). Look at the whole surface and the open work, then decide: issue commands, ask the
@@ -262,10 +264,17 @@ Context: `NOW`, `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_WORK`, `TOOLS`, `GUIDE`.
 >   `type`. Read each app's usage instructions. If what you want no app can do, say so in `unmet`.
 > - Ask the user (`ui.ask`) when the decision is theirs or you lack something only they know.
 > - PPMA itself tells the user that a request arrived: never send a command only to say so.
+> - `ASKED` lists what you asked the user lately and how each ask ended. Never ask again what
+>   the user answered, dismissed or left unanswered (`expired`, `silent`): silence is an answer
+>   too. When an answer puts a matter off or waves it away ("later", "don't worry about it"), the
+>   question is closed: leave it until the user raises it again. PPMA withholds an ask that repeats
+>   one the user left unanswered.
 > - `target` is always an app id, never a command name. Every app accepts the standard `ui.*`
->   commands. Send them to the app the event came in (`came_in`) when the matter is that app's own.
->   Send them to `inbox`, PPMA's own app, when the matter spans several apps or none, when there is
->   no `came_in`, or when the `came_in` app cannot show them (`no_user`, or `connected: false`).
+>   commands, except an app that lists `ui_commands`: it takes only those. Send them to
+>   the app the event came in (`came_in`) when the matter is that app's own. Send them to
+>   `inbox`, PPMA's own app, when the matter spans several apps or none, when there is no
+>   `came_in`, or when the `came_in` app cannot show them (`no_user`, `connected: false`, or not
+>   in its `ui_commands`).
 > - Use a mission for work that needs several steps, research or drafting. If it needs the answer
 >   to a query or an ask, issue that first and dispatch the mission once the answer is in.
 > - Use a plan for work that runs over time: effect steps run on schedule without asking you
@@ -275,6 +284,9 @@ Context: `NOW`, `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_WORK`, `TOOLS`, `GUIDE`.
 >   follows up); PPMA withholds a command whose premise it cannot find.
 > - An entry marked `unplaced` responds to something PPMA has no record of. Do not act on it as if
 >   that had happened: tell or ask the user (`ui.*`) instead.
+> - An entry with a `holder` is a piece of an app's work someone may be responsible for. When you
+>   act on it, bind it in `about`. PPMA does not do work someone else holds, and it claims the
+>   work first when nobody does. Telling, asking and reading are always allowed.
 > - Give each command your `confidence` that it is correct as issued (0–1).
 > - Follow the guide's procedures where they apply.
 
@@ -296,6 +308,12 @@ Context: `NOW`, `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_WORK`, `TOOLS`, `GUIDE`.
 ```
 
 `dispatch` may be `null`; empty lists are fine.
+
+The Core withholds as unmet a `ui.ask` that repeats a recent ask the user dismissed or left
+unanswered (`expired`, `silent`): one whose question shares at least three content words with it,
+most of the shorter question's, or, on an entry that ask served (`about`), two and half of them
+(#690). Sharing an entry alone is not a repeat. An answered ask is not checked by the
+Core (a follow-up on its answer is legitimate, #494); the framing above keeps it closed.
 
 ## 6. Exit check (`command.exit_check`)
 

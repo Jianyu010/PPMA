@@ -3,7 +3,7 @@
 import { feed, sources } from "./client.js";
 import { ago, fill, h, icon, inZone } from "./dom.js";
 
-const KIND_ICON = { notification: "bell", question: "ask", brief: "brief", request: "check" };
+const KIND_ICON = { notification: "bell", question: "ask", brief: "brief", request: "check", answer: "brief" };
 
 export function renderFeed(root, { openApps, linked = () => 0, notice = null }) {
   // linked() is null until the app list first answers: the feed then shows no empty state yet,
@@ -67,9 +67,10 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     );
   };
 
-  // The owner asks PPMA to act (#653): the text goes in as a user.request from the PPMA app. The
-  // feed shows the request at once as a "request" card (#695), working until PPMA has decided on
-  // it; PPMA's replies come back as cards of their own.
+  // The owner asks PPMA (#653): the text goes in as a user.request from the PPMA app. The feed
+  // shows the request at once as a "request" card (#695), working until PPMA has decided on it.
+  // An "answer" card from what PPMA holds follows within one model call (ADR-0040, #662); what
+  // PPMA does about the request comes back as cards of their own.
   const requestBox = () => {
     const input = h("input", {
       class: "input",
@@ -209,7 +210,11 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
         h(
           "p",
           { class: "card-answer muted", "aria-busy": item.status === "working" ? "true" : "false" },
-          item.status === "working" ? "PPMA is working on it…" : "PPMA has looked at this.",
+          item.status === "working"
+            ? "PPMA is working on it…"
+            : item.status === "failed"
+              ? "PPMA could not take this in. Try again in a moment."
+              : "PPMA has looked at this.",
         ),
       errors.has(item.id) && h("p", { class: "message error" }, errors.get(item.id)),
       answered && item.answer && h("p", { class: "card-answer" }, icon("check", 14), "You answered: ", item.answer.answer),
@@ -460,6 +465,7 @@ function labelFor(item) {
   if (item.kind === "question") return "Question";
   if (item.kind === "brief") return "Brief";
   if (item.kind === "request") return "You asked";
+  if (item.kind === "answer") return "Answer";
   return "Notice";
 }
 

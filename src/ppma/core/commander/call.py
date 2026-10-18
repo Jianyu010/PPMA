@@ -2,7 +2,8 @@
 
 ``gather`` reads the space's entries, open work, plans, the manifests, the plug-ins (usage,
 guide, thresholds, versions) and renders the context blocks in the prompts doc's order:
-``NOW``, ``SURFACE_EXTERNAL``, ``WOKE_BY``, ``OPEN_WORK``, ``TOOLS``, ``GUIDE``. The same
+``NOW``, ``SURFACE_EXTERNAL``, ``WOKE_BY``, ``OPEN_WORK``, ``ASKED`` (when PPMA asked the user
+anything lately, #690), ``TOOLS``, ``GUIDE``. The same
 loaders serve the exit check. Reads only, through ``StateReader``.
 """
 
@@ -15,11 +16,19 @@ from pydantic import ValidationError
 
 from ppma.core.asking import now_block
 from ppma.core.commander import prompts
+from ppma.core.commander.asked import PastAsk, past_asks, recent
+from ppma.core.commander.holding import TAKE_OPEN_PREFIX
 from ppma.core.commander.plan_ops import load_plans
 from ppma.core.commander.plans import Plan
 from ppma.core.commander.tools import load_manifests, render_tools
 from ppma.core.commander.wakes import WokeBy
-from ppma.core.commander.work import WorkRecord, answer_sources, load_work, open_work_items
+from ppma.core.commander.work import (
+    WORK_PREFIX,
+    WorkRecord,
+    answer_sources,
+    open_work_items,
+    parse_all,
+)
 from ppma.core.flow import state as flow_state
 from ppma.core.flow.labels import Labeller, entry_sources
 from ppma.core.plugins.registry import PluginRegistry
@@ -78,6 +87,10 @@ class SpaceView:
     streams: dict[str, str] | None = None
     """Per app, the latest stream state PPMA saw in this space (``ok``/``disconnected``; #609);
     ``None`` when the stream records were not read, so TOOLS marks no app."""
+    asked: tuple[PastAsk, ...] = ()
+    """Every finished ``ui.ask`` of the space, newest first (#690); ``recent`` picks the window."""
+    take_open: dict[str, bool] = field(default_factory=dict)
+    """Per app, the owner's pinned ``take_open`` (ADR-0039 point 7); unpinned apps default."""
 
     @property
     def labeller(self) -> Labeller:
@@ -110,7 +123,8 @@ def plan_items(plans: Iterable[Plan]) -> dict[str, list[OpenWorkItem]]:
 async def view(state: StateReader, registry: PluginRegistry, space: str) -> SpaceView:
     """Read the space and the plug-ins: entries split by the thresholds, work, plans, tools."""
     entries = await load_entries(state, space)
-    work = await load_work(state, space)
+    every = parse_all(await state.list(space, prefix=WORK_PREFIX))
+    work = {work_id: record for work_id, record in every.items() if record.open}
     plans = await load_plans(state, space)
     thresholds = await registry.thresholds()
     external, _ = split(entries.values(), thresholds)
@@ -130,7 +144,17 @@ async def view(state: StateReader, registry: PluginRegistry, space: str) -> Spac
             row.key.removeprefix(STREAMS_PREFIX): str(row.value.get("state"))
             for row in await state.list(space, prefix=STREAMS_PREFIX)
         },
+        asked=past_asks(every.values()),
+        take_open=await load_take_open(state, space),
     )
+
+
+async def load_take_open(state: StateReader, space: str) -> dict[str, bool]:
+    """The owner's pinned ``take_open`` per app of ``space`` (ADR-0039 point 7)."""
+    return {
+        row.key.removeprefix(TAKE_OPEN_PREFIX): bool(row.value.get("take_open"))
+        for row in await state.list(space, prefix=TAKE_OPEN_PREFIX)
+    }
 
 
 def decide_blocks(
@@ -147,6 +171,11 @@ def decide_blocks(
             plans=space_view.plans,
         ),
         prompts.open_work_block(space_view.work, space_view.active_plans()),
+    ]
+    asked = recent(space_view.asked, now)
+    if asked:
+        blocks.append(prompts.asked_block(asked))
+    blocks += [
         prompts.tools_block(
             render_tools(space_view.manifests, space_view.usage, space_view.streams)
         ),
@@ -156,13 +185,17 @@ def decide_blocks(
     return tuple(blocks)
 
 
-def decide_labels(space_view: SpaceView, woke_by: WokeBy) -> frozenset[str]:
+def decide_labels(
+    space_view: SpaceView, woke_by: WokeBy, *, now: datetime | None = None
+) -> frozenset[str]:
     """What a ``command.decide`` ask carries (ADR-0033): the external surface, the entries the
-    wake names, the entries the open work hangs on, and the answers on that work (an answered
-    command's app replied with its own information)."""
+    wake names, the entries the open work and the recent asks (``now`` given) hang on, and the
+    answers on that work (an answered command's app replied with its own information)."""
     refs = [entry.entry_id for entry in space_view.external]
     refs.extend((*woke_by.plain_refs, *woke_by.newly_unplaced))
     refs.extend(entry_id for record in space_view.work.values() for entry_id in record.about)
+    if now is not None:
+        refs.extend(entry_id for ask in recent(space_view.asked, now) for entry_id in ask.about)
     shown = [ref for ref in dict.fromkeys(refs) if ref in space_view.entries]
     sources = (
         *entry_sources(space_view.entries, shown),

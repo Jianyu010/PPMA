@@ -138,6 +138,7 @@ Planned splits, each cheap once components are reached through Protocols (#152):
 | Deciding auto-execute vs ask the user | Whoever executes the command: the app, or the bridge executor (policy table, ADR-0006) |
 | How confident a command is | Epistemic Core, `calibration` |
 | Which app a command targets | Epistemic Core, action phase; learned playbook memory (ADR-0018) |
+| Whether PPMA may do a piece of an app's work | The app reports who holds it (`app.holder`); Epistemic Core, rule 15 (`core/commander/holding.py`, ADR-0039); the owner's `take_open` per app |
 | What may leave PPMA, and to whom | Epistemic Core, `core/flow` (flow policy, ADR-0033, rule 13), re-checked by the bridge (planned); toward engines, HyperAgent trust levels (#159) |
 | Signing in to Google or Strava | The bridge's vault |
 | Showing the user a question | The inbox app, or any app that renders `ui.*` itself |
@@ -205,8 +206,9 @@ The persistent, doorbell-triggered daemon.
   `core ask completed` wall time; it does not alter priorities or record durable state.
   A lane's profile may be `urgent` (`interactive` is): the Core's per-space ingest lock, held
   across an intake's model calls, then lets its events in before queued background work, never
-  interrupting the holder (`core/facade/locks.py`, #688). Which lane is urgent stays the
-  profile's choice.
+  interrupting the holder (`core/facade/locks.py`, #688). An import's close, which holds it over
+  every chunk, lets urgent work in between two chunk commits, so a request waits one chunk, not
+  the whole import. Which lane is urgent stays the profile's choice.
 - **Trigger failures** — a lane retries a *transient* south-port failure (`TransientInferenceError`:
   timeout, 429, dropped connection) with bounded exponential backoff measured on **wall time**
   (`retry_sleep`), never the domain sleeper a test may freeze; an attempt that already forwarded a reply delta is
@@ -333,6 +335,14 @@ modules and their record shapes; its §12 lists where the code deviates from the
   owner reads and pins clearances on `/v0/spaces/{space}/flow` (`core/facade/flow.py`); pinning
   a held pair to `full` commits a `flow_cleared` wake, which the Runtime queues
   (`Runtime.wake_due`), so held work is decided again (#437).
+- **Who holds the work** (ADR-0039, rule 15) ─ an `app.holder` report sets the holder record of
+  the app's `commitment` for that `work` URI with no model call (`core/ingestor/holding.py`, pure
+  transitions in `core/surface/holding.py`; only the Core or the entry's own app sets it). The
+  Commander withholds an effect bound to work the user or someone else holds, asks once about a
+  soft hold of the user's, and claims open or handed-over work first through the app's
+  `holding: claim` tool (`core/commander/holding.py`); the claim's outcome wakes it. PPMA's own
+  checks and lookups bind no held work and are not checked. The owner pins `take_open` per app on
+  `/v0/spaces/{space}/holding` (`core/facade/holding_policy.py`).
 - **Facade** (`core/facade/`) ─ `EpistemicCore` behind the `Core` Protocol the Runtime holds: one
   commit per handle with an optimistic version, wakes as `surface/wake/*` records consumed by the
   Commander's commit (coalescing and restart recovery follow from state), fired timers completed
@@ -639,7 +649,8 @@ call with an optimistic version (plan §9.1).
   standard command whose args fail its payload model, is an **unmet capability**: recorded in the
   basis, visible, and the other commands still issue (rule 9). A user request whose wake issued
   nothing user-facing gets a Core `ui.notify` acknowledgement (rule 2); in the PPMA inbox, which
-  showed the request when it came (#695), that notice is the review or nothing. An effect bound to an
+  showed the request when it came (#695) and answered it from memory beside its intake (a converse
+  turn, ADR-0040), the Core adds nothing. An effect bound to an
   `unplaced` entry, or whose declared `premises` resolve to nothing on record, is withheld as
   unmet (a `ui.*` command may name an unplaced entry as its premise); an unplaced entry no `ui.*` command names gets a Core `ui.notify` (rule 12, ADR-0032).
 - **Confidence** (invariant 10): every command passes the calibrator before it is emitted (the
@@ -683,7 +694,9 @@ call with an optimistic version (plan §9.1).
   missing progress or failed actions do not delegate them. A handoff requires a separate explicit
   `user.request`. PPMA may still react to resulting app facts with distinct proactive work.
   On acceptance this supersedes ADR-0009's two-entrance
-  bullet; after the demo the contract adds `recall` (additive) and deprecates `/converse`.
+  bullet; after the demo the contract adds `recall` (additive) and deprecates `/converse` as a chat
+  surface for other apps. PPMA's own request box keeps a one-shot converse answer beside each
+  `user.request` (ADR-0040, accepted: amends ADR-0020 decision 5 for PPMA's own app).
 - **Extending memory.** A suite adds categories and verbs as namespaced plug-ins (state records, never
   code), registered at startup (`--plugins`) or at runtime; they extend PPMA's built-ins and never
   replace them or another app's (ADR-0025, which supersedes ADR-0013/0017's scope rule). A verb may

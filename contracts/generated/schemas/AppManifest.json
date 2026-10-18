@@ -1,5 +1,14 @@
 {
   "$defs": {
+    "ActsAs": {
+      "description": "How PPMA's writes appear in the app (ADR-0039 point 7).\n\n``user``: PPMA acts with the user's credential, so its changes look like the user's.\n``own_account``: PPMA has its own identity in the app.",
+      "enum": [
+        "user",
+        "own_account"
+      ],
+      "title": "ActsAs",
+      "type": "string"
+    },
     "EventTypeDecl": {
       "description": "An event type the app may emit.",
       "properties": {
@@ -110,6 +119,18 @@
           "$ref": "#/$defs/ToolEffect",
           "description": "PPMA extension: the tool's side effect. MCP bridge sets readOnlyHint = (effect == none); destructiveHint = (effect == delete) or (effect == update and not reversible); openWorldHint = (effect == external); idempotentHint is not derived."
         },
+        "holding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolHolding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "PPMA extension: ``claim`` takes a piece of work for PPMA, ``release`` gives it up (ADR-0039 point 6). The app settles a race and answers ``rejected`` when the claim lost; its args name the work's URI."
+        },
         "input_schema": {
           "additionalProperties": true,
           "description": "JSON Schema of the tool's arguments (MCP inputSchema).",
@@ -169,10 +190,24 @@
       ],
       "title": "ToolEffect",
       "type": "string"
+    },
+    "ToolHolding": {
+      "description": "A tool's part in who holds a piece of work (ADR-0039 point 6).",
+      "enum": [
+        "claim",
+        "release"
+      ],
+      "title": "ToolHolding",
+      "type": "string"
     }
   },
   "description": "An app's events, tools, resources and policy defaults (docs/contract.md §5).",
   "properties": {
+    "acts_as": {
+      "$ref": "#/$defs/ActsAs",
+      "default": "user",
+      "description": "How PPMA's writes appear in the app (ADR-0039 point 7)."
+    },
     "app": {
       "pattern": "^[a-z][a-z0-9]*$",
       "title": "App",
@@ -206,6 +241,23 @@
       },
       "title": "Tools",
       "type": "array"
+    },
+    "ui_commands": {
+      "anyOf": [
+        {
+          "items": {
+            "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The standard `ui.*` commands this app shows its user (e.g. `ui.notify`). Absent: every standard `ui.*` command. PPMA sends an app no `ui.*` it does not list.",
+      "title": "Ui Commands"
     },
     "version": {
       "minLength": 1,

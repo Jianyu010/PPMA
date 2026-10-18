@@ -23,6 +23,7 @@ from ppma_contracts.flow import (
     LabelSetting,
     PendingFlow,
 )
+from ppma_contracts.holding import HoldingPolicy, TakeOpenRequest, TakeOpenSetting
 from ppma_contracts.ingest import IngestResult, MessageBatch
 from ppma_contracts.manifest import (
     AppManifest,
@@ -34,6 +35,7 @@ from ppma_contracts.manifest import (
 )
 from ppma_contracts.memory import MemoryView, MemoryViewList, MemoryViewSummary, Statement
 from ppma_contracts.standard import (
+    AppHolderPayload,
     AppStatusPayload,
     CommandOutcomePayload,
     DispatchUpdatedPayload,
@@ -58,6 +60,7 @@ from ppma_contracts.tokens import AppToken, AppTokenRequest, AppTokenRevocation
 
 SCHEMA_MODELS: tuple[type[BaseModel], ...] = (
     AppStatusPayload,
+    AppHolderPayload,
     # envelope.py — envelope, source and resource ref (docs/contract.md §3)
     ResourceRef,
     Source,
@@ -121,4 +124,8 @@ SCHEMA_MODELS: tuple[type[BaseModel], ...] = (
     LabelSetting,
     PendingFlow,
     FlowPolicy,
+    # holding.py — who may take open work (docs/contract.md §8, ADR-0039)
+    TakeOpenRequest,
+    TakeOpenSetting,
+    HoldingPolicy,
 )
