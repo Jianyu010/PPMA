@@ -754,6 +754,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   release job fetch every script at one commit (`github.sha`) within the step's time, and a
   draft's skipped Gate run wakes no merger. `ppma-eventkit --check` reports per-list open and
   completed counts and still reports without calendar or reminders access.
+- 2026-10-18 — **Gate messages never ask for `ready` (#591)**: `merge-gate` descriptions and gate
+  comments say what to fix (push a fix, resolve a Codex P0/P1 thread) instead of "a maintainer
+  re-adds `ready`". Removing `ready`, a refused `ready`, or a scenario gate whose `ready` was
+  removed hands the PR to the automatic route instead of failing the gate. The Codex P0/P1 block
+  stays.
 
 ## 3. Read before working
 
@@ -983,8 +988,8 @@ failure locally with the same target.
 | hygiene: title | the title is not a Conventional Commit | edit the title |
 | hygiene: generated | `contracts/generated/` changed without `contracts/src/` | change the models, `make contracts` |
 | hygiene: secrets | gitleaks finds a secret in the PR's commits | remove it from history, rotate the secret |
-| `ready` removed | not a maintainer / draft / conflicts (or not computed yet) / tier 1 not green / new commits / title, body or base edited | fix that; a maintainer re-adds `ready` |
-| `merge-gate` pending: "automatic route: …" | the reason named: no review of this head yet, blocking review findings, an open Codex P0/P1, or `hold` | fix it and push (a new head is reviewed again), resolve the Codex thread, or ask a maintainer for `ready` |
+| `ready` removed | not a maintainer / draft / conflicts (or not computed yet) / tier 1 not green / new commits / title, body or base edited | nothing to do: the automatic route judges the PR; fix what it names and push |
+| `merge-gate` pending: "automatic route: …" | the reason named: no review of this head yet, blocking review findings, an open Codex P0/P1, or `hold` | fix it and push (a new head is reviewed again), or fix or resolve the Codex thread |
 
 | Step | Fails when | Fix |
 |---|---|---|
