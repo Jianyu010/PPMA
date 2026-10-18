@@ -3,9 +3,9 @@
 import asyncio
 import gc
 import logging
-from hashlib import sha256
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from hashlib import sha256
 
 import pytest
 
@@ -97,13 +97,46 @@ async def test_interactive_queue_wait_is_logged_without_private_content(
         release_first.set()
         await lane.stop()
 
-    messages = [record.getMessage() for record in caplog.records if record.name == "ppma.runtime.lanes"]
+    messages = [r.getMessage() for r in caplog.records if r.name == "ppma.runtime.lanes"]
     assert len(messages) == 2
     token = sha256(str(private_event.id).encode("utf-8")).hexdigest()[:16]
     assert f"lane=interactive trigger=EventTrigger token={token} wait_s=" in messages[1]
     assert float(messages[1].split("wait_s=")[1]) == 3.0
     assert str(private_event.id) not in "\n".join(messages)
     assert "private diary entry" not in "\n".join(messages)
+
+
+@pytest.mark.anyio
+async def test_diagnostic_exception_cannot_strand_lane_futures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken_token(trigger: Trigger) -> str:
+        raise ValueError("private diagnostics failure")
+
+    monkeypatch.setattr("ppma.runtime.lanes._trigger_token", broken_token)
+    seen: list[str] = []
+
+    async def handler(
+        trigger: Trigger,
+        profile: Profile,
+        on_delta: Callable[[str], Awaitable[None]] | None,
+    ) -> Handled:
+        assert isinstance(trigger, TimerTrigger)
+        seen.append(trigger.timer_id)
+        return _handled(trigger.timer_id)
+
+    lane = Lane("interactive", BACKGROUND, 1, handler)
+    await lane.start()
+    try:
+        results = await asyncio.wait_for(
+            asyncio.gather(lane.submit(_item("first")), lane.submit(_item("second"))),
+            timeout=3.0,
+        )
+    finally:
+        await lane.stop()
+
+    assert [result.decision.decision_id for result in results] == ["first", "second"]
+    assert seen == ["first", "second"]
 
 
 @pytest.mark.anyio
