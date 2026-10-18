@@ -14,6 +14,7 @@ never follows the slot to another. Local is never inferred from an address.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import importlib
 import json
@@ -114,11 +115,9 @@ async def _bounded_cli_catalog(argv: tuple[str, ...]) -> tuple[bytes, int]:
     finally:
         if process.returncode is None:
             process.kill()
-        try:
+        # Never hold a request while an uncooperative process is reaped.
+        with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(process.wait(), timeout=1.0)
-        except TimeoutError:
-            # Never hold a request while an uncooperative process is reaped.
-            pass
 
 
 def _cli_models(kind: str, hidden: Path) -> tuple[list[str], str]:
