@@ -50,7 +50,11 @@ from scripts.ci_gate import (
     CONTEXT,
     HOLD,
     HOLD_NAMES,
+    LABEL,
     GitHub,
+    codex_problems,
+    review_finding_problems,
+    review_problems,
     tier1_problems,
 )
 
@@ -158,6 +162,20 @@ def still_mergeable(
     problems = tier1_problems((checks or gh).check_runs(sha), required) if required else []
     if problems:
         return problems[0]
+    if required and LABEL not in labels:
+        # A newer OpenCode review or reply may have arrived after the gate went green,
+        # before its next sweep. The merger must not race past that finding.
+        reviews = gh.reviews(number)
+        review_issues = review_problems(
+            sha, reviews, gh.review_runs(sha), gh.base_changed_at(number)
+        )
+        if review_issues:
+            return review_issues[0]
+        threads = gh.threads(number)
+        findings = review_finding_problems(gh, pull, reviews, threads)
+        findings += codex_problems(threads)
+        if findings:
+            return findings[0]
     return None
 
 
