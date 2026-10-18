@@ -349,12 +349,13 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
       upstream = [];
       streamController.enqueue(new TextEncoder().encode("data: []\\n\\n"));
       await flush(); await flush();
+      // client.js normalizes a rejected fetch into "PPMA is not reachable" before Feed sees it.
       rejectMissingAnswer(new Error("offline"));
       await flush(); await flush();
-      assert.ok(root.textContent.includes("Not sent: offline"),
+      assert.ok(root.textContent.includes("Not sent: PPMA is not reachable"),
         "F14: the failed send warning survives a follow-up empty read");
       assert.ok(root.flatten().some(n => n.attrs.role === "alert" &&
-        n.textContent.includes("Not sent: offline")));
+        n.textContent.includes("Not sent: PPMA is not reachable")));
 
       // F15: evicting an orphan notice also evicts its unreachable error entry.
       for (let i = 0; i < 22; i++) {
