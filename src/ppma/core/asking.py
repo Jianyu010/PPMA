@@ -7,6 +7,7 @@ calls and tokens of the asks behind one decision (spec §15: each decision recor
 The Core never depends on prompt formats, CLI flags or model names: those live behind ``ask``.
 """
 
+import asyncio
 import json
 import logging
 import time
@@ -189,7 +190,9 @@ class Asks:
         started = time.monotonic()
         try:
             answer = await self._agent.ask(request)
-        except Exception as exc:
+        except (Exception, asyncio.CancelledError) as exc:
+            # Cancellation is BaseException on modern Python; keep its timing without
+            # swallowing the cancellation or trapping process-exit signals.
             logger.warning(
                 "core ask failed task=%s wall_s=%.3f error_type=%s",
                 request.task,
