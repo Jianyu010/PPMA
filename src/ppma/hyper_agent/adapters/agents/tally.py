@@ -20,8 +20,11 @@ nothing sent, no retry) and counted under ``cap.refused``. An adapter's shape re
 a second engine call inside one attempt: it is counted when the attempt returns (``calls`` on the
 answer or the error), so a take can end at most one call over its cap but never runs on past it.
 A ``TallyAgent`` given the cap reports it and puts a mission's own agent (``over``) under it too.
+Concurrent asks sharing one cap are serialized across reservation and reconciliation, so
+pending shape re-asks cannot exceed the documented one-extra-call allowance.
 """
 
+import asyncio
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -54,6 +57,9 @@ class CallCap:
         self.max_calls = max_calls
         self.sent = 0
         self.refused = 0
+        # A cap belongs to one async take. Lock the entire adapter attempt because
+        # its optional shape re-ask spends another call before reconciliation.
+        self._lock = asyncio.Lock()
 
     def admit(self) -> None:
         """Count one attempt about to be sent; raise ``BudgetExhaustedError`` once spent."""
@@ -89,14 +95,17 @@ class CappedAgent:
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         """Reserve an attempt, then reconcile its actual calls (including zero-call refusal)."""
-        self._cap.admit()
-        try:
-            answer = await self._inner.ask(request)
-        except InferenceError as exc:
-            self._cap.charge(exc.calls - 1)
-            raise
-        self._cap.charge(answer.calls - 1)
-        return answer
+        # Guard the entire attempt: locking admit() alone still permits concurrent
+        # re-asks to overshoot the cap before their actual call counts are known.
+        async with self._cap._lock:
+            self._cap.admit()
+            try:
+                answer = await self._inner.ask(request)
+            except InferenceError as exc:
+                self._cap.charge(exc.calls - 1)
+                raise
+            self._cap.charge(answer.calls - 1)
+            return answer
 
 
 @dataclass(slots=True)
