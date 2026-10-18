@@ -101,8 +101,12 @@ Alternatives considered:
 
    A **hand-over** is the user giving this work to PPMA: `offered: true` in the app, a
    `user.request` naming it, or a yes to rule 15's ask. It applies under either policy and is
-   recorded as the holder record's `handover` (point 2), which a later `app.holder` does not
-   clear; it ends when the commitment is closed or PPMA releases the work.
+   recorded as the holder record's `handover` (point 2). Each `app.holder` states the work's whole
+   current state, so a hand-over from `offered` lasts only while the app keeps reporting
+   `offered: true`. One from the user's words or answer is not cleared by a routine holder
+   refresh; it ends when the user takes it back in words, or when the app reports a new `hard`
+   hold by the user or someone else that PPMA's claim did not cause (the user took it back in
+   the app). Every hand-over ends when the commitment is closed or PPMA releases the work.
 
    The claim is the careful gate, and it is an ordinary command: its calibrated confidence
    against the app's threshold for the claim tool decides whether it runs or the user is asked.
