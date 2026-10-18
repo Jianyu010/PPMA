@@ -211,8 +211,9 @@ class GitHub:
             found = pull.get("reviewThreads") or {}
             for node in found.get("nodes") or []:
                 comments = node.get("comments") or {}
-                # A truncated thread must hold this PR, not crash the entire gate/merger
-                # sweep. A later reply might change its meaning, so fail closed locally.
+                # Missing late replies never creates false success: without an eligible
+                # reply in the visible comments, the finding remains unanswered. Resolved
+                # or unrelated long threads must not hold the whole PR.
                 incomplete = bool((comments.get("pageInfo") or {}).get("hasNextPage"))
                 nodes = comments.get("nodes") or []
                 first = nodes[0] if nodes else {}
@@ -236,7 +237,7 @@ class GitHub:
                 return threads
             after = info.get("endCursor")
         # Even at the extreme pagination limit, unrelated PRs must continue progressing.
-        threads.append({"resolved": False, "author": "", "body": "", "incomplete": True})
+        threads.append({"resolved": False, "author": "", "body": "", "missing_roots": True})
         return threads
 
     def issue_comments(self, number: int, since: str) -> list[dict[str, Any]]:
@@ -403,9 +404,9 @@ def _open_findings(body: str) -> set[str] | None:
             fid = finding.get("id")
             if not isinstance(fid, str) or not re.fullmatch(r"F[1-9][0-9]*", fid):
                 return None
-            if finding.get("status") not in {"open", "fixed", "answered", "dismissed", "gone"}:
-                return None
-            if finding["status"] == "open":
+            # Unknown future statuses are outstanding, never silently closed. The author
+            # can still acknowledge the finding, so a producer change cannot deadlock all PRs.
+            if finding.get("status") not in {"fixed", "answered", "dismissed", "gone"}:
                 ids.add(fid)
         return ids
     except (ValueError, KeyError, TypeError, zlib.error, binascii.Error):
@@ -433,7 +434,7 @@ def review_finding_problems(
         and sha in REVIEW_MARKER.findall(str(r.get("body") or ""))
     ]
     if not own:
-        return []  # review_problems already holds the gate
+        return ["no OpenCode review of this commit yet"]
     latest = max(own, key=lambda r: str(r.get("submitted_at") or ""))
     outstanding = _open_findings(str(latest.get("body") or ""))
     if outstanding is None:
@@ -496,9 +497,10 @@ def verdict(body: str) -> str:
 
 
 def codex_problems(threads: list[dict[str, Any]]) -> list[str]:
-    """Unresolved Codex P0/P1 threads, or review threads whose replies were truncated."""
-    if any(t.get("incomplete") for t in threads):
-        return ["review thread comments could not be fully read; this PR stays pending"]
+    """Unresolved Codex P0/P1 threads, or missing roots after the thread-page limit."""
+    if any(t.get("missing_roots") for t in threads):
+        # Missing roots can hide a P0/P1, unlike truncated replies on known threads.
+        return ["review thread roots could not be fully read; this PR stays pending"]
     open_findings = [
         t
         for t in threads
