@@ -243,7 +243,7 @@ def test_run_dispatch_unknown_or_invalid_cost_cannot_authorize_completion(
     assert result.report == "done"
     assert result.proposed_delta is None
     assert result.artifacts == ()
-    assert result.usage == usage
+    assert result.usage is usage
 
 
 def test_run_dispatch_reported_zero_cost_meets_budget(tmp_path: Path) -> None:
