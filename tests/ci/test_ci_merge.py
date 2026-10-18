@@ -359,6 +359,60 @@ def test_merger_rechecks_a_late_unanswered_review_even_on_a_green_gate(
     assert gh.writes == [("PUT", "/pulls/5/merge", {"merge_method": "merge", "sha": sha})]
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        urllib.error.URLError("temporary connection reset"),
+        urllib.error.HTTPError("url", 503, "unavailable", Message(), None),
+        RuntimeError("incomplete review threads"),
+    ],
+)
+def test_merge_recheck_failure_skips_only_affected_pr(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: Exception,
+) -> None:
+    """#670 F7: a failed review API read must not merge that PR or abort later merges."""
+    gh = FakeGitHub([_api_pull(5), _api_pull(6)])
+    original = ci_merge.still_mergeable
+
+    def recheck(
+        client: GitHub,
+        number: int,
+        sha: str,
+        *,
+        required: list[str] | None = None,
+        checks: GitHub | None = None,
+    ) -> str | None:
+        if number == 5:
+            # Simulates an HTTP, GraphQL, or malformed-response failure during
+            # the extra review/findings read in still_mergeable().
+            raise error
+        return original(client, number, sha, required=None, checks=checks)
+
+    monkeypatch.setattr(ci_merge, "still_mergeable", recheck)
+    steps = [Step("merge", n, _sha(n), "green") for n in (5, 6)]
+    apply(gh, steps, "run", required=REQUIRED, dispatch_release=False)
+    assert [path for method, path, _ in gh.writes if method == "PUT"] == [
+        "/pulls/6/merge"
+    ]
+    assert "merge: #5 skipped (eligibility re-check failed:" in capsys.readouterr().out
+
+
+def test_merge_recheck_does_not_treat_unknown_exceptions_as_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The conservative boundary must never call PUT when the read failed."""
+    gh = FakeGitHub([_api_pull(5)])
+
+    def broke(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("API response shape changed")
+
+    monkeypatch.setattr(ci_merge, "still_mergeable", broke)
+    apply(gh, [Step("merge", 5, _sha(5), "green")], "run", required=REQUIRED)
+    assert gh.writes == []
+
+
 def test_a_merged_release_pr_dispatches_the_ppma_release() -> None:
     """A stable release PR changes the CHANGELOG (ADR-0021 Amendment 4, #527)."""
     gh = FakeGitHub(
