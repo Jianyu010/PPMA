@@ -60,7 +60,7 @@ Alternatives considered:
    | `offered` | the user handed this work to PPMA in the app (`true`/`false`), default `false` |
    | `closed` | the work is finished or abandoned, default `false` |
    | `until` | for `soft`: when the signal lapses, optional |
-   | `since` | when the current hold began (the assignment, the claim), optional; a refresh of an unchanged hold repeats it |
+   | `since` | when the current hold began in the app, optional, informational (point 2 says how the Core tells a new hold) |
 
    The app maps its domain onto these values; the Core never learns the domain. The authenticated
    source app is authoritative only for its own `work` URIs.
@@ -68,7 +68,9 @@ Alternatives considered:
 2. **The Core keeps the holder on a `commitment`, model-free.** Intake of `app.holder` asks no
    model: it finds or creates the `commitment` entry whose identity is `(source app, work)`
    (identity hint gains `work`) and sets its `holder` record (holder, strength, who, offered,
-   until, the event's id) and, apart from the app's facts, the Core's own `handover` (what handed
+   until, the event's id), the Core's own `held_since` (when the Core first saw the current
+   `(holder, who)`, or the app's earlier `since`; a report with the same `(holder, who)` keeps
+   it, a different one resets it, so a refresh is never a new hold, whatever the app sends) and, apart from the app's facts, the Core's own `handover` (what handed
    the work to PPMA, point 5: the `user.request` or answer id, or the `offered` event's). `closed: true` retires the entry. The holder is Core state: the
    extractor cannot set or change it, and it is rendered on the surface with the commitment, so
    the Commander sees it. `unknown`, and a `soft` hold past its `until`, read as `unknown`.
@@ -106,9 +108,9 @@ Alternatives considered:
    current state, so a hand-over from `offered` lasts only while the app keeps reporting
    `offered: true`. One from a `user.request` or an answer is not cleared by a routine holder
    refresh. It ends on a typed fact only:
-   - the app reports a `hard` hold whose `since` is after the hand-over and that PPMA's claim did
-     not cause (the user, or someone else, took the work in the app); a refresh of the hold the
-     hand-over was given over repeats its old `since` and changes nothing;
+   - the app reports a `hard` hold whose `held_since` (point 2) is after the hand-over and that
+     PPMA's claim did not cause (the user, or someone else, took the work in the app); a refresh
+     of the hold the hand-over was given over keeps its `held_since` and changes nothing;
    - the commitment is closed, or PPMA releases the work (point 6).
 
    The user's words reach the Commander, which may decide to release (an ordinary `release`
