@@ -80,8 +80,7 @@ async def test_inbox_human_outcomes_do_not_wait_in_background_lane(
 async def test_other_apps_asked_outcomes_still_follow_background_lane() -> None:
     router = Router(_ImportSessions())
     outcome = helpers.event(
-        "s1", "command.outcome", app="calendar",
-        payload={"status": "executed", "path": "asked"},
+        "s1", "command.outcome", app="calendar", payload={"status": "executed", "path": "asked"}
     )
 
     assert await router.route(outcome) == "background"
