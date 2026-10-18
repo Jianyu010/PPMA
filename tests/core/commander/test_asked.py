@@ -52,17 +52,14 @@ def test_recent_keeps_the_window_and_the_limit_newest_first() -> None:
     assert [ask.id for ask in kept] == [f"n{i:02d}" for i in range(ASKED_LIMIT)]
 
 
-def test_a_repeat_is_the_same_entry_or_nearly_the_same_question() -> None:
+def test_a_repeat_asks_nearly_the_same() -> None:
     asks = past_asks(
         [
             _ask("silent", "silent", about=("e1",)),
             _ask("answered", "settled", {"status": "executed"}, about=("e2",), question="Sat?"),
         ]
     )
-    by_entry = repeated("Something else entirely?", ["e1"], asks)
-    assert by_entry is not None
-    assert by_entry.id == "silent"
-    found = repeated("Which dispatch does issue 685 mean, please?", [], asks)
+    found = repeated("Which dispatch does issue 685 refer to, please?", [], asks)
     assert found is not None
     assert found.id == "silent"
     # an answered ask is not withheld by the Core: a follow-up on its answer is fine (#494)
@@ -70,7 +67,22 @@ def test_a_repeat_is_the_same_entry_or_nearly_the_same_question() -> None:
     assert repeated("Shall I book the court for Friday?", [], asks) is None
 
 
-def test_similar_needs_half_the_words() -> None:
-    assert similar("Which dispatch did you mean?", "Which dispatch did you mean here?")
-    assert not similar("Which dispatch did you mean?", "Shall I move the run to Friday?")
+def test_sharing_an_entry_alone_is_not_a_repeat() -> None:
+    # review F1: one dismissal must not close every question about a busy entry
+    asks = past_asks([_ask("silent", "silent", about=("e1",), question="Move the run to Friday?")])
+    assert repeated("Is the knee still sore?", ["e1"], asks) is None
+    on_entry = repeated("Move Friday's swim instead?", ["e1"], asks)
+    assert on_entry is not None
+    assert on_entry.id == "silent"
+    assert repeated("Move Friday's swim instead?", ["e9"], asks) is None
+
+
+def test_short_different_questions_are_not_repeats() -> None:
+    # review F2: two content words in common is not the same question
+    assert not similar("Should I book the court?", "Should I book the room?")
+    assert similar("Which dispatch did you mean?", "Which dispatch did you mean here?") is False
+    assert similar(
+        "Issue 685 names a dispatch I have no record of. Which dispatch did you mean?",
+        "Which dispatch does issue 685 refer to? I have no record of it.",
+    )
     assert not similar("", "anything")

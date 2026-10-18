@@ -305,8 +305,9 @@ lately), `TOOLS`, `GUIDE`.
 `dispatch` may be `null`; empty lists are fine.
 
 The Core withholds as unmet a `ui.ask` that repeats a recent ask the user dismissed or left
-unanswered (`expired`, `silent`): one that serves an entry that ask served (`about`), or whose
-question shares at least half its words with it (#690). An answered ask is not checked by the
+unanswered (`expired`, `silent`): one whose question shares at least three content words with it,
+most of the shorter question's, or, on an entry that ask served (`about`), two and half of them
+(#690). Sharing an entry alone is not a repeat. An answered ask is not checked by the
 Core (a follow-up on its answer is legitimate, #494); the framing above keeps it closed.
 
 ## 6. Exit check (`command.exit_check`)

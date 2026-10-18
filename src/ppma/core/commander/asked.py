@@ -7,9 +7,11 @@ wakes, what it already asked: the ``ASKED`` block lists the asks of the last ``A
 here: it reached the Ingestor as the user's own words, and its entries are on the surface.
 
 An ask the user left unanswered (dismissed, expired or silent) is an answer too. A new ``ui.ask``
-that repeats one of those (it serves an entry the earlier ask served, or its question says nearly
-the same) is withheld as unmet by the Core (:func:`repeated`), so silence never brings the same
-question back. Pure functions over work records; the facade writes the records.
+that repeats one of those is withheld as unmet by the Core (:func:`repeated`), so silence never
+brings the same question back. A repeat asks nearly the same (``SAME_WORDS`` content words shared,
+most of the shorter question's); on the same entry (``about``) a looser overlap is enough
+(``ENTRY_WORDS``). Sharing an entry alone is not a repeat: a different question about a busy entry
+may still be asked. Pure functions over work records; the facade writes the records.
 """
 
 import re
@@ -30,10 +32,25 @@ ASKED_LIMIT = 10
 UNANSWERED = ("dismissed", "expired", "silent")
 """How an ask ends when the user gave no answer: a new ask may not repeat it."""
 
-SIMILAR = 0.5
-"""Two questions repeat each other when their word sets overlap at least this much (Jaccard)."""
+OVERLAP = 0.6
+"""The share of the shorter question's content words the other must have to repeat it."""
+
+SAME_WORDS = 3
+"""Content words two questions must share to repeat each other on any entry."""
+
+ENTRY_WORDS = 2
+"""Content words two questions on a shared ``about`` entry must share (with half of the shorter
+question's) to repeat each other."""
 
 _WORD = re.compile(r"[a-z0-9#]+")
+
+_STOP_WORDS = (
+    "about and are can could did does for from has have how into its may might not our please "
+    "shall should that the their them then there this was what when where which who why will "
+    "with would you your"
+)
+_STOP = frozenset(_STOP_WORDS.split())
+"""Words that say nothing about what a question is about."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,29 +124,39 @@ def recent(asks: Sequence[PastAsk], now: datetime) -> tuple[PastAsk, ...]:
 
 
 def _words(text: str) -> frozenset[str]:
-    return frozenset(word for word in _WORD.findall(text.lower()) if len(word) > 2)
+    """The content words of ``text``: longer than two characters, not a stop word."""
+    return frozenset(
+        word for word in _WORD.findall(text.lower()) if len(word) > 2 and word not in _STOP
+    )
 
 
-def similar(one: str, other: str) -> bool:
-    """True when two questions say nearly the same (their word sets overlap ``SIMILAR``)."""
+def similar(one: str, other: str, *, shared: int = SAME_WORDS, overlap: float = OVERLAP) -> bool:
+    """True when two questions share at least ``shared`` content words and ``overlap`` of the
+    shorter one's: a short question needs as many shared words as a long one."""
     a, b = _words(one), _words(other)
-    if not a or not b:
+    common = len(a & b)
+    if not a or not b or common < shared:
         return False
-    return len(a & b) / len(a | b) >= SIMILAR
+    return common / min(len(a), len(b)) >= overlap
 
 
 def repeated(question: str, about: Iterable[str], asks: Sequence[PastAsk]) -> PastAsk | None:
     """The unanswered past ask a new ``ui.ask`` repeats, or ``None``.
 
-    It repeats one when it serves an entry that ask served, or when its question is
-    :func:`similar`. An answered ask is not checked here: a follow-up on its answer is
-    legitimate (#494); the framing tells the model not to ask an answered question again.
+    It repeats one when its question is :func:`similar`, or, when it serves an entry that ask
+    served, when the two share ``ENTRY_WORDS`` content words and half of the shorter one's. An
+    answered ask is not checked here: a follow-up on its answer is legitimate (#494); the
+    framing tells the model not to ask an answered question again.
     """
     serves = set(about)
     for ask in asks:
         if not ask.unanswered:
             continue
-        if serves & set(ask.about) or similar(question, ask.question):
+        if similar(question, ask.question):
+            return ask
+        if serves & set(ask.about) and similar(
+            question, ask.question, shared=ENTRY_WORDS, overlap=0.5
+        ):
             return ask
     return None
 

@@ -63,7 +63,8 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   last 14 days, settled ones included, with how each ended: `answered`, `dismissed`, `expired`,
   `silent`; `core/commander/asked.py`). The decide framing says silence is an answer and an
   answer that puts a matter off closes it. The Core withholds as unmet a `ui.ask` that repeats a
-  dismissed or silent one (same `about` entry, or half its question's words). Before, a settled
+  dismissed or silent one (three shared content words, most of the shorter question's; two on a
+  shared `about` entry). Before, a settled
   ask vanished from view, so its silence woke the Commander into asking the same again. No
   contract change.
 - 2026-10-18 — **Connect account says what Google needs, and a sign-in can be cancelled

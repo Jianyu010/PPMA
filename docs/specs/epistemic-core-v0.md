@@ -356,8 +356,9 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
   `ASKED`, the asks of the last 14 days with how each ended (`answered`, `dismissed`, `expired`,
   `silent`), so a question the user answered, put off or left unanswered stays closed across
   wakes. Silence and a dismissal are answers: the Core withholds as unmet a new `ui.ask` that
-  repeats one of those (it serves an entry that ask served, or its question shares at least half
-  its words), with the earlier ask named.
+  repeats one of those (its question shares three content words, most of the shorter one's; on an
+  entry that ask served, two and half), with the earlier ask named. Sharing an entry alone is not
+  a repeat.
 
 ### 8.3 Tool choice
 
